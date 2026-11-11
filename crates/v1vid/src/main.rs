@@ -131,6 +131,21 @@ fn ctl() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "dac" && second == Some("balance") {
+        let left = args
+            .get(2)
+            .and_then(|value| value.parse::<u8>().ok())
+            .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac balance <left> <right>"))?;
+        let right = args
+            .get(3)
+            .and_then(|value| value.parse::<u8>().ok())
+            .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac balance <left> <right>"))?;
+        let result = ipc::request("dac.balance", json!({ "left": left, "right": right }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
     if command == "dac" && second == Some("set") {
         let field = args
             .get(2)
@@ -288,7 +303,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

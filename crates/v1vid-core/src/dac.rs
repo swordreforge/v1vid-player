@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 const VENDOR_ID: u16 = 0x2fc6;
 const PRODUCT_IDS: [u16; 2] = [0xf13a, 0xf13b];
 const CONTROL_INDEX: u16 = 0x09a0;
+pub const BALANCE_MAX: u8 = 200;
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(1000);
 
 const VOLUME_HEX: [u8; 61] = [
@@ -47,14 +48,14 @@ pub struct DacStatus {
     pub output_code: Option<u8>,
     pub led: Option<String>,
     pub led_code: Option<u8>,
-    pub depop: Option<String>,
-    pub depop_code: Option<u8>,
     pub dac_class: Option<String>,
     pub dac_class_code: Option<u8>,
     pub hvc: Option<String>,
     pub hvc_code: Option<u8>,
     pub volume: Option<String>,
     pub balance: Option<String>,
+    pub balance_left: Option<u8>,
+    pub balance_right: Option<u8>,
     pub permission: bool,
     pub error: Option<String>,
 }
@@ -114,6 +115,8 @@ pub fn read_status() -> Result<DacStatus> {
     if let Ok(reply) = query(&device, 0xa2) {
         status.volume = Some(decode_volume(reply[4]));
         status.balance = Some(format!("L{}  R{}", reply[5], reply[6]));
+        status.balance_left = Some(reply[5]);
+        status.balance_right = Some(reply[6]);
     }
 
     if let Ok(reply) = query(&device, 0xa3) {
@@ -123,8 +126,6 @@ pub fn read_status() -> Result<DacStatus> {
         status.output_code = Some(reply[4]);
         status.led = Some(label(&LEDS, reply[5]));
         status.led_code = Some(reply[5]);
-        status.depop = Some(on_off(reply[6]).to_string());
-        status.depop_code = Some(reply[6]);
     }
 
     if let Ok(reply) = query(&device, 0xa4) {
@@ -142,12 +143,16 @@ pub fn write(field: &str, value: u8) -> Result<DacStatus> {
         "filter" => (0x01, 4),
         "output" => (0x02, 1),
         "led" => (0x06, 2),
-        "depop" => (0x07, 1),
         "dac" | "dac_class" => (0x08, 1),
         "hvc" => (0x09, 1),
-        "volume" | "balance" => {
+        "volume" => {
             return Err(Error::Other(
-                "厂商音量和 balance 暂不写入；请使用 ALSA/DSD 硬件音量条".into(),
+                "厂商音量暂不写入；请使用 ALSA/DSD 硬件音量条".into(),
+            ));
+        }
+        "balance" => {
+            return Err(Error::Other(
+                "balance 需要 dac.balance 的 left/right 参数".into(),
             ));
         }
         _ => return Err(Error::Other(format!("unknown DAC setting: {field}"))),
@@ -159,19 +164,7 @@ pub fn write(field: &str, value: u8) -> Result<DacStatus> {
         )));
     }
 
-    let devices = nusb::list_devices()
-        .wait()
-        .map_err(|error| Error::Other(format!("USB enumeration: {error}")))?;
-    let Some(info) = devices.into_iter().find(|device| {
-        device.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&device.product_id())
-    }) else {
-        return Err(Error::Other("LETECIEL DAC not found".into()));
-    };
-    let device = info
-        .open()
-        .wait()
-        .map_err(|error| Error::Other(format!("USB 控制不可用：{error}")))?;
-
+    let device = open_device()?;
     let frame = frame_value(command, value);
     device
         .control_out(
@@ -188,8 +181,51 @@ pub fn write(field: &str, value: u8) -> Result<DacStatus> {
         .wait()
         .map_err(|error| Error::Other(format!("USB 写入失败：{error}")))?;
 
-    std::thread::sleep(Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(100));
     read_status()
+}
+
+pub fn write_balance(left: u8, right: u8) -> Result<DacStatus> {
+    if left > BALANCE_MAX || right > BALANCE_MAX {
+        return Err(Error::Other(format!(
+            "DAC balance attenuation out of range 0..={BALANCE_MAX}"
+        )));
+    }
+
+    let device = open_device()?;
+    let frame = frame_balance(left, right);
+    device
+        .control_out(
+            ControlOut {
+                control_type: ControlType::Vendor,
+                recipient: Recipient::Other,
+                request: 0xa0,
+                value: 0,
+                index: CONTROL_INDEX,
+                data: &frame,
+            },
+            CONTROL_TIMEOUT,
+        )
+        .wait()
+        .map_err(|error| Error::Other(format!("USB 写入失败：{error}")))?;
+
+    std::thread::sleep(Duration::from_millis(100));
+    read_status()
+}
+
+fn open_device() -> Result<nusb::Device> {
+    let devices = nusb::list_devices()
+        .wait()
+        .map_err(|error| Error::Other(format!("USB enumeration: {error}")))?;
+    let Some(info) = devices.into_iter().find(|device| {
+        device.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&device.product_id())
+    }) else {
+        return Err(Error::Other("LETECIEL DAC not found".into()));
+    };
+
+    info.open()
+        .wait()
+        .map_err(|error| Error::Other(format!("USB 控制不可用：{error}")))
 }
 
 fn query(device: &nusb::Device, command: u8) -> std::result::Result<[u8; 7], String> {
@@ -247,6 +283,14 @@ fn frame_value(command: u8, value: u8) -> [u8; 7] {
     frame
 }
 
+fn frame_balance(left: u8, right: u8) -> [u8; 7] {
+    let mut frame = [0xc1, 0xa7, 0x05, left, right, 0, 0];
+    frame[6] = frame[..6]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    frame
+}
+
 fn decode_volume(code: u8) -> String {
     match VOLUME_HEX.iter().position(|value| *value == code) {
         Some(index) => format!("{}/60 (0x{code:02X})", 60 - index),
@@ -272,6 +316,11 @@ mod tests {
     #[test]
     fn vendor_frame_has_sum_checksum() {
         assert_eq!(frame(0xa0), [0xc1, 0xa7, 0xa0, 0, 0, 0, 0x08]);
+    }
+
+    #[test]
+    fn balance_frame_encodes_left_and_right() {
+        assert_eq!(frame_balance(0, 5), [0xc1, 0xa7, 0x05, 0, 5, 0, 0x72]);
     }
 
     #[test]

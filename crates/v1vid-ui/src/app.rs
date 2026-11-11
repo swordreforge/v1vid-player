@@ -7,7 +7,7 @@ use iced::{
 };
 use serde_json::json;
 
-use v1vid_core::dac::DacStatus;
+use v1vid_core::dac::{BALANCE_MAX, DacStatus};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{
     CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
@@ -44,7 +44,6 @@ pub enum DacField {
     DacClass,
     Hvc,
     Led,
-    Depop,
 }
 
 impl DacField {
@@ -55,7 +54,6 @@ impl DacField {
             DacField::DacClass => "dac_class",
             DacField::Hvc => "hvc",
             DacField::Led => "led",
-            DacField::Depop => "depop",
         }
     }
 
@@ -66,7 +64,6 @@ impl DacField {
             DacField::DacClass => "DAC class",
             DacField::Hvc => "HVC",
             DacField::Led => "LED",
-            DacField::Depop => "depop",
         }
     }
 }
@@ -88,6 +85,7 @@ pub struct App {
     theme: Option<Theme>,
     view: View,
     dac: Option<DacStatus>,
+    balance_drag: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +114,8 @@ pub enum Message {
     SelectView(View),
     RefreshDevice,
     DacSet(DacField, u8),
+    BalanceChanged(f32),
+    BalanceCommit,
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -139,6 +139,8 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::RefreshDevice => state.refresh_device(),
         Message::DacSet(field, value) => state.set_dac(field, value),
+        Message::BalanceChanged(value) => state.balance_drag = Some(value),
+        Message::BalanceCommit => state.commit_balance(),
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
         Message::Search => state.search(),
@@ -198,6 +200,7 @@ impl App {
     }
 
     fn refresh_device(&mut self) {
+        self.balance_drag = None;
         self.dac = Some(match ipc::get::<DacStatus>("dac.status", json!({})) {
             Ok(status) => status,
             Err(error) => DacStatus {
@@ -217,6 +220,32 @@ impl App {
             Ok(status) => {
                 self.dac = Some(status);
                 self.status = format!("DAC: {} 已写入并回读", field.label());
+            }
+            Err(error) => self.status = format!("DAC: {error}"),
+        }
+    }
+
+    fn commit_balance(&mut self) {
+        let Some(value) = self.balance_drag.take() else {
+            return;
+        };
+
+        if self.player.status != PlaybackStatus::Stopped {
+            self.status = "先停止播放再修改 DAC 硬件设置".into();
+            return;
+        }
+
+        let amount = value.abs().clamp(0.0, BALANCE_MAX as f32).round() as u8;
+        let (left, right) = if value < 0.0 {
+            (0, amount)
+        } else {
+            (amount, 0)
+        };
+
+        match ipc::get::<DacStatus>("dac.balance", json!({ "left": left, "right": right })) {
+            Ok(status) => {
+                self.dac = Some(status);
+                self.status = "DAC: 平衡已写入并回读".into();
             }
             Err(error) => self.status = format!("DAC: {error}"),
         }
@@ -654,7 +683,6 @@ impl App {
         rows.push(info_row("DAC class", or_dash(&status.dac_class), muted));
         rows.push(info_row("HVC", or_dash(&status.hvc), muted));
         rows.push(info_row("LED", or_dash(&status.led), muted));
-        rows.push(info_row("depop", or_dash(&status.depop), muted));
         rows.push(info_row("厂商音量", or_dash(&status.volume), muted));
         rows.push(info_row("平衡", or_dash(&status.balance), muted));
         rows.push(info_row(
@@ -734,15 +762,53 @@ impl App {
                 accent,
                 muted,
             ));
-            rows.push(choice_row(
-                "depop",
-                status.depop_code,
-                &[("开", 1), ("关", 0)],
-                DacField::Depop,
-                editable,
-                accent,
-                muted,
-            ));
+
+            let balance = self.balance_drag.unwrap_or_else(|| balance_offset(status));
+            let balance_text = format!(
+                "{:+}  (L{} R{})",
+                balance.round() as i32,
+                status.balance_left.unwrap_or(0),
+                status.balance_right.unwrap_or(0)
+            );
+
+            if editable {
+                rows.push(
+                    row![
+                        text("左右平衡")
+                            .size(13)
+                            .width(Length::Fixed(150.0))
+                            .color(muted),
+                        text("L").size(12).color(muted),
+                        slider(
+                            -(BALANCE_MAX as f32)..=(BALANCE_MAX as f32),
+                            balance,
+                            Message::BalanceChanged,
+                        )
+                        .on_release(Message::BalanceCommit)
+                        .step(1.0_f32)
+                        .width(220),
+                        text("R").size(12).color(muted),
+                        text(balance_text).size(12).color(muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            } else {
+                rows.push(
+                    row![
+                        text("左右平衡")
+                            .size(13)
+                            .width(Length::Fixed(150.0))
+                            .color(muted),
+                        text("停止播放后可调").size(12).color(muted),
+                        text(balance_text).size(12).color(muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
         }
 
         scrollable(column(rows).spacing(10))
@@ -795,6 +861,12 @@ fn choice_row(
     .spacing(12)
     .align_y(Alignment::Center)
     .into()
+}
+
+fn balance_offset(status: &DacStatus) -> f32 {
+    let left = status.balance_left.unwrap_or(0) as f32;
+    let right = status.balance_right.unwrap_or(0) as f32;
+    (left - right).clamp(-(BALANCE_MAX as f32), BALANCE_MAX as f32)
 }
 
 fn info_row(label: &str, value: String, muted: Color) -> Element<'_, Message> {

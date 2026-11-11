@@ -5,7 +5,7 @@
 #
 # TAG+="uaccess" grants the active desktop session read/write access to the
 # usbfs node. v1vid reads status at any time; hardware writes are limited to
-# filter/output/DAC class/HVC/LED/depop and are refused while playback runs.
+# filter/output/DAC class/HVC/LED/balance and are refused while playback runs.
 
 SUBSYSTEM=="usb", ATTR{idVendor}=="2fc6", ATTR{idProduct}=="f13b", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="2fc6", ATTR{idProduct}=="f13a", TAG+="uaccess"
