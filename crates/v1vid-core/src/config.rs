@@ -7,7 +7,7 @@ use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default)]
+    #[serde(default = "default_music_roots")]
     pub music_roots: Vec<PathBuf>,
     #[serde(default = "default_volume")]
     pub volume: f32,
@@ -17,10 +17,20 @@ fn default_volume() -> f32 {
     0.7
 }
 
+fn default_music_root() -> PathBuf {
+    dirs::home_dir()
+        .map(|home| home.join("音乐"))
+        .unwrap_or_else(|| PathBuf::from("音乐"))
+}
+
+fn default_music_roots() -> Vec<PathBuf> {
+    vec![default_music_root()]
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            music_roots: dirs::audio_dir().into_iter().collect(),
+            music_roots: default_music_roots(),
             volume: default_volume(),
         }
     }
@@ -48,5 +58,17 @@ impl Config {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_music_root_is_chinese_music_dir() {
+        let config = Config::default();
+        assert_eq!(config.music_roots.len(), 1);
+        assert!(config.music_roots[0].ends_with("音乐"));
     }
 }

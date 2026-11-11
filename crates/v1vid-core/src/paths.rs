@@ -43,8 +43,18 @@ pub fn lyrics_cache_dir() -> PathBuf {
     cache_dir().join("lyrics")
 }
 
+pub fn cover_cache_dir() -> PathBuf {
+    cache_dir().join("covers")
+}
+
 pub fn ensure_dirs() -> Result<()> {
-    for dir in [data_dir(), cache_dir(), runtime_dir(), lyrics_cache_dir()] {
+    for dir in [
+        data_dir(),
+        cache_dir(),
+        runtime_dir(),
+        lyrics_cache_dir(),
+        cover_cache_dir(),
+    ] {
         std::fs::create_dir_all(&dir)?;
     }
 

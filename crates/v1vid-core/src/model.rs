@@ -32,6 +32,8 @@ pub struct Track {
     #[serde(default)]
     pub codec: Option<String>,
     #[serde(default)]
+    pub cover_path: Option<String>,
+    #[serde(default)]
     pub size: u64,
     #[serde(default)]
     pub mtime: i64,

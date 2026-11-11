@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, scrollable, slider, text, text_input};
-use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
+use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
+use iced::{Alignment, Color, ContentFit, Element, Length, Subscription, Task, Theme};
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
@@ -311,7 +311,19 @@ impl App {
             })
             .unwrap_or_default();
 
-        column![
+        let cover = self
+            .player
+            .track
+            .as_ref()
+            .and_then(|track| track.cover_path.as_ref())
+            .map(|path| {
+                image(image::Handle::from_path(path.clone()))
+                    .width(Length::Fixed(190.0))
+                    .height(Length::Fixed(190.0))
+                    .content_fit(ContentFit::Cover)
+            });
+
+        let mut content = column![
             text(title).size(22),
             text(format!("{artist}  ·  {album}"))
                 .size(13)
@@ -323,8 +335,13 @@ impl App {
                 .size(16)
                 .color(Color::from_rgb(0.60, 0.65, 0.78)),
         ]
-        .spacing(10)
-        .into()
+        .spacing(10);
+
+        if let Some(cover) = cover {
+            content = column![cover, content].spacing(12);
+        }
+
+        content.into()
     }
 }
 

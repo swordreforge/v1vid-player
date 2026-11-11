@@ -79,13 +79,18 @@ State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library
 - `~/.local/share/v1vid/config.json` — music roots and volume
+- 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
-- `~/.cache/v1vid/` — cache
+- `~/.cache/v1vid/` — cache（歌词缓存、内嵌封面提取）
 
 ## Verified in Phase 0
 
-- MP3 and FLAC tag reading (lofty), duration/bitrate/sample rate/channels.
+- MP3/FLAC tag reading via lofty: title, artist, album, album artist, track/disc number,
+  year, genre, duration, bitrate, sample rate, channels; ID3v2/ID3v1 are handled by lofty.
+- Cover art: embedded ID3/FLAC pictures are extracted to `~/.cache/v1vid/covers`; if absent,
+  the scanner looks for `cover`/`folder`/`front`/`album`/`artwork` images in the same
+  directory (or a single image file), and the UI shows it in the now-playing panel.
 - Library scan and IPC (`status`, `list`, `scan`).
 - Symphonia decode → stereo conversion → linear resample to 48 kHz → PipeWire stream
   (`node.name=v1vid`, `Stream/Output/Audio`).
@@ -104,7 +109,7 @@ State and config:
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
   shift or shorten the fade.
 - Manual next/previous is an immediate flush, not a crossfade.
-- Cover art extraction and cover-derived palette are not implemented.
+- Cover-derived palette/theme is not implemented.
 - Resampling is linear; replace with `rubato` or soxr.
 - MPRIS, media keys, tray menu refresh polish.
 - EQ / ReplayGain / crossfeed.

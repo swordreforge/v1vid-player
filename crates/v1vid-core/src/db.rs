@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     sample_rate  INTEGER,
     channels     INTEGER,
     codec        TEXT,
+    cover_path   TEXT,
     size         INTEGER NOT NULL DEFAULT 0,
     mtime        INTEGER NOT NULL DEFAULT 0,
     added_at     INTEGER NOT NULL DEFAULT (unixepoch())
@@ -41,13 +42,13 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, size, mtime";
+const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime";
 
 const UPSERT: &str = r#"
 INSERT INTO tracks (
     path, title, artist, album, album_artist, track_no, disc_no, year, genre,
-    duration_ms, bitrate, sample_rate, channels, codec, size, mtime
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+    duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
 ON CONFLICT(path) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
@@ -62,6 +63,7 @@ ON CONFLICT(path) DO UPDATE SET
     sample_rate = excluded.sample_rate,
     channels = excluded.channels,
     codec = excluded.codec,
+    cover_path = excluded.cover_path,
     size = excluded.size,
     mtime = excluded.mtime
 RETURNING id
@@ -91,7 +93,20 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        self.lock()?.execute_batch(SCHEMA)?;
+        let conn = self.lock()?;
+        conn.execute_batch(SCHEMA)?;
+
+        let has_cover_path = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .any(|name| name == "cover_path")
+        };
+
+        if !has_cover_path {
+            conn.execute("ALTER TABLE tracks ADD COLUMN cover_path TEXT", [])?;
+        }
+
         Ok(())
     }
 
@@ -114,6 +129,7 @@ impl Db {
                 track.sample_rate,
                 track.channels,
                 track.codec,
+                track.cover_path.as_deref(),
                 track.size as i64,
                 track.mtime,
             ],
@@ -208,7 +224,8 @@ fn row_to_track(row: &Row<'_>) -> rusqlite::Result<Track> {
         sample_rate: row.get::<_, Option<i64>>(12)?.map(|value| value as u32),
         channels: row.get::<_, Option<i64>>(13)?.map(|value| value as u32),
         codec: row.get(14)?,
-        size: row.get::<_, i64>(15)?.max(0) as u64,
-        mtime: row.get(16)?,
+        cover_path: row.get(15)?,
+        size: row.get::<_, i64>(16)?.max(0) as u64,
+        mtime: row.get(17)?,
     })
 }
