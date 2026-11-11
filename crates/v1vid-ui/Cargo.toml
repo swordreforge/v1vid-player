@@ -1,0 +1,13 @@
+[package]
+name = "v1vid-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+iced = { version = "0.14.0", features = ["image", "canvas", "tokio"] }
+iced_exwlshell = "0.21.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+v1vid-core.workspace = true

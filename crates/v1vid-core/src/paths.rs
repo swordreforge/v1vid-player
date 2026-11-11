@@ -1,0 +1,58 @@
+use std::path::PathBuf;
+
+use crate::error::Result;
+
+pub const APP: &str = "v1vid";
+
+pub fn data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP)
+}
+
+pub fn cache_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP)
+}
+
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(APP)
+}
+
+pub fn db_path() -> PathBuf {
+    data_dir().join("library.db")
+}
+
+pub fn config_path() -> PathBuf {
+    data_dir().join("config.json")
+}
+
+pub fn state_path() -> PathBuf {
+    data_dir().join("state.json")
+}
+
+pub fn socket_path() -> PathBuf {
+    runtime_dir().join("control.sock")
+}
+
+pub fn lyrics_cache_dir() -> PathBuf {
+    cache_dir().join("lyrics")
+}
+
+pub fn ensure_dirs() -> Result<()> {
+    for dir in [data_dir(), cache_dir(), runtime_dir(), lyrics_cache_dir()] {
+        std::fs::create_dir_all(&dir)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(runtime_dir(), std::fs::Permissions::from_mode(0o700));
+    }
+
+    Ok(())
+}

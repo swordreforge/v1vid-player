@@ -1,0 +1,222 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::db::Db;
+use crate::error::{Error, Result};
+use crate::lyrics::{self, LyricDoc};
+use crate::model::{LoopMode, Track};
+use crate::paths;
+use crate::player::Player;
+use crate::scan;
+
+pub struct Engine {
+    pub db: Arc<Db>,
+    pub config: Arc<Mutex<Config>>,
+    pub player: Player,
+    lyrics_cache: Mutex<HashMap<String, LyricDoc>>,
+}
+
+impl Engine {
+    pub fn new() -> Result<Self> {
+        let config = Config::load();
+        let db = Db::open(&paths::db_path())?;
+        let player = Player::new()?;
+
+        Ok(Self {
+            db: Arc::new(db),
+            config: Arc::new(Mutex::new(config)),
+            player,
+            lyrics_cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn dispatch(&self, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "ping" => Ok(json!("pong")),
+
+            "library.list" => Ok(serde_json::to_value(self.db.list_tracks()?)?),
+            "library.search" => {
+                let query = params
+                    .get("query")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                Ok(serde_json::to_value(self.db.search(query)?)?)
+            }
+            "library.scan" => {
+                let roots = self
+                    .config
+                    .lock()
+                    .map(|config| config.music_roots.clone())
+                    .unwrap_or_default();
+                let report = scan::scan_roots(&roots, &self.db)?;
+                Ok(serde_json::to_value(report)?)
+            }
+            "library.roots" => {
+                let roots = self
+                    .config
+                    .lock()
+                    .map(|config| config.music_roots.clone())
+                    .unwrap_or_default();
+                Ok(serde_json::to_value(roots)?)
+            }
+
+            "player.play" => {
+                let track = self.resolve_track(&params)?;
+                let path = track.path.clone();
+                self.player.load(track)?;
+                Ok(json!({ "ok": true, "path": path }))
+            }
+            "player.play_queue" => {
+                let paths: Vec<String> = params
+                    .get("paths")
+                    .and_then(|value| value.as_array())
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(|path| path.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let index = params
+                    .get("index")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0) as usize;
+                let tracks = self.resolve_paths(&paths)?;
+                self.player.play_queue(tracks, index)?;
+                Ok(json!({ "ok": true, "index": index }))
+            }
+            "player.next" => {
+                self.player.next()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.previous" => {
+                self.player.previous()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.seek" => {
+                let position_ms = params
+                    .get("position_ms")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0);
+                self.player.seek(position_ms)?;
+                Ok(json!({ "ok": true, "position_ms": position_ms }))
+            }
+            "player.loop" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("all") => LoopMode::All,
+                    Some("one") => LoopMode::One,
+                    _ => LoopMode::Off,
+                };
+                self.player.set_loop(mode)?;
+                Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.crossfade" => {
+                let crossfade_ms = params
+                    .get("crossfade_ms")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0)
+                    .min(30_000);
+                self.player.set_crossfade(crossfade_ms)?;
+                Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+            }
+            "player.pause" => {
+                self.player.pause()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.resume" => {
+                self.player.resume()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.stop" => {
+                self.player.stop()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.state" => Ok(serde_json::to_value(self.player.state())?),
+            "player.volume" => {
+                let volume = params
+                    .get("volume")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.7) as f32;
+                self.player.set_volume(volume)?;
+                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+            }
+
+            "lyrics.get" => {
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing path".into()))?;
+                let doc = self.lyrics_for(path);
+                Ok(serde_json::to_value(doc)?)
+            }
+
+            "app.version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
+            _ => Err(Error::Ipc(format!("unknown method: {method}"))),
+        }
+    }
+
+    fn resolve_track(&self, params: &Value) -> Result<Track> {
+        if let Some(id) = params.get("id").and_then(|value| value.as_i64()) {
+            return self
+                .db
+                .get_track(id)?
+                .ok_or_else(|| Error::Other(format!("track id {id} not found")));
+        }
+
+        let path = params
+            .get("path")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| Error::Other("missing path or id".into()))?;
+
+        if let Some(track) = self.db.get_track_by_path(path)? {
+            return Ok(track);
+        }
+
+        let track = scan::read_track(Path::new(path))
+            .ok_or_else(|| Error::Other(format!("cannot read track: {path}")))?;
+        let id = self.db.upsert_track(&track)?;
+        self.db
+            .get_track(id)?
+            .ok_or_else(|| Error::Other(format!("track id {id} disappeared")))
+    }
+
+    fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {
+        let mut tracks = Vec::with_capacity(paths.len());
+
+        for path in paths {
+            if let Some(track) = self.db.get_track_by_path(path)? {
+                tracks.push(track);
+                continue;
+            }
+
+            if let Some(track) = scan::read_track(Path::new(path)) {
+                let id = self.db.upsert_track(&track)?;
+                if let Some(track) = self.db.get_track(id)? {
+                    tracks.push(track);
+                }
+            }
+        }
+
+        Ok(tracks)
+    }
+
+    fn lyrics_for(&self, path: &str) -> Option<LyricDoc> {
+        if let Ok(cache) = self.lyrics_cache.lock()
+            && let Some(doc) = cache.get(path)
+        {
+            return Some(doc.clone());
+        }
+
+        let doc = lyrics::load_for_track(Path::new(path));
+
+        if let (Some(doc), Ok(mut cache)) = (doc.as_ref(), self.lyrics_cache.lock()) {
+            cache.insert(path.to_string(), doc.clone());
+        }
+
+        doc
+    }
+}

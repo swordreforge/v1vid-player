@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux 本地音乐播放器（Wayland）技术调研简报</title>
+<style>
+  :root{
+    --bg:#0b0d12;
+    --bg2:#11141c;
+    --card:#151925;
+    --card2:#1a1f2e;
+    --line:#252b3b;
+    --text:#e8ecf5;
+    --muted:#9aa4ba;
+    --dim:#6f7a90;
+    --accent:#8b7cff;
+    --accent2:#4fd1c5;
+    --warn:#f6ad55;
+    --bad:#f56565;
+    --good:#68d391;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:
+      radial-gradient(1200px 600px at 85% -10%,rgba(139,124,255,.18),transparent 60%),
+      radial-gradient(900px 500px at 0% 10%,rgba(79,209,197,.10),transparent 55%),
+      var(--bg);
+    color:var(--text);font-family:var(--sans);line-height:1.65;
+  }
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{display:grid;grid-template-columns:250px minmax(0,1fr);gap:34px;max-width:1280px;margin:0 auto;padding:28px 24px 90px}
+  nav{
+    position:sticky;top:24px;align-self:start;padding:18px 14px;border:1px solid var(--line);
+    border-radius:14px;background:rgba(17,20,28,.78);backdrop-filter:blur(10px);
+  }
+  nav .brand{font-weight:700;letter-spacing:.02em;margin:0 0 4px}
+  nav .sub{font-size:12px;color:var(--dim);margin-bottom:14px}
+  nav ol{list-style:none;margin:0;padding:0;counter-reset:s}
+  nav li{margin:2px 0}
+  nav a{display:block;padding:7px 9px;border-radius:8px;color:var(--muted);font-size:13px}
+  nav a:hover{background:var(--card2);color:var(--text);text-decoration:none}
+  nav a.active{background:rgba(139,124,255,.14);color:#cfc8ff}
+  main{min-width:0}
+  header.hero{padding:22px 0 8px}
+  .kicker{display:inline-flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;padding:5px 11px;background:rgba(21,25,37,.7)}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--accent2);box-shadow:0 0 12px var(--accent2)}
+  h1{font-size:clamp(28px,4vw,46px);line-height:1.12;margin:16px 0 10px;letter-spacing:-.02em}
+  h1 span{background:linear-gradient(100deg,#c9c2ff,#8b7cff 40%,#4fd1c5);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lede{color:var(--muted);max-width:860px;font-size:15.5px;margin:0}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .chip{font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);
+    border-radius:999px;padding:4px 10px}
+  section{margin-top:42px;scroll-margin-top:24px}
+  h2{font-size:20px;margin:0 0 6px;letter-spacing:-.01em}
+  h2 .n{color:var(--dim);font-family:var(--mono);font-size:13px;margin-right:8px}
+  .h2sub{color:var(--dim);font-size:13.5px;margin:0 0 16px}
+  h3{font-size:15px;margin:20px 0 8px}
+  .grid{display:grid;gap:12px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:linear-gradient(180deg,var(--card),var(--bg2));border:1px solid var(--line);
+    border-radius:14px;padding:16px}
+  .card h4{margin:0 0 6px;font-size:14px}
+  .card p{margin:0;color:var(--muted);font-size:13.2px}
+  .card .tag{display:inline-block;font-size:11px;color:var(--dim);border:1px solid var(--line);
+    padding:2px 7px;border-radius:999px;margin-bottom:8px}
+  .verdict{border-color:rgba(139,124,255,.45);background:
+    linear-gradient(180deg,rgba(139,124,255,.12),rgba(17,20,28,.6))}
+  .big{font-size:22px;font-weight:700;letter-spacing:-.02em;margin:0 0 6px}
+  .ok{color:var(--good)} .wa{color:var(--warn)} .no{color:var(--bad)}
+  table{width:100%;border-collapse:collapse;font-size:13.2px;margin-top:10px}
+  .tablewrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg2)}
+  th,td{padding:9px 11px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{font-size:12px;color:var(--muted);font-weight:600;background:rgba(21,25,37,.7);position:sticky;top:0}
+  tr:last-child td{border-bottom:0}
+  td.mono,th.mono,code{font-family:var(--mono)}
+  code{font-size:12.2px;background:rgba(139,124,255,.10);border:1px solid rgba(139,124,255,.18);
+    padding:1px 5px;border-radius:5px;color:#d7d1ff}
+  ul.clean{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:13.4px}
+  ul.clean li{margin:5px 0}
+  ul.clean strong{color:var(--text);font-weight:600}
+  .risk{display:flex;gap:11px;align-items:flex-start}
+  .risk .num{font-family:var(--mono);font-size:12px;color:var(--dim);min-width:22px;padding-top:1px}
+  .risk .body{min-width:0}
+  .risk b{display:block;font-size:13.4px;margin-bottom:2px}
+  .risk span{color:var(--muted);font-size:12.8px}
+  .phase{position:relative;padding:0 0 0 18px;border-left:1px solid var(--line);margin-left:6px}
+  .phase+.phase{margin-top:14px}
+  .phase:before{content:"";position:absolute;left:-5px;top:5px;width:9px;height:9px;border-radius:50%;
+    background:var(--accent);box-shadow:0 0 12px rgba(139,124,255,.7)}
+  .phase h4{margin:0 0 3px;font-size:13.6px}
+  .phase p{margin:0;color:var(--muted);font-size:13px}
+  .bar{height:6px;border-radius:999px;background:var(--card2);overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  .callout{border-left:3px solid var(--accent);background:rgba(139,124,255,.08);
+    border-radius:0 12px 12px 0;padding:12px 14px;color:var(--muted);font-size:13.3px}
+  .callout b{color:var(--text)}
+  footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:var(--dim);font-size:12.4px}
+  .src{columns:2;column-gap:26px}
+  .src a{display:block;margin:5px 0;font-size:12.6px;break-inside:avoid}
+  @media(max-width:980px){
+    .wrap{grid-template-columns:1fr;gap:18px}
+    nav{position:static;order:2}
+    main{order:1}
+    .g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  @media(max-width:620px){
+    .g2,.g3,.g4{grid-template-columns:1fr}
+    .src{columns:1}
+    .wrap{padding:18px 14px 70px}
+  }
+  @media print{
+    body{background:#fff;color:#111}
+    nav{display:none}
+    .wrap{display:block;max-width:none}
+    .card,.tablewrap{background:#fff;border-color:#ddd}
+    h1 span{color:#333;-webkit-text-fill-color:#333}
+    a{color:#0645ad}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav id="toc">
+    <div class="brand">调研简报</div>
+    <div class="sub">Linux 本地音乐播放器 · Wayland</div>
+    <ol>
+      <li><a href="#verdict">结论与选型</a></li>
+      <li><a href="#stack">三套技术栈</a></li>
+      <li><a href="#format">格式识别与解码</a></li>
+      <li><a href="#tags">标签 / ID3</a></li>
+      <li><a href="#lyrics">歌词系统</a></li>
+      <li><a href="#playback">播放引擎</a></li>
+      <li><a href="#dsp">高级音效</a></li>
+      <li><a href="#ui">界面与视觉</a></li>
+      <li><a href="#wayland">Wayland 专项</a></li>
+      <li><a href="#arch">架构与数据</a></li>
+      <li><a href="#risks">风险清单</a></li>
+      <li><a href="#roadmap">实施路线</a></li>
+      <li><a href="#sources">参考资料</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="kicker"><span class="dot"></span> 技术调研 · 2026-11 · 自用本地播放器</div>
+      <h1>把歌词做成主角的<br><span>原生 Linux 播放器</span></h1>
+      <p class="lede">
+        目标是一个 Wayland 优先、以全屏歌词和悬浮歌词为核心的本地音乐播放器。主实现限定在
+        C++ / Rust（Go 可接受），不使用 Java，不把 Python 作为主实现。Folia 是 Electron/React 应用，
+        可以借鉴它的视觉与歌词交互，但不应复制其 AGPL 代码。
+      </p>
+      <div class="meta">
+        <span class="chip">Wayland / layer-shell</span>
+        <span class="chip">Symphonia + FFmpeg</span>
+        <span class="chip">ID3 / APEv2 / Vorbis / MP4</span>
+        <span class="chip">LRC / QRC / YRC / TTML</span>
+        <span class="chip">EQ / ReplayGain / crossfeed</span>
+      </div>
+    </header>
+
+    <section id="verdict">
+      <h2><span class="n">01</span>结论与选型</h2>
+      <p class="h2sub">先给可执行的判断，再解释原因。</p>
+      <div class="grid g2">
+        <div class="card verdict">
+          <div class="tag">默认推荐 · 最快出成品</div>
+          <p class="big">C++20 + Qt 6/QML</p>
+          <p>
+            FFmpeg + TagLib + libebur128 + LayerShellQt。单语言、UI 上限最高、
+            Wayland/IME/文字排版最稳，最容易做到 Folia 级视觉。
+          </p>
+          <div class="bar"><i style="width:92%"></i></div>
+        </div>
+        <div class="card verdict">
+          <div class="tag">稳健推荐 · 音频核心优先</div>
+          <p class="big">Rust 核心 + Qt/QML</p>
+          <p>
+            Rust 负责解码、标签、扫描、歌词解析、DSP、状态机；Qt/QML 只做 UI。
+            独立进程 + 本地 IPC，崩溃隔离、可复用为 CLI/守护进程。
+          </p>
+          <div class="bar"><i style="width:88%"></i></div>
+        </div>
+      </div>
+      <div class="grid g4" style="margin-top:12px">
+        <div class="card"><h4>解码</h4><p>Symphonia 为主，FFmpeg 子进程兜底 APE / DSD / WMA / HE-AAC / CUE。</p></div>
+        <div class="card"><h4>标签</h4><p>Rust 用 lofty，C++ 用 TagLib；重点是 GBK 伪 Latin-1 与封面/内嵌歌词。</p></div>
+        <div class="card"><h4>悬浮歌词</h4><p>wlr-layer-shell overlay + 空 input region 点击穿透；GNOME 只能回退。</p></div>
+        <div class="card"><h4>音效</h4><p>EQ（AutoEQ）+ ReplayGain/EBU R128 + crossfeed + 限幅 + gapless。</p></div>
+      </div>
+    </section>
+
+    <section id="stack">
+      <h2><span class="n">02</span>三套技术栈</h2>
+      <p class="h2sub">分数是工程判断，不是 benchmark；权重按“歌词视觉产品”调整。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>维度（权重）</th><th>C++ Qt6/QML</th><th>Rust 核心 + Qt/QML</th><th>纯 Rust（iced）</th></tr></thead>
+          <tbody>
+            <tr><td>UI 视觉上限（25%）</td><td class="ok">5</td><td class="ok">5</td><td class="wa">3</td></tr>
+            <tr><td>音频 / DSP 生态（20%）</td><td class="ok">5</td><td class="ok">5</td><td>4</td></tr>
+            <tr><td>Wayland / layer-shell（20%）</td><td class="ok">5</td><td class="ok">5</td><td>4</td></tr>
+            <tr><td>开发速度（15%）</td><td class="ok">5</td><td>4</td><td class="wa">3</td></tr>
+            <tr><td>格式覆盖（10%）</td><td class="ok">5</td><td>4</td><td class="wa">3</td></tr>
+            <tr><td>内存安全（5%）</td><td class="no">2</td><td class="ok">5</td><td class="ok">5</td></tr>
+            <tr><td>单语言 / 维护（5%）</td><td class="ok">5</td><td class="no">2</td><td class="ok">5</td></tr>
+            <tr><td><b>加权</b></td><td><b class="ok">4.85</b></td><td><b class="ok">4.60</b></td><td><b class="wa">3.60</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout" style="margin-top:12px">
+        <b>选择规则：</b>要最快做出 Folia 级成品 → 纯 C++/Qt；要把音频核心做扎实、以后复用到 CLI/守护进程 → Rust 核心 + Qt/QML；
+        只想用一种语言、能接受 UI 自己造轮子 → 纯 Rust + iced。
+      </div>
+      <h3>为什么不是 GTK4 / Slint / egui / Freya</h3>
+      <div class="grid g3">
+        <div class="card"><h4>GTK4</h4><p>原生 Wayland 和 gtk4-layer-shell 很好，但自定义 Shader、逐字形动画、Folia 级视觉要大量自绘。</p></div>
+        <div class="card"><h4>Slint</h4><p>声明式、性能好，但复杂文字动效/着色器受限；layer-shell 需自己做；GPLv3/商业授权。</p></div>
+        <div class="card"><h4>egui / Freya</h4><p>egui 的 Galley 能拿到字形布局，Freya 用 Skia；但产品化 UI、IME、layer-shell 都要补。</p></div>
+      </div>
+    </section>
+
+    <section id="format">
+      <h2><span class="n">03</span>格式识别与解码</h2>
+      <p class="h2sub">容器、编码、标签是三件事。永远不要只看扩展名。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>格式</th><th>Symphonia</th><th>FFmpeg</th><th>关键点</th></tr></thead>
+          <tbody>
+            <tr><td>MP3</td><td class="ok">✅ gapless</td><td class="ok">✅</td><td>LAME/Xing delay + padding</td></tr>
+            <tr><td>FLAC</td><td class="ok">✅ gapless</td><td class="ok">✅</td><td>首选无损；24bit / 多声道</td></tr>
+            <tr><td>Ogg Vorbis</td><td class="ok">✅ gapless</td><td class="ok">✅</td><td>granulepos</td></tr>
+            <tr><td>Opus</td><td class="wa">⚠️ libopus 适配</td><td class="ok">✅</td><td>内部 48kHz；preskip/granulepos</td></tr>
+            <tr><td>AAC-LC / M4A</td><td class="wa">✅ 但无 gapless</td><td class="ok">✅</td><td>iTunSMPB；HE-AAC 不支持</td></tr>
+            <tr><td>ALAC</td><td class="wa">✅ 但 MP4 无 gapless</td><td class="ok">✅</td><td>iTunSMPB</td></tr>
+            <tr><td>WAV / AIFF</td><td class="ok">✅ gapless</td><td class="ok">✅</td><td>RIFF INFO / ID3 chunk</td></tr>
+            <tr><td>APE</td><td class="no">❌</td><td class="ok">✅</td><td>中文无损曲库常见</td></tr>
+            <tr><td>WavPack</td><td class="wa">⚠️ 未完成</td><td class="ok">✅</td><td>无损 / 混合模式</td></tr>
+            <tr><td>WMA</td><td class="no">❌</td><td class="ok">✅</td><td>ASF 容器</td></tr>
+            <tr><td>DSD（DSF/DFF）</td><td class="no">❌</td><td class="ok">✅ 转 PCM</td><td>DoP 需 ALSA 独占；PipeWire 不原生</td></tr>
+            <tr><td>CUE + 单文件</td><td class="no">❌</td><td class="ok">✅ demuxer</td><td>样本级虚拟分轨</td></tr>
+            <tr><td>MKV/WebM</td><td class="wa">✅ Good</td><td class="ok">✅</td><td>可能含封面流</td></tr>
+            <tr><td>MQA</td><td class="no">❌</td><td class="wa">仅 FLAC 层</td><td>展开需要授权解码器</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout" style="margin-top:12px">
+        <b>建议：</b>主程序内置 Symphonia；FFmpeg 用子进程喂 PCM，许可证边界清晰、崩溃隔离、格式覆盖最大化。
+        代价是 seek 需要重新定位、gapless 要自己处理。解码线程预读 1–2 秒，写入无锁环形缓冲区。
+      </div>
+    </section>
+
+    <section id="tags">
+      <h2><span class="n">04</span>标签 / ID3</h2>
+      <p class="h2sub">读不到标签通常不是“没有 ID3”，而是编码和帧处理错了。</p>
+      <div class="grid g2">
+        <div class="card">
+          <h4>必须覆盖</h4>
+          <ul class="clean">
+            <li>ID3v1 / v2.2 / v2.3 / v2.4，APEv2，Vorbis Comments，MP4 ilst，RIFF INFO，DSF ID3</li>
+            <li>封面：APIC / covr / METADATA_BLOCK_PICTURE / APE binary</li>
+            <li>内嵌歌词：USLT（非同步）、SYLT（同步）、LYRICS、©lyr</li>
+            <li>ReplayGain：TRACK/ALBUM GAIN + PEAK、RVA2</li>
+            <li>MusicBrainz ID、排序字段、compilation</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>中文场景的坑</h4>
+          <ul class="clean">
+            <li><strong>ID3v2.3 声明 Latin-1、实际 GBK</strong>：先按声明解，失败再 GB18030/UTF-8 兜底</li>
+            <li>v2.4 才保证 UTF-8；v2.3 常见 UTF-16 BOM</li>
+            <li>多值分隔符不同；不要把 “AC/DC” 拆坏</li>
+            <li>Unsynchronisation 要还原</li>
+            <li>写入要保留未知帧、padding，失败要回滚</li>
+          </ul>
+        </div>
+      </div>
+      <p class="h2sub" style="margin-top:14px">库：Rust <code>lofty</code>（AAC/APE/AIFF/DSF/FLAC/MP3/MP4/MPC/Opus/Vorbis/Speex/WAV/WavPack）；C++ <code>TagLib</code>。</p>
+    </section>
+
+    <section id="lyrics">
+      <h2><span class="n">05</span>歌词系统</h2>
+      <p class="h2sub">不要只写一个 LRC parser。统一模型要能表达行/词/翻译/背景人声/对唱。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>格式</th><th>粒度</th><th>关键语法</th><th>备注</th></tr></thead>
+          <tbody>
+            <tr><td>LRC</td><td>行</td><td class="mono">[mm:ss.xx]text</td><td>一行可多时间戳；允许乱序</td></tr>
+            <tr><td>增强 LRC</td><td>词/字</td><td class="mono">[mm:ss.xx]&lt;mm:ss.xx&gt;word</td><td>各工具实现不完全一致</td></tr>
+            <tr><td>QRC</td><td>词/字</td><td class="mono">[start,duration]Word (start,duration)</td><td>毫秒；可重叠（对唱）</td></tr>
+            <tr><td>YRC</td><td>词/字</td><td class="mono">[start,duration](start,duration,0)Word</td><td>网易云；头部可含 JSON 元信息</td></tr>
+            <tr><td>Lyricify Lines</td><td>行</td><td class="mono">[start,end]text</td><td>有类型标记</td></tr>
+            <tr><td>Lyricify Syllable</td><td>音节/词</td><td class="mono">[property]Word (start,duration)</td><td>property 编码背景人声/对唱</td></tr>
+            <tr><td>Apple / AMLL TTML</td><td>词/字</td><td class="mono">&lt;span begin end&gt;</td><td>词级 + 翻译 + 背景人声</td></tr>
+            <tr><td>KRC</td><td>词/字</td><td class="mono">krc1 + XOR + zlib</td><td>酷狗；二进制</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card">
+          <h4>同步：音频时钟是唯一真相</h4>
+          <ul class="clean">
+            <li>主时钟 = 已写设备帧数 − 输出缓冲帧数（ALSA delay / PipeWire pw_time）</li>
+            <li>两次音频回调之间用 <code>Instant</code> 短距离插值，并持续校正</li>
+            <li>seek / pause / rate change 立即重置基准</li>
+            <li>全局 offset + 单曲 offset；±10ms 微调</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>来源优先级</h4>
+          <ul class="clean">
+            <li>同目录 <code>.ttml</code> → <code>.lrc</code> → 其他 sidecar → 内嵌 → 缓存 → 在线</li>
+            <li>在线：LRCLIB（优先）、AMLL TTML DB、Navidrome、网易/QQ/酷狗（可选）</li>
+            <li>编码：BOM → 严格 UTF-8 → chardetng → GB18030 兜底</li>
+            <li>手动匹配要能锁定（MANUAL），下次优先</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="playback">
+      <h2><span class="n">06</span>播放引擎</h2>
+      <p class="h2sub">解码、DSP、输出、时钟要分层；音频回调里不做任何会阻塞的事。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>环节</th><th>建议</th><th>注意</th></tr></thead>
+          <tbody>
+            <tr><td>输出</td><td>cpal（ALSA）/ PipeWire / libpipewire</td><td>PipeWire 默认会重采样；bit-perfect 要配置</td></tr>
+            <tr><td>实时线程</td><td>无锁环形缓冲（rtrb）+ 原子参数</td><td>不分配、不加锁、不 syscall、不碰 UI</td></tr>
+            <tr><td>gapless</td><td>提前打开下一解码器，按样本拼接</td><td>rodio 的 Sink 队列有已知间隙；MP4/AAC 无现成 gapless</td></tr>
+            <tr><td>crossfade</td><td>等功率曲线 0–12s</td><td>与 gapless 的优先级要明确</td></tr>
+            <tr><td>seek</td><td>flush + 重置时钟 + 短斜坡</td><td>防爆音；样本级定位</td></tr>
+            <tr><td>bit-perfect</td><td>绕过 DSP/音量/重采样，整数输出，独占设备</td><td>软件音量会破坏 bit-perfect</td></tr>
+            <tr><td>DSD</td><td>DoP（ALSA 独占）或转 PCM 176.4/352.8k</td><td>PipeWire 不原生；音量处理易错</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="h2sub" style="margin-top:12px">系统集成：MPRIS2（Metadata/Position/Seek/SetPosition）、媒体键、StatusNotifierItem 托盘、本地歌词/状态 API、单实例。</p>
+    </section>
+
+    <section id="dsp">
+      <h2><span class="n">07</span>高级音效（非 AI）</h2>
+      <p class="h2sub">先做高性价比五件套，插件宿主后置。</p>
+      <div class="grid g3">
+        <div class="card"><h4>EQ</h4><p>10 段图形 + 参数 EQ（RBJ biquad）；支持 AutoEQ 的 Preamp / PK / GraphicEQ 文本导入；按设备保存预设。</p></div>
+        <div class="card"><h4>响度</h4><p>ReplayGain 2.0 track/album；无标签时用 EBU R128 后台扫描；true peak 限幅；不要默认强制统一 LUFS。</p></div>
+        <div class="card"><h4>crossfeed</h4><p>bs2b / Jan Meier；耳机长时间聆听更友好；立体声宽度要有限制。</p></div>
+        <div class="card"><h4>重采样</h4><p>soxr（VHQ）/ rubato；只在必要时启用；UI 显示当前实际输出格式与采样率。</p></div>
+        <div class="card"><h4>抖动</h4><p>f32 → S16 时加 TPDF dither；24/32bit 输出通常不需要。</p></div>
+        <div class="card"><h4>插件</h4><p>CLAP（MIT）优先，LV2 次之，VST3 评估授权；跑在独立进程/沙箱，做延迟补偿。</p></div>
+      </div>
+      <div class="callout" style="margin-top:12px">
+        <b>链顺序：</b>输入增益/ReplayGain → EQ → 高低架/低频 → crossfeed → 立体声宽度 → 压缩/限幅 → 重采样 → 抖动 → 输出。
+        所有效果可 bypass；bit-perfect 模式整条链跳过；内部留 -6dB headroom。
+      </div>
+    </section>
+
+    <section id="ui">
+      <h2><span class="n">08</span>界面与视觉</h2>
+      <p class="h2sub">Folia 是“全屏沉浸式歌词舞台”，不是一套正式设计规范；拆成可实现的元素。</p>
+      <div class="grid g2">
+        <div class="card">
+          <h4>Folia 风格拆解</h4>
+          <ul class="clean">
+            <li>全屏歌词舞台：封面模糊 + 渐变/网格 + Shader/粒子/3D 透视</li>
+            <li>当前行大字号，前后行缩小、变暗、模糊</li>
+            <li>逐字填充/发光/描边；翻译行；背景人声括号/弱化；对唱左右分栏</li>
+            <li>主题预设 + 参数化；配色随封面/情绪变化</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>封面取色（更常见、性价比高）</h4>
+          <ul class="clean">
+            <li>扫描时取 64–128px 封面，转 OKLab，k-means/median-cut</li>
+            <li>按占比/饱和度/对比度选主色；用 Material You HCT 生成 tonal palette</li>
+            <li>WCAG 对比度检查；低饱和退回中性色</li>
+            <li>缓存 palette.json；OKLab 300–600ms 过渡</li>
+            <li>背景用预模糊封面纹理，不要每帧高斯模糊</li>
+          </ul>
+        </div>
+      </div>
+      <div class="grid g3" style="margin-top:12px">
+        <div class="card"><h4>Qt 歌词渲染</h4><p>MVP 按词拆 Text + clip/opacity；推荐自定义 QQuickItem + QTextLayout + QSGGeometryNode，缓存 layout。</p></div>
+        <div class="card"><h4>效果</h4><p>Qt 6 用 ShaderEffect、MultiEffect、Particles、Quick3D；背景预模糊纹理 + 渐变网格。</p></div>
+        <div class="card"><h4>性能</h4><p>避免每帧 QQuickPaintedItem；避免绑定风暴；可见时才 60fps；不可见/暂停降帧。</p></div>
+      </div>
+      <p class="h2sub" style="margin-top:12px">歌词条：单行/双行（原文 + 翻译），可独立进程或第二个 layer-shell surface；暴露本地 API 供 Waybar/Quickshell 消费。</p>
+    </section>
+
+    <section id="wayland">
+      <h2><span class="n">09</span>Wayland 专项</h2>
+      <p class="h2sub">悬浮歌词的唯一可靠原生方案是 wlr-layer-shell；GNOME/Mutter 不在支持列表里。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>合成器</th><th>wlr-layer-shell</th><th>备注</th></tr></thead>
+          <tbody>
+            <tr><td>KWin (KDE Plasma)</td><td class="ok">✅</td><td>LayerShellQt 官方支持</td></tr>
+            <tr><td>Hyprland</td><td class="ok">✅</td><td>常用；窗口规则可兜底</td></tr>
+            <tr><td>Sway / river / labwc / Wayfire</td><td class="ok">✅</td><td>wlroots 系</td></tr>
+            <tr><td>niri / COSMIC / Mir</td><td class="ok">✅</td><td>较新或需确认默认开启</td></tr>
+            <tr><td><b>GNOME / Mutter</b></td><td class="no">❌</td><td>只能普通窗口置顶或 XWayland</td></tr>
+            <tr><td>X11 桌面</td><td class="no">❌</td><td>用 _NET_WM_STATE_ABOVE</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>浮窗配方</h3>
+      <div class="grid g2">
+        <div class="card">
+          <ul class="clean">
+            <li>layer = <code>overlay</code>；namespace 固定；<code>set_size/anchor/margin</code></li>
+            <li><code>keyboard_interactivity(none)</code>；点击穿透用空 input region</li>
+            <li>先 commit 无 buffer → configure → ack → attach ARGB</li>
+            <li>拖拽：指针按下后改 margin，持久化 per-output 位置</li>
+            <li>多显示器：每输出一个 surface；监听 wl_output 热插拔</li>
+          </ul>
+        </div>
+        <div class="card">
+          <ul class="clean">
+            <li>透明：ARGB + premultiplied alpha；关 CSD/阴影</li>
+            <li>模糊：<code>ext-background-effect-v1</code> 或 <code>org_kde_kwin_blur</code>；无协议则半透明</li>
+            <li>分数缩放：<code>wp_fractional_scale_v1</code> + <code>wp_viewporter</code></li>
+            <li>IME：Qt/GTK 原生最稳；自绘框架要测 fcitx5 光标跟随</li>
+            <li>帧回调：<code>wl_surface.frame</code> 驱动，不 busy loop</li>
+          </ul>
+        </div>
+      </div>
+      <div class="callout" style="margin-top:12px">
+        <b>GNOME 回退：</b>普通 xdg_toplevel + 无边框 + 半透明，让用户通过系统窗口菜单选 “Always on Top”；
+        或让歌词进程走 XWayland（<code>QT_QPA_PLATFORM=xcb</code>）用 <code>_NET_WM_STATE_ABOVE</code>。
+        不要依赖 <code>Qt::WindowStaysOnTopHint</code> 在 Wayland 生效。
+      </div>
+    </section>
+
+    <section id="arch">
+      <h2><span class="n">10</span>架构与数据</h2>
+      <p class="h2sub">引擎与 UI 解耦：崩溃隔离、可换前端、可做 CLI/守护进程。</p>
+      <div class="card" style="font-family:var(--mono);font-size:12.6px;color:var(--muted);white-space:pre;overflow:auto">
+┌────────────────────┐      Unix socket / JSON-RPC      ┌─────────────────────┐
+│  UI 进程            │ &lt;──────────────────────────────&gt; │  引擎进程 (core)     │
+│  Qt/QML 或 iced     │      事件流 + 请求/响应            │  ├─ 媒体库/扫描      │
+│  ├─ 主窗口          │      可选共享内存（频谱/波形）      │  ├─ 标签/封面        │
+│  ├─ 歌词浮窗        │                                   │  ├─ 歌词解析/匹配    │
+│  └─ 托盘/设置       │                                   │  ├─ 播放/队列        │
+└────────────────────┘                                   │  ├─ DSP              │
+                                                         │  └─ MPRIS/本地 API   │
+                                                         └──────────┬──────────┘
+                                                                    │
+                                                             ALSA / PipeWire
+      </div>
+      <div class="grid g3" style="margin-top:12px">
+        <div class="card"><h4>SQLite</h4><p>WAL + FTS5。中文用 trigram tokenizer 或 libsimple；额外存拼音全拼/首字母支持 <code>zjl</code> 搜“周杰伦”。</p></div>
+        <div class="card"><h4>扫描器</h4><p>并行读标签、每文件超时 + catch_unwind、size+mtime 增量、inotify debounce、封面缩略图 + palette + blurhash。</p></div>
+        <div class="card"><h4>线程</h4><p>音频回调（RT）、解码、扫描池、网络、DB 单写、UI。UI 对象只在主线程碰。</p></div>
+      </div>
+    </section>
+
+    <section id="risks">
+      <h2><span class="n">11</span>风险清单</h2>
+      <p class="h2sub">按“会直接毁掉体验”的程度排序。</p>
+      <div class="grid g2">
+        <div class="card">
+          <div class="risk"><div class="num">01</div><div class="body"><b>GNOME 没有 layer-shell</b><span>悬浮歌词无法原生置顶；必须普通窗口/XWayland 回退并在 UI 解释。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">02</div><div class="body"><b>Wayland 没有 xdg-shell 置顶</b><span>不要为普通窗口实现“置顶”；用 layer-shell 或合成器规则。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">03</div><div class="body"><b>中文 LRC 编码</b><span>GBK/UTF-16/无 BOM；不做启发式就会满屏乱码。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">04</div><div class="body"><b>ID3v2.3 伪 Latin-1</b><span>声明与内容不一致；需要“解码失败再猜”的兜底。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">05</div><div class="body"><b>gapless</b><span>rodio 有间隙；MP4/AAC 无现成 gapless；自建管线或接受交叉淡化。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">06</div><div class="body"><b>音频时钟 vs 系统时钟</b><span>歌词漂移的头号原因；必须用输出帧数。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">07</div><div class="body"><b>PipeWire 默认重采样</b><span>bit-perfect 要配置；44.1kHz 可能被拉到 48kHz。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">08</div><div class="body"><b>DSD</b><span>PipeWire 不原生；DoP 需 ALSA 独占；音量处理容易出错。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">09</div><div class="body"><b>文字排版抖动</b><span>逐字高亮时换行/字重变化导致布局跳动；固定行高 + 缓存 layout。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">10</div><div class="body"><b>CJK 断行/禁则</b><span>长句、标点、括号；QTextLayout 能帮一部分，仍要测。</span></div></div>
+        </div>
+        <div class="card">
+          <div class="risk"><div class="num">11</div><div class="body"><b>IME</b><span>自绘 UI 在 Wayland 下 fcitx5 光标跟随/预编辑是常见坑。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">12</div><div class="body"><b>全屏模糊功耗</b><span>每帧高斯模糊会烧 GPU/电；预生成模糊纹理。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">13</div><div class="body"><b>大曲库 / inotify 风暴</b><span>网络挂载、批量拷贝、重复事件；debounce + 增量。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">14</div><div class="body"><b>线程亲和</b><span>QML/GTK 对象只能在主线程碰；音频线程只发消息。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">15</div><div class="body"><b>FFmpeg 许可证 / 崩溃</b><span>子进程隔离；LGPL/GPL 合规；不要静态链 GPL 部分。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">16</div><div class="body"><b>歌词版权 / API ToS</b><span>在线源只做可选；不要随包分发歌词；尊重平台条款。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">17</div><div class="body"><b>多显示器 / 分数缩放</b><span>per-output surface、scale、位置持久化。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">18</div><div class="body"><b>托盘</b><span>GNOME 默认没有 StatusNotifierItem；不要当唯一入口。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">19</div><div class="body"><b>标签写入损坏</b><span>原地更新失败要回滚；保留未知帧；先备份/写临时文件。</span></div></div>
+          <div class="risk" style="margin-top:12px"><div class="num">20</div><div class="body"><b>主题性能</b><span>封面取色/模糊在扫描时做，不要切歌时卡 UI。</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap">
+      <h2><span class="n">12</span>实施路线</h2>
+      <p class="h2sub">按能力分层，不按时间估算。</p>
+      <div class="card">
+        <div class="phase"><h4>Phase 0 · 骨架与播放</h4><p>SQLite schema、扫描器、lofty/TagLib、封面提取、基础列表；Symphonia + cpal/ALSA；队列/seek/音量；MPRIS + 单实例。</p></div>
+        <div class="phase"><h4>Phase 1 · 歌词与浮窗</h4><p>LRC/增强 LRC、编码检测、统一模型；歌词条 + 全屏歌词；layer-shell 浮窗（透明/穿透/拖拽/锁定）；音频时钟同步与 offset。</p></div>
+        <div class="phase"><h4>Phase 2 · 曲库与视觉</h4><p>专辑/艺术家/流派/搜索（FTS5 + 拼音）；播放列表；封面网格；封面取色主题 + 预模糊背景；设置/托盘/快捷键/通知。</p></div>
+        <div class="phase"><h4>Phase 3 · 音质与格式</h4><p>EQ + AutoEQ、ReplayGain/EBU R128、crossfeed、限幅；gapless + crossfade；输出设备选择/热插拔；bit-perfect；FFmpeg 旁路（APE/DSD/WMA/HE-AAC/CUE）。</p></div>
+        <div class="phase"><h4>Phase 4 · 进阶</h4><p>QRC/YRC/KRC/TTML/Lyricify 全格式；LRCLIB/AMLL 在线歌词；翻译/背景人声/对唱；多主题/Shader/粒子；CLAP/LV2 插件；打包与性能优化。</p></div>
+      </div>
+    </section>
+
+    <section id="sources">
+      <h2><span class="n">13</span>参考资料</h2>
+      <p class="h2sub">完整内容见仓库 <code>docs/research-linux-music-player.md</code>。</p>
+      <div class="src">
+        <a href="https://github.com/chthollyphile/folia-major">Folia（Electron/React，AGPL-3.0）</a>
+        <a href="https://github.com/waylyrics/waylyrics">Waylyrics（Rust + GTK4）</a>
+        <a href="https://github.com/locez/kotonoha">kotonoha（Wayland 歌词浮窗）</a>
+        <a href="https://github.com/chiyuki0325/lyrica">lyrica（Rust + QML）</a>
+        <a href="https://github.com/fooyin/fooyin">fooyin（Qt6 播放器）</a>
+        <a href="https://github.com/pdeljanov/Symphonia">Symphonia</a>
+        <a href="https://github.com/Serial-ATA/lofty-rs">lofty</a>
+        <a href="https://github.com/RustAudio/cpal">cpal</a>
+        <a href="https://github.com/sdroege/ebur128">ebur128</a>
+        <a href="https://github.com/wmww/gtk4-layer-shell">gtk4-layer-shell</a>
+        <a href="https://github.com/KDE/layer-shell-qt">LayerShellQt</a>
+        <a href="https://wayland.app/protocols/wlr-layer-shell-unstable-v1">wlr-layer-shell 协议</a>
+        <a href="https://wayland.app/protocols/ext-background-effect-v1">ext-background-effect-v1</a>
+        <a href="https://github.com/WXRIW/Lyricify-App/blob/main/docs/Lyricify%204/Lyrics.md">Lyricify 歌词格式规范</a>
+        <a href="https://github.com/amll-dev/amll-ttml-db">AMLL TTML DB</a>
+        <a href="https://docs.rs/material-color-utilities">material-color-utilities</a>
+        <a href="https://github.com/RazrFalcon/color-thief-rs">color-thief-rs</a>
+        <a href="https://github.com/jaakkopasanen/AutoEq">AutoEQ</a>
+      </div>
+      <footer>
+        调研简报 · 生成于 2026-11-11 · 选型分数为工程判断，需结合实际曲库、合成器与团队熟悉度复核。
+      </footer>
+    </section>
+  </main>
+</div>
+<script>
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('#toc a'));
+    var map = {};
+    links.forEach(function(a){ map[a.getAttribute('href').slice(1)] = a; });
+    var obs = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        if(e.isIntersecting){
+          links.forEach(function(a){ a.classList.remove('active'); });
+          var a = map[e.target.id];
+          if(a) a.classList.add('active');
+        }
+      });
+    }, { rootMargin: '-20% 0px -70% 0px', threshold: 0 });
+    document.querySelectorAll('section[id]').forEach(function(s){ obs.observe(s); });
+  })();
+</script>
+</body>
+</html>

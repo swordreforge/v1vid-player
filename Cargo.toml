@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/v1vid-core", "crates/v1vid-ui", "crates/v1vid"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+v1vid-core = { path = "crates/v1vid-core" }
+v1vid-ui = { path = "crates/v1vid-ui" }

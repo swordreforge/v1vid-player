@@ -1,0 +1,22 @@
+[package]
+name = "v1vid-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chardetng = "1.0.0"
+crossbeam-channel = "0.5.17"
+dirs = "7.0.0"
+encoding_rs = "0.8.44"
+lofty = "0.24.0"
+pipewire = "0.10.1"
+rtrb = "0.4.1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+symphonia = { version = "0.6.1", features = ["all"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+walkdir = "2.5.0"

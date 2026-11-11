@@ -1,0 +1,120 @@
+# v1vid
+
+A local, lyrics-first music player for Wayland, written in Rust.
+
+Current state: **Phase 0 vertical slice**. It can scan a local library, read tags and
+sidecar LRC, play through PipeWire, show a main iced window, show a transparent
+layer-shell lyrics overlay, and be supervised by a tray icon.
+
+## Decisions locked so far
+
+- **Pure Rust**: no C++/Qt, no Java/Python in the product.
+- **UI**: iced 0.14 + `iced_exwlshell` 0.21.4 (the maintained successor of
+  `iced_layershell`; 0.19.1 currently fails to compile against the newest
+  `winit-core`).
+- **Audio output**: `pipewire` 0.10 directly, S16LE stereo at 48 kHz.
+- **Decode**: Symphonia 0.6 for common formats; exotic formats (APE/DSD/WMA) are a
+  later FFmpeg sidecar step.
+- **Tags**: lofty 0.24.
+- **Lyrics**: local LRC sidecar and embedded USLT/lyrics; encoding detection for
+  UTF-8/UTF-16/GBK/GB18030.
+- **Compositor target**: niri (wlr-layer-shell). GNOME fallback is not implemented yet.
+- **Process model**: one binary, multiple roles; the daemon owns the engine and tray,
+  and supervises `ui` / `lyrics` child processes.
+
+## Build
+
+```bash
+cargo build
+```
+
+System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), wayland-client, SQLite
+(via the bundled `rusqlite`).
+
+## Run
+
+```bash
+v1vid daemon     # start engine + tray + supervisor (default)
+v1vid ui         # main window (normally spawned by the daemon)
+v1vid lyrics     # desktop lyrics overlay (normally spawned by the daemon)
+v1vid ctl ...    # talk to the running daemon
+```
+
+`v1vid` with no argument is `daemon`. The daemon starts the UI and/or lyrics based on
+`~/.local/share/v1vid/state.json`; the tray menu toggles them. `all` is currently an
+alias for `daemon` (in-process UI is not wired yet).
+
+### CLI examples
+
+```bash
+v1vid ctl status
+v1vid ctl list
+v1vid ctl scan
+v1vid ctl play /path/to/song.flac
+v1vid ctl queue 0 /path/a.flac /path/b.flac
+v1vid ctl pause
+v1vid ctl resume
+v1vid ctl stop
+v1vid ctl next
+v1vid ctl prev
+v1vid ctl seek 42000
+v1vid ctl loop all
+v1vid ctl crossfade 3000
+v1vid ctl volume 0.6
+v1vid ctl lyric
+v1vid ctl ui on
+v1vid ctl lyrics on
+v1vid ctl quit
+```
+
+## Layout
+
+```
+crates/v1vid-core/   engine: DB, scanner, tags, LRC, player, PipeWire, IPC, supervisor
+crates/v1vid-ui/     iced main window + iced_exwlshell lyrics overlay
+crates/v1vid/        one binary: daemon / ui / lyrics / ctl
+```
+
+State and config:
+
+- `~/.local/share/v1vid/library.db` — SQLite library
+- `~/.local/share/v1vid/config.json` — music roots and volume
+- `~/.local/share/v1vid/state.json` — desired UI/lyrics state
+- `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
+- `~/.cache/v1vid/` — cache
+
+## Verified in Phase 0
+
+- MP3 and FLAC tag reading (lofty), duration/bitrate/sample rate/channels.
+- Library scan and IPC (`status`, `list`, `scan`).
+- Symphonia decode → stereo conversion → linear resample to 48 kHz → PipeWire stream
+  (`node.name=v1vid`, `Stream/Output/Audio`).
+- Play / pause / resume / stop, volume, seek, previous/next.
+- Queue playback, loop off/all/one, draggable progress slider.
+- Gapless playback: the next track is appended to the same ring without flushing.
+- Linear crossfade (0 / 2s / 5s via UI and CLI, arbitrary ms via `ctl crossfade`),
+  implemented by holding the outgoing tail and mixing it with the incoming head.
+- LRC sidecar parsing, encoding detection, `ctl lyric`.
+- iced main window with Chinese text, search box, track list, now playing, lyrics.
+- iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.
+- Tray `ksni` registration; supervisor spawns/kills UI and lyrics; clean `ctl quit`.
+
+## Known limitations / next steps
+
+- Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
+  shift or shorten the fade.
+- Manual next/previous is an immediate flush, not a crossfade.
+- Cover art extraction and cover-derived palette are not implemented.
+- Resampling is linear; replace with `rubato` or soxr.
+- MPRIS, media keys, tray menu refresh polish.
+- EQ / ReplayGain / crossfeed.
+- FTS5 + pinyin search; current search is `LIKE`.
+- APE/DSD/WMA/HE-AAC via FFmpeg sidecar; CUE virtual tracks.
+- QRC/YRC/KRC/TTML lyric formats.
+- GNOME/Mutter fallback for the lyrics overlay.
+- `all` in-process mode.
+- Multi-output/multi-monitor lyric surfaces.
+
+## License
+
+MIT.

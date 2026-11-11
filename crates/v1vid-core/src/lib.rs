@@ -1,0 +1,13 @@
+pub mod config;
+pub mod db;
+pub mod engine;
+pub mod error;
+pub mod ipc;
+pub mod lyrics;
+pub mod model;
+pub mod paths;
+pub mod player;
+pub mod scan;
+pub mod supervisor;
+
+pub use error::{Error, Result};
