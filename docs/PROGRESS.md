@@ -129,6 +129,7 @@ crates/
 - 左右平衡：UI 单滑条范围 ±200，映射到左右衰减 0..200；`d0=left`、`d1=right`（参考脚本的 L/R 注释是反的），写后回读；仅 stopped 状态允许
 - `depop` 命令实测写入后回读不变（固件 3.0.0 未生效），已从状态和设置界面移除
 - `docs/70-leteciel-dac.rules` 提供 `TAG+="uaccess"` 规则，安装后普通会话即可读取厂商状态
+- `packaging/v1vid.desktop` + `assets/v1vid-icon.png`（从 `cK.png` 截取上方方形区域并缩放到 512×512）；Noctalia 启动器只认系统安装，README 已把系统级 `/usr/local` 安装列为主路径
 - 浮动歌词底部锚定、透明、点击穿透
 - ksni 托盘只注册菜单；supervisor 按 state 拉起/关闭 `ui`/`lyrics`，不会后台拉起 `ctl`
 - `ctl quit` 干净退出
@@ -281,4 +282,5 @@ cargo build
 | 2026-11-11 | native DSD 独立硬件音量：ALSA PCM/Master mixer、`native_dsd`/`hardware_volume` 状态、UI 滑条与 `ctl hwvolume`；0 映射到 playback switch off |
 | 2026-11-11 | 顶部「播放 / 设备」标签页；设备页只读 LETECIEL USB 身份与厂商状态（`nusb`、0xA0–0xA4）、权限提示、`ctl dac` |
 | 2026-11-11 | DAC 硬件写入：filter/output/DAC class/HVC/LED，仅在 stopped 状态允许，写后回读；`ctl dac set`；新增左右平衡 UI ±200 / 衰减 0..200；无效 depop 已移除 |
+| 2026-11-11 | 增加 `v1vid.desktop` 和从 `cK.png` 截取的 512×512 应用图标 |
 | 2026-11-11 | 增加本进度文档 |

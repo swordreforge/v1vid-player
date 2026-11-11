@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=v1vid
+GenericName=Music Player
+Comment=Local music player with native DSD support
+Comment[zh_CN]=支持原生 DSD 的本地音乐播放器
+Exec=v1vid
+TryExec=v1vid
+Icon=v1vid
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;dsd;dsf;
+StartupNotify=true
