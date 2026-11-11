@@ -3,7 +3,7 @@
 最后更新：2026-11-11
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、封面取色主题、Opus、DSF/DSD256、可选 native DSD 已接入
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、封面取色主题、Opus、DSF/DSD256、可选 native DSD 已接入
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
@@ -33,6 +33,7 @@ crates/
 - `iced_exwlshell 0.21.4`（不要用 `iced_layershell 0.19.1`，其 `iced_exdevtools` 与新版 `winit-core` 不兼容）
 - `symphonia 0.6`
 - `rusty-opus 1.0.2`（纯 Rust Opus 解码）
+- `rubato 0.16.2`（流式 sinc 重采样）
 - `lofty 0.24`
 - `id3 1.17.3`（DSF 的 ID3v2 标签）
 - `pipewire 0.10.1`
@@ -72,7 +73,7 @@ crates/
 
 ### 3.3 播放
 
-- Symphonia 解码 → 双声道 → 线性重采样到 48 kHz → i16 → rtrb 环形缓冲 → PipeWire
+- Symphonia/Opus 解码 → 双声道 f32 → rubato 流式重采样到 48 kHz → f32 rtrb 环形缓冲 → PipeWire F32LE
 - PipeWire 节点保持 always-process，避免空闲挂起导致 flush 竞态
 - 播放 / 暂停 / 继续 / 停止 / 音量
 - seek（Symphonia `SeekMode::Accurate`）
@@ -157,7 +158,7 @@ cargo build
 
 当前结果：
 
-- `cargo test -p v1vid-core`：12 个测试通过
+- `cargo test -p v1vid-core`：14 个测试通过
   - LRC 基础/增强解析
   - GBK 编码识别
   - 交叉淡化混合
@@ -167,6 +168,7 @@ cargo build
   - 单张通用图片回退
   - DSD 低通 DC 增益、DSD64/128/256 抽取长度
   - DSF raw 读取的 bit-reverse/4 字节交错
+  - rubato 44.1k→48k、48k 直通
 - `v1vid-ui`：2 个调色测试（纯色封面取色、HSL 往返）
 - clippy 无警告，build 通过
 
@@ -180,13 +182,14 @@ cargo build
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
 - 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
+- DSP 基础：44.1k 单声道测试曲经 rubato 到 48k，PipeWire 流为 F32LE 48k 2ch，录音电平正常
 
 ## 6. 已知限制
 
 - 交叉淡化起点依赖曲目 duration 元数据；VBR/异常元数据可能让淡化提前或缩短
 - 手动上一首/下一首是立即 flush，不是交叉淡化
 - 封面缓存不会自动清理；取色只在内存计算，没有磁盘缓存/手动强调色覆盖
-- 重采样仍是线性插值，计划换 `rubato` 或 soxr
+- PCM 重采样已换 rubato；DSD→PCM 路径的最后一级仍是线性 176.4→48k
 - 扫描只 upsert，不删除已不存在的文件；无增量 mtime 优化
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
 - 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
@@ -199,7 +202,7 @@ cargo build
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：rubato 重采样、ReplayGain/EBU R128、EQ
+2. 音质：ReplayGain/EBU R128、EQ、限幅；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
 4. 系统集成：MPRIS、媒体键、托盘菜单完善
 5. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
@@ -214,4 +217,5 @@ cargo build
 | 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
 | 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
 | 2026-11-11 | 封面取色主题：主色提取、iced 动态主题、强调色标题/歌词、封面色面板 |
+| 2026-11-11 | DSP 基础：PCM 链改 f32、rubato 流式重采样、PipeWire F32LE、crossfade/tail 改 f32 |
 | 2026-11-11 | 增加本进度文档 |

@@ -8,6 +8,7 @@ pub mod lyrics;
 pub mod model;
 pub mod paths;
 pub mod player;
+pub mod resample;
 pub mod scan;
 pub mod supervisor;
 

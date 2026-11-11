@@ -32,6 +32,7 @@ use symphonia::core::units::Time;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::error::{Error, Result};
 use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
+use crate::resample::StreamResampler;
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
@@ -72,7 +73,7 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Result<Self> {
-        let (producer, consumer) = RingBuffer::<i16>::new(RING_SAMPLES);
+        let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let (tx, rx) = unbounded();
 
         let state = Arc::new(Mutex::new(PlayerState {
@@ -537,7 +538,7 @@ impl Shared {
 }
 
 enum Flow {
-    Done { tail: Vec<i16> },
+    Done { tail: Vec<f32> },
     NextTrack,
     PreviousTrack,
     Load(Box<Track>),
@@ -548,7 +549,7 @@ enum Flow {
 
 struct Pending {
     track: Track,
-    tail: Vec<i16>,
+    tail: Vec<f32>,
     auto: bool,
 }
 
@@ -634,7 +635,7 @@ impl QueueState {
     }
 }
 
-fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<i16>, shared: Shared) {
+fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<f32>, shared: Shared) {
     let mut queue = QueueState::default();
     let mut pending: Option<Pending> = None;
 
@@ -800,17 +801,17 @@ struct PlaybackContext<'a> {
     fade_start_frame: usize,
     hold_enabled: bool,
     decoded_frames: usize,
-    tail_hold: Vec<i16>,
+    tail_hold: Vec<f32>,
     started: bool,
 }
 
 fn play_file(
     track: &Track,
-    producer: &mut Producer<i16>,
+    producer: &mut Producer<f32>,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
     auto: bool,
-    incoming_tail: Vec<i16>,
+    incoming_tail: Vec<f32>,
 ) -> Result<Flow> {
     if Path::new(&track.path)
         .extension()
@@ -933,6 +934,14 @@ fn play_file(
         }
 
         let Some(decoded) = reader.next_audio()? else {
+            let tail_pcm = reader.finish_audio();
+            if !tail_pcm.is_empty()
+                && let Some(flow) =
+                    process_pcm(&tail_pcm, &mut ctx, producer, &mut reader, rx, shared)?
+            {
+                return Ok(flow);
+            }
+
             tracing::debug!(
                 "done title={} decoded_frames={} tail_frames={}",
                 track.title,
@@ -944,11 +953,14 @@ fn play_file(
             });
         };
 
-        let stereo = to_stereo(&decoded.samples, decoded.channels);
-        let resampled = resample_stereo(&stereo, decoded.rate, SAMPLE_RATE);
-        let pcm = to_i16(&resampled);
-
-        if let Some(flow) = process_pcm(&pcm, &mut ctx, producer, &mut reader, rx, shared)? {
+        if let Some(flow) = process_pcm(
+            &decoded.samples,
+            &mut ctx,
+            producer,
+            &mut reader,
+            rx,
+            shared,
+        )? {
             return Ok(flow);
         }
     }
@@ -1833,9 +1845,9 @@ fn channel_id(name: &str) -> Option<u32> {
 }
 
 fn process_pcm(
-    pcm: &[i16],
+    pcm: &[f32],
     ctx: &mut PlaybackContext<'_>,
-    producer: &mut Producer<i16>,
+    producer: &mut Producer<f32>,
     reader: &mut Reader,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
@@ -1920,8 +1932,8 @@ enum PushOutcome {
 }
 
 fn push_pcm(
-    producer: &mut Producer<i16>,
-    pcm: &[i16],
+    producer: &mut Producer<f32>,
+    pcm: &[f32],
     reader: &mut Reader,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
@@ -1972,17 +1984,16 @@ fn push_pcm(
     Ok(PushOutcome::Complete)
 }
 
-fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<i16>, Vec<i16>)> {
+fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<f32>, Vec<f32>)> {
     let mut all = Vec::new();
 
     while all.len() / 2 < frames_wanted {
         let Some(decoded) = reader.next_audio()? else {
+            all.extend_from_slice(&reader.finish_audio());
             break;
         };
 
-        let stereo = to_stereo(&decoded.samples, decoded.channels);
-        let resampled = resample_stereo(&stereo, decoded.rate, SAMPLE_RATE);
-        all.extend_from_slice(&to_i16(&resampled));
+        all.extend_from_slice(&decoded.samples);
     }
 
     let split = (frames_wanted * 2).min(all.len());
@@ -1990,7 +2001,7 @@ fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<i16>, V
     Ok((all, remainder))
 }
 
-fn crossfade_mix(outgoing: &[i16], incoming: &[i16]) -> Vec<i16> {
+fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
     let frames = (outgoing.len() / 2).min(incoming.len() / 2);
 
     if frames == 0 {
@@ -2005,9 +2016,9 @@ fn crossfade_mix(outgoing: &[i16], incoming: &[i16]) -> Vec<i16> {
         let gain_in = position;
 
         for channel in 0..2 {
-            let a = outgoing[frame * 2 + channel] as f32 * gain_out;
-            let b = incoming[frame * 2 + channel] as f32 * gain_in;
-            mixed.push((a + b).clamp(-32768.0, 32767.0) as i16);
+            let a = outgoing[frame * 2 + channel] * gain_out;
+            let b = incoming[frame * 2 + channel] * gain_in;
+            mixed.push((a + b).clamp(-1.0, 1.0));
         }
     }
 
@@ -2018,12 +2029,12 @@ fn crossfade_mix(outgoing: &[i16], incoming: &[i16]) -> Vec<i16> {
     mixed
 }
 
-fn pending_frames(producer: &Producer<i16>) -> u64 {
+fn pending_frames(producer: &Producer<f32>) -> u64 {
     let used = RING_SAMPLES.saturating_sub(producer.slots());
     (used / CHANNELS) as u64
 }
 
-fn push_blocking(producer: &mut Producer<i16>, pcm: &[i16]) {
+fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32]) {
     for &sample in pcm {
         let mut sample = sample;
 
@@ -2052,8 +2063,9 @@ enum Reader {
         format: Box<dyn FormatReader>,
         decoder: Decoder,
         track_id: u32,
+        resampler: Option<StreamResampler>,
     },
-    Dsf(Box<DsfReader>),
+    Dsf(Box<DsfReader>, Option<StreamResampler>),
 }
 
 enum Decoder {
@@ -2071,7 +2083,7 @@ impl Reader {
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
         {
-            return Ok(Self::Dsf(Box::new(DsfReader::open(path)?)));
+            return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), None));
         }
 
         let file = std::fs::File::open(path)?;
@@ -2127,6 +2139,7 @@ impl Reader {
             format,
             decoder,
             track_id,
+            resampler: None,
         })
     }
 
@@ -2136,6 +2149,7 @@ impl Reader {
                 format,
                 decoder,
                 track_id,
+                resampler,
             } => loop {
                 let Some(packet) = format
                     .next_packet()
@@ -2149,19 +2163,33 @@ impl Reader {
                 }
 
                 if let Some(decoded) = decoder.decode(&packet)? {
-                    return Ok(Some(decoded));
+                    return Ok(Some(resample_decoded(decoded, resampler)));
                 }
             },
-            Self::Dsf(reader) => {
+            Self::Dsf(reader, resampler) => {
                 let rate = reader.output_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| DecodedAudio {
-                    samples,
-                    rate,
-                    channels,
+                Ok(reader.next_pcm()?.map(|samples| {
+                    resample_decoded(
+                        DecodedAudio {
+                            samples,
+                            rate,
+                            channels,
+                        },
+                        resampler,
+                    )
                 }))
             }
+        }
+    }
+
+    fn finish_audio(&mut self) -> Vec<f32> {
+        match self {
+            Self::Symphonia { resampler, .. } | Self::Dsf(_, resampler) => resampler
+                .take()
+                .map(|mut resampler| resampler.finish())
+                .unwrap_or_default(),
         }
     }
 
@@ -2171,6 +2199,7 @@ impl Reader {
                 format,
                 decoder,
                 track_id,
+                resampler,
             } => {
                 format
                     .seek(
@@ -2182,9 +2211,14 @@ impl Reader {
                     )
                     .map_err(|error| Error::Audio(format!("seek: {error}")))?;
 
+                *resampler = None;
                 decoder.reset()
             }
-            Self::Dsf(reader) => reader.seek(position_ms),
+            Self::Dsf(reader, resampler) => {
+                reader.seek(position_ms)?;
+                *resampler = None;
+                Ok(())
+            }
         }
     }
 }
@@ -2259,6 +2293,36 @@ fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
         .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
 }
 
+fn resample_decoded(
+    decoded: DecodedAudio,
+    resampler: &mut Option<StreamResampler>,
+) -> DecodedAudio {
+    let stereo = to_stereo(&decoded.samples, decoded.channels);
+
+    if decoded.rate == SAMPLE_RATE {
+        return DecodedAudio {
+            samples: stereo,
+            rate: SAMPLE_RATE,
+            channels: 2,
+        };
+    }
+
+    if resampler.is_none() {
+        *resampler = Some(StreamResampler::new(decoded.rate));
+    }
+
+    let samples = resampler
+        .as_mut()
+        .map(|resampler| resampler.push(&stereo))
+        .unwrap_or(stereo);
+
+    DecodedAudio {
+        samples,
+        rate: SAMPLE_RATE,
+        channels: 2,
+    }
+}
+
 fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     match channels {
         0 => Vec::new(),
@@ -2274,63 +2338,8 @@ fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     }
 }
 
-fn resample_stereo(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == 0 || to == 0 || from == to || input.is_empty() {
-        return input.to_vec();
-    }
-
-    let frames = input.len() / 2;
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
-
-    for frame in input.as_chunks::<2>().0 {
-        left.push(frame[0]);
-        right.push(frame[1]);
-    }
-
-    let left = resample_mono(&left, from, to);
-    let right = resample_mono(&right, from, to);
-    let frames = left.len().min(right.len());
-    let mut output = Vec::with_capacity(frames * 2);
-
-    for index in 0..frames {
-        output.push(left[index]);
-        output.push(right[index]);
-    }
-
-    output
-}
-
-fn resample_mono(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-
-    let ratio = to as f64 / from as f64;
-    let output_len = ((input.len() as f64) * ratio).round().max(1.0) as usize;
-    let mut output = Vec::with_capacity(output_len);
-
-    for index in 0..output_len {
-        let position = index as f64 / ratio;
-        let left = position.floor() as usize;
-        let fraction = position - left as f64;
-        let a = input.get(left).copied().unwrap_or(0.0);
-        let b = input.get(left + 1).copied().unwrap_or(a);
-        output.push(a + (b - a) * fraction as f32);
-    }
-
-    output
-}
-
-fn to_i16(samples: &[f32]) -> Vec<i16> {
-    samples
-        .iter()
-        .map(|&sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-        .collect()
-}
-
 struct OutputData {
-    consumer: rtrb::Consumer<i16>,
+    consumer: rtrb::Consumer<f32>,
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
     position: Arc<AtomicU64>,
@@ -2349,7 +2358,7 @@ struct AudioControl {
     pcm_connected: Arc<AtomicBool>,
 }
 
-fn run_audio(consumer: rtrb::Consumer<i16>, control: AudioControl) -> Result<()> {
+fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
     let AudioControl {
         paused,
         volume,
@@ -2408,7 +2417,7 @@ fn run_audio(consumer: rtrb::Consumer<i16>, control: AudioControl) -> Result<()>
             }
 
             let output = &mut datas[0];
-            let stride = std::mem::size_of::<i16>() * CHANNELS;
+            let stride = std::mem::size_of::<f32>() * CHANNELS;
 
             if process_native.load(Ordering::Relaxed) {
                 let length = output.data().map(|data| data.len()).unwrap_or(0);
@@ -2440,13 +2449,13 @@ fn run_audio(consumer: rtrb::Consumer<i16>, control: AudioControl) -> Result<()>
                 for frame in 0..frames {
                     for channel in 0..CHANNELS {
                         let sample = if paused {
-                            0
+                            0.0
                         } else {
-                            data.consumer.pop().unwrap_or(0)
+                            data.consumer.pop().unwrap_or(0.0)
                         };
-                        let value = (sample as f32 * gain).clamp(-32768.0, 32767.0) as i16;
-                        let offset = frame * stride + channel * std::mem::size_of::<i16>();
-                        slice[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+                        let value = (sample * gain).clamp(-1.0, 1.0);
+                        let offset = frame * stride + channel * std::mem::size_of::<f32>();
+                        slice[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
                     }
                 }
             }
@@ -2464,7 +2473,7 @@ fn run_audio(consumer: rtrb::Consumer<i16>, control: AudioControl) -> Result<()>
         .map_err(|error| Error::Audio(format!("listener: {error}")))?;
 
     let mut audio_info = spa::param::audio::AudioInfoRaw::new();
-    audio_info.set_format(spa::param::audio::AudioFormat::S16LE);
+    audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
     audio_info.set_rate(SAMPLE_RATE);
     audio_info.set_channels(CHANNELS as u32);
 
@@ -2557,20 +2566,20 @@ mod tests {
 
     #[test]
     fn crossfade_mix_ramps_between_tracks() {
-        let outgoing = vec![1000i16; 200];
-        let incoming = vec![2000i16; 200];
+        let outgoing = vec![0.2f32; 200];
+        let incoming = vec![0.8f32; 200];
         let mixed = crossfade_mix(&outgoing, &incoming);
 
         assert_eq!(mixed.len(), 200);
-        assert!(mixed[0] >= 1000 && mixed[0] <= 1030);
-        assert!(mixed[mixed.len() - 1] >= 1980 && mixed[mixed.len() - 1] <= 2000);
-        assert!(mixed[100] > 1000 && mixed[100] < 2000);
+        assert!(mixed[0] >= 0.2 && mixed[0] <= 0.21);
+        assert!(mixed[mixed.len() - 1] >= 0.79 && mixed[mixed.len() - 1] <= 0.8);
+        assert!(mixed[100] > 0.2 && mixed[100] < 0.8);
     }
 
     #[test]
     fn crossfade_mix_keeps_remaining_incoming() {
-        let outgoing = vec![1000i16; 100];
-        let incoming = vec![2000i16; 200];
+        let outgoing = vec![0.2f32; 100];
+        let incoming = vec![0.8f32; 200];
         let mixed = crossfade_mix(&outgoing, &incoming);
 
         assert_eq!(mixed.len(), 200);

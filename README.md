@@ -12,7 +12,7 @@ layer-shell lyrics overlay, and be supervised by a tray icon.
 - **UI**: iced 0.14 + `iced_exwlshell` 0.21.4 (the maintained successor of
   `iced_layershell`; 0.19.1 currently fails to compile against the newest
   `winit-core`).
-- **Audio output**: `pipewire` 0.10 directly, S16LE stereo at 48 kHz.
+- **Audio output**: `pipewire` 0.10 directly, f32 stereo at 48 kHz.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM
   converter. APE/WMA/HE-AAC remain later work.
@@ -111,8 +111,8 @@ State and config:
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
   `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
   profile and default sink are restored when playback ends.
-- Symphonia decode → stereo conversion → linear resample to 48 kHz → PipeWire stream
-  (`node.name=v1vid`, `Stream/Output/Audio`).
+- Symphonia/Opus decode → stereo f32 → rubato resampler to 48 kHz → f32 ring →
+  PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -130,7 +130,8 @@ State and config:
 - Manual next/previous is an immediate flush, not a crossfade.
 - Cover palette is computed in memory per cover; there is no disk cache or manual
   accent/contrast override yet.
-- Resampling is linear; replace with `rubato` or soxr.
+- PCM resampling uses rubato; the DSD→PCM path still uses its final linear
+  176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
 - EQ / ReplayGain / crossfeed.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
