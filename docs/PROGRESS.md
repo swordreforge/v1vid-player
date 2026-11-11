@@ -36,6 +36,8 @@ crates/
 - `rusty-opus 1.0.2`（纯 Rust Opus 解码）
 - `fdk-aac-rs 0.1`（纯 Rust FDK-AAC 移植；AAC-LC/HE-AAC/xHE-AAC，需遵守上游许可证/专利条款）
 - `rubato 0.16.2`（流式 sinc 重采样）
+- `alsa 0.9.1`（native DSD 的硬件音量 mixer）
+- `nusb 0.2`（LETECIEL USB DAC 只读状态查询；纯 Rust）
 - `lofty 0.24`
 - `id3 1.17.3`（DSF 的 ID3v2 标签）
 - `pipewire 0.10.1`
@@ -98,6 +100,8 @@ crates/
   - 创建 `v1vid-dsd` DSD_U32_BE 流并手动 link 到 sink DSD 端口；DSF 块做 LSB→MSB bit-reverse + 4 字节/声道交错
   - 播完/停止后恢复原 card profile 和默认 sink，PCM stream 自动重连
   - native 是独占模式：无 PCM 混音、无交叉淡化、软件音量不生效
+  - native 激活时 UI 额外显示「DSD 硬件音量」滑条，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时显示不可用，改用 DAC 旋钮
+  - 硬件音量 0 会关闭 mixer 的 playback switch（真正 mute）；若 card 没有 pswitch，则只能到最小 dB（MAGIVANT 为 −63.5 dB）
 
 ### 3.5 Gapless 与交叉淡化
 
@@ -118,7 +122,12 @@ crates/
 - `ctl lyric` 获取当前歌词
 - iced 主窗口：搜索、曲库列表、正在播放、封面、歌词、进度条、播放控制
 - 点击列表行即选择并播放；外部 `ctl` 切歌后，500ms 轮询会回写列表选中项
-- 控制行提供 EQ / ReplayGain / crossfeed 开关；浮动歌词底部锚定、透明、点击穿透
+- 控制行提供 EQ / ReplayGain / crossfeed 开关；PCM 音量与 native DSD 硬件音量分开显示
+- 顶部「播放 / 设备」简洁标签页；设备页展示 LETECIEL 小尾巴的 USB 身份、固件、采样率、filter、output、DAC class、HVC、LED、depop、厂商音量/balance
+- 设备页通过 `nusb` 走厂商控制帧 `C1 A7 <cmd> ... checksum`（0xA0–0xA4 查询）；无 udev 权限时仍显示 USB 身份并提示 `USB 权限受限`
+- 硬件设置写入 filter/output/DAC class/HVC/LED/depop：仅在播放状态为 stopped 时允许，写后立即回读；厂商音量和 balance 暂不写入，避免与 ALSA/DSD 音量条冲突
+- `docs/70-leteciel-dac.rules` 提供 `TAG+="uaccess"` 规则，安装后普通会话即可读取厂商状态
+- 浮动歌词底部锚定、透明、点击穿透
 - ksni 托盘只注册菜单；supervisor 按 state 拉起/关闭 `ui`/`lyrics`，不会后台拉起 `ctl`
 - `ctl quit` 干净退出
 
@@ -149,6 +158,9 @@ cargo build
 ./target/debug/v1vid ctl replaygain track   # off / track / album
 ./target/debug/v1vid ctl replaygain target -18
 ./target/debug/v1vid ctl analyze      # status / force
+./target/debug/v1vid ctl hwvolume 0.6  # native DSD 硬件音量
+./target/debug/v1vid ctl dac            # 小尾巴状态
+./target/debug/v1vid ctl dac set filter 4  # 停止播放后写 hardware setting
 ./target/debug/v1vid ctl lyric
 ./target/debug/v1vid ctl ui on
 ./target/debug/v1vid ctl quit
@@ -199,6 +211,10 @@ cargo build
 - xHE-AAC：实际 `mp4a.40.42` M4A（exhale 编码）通过 Symphonia MP4 demux + `fdk-aac-rs` 解码播放正常；AAC-LC/HE-AAC 走同一 FDK 路径
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
+- native DSD 硬件音量：DSD 激活时状态返回 `native_dsd=true` / `hardware_volume=0.299`，UI 显示独立滑条；`ctl hwvolume 0.35` 将 ALSA `PCM` 从 30% 改到 35%，再恢复 30% 验证通过；`ctl hwvolume 0` 将 `PCM` 置 0% 并显示 `[off]`，确认是 switch mute 而非仅最小音量
+- 设备页（安装 udev 前）：`ctl dac` 返回 `detected=true`、`2fc6:f13b`、`LETECIEL MAGIVANT` 和 `permission=false`；UI「设备」标签页显示基础信息与权限提示，验证了无权限降级路径；厂商控制帧校验/音量档位有单测覆盖
+- udev：`docs/70-leteciel-dac.rules` 已安装；`ctl dac` 可读出固件 `3.0.0`、filter `NOS`、output `High`、DAC class `Class AB`、HVC `开`、depop `关`，LED 状态也可读
+- DAC 写入：停止状态下把 filter/output/dac_class/hvc/led/depop 逐项写回当前相同值，全部成功并回读一致；另把 filter 从 NOS 写到 Slow/相位补偿再恢复 NOS，两次回读一致；播放中调用 `ctl dac set filter 4` 被拒绝，提示先停止播放
 - 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
 - DSP 基础：44.1k 单声道测试曲经 rubato 到 48k，PipeWire 流为 F32LE 48k 2ch，录音电平正常
 - EQ：10 段 RBJ peaking + preamp + −1 dBFS 软限幅；`ctl eq on/off/import`、config 持久化、native DSD 旁路；用 Leteciel MIRA L/R 平均 + JM-1 target 生成内置 preset
@@ -220,8 +236,11 @@ cargo build
 - Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA 仍未支持
 - AAC 解码使用 `fdk-aac-rs`（FDK-AAC 纯 Rust 移植），需遵守其上游许可证/专利条款
 - DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
-- native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效（用 DAC 硬件音量）
+- native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效；硬件音量条依赖 card 的 ALSA `PCM`/`Master` mixer，card 不暴露 mixer 时只能用 DAC 旋钮；无 playback switch 的 mixer 在 0 时只是最小 dB，不是真正静音
 - DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
+- 设备页仅识别 LETECIEL `2fc6:f13a/f13b`；硬件写入只开放 filter/output/DAC class/HVC/LED/depop，且只在 stopped 状态允许；厂商 volume/balance 和 UAC2 Bass/Mid 未开放（后者 detach `snd-usb-audio` 会中断播放）
+- 设备页的厂商状态/写入依赖 `/dev/bus/usb` 权限；未安装 `docs/70-leteciel-dac.rules` 时只显示 USB 身份和权限提示
+- 硬件写入没有额外确认弹窗；依赖“必须停止播放”作为防误触门槛，output High 和 DAC class 切换仍可能明显改变声音
 - MPRIS、媒体键未做
 - Crossfeed 是简化延迟/低通设计，不是完整 bs2b；native DSD 旁路
 - EQ 仅作用于 PCM 路径；native DSD 自动旁路。UI 目前只有开关，逐段编辑和 preset 选择器未做，导入用 `ctl eq import`
@@ -254,4 +273,7 @@ cargo build
 | 2026-11-11 | R128 收尾：后台分析/状态轮询、专辑 block 合并、target −18/−23 可配置 |
 | 2026-11-11 | Crossfeed：延迟/低通对侧混合、off/weak/strong、UI/CLI/config |
 | 2026-11-11 | xHE-AAC：Symphonia MP4 demux + fdk-aac-rs 解码、M4A 播放；列表点击即播放/状态回写选中项 |
+| 2026-11-11 | native DSD 独立硬件音量：ALSA PCM/Master mixer、`native_dsd`/`hardware_volume` 状态、UI 滑条与 `ctl hwvolume`；0 映射到 playback switch off |
+| 2026-11-11 | 顶部「播放 / 设备」标签页；设备页只读 LETECIEL USB 身份与厂商状态（`nusb`、0xA0–0xA4）、权限提示、`ctl dac` |
+| 2026-11-11 | DAC 硬件写入：filter/output/DAC class/HVC/LED/depop，仅在 stopped 状态允许，写后回读；`ctl dac set`；volume/balance 保持只读 |
 | 2026-11-11 | 增加本进度文档 |

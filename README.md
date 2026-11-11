@@ -33,8 +33,14 @@ layer-shell lyrics overlay, and be supervised by a tray icon.
 cargo build
 ```
 
-System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), wayland-client, SQLite
-(via the bundled `rusqlite`).
+System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
+wayland-client, SQLite (via the bundled `rusqlite`).
+
+The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
+writes for filter/output/DAC class/HVC/LED/depop. Install `docs/70-leteciel-dac.rules`
+(copy it to `/etc/udev/rules.d/`, then reload udev) to allow the active session to
+read firmware/filter/output/DAC-class state without root; without it the page still
+shows USB identity and reports `USB 权限受限`.
 
 ## Run
 
@@ -53,6 +59,8 @@ alias for `daemon` (in-process UI is not wired yet).
 
 ```bash
 v1vid ctl status
+v1vid ctl dac            # read-only LETECIEL USB DAC status
+v1vid ctl dac set filter 4   # stop playback first; filter 0..4
 v1vid ctl list
 v1vid ctl scan
 v1vid ctl play /path/to/song.flac
@@ -75,6 +83,7 @@ v1vid ctl analyze          # background EBU R128 scan
 v1vid ctl analyze status   # progress/status
 v1vid ctl analyze force    # re-analyze everything
 v1vid ctl volume 0.6
+v1vid ctl hwvolume 0.6   # native DSD hardware volume (ALSA PCM/Master mixer)
 v1vid ctl lyric
 v1vid ctl ui on
 v1vid ctl lyrics on
@@ -121,7 +130,10 @@ State and config:
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
   `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
-  profile and default sink are restored when playback ends.
+  profile and default sink are restored when playback ends. Because software volume is
+  bypassed in native mode, the UI shows a separate **DSD hardware volume** slider that
+  controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works); position 0
+  turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
 - Symphonia/Opus decode → stereo f32 → rubato resampler to 48 kHz → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
 - 10-band parametric EQ on the 48 kHz PCM path: RBJ peaking biquads, preamp, and a
@@ -139,6 +151,12 @@ State and config:
 - Headphone crossfeed (`off`/`weak`/`strong`): delayed, low-passed opposite-channel
   bleed with slight direct-gain compensation, applied after EQ and before volume.
   Native DSD bypasses it; the default is off.
+- Steam-style `播放` / `设备` tabs. The `设备` tab shows USB identity, firmware,
+  sample rate, filter, output, DAC class, HVC, LED, depop, vendor volume and
+  balance when a LETECIEL DAC is detected. Hardware writes for filter / output /
+  DAC class / HVC / LED / depop are allowed only while playback is stopped and
+  are read back immediately; vendor volume and balance remain read-only to avoid
+  fighting the ALSA/DSD volume control.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -168,9 +186,12 @@ State and config:
 - EQ is PCM-only: native DSD bypasses it. The UI only toggles the preset; per-band
   editing and a preset picker are not implemented yet, so use `ctl eq import` for now.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
-  exclusive: no PCM mixing, no crossfade, and software volume is not applied (use the
-  DAC hardware volume). It relies on PipeWire/WirePlumber accepting `PortConfig`
-  passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls back to PCM in `auto`.
+  exclusive: no PCM mixing, no crossfade, and software volume is not applied. The UI
+  exposes a separate DSD hardware-volume slider backed by the card's ALSA `PCM`/`Master`
+  mixer; use the DAC knob if the card exposes no mixer. If the mixer has no playback
+  switch, position 0 can only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
+  accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
+  back to PCM in `auto`.
 - DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
   profile so debug playback keeps up.
 - AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream

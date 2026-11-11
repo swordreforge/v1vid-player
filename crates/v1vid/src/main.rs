@@ -131,6 +131,20 @@ fn ctl() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "dac" && second == Some("set") {
+        let field = args
+            .get(2)
+            .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac set <field> <value>"))?;
+        let value = args
+            .get(3)
+            .and_then(|value| value.parse::<u8>().ok())
+            .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac set <field> <value>"))?;
+        let result = ipc::request("dac.set", json!({ "field": field, "value": value }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
     if command == "lyric" {
         let state = ipc::request("player.state", json!({}))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -242,6 +256,7 @@ fn ctl() -> anyhow::Result<()> {
 
     let (method, params) = match (command, second) {
         ("status", _) => ("player.state", json!({})),
+        ("dac", _) => ("dac.status", json!({})),
         ("list", _) => ("library.list", json!({})),
         ("scan", _) => ("library.scan", json!({})),
         ("roots", _) => ("library.roots", json!({})),
@@ -267,9 +282,13 @@ fn ctl() -> anyhow::Result<()> {
             "player.volume",
             json!({ "volume": value.parse::<f32>().unwrap_or(0.7) }),
         ),
+        ("hwvolume", Some(value)) => (
+            "player.hardware_volume",
+            json!({ "volume": value.parse::<f32>().unwrap_or(0.0) }),
+        ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

@@ -195,6 +195,10 @@ pub struct PlayerState {
     #[serde(default)]
     pub dsd_mode: DsdMode,
     #[serde(default)]
+    pub native_dsd: bool,
+    #[serde(default)]
+    pub hardware_volume: Option<f32>,
+    #[serde(default)]
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_preset: String,

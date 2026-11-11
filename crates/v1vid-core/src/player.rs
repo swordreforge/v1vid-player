@@ -35,6 +35,7 @@ use crate::crossfeed::Crossfeed;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
+use crate::hardware_volume::HardwareVolume;
 use crate::loudness::{EbuR128, LoudnessAnalysis};
 use crate::model::{
     CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
@@ -81,6 +82,8 @@ pub struct Player {
     replaygain_target_lufs: Arc<AtomicU32>,
     crossfeed: Arc<AtomicU8>,
     eq: Arc<EqControl>,
+    native_active: Arc<AtomicBool>,
+    hardware: Arc<Mutex<Option<HardwareVolume>>>,
 }
 
 impl Player {
@@ -110,6 +113,7 @@ impl Player {
             Arc::new(AtomicU32::new(replaygain::R128_TARGET_LUFS.to_bits()));
         let crossfeed = Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8()));
         let native_active = Arc::new(AtomicBool::new(false));
+        let hardware = Arc::new(Mutex::new(None));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
 
@@ -131,6 +135,7 @@ impl Player {
             replaygain_mode: replaygain_mode.clone(),
             replaygain_target_lufs: replaygain_target_lufs.clone(),
             native_active: native_active.clone(),
+            hardware: hardware.clone(),
             pcm_connected: pcm_connected.clone(),
         };
 
@@ -186,6 +191,8 @@ impl Player {
             replaygain_target_lufs,
             crossfeed,
             eq,
+            native_active,
+            hardware,
         })
     }
 
@@ -249,6 +256,15 @@ impl Player {
         state.replaygain_target_lufs =
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
+        state.native_dsd = self.native_active.load(Ordering::Relaxed);
+        state.hardware_volume = if state.native_dsd {
+            self.hardware
+                .lock()
+                .ok()
+                .and_then(|hardware| hardware.as_ref().and_then(HardwareVolume::read))
+        } else {
+            None
+        };
         state
     }
 
@@ -406,6 +422,23 @@ impl Player {
         self.send(PlayerCommand::SetVolume(volume))
     }
 
+    pub fn set_hardware_volume(&self, volume: f32) -> Result<()> {
+        let volume = volume.clamp(0.0, 1.0);
+        let hardware = self
+            .hardware
+            .lock()
+            .map_err(|_| Error::Audio("hardware mixer state poisoned".into()))?
+            .clone()
+            .ok_or_else(|| Error::Audio("native DSD hardware volume unavailable".into()))?;
+        hardware.set(volume)?;
+
+        if let Ok(mut state) = self.state.lock() {
+            state.hardware_volume = Some(volume);
+        }
+
+        Ok(())
+    }
+
     fn send(&self, command: PlayerCommand) -> Result<()> {
         self.tx
             .send(command)
@@ -438,6 +471,7 @@ struct Shared {
     replaygain_mode: Arc<AtomicU8>,
     replaygain_target_lufs: Arc<AtomicU32>,
     native_active: Arc<AtomicBool>,
+    hardware: Arc<Mutex<Option<HardwareVolume>>>,
     pcm_connected: Arc<AtomicBool>,
 }
 
@@ -558,6 +592,18 @@ impl Shared {
         self.volume.store(volume.to_bits(), Ordering::Relaxed);
         if let Ok(mut state) = self.state.lock() {
             state.volume = volume;
+        }
+    }
+
+    fn set_hardware(&self, hardware: Option<HardwareVolume>) {
+        let volume = hardware.as_ref().and_then(HardwareVolume::read);
+
+        if let Ok(mut slot) = self.hardware.lock() {
+            *slot = hardware;
+        }
+
+        if let Ok(mut state) = self.state.lock() {
+            state.hardware_volume = volume;
         }
     }
 
@@ -1068,11 +1114,19 @@ fn play_file(
 
 struct NativeAudioGuard {
     active: Arc<AtomicBool>,
+    hardware: Arc<Mutex<Option<HardwareVolume>>>,
+    state: Arc<Mutex<PlayerState>>,
 }
 
 impl Drop for NativeAudioGuard {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
+        if let Ok(mut hardware) = self.hardware.lock() {
+            *hardware = None;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.hardware_volume = None;
+        }
     }
 }
 
@@ -1082,6 +1136,7 @@ struct NativeSetup {
     positions: Vec<u32>,
     card_restore: Option<(String, String)>,
     previous_sink: Option<String>,
+    hardware: Option<HardwareVolume>,
 }
 
 impl Drop for NativeSetup {
@@ -1146,6 +1201,8 @@ fn play_native_dsd(
 
     let audio_guard = NativeAudioGuard {
         active: shared.native_active.clone(),
+        hardware: shared.hardware.clone(),
+        state: shared.state.clone(),
     };
     audio_guard.active.store(true, Ordering::Release);
 
@@ -1176,6 +1233,7 @@ fn play_native_dsd(
         }
     };
 
+    shared.set_hardware(setup.hardware.clone());
     let outcome = native_play(track, path, &header, setup, rx, shared);
     match outcome {
         Ok(Some(flow)) => Ok(Some(flow)),
@@ -1557,7 +1615,7 @@ fn native_tick(state: &mut NativeDsdState, mainloop: &pw::main_loop::MainLoopRc)
 fn native_setup(header: &DsfHeader) -> Result<NativeSetup> {
     let rate = header.sample_rate / 8;
     let (current_sink, _) = find_dsd_sink(rate, header.channels)?;
-    let (card, profile) = sink_card_info(current_sink)?;
+    let (card, profile, alsa_card) = sink_card_info(current_sink)?;
     let previous_sink = default_sink_name();
     let previous_profile = format!("output:{profile}");
     let switched_profile = profile != "pro-audio";
@@ -1568,6 +1626,7 @@ fn native_setup(header: &DsfHeader) -> Result<NativeSetup> {
         positions: Vec::new(),
         card_restore: switched_profile.then(|| (card.clone(), previous_profile.clone())),
         previous_sink,
+        hardware: None,
     };
 
     if switched_profile {
@@ -1583,6 +1642,7 @@ fn native_setup(header: &DsfHeader) -> Result<NativeSetup> {
 
     setup.sink_port = sink_port;
     setup.positions = positions;
+    setup.hardware = alsa_card.and_then(HardwareVolume::open);
     Ok(setup)
 }
 
@@ -1602,7 +1662,7 @@ fn find_dsd_sink_retry(rate: u32, channels: usize, attempts: usize) -> Result<(u
     Err(last.unwrap_or_else(|| Error::Audio("native DSD sink not found".into())))
 }
 
-fn sink_card_info(sink_node: u64) -> Result<(String, String)> {
+fn sink_card_info(sink_node: u64) -> Result<(String, String, Option<u32>)> {
     let dump = pw_dump()?;
     let objects = dump
         .as_array()
@@ -1632,8 +1692,16 @@ fn sink_card_info(sink_node: u64) -> Result<(String, String)> {
     let profile = device["info"]["props"]["device.profile.name"]
         .as_str()
         .unwrap_or("analog-stereo");
+    let alsa_card = device["info"]["props"]["alsa.card"]
+        .as_u64()
+        .map(|card| card as u32)
+        .or_else(|| {
+            device["info"]["props"]["alsa.card"]
+                .as_str()
+                .and_then(|card| card.parse().ok())
+        });
 
-    Ok((card.to_string(), profile.to_string()))
+    Ok((card.to_string(), profile.to_string(), alsa_card))
 }
 
 fn default_sink_name() -> Option<String> {

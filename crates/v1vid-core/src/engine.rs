@@ -10,7 +10,7 @@ use crate::db::Db;
 use crate::eq::EqPreset;
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
-use crate::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode, Track};
 use crate::paths;
 use crate::player::Player;
 use crate::scan;
@@ -273,6 +273,14 @@ impl Engine {
                 self.player.set_volume(volume)?;
                 Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
             }
+            "player.hardware_volume" => {
+                let volume = params
+                    .get("volume")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0) as f32;
+                self.player.set_hardware_volume(volume)?;
+                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+            }
 
             "lyrics.get" => {
                 let path = params
@@ -281,6 +289,28 @@ impl Engine {
                     .ok_or_else(|| Error::Other("missing path".into()))?;
                 let doc = self.lyrics_for(path);
                 Ok(serde_json::to_value(doc)?)
+            }
+
+            "dac.status" => Ok(serde_json::to_value(crate::dac::read_status()?)?),
+            "dac.set" => {
+                let field = params
+                    .get("field")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing DAC field".into()))?;
+                let value = params
+                    .get("value")
+                    .and_then(|value| value.as_u64())
+                    .ok_or_else(|| Error::Other("missing DAC value".into()))?;
+                let value = u8::try_from(value)
+                    .map_err(|_| Error::Other("DAC value out of range".into()))?;
+
+                if self.player.state().status != PlaybackStatus::Stopped {
+                    return Err(Error::Other(
+                        "stop playback before changing DAC hardware settings".into(),
+                    ));
+                }
+
+                Ok(serde_json::to_value(crate::dac::write(field, value)?)?)
             }
 
             "app.version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
