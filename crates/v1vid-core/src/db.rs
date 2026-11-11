@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS tracks (
     cover_path   TEXT,
     size         INTEGER NOT NULL DEFAULT 0,
     mtime        INTEGER NOT NULL DEFAULT 0,
+    rg_track_gain REAL,
+    rg_track_peak REAL,
+    rg_album_gain REAL,
+    rg_album_peak REAL,
     added_at     INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -42,13 +46,14 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime";
+const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak";
 
 const UPSERT: &str = r#"
 INSERT INTO tracks (
     path, title, artist, album, album_artist, track_no, disc_no, year, genre,
-    duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+    duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime,
+    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
 ON CONFLICT(path) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
@@ -65,7 +70,11 @@ ON CONFLICT(path) DO UPDATE SET
     codec = excluded.codec,
     cover_path = excluded.cover_path,
     size = excluded.size,
-    mtime = excluded.mtime
+    mtime = excluded.mtime,
+    rg_track_gain = excluded.rg_track_gain,
+    rg_track_peak = excluded.rg_track_peak,
+    rg_album_gain = excluded.rg_album_gain,
+    rg_album_peak = excluded.rg_album_peak
 RETURNING id
 "#;
 
@@ -107,6 +116,24 @@ impl Db {
             conn.execute("ALTER TABLE tracks ADD COLUMN cover_path TEXT", [])?;
         }
 
+        for column in [
+            "rg_track_gain",
+            "rg_track_peak",
+            "rg_album_gain",
+            "rg_album_peak",
+        ] {
+            let exists = {
+                let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+                stmt.query_map([], |row| row.get::<_, String>(1))?
+                    .flatten()
+                    .any(|name| name == column)
+            };
+
+            if !exists {
+                conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {column} REAL"), [])?;
+            }
+        }
+
         Ok(())
     }
 
@@ -132,6 +159,10 @@ impl Db {
                 track.cover_path.as_deref(),
                 track.size as i64,
                 track.mtime,
+                track.replaygain_track_gain,
+                track.replaygain_track_peak,
+                track.replaygain_album_gain,
+                track.replaygain_album_peak,
             ],
             |row| row.get(0),
         )?;
@@ -227,5 +258,9 @@ fn row_to_track(row: &Row<'_>) -> rusqlite::Result<Track> {
         cover_path: row.get(15)?,
         size: row.get::<_, i64>(16)?.max(0) as u64,
         mtime: row.get(17)?,
+        replaygain_track_gain: row.get::<_, Option<f64>>(18)?.map(|value| value as f32),
+        replaygain_track_peak: row.get::<_, Option<f64>>(19)?.map(|value| value as f32),
+        replaygain_album_gain: row.get::<_, Option<f64>>(20)?.map(|value| value as f32),
+        replaygain_album_peak: row.get::<_, Option<f64>>(21)?.map(|value| value as f32),
     })
 }

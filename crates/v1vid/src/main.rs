@@ -160,6 +160,14 @@ fn ctl() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "replaygain" || command == "rg" {
+        let mode = second.unwrap_or("off");
+        let result = ipc::request("player.replaygain", json!({ "mode": mode }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
     if command == "quit" {
         let result = ipc::request("app.quit", json!({}))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -196,7 +204,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|eq on|off|import <file>|volume <0..1>"
+                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|volume <0..1>"
             );
             std::process::exit(2);
         }

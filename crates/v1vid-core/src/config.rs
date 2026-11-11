@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::eq::EqConfig;
 use crate::error::Result;
-use crate::model::DsdMode;
+use crate::model::{DsdMode, ReplayGainMode};
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,6 +17,8 @@ pub struct Config {
     pub dsd_mode: DsdMode,
     #[serde(default)]
     pub eq: EqConfig,
+    #[serde(default)]
+    pub replaygain_mode: ReplayGainMode,
 }
 
 fn default_volume() -> f32 {
@@ -40,6 +42,7 @@ impl Default for Config {
             volume: default_volume(),
             dsd_mode: DsdMode::Auto,
             eq: EqConfig::default(),
+            replaygain_mode: ReplayGainMode::Off,
         }
     }
 }

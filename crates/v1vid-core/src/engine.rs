@@ -9,7 +9,7 @@ use crate::db::Db;
 use crate::eq::EqPreset;
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
-use crate::model::{DsdMode, LoopMode, Track};
+use crate::model::{DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::paths;
 use crate::player::Player;
 use crate::scan;
@@ -28,6 +28,7 @@ impl Engine {
         let player = Player::new()?;
         player.set_dsd_mode(config.dsd_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
+        player.set_replaygain_mode(config.replaygain_mode)?;
 
         Ok(Self {
             db: Arc::new(db),
@@ -173,6 +174,21 @@ impl Engine {
                     "enabled": true,
                     "preset": name,
                 }))
+            }
+            "player.replaygain" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("track") => ReplayGainMode::Track,
+                    Some("album") => ReplayGainMode::Album,
+                    _ => ReplayGainMode::Off,
+                };
+                self.player.set_replaygain_mode(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.replaygain_mode = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
             }
             "player.dsd" => {
                 let mode = match params.get("mode").and_then(|value| value.as_str()) {

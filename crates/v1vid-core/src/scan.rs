@@ -16,6 +16,7 @@ use crate::dsd;
 use crate::error::Result;
 use crate::model::Track;
 use crate::paths;
+use crate::replaygain::{parse_gain_db, parse_peak};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ScanReport {
@@ -124,6 +125,18 @@ pub fn read_track(path: &Path) -> Option<Track> {
     let cover_path = tag
         .and_then(|tag| embedded_cover(tag, path))
         .or_else(|| sidecar_cover(path));
+    let replaygain_track_gain = tag
+        .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackGain))
+        .and_then(parse_gain_db);
+    let replaygain_track_peak = tag
+        .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackPeak))
+        .and_then(parse_peak);
+    let replaygain_album_gain = tag
+        .and_then(|tag| tag.get_string(ItemKey::ReplayGainAlbumGain))
+        .and_then(parse_gain_db);
+    let replaygain_album_peak = tag
+        .and_then(|tag| tag.get_string(ItemKey::ReplayGainAlbumPeak))
+        .and_then(parse_peak);
 
     let mtime = metadata
         .modified()
@@ -151,6 +164,10 @@ pub fn read_track(path: &Path) -> Option<Track> {
         cover_path,
         size: metadata.len(),
         mtime,
+        replaygain_track_gain,
+        replaygain_track_peak,
+        replaygain_album_gain,
+        replaygain_album_peak,
     })
 }
 
@@ -194,6 +211,18 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         .as_ref()
         .and_then(|tag| dsf_cover(tag, path))
         .or_else(|| sidecar_cover(path));
+    let replaygain_track_gain = tag
+        .as_ref()
+        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_TRACK_GAIN"));
+    let replaygain_track_peak = tag
+        .as_ref()
+        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_TRACK_PEAK"));
+    let replaygain_album_gain = tag
+        .as_ref()
+        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_ALBUM_GAIN"));
+    let replaygain_album_peak = tag
+        .as_ref()
+        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_ALBUM_PEAK"));
 
     let mtime = metadata
         .modified()
@@ -221,6 +250,10 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         cover_path,
         size: metadata.len(),
         mtime,
+        replaygain_track_gain,
+        replaygain_track_peak,
+        replaygain_album_gain,
+        replaygain_album_peak,
     })
 }
 
@@ -232,6 +265,18 @@ fn read_dsf_tag(path: &Path, offset: u64) -> Option<id3::Tag> {
     let mut file = std::fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(offset)).ok()?;
     id3::Tag::read_from2(&mut file).ok()
+}
+
+fn dsf_replaygain(tag: &id3::Tag, description: &str) -> Option<f32> {
+    tag.frames().find_map(|frame| {
+        let id3::frame::Content::ExtendedText(text) = frame.content() else {
+            return None;
+        };
+        if !text.description.eq_ignore_ascii_case(description) {
+            return None;
+        }
+        parse_gain_db(&text.value)
+    })
 }
 
 fn dsf_cover(tag: &id3::Tag, audio_path: &Path) -> Option<String> {

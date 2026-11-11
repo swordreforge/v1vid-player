@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,7 +33,8 @@ use symphonia::core::units::Time;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
-use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
+use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
+use crate::replaygain;
 use crate::resample::StreamResampler;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -70,6 +72,7 @@ pub struct Player {
     loop_mode: Arc<AtomicU8>,
     crossfade_ms: Arc<AtomicU64>,
     dsd_mode: Arc<AtomicU8>,
+    replaygain_mode: Arc<AtomicU8>,
     eq: Arc<EqControl>,
 }
 
@@ -95,6 +98,7 @@ impl Player {
         let loop_mode = Arc::new(AtomicU8::new(LoopMode::Off.as_u8()));
         let crossfade_ms = Arc::new(AtomicU64::new(0));
         let dsd_mode = Arc::new(AtomicU8::new(DsdMode::Auto.as_u8()));
+        let replaygain_mode = Arc::new(AtomicU8::new(ReplayGainMode::Off.as_u8()));
         let native_active = Arc::new(AtomicBool::new(false));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
@@ -114,6 +118,7 @@ impl Player {
             loop_mode: loop_mode.clone(),
             crossfade_ms: crossfade_ms.clone(),
             dsd_mode: dsd_mode.clone(),
+            replaygain_mode: replaygain_mode.clone(),
             native_active: native_active.clone(),
             pcm_connected: pcm_connected.clone(),
         };
@@ -164,6 +169,7 @@ impl Player {
             loop_mode,
             crossfade_ms,
             dsd_mode,
+            replaygain_mode,
             eq,
         })
     }
@@ -223,6 +229,8 @@ impl Player {
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
         state.eq_enabled = self.eq.enabled();
         state.eq_preset = self.eq.preset_name();
+        state.replaygain_mode =
+            ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed));
         state
     }
 
@@ -305,6 +313,16 @@ impl Player {
         Ok(())
     }
 
+    pub fn set_replaygain_mode(&self, mode: ReplayGainMode) -> Result<()> {
+        self.replaygain_mode.store(mode.as_u8(), Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.replaygain_mode = mode;
+        }
+
+        Ok(())
+    }
+
     pub fn set_eq(&self, enabled: bool, preset: Option<EqPreset>) -> Result<()> {
         let preset_name = preset.as_ref().map(|preset| preset.name.clone());
         self.eq.set(enabled, preset);
@@ -377,6 +395,7 @@ struct Shared {
     loop_mode: Arc<AtomicU8>,
     crossfade_ms: Arc<AtomicU64>,
     dsd_mode: Arc<AtomicU8>,
+    replaygain_mode: Arc<AtomicU8>,
     native_active: Arc<AtomicBool>,
     pcm_connected: Arc<AtomicBool>,
 }
@@ -520,6 +539,10 @@ impl Shared {
 
     fn dsd_mode(&self) -> DsdMode {
         DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed))
+    }
+
+    fn replaygain_mode(&self) -> ReplayGainMode {
+        ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed))
     }
 
     fn set_loop(&self, mode: LoopMode) {
@@ -871,7 +894,13 @@ fn play_file(
 
     if !incoming_tail.is_empty() {
         let wanted_frames = incoming_tail.len() / 2;
-        let (head, remainder) = decode_head(&mut reader, wanted_frames)?;
+        let (mut head, remainder) = decode_head(&mut reader, wanted_frames)?;
+        let rg_gain = replaygain::gain_for_track(track, shared.replaygain_mode());
+        if (rg_gain - 1.0).abs() > 1e-6 {
+            for sample in &mut head {
+                *sample *= rg_gain;
+            }
+        }
         ctx.decoded_frames = head.len() / 2;
 
         let mixed = crossfade_mix(&incoming_tail, &head);
@@ -1877,6 +1906,14 @@ fn process_pcm(
     if pcm.is_empty() {
         return Ok(None);
     }
+
+    let rg_gain = replaygain::gain_for_track(ctx.track, shared.replaygain_mode());
+    let pcm = if (rg_gain - 1.0).abs() > 1e-6 {
+        Cow::Owned(pcm.iter().map(|sample| sample * rg_gain).collect())
+    } else {
+        Cow::Borrowed(pcm)
+    };
+    let pcm = pcm.as_ref();
 
     let frames = pcm.len() / 2;
 

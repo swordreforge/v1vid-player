@@ -37,6 +37,41 @@ pub struct Track {
     pub size: u64,
     #[serde(default)]
     pub mtime: i64,
+    #[serde(default)]
+    pub replaygain_track_gain: Option<f32>,
+    #[serde(default)]
+    pub replaygain_track_peak: Option<f32>,
+    #[serde(default)]
+    pub replaygain_album_gain: Option<f32>,
+    #[serde(default)]
+    pub replaygain_album_peak: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+impl ReplayGainMode {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            ReplayGainMode::Off => 0,
+            ReplayGainMode::Track => 1,
+            ReplayGainMode::Album => 2,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => ReplayGainMode::Track,
+            2 => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -128,4 +163,6 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_preset: String,
+    #[serde(default)]
+    pub replaygain_mode: ReplayGainMode,
 }

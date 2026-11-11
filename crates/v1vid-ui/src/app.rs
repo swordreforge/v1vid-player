@@ -6,7 +6,7 @@ use iced::{Alignment, Background, Color, ContentFit, Element, Length, Subscripti
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
+use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
 
 use crate::ipc;
 use crate::palette::{self, CoverPalette};
@@ -59,6 +59,7 @@ pub enum Message {
     CycleCrossfade,
     CycleDsd,
     CycleEq,
+    CycleReplayGain,
     SeekChanged(f32),
     SeekCommit,
     Volume(f32),
@@ -86,6 +87,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::CycleCrossfade => state.cycle_crossfade(),
         Message::CycleDsd => state.cycle_dsd(),
         Message::CycleEq => state.cycle_eq(),
+        Message::CycleReplayGain => state.cycle_replaygain(),
         Message::SeekChanged(position) => {
             state.seeking = true;
             state.seek_position = position;
@@ -242,6 +244,23 @@ impl App {
         }
 
         self.player.eq_enabled = enabled;
+    }
+
+    fn cycle_replaygain(&mut self) {
+        let mode = match self.player.replaygain_mode {
+            ReplayGainMode::Off => ReplayGainMode::Track,
+            ReplayGainMode::Track => ReplayGainMode::Album,
+            ReplayGainMode::Album => ReplayGainMode::Off,
+        };
+
+        if let Err(error) = ipc::request(
+            "player.replaygain",
+            json!({ "mode": replaygain_mode_str(mode) }),
+        ) {
+            self.status = format!("replaygain: {error}");
+        }
+
+        self.player.replaygain_mode = mode;
     }
 
     fn commit_seek(&mut self) {
@@ -534,6 +553,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button(text(crossfade_label(state.player.crossfade_ms))).on_press(Message::CycleCrossfade),
         button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
         button(eq_label(state.player.eq_enabled)).on_press(Message::CycleEq),
+        button(replaygain_label(state.player.replaygain_mode)).on_press(Message::CycleReplayGain),
         text(queue_text).size(13).color(state.muted()),
         text("音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
@@ -588,6 +608,22 @@ fn dsd_label(mode: DsdMode) -> &'static str {
 
 fn eq_label(enabled: bool) -> &'static str {
     if enabled { "EQ: 开" } else { "EQ: 关" }
+}
+
+fn replaygain_label(mode: ReplayGainMode) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => "RG: 关",
+        ReplayGainMode::Track => "RG: 曲目",
+        ReplayGainMode::Album => "RG: 专辑",
+    }
+}
+
+fn replaygain_mode_str(mode: ReplayGainMode) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => "off",
+        ReplayGainMode::Track => "track",
+        ReplayGainMode::Album => "album",
+    }
 }
 
 fn dsd_mode_str(mode: DsdMode) -> &'static str {
