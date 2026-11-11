@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
-use crate::model::{LoopMode, Track};
+use crate::model::{DsdMode, LoopMode, Track};
 use crate::paths;
 use crate::player::Player;
 use crate::scan;
@@ -25,6 +25,7 @@ impl Engine {
         let config = Config::load();
         let db = Db::open(&paths::db_path())?;
         let player = Player::new()?;
+        player.set_dsd_mode(config.dsd_mode)?;
 
         Ok(Self {
             db: Arc::new(db),
@@ -122,6 +123,21 @@ impl Engine {
                     .min(30_000);
                 self.player.set_crossfade(crossfade_ms)?;
                 Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+            }
+            "player.dsd" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("pcm") => DsdMode::Pcm,
+                    Some("native") => DsdMode::Native,
+                    _ => DsdMode::Auto,
+                };
+                self.player.set_dsd_mode(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.dsd_mode = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
             }
             "player.pause" => {
                 self.player.pause()?;

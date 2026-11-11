@@ -3,7 +3,7 @@
 最后更新：2026-11-11
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、Opus、DSF/DSD256 已接入
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、Opus、DSF/DSD256、可选 native DSD 已接入
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
@@ -83,8 +83,13 @@ crates/
 - DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256、单/双声道、LSB-first、block size
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
 - DSD → PCM：多级 FIR（191 taps + 127 taps，Kaiser 窗）低通/抽取到 176.4 kHz，再线性重采样到 48 kHz
-- 不启用 native DSD：PipeWire 在这台设备上无法协商 DSD_U32；native DSD 需要独占 ALSA 输出（MPD 方案）
 - DSD256 在 release 下单核约 33%；`v1vid-core` 在 dev profile 也开 `opt-level = 3`，避免默认 debug 播放欠载
+- native DSD（可选）：`dsd_mode = auto|pcm|native`，默认 `auto`
+  - auto 检测 PipeWire sink 的 DSD EnumFormat，失败自动回退 FIR→PCM
+  - native 播放前断开 PCM stream，切 card 到 Pro Audio，把 sink/stream 两端 adapter 设为 `PortConfig=passthrough`
+  - 创建 `v1vid-dsd` DSD_U32_BE 流并手动 link 到 sink DSD 端口；DSF 块做 LSB→MSB bit-reverse + 4 字节/声道交错
+  - 播完/停止后恢复原 card profile 和默认 sink，PCM stream 自动重连
+  - native 是独占模式：无 PCM 混音、无交叉淡化、软件音量不生效
 
 ### 3.5 Gapless 与交叉淡化
 
@@ -121,6 +126,7 @@ cargo build
 ./target/debug/v1vid ctl seek 3000
 ./target/debug/v1vid ctl next      # prev / loop all|one|off
 ./target/debug/v1vid ctl crossfade 3000
+./target/debug/v1vid ctl dsd auto      # auto / pcm / native
 ./target/debug/v1vid ctl lyric
 ./target/debug/v1vid ctl ui on
 ./target/debug/v1vid ctl quit
@@ -148,7 +154,7 @@ cargo build
 
 当前结果：
 
-- `cargo test -p v1vid-core`：11 个测试通过
+- `cargo test -p v1vid-core`：12 个测试通过
   - LRC 基础/增强解析
   - GBK 编码识别
   - 交叉淡化混合
@@ -157,6 +163,7 @@ cargo build
   - 同目录 `cover.jpg` 识别
   - 单张通用图片回退
   - DSD 低通 DC 增益、DSD64/128/256 抽取长度
+  - DSF raw 读取的 bit-reverse/4 字节交错
 - clippy 无警告，build 通过
 
 手工验证：
@@ -167,6 +174,7 @@ cargo build
 - 内嵌封面 MP3：提取到缓存并在 UI 显示；同目录封面回退也验证通过
 - Opus：实际 `.opus` 文件扫描、播放、seek（120s）正常
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
+- native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
 
 ## 6. 已知限制
 
@@ -178,7 +186,8 @@ cargo build
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
 - 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
 - Opus/DSF 已原生支持；APE/WMA/HE-AAC 仍未支持
-- DSD 是转 PCM 播放，不是 native DSD；PipeWire 无法协商该 DAC 的 DSD，native 需要独占 ALSA
+- DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
+- native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效（用 DAC 硬件音量）
 - DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
 - MPRIS、媒体键、EQ、ReplayGain、crossfeed 未做
 
@@ -199,4 +208,5 @@ cargo build
 | 2026-11-11 | gapless 连续环形缓冲、线性交叉淡化、边界切换/末尾停止修正 |
 | 2026-11-11 | 默认曲库改 `~/音乐`；ID3/FLAC 内嵌封面提取、同目录封面回退、DB 迁移、UI 显示 |
 | 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
+| 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
 | 2026-11-11 | 增加本进度文档 |

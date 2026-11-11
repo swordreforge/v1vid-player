@@ -16,6 +16,10 @@ layer-shell lyrics overlay, and be supervised by a tray icon.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM
   converter. APE/WMA/HE-AAC remain later work.
+- **DSD output**: `dsd_mode = auto|pcm|native` (default `auto`). `auto` tries native
+  PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
+  switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
+  previous profile/default sink afterwards.
 - **Tags**: lofty 0.24; DSF uses its ID3v2 tag.
 - **Lyrics**: local LRC sidecar; encoding detection for UTF-8/UTF-16/GBK/GB18030.
   Embedded USLT/SYLT is not implemented yet.
@@ -61,6 +65,7 @@ v1vid ctl prev
 v1vid ctl seek 42000
 v1vid ctl loop all
 v1vid ctl crossfade 3000
+v1vid ctl dsd auto        # auto / pcm / native
 v1vid ctl volume 0.6
 v1vid ctl lyric
 v1vid ctl ui on
@@ -97,6 +102,10 @@ State and config:
   trimming.
 - DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
+- Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
+  switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
+  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
+  profile and default sink are restored when playback ends.
 - Symphonia decode → stereo conversion → linear resample to 48 kHz → PipeWire stream
   (`node.name=v1vid`, `Stream/Output/Audio`).
 - Play / pause / resume / stop, volume, seek, previous/next.
@@ -118,9 +127,10 @@ State and config:
 - Resampling is linear; replace with `rubato` or soxr.
 - MPRIS, media keys, tray menu refresh polish.
 - EQ / ReplayGain / crossfeed.
-- DSD is converted to PCM; native DSD passthrough is not implemented because PipeWire
-  cannot negotiate the DAC's DSD format on this setup. Native DSD would need an
-  exclusive ALSA output path.
+- DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
+  exclusive: no PCM mixing, no crossfade, and software volume is not applied (use the
+  DAC hardware volume). It relies on PipeWire/WirePlumber accepting `PortConfig`
+  passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls back to PCM in `auto`.
 - DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
   profile so debug playback keeps up.
 - APE/WMA/HE-AAC and CUE virtual tracks.

@@ -82,6 +82,92 @@ pub struct DsfReader {
     filters: Vec<ChannelFilter>,
 }
 
+pub struct DsfRawReader {
+    file: BufReader<File>,
+    channels: usize,
+    sample_rate: u32,
+    sample_bits: u64,
+    block_size: usize,
+    bits_read: u64,
+}
+
+impl DsfRawReader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let header = DsfHeader::read(path)?;
+        if !header.block_size.is_multiple_of(4) {
+            return Err(Error::Audio(
+                "DSF: block size is not a multiple of 4".into(),
+            ));
+        }
+
+        let mut file = BufReader::new(File::open(path)?);
+        file.seek(SeekFrom::Start(DATA_OFFSET))?;
+
+        Ok(Self {
+            file,
+            channels: header.channels,
+            sample_rate: header.sample_rate,
+            sample_bits: header.sample_bits,
+            block_size: header.block_size,
+            bits_read: 0,
+        })
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.sample_bits.saturating_mul(1000) / self.sample_rate as u64
+    }
+
+    pub fn dsd_bytes_per_second(&self) -> u32 {
+        self.sample_rate / 8
+    }
+
+    pub fn frame_rate(&self) -> u32 {
+        self.sample_rate / 32
+    }
+
+    pub fn seek(&mut self, position_ms: u64) -> Result<()> {
+        let bits = (position_ms as u128 * self.sample_rate as u128 / 1000) as u64;
+        let bits = bits.min(self.sample_bits);
+        let block_bits = (self.block_size * 8) as u64;
+        let block_index = bits / block_bits;
+        let offset = DATA_OFFSET + block_index * (self.channels * self.block_size) as u64;
+
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.bits_read = block_index * block_bits;
+        Ok(())
+    }
+
+    pub fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.bits_read >= self.sample_bits {
+            return Ok(None);
+        }
+
+        let block_bytes = self.channels * self.block_size;
+        let mut block = vec![0u8; block_bytes];
+
+        match self.file.read_exact(&mut block) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+
+        let mut output = Vec::with_capacity(block_bytes);
+        for group in (0..self.block_size).step_by(4) {
+            for channel in 0..self.channels {
+                let start = channel * self.block_size + group;
+                for index in 0..4 {
+                    output.push(block[start + index].reverse_bits());
+                }
+            }
+        }
+
+        self.bits_read += (self.block_size * 8) as u64;
+        Ok(Some(output))
+    }
+}
+
 impl DsfReader {
     pub fn open(path: &Path) -> Result<Self> {
         let header = DsfHeader::read(path)?;
@@ -362,5 +448,37 @@ mod tests {
                 output.len()
             );
         }
+    }
+
+    #[test]
+    fn raw_reader_bit_reverses_and_interleaves() {
+        let directory = std::env::temp_dir().join(format!("v1vid-dsf-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.dsf");
+
+        let mut header = vec![0u8; 92];
+        header[0..4].copy_from_slice(b"DSD ");
+        header[4..12].copy_from_slice(&28u64.to_le_bytes());
+        header[12..20].copy_from_slice(&112u64.to_le_bytes());
+        header[28..32].copy_from_slice(b"fmt ");
+        header[32..40].copy_from_slice(&52u64.to_le_bytes());
+        header[40..44].copy_from_slice(&1u32.to_le_bytes());
+        header[52..56].copy_from_slice(&2u32.to_le_bytes());
+        header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
+        header[60..64].copy_from_slice(&1u32.to_le_bytes());
+        header[64..72].copy_from_slice(&32u64.to_le_bytes());
+        header[72..76].copy_from_slice(&4u32.to_le_bytes());
+        header[80..84].copy_from_slice(b"data");
+        header[84..92].copy_from_slice(&20u64.to_le_bytes());
+
+        let data = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+        std::fs::write(&path, [header, data.to_vec()].concat()).unwrap();
+
+        let mut reader = DsfRawReader::open(&path).unwrap();
+        let block = reader.next_block().unwrap().unwrap();
+        assert_eq!(block, vec![0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10]);
+        assert!(reader.next_block().unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

@@ -5,7 +5,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Subscription, Task, Th
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState, Track};
+use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
 
 use crate::ipc;
 
@@ -52,6 +52,7 @@ pub enum Message {
     Previous,
     CycleLoop,
     CycleCrossfade,
+    CycleDsd,
     SeekChanged(f32),
     SeekCommit,
     Volume(f32),
@@ -77,6 +78,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::Previous => state.previous(),
         Message::CycleLoop => state.cycle_loop(),
         Message::CycleCrossfade => state.cycle_crossfade(),
+        Message::CycleDsd => state.cycle_dsd(),
         Message::SeekChanged(position) => {
             state.seeking = true;
             state.seek_position = position;
@@ -209,6 +211,20 @@ impl App {
         }
 
         self.player.crossfade_ms = crossfade_ms;
+    }
+
+    fn cycle_dsd(&mut self) {
+        let mode = match self.player.dsd_mode {
+            DsdMode::Auto => DsdMode::Native,
+            DsdMode::Native => DsdMode::Pcm,
+            DsdMode::Pcm => DsdMode::Auto,
+        };
+
+        if let Err(error) = ipc::request("player.dsd", json!({ "mode": dsd_mode_str(mode) })) {
+            self.status = format!("dsd: {error}");
+        }
+
+        self.player.dsd_mode = mode;
     }
 
     fn commit_seek(&mut self) {
@@ -438,6 +454,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button("下一首").on_press(Message::Next),
         button(loop_label(state.player.loop_mode)).on_press(Message::CycleLoop),
         button(text(crossfade_label(state.player.crossfade_ms))).on_press(Message::CycleCrossfade),
+        button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
         text(queue_text)
             .size(13)
             .color(Color::from_rgb(0.55, 0.60, 0.72)),
@@ -481,6 +498,22 @@ fn crossfade_label(crossfade_ms: u64) -> String {
         2000 => "淡化: 2s".to_string(),
         5000 => "淡化: 5s".to_string(),
         value => format!("淡化: {:.1}s", value as f32 / 1000.0),
+    }
+}
+
+fn dsd_label(mode: DsdMode) -> &'static str {
+    match mode {
+        DsdMode::Auto => "DSD: 自动",
+        DsdMode::Native => "DSD: 原生",
+        DsdMode::Pcm => "DSD: PCM",
+    }
+}
+
+fn dsd_mode_str(mode: DsdMode) -> &'static str {
+    match mode {
+        DsdMode::Auto => "auto",
+        DsdMode::Native => "native",
+        DsdMode::Pcm => "pcm",
     }
 }
 

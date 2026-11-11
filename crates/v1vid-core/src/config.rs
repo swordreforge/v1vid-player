@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::model::DsdMode;
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,6 +12,8 @@ pub struct Config {
     pub music_roots: Vec<PathBuf>,
     #[serde(default = "default_volume")]
     pub volume: f32,
+    #[serde(default)]
+    pub dsd_mode: DsdMode,
 }
 
 fn default_volume() -> f32 {
@@ -32,6 +35,7 @@ impl Default for Config {
         Self {
             music_roots: default_music_roots(),
             volume: default_volume(),
+            dsd_mode: DsdMode::Auto,
         }
     }
 }

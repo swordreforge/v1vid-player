@@ -169,6 +169,7 @@ fn ctl() -> anyhow::Result<()> {
             "player.crossfade",
             json!({ "crossfade_ms": crossfade_ms.parse::<u64>().unwrap_or(0) }),
         ),
+        ("dsd", Some(mode)) => ("player.dsd", json!({ "mode": mode })),
         ("ui", Some(action)) => ("frontend.set", json!({ "ui": action == "on" })),
         ("lyrics", Some(action)) => ("frontend.set", json!({ "lyrics": action == "on" })),
         ("play", Some(path)) => ("player.play", json!({ "path": path })),
@@ -178,7 +179,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|volume <0..1>"
+                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|volume <0..1>"
             );
             std::process::exit(2);
         }

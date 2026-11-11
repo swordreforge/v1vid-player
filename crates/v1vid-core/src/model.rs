@@ -57,6 +57,33 @@ pub enum LoopMode {
     One,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DsdMode {
+    #[default]
+    Auto,
+    Pcm,
+    Native,
+}
+
+impl DsdMode {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            DsdMode::Auto => 0,
+            DsdMode::Pcm => 1,
+            DsdMode::Native => 2,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => DsdMode::Pcm,
+            2 => DsdMode::Native,
+            _ => DsdMode::Auto,
+        }
+    }
+}
+
 impl LoopMode {
     pub fn as_u8(self) -> u8 {
         match self {
@@ -95,4 +122,6 @@ pub struct PlayerState {
     pub loop_mode: LoopMode,
     #[serde(default)]
     pub crossfade_ms: u64,
+    #[serde(default)]
+    pub dsd_mode: DsdMode,
 }
