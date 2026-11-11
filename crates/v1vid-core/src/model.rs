@@ -84,6 +84,33 @@ impl ReplayGainMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum CrossfeedMode {
+    #[default]
+    Off,
+    Weak,
+    Strong,
+}
+
+impl CrossfeedMode {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            CrossfeedMode::Off => 0,
+            CrossfeedMode::Weak => 1,
+            CrossfeedMode::Strong => 2,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => CrossfeedMode::Weak,
+            2 => CrossfeedMode::Strong,
+            _ => CrossfeedMode::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum PlaybackStatus {
     #[default]
     Stopped,
@@ -175,4 +202,6 @@ pub struct PlayerState {
     pub replaygain_mode: ReplayGainMode,
     #[serde(default)]
     pub replaygain_target_lufs: f32,
+    #[serde(default)]
+    pub crossfeed: CrossfeedMode,
 }

@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod config;
+pub mod crossfeed;
 pub mod db;
 pub mod dsd;
 pub mod engine;

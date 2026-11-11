@@ -68,6 +68,7 @@ v1vid ctl crossfade 3000
 v1vid ctl dsd auto        # auto / pcm / native
 v1vid ctl eq on           # on / off
 v1vid ctl eq import /path/to/ParametricEQ.txt
+v1vid ctl crossfeed off|weak|strong
 v1vid ctl replaygain track # off / track / album
 v1vid ctl replaygain target -18
 v1vid ctl analyze          # background EBU R128 scan
@@ -132,6 +133,9 @@ State and config:
   Tracks are grouped by album tags for a merged `album_lufs`; ReplayGain track/album
   modes fall back to scanned loudness. Target is configurable (`-18` or `-23` LUFS)
   and defaults to `-18`.
+- Headphone crossfeed (`off`/`weak`/`strong`): delayed, low-passed opposite-channel
+  bleed with slight direct-gain compensation, applied after EQ and before volume.
+  Native DSD bypasses it; the default is off.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -152,7 +156,8 @@ State and config:
 - PCM resampling uses rubato; the DSD→PCM path still uses its final linear
   176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
-- Crossfeed.
+- Crossfeed is a simplified delay/low-pass design, not a full bs2b implementation;
+  it is bypassed in native DSD mode.
 - ReplayGain tags take priority; `ctl analyze` fills missing loudness with EBU R128.
   Album LUFS merges per-track 400ms blocks, so windows crossing track boundaries are
   approximated. Native DSD bypasses ReplayGain. Analysis is CPU-heavy and currently

@@ -30,11 +30,14 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
+use crate::crossfeed::Crossfeed;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
 use crate::loudness::{EbuR128, LoudnessAnalysis};
-use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
+use crate::model::{
+    CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+};
 use crate::replaygain;
 use crate::resample::StreamResampler;
 
@@ -75,6 +78,7 @@ pub struct Player {
     dsd_mode: Arc<AtomicU8>,
     replaygain_mode: Arc<AtomicU8>,
     replaygain_target_lufs: Arc<AtomicU32>,
+    crossfeed: Arc<AtomicU8>,
     eq: Arc<EqControl>,
 }
 
@@ -103,6 +107,7 @@ impl Player {
         let replaygain_mode = Arc::new(AtomicU8::new(ReplayGainMode::Off.as_u8()));
         let replaygain_target_lufs =
             Arc::new(AtomicU32::new(replaygain::R128_TARGET_LUFS.to_bits()));
+        let crossfeed = Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8()));
         let native_active = Arc::new(AtomicBool::new(false));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
@@ -136,6 +141,7 @@ impl Player {
         let audio_native_active = native_active.clone();
         let audio_pcm_connected = pcm_connected.clone();
         let audio_eq = eq.clone();
+        let audio_crossfeed = crossfeed.clone();
 
         std::thread::Builder::new()
             .name("v1vid-audio".into())
@@ -151,6 +157,7 @@ impl Player {
                         native_active: audio_native_active,
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
+                        crossfeed: audio_crossfeed,
                     },
                 ) {
                     tracing::error!("audio output stopped: {error}");
@@ -176,6 +183,7 @@ impl Player {
             dsd_mode,
             replaygain_mode,
             replaygain_target_lufs,
+            crossfeed,
             eq,
         })
     }
@@ -239,6 +247,7 @@ impl Player {
             ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed));
         state.replaygain_target_lufs =
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
+        state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
         state
     }
 
@@ -338,6 +347,16 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.replaygain_target_lufs = lufs;
+        }
+
+        Ok(())
+    }
+
+    pub fn set_crossfeed(&self, mode: CrossfeedMode) -> Result<()> {
+        self.crossfeed.store(mode.as_u8(), Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.crossfeed = mode;
         }
 
         Ok(())
@@ -2480,6 +2499,8 @@ struct OutputData {
     eq: EqProcessor,
     eq_control: Arc<EqControl>,
     seen_eq_version: u64,
+    crossfeed: Crossfeed,
+    crossfeed_mode: Arc<AtomicU8>,
 }
 
 struct AudioControl {
@@ -2491,6 +2512,7 @@ struct AudioControl {
     native_active: Arc<AtomicBool>,
     pcm_connected: Arc<AtomicBool>,
     eq: Arc<EqControl>,
+    crossfeed: Arc<AtomicU8>,
 }
 
 fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
@@ -2503,6 +2525,7 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
         native_active,
         pcm_connected,
         eq,
+        crossfeed,
     } = control;
 
     pw::init();
@@ -2540,6 +2563,8 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
         eq: EqProcessor::default(),
         eq_control: eq,
         seen_eq_version: 0,
+        crossfeed: Crossfeed::new(),
+        crossfeed_mode: crossfeed,
     };
 
     let process_native = native_active.clone();
@@ -2568,6 +2593,7 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
                 *chunk.stride_mut() = stride as _;
                 *chunk.size_mut() = length as _;
                 data.eq.reset();
+                data.crossfeed.reset();
                 return;
             }
 
@@ -2575,6 +2601,7 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
             if epoch != data.seen_epoch {
                 while data.consumer.pop().is_ok() {}
                 data.eq.reset();
+                data.crossfeed.reset();
                 data.seen_epoch = epoch;
                 data.flush_ack.store(epoch, Ordering::Release);
             }
@@ -2582,6 +2609,10 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
             let paused = data.paused.load(Ordering::Relaxed);
             let gain = f32::from_bits(data.volume.load(Ordering::Relaxed));
             let eq_enabled = data.eq_control.enabled();
+            let crossfeed_mode =
+                CrossfeedMode::from_u8(data.crossfeed_mode.load(Ordering::Relaxed));
+            data.crossfeed.set_mode(crossfeed_mode);
+            let effects_enabled = eq_enabled || crossfeed_mode != CrossfeedMode::Off;
             data.eq_control
                 .apply(&mut data.eq, &mut data.seen_eq_version);
 
@@ -2604,13 +2635,18 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
                     } else {
                         (left, right)
                     };
+                    let (left, right) = if crossfeed_mode != CrossfeedMode::Off {
+                        data.crossfeed.process(left, right)
+                    } else {
+                        (left, right)
+                    };
 
-                    let left = if eq_enabled {
+                    let left = if effects_enabled {
                         soft_limit(left * gain)
                     } else {
                         (left * gain).clamp(-1.0, 1.0)
                     };
-                    let right = if eq_enabled {
+                    let right = if effects_enabled {
                         soft_limit(right * gain)
                     } else {
                         (right * gain).clamp(-1.0, 1.0)

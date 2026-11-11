@@ -10,7 +10,7 @@ use crate::db::Db;
 use crate::eq::EqPreset;
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
-use crate::model::{DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::paths;
 use crate::player::Player;
 use crate::scan;
@@ -32,6 +32,7 @@ impl Engine {
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
         player.set_replaygain_mode(config.replaygain_mode)?;
         player.set_replaygain_target(config.replaygain_target_lufs)?;
+        player.set_crossfeed(config.crossfeed)?;
 
         Ok(Self {
             db: Arc::new(db),
@@ -142,6 +143,21 @@ impl Engine {
                     .min(30_000);
                 self.player.set_crossfade(crossfade_ms)?;
                 Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+            }
+            "player.crossfeed" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("weak") => CrossfeedMode::Weak,
+                    Some("strong") => CrossfeedMode::Strong,
+                    _ => CrossfeedMode::Off,
+                };
+                self.player.set_crossfeed(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.crossfeed = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
             }
             "player.eq" => {
                 let enabled = params

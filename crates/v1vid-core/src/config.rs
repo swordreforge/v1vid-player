@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::eq::EqConfig;
 use crate::error::Result;
-use crate::model::{DsdMode, ReplayGainMode};
+use crate::model::{CrossfeedMode, DsdMode, ReplayGainMode};
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +21,8 @@ pub struct Config {
     pub replaygain_mode: ReplayGainMode,
     #[serde(default = "default_replaygain_target")]
     pub replaygain_target_lufs: f32,
+    #[serde(default)]
+    pub crossfeed: CrossfeedMode,
 }
 
 fn default_replaygain_target() -> f32 {
@@ -50,6 +52,7 @@ impl Default for Config {
             eq: EqConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
             replaygain_target_lufs: default_replaygain_target(),
+            crossfeed: CrossfeedMode::Off,
         }
     }
 }

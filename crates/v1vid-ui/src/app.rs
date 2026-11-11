@@ -6,7 +6,9 @@ use iced::{Alignment, Background, Color, ContentFit, Element, Length, Subscripti
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
+use v1vid_core::model::{
+    CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+};
 
 use crate::ipc;
 use crate::palette::{self, CoverPalette};
@@ -60,6 +62,7 @@ pub enum Message {
     CycleDsd,
     CycleEq,
     CycleReplayGain,
+    CycleCrossfeed,
     SeekChanged(f32),
     SeekCommit,
     Volume(f32),
@@ -88,6 +91,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::CycleDsd => state.cycle_dsd(),
         Message::CycleEq => state.cycle_eq(),
         Message::CycleReplayGain => state.cycle_replaygain(),
+        Message::CycleCrossfeed => state.cycle_crossfeed(),
         Message::SeekChanged(position) => {
             state.seeking = true;
             state.seek_position = position;
@@ -261,6 +265,23 @@ impl App {
         }
 
         self.player.replaygain_mode = mode;
+    }
+
+    fn cycle_crossfeed(&mut self) {
+        let mode = match self.player.crossfeed {
+            CrossfeedMode::Off => CrossfeedMode::Weak,
+            CrossfeedMode::Weak => CrossfeedMode::Strong,
+            CrossfeedMode::Strong => CrossfeedMode::Off,
+        };
+
+        if let Err(error) = ipc::request(
+            "player.crossfeed",
+            json!({ "mode": crossfeed_mode_str(mode) }),
+        ) {
+            self.status = format!("crossfeed: {error}");
+        }
+
+        self.player.crossfeed = mode;
     }
 
     fn commit_seek(&mut self) {
@@ -554,6 +575,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
         button(eq_label(state.player.eq_enabled)).on_press(Message::CycleEq),
         button(replaygain_label(state.player.replaygain_mode)).on_press(Message::CycleReplayGain),
+        button(crossfeed_label(state.player.crossfeed)).on_press(Message::CycleCrossfeed),
         text(queue_text).size(13).color(state.muted()),
         text("音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
@@ -615,6 +637,22 @@ fn replaygain_label(mode: ReplayGainMode) -> &'static str {
         ReplayGainMode::Off => "RG: 关",
         ReplayGainMode::Track => "RG: 曲目",
         ReplayGainMode::Album => "RG: 专辑",
+    }
+}
+
+fn crossfeed_label(mode: CrossfeedMode) -> &'static str {
+    match mode {
+        CrossfeedMode::Off => "CF: 关",
+        CrossfeedMode::Weak => "CF: 弱",
+        CrossfeedMode::Strong => "CF: 强",
+    }
+}
+
+fn crossfeed_mode_str(mode: CrossfeedMode) -> &'static str {
+    match mode {
+        CrossfeedMode::Off => "off",
+        CrossfeedMode::Weak => "weak",
+        CrossfeedMode::Strong => "strong",
     }
 }
 
