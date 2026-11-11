@@ -1,3 +1,4 @@
+pub mod aac;
 pub mod analysis;
 pub mod config;
 pub mod crossfeed;

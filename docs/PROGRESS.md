@@ -179,6 +179,7 @@ cargo build
 - 录制输出频谱：440Hz 淡出与 660Hz 淡入重叠，过渡区无静音
 - 内嵌封面 MP3：提取到缓存并在 UI 显示；同目录封面回退也验证通过
 - Opus：实际 `.opus` 文件扫描、播放、seek（120s）正常
+- xHE-AAC：实际 `mp4a.40.42` M4A（exhale 编码）通过 Symphonia MP4 demux + `fdk-aac-rs` 解码播放正常；AAC-LC/HE-AAC 走同一 FDK 路径
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
 - 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
@@ -197,7 +198,8 @@ cargo build
 - 扫描只 upsert，不删除已不存在的文件；无增量 mtime 优化
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
 - 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
-- Opus/DSF 已原生支持；APE/WMA/HE-AAC 仍未支持
+- Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA 仍未支持
+- AAC 解码使用 `fdk-aac-rs`（FDK-AAC 纯 Rust 移植），需遵守其上游许可证/专利条款
 - DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
 - native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效（用 DAC 硬件音量）
 - DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
@@ -230,4 +232,5 @@ cargo build
 | 2026-11-11 | EBU R128：K-weighting、400ms/100ms gating、`ctl analyze`、LUFS/peak 入库、ReplayGain 回退 |
 | 2026-11-11 | R128 收尾：后台分析/状态轮询、专辑 block 合并、target −18/−23 可配置 |
 | 2026-11-11 | Crossfeed：延迟/低通对侧混合、off/weak/strong、UI/CLI/config |
+| 2026-11-11 | xHE-AAC：Symphonia MP4 demux + fdk-aac-rs 解码、M4A 播放；列表点击即播放/状态回写选中项 |
 | 2026-11-11 | 增加本进度文档 |

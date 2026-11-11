@@ -20,7 +20,7 @@ use pipewire::spa::utils::Id as SpaId;
 use rtrb::{Producer, PushError, RingBuffer};
 use serde_json::Value as JsonValue;
 use spa::pod::Pod;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -30,6 +30,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
+use crate::aac::AacDecoder;
 use crate::crossfeed::Crossfeed;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
@@ -2182,6 +2183,7 @@ enum Reader {
 
 enum Decoder {
     Symphonia(Box<dyn AudioDecoder>),
+    Aac(Box<AacDecoder>),
     Opus {
         decoder: Box<rusty_opus::OpusDecoder>,
         channels: usize,
@@ -2225,7 +2227,21 @@ impl Reader {
             .and_then(|params| params.audio())
             .ok_or_else(|| Error::Audio("no audio codec parameters".into()))?;
 
-        let decoder = if audio_params.codec == CODEC_ID_OPUS {
+        let decoder = if audio_params.codec == CODEC_ID_AAC {
+            let asc = audio_params
+                .extra_data
+                .as_deref()
+                .ok_or_else(|| Error::Audio("AAC track has no AudioSpecificConfig".into()))?;
+            let rate = audio_params.sample_rate.unwrap_or(SAMPLE_RATE);
+            let channels = audio_params
+                .channels
+                .as_ref()
+                .map(|channels| channels.count())
+                .unwrap_or(2)
+                .max(1);
+
+            Decoder::Aac(Box::new(AacDecoder::new(asc, rate, channels)?))
+        } else if audio_params.codec == CODEC_ID_OPUS {
             let channels = audio_params
                 .channels
                 .as_ref()
@@ -2397,6 +2413,23 @@ impl Decoder {
                     mono: channels == 1,
                 }))
             }
+            Self::Aac(decoder) => {
+                let Some(decoded) = decoder.decode(
+                    packet.data.as_ref(),
+                    packet.trim_start.get() as usize,
+                    packet.trim_end.get() as usize,
+                )?
+                else {
+                    return Ok(None);
+                };
+
+                Ok(Some(DecodedAudio {
+                    samples: decoded.samples,
+                    rate: decoded.rate,
+                    channels: decoded.channels,
+                    mono: decoded.channels == 1,
+                }))
+            }
             Self::Opus { decoder, channels } => {
                 const MAX_FRAMES: usize = 5760;
                 let mut samples = vec![0.0f32; MAX_FRAMES * *channels];
@@ -2427,6 +2460,7 @@ impl Decoder {
                 decoder.reset();
                 Ok(())
             }
+            Self::Aac(decoder) => decoder.reset(),
             Self::Opus { decoder, channels } => {
                 **decoder = new_opus_decoder(*channels)?;
                 Ok(())

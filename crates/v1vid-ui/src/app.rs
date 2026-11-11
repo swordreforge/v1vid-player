@@ -81,7 +81,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
         Message::Search => state.search(),
-        Message::Select(index) => state.selected = Some(index),
+        Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),
         Message::TogglePause => state.toggle_pause(),
         Message::Next => state.next(),
@@ -152,6 +152,11 @@ impl App {
             }
             Err(error) => self.status = format!("search: {error}"),
         }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = Some(index);
+        self.play_selected();
     }
 
     fn play_selected(&mut self) {
@@ -328,6 +333,15 @@ impl App {
             Ok(player) => {
                 let previous_path = self.player.track.as_ref().map(|track| track.path.clone());
                 self.player = player;
+
+                if let Some(track) = self.player.track.as_ref()
+                    && let Some(index) = self
+                        .tracks
+                        .iter()
+                        .position(|candidate| candidate.path == track.path)
+                {
+                    self.selected = Some(index);
+                }
 
                 let path = self.player.track.as_ref().map(|track| track.path.clone());
 

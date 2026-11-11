@@ -113,6 +113,9 @@ State and config:
 - Library scan and IPC (`status`, `list`, `scan`).
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
   trimming.
+- AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
+  covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a list row now
+  selects and starts that track; playback state also syncs the list selection.
 - DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
@@ -170,7 +173,10 @@ State and config:
   passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls back to PCM in `auto`.
 - DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
   profile so debug playback keeps up.
-- APE/WMA/HE-AAC and CUE virtual tracks.
+- AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream
+  license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
+  (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
+- APE/WMA and CUE virtual tracks.
 - FTS5 + pinyin search; current search is `LIKE`.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
