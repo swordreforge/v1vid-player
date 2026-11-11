@@ -168,6 +168,10 @@ pub fn read_track(path: &Path) -> Option<Track> {
         replaygain_track_peak,
         replaygain_album_gain,
         replaygain_album_peak,
+        lufs: None,
+        lufs_peak: None,
+        album_lufs: None,
+        album_lufs_peak: None,
     })
 }
 
@@ -254,6 +258,10 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         replaygain_track_peak,
         replaygain_album_gain,
         replaygain_album_peak,
+        lufs: None,
+        lufs_peak: None,
+        album_lufs: None,
+        album_lufs_peak: None,
     })
 }
 

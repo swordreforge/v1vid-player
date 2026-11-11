@@ -33,6 +33,7 @@ use symphonia::core::units::Time;
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
 use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
+use crate::loudness::{EbuR128, LoudnessAnalysis};
 use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
 use crate::replaygain;
 use crate::resample::StreamResampler;
@@ -73,6 +74,7 @@ pub struct Player {
     crossfade_ms: Arc<AtomicU64>,
     dsd_mode: Arc<AtomicU8>,
     replaygain_mode: Arc<AtomicU8>,
+    replaygain_target_lufs: Arc<AtomicU32>,
     eq: Arc<EqControl>,
 }
 
@@ -99,6 +101,8 @@ impl Player {
         let crossfade_ms = Arc::new(AtomicU64::new(0));
         let dsd_mode = Arc::new(AtomicU8::new(DsdMode::Auto.as_u8()));
         let replaygain_mode = Arc::new(AtomicU8::new(ReplayGainMode::Off.as_u8()));
+        let replaygain_target_lufs =
+            Arc::new(AtomicU32::new(replaygain::R128_TARGET_LUFS.to_bits()));
         let native_active = Arc::new(AtomicBool::new(false));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
@@ -119,6 +123,7 @@ impl Player {
             crossfade_ms: crossfade_ms.clone(),
             dsd_mode: dsd_mode.clone(),
             replaygain_mode: replaygain_mode.clone(),
+            replaygain_target_lufs: replaygain_target_lufs.clone(),
             native_active: native_active.clone(),
             pcm_connected: pcm_connected.clone(),
         };
@@ -170,6 +175,7 @@ impl Player {
             crossfade_ms,
             dsd_mode,
             replaygain_mode,
+            replaygain_target_lufs,
             eq,
         })
     }
@@ -231,6 +237,8 @@ impl Player {
         state.eq_preset = self.eq.preset_name();
         state.replaygain_mode =
             ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed));
+        state.replaygain_target_lufs =
+            f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state
     }
 
@@ -323,6 +331,18 @@ impl Player {
         Ok(())
     }
 
+    pub fn set_replaygain_target(&self, lufs: f32) -> Result<()> {
+        let lufs = lufs.clamp(-30.0, -10.0);
+        self.replaygain_target_lufs
+            .store(lufs.to_bits(), Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.replaygain_target_lufs = lufs;
+        }
+
+        Ok(())
+    }
+
     pub fn set_eq(&self, enabled: bool, preset: Option<EqPreset>) -> Result<()> {
         let preset_name = preset.as_ref().map(|preset| preset.name.clone());
         self.eq.set(enabled, preset);
@@ -396,6 +416,7 @@ struct Shared {
     crossfade_ms: Arc<AtomicU64>,
     dsd_mode: Arc<AtomicU8>,
     replaygain_mode: Arc<AtomicU8>,
+    replaygain_target_lufs: Arc<AtomicU32>,
     native_active: Arc<AtomicBool>,
     pcm_connected: Arc<AtomicBool>,
 }
@@ -543,6 +564,10 @@ impl Shared {
 
     fn replaygain_mode(&self) -> ReplayGainMode {
         ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed))
+    }
+
+    fn replaygain_target_lufs(&self) -> f32 {
+        f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed))
     }
 
     fn set_loop(&self, mode: LoopMode) {
@@ -895,7 +920,11 @@ fn play_file(
     if !incoming_tail.is_empty() {
         let wanted_frames = incoming_tail.len() / 2;
         let (mut head, remainder) = decode_head(&mut reader, wanted_frames)?;
-        let rg_gain = replaygain::gain_for_track(track, shared.replaygain_mode());
+        let rg_gain = replaygain::gain_for_track(
+            track,
+            shared.replaygain_mode(),
+            shared.replaygain_target_lufs(),
+        );
         if (rg_gain - 1.0).abs() > 1e-6 {
             for sample in &mut head {
                 *sample *= rg_gain;
@@ -1907,7 +1936,11 @@ fn process_pcm(
         return Ok(None);
     }
 
-    let rg_gain = replaygain::gain_for_track(ctx.track, shared.replaygain_mode());
+    let rg_gain = replaygain::gain_for_track(
+        ctx.track,
+        shared.replaygain_mode(),
+        shared.replaygain_target_lufs(),
+    );
     let pcm = if (rg_gain - 1.0).abs() > 1e-6 {
         Cow::Owned(pcm.iter().map(|sample| sample * rg_gain).collect())
     } else {
@@ -2115,6 +2148,7 @@ struct DecodedAudio {
     samples: Vec<f32>,
     rate: u32,
     channels: usize,
+    mono: bool,
 }
 
 enum Reader {
@@ -2235,6 +2269,7 @@ impl Reader {
                             samples,
                             rate,
                             channels,
+                            mono: channels == 1,
                         },
                         resampler,
                     )
@@ -2282,6 +2317,38 @@ impl Reader {
     }
 }
 
+pub fn analyze_loudness(path: &Path) -> Result<(f32, f32)> {
+    analyze_loudness_blocks(path).map(|analysis| (analysis.lufs, analysis.peak))
+}
+
+pub fn analyze_loudness_blocks(path: &Path) -> Result<LoudnessAnalysis> {
+    let mut reader = Reader::open(path)?;
+    let mut analyzer = EbuR128::new();
+    let mut mono = false;
+
+    while let Some(decoded) = reader.next_audio()? {
+        mono = decoded.mono;
+        if mono {
+            analyzer.add_mono_interleaved(&decoded.samples);
+        } else {
+            analyzer.add_interleaved(&decoded.samples);
+        }
+    }
+
+    let tail = reader.finish_audio();
+    if !tail.is_empty() {
+        if mono {
+            analyzer.add_mono_interleaved(&tail);
+        } else {
+            analyzer.add_interleaved(&tail);
+        }
+    }
+
+    analyzer
+        .finish_with_blocks()
+        .ok_or_else(|| Error::Audio("track too short for EBU R128".into()))
+}
+
 impl Decoder {
     fn decode(&mut self, packet: &Packet) -> Result<Option<DecodedAudio>> {
         match self {
@@ -2308,6 +2375,7 @@ impl Decoder {
                     samples,
                     rate,
                     channels,
+                    mono: channels == 1,
                 }))
             }
             Self::Opus { decoder, channels } => {
@@ -2328,6 +2396,7 @@ impl Decoder {
                     samples: samples[begin..end].to_vec(),
                     rate: SAMPLE_RATE,
                     channels: *channels,
+                    mono: *channels == 1,
                 }))
             }
         }
@@ -2356,6 +2425,7 @@ fn resample_decoded(
     decoded: DecodedAudio,
     resampler: &mut Option<StreamResampler>,
 ) -> DecodedAudio {
+    let mono = decoded.channels == 1;
     let stereo = to_stereo(&decoded.samples, decoded.channels);
 
     if decoded.rate == SAMPLE_RATE {
@@ -2363,6 +2433,7 @@ fn resample_decoded(
             samples: stereo,
             rate: SAMPLE_RATE,
             channels: 2,
+            mono,
         };
     }
 
@@ -2379,6 +2450,7 @@ fn resample_decoded(
         samples,
         rate: SAMPLE_RATE,
         channels: 2,
+        mono,
     }
 }
 

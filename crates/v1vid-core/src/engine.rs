@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use crate::analysis::AnalysisJob;
 use crate::config::Config;
 use crate::db::Db;
 use crate::eq::EqPreset;
@@ -18,6 +19,7 @@ pub struct Engine {
     pub db: Arc<Db>,
     pub config: Arc<Mutex<Config>>,
     pub player: Player,
+    analysis: Arc<AnalysisJob>,
     lyrics_cache: Mutex<HashMap<String, LyricDoc>>,
 }
 
@@ -29,11 +31,13 @@ impl Engine {
         player.set_dsd_mode(config.dsd_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
         player.set_replaygain_mode(config.replaygain_mode)?;
+        player.set_replaygain_target(config.replaygain_target_lufs)?;
 
         Ok(Self {
             db: Arc::new(db),
             config: Arc::new(Mutex::new(config)),
             player,
+            analysis: AnalysisJob::new(),
             lyrics_cache: Mutex::new(HashMap::new()),
         })
     }
@@ -59,6 +63,18 @@ impl Engine {
                 let report = scan::scan_roots(&roots, &self.db)?;
                 Ok(serde_json::to_value(report)?)
             }
+            "library.analyze" => {
+                let force = params
+                    .get("force")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let started = self.analysis.start(self.db.clone(), force);
+                Ok(json!({
+                    "started": started,
+                    "status": self.analysis.status(),
+                }))
+            }
+            "library.analyze.status" => Ok(json!(self.analysis.status())),
             "library.roots" => {
                 let roots = self
                     .config
@@ -174,6 +190,21 @@ impl Engine {
                     "enabled": true,
                     "preset": name,
                 }))
+            }
+            "player.replaygain.target" => {
+                let lufs = params
+                    .get("lufs")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(crate::replaygain::R128_TARGET_LUFS as f64)
+                    as f32;
+                self.player.set_replaygain_target(lufs)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.replaygain_target_lufs = lufs.clamp(-30.0, -10.0);
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "lufs": lufs.clamp(-30.0, -10.0) }))
             }
             "player.replaygain" => {
                 let mode = match params.get("mode").and_then(|value| value.as_str()) {

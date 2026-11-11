@@ -1,0 +1,246 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+
+use crate::db::Db;
+use crate::error::Result;
+use crate::loudness::integrated_from_blocks;
+use crate::model::Track;
+use crate::player::analyze_loudness_blocks;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AnalysisStatus {
+    pub running: bool,
+    pub total: usize,
+    pub done: usize,
+    pub analyzed: usize,
+    pub skipped: usize,
+    pub errors: usize,
+    pub current: Option<String>,
+    pub last_error: Option<String>,
+}
+
+pub struct AnalysisJob {
+    running: AtomicBool,
+    status: Mutex<AnalysisStatus>,
+}
+
+impl AnalysisJob {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            running: AtomicBool::new(false),
+            status: Mutex::new(AnalysisStatus::default()),
+        })
+    }
+
+    pub fn status(&self) -> AnalysisStatus {
+        self.status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn start(self: &Arc<Self>, db: Arc<Db>, force: bool) -> bool {
+        tracing::debug!("analysis start force={force}");
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            tracing::debug!("analysis start rejected: already running");
+            return false;
+        }
+
+        if let Ok(mut status) = self.status.lock() {
+            *status = AnalysisStatus {
+                running: true,
+                ..Default::default()
+            };
+        }
+
+        let job = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-analyze".into())
+            .spawn(move || {
+                let result = run_analysis(&db, &job, force);
+                if let Ok(mut status) = job.status.lock() {
+                    if let Err(error) = result {
+                        status.last_error = Some(error.to_string());
+                    }
+                    status.current = None;
+                    status.running = false;
+                }
+                job.running.store(false, Ordering::Release);
+            });
+
+        if let Err(error) = spawned {
+            self.running.store(false, Ordering::Release);
+            if let Ok(mut status) = self.status.lock() {
+                status.running = false;
+                status.last_error = Some(error.to_string());
+            }
+            return false;
+        }
+
+        true
+    }
+
+    fn set_total(&self, total: usize) {
+        if let Ok(mut status) = self.status.lock() {
+            status.total = total;
+        }
+    }
+
+    fn set_current(&self, track: &Track) {
+        if let Ok(mut status) = self.status.lock() {
+            status.current = Some(if track.title.is_empty() {
+                track.path.clone()
+            } else {
+                track.title.clone()
+            });
+        }
+    }
+
+    fn finish_track(&self, analyzed: bool, skipped: bool, error: Option<String>) {
+        if let Ok(mut status) = self.status.lock() {
+            status.done += 1;
+            if analyzed {
+                status.analyzed += 1;
+            }
+            if skipped {
+                status.skipped += 1;
+            }
+            if let Some(error) = error {
+                status.errors += 1;
+                status.last_error = Some(error);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GroupKey {
+    Album(String, String),
+    Single(i64),
+}
+
+fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
+    let tracks = db.list_tracks()?;
+    tracing::debug!("analysis loaded {} tracks force={force}", tracks.len());
+    job.set_total(tracks.len());
+
+    for group in group_tracks(tracks) {
+        let skip = !force
+            && group
+                .iter()
+                .all(|track| track.lufs.is_some() && track.album_lufs.is_some());
+
+        tracing::debug!(
+            "analysis group force={} size={} skip={} first_lufs={:?} first_album={:?}",
+            force,
+            group.len(),
+            skip,
+            group.first().and_then(|track| track.lufs),
+            group.first().and_then(|track| track.album_lufs)
+        );
+
+        if skip {
+            for track in group {
+                job.set_current(&track);
+                job.finish_track(false, true, None);
+            }
+            continue;
+        }
+
+        let mut blocks = Vec::new();
+        let mut peak = 0.0f32;
+        let mut ids = Vec::new();
+
+        for track in group {
+            job.set_current(&track);
+
+            match analyze_loudness_blocks(Path::new(&track.path)) {
+                Ok(analysis) => {
+                    db.set_loudness(&track.path, analysis.lufs, analysis.peak)?;
+                    blocks.extend_from_slice(&analysis.blocks);
+                    peak = peak.max(analysis.peak);
+                    ids.push(track.id);
+                    job.finish_track(true, false, None);
+                }
+                Err(error) => {
+                    job.finish_track(false, false, Some(format!("{}: {error}", track.path)));
+                }
+            }
+        }
+
+        if !ids.is_empty()
+            && let Some(loudness) = integrated_from_blocks(&blocks, peak)
+        {
+            db.set_album_loudness(&ids, loudness.lufs, loudness.peak)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn group_tracks(tracks: Vec<Track>) -> Vec<Vec<Track>> {
+    let mut groups: HashMap<GroupKey, Vec<Track>> = HashMap::new();
+    let mut order = Vec::new();
+
+    for track in tracks {
+        let key = if track.album.trim().is_empty() {
+            GroupKey::Single(track.id)
+        } else {
+            GroupKey::Album(
+                track
+                    .album_artist
+                    .clone()
+                    .unwrap_or_else(|| track.artist.clone()),
+                track.album.clone(),
+            )
+        };
+
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(track);
+    }
+
+    order
+        .into_iter()
+        .filter_map(|key| groups.remove(&key))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64, album: &str, title: &str) -> Track {
+        Track {
+            id,
+            album: album.into(),
+            album_artist: Some("artist".into()),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_album_tracks_and_keeps_singletons() {
+        let groups = group_tracks(vec![
+            track(1, "album", "a"),
+            track(2, "album", "b"),
+            track(3, "", "single"),
+            track(4, "", "single2"),
+        ]);
+
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[1].len(), 1);
+        assert_eq!(groups[2].len(), 1);
+    }
+}

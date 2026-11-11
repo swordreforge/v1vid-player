@@ -185,6 +185,7 @@ cargo build
 - DSP 基础：44.1k 单声道测试曲经 rubato 到 48k，PipeWire 流为 F32LE 48k 2ch，录音电平正常
 - EQ：10 段 RBJ peaking + preamp + −1 dBFS 软限幅；`ctl eq on/off/import`、config 持久化、native DSD 旁路；用 Leteciel MIRA L/R 平均 + JM-1 target 生成内置 preset
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
+- EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 
 ## 6. 已知限制
 
@@ -201,12 +202,12 @@ cargo build
 - DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
 - MPRIS、媒体键、crossfeed 未做
 - EQ 仅作用于 PCM 路径；native DSD 自动旁路。UI 目前只有开关，逐段编辑和 preset 选择器未做，导入用 `ctl eq import`
-- ReplayGain 只读现有标签，不会扫描计算 EBU R128；无标签文件不处理，album 模式需要 album gain 标签
+- ReplayGain 优先标签；无标签时需先跑 `ctl analyze`。album LUFS 用每轨 400ms block 合并，跨轨边界的窗口是近似值；分析仍逐文件串行
 
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：EBU R128 扫描/自动计算增益、crossfeed；DSD→PCM 最终重采样可换 rubato
+2. 音质：R128 LRA/True Peak、crossfeed；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
 4. 系统集成：MPRIS、媒体键、托盘菜单完善
 5. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
@@ -224,4 +225,6 @@ cargo build
 | 2026-11-11 | DSP 基础：PCM 链改 f32、rubato 流式重采样、PipeWire F32LE、crossfade/tail 改 f32 |
 | 2026-11-11 | 10 段 parametric EQ：RBJ peaking、preamp、软限幅、AutoEQ 导入、UI/CLI 开关、native DSD 旁路 |
 | 2026-11-11 | ReplayGain：标签读取/DB 迁移、track/album 模式、peak 限制、UI/CLI 开关、PCM 路径应用 |
+| 2026-11-11 | EBU R128：K-weighting、400ms/100ms gating、`ctl analyze`、LUFS/peak 入库、ReplayGain 回退 |
+| 2026-11-11 | R128 收尾：后台分析/状态轮询、专辑 block 合并、target −18/−23 可配置 |
 | 2026-11-11 | 增加本进度文档 |

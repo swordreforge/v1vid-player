@@ -45,6 +45,14 @@ pub struct Track {
     pub replaygain_album_gain: Option<f32>,
     #[serde(default)]
     pub replaygain_album_peak: Option<f32>,
+    #[serde(default)]
+    pub lufs: Option<f32>,
+    #[serde(default)]
+    pub lufs_peak: Option<f32>,
+    #[serde(default)]
+    pub album_lufs: Option<f32>,
+    #[serde(default)]
+    pub album_lufs_peak: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -165,4 +173,6 @@ pub struct PlayerState {
     pub eq_preset: String,
     #[serde(default)]
     pub replaygain_mode: ReplayGainMode,
+    #[serde(default)]
+    pub replaygain_target_lufs: f32,
 }

@@ -2,6 +2,7 @@ mod tray;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -161,10 +162,66 @@ fn ctl() -> anyhow::Result<()> {
     }
 
     if command == "replaygain" || command == "rg" {
+        if second == Some("target") {
+            let lufs = args
+                .get(2)
+                .and_then(|value| value.parse::<f32>().ok())
+                .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl replaygain target <lufs>"))?;
+            let result = ipc::request("player.replaygain.target", json!({ "lufs": lufs }))
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+
         let mode = second.unwrap_or("off");
         let result = ipc::request("player.replaygain", json!({ "mode": mode }))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
+    if command == "analyze" || command == "loudness" {
+        if second == Some("status") {
+            let status = ipc::request("library.analyze.status", json!({}))
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            return Ok(());
+        }
+
+        let force = second == Some("force");
+        ipc::request("library.analyze", json!({ "force": force }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let mut last_done = 0usize;
+
+        loop {
+            let status = ipc::request("library.analyze.status", json!({}))
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let done = status
+                .get("done")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as usize;
+            let total = status
+                .get("total")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as usize;
+            let running = status
+                .get("running")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+
+            if done != last_done {
+                eprintln!("analyze {done}/{total}");
+                last_done = done;
+            }
+
+            if !running {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                break;
+            }
+
+            std::thread::sleep(Duration::from_millis(250));
+        }
+
         return Ok(());
     }
 
@@ -204,7 +261,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|volume <0..1>"
+                "usage: v1vid ctl status|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>"
             );
             std::process::exit(2);
         }

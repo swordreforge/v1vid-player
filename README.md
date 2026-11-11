@@ -69,6 +69,10 @@ v1vid ctl dsd auto        # auto / pcm / native
 v1vid ctl eq on           # on / off
 v1vid ctl eq import /path/to/ParametricEQ.txt
 v1vid ctl replaygain track # off / track / album
+v1vid ctl replaygain target -18
+v1vid ctl analyze          # background EBU R128 scan
+v1vid ctl analyze status   # progress/status
+v1vid ctl analyze force    # re-analyze everything
 v1vid ctl volume 0.6
 v1vid ctl lyric
 v1vid ctl ui on
@@ -122,8 +126,12 @@ State and config:
   software EQ (the hardware filter still applies).
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on
   the PCM path before the ring; peak-aware gain prevents positive-gain clipping.
-  Modes: `off`, `track`, `album`; native DSD bypasses it. Files without tags play
-  unchanged. EBU R128 loudness scanning is not implemented yet.
+  Modes: `off`, `track`, `album`; native DSD bypasses it.
+- EBU R128 scanning (`ctl analyze`, `ctl analyze force`) runs in a background thread,
+  computes BS.1770 integrated loudness/sample peak, and stores `lufs`/`lufs_peak`.
+  Tracks are grouped by album tags for a merged `album_lufs`; ReplayGain track/album
+  modes fall back to scanned loudness. Target is configurable (`-18` or `-23` LUFS)
+  and defaults to `-18`.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -145,8 +153,10 @@ State and config:
   176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
 - Crossfeed.
-- ReplayGain is tag-driven only: no EBU R128 scan for untagged files, and album gain
-  needs album tags. It is bypassed in native DSD mode.
+- ReplayGain tags take priority; `ctl analyze` fills missing loudness with EBU R128.
+  Album LUFS merges per-track 400ms blocks, so windows crossing track boundaries are
+  approximated. Native DSD bypasses ReplayGain. Analysis is CPU-heavy and currently
+  scans one file at a time.
 - EQ is PCM-only: native DSD bypasses it. The UI only toggles the preset; per-band
   editing and a preset picker are not implemented yet, so use `ctl eq import` for now.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is

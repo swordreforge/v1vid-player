@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS tracks (
     rg_track_peak REAL,
     rg_album_gain REAL,
     rg_album_peak REAL,
+    lufs         REAL,
+    lufs_peak    REAL,
+    album_lufs   REAL,
+    album_lufs_peak REAL,
     added_at     INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -46,7 +50,7 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak";
+const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak";
 
 const UPSERT: &str = r#"
 INSERT INTO tracks (
@@ -121,6 +125,10 @@ impl Db {
             "rg_track_peak",
             "rg_album_gain",
             "rg_album_peak",
+            "lufs",
+            "lufs_peak",
+            "album_lufs",
+            "album_lufs_peak",
         ] {
             let exists = {
                 let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
@@ -212,6 +220,26 @@ impl Db {
         Ok(track)
     }
 
+    pub fn set_loudness(&self, path: &str, lufs: f32, peak: f32) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE tracks SET lufs = ?1, lufs_peak = ?2 WHERE path = ?3",
+            params![lufs, peak, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_album_loudness(&self, ids: &[i64], lufs: f32, peak: f32) -> Result<()> {
+        let conn = self.lock()?;
+        for id in ids {
+            conn.execute(
+                "UPDATE tracks SET album_lufs = ?1, album_lufs_peak = ?2 WHERE id = ?3",
+                params![lufs, peak, id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn count(&self) -> Result<i64> {
         let conn = self.lock()?;
         let count = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
@@ -262,5 +290,9 @@ fn row_to_track(row: &Row<'_>) -> rusqlite::Result<Track> {
         replaygain_track_peak: row.get::<_, Option<f64>>(19)?.map(|value| value as f32),
         replaygain_album_gain: row.get::<_, Option<f64>>(20)?.map(|value| value as f32),
         replaygain_album_peak: row.get::<_, Option<f64>>(21)?.map(|value| value as f32),
+        lufs: row.get::<_, Option<f64>>(22)?.map(|value| value as f32),
+        lufs_peak: row.get::<_, Option<f64>>(23)?.map(|value| value as f32),
+        album_lufs: row.get::<_, Option<f64>>(24)?.map(|value| value as f32),
+        album_lufs_peak: row.get::<_, Option<f64>>(25)?.map(|value| value as f32),
     })
 }

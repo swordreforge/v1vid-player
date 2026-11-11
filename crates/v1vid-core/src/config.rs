@@ -19,6 +19,12 @@ pub struct Config {
     pub eq: EqConfig,
     #[serde(default)]
     pub replaygain_mode: ReplayGainMode,
+    #[serde(default = "default_replaygain_target")]
+    pub replaygain_target_lufs: f32,
+}
+
+fn default_replaygain_target() -> f32 {
+    crate::replaygain::R128_TARGET_LUFS
 }
 
 fn default_volume() -> f32 {
@@ -43,6 +49,7 @@ impl Default for Config {
             dsd_mode: DsdMode::Auto,
             eq: EqConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
+            replaygain_target_lufs: default_replaygain_target(),
         }
     }
 }
