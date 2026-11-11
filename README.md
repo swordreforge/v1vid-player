@@ -97,6 +97,11 @@ State and config:
 - Cover art: embedded ID3/FLAC pictures are extracted to `~/.cache/v1vid/covers`; if absent,
   the scanner looks for `cover`/`folder`/`front`/`album`/`artwork` images in the same
   directory (or a single image file), and the UI shows it in the now-playing panel.
+- Cover palette/theme: the UI decodes the current cover, extracts a dominant accent and
+  derives a dark tinted background/panel, then applies them through a custom iced theme
+  and accent-colored title/lyrics. No cover falls back to the built-in dark theme.
+  Track/cover changes (including a same-path cover file with a new mtime) recolor
+  automatically without restarting.
 - Library scan and IPC (`status`, `list`, `scan`).
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
   trimming.
@@ -123,7 +128,8 @@ State and config:
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
   shift or shorten the fade.
 - Manual next/previous is an immediate flush, not a crossfade.
-- Cover-derived palette/theme is not implemented.
+- Cover palette is computed in memory per cover; there is no disk cache or manual
+  accent/contrast override yet.
 - Resampling is linear; replace with `rubato` or soxr.
 - MPRIS, media keys, tray menu refresh polish.
 - EQ / ReplayGain / crossfeed.

@@ -1,18 +1,20 @@
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
+use iced::theme::Palette;
 use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
-use iced::{Alignment, Color, ContentFit, Element, Length, Subscription, Task, Theme};
+use iced::{Alignment, Background, Color, ContentFit, Element, Length, Subscription, Task, Theme};
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
 
 use crate::ipc;
+use crate::palette::{self, CoverPalette};
 
 pub fn run() -> iced::Result {
     iced::application(App::default, update, view)
         .title("v1vid")
-        .theme(|_: &App| Theme::Dark)
+        .theme(|state: &App| state.theme())
         .subscription(subscription)
         .window_size((1100.0, 720.0))
         .antialiasing(true)
@@ -35,6 +37,9 @@ pub struct App {
     loaded: bool,
     seeking: bool,
     seek_position: f32,
+    palette: Option<CoverPalette>,
+    palette_for: Option<(String, u64)>,
+    theme: Option<Theme>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,12 +296,69 @@ impl App {
                     self.lyrics_for = path;
                 }
 
+                self.ensure_palette();
+
                 self.status = "connected".into();
             }
             Err(error) => {
                 self.status = format!("daemon offline: {error}");
             }
         }
+    }
+
+    fn theme(&self) -> Theme {
+        self.theme.clone().unwrap_or(Theme::Dark)
+    }
+
+    fn ensure_palette(&mut self) {
+        let cover = self
+            .player
+            .track
+            .as_ref()
+            .and_then(|track| track.cover_path.clone());
+
+        let modified = cover
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0);
+
+        let key = cover.clone().map(|path| (path, modified));
+
+        if key == self.palette_for {
+            return;
+        }
+
+        self.palette = cover.as_deref().and_then(palette::extract);
+        self.palette_for = key;
+
+        self.theme = self.palette.map(|cover| {
+            let mut theme = Palette::DARK;
+            theme.background = cover.background;
+            theme.text = cover.text;
+            theme.primary = cover.accent;
+            Theme::custom("cover", theme)
+        });
+    }
+
+    fn accent(&self) -> Color {
+        self.palette
+            .map(|palette| palette.accent)
+            .unwrap_or(palette::FALLBACK_ACCENT)
+    }
+
+    fn muted(&self) -> Color {
+        self.palette
+            .map(|palette| palette.muted)
+            .unwrap_or(Color::from_rgb(0.60, 0.65, 0.78))
+    }
+
+    fn text_color(&self) -> Color {
+        self.palette
+            .map(|palette| palette.text)
+            .unwrap_or(Color::from_rgb(0.92, 0.94, 1.0))
     }
 
     fn now_playing(&self) -> Element<'_, Message> {
@@ -310,6 +372,9 @@ impl App {
         };
 
         let position_ms = self.display_position() as i64;
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
 
         let current_line = self
             .lyrics
@@ -340,16 +405,10 @@ impl App {
             });
 
         let mut content = column![
-            text(title).size(22),
-            text(format!("{artist}  ·  {album}"))
-                .size(13)
-                .color(Color::from_rgb(0.62, 0.68, 0.80)),
-            text(current_line)
-                .size(26)
-                .color(Color::from_rgb(0.92, 0.94, 1.0)),
-            text(next_line)
-                .size(16)
-                .color(Color::from_rgb(0.60, 0.65, 0.78)),
+            text(title).size(22).color(accent),
+            text(format!("{artist}  ·  {album}")).size(13).color(muted),
+            text(current_line).size(26).color(text_color),
+            text(next_line).size(16).color(muted),
         ]
         .spacing(10);
 
@@ -362,11 +421,10 @@ impl App {
 }
 
 fn view(state: &App) -> Element<'_, Message> {
+    let accent = state.accent();
     let header = row![
-        text("v1vid").size(28),
-        text(&state.status)
-            .size(12)
-            .color(Color::from_rgb(0.55, 0.60, 0.72)),
+        text("v1vid").size(28).color(accent),
+        text(&state.status).size(12).color(state.muted()),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -411,11 +469,19 @@ fn view(state: &App) -> Element<'_, Message> {
         container(list)
             .padding(8)
             .width(Length::FillPortion(3))
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: state.palette.map(|palette| Background::from(palette.panel)),
+                ..container::Style::default()
+            }),
         container(now)
             .padding(16)
             .width(Length::FillPortion(2))
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: state.palette.map(|palette| Background::from(palette.panel)),
+                ..container::Style::default()
+            }),
     ]
     .spacing(12);
 
@@ -455,9 +521,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button(loop_label(state.player.loop_mode)).on_press(Message::CycleLoop),
         button(text(crossfade_label(state.player.crossfade_ms))).on_press(Message::CycleCrossfade),
         button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
-        text(queue_text)
-            .size(13)
-            .color(Color::from_rgb(0.55, 0.60, 0.72)),
+        text(queue_text).size(13).color(state.muted()),
         text("音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .step(0.01_f32)

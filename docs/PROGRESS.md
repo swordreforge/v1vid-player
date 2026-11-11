@@ -3,7 +3,7 @@
 最后更新：2026-11-11
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、Opus、DSF/DSD256、可选 native DSD 已接入
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、封面取色主题、Opus、DSF/DSD256、可选 native DSD 已接入
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
@@ -65,6 +65,9 @@ crates/
   - 支持 jpg/jpeg/png/webp/bmp/gif/tif/tiff
   - 目录里只有一张图片时，也会作为封面
 - `Track.cover_path` 已加入模型和 SQLite；旧库启动时自动 `ALTER TABLE` 加列
+- 封面取色主题：UI 解码当前封面，按饱和度/亮度加权选主色，生成强调色、深色背景/面板和文字色
+- 主题通过 iced `Theme::custom` 应用；标题/歌词用强调色，列表/播放面板用封面色深色底；无封面回退内置 Dark
+- 热更新：切歌或封面文件 mtime 变化时自动重新取色换主题，无需重启；500ms 轮询一次
 - UI 正在播放面板显示 190x190 封面缩略图
 
 ### 3.3 播放
@@ -164,6 +167,7 @@ cargo build
   - 单张通用图片回退
   - DSD 低通 DC 增益、DSD64/128/256 抽取长度
   - DSF raw 读取的 bit-reverse/4 字节交错
+- `v1vid-ui`：2 个调色测试（纯色封面取色、HSL 往返）
 - clippy 无警告，build 通过
 
 手工验证：
@@ -175,12 +179,13 @@ cargo build
 - Opus：实际 `.opus` 文件扫描、播放、seek（120s）正常
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
+- 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
 
 ## 6. 已知限制
 
 - 交叉淡化起点依赖曲目 duration 元数据；VBR/异常元数据可能让淡化提前或缩短
 - 手动上一首/下一首是立即 flush，不是交叉淡化
-- 封面缓存不会自动清理；封面取色/主题未实现
+- 封面缓存不会自动清理；取色只在内存计算，没有磁盘缓存/手动强调色覆盖
 - 重采样仍是线性插值，计划换 `rubato` 或 soxr
 - 扫描只 upsert，不删除已不存在的文件；无增量 mtime 优化
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
@@ -193,12 +198,11 @@ cargo build
 
 ## 7. 下一步候选
 
-1. 封面取色 + 主题（从 `cover_path` 提取主色，驱动 UI 强调色/背景）
-2. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-3. 音质：rubato 重采样、ReplayGain/EBU R128、EQ
-4. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
-5. 系统集成：MPRIS、媒体键、托盘菜单完善
-6. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
+1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
+2. 音质：rubato 重采样、ReplayGain/EBU R128、EQ
+3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
+4. 系统集成：MPRIS、媒体键、托盘菜单完善
+5. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
 
 ## 8. 变更记录
 
@@ -209,4 +213,5 @@ cargo build
 | 2026-11-11 | 默认曲库改 `~/音乐`；ID3/FLAC 内嵌封面提取、同目录封面回退、DB 迁移、UI 显示 |
 | 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
 | 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
+| 2026-11-11 | 封面取色主题：主色提取、iced 动态主题、强调色标题/歌词、封面色面板 |
 | 2026-11-11 | 增加本进度文档 |
