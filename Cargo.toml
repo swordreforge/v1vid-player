@@ -11,3 +11,8 @@ rust-version = "1.88"
 [workspace.dependencies]
 v1vid-core = { path = "crates/v1vid-core" }
 v1vid-ui = { path = "crates/v1vid-ui" }
+
+[profile.dev.package.v1vid-core]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false

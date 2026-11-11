@@ -1,8 +1,10 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use id3::TagLike;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::tag::{Accessor, ItemKey, Tag};
@@ -10,6 +12,7 @@ use serde::Serialize;
 use walkdir::WalkDir;
 
 use crate::db::Db;
+use crate::dsd;
 use crate::error::Result;
 use crate::model::Track;
 use crate::paths;
@@ -36,6 +39,7 @@ pub fn is_audio(path: &Path) -> bool {
             | Some("ogg")
             | Some("oga")
             | Some("opus")
+            | Some("dsf")
             | Some("wav")
             | Some("aif")
             | Some("aiff")
@@ -78,6 +82,14 @@ pub fn scan_roots(roots: &[PathBuf], db: &Db) -> Result<ScanReport> {
 }
 
 pub fn read_track(path: &Path) -> Option<Track> {
+    if path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
+    {
+        return read_dsf_track(path);
+    }
+
     let metadata = std::fs::metadata(path).ok()?;
     let tagged = lofty::read_from_path(path).ok()?;
     let properties = tagged.properties();
@@ -142,6 +154,98 @@ pub fn read_track(path: &Path) -> Option<Track> {
     })
 }
 
+fn read_dsf_track(path: &Path) -> Option<Track> {
+    let header = dsd::DsfHeader::read(path).ok()?;
+    let metadata = std::fs::metadata(path).ok()?;
+    let tag = read_dsf_tag(path, header.metadata_offset);
+
+    let fallback_title = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Unknown")
+        .to_string();
+
+    let title = tag
+        .as_ref()
+        .and_then(|tag| tag.title())
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or(fallback_title);
+    let artist = tag
+        .as_ref()
+        .and_then(|tag| tag.artist())
+        .unwrap_or_default()
+        .to_string();
+    let album = tag
+        .as_ref()
+        .and_then(|tag| tag.album())
+        .unwrap_or_default()
+        .to_string();
+    let album_artist = tag
+        .as_ref()
+        .and_then(|tag| tag.album_artist())
+        .map(str::to_string);
+    let track_no = tag.as_ref().and_then(|tag| tag.track());
+    let disc_no = tag.as_ref().and_then(|tag| tag.disc());
+    let year = tag.as_ref().and_then(|tag| tag.year());
+    let genre = tag.as_ref().and_then(|tag| tag.genre()).map(str::to_string);
+
+    let cover_path = tag
+        .as_ref()
+        .and_then(|tag| dsf_cover(tag, path))
+        .or_else(|| sidecar_cover(path));
+
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+
+    Some(Track {
+        id: 0,
+        path: path.to_string_lossy().to_string(),
+        title,
+        artist,
+        album,
+        album_artist,
+        track_no,
+        disc_no,
+        year,
+        genre,
+        duration_ms: header.duration_ms(),
+        bitrate: Some(header.sample_rate / 1000 * header.channels as u32),
+        sample_rate: Some(header.sample_rate),
+        channels: Some(header.channels as u32),
+        codec: Some("DSD".to_string()),
+        cover_path,
+        size: metadata.len(),
+        mtime,
+    })
+}
+
+fn read_dsf_tag(path: &Path, offset: u64) -> Option<id3::Tag> {
+    if offset == 0 {
+        return None;
+    }
+
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    id3::Tag::read_from2(&mut file).ok()
+}
+
+fn dsf_cover(tag: &id3::Tag, audio_path: &Path) -> Option<String> {
+    let mut pictures = tag.pictures();
+    let picture = pictures
+        .find(|picture| picture.picture_type == id3::frame::PictureType::CoverFront)
+        .or_else(|| tag.pictures().next())?;
+
+    let extension =
+        cover_extension(&picture.mime_type).unwrap_or_else(|| magic_extension(&picture.data));
+
+    save_cover(&picture.data, extension, audio_path)
+}
+
 fn embedded_cover(tag: &Tag, audio_path: &Path) -> Option<String> {
     let pictures = tag.pictures();
     let picture = pictures
@@ -149,40 +253,58 @@ fn embedded_cover(tag: &Tag, audio_path: &Path) -> Option<String> {
         .find(|picture| picture.pic_type() == PictureType::CoverFront)
         .or_else(|| pictures.first())?;
 
-    if picture.data().is_empty() {
-        return None;
-    }
-
     let extension = picture
         .mime_type()
         .and_then(|mime| mime.ext())
-        .unwrap_or_else(|| {
-            if picture.data().starts_with(&[0xFF, 0xD8]) {
-                "jpg"
-            } else if picture.data().starts_with(b"\x89PNG\r\n\x1a\n") {
-                "png"
-            } else {
-                "img"
-            }
-        });
+        .unwrap_or_else(|| magic_extension(picture.data()));
+
+    save_cover(picture.data(), extension, audio_path)
+}
+
+fn save_cover(data: &[u8], extension: &str, audio_path: &Path) -> Option<String> {
+    if data.is_empty() {
+        return None;
+    }
 
     let mut hasher = DefaultHasher::new();
     audio_path.hash(&mut hasher);
-    picture.data().hash(&mut hasher);
+    data.hash(&mut hasher);
 
     let directory = paths::cover_cache_dir();
     std::fs::create_dir_all(&directory).ok()?;
     let file = directory.join(format!("{:016x}.{extension}", hasher.finish()));
 
     let needs_write = std::fs::metadata(&file)
-        .map(|metadata| metadata.len() as usize != picture.data().len())
+        .map(|metadata| metadata.len() as usize != data.len())
         .unwrap_or(true);
 
     if needs_write {
-        std::fs::write(&file, picture.data()).ok()?;
+        std::fs::write(&file, data).ok()?;
     }
 
     Some(file.to_string_lossy().into_owned())
+}
+
+fn cover_extension(mime: &str) -> Option<&'static str> {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/bmp" => Some("bmp"),
+        "image/tiff" => Some("tif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+fn magic_extension(data: &[u8]) -> &'static str {
+    if data.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else {
+        "img"
+    }
 }
 
 fn sidecar_cover(audio_path: &Path) -> Option<String> {

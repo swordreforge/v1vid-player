@@ -13,11 +13,12 @@ layer-shell lyrics overlay, and be supervised by a tray icon.
   `iced_layershell`; 0.19.1 currently fails to compile against the newest
   `winit-core`).
 - **Audio output**: `pipewire` 0.10 directly, S16LE stereo at 48 kHz.
-- **Decode**: Symphonia 0.6 for common formats; exotic formats (APE/DSD/WMA) are a
-  later FFmpeg sidecar step.
-- **Tags**: lofty 0.24.
-- **Lyrics**: local LRC sidecar and embedded USLT/lyrics; encoding detection for
-  UTF-8/UTF-16/GBK/GB18030.
+- **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
+  (Ogg demux by Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM
+  converter. APE/WMA/HE-AAC remain later work.
+- **Tags**: lofty 0.24; DSF uses its ID3v2 tag.
+- **Lyrics**: local LRC sidecar; encoding detection for UTF-8/UTF-16/GBK/GB18030.
+  Embedded USLT/SYLT is not implemented yet.
 - **Compositor target**: niri (wlr-layer-shell). GNOME fallback is not implemented yet.
 - **Process model**: one binary, multiple roles; the daemon owns the engine and tray,
   and supervises `ui` / `lyrics` child processes.
@@ -92,6 +93,10 @@ State and config:
   the scanner looks for `cover`/`folder`/`front`/`album`/`artwork` images in the same
   directory (or a single image file), and the UI shows it in the now-playing panel.
 - Library scan and IPC (`status`, `list`, `scan`).
+- Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
+  trimming.
+- DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
+  to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
 - Symphonia decode → stereo conversion → linear resample to 48 kHz → PipeWire stream
   (`node.name=v1vid`, `Stream/Output/Audio`).
 - Play / pause / resume / stop, volume, seek, previous/next.
@@ -113,8 +118,13 @@ State and config:
 - Resampling is linear; replace with `rubato` or soxr.
 - MPRIS, media keys, tray menu refresh polish.
 - EQ / ReplayGain / crossfeed.
+- DSD is converted to PCM; native DSD passthrough is not implemented because PipeWire
+  cannot negotiate the DAC's DSD format on this setup. Native DSD would need an
+  exclusive ALSA output path.
+- DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
+  profile so debug playback keeps up.
+- APE/WMA/HE-AAC and CUE virtual tracks.
 - FTS5 + pinyin search; current search is `LIKE`.
-- APE/DSD/WMA/HE-AAC via FFmpeg sidecar; CUE virtual tracks.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.

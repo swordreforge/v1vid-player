@@ -10,6 +10,7 @@ use pipewire::properties::properties;
 use pipewire::spa;
 use rtrb::{Producer, PushError, RingBuffer};
 use spa::pod::Pod;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -19,6 +20,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
+use crate::dsd::DsfReader;
 use crate::error::{Error, Result};
 use crate::model::{LoopMode, PlaybackStatus, PlayerState, Track};
 
@@ -860,7 +862,7 @@ fn play_file(
             Err(_) => {}
         }
 
-        let Some(packet) = reader.next_packet()? else {
+        let Some(decoded) = reader.next_audio()? else {
             tracing::debug!(
                 "done title={} decoded_frames={} tail_frames={}",
                 track.title,
@@ -872,29 +874,8 @@ fn play_file(
             });
         };
 
-        if packet.track_id != reader.track_id {
-            continue;
-        }
-
-        let audio = match reader.decoder.decode(&packet) {
-            Ok(audio) => audio,
-            Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
-            Err(SymphoniaError::ResetRequired) => {
-                reader.decoder.reset();
-                continue;
-            }
-            Err(error) => return Err(Error::Audio(error.to_string())),
-        };
-
-        let spec = audio.spec();
-        let rate = spec.rate();
-        let channels = spec.channels().count();
-
-        let mut samples = vec![0.0f32; audio.samples_interleaved()];
-        audio.copy_to_slice_interleaved(&mut samples);
-
-        let stereo = to_stereo(&samples, channels);
-        let resampled = resample_stereo(&stereo, rate, SAMPLE_RATE);
+        let stereo = to_stereo(&decoded.samples, decoded.channels);
+        let resampled = resample_stereo(&stereo, decoded.rate, SAMPLE_RATE);
         let pcm = to_i16(&resampled);
 
         if let Some(flow) = process_pcm(&pcm, &mut ctx, producer, &mut reader, rx, shared)? {
@@ -1047,31 +1028,12 @@ fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<i16>, V
     let mut all = Vec::new();
 
     while all.len() / 2 < frames_wanted {
-        let Some(packet) = reader.next_packet()? else {
+        let Some(decoded) = reader.next_audio()? else {
             break;
         };
 
-        if packet.track_id != reader.track_id {
-            continue;
-        }
-
-        let audio = match reader.decoder.decode(&packet) {
-            Ok(audio) => audio,
-            Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
-            Err(SymphoniaError::ResetRequired) => {
-                reader.decoder.reset();
-                continue;
-            }
-            Err(error) => return Err(Error::Audio(error.to_string())),
-        };
-
-        let spec = audio.spec();
-        let channels = spec.channels().count();
-        let mut samples = vec![0.0f32; audio.samples_interleaved()];
-        audio.copy_to_slice_interleaved(&mut samples);
-
-        let stereo = to_stereo(&samples, channels);
-        let resampled = resample_stereo(&stereo, spec.rate(), SAMPLE_RATE);
+        let stereo = to_stereo(&decoded.samples, decoded.channels);
+        let resampled = resample_stereo(&stereo, decoded.rate, SAMPLE_RATE);
         all.extend_from_slice(&to_i16(&resampled));
     }
 
@@ -1131,14 +1093,39 @@ fn seek_to(reader: &mut Reader, position_ms: u64, shared: &Shared) -> Result<()>
     Ok(())
 }
 
-struct Reader {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    track_id: u32,
+struct DecodedAudio {
+    samples: Vec<f32>,
+    rate: u32,
+    channels: usize,
+}
+
+enum Reader {
+    Symphonia {
+        format: Box<dyn FormatReader>,
+        decoder: Decoder,
+        track_id: u32,
+    },
+    Dsf(Box<DsfReader>),
+}
+
+enum Decoder {
+    Symphonia(Box<dyn AudioDecoder>),
+    Opus {
+        decoder: Box<rusty_opus::OpusDecoder>,
+        channels: usize,
+    },
 }
 
 impl Reader {
     fn open(path: &Path) -> Result<Self> {
+        if path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
+        {
+            return Ok(Self::Dsf(Box::new(DsfReader::open(path)?)));
+        }
+
         let file = std::fs::File::open(path)?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -1166,39 +1153,162 @@ impl Reader {
             .and_then(|params| params.audio())
             .ok_or_else(|| Error::Audio("no audio codec parameters".into()))?;
 
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
-            .map_err(|error| Error::Audio(format!("decoder: {error}")))?;
+        let decoder = if audio_params.codec == CODEC_ID_OPUS {
+            let channels = audio_params
+                .channels
+                .as_ref()
+                .map(|channels| channels.count())
+                .unwrap_or(2)
+                .max(1);
+
+            Decoder::Opus {
+                decoder: Box::new(new_opus_decoder(channels)?),
+                channels,
+            }
+        } else {
+            Decoder::Symphonia(
+                symphonia::default::get_codecs()
+                    .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
+                    .map_err(|error| Error::Audio(format!("decoder: {error}")))?,
+            )
+        };
 
         let track_id = track.id;
 
-        Ok(Self {
+        Ok(Self::Symphonia {
             format,
             decoder,
             track_id,
         })
     }
 
-    fn next_packet(&mut self) -> Result<Option<Packet>> {
-        self.format
-            .next_packet()
-            .map_err(|error| Error::Audio(format!("packet: {error}")))
+    fn next_audio(&mut self) -> Result<Option<DecodedAudio>> {
+        match self {
+            Self::Symphonia {
+                format,
+                decoder,
+                track_id,
+            } => loop {
+                let Some(packet) = format
+                    .next_packet()
+                    .map_err(|error| Error::Audio(format!("packet: {error}")))?
+                else {
+                    return Ok(None);
+                };
+
+                if packet.track_id != *track_id {
+                    continue;
+                }
+
+                if let Some(decoded) = decoder.decode(&packet)? {
+                    return Ok(Some(decoded));
+                }
+            },
+            Self::Dsf(reader) => {
+                let rate = reader.output_rate();
+                let channels = reader.channels();
+
+                Ok(reader.next_pcm()?.map(|samples| DecodedAudio {
+                    samples,
+                    rate,
+                    channels,
+                }))
+            }
+        }
     }
 
     fn seek(&mut self, position_ms: u64) -> Result<()> {
-        self.format
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: Time::from_millis(position_ms as i64),
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(|error| Error::Audio(format!("seek: {error}")))?;
+        match self {
+            Self::Symphonia {
+                format,
+                decoder,
+                track_id,
+            } => {
+                format
+                    .seek(
+                        SeekMode::Accurate,
+                        SeekTo::Time {
+                            time: Time::from_millis(position_ms as i64),
+                            track_id: Some(*track_id),
+                        },
+                    )
+                    .map_err(|error| Error::Audio(format!("seek: {error}")))?;
 
-        self.decoder.reset();
-        Ok(())
+                decoder.reset()
+            }
+            Self::Dsf(reader) => reader.seek(position_ms),
+        }
     }
+}
+
+impl Decoder {
+    fn decode(&mut self, packet: &Packet) -> Result<Option<DecodedAudio>> {
+        match self {
+            Self::Symphonia(decoder) => {
+                let audio = match decoder.decode(packet) {
+                    Ok(audio) => audio,
+                    Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => {
+                        return Ok(None);
+                    }
+                    Err(SymphoniaError::ResetRequired) => {
+                        decoder.reset();
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(Error::Audio(error.to_string())),
+                };
+
+                let spec = audio.spec();
+                let rate = spec.rate();
+                let channels = spec.channels().count();
+                let mut samples = vec![0.0f32; audio.samples_interleaved()];
+                audio.copy_to_slice_interleaved(&mut samples);
+
+                Ok(Some(DecodedAudio {
+                    samples,
+                    rate,
+                    channels,
+                }))
+            }
+            Self::Opus { decoder, channels } => {
+                const MAX_FRAMES: usize = 5760;
+                let mut samples = vec![0.0f32; MAX_FRAMES * *channels];
+
+                let frames = decoder
+                    .decode(packet.data.as_ref(), MAX_FRAMES, &mut samples)
+                    .map_err(|error| Error::Audio(format!("opus: {error}")))?;
+
+                let start = (packet.trim_start.get() as usize).min(frames);
+                let end = (packet.trim_end.get() as usize).min(frames.saturating_sub(start));
+                let valid = frames - start - end;
+                let begin = start * *channels;
+                let end = begin + valid * *channels;
+
+                Ok(Some(DecodedAudio {
+                    samples: samples[begin..end].to_vec(),
+                    rate: SAMPLE_RATE,
+                    channels: *channels,
+                }))
+            }
+        }
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        match self {
+            Self::Symphonia(decoder) => {
+                decoder.reset();
+                Ok(())
+            }
+            Self::Opus { decoder, channels } => {
+                **decoder = new_opus_decoder(*channels)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
+    rusty_opus::OpusDecoder::new(SAMPLE_RATE as i32, channels)
+        .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
 }
 
 fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {

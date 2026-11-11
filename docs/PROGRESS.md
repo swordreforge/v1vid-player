@@ -3,7 +3,7 @@
 最后更新：2026-11-11
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面已接入
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、ID3/封面、Opus、DSF/DSD256 已接入
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
@@ -22,7 +22,7 @@
 
 ```text
 crates/
-  v1vid-core/   配置、SQLite 曲库、扫描/标签/封面、LRC、Symphonia 解码、PipeWire 输出、IPC、supervisor
+  v1vid-core/   配置、SQLite 曲库、扫描/标签/封面、LRC、Symphonia/Opus/DSF 解码、PipeWire 输出、IPC、supervisor
   v1vid-ui/     iced 主窗口 + iced_exwlshell 悬浮歌词
   v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色
 ```
@@ -32,7 +32,9 @@ crates/
 - `iced 0.14.0`
 - `iced_exwlshell 0.21.4`（不要用 `iced_layershell 0.19.1`，其 `iced_exdevtools` 与新版 `winit-core` 不兼容）
 - `symphonia 0.6`
+- `rusty-opus 1.0.2`（纯 Rust Opus 解码）
 - `lofty 0.24`
+- `id3 1.17.3`（DSF 的 ID3v2 标签）
 - `pipewire 0.10.1`
 - `rtrb 0.4`
 - `ksni 0.3`
@@ -42,7 +44,7 @@ crates/
 ### 3.1 曲库与标签
 
 - 默认曲库：`~/音乐`；如果 `config.json` 显式写了 `music_roots`，以配置为准
-- 扫描：按扩展名识别 mp3/flac/m4a/mp4/aac/ogg/oga/opus/wav/aif/aiff
+- 扫描：按扩展名识别 mp3/flac/m4a/mp4/aac/ogg/oga/opus/dsf/wav/aif/aiff
 - SQLite 曲库：路径唯一，重复扫描 upsert；按艺术家/专辑/碟号/音轨号/标题排序
 - 搜索：标题/艺术家/专辑的 `LIKE` 查询
 - ID3/标签通过 lofty：
@@ -75,7 +77,16 @@ crates/
 - 循环：off / all / one
 - 进度滑块：拖动时本地预览，释放才提交 seek
 
-### 3.4 Gapless 与交叉淡化
+### 3.4 Opus 与 DSF/DSD
+
+- Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
+- DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256、单/双声道、LSB-first、block size
+- DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
+- DSD → PCM：多级 FIR（191 taps + 127 taps，Kaiser 窗）低通/抽取到 176.4 kHz，再线性重采样到 48 kHz
+- 不启用 native DSD：PipeWire 在这台设备上无法协商 DSD_U32；native DSD 需要独占 ALSA 输出（MPD 方案）
+- DSD256 在 release 下单核约 33%；`v1vid-core` 在 dev profile 也开 `opt-level = 3`，避免默认 debug 播放欠载
+
+### 3.5 Gapless 与交叉淡化
 
 - Gapless：自动切歌不 flush 环形缓冲，下一首 PCM 直接追加；标题/位置/队列索引延迟到音频真正到达边界再切换
 - 末尾停止用 `finish_at`：等缓冲区里的音频实际播完才把状态改成 stopped
@@ -87,7 +98,7 @@ crates/
   - 手动上一首/下一首仍是立即 flush，不做淡化
 - 选线性而非等功率曲线，避免中段叠加 +3dB 造成削波
 
-### 3.5 歌词与 UI
+### 3.6 歌词与 UI
 
 - LRC sidecar 解析，支持基础 LRC 和增强 LRC
 - 中文编码探测：UTF-8 / UTF-16 / GBK / GB18030，含中文优先启发式
@@ -137,7 +148,7 @@ cargo build
 
 当前结果：
 
-- `cargo test -p v1vid-core`：9 个测试通过
+- `cargo test -p v1vid-core`：11 个测试通过
   - LRC 基础/增强解析
   - GBK 编码识别
   - 交叉淡化混合
@@ -145,6 +156,7 @@ cargo build
   - 默认曲库为 `~/音乐`
   - 同目录 `cover.jpg` 识别
   - 单张通用图片回退
+  - DSD 低通 DC 增益、DSD64/128/256 抽取长度
 - clippy 无警告，build 通过
 
 手工验证：
@@ -153,6 +165,8 @@ cargo build
 - 3s 交叉淡化：约 3.4s 切入第二首，总长从 10s 缩短到约 7s
 - 录制输出频谱：440Hz 淡出与 660Hz 淡入重叠，过渡区无静音
 - 内嵌封面 MP3：提取到缓存并在 UI 显示；同目录封面回退也验证通过
+- Opus：实际 `.opus` 文件扫描、播放、seek（120s）正常
+- DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 
 ## 6. 已知限制
 
@@ -163,7 +177,9 @@ cargo build
 - 扫描只 upsert，不删除已不存在的文件；无增量 mtime 优化
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
 - 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
-- 格式覆盖取决于 Symphonia；APE/DSD/WMA/HE-AAC/Opus 等未验证或不完整
+- Opus/DSF 已原生支持；APE/WMA/HE-AAC 仍未支持
+- DSD 是转 PCM 播放，不是 native DSD；PipeWire 无法协商该 DAC 的 DSD，native 需要独占 ALSA
+- DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
 - MPRIS、媒体键、EQ、ReplayGain、crossfeed 未做
 
 ## 7. 下一步候选
@@ -173,6 +189,7 @@ cargo build
 3. 音质：rubato 重采样、ReplayGain/EBU R128、EQ
 4. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
 5. 系统集成：MPRIS、媒体键、托盘菜单完善
+6. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
 
 ## 8. 变更记录
 
@@ -181,4 +198,5 @@ cargo build
 | 2026-11-11 | Phase 0 骨架、曲库扫描、播放、seek/队列/循环、UI、悬浮歌词、托盘 |
 | 2026-11-11 | gapless 连续环形缓冲、线性交叉淡化、边界切换/末尾停止修正 |
 | 2026-11-11 | 默认曲库改 `~/音乐`；ID3/FLAC 内嵌封面提取、同目录封面回退、DB 迁移、UI 显示 |
+| 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
 | 2026-11-11 | 增加本进度文档 |
