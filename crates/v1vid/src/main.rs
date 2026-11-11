@@ -143,6 +143,23 @@ fn ctl() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "eq" {
+        let result = match second {
+            Some("on") => ipc::request("player.eq", json!({ "enabled": true })),
+            Some("off") => ipc::request("player.eq", json!({ "enabled": false })),
+            Some("import") => {
+                let path = args
+                    .get(2)
+                    .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl eq import <file>"))?;
+                ipc::request("player.eq.import", json!({ "path": path }))
+            }
+            _ => ipc::request("player.state", json!({})),
+        }
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
     if command == "quit" {
         let result = ipc::request("app.quit", json!({}))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -179,7 +196,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|volume <0..1>"
+                "usage: v1vid ctl status|list|scan|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|dsd auto|pcm|native|eq on|off|import <file>|volume <0..1>"
             );
             std::process::exit(2);
         }

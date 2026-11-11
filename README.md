@@ -66,6 +66,8 @@ v1vid ctl seek 42000
 v1vid ctl loop all
 v1vid ctl crossfade 3000
 v1vid ctl dsd auto        # auto / pcm / native
+v1vid ctl eq on           # on / off
+v1vid ctl eq import /path/to/ParametricEQ.txt
 v1vid ctl volume 0.6
 v1vid ctl lyric
 v1vid ctl ui on
@@ -84,7 +86,7 @@ crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library
-- `~/.local/share/v1vid/config.json` — music roots and volume
+- `~/.local/share/v1vid/config.json` — music roots, volume, DSD mode, EQ preset
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
@@ -113,6 +115,10 @@ State and config:
   profile and default sink are restored when playback ends.
 - Symphonia/Opus decode → stereo f32 → rubato resampler to 48 kHz → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
+- 10-band parametric EQ on the 48 kHz PCM path: RBJ peaking biquads, preamp, and a
+  -1 dBFS soft limiter. AutoEQ `ParametricEQ.txt` files can be imported with
+  `ctl eq import`; the built-in preset is `Leteciel MIRA (JM-1)`. Native DSD bypasses
+  software EQ (the hardware filter still applies).
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -133,7 +139,9 @@ State and config:
 - PCM resampling uses rubato; the DSD→PCM path still uses its final linear
   176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
-- EQ / ReplayGain / crossfeed.
+- ReplayGain / crossfeed.
+- EQ is PCM-only: native DSD bypasses it. The UI only toggles the preset; per-band
+  editing and a preset picker are not implemented yet, so use `ctl eq import` for now.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
   exclusive: no PCM mixing, no crossfade, and software volume is not applied (use the
   DAC hardware volume). It relies on PipeWire/WirePlumber accepting `PortConfig`

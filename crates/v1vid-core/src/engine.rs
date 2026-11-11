@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::db::Db;
+use crate::eq::EqPreset;
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
 use crate::model::{DsdMode, LoopMode, Track};
@@ -26,6 +27,7 @@ impl Engine {
         let db = Db::open(&paths::db_path())?;
         let player = Player::new()?;
         player.set_dsd_mode(config.dsd_mode)?;
+        player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
 
         Ok(Self {
             db: Arc::new(db),
@@ -123,6 +125,54 @@ impl Engine {
                     .min(30_000);
                 self.player.set_crossfade(crossfade_ms)?;
                 Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+            }
+            "player.eq" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                self.player.set_eq(enabled, None)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.eq.enabled = enabled;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "enabled": enabled }))
+            }
+            "player.eq.import" => {
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing path".into()))?;
+                let text = std::fs::read_to_string(path)?;
+                let name = params
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        Path::new(path)
+                            .file_stem()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("Imported EQ")
+                            .to_string()
+                    });
+                let preset = EqPreset::from_autoeq(&text, name.clone())
+                    .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
+
+                self.player.set_eq(true, Some(preset.clone()))?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.eq.enabled = true;
+                    config.eq.preset = preset;
+                    config.save()?;
+                }
+
+                Ok(json!({
+                    "ok": true,
+                    "enabled": true,
+                    "preset": name,
+                }))
             }
             "player.dsd" => {
                 let mode = match params.get("mode").and_then(|value| value.as_str()) {

@@ -58,6 +58,7 @@ pub enum Message {
     CycleLoop,
     CycleCrossfade,
     CycleDsd,
+    CycleEq,
     SeekChanged(f32),
     SeekCommit,
     Volume(f32),
@@ -84,6 +85,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::CycleLoop => state.cycle_loop(),
         Message::CycleCrossfade => state.cycle_crossfade(),
         Message::CycleDsd => state.cycle_dsd(),
+        Message::CycleEq => state.cycle_eq(),
         Message::SeekChanged(position) => {
             state.seeking = true;
             state.seek_position = position;
@@ -230,6 +232,16 @@ impl App {
         }
 
         self.player.dsd_mode = mode;
+    }
+
+    fn cycle_eq(&mut self) {
+        let enabled = !self.player.eq_enabled;
+
+        if let Err(error) = ipc::request("player.eq", json!({ "enabled": enabled })) {
+            self.status = format!("eq: {error}");
+        }
+
+        self.player.eq_enabled = enabled;
     }
 
     fn commit_seek(&mut self) {
@@ -521,6 +533,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button(loop_label(state.player.loop_mode)).on_press(Message::CycleLoop),
         button(text(crossfade_label(state.player.crossfade_ms))).on_press(Message::CycleCrossfade),
         button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
+        button(eq_label(state.player.eq_enabled)).on_press(Message::CycleEq),
         text(queue_text).size(13).color(state.muted()),
         text("音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
@@ -571,6 +584,10 @@ fn dsd_label(mode: DsdMode) -> &'static str {
         DsdMode::Native => "DSD: 原生",
         DsdMode::Pcm => "DSD: PCM",
     }
+}
+
+fn eq_label(enabled: bool) -> &'static str {
+    if enabled { "EQ: 开" } else { "EQ: 关" }
 }
 
 fn dsd_mode_str(mode: DsdMode) -> &'static str {

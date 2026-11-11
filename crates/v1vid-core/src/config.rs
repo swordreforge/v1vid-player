@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::eq::EqConfig;
 use crate::error::Result;
 use crate::model::DsdMode;
 use crate::paths;
@@ -14,6 +15,8 @@ pub struct Config {
     pub volume: f32,
     #[serde(default)]
     pub dsd_mode: DsdMode,
+    #[serde(default)]
+    pub eq: EqConfig,
 }
 
 fn default_volume() -> f32 {
@@ -36,6 +39,7 @@ impl Default for Config {
             music_roots: default_music_roots(),
             volume: default_volume(),
             dsd_mode: DsdMode::Auto,
+            eq: EqConfig::default(),
         }
     }
 }

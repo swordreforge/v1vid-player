@@ -2,6 +2,7 @@ pub mod config;
 pub mod db;
 pub mod dsd;
 pub mod engine;
+pub mod eq;
 pub mod error;
 pub mod ipc;
 pub mod lyrics;

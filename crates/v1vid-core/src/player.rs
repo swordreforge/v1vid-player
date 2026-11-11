@@ -30,6 +30,7 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
 use crate::dsd::{DsfHeader, DsfRawReader, DsfReader};
+use crate::eq::{EqControl, EqPreset, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
 use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, Track};
 use crate::resample::StreamResampler;
@@ -69,6 +70,7 @@ pub struct Player {
     loop_mode: Arc<AtomicU8>,
     crossfade_ms: Arc<AtomicU64>,
     dsd_mode: Arc<AtomicU8>,
+    eq: Arc<EqControl>,
 }
 
 impl Player {
@@ -95,6 +97,7 @@ impl Player {
         let dsd_mode = Arc::new(AtomicU8::new(DsdMode::Auto.as_u8()));
         let native_active = Arc::new(AtomicBool::new(false));
         let pcm_connected = Arc::new(AtomicBool::new(true));
+        let eq = Arc::new(EqControl::new(EqPreset::flat()));
 
         let shared = Shared {
             state: state.clone(),
@@ -122,6 +125,7 @@ impl Player {
         let audio_flush_ack = flush_ack.clone();
         let audio_native_active = native_active.clone();
         let audio_pcm_connected = pcm_connected.clone();
+        let audio_eq = eq.clone();
 
         std::thread::Builder::new()
             .name("v1vid-audio".into())
@@ -136,6 +140,7 @@ impl Player {
                         flush_ack: audio_flush_ack,
                         native_active: audio_native_active,
                         pcm_connected: audio_pcm_connected,
+                        eq: audio_eq,
                     },
                 ) {
                     tracing::error!("audio output stopped: {error}");
@@ -159,6 +164,7 @@ impl Player {
             loop_mode,
             crossfade_ms,
             dsd_mode,
+            eq,
         })
     }
 
@@ -215,6 +221,8 @@ impl Player {
         state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         state.crossfade_ms = self.crossfade_ms.load(Ordering::Relaxed);
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
+        state.eq_enabled = self.eq.enabled();
+        state.eq_preset = self.eq.preset_name();
         state
     }
 
@@ -292,6 +300,20 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.dsd_mode = mode;
+        }
+
+        Ok(())
+    }
+
+    pub fn set_eq(&self, enabled: bool, preset: Option<EqPreset>) -> Result<()> {
+        let preset_name = preset.as_ref().map(|preset| preset.name.clone());
+        self.eq.set(enabled, preset);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.eq_enabled = enabled;
+            if let Some(name) = preset_name {
+                state.eq_preset = name;
+            }
         }
 
         Ok(())
@@ -2346,6 +2368,9 @@ struct OutputData {
     flush_epoch: Arc<AtomicU64>,
     flush_ack: Arc<AtomicU64>,
     seen_epoch: u64,
+    eq: EqProcessor,
+    eq_control: Arc<EqControl>,
+    seen_eq_version: u64,
 }
 
 struct AudioControl {
@@ -2356,6 +2381,7 @@ struct AudioControl {
     flush_ack: Arc<AtomicU64>,
     native_active: Arc<AtomicBool>,
     pcm_connected: Arc<AtomicBool>,
+    eq: Arc<EqControl>,
 }
 
 fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
@@ -2367,6 +2393,7 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
         flush_ack,
         native_active,
         pcm_connected,
+        eq,
     } = control;
 
     pw::init();
@@ -2401,6 +2428,9 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
         flush_epoch,
         flush_ack,
         seen_epoch: 0,
+        eq: EqProcessor::default(),
+        eq_control: eq,
+        seen_eq_version: 0,
     };
 
     let process_native = native_active.clone();
@@ -2428,18 +2458,23 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
                 *chunk.offset_mut() = 0;
                 *chunk.stride_mut() = stride as _;
                 *chunk.size_mut() = length as _;
+                data.eq.reset();
                 return;
             }
 
             let epoch = data.flush_epoch.load(Ordering::Acquire);
             if epoch != data.seen_epoch {
                 while data.consumer.pop().is_ok() {}
+                data.eq.reset();
                 data.seen_epoch = epoch;
                 data.flush_ack.store(epoch, Ordering::Release);
             }
 
             let paused = data.paused.load(Ordering::Relaxed);
             let gain = f32::from_bits(data.volume.load(Ordering::Relaxed));
+            let eq_enabled = data.eq_control.enabled();
+            data.eq_control
+                .apply(&mut data.eq, &mut data.seen_eq_version);
 
             let mut frames = 0usize;
 
@@ -2447,16 +2482,34 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
                 frames = slice.len() / stride;
 
                 for frame in 0..frames {
-                    for channel in 0..CHANNELS {
-                        let sample = if paused {
-                            0.0
-                        } else {
-                            data.consumer.pop().unwrap_or(0.0)
-                        };
-                        let value = (sample * gain).clamp(-1.0, 1.0);
-                        let offset = frame * stride + channel * std::mem::size_of::<f32>();
-                        slice[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                    if paused {
+                        let offset = frame * stride;
+                        slice[offset..offset + stride].fill(0);
+                        continue;
                     }
+
+                    let left = data.consumer.pop().unwrap_or(0.0);
+                    let right = data.consumer.pop().unwrap_or(0.0);
+                    let (left, right) = if eq_enabled {
+                        data.eq.process(left, right)
+                    } else {
+                        (left, right)
+                    };
+
+                    let left = if eq_enabled {
+                        soft_limit(left * gain)
+                    } else {
+                        (left * gain).clamp(-1.0, 1.0)
+                    };
+                    let right = if eq_enabled {
+                        soft_limit(right * gain)
+                    } else {
+                        (right * gain).clamp(-1.0, 1.0)
+                    };
+
+                    let offset = frame * stride;
+                    slice[offset..offset + 4].copy_from_slice(&left.to_le_bytes());
+                    slice[offset + 4..offset + 8].copy_from_slice(&right.to_le_bytes());
                 }
             }
 

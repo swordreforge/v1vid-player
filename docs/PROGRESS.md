@@ -183,6 +183,7 @@ cargo build
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
 - 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
 - DSP 基础：44.1k 单声道测试曲经 rubato 到 48k，PipeWire 流为 F32LE 48k 2ch，录音电平正常
+- EQ：10 段 RBJ peaking + preamp + −1 dBFS 软限幅；`ctl eq on/off/import`、config 持久化、native DSD 旁路；用 Leteciel MIRA L/R 平均 + JM-1 target 生成内置 preset
 
 ## 6. 已知限制
 
@@ -197,12 +198,13 @@ cargo build
 - DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
 - native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效（用 DAC 硬件音量）
 - DSD256 的 FIR 较重；核心 crate 在 dev profile 用 `opt-level = 3`，release 更省
-- MPRIS、媒体键、EQ、ReplayGain、crossfeed 未做
+- MPRIS、媒体键、ReplayGain、crossfeed 未做
+- EQ 仅作用于 PCM 路径；native DSD 自动旁路。UI 目前只有开关，逐段编辑和 preset 选择器未做，导入用 `ctl eq import`
 
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：ReplayGain/EBU R128、EQ、限幅；DSD→PCM 最终重采样可换 rubato
+2. 音质：ReplayGain/EBU R128、crossfeed；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
 4. 系统集成：MPRIS、媒体键、托盘菜单完善
 5. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
@@ -218,4 +220,5 @@ cargo build
 | 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
 | 2026-11-11 | 封面取色主题：主色提取、iced 动态主题、强调色标题/歌词、封面色面板 |
 | 2026-11-11 | DSP 基础：PCM 链改 f32、rubato 流式重采样、PipeWire F32LE、crossfade/tail 改 f32 |
+| 2026-11-11 | 10 段 parametric EQ：RBJ peaking、preamp、软限幅、AutoEQ 导入、UI/CLI 开关、native DSD 旁路 |
 | 2026-11-11 | 增加本进度文档 |

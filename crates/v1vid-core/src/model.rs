@@ -124,4 +124,8 @@ pub struct PlayerState {
     pub crossfade_ms: u64,
     #[serde(default)]
     pub dsd_mode: DsdMode,
+    #[serde(default)]
+    pub eq_enabled: bool,
+    #[serde(default)]
+    pub eq_preset: String,
 }
