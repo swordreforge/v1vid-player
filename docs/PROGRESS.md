@@ -3,8 +3,9 @@
 最后更新：2026-11-11
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、封面取色主题、Opus、DSF/DSD256、可选 native DSD 已接入
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、封面取色主题、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
+- 当前 HEAD：`04a22a9`（xHE-AAC + 列表点击播放；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -22,7 +23,7 @@
 
 ```text
 crates/
-  v1vid-core/   配置、SQLite 曲库、扫描/标签/封面、LRC、Symphonia/Opus/DSF 解码、PipeWire 输出、IPC、supervisor
+  v1vid-core/   配置、SQLite 曲库、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/crossfeed、PipeWire 输出、IPC、supervisor
   v1vid-ui/     iced 主窗口 + iced_exwlshell 悬浮歌词
   v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色
 ```
@@ -33,6 +34,7 @@ crates/
 - `iced_exwlshell 0.21.4`（不要用 `iced_layershell 0.19.1`，其 `iced_exdevtools` 与新版 `winit-core` 不兼容）
 - `symphonia 0.6`
 - `rusty-opus 1.0.2`（纯 Rust Opus 解码）
+- `fdk-aac-rs 0.1`（纯 Rust FDK-AAC 移植；AAC-LC/HE-AAC/xHE-AAC，需遵守上游许可证/专利条款）
 - `rubato 0.16.2`（流式 sinc 重采样）
 - `lofty 0.24`
 - `id3 1.17.3`（DSF 的 ID3v2 标签）
@@ -81,8 +83,10 @@ crates/
 - 循环：off / all / one
 - 进度滑块：拖动时本地预览，释放才提交 seek
 
-### 3.4 Opus 与 DSF/DSD
+### 3.4 Opus、AAC 与 DSF/DSD
 
+- AAC/M4A：Symphonia 做 MP4 demux，`fdk-aac-rs` 解码；支持 AAC-LC / HE-AAC / xHE-AAC/USAC（`mp4a.40.42`），seek 后重建解码器
+- AAC 输出采样率/声道以 FDK `stream_info` 为准；MP4 容器里的声道数偶有占位值（例如 32），不能直接使用
 - Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
 - DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256、单/双声道、LSB-first、block size
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
@@ -113,9 +117,18 @@ crates/
 - 中文编码探测：UTF-8 / UTF-16 / GBK / GB18030，含中文优先启发式
 - `ctl lyric` 获取当前歌词
 - iced 主窗口：搜索、曲库列表、正在播放、封面、歌词、进度条、播放控制
-- iced_exwlshell 悬浮歌词：底部锚定、透明、点击穿透
-- ksni 托盘注册；supervisor 按 state 拉起/关闭 ui/lyrics
+- 点击列表行即选择并播放；外部 `ctl` 切歌后，500ms 轮询会回写列表选中项
+- 控制行提供 EQ / ReplayGain / crossfeed 开关；浮动歌词底部锚定、透明、点击穿透
+- ksni 托盘只注册菜单；supervisor 按 state 拉起/关闭 `ui`/`lyrics`，不会后台拉起 `ctl`
 - `ctl quit` 干净退出
+
+### 3.7 DSP 与响度
+
+- ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
+- EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
+- EQ：10 段 RBJ peaking、preamp、−1 dBFS 软限幅；支持 AutoEQ `ParametricEQ.txt` 导入；内置 Leteciel MIRA (JM-1) preset，默认关闭
+- Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
+- 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed（硬件滤波仍有效）
 
 ## 4. 常用命令
 
@@ -130,7 +143,12 @@ cargo build
 ./target/debug/v1vid ctl seek 3000
 ./target/debug/v1vid ctl next      # prev / loop all|one|off
 ./target/debug/v1vid ctl crossfade 3000
+./target/debug/v1vid ctl crossfeed weak   # off / weak / strong
 ./target/debug/v1vid ctl dsd auto      # auto / pcm / native
+./target/debug/v1vid ctl eq on        # on / off / import <file>
+./target/debug/v1vid ctl replaygain track   # off / track / album
+./target/debug/v1vid ctl replaygain target -18
+./target/debug/v1vid ctl analyze      # status / force
 ./target/debug/v1vid ctl lyric
 ./target/debug/v1vid ctl ui on
 ./target/debug/v1vid ctl quit
@@ -138,7 +156,7 @@ cargo build
 
 配置与数据：
 
-- `~/.local/share/v1vid/config.json`：曲库根目录、音量
+- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target
 - `~/.local/share/v1vid/library.db`：SQLite 曲库
 - `~/.local/share/v1vid/state.json`：ui/lyrics 期望状态
 - `~/.cache/v1vid/lyrics/`：歌词缓存
@@ -158,17 +176,16 @@ cargo build
 
 当前结果：
 
-- `cargo test -p v1vid-core`：14 个测试通过
-  - LRC 基础/增强解析
-  - GBK 编码识别
-  - 交叉淡化混合
-  - 队列前进/循环
-  - 默认曲库为 `~/音乐`
-  - 同目录 `cover.jpg` 识别
-  - 单张通用图片回退
-  - DSD 低通 DC 增益、DSD64/128/256 抽取长度
-  - DSF raw 读取的 bit-reverse/4 字节交错
+- `cargo test -p v1vid-core`：32 个测试通过
+  - LRC 基础/增强解析、GBK 编码识别
+  - 交叉淡化混合、队列前进/循环
+  - 默认曲库为 `~/音乐`、同目录封面/通用图片回退
+  - DSD 低通 DC 增益、DSD64/128/256 抽取、DSF raw bit-reverse/交错
   - rubato 44.1k→48k、48k 直通
+  - EQ biquad/参数解析/preamp/软限幅
+  - ReplayGain 标签解析、tag/scanned fallback、peak 限制
+  - R128 K-weighting/gating、单声道/立体声、专辑分组
+  - crossfeed off/weak/strong 与低通混合
 - `v1vid-ui`：2 个调色测试（纯色封面取色、HSL 往返）
 - clippy 无警告，build 通过
 
@@ -188,6 +205,8 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
+- UI：release 下点击列表行立即切歌播放；外部 `ctl play` 后列表选中项在下一轮 poll 同步
+- AAC 容器声道占位值：xHE-AAC M4A 的 `channels` 元数据显示 32，但 FDK `stream_info` 输出 1 声道，播放按实际值处理
 
 ## 6. 已知限制
 
@@ -207,12 +226,14 @@ cargo build
 - Crossfeed 是简化延迟/低通设计，不是完整 bs2b；native DSD 旁路
 - EQ 仅作用于 PCM 路径；native DSD 自动旁路。UI 目前只有开关，逐段编辑和 preset 选择器未做，导入用 `ctl eq import`
 - ReplayGain 优先标签；无标签时需先跑 `ctl analyze`。album LUFS 用每轨 400ms block 合并，跨轨边界的窗口是近似值；分析仍逐文件串行
+- AAC 的 MP4 容器声道元数据可能不准（xHE-AAC 常见），播放以 FDK `stream_info` 为准；AAC seek/gapless 尚未做专门回归
+- UI 列表点击现在会直接播放；若只想选择不播放，暂时没有单独的“仅选中”手势
 
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：R128 LRA/True Peak；DSD→PCM 最终重采样可换 rubato
-3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录
+2. 音质：R128 LRA/True Peak；EQ 逐段编辑/preset 选择器；DSD→PCM 最终重采样可换 rubato
+3. 曲库体验：FTS5/拼音搜索、增量扫描、删除失效记录；AAC seek/gapless 回归
 4. 系统集成：MPRIS、媒体键、托盘菜单完善
 5. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
 
