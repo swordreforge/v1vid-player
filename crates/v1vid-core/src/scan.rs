@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use id3::TagLike;
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::PictureType;
+use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use serde::Serialize;
 use walkdir::WalkDir;
@@ -23,6 +25,7 @@ pub struct ScanReport {
     pub scanned: u64,
     pub indexed: u64,
     pub errors: u64,
+    pub removed: u64,
 }
 
 pub fn is_audio(path: &Path) -> bool {
@@ -77,9 +80,27 @@ pub fn scan_roots(roots: &[PathBuf], db: &Db) -> Result<ScanReport> {
                 None => report.errors += 1,
             }
         }
+
+        report.removed += remove_missing(root, db)?;
     }
 
     Ok(report)
+}
+
+fn remove_missing(root: &Path, db: &Db) -> Result<u64> {
+    let mut removed = 0;
+
+    for path in db.paths_under_root(root)? {
+        if Path::new(&path).exists() {
+            continue;
+        }
+
+        if db.remove_track_by_path(&path)? {
+            removed += 1;
+        }
+    }
+
+    Ok(removed)
 }
 
 pub fn read_track(path: &Path) -> Option<Track> {
@@ -92,9 +113,11 @@ pub fn read_track(path: &Path) -> Option<Track> {
     }
 
     let metadata = std::fs::metadata(path).ok()?;
-    let tagged = lofty::read_from_path(path).ok()?;
+
+    let tagged = read_tagged(path)?;
     let properties = tagged.properties();
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    let id3_tag = tag.is_none().then(|| read_raw_id3(path)).flatten();
 
     let fallback_title = path
         .file_stem()
@@ -105,12 +128,30 @@ pub fn read_track(path: &Path) -> Option<Track> {
     let title = tag
         .and_then(|tag| tag.title().map(|value| value.to_string()))
         .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            id3_tag
+                .as_ref()
+                .and_then(|tag| tag.title())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| fallback_title.clone());
     let artist = tag
         .and_then(|tag| tag.artist().map(|value| value.to_string()))
+        .or_else(|| {
+            id3_tag
+                .as_ref()
+                .and_then(|tag| tag.artist())
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     let album = tag
         .and_then(|tag| tag.album().map(|value| value.to_string()))
+        .or_else(|| {
+            id3_tag
+                .as_ref()
+                .and_then(|tag| tag.album())
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     let album_artist = tag
         .and_then(|tag| tag.get_string(ItemKey::AlbumArtist))
@@ -118,10 +159,23 @@ pub fn read_track(path: &Path) -> Option<Track> {
         .filter(|value| !value.trim().is_empty());
     let genre = tag
         .and_then(|tag| tag.genre().map(|value| value.to_string()))
-        .filter(|value| !value.trim().is_empty());
-    let track_no = tag.and_then(|tag| tag.track());
-    let disc_no = tag.and_then(|tag| tag.disk());
-    let year = tag.and_then(|tag| tag.date()).map(|date| date.year as i32);
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            id3_tag
+                .as_ref()
+                .and_then(|tag| tag.genre())
+                .map(str::to_string)
+        });
+    let track_no = tag
+        .and_then(|tag| tag.track())
+        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.track()));
+    let disc_no = tag
+        .and_then(|tag| tag.disk())
+        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.disc()));
+    let year = tag
+        .and_then(|tag| tag.date())
+        .map(|date| date.year as i32)
+        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.year()));
     let cover_path = tag
         .and_then(|tag| embedded_cover(tag, path))
         .or_else(|| sidecar_cover(path));
@@ -173,6 +227,21 @@ pub fn read_track(path: &Path) -> Option<Track> {
         album_lufs: None,
         album_lufs_peak: None,
     })
+}
+
+fn read_tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        return Some(tagged);
+    }
+
+    let without_tags = ParseOptions::new().read_tags(false);
+    Probe::open(path)
+        .and_then(|probe| probe.options(without_tags).read())
+        .ok()
+}
+
+fn read_raw_id3(path: &Path) -> Option<id3::Tag> {
+    id3::Tag::read_from_path(path).ok()
 }
 
 fn read_dsf_track(path: &Path) -> Option<Track> {
@@ -462,6 +531,70 @@ mod tests {
 
         let cover = sidecar_cover(&audio).expect("generic image");
         assert!(cover.ends_with("art.png"));
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn removes_missing_tracks_but_keeps_present_ones() {
+        let directory = std::env::temp_dir().join(format!("v1vid-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let db = Db::open(&directory.join("library.db")).unwrap();
+        let present = directory.join("present.mp3");
+        let gone = directory.join("gone.mp3");
+        std::fs::write(&present, b"audio").unwrap();
+
+        db.upsert_track(&Track {
+            path: present.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+        db.upsert_track(&Track {
+            path: gone.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+
+        assert_eq!(remove_missing(&directory, &db).unwrap(), 1);
+        assert!(
+            db.get_track_by_path(&present.to_string_lossy())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db.get_track_by_path(&gone.to_string_lossy())
+                .unwrap()
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ignores_tracks_outside_the_root() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-prune-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(directory.join("root")).unwrap();
+        std::fs::create_dir_all(directory.join("other")).unwrap();
+
+        let db = Db::open(&directory.join("library.db")).unwrap();
+        let outside = directory.join("other/elsewhere.mp3");
+
+        db.upsert_track(&Track {
+            path: outside.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+
+        assert_eq!(remove_missing(&directory.join("root"), &db).unwrap(), 0);
+        assert!(
+            db.get_track_by_path(&outside.to_string_lossy())
+                .unwrap()
+                .is_some()
+        );
 
         let _ = std::fs::remove_dir_all(&directory);
     }

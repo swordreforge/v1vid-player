@@ -240,6 +240,28 @@ impl Db {
         Ok(())
     }
 
+    pub fn remove_track_by_path(&self, path: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let removed = conn.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
+        Ok(removed > 0)
+    }
+
+    pub fn paths_under_root(&self, root: &Path) -> Result<Vec<String>> {
+        let conn = self.lock()?;
+        let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
+        let mut stmt = conn.prepare("SELECT path FROM tracks")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+
+        let mut paths = Vec::new();
+        for row in rows {
+            let path = row?;
+            if path.starts_with(&prefix) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn count(&self) -> Result<i64> {
         let conn = self.lock()?;
         let count = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;

@@ -85,7 +85,15 @@ crates/
 - 循环：off / all / one
 - 进度滑块：拖动时本地预览，释放才提交 seek
 
-### 3.4 Opus、AAC 与 DSF/DSD
+### 3.4 扫描、标签容错与 WavPack
+
+- 扫描只做 upsert，从不删除；现在每轮扫描结束会清理磁盘上已不存在的记录，并把数量写进 `ScanReport.removed`
+- 清理范围严格限制在“本次实际遍历且根目录存在”的路径下；根目录缺失（移动盘未挂载）时跳过，不会误删整盘记录
+- MP3 标签容错：部分 ID3v2.4 文件带非法 UTF-16 帧（奇数长度），`lofty::read_from_path` 会整体报 `TextDecode` 失败；现在先退回 `ParseOptions::read_tags(false)` 只读音频属性，再用 `id3` 单独读标签补回标题/艺术家/专辑等
+- 实测该修复把音乐库从 12 首恢复到 383/384 首，扫描错误从 373 降到 0
+- WavPack（`.wv`）不支持：Symphonia 无解码器，扫描白名单也不含 `wv`；需要先用 `ffmpeg -i in.wv -c:a flac out.flac` 转换
+
+### 3.5 Opus、AAC 与 DSF/DSD
 
 - AAC/M4A：Symphonia 做 MP4 demux，`fdk-aac-rs` 解码；支持 AAC-LC / HE-AAC / xHE-AAC/USAC（`mp4a.40.42`），seek 后重建解码器
 - AAC 输出采样率/声道以 FDK `stream_info` 为准；MP4 容器里的声道数偶有占位值（例如 32），不能直接使用
@@ -103,7 +111,7 @@ crates/
   - native 激活时 UI 额外显示「DSD 硬件音量」滑条，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时显示不可用，改用 DAC 旋钮
   - 硬件音量 0 会关闭 mixer 的 playback switch（真正 mute）；若 card 没有 pswitch，则只能到最小 dB（MAGIVANT 为 −63.5 dB）
 
-### 3.5 Gapless 与交叉淡化
+### 3.6 Gapless 与交叉淡化
 
 - Gapless：自动切歌不 flush 环形缓冲，下一首 PCM 直接追加；标题/位置/队列索引延迟到音频真正到达边界再切换
 - 末尾停止用 `finish_at`：等缓冲区里的音频实际播完才把状态改成 stopped
@@ -115,7 +123,7 @@ crates/
   - 手动上一首/下一首仍是立即 flush，不做淡化
 - 选线性而非等功率曲线，避免中段叠加 +3dB 造成削波
 
-### 3.6 歌词与 UI
+### 3.7 歌词与 UI
 
 - LRC sidecar 解析，支持基础 LRC 和增强 LRC
 - 中文编码探测：UTF-8 / UTF-16 / GBK / GB18030，含中文优先启发式
@@ -134,7 +142,7 @@ crates/
 - ksni 托盘只注册菜单；supervisor 按 state 拉起/关闭 `ui`/`lyrics`，不会后台拉起 `ctl`
 - `ctl quit` 干净退出
 
-### 3.7 DSP 与响度
+### 3.8 DSP 与响度
 
 - ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
@@ -221,6 +229,9 @@ cargo build
 - DAC 写入：停止状态下把 filter/output/dac_class/hvc/led 逐项写回当前相同值，全部成功并回读一致；另把 filter 从 NOS 写到 Slow/相位补偿再恢复 NOS，两次回读一致；播放中调用 `ctl dac set filter 4` 被拒绝，提示先停止播放
 - balance：`ctl dac balance 0 0` 居中；`0 5` 回读 `L0 R5`（左移）；`0 200` / `200 0` 两端分别回读 `L0 R200` / `L200 R0`，201 被范围校验拒绝，最后恢复 `0 0`；0x05 帧单测覆盖
 - depop：写 1 后回读仍为 0，确认当前固件不支持，已移除相关 UI/命令
+- 失效清理：库中 100 行里有 87 条指向已删文件，重扫后降到 12 行，`removed` 只在首轮增长，第二轮为 0
+- MP3 容错：`TextDecode("UTF-16 string has an odd length")` 的 ID3v2.4 文件改用 no-tags 属性 + `id3` 标签后全部解析成功；实际库 `scanned 384 / indexed 384 / errors 0`
+- WavPack：`Yesterday Once More.wav` 实为 `wvpk`（384kHz/32-bit 标称，低 8 位为抖动噪声）；`ffmpeg -c:a flac` 转 24-bit FLAC 后扫描/播放正常，证明该文件是 24-bit 内容
 - 封面取色主题：带封面曲目切歌后 UI 自动变色；无封面回退 Dark；播放面板/列表使用深色封面色底
 - DSP 基础：44.1k 单声道测试曲经 rubato 到 48k，PipeWire 流为 F32LE 48k 2ch，录音电平正常
 - EQ：10 段 RBJ peaking + preamp + −1 dBFS 软限幅；`ctl eq on/off/import`、config 持久化、native DSD 旁路；用 Leteciel MIRA L/R 平均 + JM-1 target 生成内置 preset
@@ -236,10 +247,12 @@ cargo build
 - 手动上一首/下一首是立即 flush，不是交叉淡化
 - 封面缓存不会自动清理；取色只在内存计算，没有磁盘缓存/手动强调色覆盖
 - PCM 重采样已换 rubato；DSD→PCM 路径的最后一级仍是线性 176.4→48k
-- 扫描只 upsert，不删除已不存在的文件；无增量 mtime 优化
+- 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
+- 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
 - 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
-- Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA 仍未支持
+- Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA/WavPack（`.wv`）未支持，WavPack 需先用 ffmpeg 转 FLAC
+- MP3 标签容错只在 `lofty` 整体失败时启用；若只是单个字段解码失败但 `lofty` 仍返回成功，该字段会按 lofty 的结果处理
 - AAC 解码使用 `fdk-aac-rs`（FDK-AAC 纯 Rust 移植），需遵守其上游许可证/专利条款
 - DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
 - native DSD 为独占模式：无 PCM 混音、无交叉淡化、软件音量不生效；硬件音量条依赖 card 的 ALSA `PCM`/`Master` mixer，card 不暴露 mixer 时只能用 DAC 旋钮；无 playback switch 的 mixer 在 0 时只是最小 dB，不是真正静音
@@ -283,4 +296,5 @@ cargo build
 | 2026-11-11 | 顶部「播放 / 设备」标签页；设备页只读 LETECIEL USB 身份与厂商状态（`nusb`、0xA0–0xA4）、权限提示、`ctl dac` |
 | 2026-11-11 | DAC 硬件写入：filter/output/DAC class/HVC/LED，仅在 stopped 状态允许，写后回读；`ctl dac set`；新增左右平衡 UI ±200 / 衰减 0..200；无效 depop 已移除 |
 | 2026-11-11 | 增加 `v1vid.desktop` 和从 `cK.png` 截取的 512×512 应用图标 |
+| 2026-11-12 | 扫描清理失效记录（`ScanReport.removed`、根目录缺失跳过）；修复 ID3v2.4 非法 UTF-16 导致的 MP3 整体解析失败 |
 | 2026-11-11 | 增加本进度文档 |
