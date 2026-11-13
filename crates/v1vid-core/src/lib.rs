@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod loudness;
 pub mod lyrics;
 pub mod model;
+pub mod online_lyrics;
 pub mod paths;
 pub mod player;
 pub mod replaygain;

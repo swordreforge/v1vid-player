@@ -43,6 +43,7 @@ crates/
 - `pipewire 0.10.1`
 - `rtrb 0.4`
 - `ksni 0.3`
+- `ureq 3.5`（在线歌词 HTTP；rustls，纯 Rust）
 
 ## 3. 已完成
 
@@ -127,6 +128,13 @@ crates/
 
 - LRC sidecar 解析，支持基础 LRC 和增强 LRC
 - 中文编码探测：UTF-8 / UTF-16 / GBK / GB18030，含中文优先启发式
+- 在线歌词：本地 sidecar → 内嵌标签 → `api.vkeys.cn`（搜索 + 歌词）
+  - 搜索按 `title + artist` 查询，匹配优先级为 标题+歌手 → 标题+专辑 → 仅标题
+  - 标题规范化后双向包含，兼容从文件名派生的标题（如 `Mili - world.execute (me) ;_20k`）
+  - 反向包含要求标题至少 4 个字符，避免短标题误配
+  - 结果缓存到 `~/.cache/v1vid/lyrics/{hash}.json`，二次播放不再请求
+  - 翻译轨（`trans`）按起始时间合并到对应行
+- 浮动歌词层可在 `overlay` 与 `background` 之间切换：`ctl lyrics overlay|background`，配置项 `lyrics_layer`；切换后由 supervisor 重启 lyrics 进程生效
 - `ctl lyric` 获取当前歌词
 - iced 主窗口：搜索、曲库列表、正在播放、封面、歌词、进度条、播放控制
 - 点击列表行即选择并播放；外部 `ctl` 切歌后，500ms 轮询会回写列表选中项
@@ -174,6 +182,7 @@ cargo build
 ./target/debug/v1vid ctl dac set filter 4  # 停止播放后写 hardware setting
 ./target/debug/v1vid ctl dac balance 0 5   # 左/右衰减 0..200
 ./target/debug/v1vid ctl lyric
+./target/debug/v1vid ctl lyrics background  # overlay / background
 ./target/debug/v1vid ctl ui on
 ./target/debug/v1vid ctl quit
 ```
@@ -250,7 +259,7 @@ cargo build
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 搜索是 `LIKE`，未做 FTS5 / 拼音
-- 歌词只有 LRC；QRC/YRC/KRC/TTML、逐字、翻译、内嵌 USLT/SYLT 未做
+- 歌词本地只有 LRC / 内嵌标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗/AMLL TTML；逐字 `yrc` 已能取到但暂未渲染
 - Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA/WavPack（`.wv`）未支持，WavPack 需先用 ffmpeg 转 FLAC
 - MP3 标签容错只在 `lofty` 整体失败时启用；若只是单个字段解码失败但 `lofty` 仍返回成功，该字段会按 lofty 的结果处理
 - AAC 解码使用 `fdk-aac-rs`（FDK-AAC 纯 Rust 移植），需遵守其上游许可证/专利条款
@@ -296,5 +305,5 @@ cargo build
 | 2026-11-11 | 顶部「播放 / 设备」标签页；设备页只读 LETECIEL USB 身份与厂商状态（`nusb`、0xA0–0xA4）、权限提示、`ctl dac` |
 | 2026-11-11 | DAC 硬件写入：filter/output/DAC class/HVC/LED，仅在 stopped 状态允许，写后回读；`ctl dac set`；新增左右平衡 UI ±200 / 衰减 0..200；无效 depop 已移除 |
 | 2026-11-11 | 增加 `v1vid.desktop` 和从 `cK.png` 截取的 512×512 应用图标 |
-| 2026-11-12 | 扫描清理失效记录（`ScanReport.removed`、根目录缺失跳过）；修复 ID3v2.4 非法 UTF-16 导致的 MP3 整体解析失败 |
+| 2026-11-13 | 在线歌词（vkeys 搜索+歌词、标题匹配、本地缓存、翻译合并）；歌词层 overlay/background 切换 |
 | 2026-11-11 | 增加本进度文档 |

@@ -21,7 +21,9 @@ layer-shell lyrics overlay, and be supervised by a tray icon.
   switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
   previous profile/default sink afterwards.
 - **Tags**: lofty 0.24; DSF uses its ID3v2 tag.
-- **Lyrics**: local LRC sidecar; encoding detection for UTF-8/UTF-16/GBK/GB18030.
+- **Lyrics**: local LRC sidecar first, then embedded tags, then an online lookup
+  through `api.vkeys.cn` (search + lyric). Encoding detection covers
+  UTF-8/UTF-16/GBK/GB18030; online results are cached under `~/.cache/v1vid/lyrics/`.
   Embedded USLT/SYLT is not implemented yet.
 - **Compositor target**: niri (wlr-layer-shell). GNOME fallback is not implemented yet.
 - **Process model**: one binary, multiple roles; the daemon owns the engine and tray,
@@ -108,6 +110,7 @@ v1vid ctl hwvolume 0.6   # native DSD hardware volume (ALSA PCM/Master mixer)
 v1vid ctl lyric
 v1vid ctl ui on
 v1vid ctl lyrics on
+v1vid ctl lyrics background   # overlay (default) or background layer
 v1vid ctl quit
 ```
 
@@ -184,6 +187,9 @@ State and config:
 - Linear crossfade (0 / 2s / 5s via UI and CLI, arbitrary ms via `ctl crossfade`),
   implemented by holding the outgoing tail and mixing it with the incoming head.
 - LRC sidecar parsing, encoding detection, `ctl lyric`.
+- Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
+  local cache; the desktop lyric overlay can sit on the `overlay` or
+  `background` layer (`ctl lyrics overlay|background`).
 - iced main window with Chinese text, search box, track list, now playing, lyrics.
 - iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.
 - Tray `ksni` registration; supervisor spawns/kills UI and lyrics; clean `ctl quit`.

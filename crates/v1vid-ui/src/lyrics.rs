@@ -9,24 +9,48 @@ use iced_exwlshell::to_exwlshell_message;
 use serde_json::json;
 
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::PlayerState;
+use v1vid_core::model::{LyricsLayer, PlayerState};
 
 use crate::ipc;
 
 pub fn run() -> iced_exwlshell::Result {
-    application(Lyrics::default, namespace, update, view)
+    let settings = v1vid_core::config::Config::load();
+    let background = settings.lyrics_layer == LyricsLayer::Background;
+
+    let (layer, anchor, margin, size) = if background {
+        (
+            Layer::Background,
+            Anchor::all(),
+            Margin::default(),
+            LayerSize::FILL,
+        )
+    } else {
+        (
+            Layer::Overlay,
+            Anchor::Bottom | Anchor::Left | Anchor::Right,
+            Margin {
+                bottom: 96,
+                ..Default::default()
+            },
+            LayerSize::fill_width(220),
+        )
+    };
+
+    let state = move || Lyrics {
+        background,
+        ..Lyrics::default()
+    };
+
+    application(state, namespace, update, view)
         .style(style)
         .subscription(subscription)
         .wl_settings(ExWlSettings {
             layer_settings: LayerShellSettings {
-                anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
-                layer: Layer::Overlay,
+                anchor,
+                layer,
                 exclusive_zone: 0,
-                size: LayerSize::fill_width(220),
-                margin: Margin {
-                    bottom: 96,
-                    ..Default::default()
-                },
+                size,
+                margin,
                 keyboard_interactivity: KeyboardInteractivity::None,
                 events_transparent: true,
                 start_mode: StartMode::Active,
@@ -50,6 +74,7 @@ struct Lyrics {
     player: PlayerState,
     lyrics: Option<LyricDoc>,
     lyrics_for: Option<String>,
+    background: bool,
 }
 
 #[to_exwlshell_message]
@@ -111,20 +136,31 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
         return container(text("")).into();
     }
 
+    let (current_size, next_size, panel_alpha) = if state.background {
+        (64, 32, 0.45)
+    } else {
+        (34, 20, 0.28)
+    };
+
     let content = column![
-        text(current).size(34).color(Color::WHITE),
+        text(current).size(current_size).color(Color::WHITE),
         text(next)
-            .size(20)
+            .size(next_size)
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55)),
     ]
-    .spacing(6)
+    .spacing(10)
     .align_x(Alignment::Center)
     .width(Length::Fill);
 
     let panel = container(content)
-        .padding(18)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.28))),
+        .padding(24)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.0,
+                0.0,
+                0.0,
+                panel_alpha,
+            ))),
             border: Border {
                 radius: 18.0.into(),
                 ..Default::default()

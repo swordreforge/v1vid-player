@@ -190,6 +190,21 @@ fn ctl() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "lyrics" && matches!(second, Some("overlay") | Some("background")) {
+        let layer = second.unwrap_or("overlay");
+        let result = ipc::request("lyrics.layer", json!({ "layer": layer }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+
+        ipc::request("frontend.set", json!({ "lyrics": false }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        std::thread::sleep(Duration::from_millis(1200));
+        ipc::request("frontend.set", json!({ "lyrics": true }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+        return Ok(());
+    }
+
     if command == "crossfeed" {
         let mode = second.unwrap_or("off");
         let result = ipc::request("player.crossfeed", json!({ "mode": mode }))
@@ -291,7 +306,8 @@ fn ctl() -> anyhow::Result<()> {
         ),
         ("dsd", Some(mode)) => ("player.dsd", json!({ "mode": mode })),
         ("ui", Some(action)) => ("frontend.set", json!({ "ui": action == "on" })),
-        ("lyrics", Some(action)) => ("frontend.set", json!({ "lyrics": action == "on" })),
+        ("lyrics", Some("on")) => ("frontend.set", json!({ "lyrics": true })),
+        ("lyrics", Some("off")) => ("frontend.set", json!({ "lyrics": false })),
         ("play", Some(path)) => ("player.play", json!({ "path": path })),
         ("volume", Some(value)) => (
             "player.volume",
@@ -303,7 +319,7 @@ fn ctl() -> anyhow::Result<()> {
         ),
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }
