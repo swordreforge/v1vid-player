@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::time::{Duration, UNIX_EPOCH};
 
 use iced::theme::Palette;
+use iced::widget::operation;
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Subscription, Task, Theme,
@@ -88,6 +90,9 @@ pub struct App {
     dac: Option<DacStatus>,
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
+    active_lyric: Option<usize>,
+    scroll_task: Option<Task<Message>>,
+    lyrics_viewport_height: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +124,7 @@ pub enum Message {
     BalanceChanged(f32),
     BalanceCommit,
     ToggleAlbum(String),
+    LyricsScrolled(iced::widget::scrollable::Viewport),
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -131,7 +137,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             if state.view == View::Device && state.dac.is_none() {
                 state.refresh_device();
             }
-            state.poll();
+            state.poll()
         }
         Message::Refresh => state.refresh(),
         Message::SelectView(view) => {
@@ -148,6 +154,9 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             if !state.expanded_albums.remove(&key) {
                 state.expanded_albums.insert(key);
             }
+        }
+        Message::LyricsScrolled(viewport) => {
+            state.lyrics_viewport_height = viewport.bounds().height;
         }
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
@@ -173,7 +182,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
                 state.status = format!("stop: {error}");
             }
             state.seeking = false;
-            state.poll();
+            state.poll()
         }
         Message::Volume(volume) => {
             if let Err(error) = ipc::request("player.volume", json!({ "volume": volume })) {
@@ -190,7 +199,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         }
     }
 
-    Task::none()
+    state.scroll_task.take().unwrap_or_else(Task::none)
 }
 
 impl App {
@@ -311,7 +320,7 @@ impl App {
         ) {
             Ok(_) => {
                 self.seeking = false;
-                self.poll();
+                self.poll()
             }
             Err(error) => self.status = format!("play: {error}"),
         }
@@ -321,14 +330,14 @@ impl App {
         if let Err(error) = ipc::request("player.next", json!({})) {
             self.status = format!("next: {error}");
         }
-        self.poll();
+        self.poll()
     }
 
     fn previous(&mut self) {
         if let Err(error) = ipc::request("player.previous", json!({})) {
             self.status = format!("previous: {error}");
         }
-        self.poll();
+        self.poll()
     }
 
     fn cycle_loop(&mut self) {
@@ -434,7 +443,7 @@ impl App {
         }
 
         self.seeking = false;
-        self.poll();
+        self.poll()
     }
 
     fn display_position(&self) -> f32 {
@@ -455,7 +464,7 @@ impl App {
         if let Err(error) = ipc::request(method, json!({})) {
             self.status = format!("pause: {error}");
         }
-        self.poll();
+        self.poll()
     }
 
     fn poll(&mut self) {
@@ -478,6 +487,7 @@ impl App {
                 if path != previous_path {
                     self.seeking = false;
                     self.seek_position = 0.0;
+                    self.active_lyric = None;
                 }
 
                 if path != self.lyrics_for {
@@ -490,16 +500,59 @@ impl App {
                         None => None,
                     };
                     self.lyrics_for = path;
+                    self.active_lyric = None;
                 }
 
                 self.ensure_palette();
 
                 self.status = "connected".into();
+
+                self.sync_lyrics_scroll();
             }
             Err(error) => {
                 self.status = format!("daemon offline: {error}");
             }
         }
+    }
+
+    fn sync_lyrics_scroll(&mut self) {
+        let position = self.display_position() as i64;
+        let Some(doc) = self.lyrics.as_ref() else {
+            return;
+        };
+        let Some((index, _)) = doc.line_at(position) else {
+            return;
+        };
+
+        if self.active_lyric == Some(index) {
+            return;
+        }
+
+        self.active_lyric = Some(index);
+        self.scroll_task = Some(self.lyrics_scroll_task(index, doc.lines.len()));
+    }
+
+    /// Centers the active line in the viewport using absolute pixels.
+    fn lyrics_scroll_task(&self, index: usize, total: usize) -> Task<Message> {
+        let viewport = self.lyrics_viewport_height.max(0.0);
+        let row = LYRIC_ROW_HEIGHT;
+
+        // Keep half a viewport of padding on both ends so the first and last
+        // lines can still reach the vertical center.
+        let padding = (viewport / 2.0).max(0.0);
+        let content = total as f32 * row + padding * 2.0;
+
+        let row_top = padding + index as f32 * row;
+        let centered = row_top - viewport / 2.0 + row / 2.0;
+        let max_offset = (content - viewport).max(0.0);
+
+        operation::scroll_to(
+            lyrics_scroll_id(),
+            AbsoluteOffset {
+                x: None,
+                y: Some(centered.clamp(0.0, max_offset)),
+            },
+        )
     }
 
     fn playing_album(&self) -> Option<String> {
@@ -582,21 +635,11 @@ impl App {
         let muted = self.muted();
         let text_color = self.text_color();
 
-        let current_line = self
+        let active = self
             .lyrics
             .as_ref()
             .and_then(|doc| doc.line_at(position_ms))
-            .map(|(_, line)| line.text.clone())
-            .unwrap_or_default();
-
-        let next_line = self
-            .lyrics
-            .as_ref()
-            .and_then(|doc| {
-                let (index, _) = doc.line_at(position_ms)?;
-                doc.lines.get(index + 1).map(|line| line.text.clone())
-            })
-            .unwrap_or_default();
+            .map(|(index, _)| index);
 
         let cover = self
             .player
@@ -605,24 +648,106 @@ impl App {
             .and_then(|track| track.cover_path.as_ref())
             .map(|path| {
                 image(image::Handle::from_path(path.clone()))
-                    .width(Length::Fixed(190.0))
-                    .height(Length::Fixed(190.0))
+                    .width(Length::Fixed(150.0))
+                    .height(Length::Fixed(150.0))
                     .content_fit(ContentFit::Cover)
             });
 
-        let mut content = column![
+        let mut header = column![
             text(title).size(22).color(accent),
             text(format!("{artist}  ·  {album}")).size(13).color(muted),
-            text(current_line).size(26).color(text_color),
-            text(next_line).size(16).color(muted),
         ]
-        .spacing(10);
+        .spacing(6);
 
         if let Some(cover) = cover {
-            content = column![cover, content].spacing(12);
+            header = column![cover, header].spacing(12);
         }
 
-        content.into()
+        let lyrics_panel: Element<'_, Message> = match (&self.lyrics, active) {
+            (Some(doc), Some(active)) if !doc.lines.is_empty() => {
+                let padding = self.lyrics_viewport_height.max(0.0) / 2.0;
+
+                let mut lines: Vec<Element<'_, Message>> = vec![
+                    container(text(""))
+                        .height(Length::Fixed(padding))
+                        .width(Length::Fill)
+                        .into(),
+                ];
+
+                lines.extend(doc.lines.iter().enumerate().map(|(index, line)| {
+                    let distance = index.abs_diff(active);
+                    let is_active = distance == 0;
+
+                    let (size, color) = if is_active {
+                        (30, text_color)
+                    } else if distance <= 2 {
+                        (
+                            19,
+                            Color {
+                                a: 0.62,
+                                ..text_color
+                            },
+                        )
+                    } else if distance <= 5 {
+                        (
+                            17,
+                            Color {
+                                a: 0.38,
+                                ..text_color
+                            },
+                        )
+                    } else {
+                        (
+                            15,
+                            Color {
+                                a: 0.2,
+                                ..text_color
+                            },
+                        )
+                    };
+
+                    let label = if line.text.trim().is_empty() {
+                        "· · ·".to_string()
+                    } else {
+                        line.text.clone()
+                    };
+
+                    container(
+                        text(label)
+                            .size(size)
+                            .color(color)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fixed(LYRIC_ROW_HEIGHT))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .into()
+                }));
+
+                lines.push(
+                    container(text(""))
+                        .height(Length::Fixed(padding))
+                        .width(Length::Fill)
+                        .into(),
+                );
+
+                scrollable(column(lines).width(Length::Fill))
+                    .id(lyrics_scroll_id())
+                    .height(Length::Fill)
+                    .on_scroll(Message::LyricsScrolled)
+                    .into()
+            }
+            _ => container(text("暂无歌词").size(14).color(muted))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        };
+
+        column![header, lyrics_panel].spacing(16).into()
     }
 
     fn device_page(&self) -> Element<'_, Message> {
@@ -953,6 +1078,13 @@ fn track_artist(track: &Track) -> String {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| track.artist.clone())
 }
+
+fn lyrics_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("v1vid-lyrics-panel")
+}
+
+/// Fixed row height so the scroll offset can be computed in pixels.
+const LYRIC_ROW_HEIGHT: f32 = 44.0;
 
 fn balance_offset(status: &DacStatus) -> f32 {
     let left = status.balance_left.unwrap_or(0) as f32;
