@@ -5091,6 +5091,7 @@ dependencies = [
  "encoding_rs",
  "fdk-aac-rs",
  "id3",
+ "libc",
  "lofty",
  "nusb",
  "pipewire",

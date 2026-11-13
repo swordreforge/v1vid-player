@@ -43,6 +43,47 @@ use crate::model::{
 use crate::replaygain;
 use crate::resample::StreamResampler;
 
+/// 读取内核隔离核列表（/sys/devices/system/cpu/isolated，例如 "18-19"）。
+fn isolated_cpus() -> Vec<usize> {
+    let Ok(text) = std::fs::read_to_string("/sys/devices/system/cpu/isolated") else {
+        return Vec::new();
+    };
+    let mut cpus = Vec::new();
+    for part in text.trim().split(',') {
+        if part.is_empty() {
+            continue;
+        }
+        match part.split_once('-') {
+            Some((start, end)) => {
+                if let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) {
+                    cpus.extend(start..=end);
+                }
+            }
+            None => {
+                if let Ok(cpu) = part.parse::<usize>() {
+                    cpus.push(cpu);
+                }
+            }
+        }
+    }
+    cpus.retain(|&cpu| cpu < libc::CPU_SETSIZE as usize);
+    cpus
+}
+
+/// 把当前线程钉到给定 CPU，成功返回 true。
+fn pin_current_thread(cpus: &[usize]) -> bool {
+    if cpus.is_empty() {
+        return false;
+    }
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for &cpu in cpus {
+            libc::CPU_SET(cpu, &mut set);
+        }
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
+    }
+}
+
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const RING_SECONDS: usize = 4;
@@ -1334,6 +1375,9 @@ fn native_play(
         shared: shared.clone(),
     }));
 
+    let pin_cpus = isolated_cpus();
+    let pinned = AtomicBool::new(false);
+
     let listener = stream
         .add_local_listener_with_user_data(state.clone())
         .state_changed(|_stream, state, _old, new| {
@@ -1343,7 +1387,11 @@ fn native_play(
                 state.error = Some(format!("native DSD stream: {error}"));
             }
         })
-        .process(|stream, state| {
+        .process(move |stream, state| {
+            if !pinned.swap(true, Ordering::Relaxed) && pin_current_thread(&pin_cpus) {
+                tracing::info!("native DSD thread pinned to CPUs {pin_cpus:?}");
+            }
+
             let Ok(mut state) = state.try_lock() else {
                 return;
             };
@@ -2670,9 +2718,15 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
     };
 
     let process_native = native_active.clone();
+    let pin_cpus = isolated_cpus();
+    let pinned = AtomicBool::new(false);
     let _listener = stream
         .add_local_listener_with_user_data(data)
         .process(move |stream, data| {
+            if !pinned.swap(true, Ordering::Relaxed) && pin_current_thread(&pin_cpus) {
+                tracing::info!("audio thread pinned to CPUs {pin_cpus:?}");
+            }
+
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
