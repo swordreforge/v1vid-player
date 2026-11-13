@@ -2,8 +2,6 @@ use std::collections::HashSet;
 use std::time::{Duration, UNIX_EPOCH};
 
 use iced::theme::Palette;
-use iced::widget::operation;
-use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Subscription, Task, Theme,
@@ -90,9 +88,6 @@ pub struct App {
     dac: Option<DacStatus>,
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
-    active_lyric: Option<usize>,
-    scroll_task: Option<Task<Message>>,
-    lyrics_viewport_height: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -124,7 +119,6 @@ pub enum Message {
     BalanceChanged(f32),
     BalanceCommit,
     ToggleAlbum(String),
-    LyricsScrolled(iced::widget::scrollable::Viewport),
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -154,9 +148,6 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             if !state.expanded_albums.remove(&key) {
                 state.expanded_albums.insert(key);
             }
-        }
-        Message::LyricsScrolled(viewport) => {
-            state.lyrics_viewport_height = viewport.bounds().height;
         }
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
@@ -199,7 +190,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         }
     }
 
-    state.scroll_task.take().unwrap_or_else(Task::none)
+    Task::none()
 }
 
 impl App {
@@ -487,7 +478,6 @@ impl App {
                 if path != previous_path {
                     self.seeking = false;
                     self.seek_position = 0.0;
-                    self.active_lyric = None;
                 }
 
                 if path != self.lyrics_for {
@@ -500,59 +490,16 @@ impl App {
                         None => None,
                     };
                     self.lyrics_for = path;
-                    self.active_lyric = None;
                 }
 
                 self.ensure_palette();
 
                 self.status = "connected".into();
-
-                self.sync_lyrics_scroll();
             }
             Err(error) => {
                 self.status = format!("daemon offline: {error}");
             }
         }
-    }
-
-    fn sync_lyrics_scroll(&mut self) {
-        let position = self.display_position() as i64;
-        let Some(doc) = self.lyrics.as_ref() else {
-            return;
-        };
-        let Some((index, _)) = doc.line_at(position) else {
-            return;
-        };
-
-        if self.active_lyric == Some(index) {
-            return;
-        }
-
-        self.active_lyric = Some(index);
-        self.scroll_task = Some(self.lyrics_scroll_task(index, doc.lines.len()));
-    }
-
-    /// Centers the active line in the viewport using absolute pixels.
-    fn lyrics_scroll_task(&self, index: usize, total: usize) -> Task<Message> {
-        let viewport = self.lyrics_viewport_height.max(0.0);
-        let row = LYRIC_ROW_HEIGHT;
-
-        // Keep half a viewport of padding on both ends so the first and last
-        // lines can still reach the vertical center.
-        let padding = (viewport / 2.0).max(0.0);
-        let content = total as f32 * row + padding * 2.0;
-
-        let row_top = padding + index as f32 * row;
-        let centered = row_top - viewport / 2.0 + row / 2.0;
-        let max_offset = (content - viewport).max(0.0);
-
-        operation::scroll_to(
-            lyrics_scroll_id(),
-            AbsoluteOffset {
-                x: None,
-                y: Some(centered.clamp(0.0, max_offset)),
-            },
-        )
     }
 
     fn playing_album(&self) -> Option<String> {
@@ -665,45 +612,28 @@ impl App {
 
         let lyrics_panel: Element<'_, Message> = match (&self.lyrics, active) {
             (Some(doc), Some(active)) if !doc.lines.is_empty() => {
-                let padding = self.lyrics_viewport_height.max(0.0) / 2.0;
-
-                let mut lines: Vec<Element<'_, Message>> = vec![
-                    container(text(""))
-                        .height(Length::Fixed(padding))
-                        .width(Length::Fill)
-                        .into(),
-                ];
-
-                lines.extend(doc.lines.iter().enumerate().map(|(index, line)| {
+                let row = |index: usize| -> Element<'_, Message> {
+                    let line = &doc.lines[index];
                     let distance = index.abs_diff(active);
-                    let is_active = distance == 0;
+                    let size = lyric_font_size(index, Some(active));
 
-                    let (size, color) = if is_active {
-                        (30, text_color)
+                    let color = if distance == 0 {
+                        text_color
                     } else if distance <= 2 {
-                        (
-                            19,
-                            Color {
-                                a: 0.62,
-                                ..text_color
-                            },
-                        )
+                        Color {
+                            a: 0.62,
+                            ..text_color
+                        }
                     } else if distance <= 5 {
-                        (
-                            17,
-                            Color {
-                                a: 0.38,
-                                ..text_color
-                            },
-                        )
+                        Color {
+                            a: 0.38,
+                            ..text_color
+                        }
                     } else {
-                        (
-                            15,
-                            Color {
-                                a: 0.2,
-                                ..text_color
-                            },
-                        )
+                        Color {
+                            a: 0.2,
+                            ..text_color
+                        }
                     };
 
                     let label = if line.text.trim().is_empty() {
@@ -720,24 +650,40 @@ impl App {
                             .align_x(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .height(Length::Fixed(LYRIC_ROW_HEIGHT))
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
+                    .padding([LYRIC_ROW_PADDING, 0.0])
                     .into()
-                }));
+                };
 
-                lines.push(
-                    container(text(""))
-                        .height(Length::Fixed(padding))
+                let above: Vec<Element<'_, Message>> = (active.saturating_sub(LYRIC_VISIBLE_ROWS)
+                    ..active)
+                    .map(row)
+                    .collect();
+                let below: Vec<Element<'_, Message>> = (active + 1
+                    ..doc.lines.len().min(active + 1 + LYRIC_VISIBLE_ROWS))
+                    .map(row)
+                    .collect();
+
+                // The active line is pinned in the middle by giving both halves
+                // an equal share of the panel: the upper half aligns its content
+                // to the bottom and clips the overflow, the lower half to the top.
+                // Nothing is measured, so wrapping and window resizes cannot
+                // shift the active line away from the center.
+                column![
+                    container(column(above).width(Length::Fill))
                         .width(Length::Fill)
-                        .into(),
-                );
-
-                scrollable(column(lines).width(Length::Fill))
-                    .id(lyrics_scroll_id())
-                    .height(Length::Fill)
-                    .on_scroll(Message::LyricsScrolled)
-                    .into()
+                        .height(Length::FillPortion(1))
+                        .align_y(Alignment::End)
+                        .clip(true),
+                    row(active),
+                    container(column(below).width(Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::FillPortion(1))
+                        .align_y(Alignment::Start)
+                        .clip(true),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
             }
             _ => container(text("暂无歌词").size(14).color(muted))
                 .width(Length::Fill)
@@ -1079,12 +1025,23 @@ fn track_artist(track: &Track) -> String {
         .unwrap_or_else(|| track.artist.clone())
 }
 
-fn lyrics_scroll_id() -> iced::widget::Id {
-    iced::widget::Id::new("v1vid-lyrics-panel")
-}
+/// Vertical padding added above and below each lyric row.
+const LYRIC_ROW_PADDING: f32 = 6.0;
+/// How many lines stay visible on each side of the active line.
+const LYRIC_VISIBLE_ROWS: usize = 6;
 
-/// Fixed row height so the scroll offset can be computed in pixels.
-const LYRIC_ROW_HEIGHT: f32 = 44.0;
+fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
+    let Some(active) = active else {
+        return 19.0;
+    };
+
+    match index.abs_diff(active) {
+        0 => 30.0,
+        1..=2 => 19.0,
+        3..=5 => 17.0,
+        _ => 15.0,
+    }
+}
 
 fn balance_offset(status: &DacStatus) -> f32 {
     let left = status.balance_left.unwrap_or(0) as f32;
