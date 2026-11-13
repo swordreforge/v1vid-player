@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{Duration, UNIX_EPOCH};
 
 use iced::theme::Palette;
@@ -86,6 +87,7 @@ pub struct App {
     view: View,
     dac: Option<DacStatus>,
     balance_drag: Option<f32>,
+    expanded_albums: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,7 @@ pub enum Message {
     DacSet(DacField, u8),
     BalanceChanged(f32),
     BalanceCommit,
+    ToggleAlbum(String),
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -141,6 +144,11 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::DacSet(field, value) => state.set_dac(field, value),
         Message::BalanceChanged(value) => state.balance_drag = Some(value),
         Message::BalanceCommit => state.commit_balance(),
+        Message::ToggleAlbum(key) => {
+            if !state.expanded_albums.remove(&key) {
+                state.expanded_albums.insert(key);
+            }
+        }
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
         Message::Search => state.search(),
@@ -492,6 +500,16 @@ impl App {
                 self.status = format!("daemon offline: {error}");
             }
         }
+    }
+
+    fn playing_album(&self) -> Option<String> {
+        let track = self.player.track.as_ref()?;
+
+        Some(if track.album.trim().is_empty() {
+            "未知专辑".to_string()
+        } else {
+            track.album.clone()
+        })
     }
 
     fn theme(&self) -> Theme {
@@ -863,6 +881,79 @@ fn choice_row(
     .into()
 }
 
+struct AlbumGroup {
+    key: String,
+    album: String,
+    artist: String,
+    indices: Vec<usize>,
+}
+
+fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
+    let mut groups: Vec<AlbumGroup> = Vec::new();
+    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for (index, track) in tracks.iter().enumerate() {
+        let album = if track.album.trim().is_empty() {
+            "未知专辑".to_string()
+        } else {
+            track.album.clone()
+        };
+
+        let key = album.clone();
+
+        if let Some(position) = positions.get(&key) {
+            groups[*position].indices.push(index);
+            continue;
+        }
+
+        positions.insert(key.clone(), groups.len());
+        groups.push(AlbumGroup {
+            key,
+            album,
+            artist: String::new(),
+            indices: vec![index],
+        });
+    }
+
+    for group in &mut groups {
+        let mut artists: Vec<String> = group
+            .indices
+            .iter()
+            .filter_map(|index| tracks.get(*index))
+            .map(track_artist)
+            .filter(|artist| !artist.trim().is_empty())
+            .collect();
+
+        artists.sort();
+        artists.dedup();
+
+        group.artist = match artists.len() {
+            0 => String::new(),
+            1 => artists.remove(0),
+            _ => "群星".to_string(),
+        };
+    }
+
+    // 保留“未知专辑”在末尾，其余按专辑名排序
+    groups.sort_by(|left, right| {
+        let left_unknown = left.album == "未知专辑";
+        let right_unknown = right.album == "未知专辑";
+        left_unknown
+            .cmp(&right_unknown)
+            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
+    });
+
+    groups
+}
+
+fn track_artist(track: &Track) -> String {
+    track
+        .album_artist
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| track.artist.clone())
+}
+
 fn balance_offset(status: &DacStatus) -> f32 {
     let left = status.balance_left.unwrap_or(0) as f32;
     let right = status.balance_right.unwrap_or(0) as f32;
@@ -910,6 +1001,7 @@ fn tab<'a>(
 fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
     let muted = state.muted();
+    let text_color = state.text_color();
     let header = row![
         text("v1vid").size(28).color(accent),
         tab("播放", View::Player, state.view, accent, muted),
@@ -932,25 +1024,67 @@ fn view(state: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let children: Vec<Element<'_, Message>> = state
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(index, track)| {
+    let mut children: Vec<Element<'_, Message>> = Vec::new();
+    let playing_album = state.playing_album();
+
+    for group in album_groups(&state.tracks) {
+        let expanded = state.expanded_albums.contains(&group.key)
+            || playing_album.as_deref() == Some(group.key.as_str());
+
+        let marker = if expanded { "▾" } else { "▸" };
+        let title = if group.artist.is_empty() {
+            format!("{marker} {}  ({})", group.album, group.indices.len())
+        } else {
+            format!(
+                "{marker} {} — {}  ({})",
+                group.artist,
+                group.album,
+                group.indices.len()
+            )
+        };
+
+        children.push(
+            button(text(title).size(14).color(accent))
+                .on_press(Message::ToggleAlbum(group.key.clone()))
+                .width(Length::Fill)
+                .style(move |_theme, _status| button::Style {
+                    background: None,
+                    text_color: accent,
+                    ..button::Style::default()
+                })
+                .into(),
+        );
+
+        if !expanded {
+            continue;
+        }
+
+        for index in group.indices {
+            let Some(track) = state.tracks.get(index) else {
+                continue;
+            };
             let selected = state.selected == Some(index);
             let label = format!(
-                "{}{} — {}",
+                "    {}{} — {}",
                 if selected { "▶ " } else { "" },
                 track.artist,
                 track.title
             );
+            let color = if selected { accent } else { text_color };
 
-            button(text(label).size(14))
-                .on_press(Message::Select(index))
-                .width(Length::Fill)
-                .into()
-        })
-        .collect();
+            children.push(
+                button(text(label).size(14).color(color))
+                    .on_press(Message::Select(index))
+                    .width(Length::Fill)
+                    .style(move |_theme, _status| button::Style {
+                        background: None,
+                        text_color: color,
+                        ..button::Style::default()
+                    })
+                    .into(),
+            );
+        }
+    }
 
     let list = scrollable(column(children)).height(Length::Fill);
     let now = state.now_playing();

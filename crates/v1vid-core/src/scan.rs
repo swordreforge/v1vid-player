@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use id3::TagLike;
-use lofty::config::ParseOptions;
+use lofty::config::{ParseOptions, ParsingMode};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
@@ -234,7 +234,13 @@ fn read_tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
         return Some(tagged);
     }
 
-    let without_tags = ParseOptions::new().read_tags(false);
+    // `Strict` skips lofty's second ID3v2 junk-window scan. That scan re-finds
+    // a tag we already know sits at offset 0 and emits a bogus warning for
+    // every MP3 in this library.
+    let without_tags = ParseOptions::new()
+        .read_tags(false)
+        .parsing_mode(ParsingMode::Strict);
+
     Probe::open(path)
         .and_then(|probe| probe.options(without_tags).read())
         .ok()
