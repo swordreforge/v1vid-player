@@ -31,6 +31,10 @@ pub fn config_path() -> PathBuf {
     data_dir().join("config.json")
 }
 
+pub fn ui_path() -> PathBuf {
+    data_dir().join("ui.json")
+}
+
 pub fn state_path() -> PathBuf {
     data_dir().join("state.json")
 }

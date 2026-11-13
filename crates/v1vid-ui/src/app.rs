@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use iced::theme::Palette;
 use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
@@ -27,8 +27,29 @@ pub fn run() -> iced::Result {
         .run()
 }
 
-fn subscription(_state: &App) -> Subscription<Message> {
-    iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick)
+fn subscription(state: &App) -> Subscription<Message> {
+    let mut subscriptions = vec![
+        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
+        iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
+    ];
+
+    // The divider only sees the cursor while it hovers over its own 8px, so a
+    // drag has to follow window-level events until the button is released.
+    if state.split_dragging {
+        subscriptions.push(iced::event::listen_with(
+            |event, _status, _window| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::CursorMoved(position.x))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::SplitReleased),
+                _ => None,
+            },
+        ));
+    }
+
+    Subscription::batch(subscriptions)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -69,7 +90,35 @@ impl DacField {
     }
 }
 
-#[derive(Default)]
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            tracks: Vec::new(),
+            selected: None,
+            player: PlayerState::default(),
+            lyrics: None,
+            lyrics_for: None,
+            status: String::new(),
+            query: String::new(),
+            loaded: false,
+            seeking: false,
+            seek_position: 0.0,
+            palette: None,
+            palette_for: None,
+            theme: None,
+            view: View::default(),
+            dac: None,
+            balance_drag: None,
+            expanded_albums: HashSet::new(),
+            split_ratio: load_split_ratio(),
+            split_dragging: false,
+            window_width: 1100.0,
+            lyrics_browse: 0.0,
+            lyrics_browse_at: None,
+        }
+    }
+}
+
 pub struct App {
     tracks: Vec<Track>,
     selected: Option<usize>,
@@ -88,6 +137,11 @@ pub struct App {
     dac: Option<DacStatus>,
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
+    split_ratio: f32,
+    split_dragging: bool,
+    window_width: f32,
+    lyrics_browse: f32,
+    lyrics_browse_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +173,12 @@ pub enum Message {
     BalanceChanged(f32),
     BalanceCommit,
     ToggleAlbum(String),
+    SplitGrabbed,
+    SplitReleased,
+    SplitReset,
+    CursorMoved(f32),
+    Resized(f32),
+    LyricsWheel(iced::mouse::ScrollDelta),
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -127,9 +187,20 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             if !state.loaded {
                 state.loaded = true;
                 state.refresh();
+                state.poll();
+                return iced::window::latest()
+                    .and_then(iced::window::size)
+                    .map(|size| Message::Resized(size.width));
             }
             if state.view == View::Device && state.dac.is_none() {
                 state.refresh_device();
+            }
+            if state
+                .lyrics_browse_at
+                .is_some_and(|at| at.elapsed() >= LYRICS_BROWSE_HOLD)
+            {
+                state.lyrics_browse = 0.0;
+                state.lyrics_browse_at = None;
             }
             state.poll()
         }
@@ -148,6 +219,33 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             if !state.expanded_albums.remove(&key) {
                 state.expanded_albums.insert(key);
             }
+        }
+        Message::SplitGrabbed => state.split_dragging = true,
+        Message::SplitReleased => {
+            if state.split_dragging {
+                state.split_dragging = false;
+                save_split_ratio(state.split_ratio);
+            }
+        }
+        Message::SplitReset => {
+            state.split_dragging = false;
+            state.split_ratio = SPLIT_DEFAULT;
+            save_split_ratio(SPLIT_DEFAULT);
+        }
+        Message::Resized(width) => state.window_width = width,
+        Message::CursorMoved(x) => {
+            let content = state.window_width - 2.0 * WINDOW_PADDING;
+            if state.split_dragging && content > 0.0 {
+                state.split_ratio = ((x - WINDOW_PADDING) / content).clamp(SPLIT_MIN, SPLIT_MAX);
+            }
+        }
+        Message::LyricsWheel(delta) => {
+            let lines = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+            };
+            state.lyrics_browse -= lines;
+            state.lyrics_browse_at = Some(Instant::now());
         }
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
@@ -478,6 +576,8 @@ impl App {
                 if path != previous_path {
                     self.seeking = false;
                     self.seek_position = 0.0;
+                    self.lyrics_browse = 0.0;
+                    self.lyrics_browse_at = None;
                 }
 
                 if path != self.lyrics_for {
@@ -612,12 +712,19 @@ impl App {
 
         let lyrics_panel: Element<'_, Message> = match (&self.lyrics, active) {
             (Some(doc), Some(active)) if !doc.lines.is_empty() => {
+                let last = doc.lines.len() - 1;
+                let focus = (active as f32 + self.lyrics_browse)
+                    .round()
+                    .clamp(0.0, last as f32) as usize;
+
                 let row = |index: usize| -> Element<'_, Message> {
                     let line = &doc.lines[index];
-                    let distance = index.abs_diff(active);
-                    let size = lyric_font_size(index, Some(active));
+                    let distance = index.abs_diff(focus);
+                    let size = lyric_font_size(index, Some(focus));
 
-                    let color = if distance == 0 {
+                    let color = if index == active && focus != active {
+                        accent
+                    } else if distance == 0 {
                         text_color
                     } else if distance <= 2 {
                         Color {
@@ -654,12 +761,12 @@ impl App {
                     .into()
                 };
 
-                let above: Vec<Element<'_, Message>> = (active.saturating_sub(LYRIC_VISIBLE_ROWS)
-                    ..active)
+                let above: Vec<Element<'_, Message>> = (focus.saturating_sub(LYRIC_VISIBLE_ROWS)
+                    ..focus)
                     .map(row)
                     .collect();
-                let below: Vec<Element<'_, Message>> = (active + 1
-                    ..doc.lines.len().min(active + 1 + LYRIC_VISIBLE_ROWS))
+                let below: Vec<Element<'_, Message>> = (focus + 1
+                    ..doc.lines.len().min(focus + 1 + LYRIC_VISIBLE_ROWS))
                     .map(row)
                     .collect();
 
@@ -668,21 +775,24 @@ impl App {
                 // to the bottom and clips the overflow, the lower half to the top.
                 // Nothing is measured, so wrapping and window resizes cannot
                 // shift the active line away from the center.
-                column![
-                    container(column(above).width(Length::Fill))
-                        .width(Length::Fill)
-                        .height(Length::FillPortion(1))
-                        .align_y(Alignment::End)
-                        .clip(true),
-                    row(active),
-                    container(column(below).width(Length::Fill))
-                        .width(Length::Fill)
-                        .height(Length::FillPortion(1))
-                        .align_y(Alignment::Start)
-                        .clip(true),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
+                iced::widget::mouse_area(
+                    column![
+                        container(column(above).width(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(1))
+                            .align_y(Alignment::End)
+                            .clip(true),
+                        row(focus),
+                        container(column(below).width(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(1))
+                            .align_y(Alignment::Start)
+                            .clip(true),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                )
+                .on_scroll(Message::LyricsWheel)
                 .into()
             }
             _ => container(text("暂无歌词").size(14).color(muted))
@@ -1029,6 +1139,30 @@ fn track_artist(track: &Track) -> String {
 const LYRIC_ROW_PADDING: f32 = 6.0;
 /// How many lines stay visible on each side of the active line.
 const LYRIC_VISIBLE_ROWS: usize = 6;
+/// How long a wheel-browsed lyric position is held before following playback.
+const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
+const SPLIT_DEFAULT: f32 = 0.6;
+const SPLIT_MIN: f32 = 0.25;
+const SPLIT_MAX: f32 = 0.75;
+/// Outer padding of the player window, needed to map the cursor to a ratio.
+const WINDOW_PADDING: f32 = 16.0;
+const DIVIDER_WIDTH: f32 = 12.0;
+
+fn load_split_ratio() -> f32 {
+    std::fs::read_to_string(v1vid_core::paths::ui_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("split_ratio")?.as_f64())
+        .map(|ratio| (ratio as f32).clamp(SPLIT_MIN, SPLIT_MAX))
+        .unwrap_or(SPLIT_DEFAULT)
+}
+
+fn save_split_ratio(ratio: f32) {
+    let _ = std::fs::write(
+        v1vid_core::paths::ui_path(),
+        json!({ "split_ratio": ratio }).to_string(),
+    );
+}
 
 fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
     let Some(active) = active else {
@@ -1133,15 +1267,21 @@ fn view(state: &App) -> Element<'_, Message> {
         };
 
         children.push(
-            button(text(title).size(14).color(accent))
-                .on_press(Message::ToggleAlbum(group.key.clone()))
-                .width(Length::Fill)
-                .style(move |_theme, _status| button::Style {
-                    background: None,
-                    text_color: accent,
-                    ..button::Style::default()
-                })
-                .into(),
+            button(
+                text(title)
+                    .size(14)
+                    .color(accent)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .clip(true)
+            .on_press(Message::ToggleAlbum(group.key.clone()))
+            .width(Length::Fill)
+            .style(move |_theme, _status| button::Style {
+                background: None,
+                text_color: accent,
+                ..button::Style::default()
+            })
+            .into(),
         );
 
         if !expanded {
@@ -1162,15 +1302,21 @@ fn view(state: &App) -> Element<'_, Message> {
             let color = if selected { accent } else { text_color };
 
             children.push(
-                button(text(label).size(14).color(color))
-                    .on_press(Message::Select(index))
-                    .width(Length::Fill)
-                    .style(move |_theme, _status| button::Style {
-                        background: None,
-                        text_color: color,
-                        ..button::Style::default()
-                    })
-                    .into(),
+                button(
+                    text(label)
+                        .size(14)
+                        .color(color)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .clip(true)
+                .on_press(Message::Select(index))
+                .width(Length::Fill)
+                .style(move |_theme, _status| button::Style {
+                    background: None,
+                    text_color: color,
+                    ..button::Style::default()
+                })
+                .into(),
             );
         }
     }
@@ -1178,25 +1324,61 @@ fn view(state: &App) -> Element<'_, Message> {
     let list = scrollable(column(children)).height(Length::Fill);
     let now = state.now_playing();
 
+    let left = state.split_ratio.clamp(SPLIT_MIN, SPLIT_MAX);
+
+    let divider_color = if state.split_dragging {
+        Color { a: 0.8, ..accent }
+    } else {
+        Color {
+            a: 0.3,
+            ..state.muted()
+        }
+    };
+
+    let divider = iced::widget::mouse_area(
+        container(
+            container("")
+                .width(Length::Fixed(2.0))
+                .height(Length::Fixed(64.0))
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(divider_color)),
+                    border: Border {
+                        radius: 1.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .width(Length::Fixed(DIVIDER_WIDTH))
+        .height(Length::Fill)
+        .center_x(Length::Fixed(DIVIDER_WIDTH))
+        .center_y(Length::Fill),
+    )
+    .on_press(Message::SplitGrabbed)
+    .on_release(Message::SplitReleased)
+    .on_double_click(Message::SplitReset)
+    .interaction(iced::mouse::Interaction::ResizingHorizontally);
+
     let body = row![
         container(list)
             .padding(8)
-            .width(Length::FillPortion(3))
+            .width(Length::FillPortion((left * 1000.0) as u16))
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: state.palette.map(|palette| Background::from(palette.panel)),
                 ..container::Style::default()
             }),
+        divider,
         container(now)
             .padding(16)
-            .width(Length::FillPortion(2))
+            .width(Length::FillPortion(((1.0 - left) * 1000.0) as u16))
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: state.palette.map(|palette| Background::from(palette.panel)),
                 ..container::Style::default()
             }),
     ]
-    .spacing(12);
+    .spacing(0);
 
     let duration = state.player.duration_ms.max(1) as f32;
     let position = state.display_position();
