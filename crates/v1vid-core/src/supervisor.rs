@@ -38,6 +38,10 @@ pub struct DesiredState {
     pub ui: bool,
     #[serde(default)]
     pub lyrics: bool,
+    /// Bumped whenever the lyric surface must be recreated (for example when the
+    /// layer-shell layer changes). The supervisor restarts the child on change.
+    #[serde(default)]
+    pub lyrics_generation: u64,
 }
 
 fn default_ui() -> bool {
@@ -49,6 +53,7 @@ impl Default for DesiredState {
         Self {
             ui: true,
             lyrics: false,
+            lyrics_generation: 0,
         }
     }
 }
@@ -76,6 +81,7 @@ pub struct Supervisor {
     desired: Arc<Mutex<DesiredState>>,
     children: HashMap<Role, Child>,
     shutdown: Arc<AtomicBool>,
+    lyrics_generation: u64,
 }
 
 impl Supervisor {
@@ -86,6 +92,7 @@ impl Supervisor {
             desired,
             children: HashMap::new(),
             shutdown,
+            lyrics_generation: 0,
         })
     }
 
@@ -100,6 +107,16 @@ impl Supervisor {
             .lock()
             .map(|state| state.clone())
             .unwrap_or_default();
+
+        if desired.lyrics_generation != self.lyrics_generation {
+            self.lyrics_generation = desired.lyrics_generation;
+
+            if let Some(mut child) = self.children.remove(&Role::Lyrics) {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::info!("restarting lyrics for a new surface");
+            }
+        }
 
         for (role, want) in [(Role::Ui, desired.ui), (Role::Lyrics, desired.lyrics)] {
             let mut exited = false;

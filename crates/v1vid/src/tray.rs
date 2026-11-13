@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use v1vid_core::config::Config;
+use v1vid_core::model::LyricsLayer;
 use v1vid_core::paths;
 use v1vid_core::supervisor::{DesiredState, Role, save_state};
 
@@ -32,6 +34,7 @@ impl ksni::Tray for V1vidTray {
             .lock()
             .map(|state| (state.ui, state.lyrics))
             .unwrap_or((false, false));
+        let layer = Config::load().lyrics_layer;
 
         vec![
             CheckmarkItem {
@@ -46,6 +49,37 @@ impl ksni::Tray for V1vidTray {
                 checked: lyrics,
                 activate: Box::new(|tray: &mut Self| toggle(tray, Role::Lyrics)),
                 ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "歌词层级".into(),
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            RadioGroup {
+                selected: match layer {
+                    LyricsLayer::Overlay => 0,
+                    LyricsLayer::Background => 1,
+                },
+                select: Box::new(|tray: &mut Self, index: usize| {
+                    let layer = if index == 1 {
+                        LyricsLayer::Background
+                    } else {
+                        LyricsLayer::Overlay
+                    };
+                    set_lyrics_layer(tray, layer);
+                }),
+                options: vec![
+                    RadioItem {
+                        label: "浮层（Overlay）".into(),
+                        ..Default::default()
+                    },
+                    RadioItem {
+                        label: "壁纸层（Background）".into(),
+                        ..Default::default()
+                    },
+                ],
             }
             .into(),
             MenuItem::Separator,
@@ -71,6 +105,27 @@ fn toggle(tray: &mut V1vidTray, role: Role) {
         }
         let _ = save_state(&tray.state_path, &state);
     }
+}
+
+fn set_lyrics_layer(tray: &mut V1vidTray, layer: LyricsLayer) {
+    let mut config = Config::load();
+
+    if config.lyrics_layer == layer {
+        return;
+    }
+
+    config.lyrics_layer = layer;
+    if let Err(error) = config.save() {
+        tracing::warn!("save lyrics layer: {error}");
+        return;
+    }
+
+    if let Ok(mut state) = tray.desired.lock() {
+        state.lyrics_generation = state.lyrics_generation.wrapping_add(1);
+        let _ = save_state(&tray.state_path, &state);
+    }
+
+    tracing::info!("lyrics layer set to {layer:?}");
 }
 
 pub fn spawn(

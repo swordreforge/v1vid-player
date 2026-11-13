@@ -71,9 +71,20 @@ fn daemon() -> anyhow::Result<()> {
                         {
                             state.lyrics = lyrics;
                         }
+                        if params
+                            .get("restart_lyrics")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or(false)
+                        {
+                            state.lyrics_generation = state.lyrics_generation.wrapping_add(1);
+                        }
 
                         supervisor::save_state(&paths::state_path(), &state)?;
-                        return Ok(json!({ "ui": state.ui, "lyrics": state.lyrics }));
+                        return Ok(json!({
+                            "ui": state.ui,
+                            "lyrics": state.lyrics,
+                            "lyrics_generation": state.lyrics_generation,
+                        }));
                     }
 
                     engine.dispatch(method, params)
@@ -196,10 +207,7 @@ fn ctl() -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         println!("{}", serde_json::to_string_pretty(&result)?);
 
-        ipc::request("frontend.set", json!({ "lyrics": false }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        std::thread::sleep(Duration::from_millis(1200));
-        ipc::request("frontend.set", json!({ "lyrics": true }))
+        ipc::request("frontend.set", json!({ "restart_lyrics": true }))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
 
         return Ok(());

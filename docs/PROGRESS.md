@@ -134,7 +134,9 @@ crates/
   - 反向包含要求标题至少 4 个字符，避免短标题误配
   - 结果缓存到 `~/.cache/v1vid/lyrics/{hash}.json`，二次播放不再请求
   - 翻译轨（`trans`）按起始时间合并到对应行
-- 浮动歌词层可在 `overlay` 与 `background` 之间切换：`ctl lyrics overlay|background`，配置项 `lyrics_layer`；切换后由 supervisor 重启 lyrics 进程生效
+- 浮动歌词层可在 `overlay` 与 `background` 之间切换：`ctl lyrics overlay|background` 或托盘「歌词层级」；配置项 `lyrics_layer`
+  - 切换通过 `frontend.set` 的 `restart_lyrics` 递增 `lyrics_generation`，supervisor 检测到变化后 kill 再拉起 lyrics 进程
+  - 早期用「关/开 + sleep」的做法会因间隔小于 supervisor 的 500ms 轮询而失效，已废弃
 - `ctl lyric` 获取当前歌词
 - iced 主窗口：搜索、曲库列表、正在播放、封面、歌词、进度条、播放控制
 - 点击列表行即选择并播放；外部 `ctl` 切歌后，500ms 轮询会回写列表选中项
@@ -306,4 +308,5 @@ cargo build
 | 2026-11-11 | DAC 硬件写入：filter/output/DAC class/HVC/LED，仅在 stopped 状态允许，写后回读；`ctl dac set`；新增左右平衡 UI ±200 / 衰减 0..200；无效 depop 已移除 |
 | 2026-11-11 | 增加 `v1vid.desktop` 和从 `cK.png` 截取的 512×512 应用图标 |
 | 2026-11-13 | 在线歌词（vkeys 搜索+歌词、标题匹配、本地缓存、翻译合并）；歌词层 overlay/background 切换 |
+| 2026-11-13 | 托盘增加「歌词层级」单选；`restart_lyrics` + `lyrics_generation` 让 supervisor 真正重建歌词 surface |
 | 2026-11-11 | 增加本进度文档 |
