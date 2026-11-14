@@ -369,3 +369,4 @@ cargo build
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
 | 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |
+| 2026-11-15 | 阶段 3：新增 `core::api` 类型化客户端与 DTO，UI/`ctl` 全部改走该入口，删除 UI 的 IPC 包装与本地歌单 DTO；模式枚举新增 `as_str()` |

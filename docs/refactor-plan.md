@@ -1,12 +1,12 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：阶段 1 完成；阶段 2 已完成；阶段 3–5 未开始
+- 状态：阶段 1、2、3 已完成（阶段 3 待 ctl/桌面冒烟）；阶段 4–5 未开始
 - 日期：2026-11-14 创建，2026-11-15 同步进度
 - 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
-- 当前进度提交：`cd1cd5e`（订阅拆分，阶段 2 收尾）
+- 当前进度提交：`0a073fa`（CLI 改用类型化客户端）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文描述职责边界、目标模块结构和迁移顺序。截至 `cd1cd5e`，阶段 1 和阶段 2 已完成；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至 `0a073fa`，UI 与 `ctl` 均已通过 `core::api` 的类型化客户端访问 IPC；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
 
 ## 0. 执行进展（2026-11-15）
 
@@ -36,6 +36,11 @@
 | `b4c9d62` | 格式化 → `app/format.rs` | 模式字符串与 `format_ms` 独立 |
 | `e363bd7` | 共享枚举 → `app/types.rs` | `View`/`BarSide`/`DacField`/`DrawerTab` 独立 |
 | `cd1cd5e` | 订阅 → `app/subscription.rs` | 定时器/窗口事件独立 |
+| `35ebe2f` | 新增 `core/src/api` | 类型化 DTO + client |
+| `8fccab3` | UI 使用 core 歌单 DTO | 删除本地重复结构 |
+| `ba23d81` | UI services 改走 typed client | 服务层无方法名 |
+| `b954ac5` | update/lyrics 改走 typed client；删除 UI ipc 包装 | UI 无方法名 |
+| `0a073fa` | `ctl` 改走 typed client | CLI 无方法名 |
 
 当前行数：
 
@@ -45,7 +50,7 @@
 | `crates/v1vid-core/src/player.rs` | 3025 | 2838 |
 | `crates/v1vid-core/src/scan.rs` | 607 | 444 |
 
-`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出，阶段 2 已收尾。
+`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出，阶段 2 已收尾。阶段 3 新增的 `core/src/api/{mod,dto,client}.rs` 是当前 UI 与 `ctl` 的唯一 IPC 入口；`ipc::request` 仍保留为底层逃生通道。
 
 ## 1. 目标与非目标
 
@@ -185,7 +190,7 @@ src/
 说明：
 
 - `App` 定义在 `app.rs`（模块根），子模块通过 `impl App` 添加方法。子模块可以访问父模块的私有字段，不需要把字段改成 `pub`。如果以后把 `App` 移到 `app/state.rs`，它就成了兄弟模块，字段需要批量改成 `pub(crate)`；当前不做。
-- `Message` 和歌单 DTO 已移到 `app/message.rs`，`app.rs` 通过 `pub(crate) use` 重导出以保持现有导入路径。
+- `Message` 在 `app/message.rs`；歌单 DTO 已下沉到 `core::api::dto`，`app.rs` 只做重导出。`app.rs` 通过 `pub(crate) use` 保持现有导入路径。
 - `view/*` 只负责渲染与布局；`services/*` 负责 IPC 调用和状态变更；`update.rs` 只做消息路由。
 - 专辑分组和墙排序属于展示逻辑，放在 UI 的 `library.rs`，不下沉到 core。
 
@@ -308,20 +313,22 @@ pub fn dac_status() -> Result<DacStatus>;
 - `Message` 枚举和现有交互不变。
 - 由于未做真实桌面冒烟，视图行为目前由现有 9 个 UI 测试和编译检查兜底；阶段 3 前补一次手动冒烟。
 
-### 阶段 3：类型化 API（中低风险）
+### 阶段 3：类型化 API（中低风险）——已完成（待冒烟）
 
-范围：
+已完成：
 
 - 新增 `core/src/api/{mod,dto,client}.rs`。
-- UI 的 33 处 `ipc::get/request` 替换为 `api::client` 调用。
-- `v1vid ctl` 的参数映射改为调用同一套 client。
-- UI 删除本地 `PlaylistSummary`/`PlaylistEntry`/`CreatedPlaylist` 重复定义。
+  - DTO：`PlaylistSummary`、`PlaylistEntry`、`CreatedPlaylist`；`ScanReport`/`AnalysisStatus` 补 `Deserialize`。
+  - client：`player_*`、`library_*`、`playlist_*`、`dac_*`、`lyrics_*`、`frontend_set`、`app_quit`。
+- 模式枚举新增 `as_str()`，服务层不再维护 `loop_mode_str` 等字符串函数。
+- UI 的所有 IPC 调用改走 `core::api`，删除 `crates/v1vid-ui/src/ipc.rs` 和本地歌单 DTO。
+- `ctl` 的所有命令改走同一套 client；`ipc::request` 仅保留在 client 内部。
 
-验收：
+验收结果：
 
-- UI 不再出现 IPC 方法名字符串（`json!({...})` 仍可用于参数，但方法名必须来自 client）。
-- `ctl status/list/play/seek/dac` 冒烟通过；错误文本仍可读。
-- 保持 `ipc::request` 作为底层逃生通道，但业务代码不直接调用。
+- UI 与 `ctl` 中不再出现 `"player.*"` / `"playlist.*"` / `"library.*"` / `"dac.*"` 方法名字符串（错误文本除外）。
+- `cargo build -p v1vid` 通过；core 56、ui 9 测试通过。
+- 尚未做真实 daemon 的 `ctl status/list/play/seek/dac` 冒烟；下一步补。
 
 ### 阶段 4：拆 `player.rs`（高风险）
 
@@ -402,10 +409,10 @@ cargo build --release
 
 ## 10. 当前进度与下一步
 
-阶段 1 和阶段 2 已完成：`app.rs` 从 3056 行降到 155 行，视图、动作、消息、订阅、主题、prefs、格式化分别独立；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
+阶段 1–3 已完成：`app.rs` 从 3056 行降到 155 行；UI 与 `ctl` 都通过 `core::api` 的类型化客户端访问 IPC；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
 
 下一步建议：
 
-1. 补一次 UI 手动冒烟：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
-2. 阶段 3：类型化 IPC API，替换 UI 中剩余的方法名字符串和 `app/message.rs` 里的本地 DTO。
-3. 再评估阶段 4；播放线程拆分必须伴随真实播放回归，不能只依赖单测。
+1. 冒烟 `v1vid daemon` + `ctl status/list/scan/play/seek/dac/quit`，并点一遍三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
+2. 若冒烟通过，进入阶段 4：拆 `player.rs` 的 `state` / `decode` / `playback` / `output` / `native_dsd`。
+3. 阶段 4 前补解码 smoke test（`testdata/` 目前有 MP3/FLAC 样本）。
