@@ -56,20 +56,6 @@ fn subscription(state: &App) -> Subscription<Message> {
         ));
     }
 
-    if state.split_dragging {
-        subscriptions.push(iced::event::listen_with(
-            |event, _status, _window| match event {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::CursorMoved(position.x))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::SplitReleased),
-                _ => None,
-            },
-        ));
-    }
-
     Subscription::batch(subscriptions)
 }
 
@@ -139,8 +125,6 @@ impl Default for App {
             dac: None,
             balance_drag: None,
             expanded_albums: HashSet::new(),
-            split_ratio: load_split_ratio(),
-            split_dragging: false,
             window_width: 1100.0,
             lyrics_browse: 0.0,
             lyrics_browse_at: None,
@@ -152,6 +136,7 @@ impl Default for App {
             wall_size: [1.0, 1.0],
             wall_hover: None,
             bar_hover: None,
+            search_open: false,
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
@@ -177,8 +162,6 @@ pub struct App {
     dac: Option<DacStatus>,
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
-    split_ratio: f32,
-    split_dragging: bool,
     window_width: f32,
     lyrics_browse: f32,
     lyrics_browse_at: Option<Instant>,
@@ -190,6 +173,7 @@ pub struct App {
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,
     bar_hover: Option<BarSide>,
+    search_open: bool,
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
@@ -224,10 +208,6 @@ pub enum Message {
     BalanceChanged(f32),
     BalanceCommit,
     ToggleAlbum(String),
-    SplitGrabbed,
-    SplitReleased,
-    SplitReset,
-    CursorMoved(f32),
     Resized(f32),
     LyricsWheel(iced::mouse::ScrollDelta),
     OpenAlbum(String),
@@ -239,6 +219,8 @@ pub enum Message {
     WallWheel(f32, f32),
     BarsEnter(BarSide),
     BarsExit(BarSide),
+    ToggleSearch,
+    CloseSearch,
     ThumbReady(String, Option<PathBuf>),
 }
 
@@ -297,6 +279,11 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             state.wall_offset[1] += dy;
         }
         Message::BarsEnter(side) => state.bar_hover = Some(side),
+        Message::ToggleSearch => {
+            state.search_open = !state.search_open;
+            state.bar_hover = Some(BarSide::Top);
+        }
+        Message::CloseSearch => state.search_open = false,
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
@@ -315,25 +302,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
                 state.expanded_albums.insert(key);
             }
         }
-        Message::SplitGrabbed => state.split_dragging = true,
-        Message::SplitReleased => {
-            if state.split_dragging {
-                state.split_dragging = false;
-                save_split_ratio(state.split_ratio);
-            }
-        }
-        Message::SplitReset => {
-            state.split_dragging = false;
-            state.split_ratio = SPLIT_DEFAULT;
-            save_split_ratio(SPLIT_DEFAULT);
-        }
         Message::Resized(width) => state.window_width = width,
-        Message::CursorMoved(x) => {
-            let content = state.window_width - 2.0 * WINDOW_PADDING;
-            if state.split_dragging && content > 0.0 {
-                state.split_ratio = ((x - WINDOW_PADDING) / content).clamp(SPLIT_MIN, SPLIT_MAX);
-            }
-        }
         Message::LyricsWheel(delta) => {
             let lines = match delta {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
@@ -344,7 +313,10 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
-        Message::Search => state.search(),
+        Message::Search => {
+            state.search();
+            state.search_open = false;
+        }
         Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),
         Message::TogglePause => state.toggle_pause(),
@@ -827,6 +799,12 @@ impl App {
         self.palette
             .map(|palette| palette.accent)
             .unwrap_or(palette::FALLBACK_ACCENT)
+    }
+
+    fn background(&self) -> Color {
+        self.palette
+            .map(|palette| palette.background)
+            .unwrap_or(Color::from_rgb(0.09, 0.1, 0.13))
     }
 
     fn muted(&self) -> Color {
@@ -1733,12 +1711,6 @@ const LYRIC_ROW_PADDING: f32 = 6.0;
 const LYRIC_VISIBLE_ROWS: usize = 6;
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
-const SPLIT_DEFAULT: f32 = 0.6;
-const SPLIT_MIN: f32 = 0.25;
-const SPLIT_MAX: f32 = 0.75;
-/// Outer padding of the player window, needed to map the cursor to a ratio.
-const WINDOW_PADDING: f32 = 16.0;
-const DIVIDER_WIDTH: f32 = 12.0;
 /// Spacing between wall tiles; the wall is meant to read as one solid mosaic.
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
@@ -1776,20 +1748,6 @@ fn read_prefs() -> serde_json::Value {
 
 fn write_prefs(prefs: &serde_json::Value) {
     let _ = std::fs::write(v1vid_core::paths::ui_path(), prefs.to_string());
-}
-
-fn load_split_ratio() -> f32 {
-    read_prefs()
-        .get("split_ratio")
-        .and_then(|value| value.as_f64())
-        .map(|ratio| (ratio as f32).clamp(SPLIT_MIN, SPLIT_MAX))
-        .unwrap_or(SPLIT_DEFAULT)
-}
-
-fn save_split_ratio(ratio: f32) {
-    let mut prefs = read_prefs();
-    prefs["split_ratio"] = json!(ratio);
-    write_prefs(&prefs);
 }
 
 fn load_view() -> View {
@@ -1922,162 +1880,65 @@ fn floating_bar<'a>(
 fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
     let muted = state.muted();
-    let text_color = state.text_color();
+    let search_button = button(
+        text(if state.search_open {
+            "关闭搜索"
+        } else {
+            "搜索"
+        })
+        .size(14),
+    )
+    .on_press(Message::ToggleSearch)
+    .padding(8);
+
     let header = row![
         text("v1vid").size(28).color(accent),
         tab("播放", View::Player, state.view, accent, muted),
         tab("曲库", View::Library, state.view, accent, muted),
         tab("设备", View::Device, state.view, accent, muted),
+        search_button,
         text(&state.status).size(12).color(muted),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let search = row![
-        text_input("搜索标题 / 艺术家 / 专辑", &state.query)
-            .on_input(Message::SearchChanged)
-            .on_submit(Message::Search)
-            .padding(8)
-            .width(Length::Fill),
-        button("搜索").on_press(Message::Search),
-        button("刷新").on_press(Message::Refresh),
-        button("扫描").on_press(Message::Scan),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let mut children: Vec<Element<'_, Message>> = Vec::new();
-    let playing_album = state.playing_album();
-
-    for group in album_groups(&state.tracks) {
-        let expanded = state.expanded_albums.contains(&group.key)
-            || playing_album.as_deref() == Some(group.key.as_str());
-
-        let marker = if expanded { "▾" } else { "▸" };
-        let title = if group.artist.is_empty() {
-            format!("{marker} {}  ({})", group.album, group.indices.len())
-        } else {
-            format!(
-                "{marker} {} — {}  ({})",
-                group.artist,
-                group.album,
-                group.indices.len()
-            )
-        };
-
-        children.push(
-            button(
-                text(title)
-                    .size(14)
-                    .color(accent)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .clip(true)
-            .on_press(Message::ToggleAlbum(group.key.clone()))
-            .width(Length::Fill)
-            .style(move |_theme, _status| button::Style {
-                background: None,
-                text_color: accent,
-                ..button::Style::default()
-            })
-            .into(),
-        );
-
-        if !expanded {
-            continue;
-        }
-
-        for index in group.indices {
-            let Some(track) = state.tracks.get(index) else {
-                continue;
-            };
-            let selected = state.selected == Some(index);
-            let label = format!(
-                "    {}{} — {}",
-                if selected { "▶ " } else { "" },
-                track.artist,
-                track.title
-            );
-            let color = if selected { accent } else { text_color };
-
-            children.push(
-                button(
-                    text(label)
-                        .size(14)
-                        .color(color)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .clip(true)
-                .on_press(Message::Select(index))
-                .width(Length::Fill)
-                .style(move |_theme, _status| button::Style {
-                    background: None,
-                    text_color: color,
-                    ..button::Style::default()
-                })
-                .into(),
-            );
-        }
-    }
-
-    let list = scrollable(column(children)).height(Length::Fill);
-    let now = state.now_playing();
-
-    let left = state.split_ratio.clamp(SPLIT_MIN, SPLIT_MAX);
-
-    let divider_color = if state.split_dragging {
-        Color { a: 0.8, ..accent }
-    } else {
-        Color {
-            a: 0.3,
-            ..state.muted()
-        }
-    };
-
-    let divider = iced::widget::mouse_area(
+    // Mini-search: closed by default, opened from the top bar, dismissed as soon
+    // as it loses focus or the query is submitted.
+    let search: Element<'_, Message> = if state.search_open {
         container(
-            container("")
-                .width(Length::Fixed(2.0))
-                .height(Length::Fixed(64.0))
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(divider_color)),
-                    border: Border {
-                        radius: 1.0.into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                }),
+            column![
+                text_input("搜索标题 / 艺术家 / 专辑", &state.query)
+                    .on_input(Message::SearchChanged)
+                    .on_submit(Message::Search)
+                    .padding(10),
+                row![
+                    button("搜索").on_press(Message::Search),
+                    button("刷新").on_press(Message::Refresh),
+                    button("扫描").on_press(Message::Scan),
+                    button("关闭").on_press(Message::CloseSearch),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8)
+            .padding(12),
         )
-        .width(Length::Fixed(DIVIDER_WIDTH))
-        .height(Length::Fill)
-        .center_x(Length::Fixed(DIVIDER_WIDTH))
-        .center_y(Length::Fill),
-    )
-    .on_press(Message::SplitGrabbed)
-    .on_release(Message::SplitReleased)
-    .on_double_click(Message::SplitReset)
-    .interaction(iced::mouse::Interaction::ResizingHorizontally);
-
-    let body = row![
-        container(list)
-            .padding(8)
-            .width(Length::FillPortion((left * 1000.0) as u16))
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: state.palette.map(|palette| Background::from(palette.panel)),
-                ..container::Style::default()
-            }),
-        divider,
-        container(now)
-            .padding(16)
-            .width(Length::FillPortion(((1.0 - left) * 1000.0) as u16))
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: state.palette.map(|palette| Background::from(palette.panel)),
-                ..container::Style::default()
-            }),
-    ]
-    .spacing(0);
+        .width(Length::Fixed(420.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.92,
+                ..state.background()
+            })),
+            border: Border {
+                radius: 10.0.into(),
+                color: Color { a: 0.35, ..accent },
+                width: 1.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
+    } else {
+        iced::widget::space::vertical().height(0).into()
+    };
 
     let duration = state.player.duration_ms.max(1) as f32;
     let position = state.display_position();
@@ -2217,15 +2078,56 @@ fn view(state: &App) -> Element<'_, Message> {
         .into();
     }
 
+    if state.view == View::Player {
+        // The lyric panel fills the window; the chrome floats over it exactly
+        // like the wall's, so both tabs read the same way.
+        let mut footer = column![progress, controls].spacing(8).padding(16);
+        if let Some(hardware_controls) = hardware_controls {
+            footer = footer.push(hardware_controls);
+        }
+
+        let top = floating_bar(
+            column![header, search].spacing(10),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            accent,
+        );
+        let bottom = floating_bar(
+            footer,
+            state.bar_hover == Some(BarSide::Bottom),
+            BarSide::Bottom,
+            false,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            accent,
+        );
+
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+        let bottom_slot = container(bottom)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::End);
+
+        return stack([
+            container(state.now_playing())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            top_slot.into(),
+            bottom_slot.into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
     let content = match state.view {
         View::Library => unreachable!("library view returned above"),
-        View::Player => {
-            let mut content = column![header, search, body, progress, controls];
-            if let Some(hardware_controls) = hardware_controls {
-                content = content.push(hardware_controls);
-            }
-            content
-        }
+        View::Player => unreachable!("player view returned above"),
         View::Device => column![header, state.device_page()],
     };
 

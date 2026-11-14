@@ -6,7 +6,6 @@ pub const FALLBACK_ACCENT: Color = Color::from_rgb(0.43, 0.55, 0.95);
 #[derive(Debug, Clone, Copy)]
 pub struct CoverPalette {
     pub background: Color,
-    pub panel: Color,
     pub text: Color,
     pub muted: Color,
     pub accent: Color,
@@ -83,7 +82,6 @@ pub fn extract(path: &str) -> Option<CoverPalette> {
 
     Some(CoverPalette {
         background: hsl_to_color(hue, 0.20, 0.09),
-        panel: hsl_to_color(hue, 0.18, 0.13),
         text: hsl_to_color(hue, 0.08, 0.94),
         muted: hsl_to_color(hue, 0.16, 0.62),
         accent,
