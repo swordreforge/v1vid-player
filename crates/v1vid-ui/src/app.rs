@@ -81,6 +81,13 @@ pub enum View {
     Device,
 }
 
+/// Which floating bar the pointer is resting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarSide {
+    Top,
+    Bottom,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum DacField {
     Filter,
@@ -144,6 +151,7 @@ impl Default for App {
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
             wall_hover: None,
+            bar_hover: None,
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
@@ -181,6 +189,7 @@ pub struct App {
     wall_offset: [f32; 2],
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,
+    bar_hover: Option<BarSide>,
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
@@ -228,6 +237,8 @@ pub enum Message {
     WallPress,
     WallRelease,
     WallWheel(f32, f32),
+    BarsEnter(BarSide),
+    BarsExit(BarSide),
     ThumbReady(String, Option<PathBuf>),
 }
 
@@ -268,6 +279,7 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             }
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
+                state.bar_hover = None;
                 return state.request_thumbs();
             }
         }
@@ -283,6 +295,12 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::WallWheel(dx, dy) => {
             state.wall_offset[0] += dx;
             state.wall_offset[1] += dy;
+        }
+        Message::BarsEnter(side) => state.bar_hover = Some(side),
+        Message::BarsExit(side) => {
+            if state.bar_hover == Some(side) {
+                state.bar_hover = None;
+            }
         }
         Message::ThumbReady(key, thumb) => {
             state.wall_thumbs.insert(key, thumb);
@@ -1849,6 +1867,58 @@ fn tab<'a>(
         .into()
 }
 
+/// Wraps a bar so it floats over the wall and only appears while hovered.
+///
+/// The hidden bar keeps a thin strip of colour at the edge, which both hints
+/// that something is there and gives the pointer a target to enter.
+fn floating_bar<'a>(
+    content: impl Into<Element<'a, Message>>,
+    shown: bool,
+    side: BarSide,
+    top: bool,
+    panel: Color,
+    accent: Color,
+) -> Element<'a, Message> {
+    let angle = if top { 0.0 } else { std::f32::consts::PI };
+
+    let body: Element<'a, Message> = if shown {
+        container(content.into())
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(
+                    iced::gradient::Linear::new(angle)
+                        .add_stop(0.0, Color::TRANSPARENT)
+                        .add_stop(0.35, panel)
+                        .add_stop(1.0, panel)
+                        .into(),
+                )),
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        // A hairline at the very edge: visible enough to invite a hover, thin
+        // enough not to cover the mosaic.
+        container("")
+            .width(Length::Fill)
+            .height(Length::Fixed(3.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.45, ..accent })),
+                ..container::Style::default()
+            })
+            .into()
+    };
+
+    iced::widget::mouse_area(
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .padding([0, 12]),
+    )
+    .on_enter(Message::BarsEnter(side))
+    .on_exit(Message::BarsExit(side))
+    .into()
+}
+
 fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
     let muted = state.muted();
@@ -2082,23 +2152,50 @@ fn view(state: &App) -> Element<'_, Message> {
     };
 
     if state.view == View::Library {
-        // The wall is a mosaic, so it runs edge to edge; only the header and the
-        // transport keep their own padding.
+        // The wall fills the window and the chrome floats above it, revealed
+        // only while the pointer rests on the top or bottom edge.
         let mut footer = column![progress, controls].spacing(8).padding(16);
         if let Some(hardware_controls) = hardware_controls {
             footer = footer.push(hardware_controls);
         }
 
-        return container(
-            column![
-                container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
-                container(state.library_page())
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                footer,
-            ]
-            .height(Length::Fill),
-        )
+        let top = floating_bar(
+            container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            accent,
+        );
+
+        let bottom = floating_bar(
+            footer,
+            state.bar_hover == Some(BarSide::Bottom),
+            BarSide::Bottom,
+            false,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            accent,
+        );
+
+        // `stack` centers its children, so each bar sits in a full-height
+        // column that pins it to its own edge while leaving the middle free.
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+        let bottom_slot = container(bottom)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::End);
+
+        return stack([
+            container(state.library_page())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            top_slot.into(),
+            bottom_slot.into(),
+        ])
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
