@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use iced::Animation;
 use iced::{Subscription, Theme};
-use serde::Deserialize;
 use serde_json::json;
 
 use v1vid_core::dac::DacStatus;
@@ -14,10 +13,13 @@ use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGai
 use crate::ipc;
 use crate::palette::CoverPalette;
 
+mod message;
 mod services;
 mod theme;
 mod update;
 mod view;
+
+pub(crate) use message::{CreatedPlaylist, Message, PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> iced::Result {
     // The window itself is blurred by the compositor behind a translucent
@@ -229,91 +231,6 @@ pub struct App {
 pub enum DrawerTab {
     Queue,
     Playlists,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PlaylistSummary {
-    pub id: i64,
-    pub name: String,
-    pub count: usize,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct CreatedPlaylist {
-    id: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct PlaylistEntry {
-    path: String,
-    track: Option<Track>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Message {
-    Tick,
-    Refresh,
-    Scan,
-    SearchChanged(String),
-    Search,
-    Select(usize),
-    PlaySelected,
-    TogglePause,
-    Stop,
-    Next,
-    Previous,
-    CycleLoop,
-    CycleCrossfade,
-    CycleDsd,
-    CycleEq,
-    CycleReplayGain,
-    CycleCrossfeed,
-    SeekChanged(f32),
-    SeekCommit,
-    Volume(f32),
-    HardwareVolume(f32),
-    SelectView(View),
-    RefreshDevice,
-    DacSet(DacField, u8),
-    BalanceChanged(f32),
-    BalanceCommit,
-    ToggleAlbum(String),
-    Resized(f32),
-    LyricsWheel(iced::mouse::ScrollDelta),
-    OpenAlbum(String),
-    CloseAlbum,
-    PlayAlbum(String, usize),
-    WallHover(f32, f32, f32, f32),
-    WallPress,
-    WallRelease,
-    WallWheel(f32, f32),
-    BarsEnter(BarSide),
-    BarsExit(BarSide),
-    ToggleSearch,
-    CloseSearch,
-    ToggleDrawer,
-    CloseDrawer,
-    DrawerFrame,
-    DrawerTabSelected(DrawerTab),
-    JumpQueue(usize),
-    OpenPlaylist(i64),
-    ClosePlaylist,
-    PlayPlaylist(i64, usize),
-    PlaylistNameChanged(String),
-    SaveQueueAsPlaylist,
-    DeletePlaylist(i64),
-    RemovePlaylistItem(i64, String),
-    OpenAddPicker,
-    CloseAddPicker,
-    AddCurrentTo(i64),
-    NewListNameChanged(String),
-    CreateListAndAddCurrent,
-    OpenDrawerNewList,
-    DrawerNewNameChanged(String),
-    ConfirmDrawerNewList,
-    CancelDrawerNewList,
-    ClearSearch,
-    ThumbReady(String, Option<PathBuf>),
 }
 
 impl App {
