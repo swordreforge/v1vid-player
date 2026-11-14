@@ -7,10 +7,11 @@ use iced::{Subscription, Theme};
 
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
+use v1vid_core::model::{PlayerState, Track};
 
 use crate::palette::CoverPalette;
 
+mod format;
 mod message;
 mod prefs;
 mod services;
@@ -18,6 +19,9 @@ mod theme;
 mod update;
 mod view;
 
+pub(crate) use format::{
+    crossfeed_mode_str, dsd_mode_str, format_ms, loop_mode_str, replaygain_mode_str,
+};
 pub(crate) use message::{CreatedPlaylist, Message, PlaylistEntry, PlaylistSummary};
 pub(crate) use prefs::{load_view, save_view};
 
@@ -235,40 +239,3 @@ pub enum DrawerTab {
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
-
-fn loop_mode_str(mode: LoopMode) -> &'static str {
-    match mode {
-        LoopMode::Off => "off",
-        LoopMode::All => "all",
-        LoopMode::One => "one",
-    }
-}
-
-fn crossfeed_mode_str(mode: CrossfeedMode) -> &'static str {
-    match mode {
-        CrossfeedMode::Off => "off",
-        CrossfeedMode::Weak => "weak",
-        CrossfeedMode::Strong => "strong",
-    }
-}
-
-fn replaygain_mode_str(mode: ReplayGainMode) -> &'static str {
-    match mode {
-        ReplayGainMode::Off => "off",
-        ReplayGainMode::Track => "track",
-        ReplayGainMode::Album => "album",
-    }
-}
-
-fn dsd_mode_str(mode: DsdMode) -> &'static str {
-    match mode {
-        DsdMode::Auto => "auto",
-        DsdMode::Native => "native",
-        DsdMode::Pcm => "pcm",
-    }
-}
-
-fn format_ms(ms: u64) -> String {
-    let total = ms / 1000;
-    format!("{:02}:{:02}", total / 60, total % 60)
-}
