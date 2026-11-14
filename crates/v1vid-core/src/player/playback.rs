@@ -15,9 +15,10 @@ use crate::replaygain;
 
 use super::decode::Reader;
 use super::mix::{crossfade_mix, pending_frames, push_blocking};
+use super::native_dsd::play_native_dsd;
 use super::queue::QueueState;
 use super::state::Shared;
-use super::{PlayerCommand, SAMPLE_RATE, play_native_dsd};
+use super::{PlayerCommand, SAMPLE_RATE};
 
 pub(super) enum Flow {
     Done { tail: Vec<f32> },
