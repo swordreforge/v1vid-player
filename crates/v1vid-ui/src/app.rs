@@ -1175,7 +1175,6 @@ impl App {
                 .width(Length::Fixed(size.width))
                 .height(Length::Fixed(size.height))
                 .content_fit(ContentFit::Cover)
-                .border_radius(8.0)
                 .into(),
             None => container(
                 text(
@@ -1195,10 +1194,6 @@ impl App {
             .center_y(Length::Fixed(size.height))
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color { a: 0.18, ..accent })),
-                border: Border {
-                    radius: 8.0.into(),
-                    ..Border::default()
-                },
                 ..container::Style::default()
             })
             .into(),
@@ -1216,13 +1211,13 @@ impl App {
                         .into(),
                 )),
                 border: Border {
-                    radius: 8.0.into(),
                     color: if is_playing {
                         accent
                     } else {
                         Color::TRANSPARENT
                     },
                     width: if is_playing { 3.0 } else { 0.0 },
+                    ..Border::default()
                 },
                 ..container::Style::default()
             });
@@ -1296,7 +1291,6 @@ impl App {
                     .width(Length::Fixed(260.0))
                     .height(Length::Fixed(260.0))
                     .content_fit(ContentFit::Cover)
-                    .border_radius(8.0)
             });
 
         let artist = tracks
@@ -1721,8 +1715,8 @@ const SPLIT_MAX: f32 = 0.75;
 /// Outer padding of the player window, needed to map the cursor to a ratio.
 const WINDOW_PADDING: f32 = 16.0;
 const DIVIDER_WIDTH: f32 = 12.0;
-/// Gap between wall tiles, also used when wrapping rows.
-const WALL_GAP: f32 = 8.0;
+/// Spacing between wall tiles; the wall is meant to read as one solid mosaic.
+const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
 
@@ -2081,16 +2075,33 @@ fn view(state: &App) -> Element<'_, Message> {
         None
     };
 
+    if state.view == View::Library {
+        // The wall is a mosaic, so it runs edge to edge; only the header and the
+        // transport keep their own padding.
+        let mut footer = column![progress, controls].spacing(8).padding(16);
+        if let Some(hardware_controls) = hardware_controls {
+            footer = footer.push(hardware_controls);
+        }
+
+        return container(
+            column![
+                container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
+                container(state.library_page())
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                footer,
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
     let content = match state.view {
+        View::Library => unreachable!("library view returned above"),
         View::Player => {
             let mut content = column![header, search, body, progress, controls];
-            if let Some(hardware_controls) = hardware_controls {
-                content = content.push(hardware_controls);
-            }
-            content
-        }
-        View::Library => {
-            let mut content = column![header, state.library_page(), progress, controls];
             if let Some(hardware_controls) = hardware_controls {
                 content = content.push(hardware_controls);
             }
