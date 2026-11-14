@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use iced::Animation;
 use iced::{Subscription, Theme};
-use serde_json::json;
 
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -13,12 +12,14 @@ use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGai
 use crate::palette::CoverPalette;
 
 mod message;
+mod prefs;
 mod services;
 mod theme;
 mod update;
 mod view;
 
 pub(crate) use message::{CreatedPlaylist, Message, PlaylistEntry, PlaylistSummary};
+pub(crate) use prefs::{load_view, save_view};
 
 pub fn run() -> iced::Result {
     // The window itself is blurred by the compositor behind a translucent
@@ -234,35 +235,6 @@ pub enum DrawerTab {
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
-
-fn read_prefs() -> serde_json::Value {
-    std::fs::read_to_string(v1vid_core::paths::ui_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| json!({}))
-}
-
-fn write_prefs(prefs: &serde_json::Value) {
-    let _ = std::fs::write(v1vid_core::paths::ui_path(), prefs.to_string());
-}
-
-fn load_view() -> View {
-    match read_prefs().get("view").and_then(|value| value.as_str()) {
-        Some("library") => View::Library,
-        Some("device") => View::Device,
-        _ => View::Player,
-    }
-}
-
-fn save_view(view: View) {
-    let mut prefs = read_prefs();
-    prefs["view"] = json!(match view {
-        View::Player => "player",
-        View::Library => "library",
-        View::Device => "device",
-    });
-    write_prefs(&prefs);
-}
 
 fn loop_mode_str(mode: LoopMode) -> &'static str {
     match mode {
