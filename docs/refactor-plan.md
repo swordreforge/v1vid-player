@@ -1,0 +1,347 @@
+# v1vid 模块拆分与解耦方案
+
+- 状态：提案（未执行）
+- 日期：2026-11-14
+- 基线提交：`e407917`（文档同步提交；代码基线 `5cf8e9a`）
+- 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
+
+本文只描述职责边界、目标模块结构和迁移顺序，不代表已经实施。执行时每一步都必须保持可编译、可测试、可回滚。
+
+## 1. 目标与非目标
+
+### 目标
+
+1. 把 crate 内部的「上帝模块」拆成职责单一、依赖方向清晰的模块。
+2. 降低 UI 与 IPC 协议之间的字符串耦合，建立类型化边界。
+3. 让纯逻辑（队列、淡化、分组、DSP 参数计算）可以脱离线程和硬件单独测试。
+4. 保持现有功能、IPC 方法名、CLI 行为和用户数据格式不变。
+5. 让新功能只需要改一个领域模块，而不是同时改 `app.rs` / `engine.rs` / `player.rs`。
+
+### 非目标
+
+- 不重写播放引擎，不更换 PipeWire/Symphonia/SQLite。
+- 不为「解耦」引入大量 trait、泛型或依赖注入框架。
+- 不改变 IPC 传输格式（仍是一行一个 JSON）。
+- 不改变数据库 schema（除非另有迁移任务）。
+- 不追求把所有文件压到相同的行数。
+
+## 2. 当前耦合诊断
+
+| 文件 | 行数 | 现有职责 | 耦合表现 |
+|---|---:|---|---|
+| `crates/v1vid-ui/src/app.rs` | 3056 | `App` 状态、`Message`、`update`、播放/曲库/设备三页、抽屉、搜索、主题、专辑分组 | 33 处直接调用 `ipc::get/request`；35 处 `json!` 字面量；视图、状态变更和协议名混在一起 |
+| `crates/v1vid-core/src/player.rs` | 3025 | 播放门面、队列、解码、重采样、gapless/淡化、PipeWire 输出、DSP 回调、native DSD、响度分析入口 | 20+ 个 `Arc<Atomic*>`/`Arc<Mutex<_>>` 平铺在 `Player` 与 `Shared`；解码线程和音频线程共享同一大结构 |
+| `crates/v1vid-core/src/engine.rs` | 669 | 一个 `dispatch` 混合曲库、播放、歌单、歌词、DAC | 每个领域的参数校验、持久化、副作用都堆在同一函数 |
+| `crates/v1vid-core/src/db.rs` | 767 | tracks、playlists、settings、迁移、行映射 | 一个 `Mutex<Connection>` 承载多种领域方法 |
+| `crates/v1vid-core/src/scan.rs` | 607 | 遍历、标签读取、封面提取、DSF 元数据、sidecar 封面 | 扫描流程与标签/封面细节混杂 |
+| `crates/v1vid/src/main.rs` | 340 | 角色分发、daemon 组装、`frontend.set`、`ctl` 参数解析 | 进程编排、托盘/监督器接线与 CLI 协议混在一起 |
+
+crate 级依赖方向本身是清楚的：`v1vid` → `v1vid-ui` → `v1vid-core`。问题主要在 crate 内部，以及 UI 直接依赖 IPC 方法名字符串。
+
+### 2.1 具体症状
+
+- `app.rs` 的 `update()` 同时承担消息路由、IPC 调用、状态回写和错误提示；`view()` 同时承担布局、主题和领域分组。
+- `player.rs` 中 `Shared` 同时包含播放状态、队列镜像、控制参数和 flush 握手，任何一处改动都要理解全部字段。
+- `engine.rs` 的 `dispatch` 是唯一协议入口，新增领域会继续拉长同一个 `match`。
+- `db.rs` 的迁移、track 读写、歌单事务、settings 共用一个连接和同一套私有辅助函数。
+- UI 本地定义了 `PlaylistSummary`、`PlaylistEntry`、`CreatedPlaylist` 等 DTO，与 core 的响应结构靠约定保持一致，容易漂移。
+
+## 3. 设计原则
+
+1. **先分职责，再谈抽象**：优先用模块和具体类型表达边界，trait 只在真实接缝处引入。
+2. **依赖方向单向**：`ui/ctl` → `core::api` → services → domain/adapters；domain 不反向依赖 UI 或进程编排。
+3. **稳定外观层**：`Player` 的公开方法、`Engine::dispatch` 的协议名在拆分期间保持不变。
+4. **纯逻辑与 IO 分离**：队列、淡化混合、专辑分组、响度计算保持纯函数/纯结构；PipeWire、SQLite、USB、`pw-cli` 是 adapter。
+5. **一个模块一个变化原因**：目标单文件 300–800 行；不要为了「小」拆成大量不足 100 行的碎片。
+6. **边界用类型**：UI 不直接写 `"player.state"`、`"playlist.add_item"` 这类字符串。
+7. **保持公共 API 稳定**：移动代码时通过 `pub use` 重导出，减少下游 import 改动。
+8. **每一步可独立回滚**：一次提交只做一类移动或一个领域的拆分。
+
+## 4. 目标结构
+
+### 4.1 `v1vid-core`
+
+```text
+src/
+  api/                  # 新增：类型化 IPC 边界
+    mod.rs              # DTO 与 method 常量
+    client.rs           # 类型化请求函数
+
+  engine/
+    mod.rs              # Engine 组装 + 薄 dispatch
+    handlers/
+      library.rs
+      player.rs
+      playlist.rs
+      lyrics.rs
+      device.rs
+
+  player/
+    mod.rs              # Player 门面、PlayerCommand、Drop
+    state.rs            # TransportState / Controls / FlushHandshake / Shared
+    queue.rs            # QueueState、循环与前进
+    decode.rs           # Reader / Decoder（Symphonia/Opus/AAC/DSF）
+    mix.rs              # crossfade_mix、push_pcm、pending_frames
+    playback.rs         # run_decoder、play_file、process_pcm、seek
+    output.rs           # run_audio、PipeWire 流、音频回调、DSP 链
+    native_dsd.rs       # profile 切换、pw-cli/pactl、DSD 流、端口 link
+    dsp.rs              # 可选：EQ/RG/crossfeed 的回调编排
+
+  db/
+    mod.rs              # Db + connection
+    schema.rs           # SCHEMA + migrate
+    tracks.rs
+    playlists.rs
+    settings.rs
+
+  scan/
+    mod.rs              # scan_roots / ScanReport / is_audio
+    read.rs             # read_track / tagged / raw id3 / DSF 标签
+    cover.rs            # embedded / sidecar / save / magic
+```
+
+依赖约束：
+
+- `player::queue`、`player::mix`、`player::state` 不依赖 PipeWire、Symphonia。
+- `player::decode` 不依赖 PipeWire；`player::output` 不依赖解码器。
+- `player::native_dsd` 只依赖 `dsd`、`hardware_volume` 和外部命令封装。
+- `db::tracks/playlists/settings` 只依赖 `Db` 的连接和 `model`，互不直接调用。
+- `engine::handlers` 可以依赖服务，服务之间不要循环依赖。
+
+### 4.2 `v1vid-ui`
+
+```text
+src/
+  app/
+    mod.rs              # App 字段、Default、run、subscription
+    message.rs          # Message
+    update.rs           # 顶层 match，按领域转调
+    shell.rs            # header/footer/floating_bar/search
+    theme.rs            # ensure_palette、accent/background/muted、frost_layer
+    view/
+      player.rs
+      library.rs
+      album.rs
+      device.rs
+      drawer.rs
+  library.rs            # AlbumGroup、album_groups、wall_groups、filter
+  widgets/              # canvas/frost/glass/palette/icons
+```
+
+说明：
+
+- `App` 定义在 `app/mod.rs`，子模块通过 `impl App` 添加方法。Rust 子模块可以访问父模块的私有字段，不需要把字段改成 `pub`。
+- `Message` 暂不拆分，避免一次性改动所有事件匹配；后续如有必要再按领域分组。
+- 专辑分组和墙排序属于展示逻辑，放在 UI 的 `library.rs`，不下沉到 core。
+
+### 4.3 `v1vid` 二进制
+
+```text
+src/
+  main.rs               # 只做角色分发和错误映射
+  daemon.rs             # Engine + supervisor + tray + frontend.set
+  ctl.rs                # CLI 参数 → core::api 调用
+  tray.rs               # ksni 菜单
+```
+
+### 4.4 依赖方向
+
+```text
+v1vid (daemon/ctl/tray)
+        │
+        ▼
+v1vid-ui (app/views/widgets)
+        │
+        ▼
+v1vid-core::api  (typed client + DTO)
+        │
+        ▼
+v1vid-core::engine / player / db / scan
+        │
+        ▼
+adapters: PipeWire, SQLite, ALSA/nusb, filesystem
+```
+
+禁止：core 依赖 ui；db 依赖 player；player 依赖 engine；UI 直接依赖 `player` 的内部状态类型。
+
+## 5. 边界契约
+
+### 5.1 稳定外观层
+
+以下接口在拆分期间保持不变：
+
+- `Player` 的全部 `pub fn`：`new/state/load/play_queue/queue/jump_to/next/previous/seek/set_*/play/pause/resume/stop`。
+- `Engine::dispatch(method, params)` 的方法名和参数/返回 JSON 形状。
+- `v1vid ctl` 的现有子命令。
+- 数据库表和文件路径。
+
+### 5.2 新增的类型化 API
+
+在 `v1vid-core/src/api/` 中集中：
+
+```rust
+// dto.rs
+pub struct PlaylistSummary { pub id: i64, pub name: String, pub count: usize }
+pub struct PlaylistEntry { pub path: String, pub track: Option<Track> }
+pub struct CreatedPlaylist { pub id: i64 }
+pub struct ScanReport { /* 复用现有类型 */ }
+
+// client.rs
+pub fn player_state() -> Result<PlayerState>;
+pub fn player_play(path: &str) -> Result<()>;
+pub fn player_seek(position_ms: u64) -> Result<()>;
+pub fn library_list() -> Result<Vec<Track>>;
+pub fn playlist_list() -> Result<Vec<PlaylistSummary>>;
+pub fn playlist_create(name: &str) -> Result<CreatedPlaylist>;
+pub fn playlist_add_item(id: i64, path: &str) -> Result<bool>;
+pub fn playlist_play(id: i64, index: usize) -> Result<()>;
+pub fn dac_status() -> Result<DacStatus>;
+```
+
+实现只是对 `ipc::request` 的薄封装。方法名以常量或函数名集中在一处，UI 和 `ctl` 不再各自拼字符串。返回空结果的写操作统一返回 `Result<()>`。
+
+### 5.3 trait 的使用范围
+
+暂不引入通用 trait。只有满足以下条件才考虑：
+
+- 需要在不启动 PipeWire 的情况下测试音频回调行为（`AudioOutput`）。
+- 需要在不打开真实 SQLite 的情况下测试服务编排（`TrackStore`）。
+- 出现两个以上真实实现，而不只是「为了 mock」。
+
+如果引入，必须保持音频回调路径无堆分配、无动态分发开销；宁可让回调持有具体类型，也不要为了测试把热路径改成 `dyn`。
+
+## 6. 分阶段计划
+
+### 阶段 1：纯逻辑外移（低风险）
+
+范围：
+
+- `QueueState`（`player.rs` 约 759–847 行）→ `player/queue.rs`。
+- `crossfade_mix`、`pending_frames`、`push_blocking` → `player/mix.rs`。
+- `analyze_loudness`、`analyze_loudness_blocks` → `analysis.rs`（通过 `pub use` 保持旧路径可用）。
+- `AlbumGroup`、`album_groups`、`track_artist`、`wall_groups`、`wrap` → `ui/library.rs`。
+- `scan.rs` 的封面函数 → `scan/cover.rs`；标签/DSF 读取 → `scan/read.rs`。
+
+验收：
+
+- `cargo test -p v1vid-core`（56）与 `cargo test -p v1vid-ui`（9）通过。
+- 只发生移动，不改变函数逻辑；必要时用 `pub use` 保持 import 路径。
+- 单个 commit 只移动一个主题。
+
+### 阶段 2：拆 `app.rs`（低风险）
+
+顺序：
+
+1. 抽出 `theme.rs`：`ensure_palette`、`palette`、`frost_layer`、`accent/background/muted/text_color`、`theme`。
+2. 抽出 `library.rs`：专辑分组、墙排序、过滤。
+3. 抽出 `view/`：`now_playing`、`wall_*`、`tile`、`album_page`、`device_page`、`drawer_*`、`add_picker`、`queue_list`、`playlist_*`、`floating_bar`、`tab`、`info_row`。
+4. 抽出 `update.rs`、`message.rs`、`shell.rs`。
+5. `app/mod.rs` 只保留 `App` 字段、`Default`、`run`、`subscription` 和顶层 `view()` 分发。
+
+验收：
+
+- `app/mod.rs` 目标 < 400 行；没有单文件 > 800 行。
+- `Message` 枚举和现有交互不变。
+- 手动冒烟：三页切换、墙拖动/滚轮/环绕、专辑页、搜索、抽屉、歌单操作、设备页刷新。
+
+### 阶段 3：类型化 API（中低风险）
+
+范围：
+
+- 新增 `core/src/api/{mod,dto,client}.rs`。
+- UI 的 33 处 `ipc::get/request` 替换为 `api::client` 调用。
+- `v1vid ctl` 的参数映射改为调用同一套 client。
+- UI 删除本地 `PlaylistSummary`/`PlaylistEntry`/`CreatedPlaylist` 重复定义。
+
+验收：
+
+- UI 不再出现 IPC 方法名字符串（`json!({...})` 仍可用于参数，但方法名必须来自 client）。
+- `ctl status/list/play/seek/dac` 冒烟通过；错误文本仍可读。
+- 保持 `ipc::request` 作为底层逃生通道，但业务代码不直接调用。
+
+### 阶段 4：拆 `player.rs`（高风险）
+
+顺序（每步一个 commit）：
+
+1. `queue.rs` + `mix.rs`（阶段 1 已完成则跳过）。
+2. `state.rs`：把 `Shared` 拆成 `TransportState`、`Controls`、`FlushHandshake` 三组；`Player` 构造参数同步收敛。
+3. `decode.rs`：`Reader`、`Decoder`、`new_opus_decoder`、`resample_decoded`、`to_stereo`、`DecodedAudio`。
+4. `playback.rs`：`run_decoder`、`play_file`、`process_pcm`、`push_pcm`、`seek_to`、`decode_head`、`Flow`、`Pending`。
+5. `output.rs`：`run_audio`、`OutputData`、`AudioControl`、`isolated_cpus`、`pin_current_thread`。
+6. `native_dsd.rs`：`NativeAudioGuard`、`NativeSetup`、`NativeDsdState`、`play_native_dsd`、`native_play`、`setup_native_stream`、`native_tick`、`native_setup`、`find_dsd_sink*`、`sink_card_info`、`set_card_profile`、`build_dsd_format`、`set_port_config`、`link_ports`、`pw_dump`、`pcm_stream_present` 等。
+
+验收：
+
+- `Player` 的公开 API 不变，`Engine` 不需要改动。
+- 音频回调仍无堆分配、无锁等待；不引入 `dyn` 热路径。
+- 手动回归：FLAC/MP3/Opus/AAC/DSF 播放、seek、pause/resume/stop、上一首/下一首、gapless、crossfade、音量、EQ/RG/crossfeed 切换、DSD auto；有硬件时验证 native DSD 与硬件音量。
+- 建议在阶段 4 前补一个解码 smoke test（使用 `testdata/v1vid-test.mp3`、`testdata/v1vid-flac.flac`）。
+
+### 阶段 5：拆 `engine.rs` / `db.rs` / `main.rs`（中风险）
+
+范围：
+
+- `engine/handlers/{library,player,playlist,lyrics,device}.rs`：每个领域一个 `impl Engine` 文件的 handler，`dispatch` 只做路由。
+- 歌单的「缺失文件跳过 / 起始索引映射」保持 `playable_from` 及其测试。
+- 歌词缓存与在线查询移到 `engine/lyrics.rs`。
+- `db/` 按 tracks、playlists、settings、schema 拆分；`Db` 与连接仍唯一。
+- `main.rs` 拆成 `daemon.rs`、`ctl.rs`，`frontend.set` 归 daemon。
+
+验收：
+
+- 每个 IPC 方法逐一冒烟；歌单、扫描、设备、歌词、前端开关回归。
+- 迁移逻辑仍只有一处入口 `Db::migrate`，schema 变更仍附带回归测试。
+
+## 7. 回归清单
+
+自动：
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test -p v1vid-core
+cargo test -p v1vid-ui
+cargo build
+cargo build --release
+```
+
+手动（按阶段取用）：
+
+- 扫描、搜索、列表/墙、专辑页。
+- FLAC/MP3/Opus/AAC/DSF 播放、seek、上一首/下一首、循环、gapless、crossfade。
+- 暂停/继续/停止、PCM 音量、native DSD 硬件音量。
+- EQ/ReplayGain/crossfeed 开关与 config 持久化。
+- 歌词加载、歌词层 overlay/background、tray 开关。
+- 队列抽屉、保存队列、新建/删除歌单、加入/移除、播放缺失文件。
+- 设备页读取、停止状态下的 DAC 写入与回读。
+- `ctl quit` 干净退出。
+
+## 8. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| 大范围移动造成 review 困难和冲突 | 每次只移动一个主题；纯移动与逻辑改动分开提交 |
+| 音频线程共享状态拆分后出现时序/可见性问题 | 保持原有 `Arc` 与原子序不变；先分组字段，不改同步语义；逐字段对照 |
+| 回调路径引入分配或动态分发 | `output.rs` 保持具体类型；DSP 仍在回调内直接调用；禁止 `Box<dyn>` |
+| UI 子模块访问私有字段导致隐私边界模糊 | 字段保持私有；只在 `app` 子模块内 `impl App`；跨 crate 只走 `api` |
+| 类型化 API 变成新的 god module | client 按领域分组；DTO 与 client 分文件；不把业务逻辑放进 client |
+| 测试覆盖不足，拆分后回归靠手测 | 阶段 1/2 依赖现有测试；阶段 4 前补解码 smoke test；阶段 5 逐方法冒烟 |
+| 过早抽象导致代码更复杂 | 阶段 1–3 不引入新 trait；只有出现第二个真实实现时才抽象 |
+
+## 9. 待决问题
+
+1. UI 轮询是否合并为一次批量请求（`player.state` + `player.queue` + `lyrics.get`）？这会改变 IPC 形状，需要在阶段 3 前决定。
+2. `Shared` 拆成三组结构后，是否值得把控制参数也收进一个 `Controls` 原子组，还是保持独立原子字段？
+3. 是否为 `output` 引入 `AudioOutput` trait 以便无 PipeWire 测试？当前建议：暂不引入，先补纯逻辑测试。
+4. 专辑分组是否未来需要 core 侧复用（例如 MPRIS 或 CLI 列表）？当前建议：留在 UI；出现第二个调用方再下沉。
+5. 阶段 4 是否需要 `testdata` 增加 Opus/AAC/DSF 样本，以覆盖解码分支？
+
+## 10. 建议起点
+
+先执行阶段 1 + 2：
+
+- 不触碰音频线程和 IPC 协议，风险最低。
+- 先把 `app.rs` 从 3056 行降到可维护规模，后续阶段 3 的替换面更清晰。
+- 阶段 1 的纯移动可以立即用现有 56 + 9 个测试兜底。
+
+阶段 3 完成后再评估阶段 4；播放线程的拆分必须伴随真实播放回归，不能只依赖单测。

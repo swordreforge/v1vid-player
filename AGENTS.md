@@ -3,7 +3,8 @@
 ## Project Overview
 `v1vid` is a local, lyrics-first music player for Wayland (target compositor: niri),
 written in Rust. See @README.md for the feature overview and @Cargo.toml for the
-workspace and profiles. Detailed design notes and history live in @docs/PROGRESS.md.
+workspace and profiles. Detailed design notes and history live in @docs/PROGRESS.md;
+the module-splitting proposal is in @docs/refactor-plan.md.
 
 The workspace has three crates:
 
