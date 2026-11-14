@@ -16,6 +16,7 @@ mod message;
 mod prefs;
 mod services;
 mod theme;
+mod types;
 mod update;
 mod view;
 
@@ -24,6 +25,7 @@ pub(crate) use format::{
 };
 pub(crate) use message::{CreatedPlaylist, Message, PlaylistEntry, PlaylistSummary};
 pub(crate) use prefs::{load_view, save_view};
+pub(crate) use types::{BarSide, DacField, DrawerTab, View};
 
 pub fn run() -> iced::Result {
     // The window itself is blurred by the compositor behind a translucent
@@ -84,52 +86,6 @@ fn subscription(state: &App) -> Subscription<Message> {
     }
 
     Subscription::batch(subscriptions)
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum View {
-    #[default]
-    Player,
-    Library,
-    Device,
-}
-
-/// Which floating bar the pointer is resting on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BarSide {
-    Top,
-    Bottom,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum DacField {
-    Filter,
-    Output,
-    DacClass,
-    Hvc,
-    Led,
-}
-
-impl DacField {
-    fn key(self) -> &'static str {
-        match self {
-            DacField::Filter => "filter",
-            DacField::Output => "output",
-            DacField::DacClass => "dac_class",
-            DacField::Hvc => "hvc",
-            DacField::Led => "led",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            DacField::Filter => "数字滤波",
-            DacField::Output => "输出",
-            DacField::DacClass => "DAC class",
-            DacField::Hvc => "HVC",
-            DacField::Led => "LED",
-        }
-    }
 }
 
 impl Default for App {
@@ -228,13 +184,6 @@ pub struct App {
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
-}
-
-/// Which tab of the queue drawer is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawerTab {
-    Queue,
-    Playlists,
 }
 
 /// How long a wheel-browsed lyric position is held before following playback.
