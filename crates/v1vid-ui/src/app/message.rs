@@ -1,30 +1,8 @@
-//! Main-window messages and the lightweight playlist DTOs they carry.
+//! Main-window messages.
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
-
-use v1vid_core::model::Track;
-
 use super::{BarSide, DacField, DrawerTab, View};
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct PlaylistSummary {
-    pub(crate) id: i64,
-    pub(crate) name: String,
-    pub(crate) count: usize,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct CreatedPlaylist {
-    pub(crate) id: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct PlaylistEntry {
-    pub(crate) path: String,
-    pub(crate) track: Option<Track>,
-}
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.

@@ -23,9 +23,10 @@ mod view;
 pub(crate) use format::{
     crossfeed_mode_str, dsd_mode_str, format_ms, loop_mode_str, replaygain_mode_str,
 };
-pub(crate) use message::{CreatedPlaylist, Message, PlaylistEntry, PlaylistSummary};
+pub(crate) use message::Message;
 pub(crate) use prefs::{load_view, save_view};
 pub(crate) use types::{BarSide, DacField, DrawerTab, View};
+pub(crate) use v1vid_core::api::{CreatedPlaylist, PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> iced::Result {
     // The window itself is blurred by the compositor behind a translucent
