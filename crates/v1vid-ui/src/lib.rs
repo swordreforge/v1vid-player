@@ -1,5 +1,6 @@
 pub mod app;
 mod canvas;
+mod frost;
 mod icons;
 pub mod ipc;
 pub mod lyrics;

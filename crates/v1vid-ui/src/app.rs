@@ -30,10 +30,12 @@ pub fn run() -> iced::Result {
     // theme background, which is what produces the frosted look. On Wayland the
     // blur comes from `org_kde_kwin_blur_manager`, so a compositor that does not
     // implement it simply shows a translucent window instead.
-    let mut platform = iced::window::settings::PlatformSpecific::default();
     // Wayland derives the app-id from here; an empty one makes compositor
     // window rules (blur, opacity, floating) impossible to match.
-    platform.application_id = "v1vid".to_string();
+    let platform = iced::window::settings::PlatformSpecific {
+        application_id: "v1vid".to_string(),
+        ..iced::window::settings::PlatformSpecific::default()
+    };
 
     let window = iced::window::Settings {
         size: iced::Size::new(1100.0, 720.0),
@@ -145,6 +147,7 @@ impl Default for App {
             seek_position: 0.0,
             palette: None,
             palette_for: None,
+            frost: None,
             theme: None,
             view: load_view(),
             dac: None,
@@ -193,6 +196,7 @@ pub struct App {
     seek_position: f32,
     palette: Option<CoverPalette>,
     palette_for: Option<(String, u64)>,
+    frost: Option<PathBuf>,
     theme: Option<Theme>,
     view: View,
     dac: Option<DacStatus>,
@@ -1089,6 +1093,10 @@ impl App {
         );
         self.palette_for = key;
 
+        // The softened cover is generated once per cover and cached, exactly
+        // like the palette, so it never costs a decode while drawing.
+        self.frost = cover.as_deref().and_then(crate::frost::backdrop);
+
         // Always a custom theme: `Theme::Dark` would paint the window in iced's
         // neutral grey and make the app look unrelated to the cover tint.
         self.theme = self.palette.map(|cover| {
@@ -1104,6 +1112,42 @@ impl App {
     /// never disagree with the window background.
     fn palette(&self) -> CoverPalette {
         self.palette.unwrap_or_else(palette::fallback)
+    }
+
+    /// The softened current cover, stretched over the window.
+    ///
+    /// Returns `None` while nothing plays, in which case the page keeps the
+    /// plain tinted background.
+    fn frost_layer(&self) -> Option<Element<'_, Message>> {
+        let path = self.frost.clone()?;
+
+        // The artwork has to read as texture, not as a picture: a cover that is
+        // too present makes the lyric text unreadable, so it sits under a scrim
+        // of the theme background.
+        Some(
+            stack([
+                iced::widget::image(iced::widget::image::Handle::from_path(path))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Cover)
+                    .opacity(0.5_f32)
+                    .into(),
+                container("")
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color {
+                            a: 0.55,
+                            ..self.background()
+                        })),
+                        ..container::Style::default()
+                    })
+                    .into(),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        )
     }
 
     fn accent(&self) -> Color {
@@ -2432,7 +2476,7 @@ fn view(state: &App) -> Element<'_, Message> {
             state.bar_hover == Some(BarSide::Top),
             BarSide::Top,
             true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
         );
 
@@ -2441,7 +2485,7 @@ fn view(state: &App) -> Element<'_, Message> {
             state.bar_hover == Some(BarSide::Bottom),
             BarSide::Bottom,
             false,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
         );
 
@@ -2484,7 +2528,7 @@ fn view(state: &App) -> Element<'_, Message> {
             state.bar_hover == Some(BarSide::Top),
             BarSide::Top,
             true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
         );
         let bottom = floating_bar(
@@ -2492,7 +2536,7 @@ fn view(state: &App) -> Element<'_, Message> {
             state.bar_hover == Some(BarSide::Bottom),
             BarSide::Bottom,
             false,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
         );
 
@@ -2513,19 +2557,26 @@ fn view(state: &App) -> Element<'_, Message> {
                 .into()
         };
 
-        let page = stack([
+        let mut layers: Vec<Element<'_, Message>> = vec![
             container(state.now_playing())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-            top_slot.into(),
-            bottom_slot.into(),
-            search,
-            picker,
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+        ];
+
+        if let Some(frost) = state.frost_layer() {
+            layers.insert(0, frost);
+        }
+
+        layers.push(top_slot.into());
+        layers.push(bottom_slot.into());
+        layers.push(search);
+        layers.push(picker);
+
+        let page = stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
         return with_drawer(state, page);
     }
 
@@ -2538,7 +2589,7 @@ fn view(state: &App) -> Element<'_, Message> {
             state.bar_hover == Some(BarSide::Top),
             BarSide::Top,
             true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
         );
 
@@ -2547,18 +2598,24 @@ fn view(state: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(Alignment::Start);
 
-        let page = stack([
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(frost) = state.frost_layer() {
+            layers.push(frost);
+        }
+        layers.push(
             container(state.device_page())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding([DEVICE_TOP_INSET, 16.0])
                 .into(),
-            top_slot.into(),
-            search,
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+        );
+        layers.push(top_slot.into());
+        layers.push(search);
+
+        let page = stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
 
         return with_drawer(state, page);
     }
