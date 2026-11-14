@@ -26,11 +26,28 @@ use crate::palette::{self, CoverPalette};
 use crate::wall;
 
 pub fn run() -> iced::Result {
+    // The window itself is blurred by the compositor behind a translucent
+    // theme background, which is what produces the frosted look. On Wayland the
+    // blur comes from `org_kde_kwin_blur_manager`, so a compositor that does not
+    // implement it simply shows a translucent window instead.
+    let mut platform = iced::window::settings::PlatformSpecific::default();
+    // Wayland derives the app-id from here; an empty one makes compositor
+    // window rules (blur, opacity, floating) impossible to match.
+    platform.application_id = "v1vid".to_string();
+
+    let window = iced::window::Settings {
+        size: iced::Size::new(1100.0, 720.0),
+        transparent: true,
+        blur: true,
+        platform_specific: platform,
+        ..iced::window::Settings::default()
+    };
+
     iced::application(App::default, update, view)
         .title("v1vid")
         .theme(|state: &App| state.theme())
         .subscription(subscription)
-        .window_size((1100.0, 720.0))
+        .window(window)
         .antialiasing(true)
         .run()
 }
@@ -1064,40 +1081,45 @@ impl App {
             return;
         }
 
-        self.palette = cover.as_deref().and_then(palette::extract);
+        self.palette = Some(
+            cover
+                .as_deref()
+                .and_then(palette::extract)
+                .unwrap_or_else(palette::fallback),
+        );
         self.palette_for = key;
 
+        // Always a custom theme: `Theme::Dark` would paint the window in iced's
+        // neutral grey and make the app look unrelated to the cover tint.
         self.theme = self.palette.map(|cover| {
             let mut theme = Palette::DARK;
             theme.background = cover.background;
             theme.text = cover.text;
             theme.primary = cover.accent;
-            Theme::custom("cover", theme)
+            Theme::custom("v1vid", theme)
         });
     }
 
+    /// The active palette, falling back to the app's own deep tint so surfaces
+    /// never disagree with the window background.
+    fn palette(&self) -> CoverPalette {
+        self.palette.unwrap_or_else(palette::fallback)
+    }
+
     fn accent(&self) -> Color {
-        self.palette
-            .map(|palette| palette.accent)
-            .unwrap_or(palette::FALLBACK_ACCENT)
+        self.palette().accent
     }
 
     fn background(&self) -> Color {
-        self.palette
-            .map(|palette| palette.background)
-            .unwrap_or(Color::from_rgb(0.09, 0.1, 0.13))
+        self.palette().background
     }
 
     fn muted(&self) -> Color {
-        self.palette
-            .map(|palette| palette.muted)
-            .unwrap_or(Color::from_rgb(0.60, 0.65, 0.78))
+        self.palette().muted
     }
 
     fn text_color(&self) -> Color {
-        self.palette
-            .map(|palette| palette.text)
-            .unwrap_or(Color::from_rgb(0.92, 0.94, 1.0))
+        self.palette().text
     }
 
     fn now_playing(&self) -> Element<'_, Message> {
@@ -2507,17 +2529,45 @@ fn view(state: &App) -> Element<'_, Message> {
         return with_drawer(state, page);
     }
 
-    let content = match state.view {
-        View::Library => unreachable!("library view returned above"),
-        View::Player => unreachable!("player view returned above"),
-        View::Device => column![header, state.device_page()],
-    };
+    if state.view == View::Device {
+        // The device page is a form rather than full-bleed artwork, so only the
+        // top bar floats. The body keeps a top inset equal to the expanded bar,
+        // otherwise the labels would slide underneath it on hover.
+        let top = floating_bar(
+            container(header).padding(16),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.82),
+            accent,
+        );
 
-    container(content.spacing(12).padding(16))
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+
+        let page = stack([
+            container(state.device_page())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([DEVICE_TOP_INSET, 16.0])
+                .into(),
+            top_slot.into(),
+            search,
+        ])
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+
+        return with_drawer(state, page);
+    }
+
+    unreachable!("every view returns above")
 }
+
+/// Top inset on the device page so its first row clears the floating top bar.
+const DEVICE_TOP_INSET: f32 = 68.0;
 
 /// Width of the queue drawer. Fixed so the slide distance does not depend on
 /// the window size.

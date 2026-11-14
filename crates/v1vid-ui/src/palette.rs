@@ -11,6 +11,35 @@ pub struct CoverPalette {
     pub accent: Color,
 }
 
+/// Palette used while nothing is playing, or when the current cover has no
+/// usable colour.
+///
+/// The window background comes from here rather than `iced`'s built-in dark
+/// palette, so the app never flashes its neutral grey and every surface keeps
+/// the same deep tint.
+pub fn fallback() -> CoverPalette {
+    CoverPalette {
+        background: window_tint(hsl_to_color(0.62, 0.30, 0.075)),
+        text: hsl_to_color(0.62, 0.10, 0.94),
+        muted: hsl_to_color(0.62, 0.16, 0.62),
+        accent: FALLBACK_ACCENT,
+    }
+}
+
+/// Opacity of the window background.
+///
+/// The window is translucent so the compositor's blurred backdrop shows
+/// through; a fully opaque colour would hide it and the frosted look would be
+/// lost.
+const WINDOW_OPACITY: f32 = 0.72;
+
+fn window_tint(color: Color) -> Color {
+    Color {
+        a: WINDOW_OPACITY,
+        ..color
+    }
+}
+
 pub fn extract(path: &str) -> Option<CoverPalette> {
     let image = image::open(path).ok()?;
     let small = image.resize_exact(32, 32, FilterType::Triangle).to_rgb8();
@@ -81,7 +110,7 @@ pub fn extract(path: &str) -> Option<CoverPalette> {
     };
 
     Some(CoverPalette {
-        background: hsl_to_color(hue, 0.20, 0.09),
+        background: window_tint(hsl_to_color(hue, 0.20, 0.09)),
         text: hsl_to_color(hue, 0.08, 0.94),
         muted: hsl_to_color(hue, 0.16, 0.62),
         accent,
@@ -151,6 +180,23 @@ mod tests {
         assert!(palette.background.g < 0.15);
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn fallback_is_deep_and_not_neutral_grey() {
+        let palette = fallback();
+
+        // Deep enough to read as a background rather than a panel.
+        assert!(palette.background.r < 0.15);
+        assert!(palette.background.g < 0.15);
+        assert!(palette.background.b < 0.20);
+
+        // Tinted, not the flat grey of a default theme.
+        assert!(palette.background.b > palette.background.r);
+
+        // Translucent, so the compositor's blur is visible through the window.
+        assert!(palette.background.a > 0.4 && palette.background.a < 1.0);
+        assert!(palette.text.r > 0.8 && palette.text.g > 0.8 && palette.text.b > 0.8);
     }
 
     #[test]
