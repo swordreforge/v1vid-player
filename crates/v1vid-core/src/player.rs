@@ -43,6 +43,10 @@ use crate::model::{
 use crate::replaygain;
 use crate::resample::StreamResampler;
 
+mod queue;
+
+use queue::QueueState;
+
 /// 读取内核隔离核列表（/sys/devices/system/cpu/isolated，例如 "18-19"）。
 fn isolated_cpus() -> Vec<usize> {
     let Ok(text) = std::fs::read_to_string("/sys/devices/system/cpu/isolated") else {
@@ -754,96 +758,6 @@ struct Pending {
     track: Track,
     tail: Vec<f32>,
     auto: bool,
-}
-
-#[derive(Default)]
-struct QueueState {
-    tracks: Vec<Track>,
-    index: usize,
-}
-
-impl QueueState {
-    fn set(&mut self, tracks: Vec<Track>, index: usize) {
-        self.tracks = tracks;
-        self.index = if self.tracks.is_empty() {
-            0
-        } else {
-            index.min(self.tracks.len() - 1)
-        };
-    }
-
-    fn set_single(&mut self, track: Track) {
-        self.tracks = vec![track];
-        self.index = 0;
-    }
-
-    fn jump(&mut self, index: usize) -> Option<Track> {
-        if index >= self.tracks.len() {
-            return None;
-        }
-        self.index = index;
-        self.current().cloned()
-    }
-
-    fn current(&self) -> Option<&Track> {
-        self.tracks.get(self.index)
-    }
-
-    fn info(&self) -> (usize, usize) {
-        (self.tracks.len(), self.index)
-    }
-
-    fn next(&mut self, mode: LoopMode) -> Option<Track> {
-        if self.tracks.is_empty() {
-            return None;
-        }
-
-        if self.index + 1 < self.tracks.len() {
-            self.index += 1;
-            self.current().cloned()
-        } else if matches!(mode, LoopMode::All | LoopMode::One) {
-            self.index = 0;
-            self.current().cloned()
-        } else {
-            None
-        }
-    }
-
-    fn previous(&mut self, mode: LoopMode) -> Option<Track> {
-        if self.tracks.is_empty() {
-            return None;
-        }
-
-        if self.index > 0 {
-            self.index -= 1;
-        } else if matches!(mode, LoopMode::All | LoopMode::One) {
-            self.index = self.tracks.len() - 1;
-        }
-
-        self.current().cloned()
-    }
-
-    fn advance_on_eof(&mut self, mode: LoopMode) -> Option<Track> {
-        if self.tracks.is_empty() {
-            return None;
-        }
-
-        match mode {
-            LoopMode::One => self.current().cloned(),
-            LoopMode::All => {
-                self.index = (self.index + 1) % self.tracks.len();
-                self.current().cloned()
-            }
-            LoopMode::Off => {
-                if self.index + 1 < self.tracks.len() {
-                    self.index += 1;
-                    self.current().cloned()
-                } else {
-                    None
-                }
-            }
-        }
-    }
 }
 
 fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<f32>, shared: Shared) {
@@ -2969,14 +2883,6 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
 mod tests {
     use super::*;
 
-    fn track(name: &str) -> Track {
-        Track {
-            path: name.into(),
-            title: name.into(),
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn crossfade_mix_ramps_between_tracks() {
         let outgoing = vec![0.2f32; 200];
@@ -2997,29 +2903,5 @@ mod tests {
 
         assert_eq!(mixed.len(), 200);
         assert_eq!(&mixed[100..], &incoming[100..]);
-    }
-
-    #[test]
-    fn queue_advances_and_wraps() {
-        let mut queue = QueueState::default();
-        queue.set(vec![track("a"), track("b")], 0);
-
-        assert_eq!(queue.next(LoopMode::Off).unwrap().title, "b");
-        assert!(queue.next(LoopMode::Off).is_none());
-
-        queue.set(vec![track("a"), track("b")], 1);
-        assert_eq!(queue.next(LoopMode::All).unwrap().title, "a");
-        assert_eq!(queue.advance_on_eof(LoopMode::One).unwrap().title, "a");
-    }
-
-    #[test]
-    fn queue_jump_moves_index_and_rejects_out_of_range() {
-        let mut queue = QueueState::default();
-        queue.set(vec![track("a"), track("b"), track("c")], 0);
-
-        assert_eq!(queue.jump(2).unwrap().title, "c");
-        assert_eq!(queue.info(), (3, 2));
-        assert!(queue.jump(3).is_none());
-        assert_eq!(queue.info(), (3, 2));
     }
 }

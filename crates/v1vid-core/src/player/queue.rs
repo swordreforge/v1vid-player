@@ -1,0 +1,133 @@
+//! Playback queue state.
+//!
+//! Kept free of audio and IO so the progression rules (manual next/previous,
+//! end-of-track advance and loop modes) can be exercised on their own.
+
+use crate::model::{LoopMode, Track};
+
+#[derive(Default)]
+pub(super) struct QueueState {
+    pub(super) tracks: Vec<Track>,
+    index: usize,
+}
+
+impl QueueState {
+    pub(super) fn set(&mut self, tracks: Vec<Track>, index: usize) {
+        self.tracks = tracks;
+        self.index = if self.tracks.is_empty() {
+            0
+        } else {
+            index.min(self.tracks.len() - 1)
+        };
+    }
+
+    pub(super) fn set_single(&mut self, track: Track) {
+        self.tracks = vec![track];
+        self.index = 0;
+    }
+
+    pub(super) fn jump(&mut self, index: usize) -> Option<Track> {
+        if index >= self.tracks.len() {
+            return None;
+        }
+        self.index = index;
+        self.current().cloned()
+    }
+
+    pub(super) fn current(&self) -> Option<&Track> {
+        self.tracks.get(self.index)
+    }
+
+    pub(super) fn info(&self) -> (usize, usize) {
+        (self.tracks.len(), self.index)
+    }
+
+    pub(super) fn next(&mut self, mode: LoopMode) -> Option<Track> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+
+        if self.index + 1 < self.tracks.len() {
+            self.index += 1;
+            self.current().cloned()
+        } else if matches!(mode, LoopMode::All | LoopMode::One) {
+            self.index = 0;
+            self.current().cloned()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn previous(&mut self, mode: LoopMode) -> Option<Track> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+
+        if self.index > 0 {
+            self.index -= 1;
+        } else if matches!(mode, LoopMode::All | LoopMode::One) {
+            self.index = self.tracks.len() - 1;
+        }
+
+        self.current().cloned()
+    }
+
+    pub(super) fn advance_on_eof(&mut self, mode: LoopMode) -> Option<Track> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+
+        match mode {
+            LoopMode::One => self.current().cloned(),
+            LoopMode::All => {
+                self.index = (self.index + 1) % self.tracks.len();
+                self.current().cloned()
+            }
+            LoopMode::Off => {
+                if self.index + 1 < self.tracks.len() {
+                    self.index += 1;
+                    self.current().cloned()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(name: &str) -> Track {
+        Track {
+            path: name.into(),
+            title: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn queue_advances_and_wraps() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b")], 0);
+
+        assert_eq!(queue.next(LoopMode::Off).unwrap().title, "b");
+        assert!(queue.next(LoopMode::Off).is_none());
+
+        queue.set(vec![track("a"), track("b")], 1);
+        assert_eq!(queue.next(LoopMode::All).unwrap().title, "a");
+        assert_eq!(queue.advance_on_eof(LoopMode::One).unwrap().title, "a");
+    }
+
+    #[test]
+    fn queue_jump_moves_index_and_rejects_out_of_range() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b"), track("c")], 0);
+
+        assert_eq!(queue.jump(2).unwrap().title, "c");
+        assert_eq!(queue.info(), (3, 2));
+        assert!(queue.jump(3).is_none());
+        assert_eq!(queue.info(), (3, 2));
+    }
+}
