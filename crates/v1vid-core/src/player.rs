@@ -94,6 +94,7 @@ const DEFAULT_VOLUME: f32 = 0.7;
 pub enum PlayerCommand {
     Load { track: Box<Track> },
     PlayQueue { tracks: Vec<Track>, index: usize },
+    JumpTo(usize),
     Play,
     Pause,
     Resume,
@@ -109,6 +110,7 @@ pub enum PlayerCommand {
 pub struct Player {
     tx: Sender<PlayerCommand>,
     state: Arc<Mutex<PlayerState>>,
+    queue_tracks: Arc<Mutex<Vec<Track>>>,
     position_frames: Arc<AtomicU64>,
     pending_track: Arc<Mutex<Option<(Track, u64)>>>,
     pending_start_frames: Arc<AtomicU64>,
@@ -136,6 +138,7 @@ impl Player {
             volume: DEFAULT_VOLUME,
             ..Default::default()
         }));
+        let queue_tracks = Arc::new(Mutex::new(Vec::new()));
         let position_frames = Arc::new(AtomicU64::new(0));
         let pending_track = Arc::new(Mutex::new(None));
         let pending_start_frames = Arc::new(AtomicU64::new(0));
@@ -160,6 +163,7 @@ impl Player {
 
         let shared = Shared {
             state: state.clone(),
+            queue_tracks: queue_tracks.clone(),
             paused: paused.clone(),
             volume: volume.clone(),
             position: position_frames.clone(),
@@ -218,6 +222,7 @@ impl Player {
         Ok(Self {
             tx,
             state,
+            queue_tracks,
             position_frames,
             pending_track,
             pending_start_frames,
@@ -343,6 +348,18 @@ impl Player {
         }
 
         self.send(PlayerCommand::PlayQueue { tracks, index })
+    }
+
+    /// Snapshot of the decoder's current queue, in playback order.
+    pub fn queue(&self) -> Vec<Track> {
+        self.queue_tracks
+            .lock()
+            .map(|tracks| tracks.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn jump_to(&self, index: usize) -> Result<()> {
+        self.send(PlayerCommand::JumpTo(index))
     }
 
     pub fn next(&self) -> Result<()> {
@@ -496,6 +513,7 @@ impl Drop for Player {
 #[derive(Clone)]
 struct Shared {
     state: Arc<Mutex<PlayerState>>,
+    queue_tracks: Arc<Mutex<Vec<Track>>>,
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
     position: Arc<AtomicU64>,
@@ -648,6 +666,13 @@ impl Shared {
         }
     }
 
+    fn mirror_queue(&self, tracks: &[Track]) {
+        if let Ok(mut shared) = self.queue_tracks.lock() {
+            shared.clear();
+            shared.extend_from_slice(tracks);
+        }
+    }
+
     fn set_queue_info(&self, len: usize, index: usize, defer_index: bool) {
         if let Ok(mut state) = self.state.lock() {
             state.queue_len = len;
@@ -718,6 +743,7 @@ enum Flow {
     Done { tail: Vec<f32> },
     NextTrack,
     PreviousTrack,
+    JumpTo(usize),
     Load(Box<Track>),
     PlayQueue { tracks: Vec<Track>, index: usize },
     Stop,
@@ -749,6 +775,14 @@ impl QueueState {
     fn set_single(&mut self, track: Track) {
         self.tracks = vec![track];
         self.index = 0;
+    }
+
+    fn jump(&mut self, index: usize) -> Option<Track> {
+        if index >= self.tracks.len() {
+            return None;
+        }
+        self.index = index;
+        self.current().cloned()
     }
 
     fn current(&self) -> Option<&Track> {
@@ -826,6 +860,7 @@ fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<f32>, shared:
 
             let (len, index) = queue.info();
             shared.set_queue_info(len, index, auto);
+            shared.mirror_queue(&queue.tracks);
 
             match play_file(&track, &mut producer, &rx, &shared, auto, tail) {
                 Ok(Flow::Done { tail }) => {
@@ -871,6 +906,15 @@ fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<f32>, shared:
                         });
                     } else {
                         shared.stop();
+                    }
+                }
+                Ok(Flow::JumpTo(index)) => {
+                    if let Some(target) = queue.jump(index) {
+                        pending = Some(Pending {
+                            track: target,
+                            tail: Vec::new(),
+                            auto: false,
+                        });
                     }
                 }
                 Ok(Flow::Load(track)) => {
@@ -960,6 +1004,15 @@ fn run_decoder(rx: Receiver<PlayerCommand>, mut producer: Producer<f32>, shared:
                     });
                 } else {
                     shared.stop();
+                }
+            }
+            Ok(PlayerCommand::JumpTo(index)) => {
+                if let Some(target) = queue.jump(index) {
+                    pending = Some(Pending {
+                        track: target,
+                        tail: Vec::new(),
+                        auto: false,
+                    });
                 }
             }
             Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
@@ -1074,6 +1127,7 @@ fn play_file(
                 Ok(PlayerCommand::Stop) => return Ok(Flow::Stop),
                 Ok(PlayerCommand::Next) => return Ok(Flow::NextTrack),
                 Ok(PlayerCommand::Previous) => return Ok(Flow::PreviousTrack),
+                Ok(PlayerCommand::JumpTo(index)) => return Ok(Flow::JumpTo(index)),
                 Ok(PlayerCommand::Seek(position_ms)) => {
                     seek_to(&mut reader, position_ms, shared)?;
                     ctx.tail_hold.clear();
@@ -1102,6 +1156,7 @@ fn play_file(
             Ok(PlayerCommand::Stop) => return Ok(Flow::Stop),
             Ok(PlayerCommand::Next) => return Ok(Flow::NextTrack),
             Ok(PlayerCommand::Previous) => return Ok(Flow::PreviousTrack),
+            Ok(PlayerCommand::JumpTo(index)) => return Ok(Flow::JumpTo(index)),
             Ok(PlayerCommand::Seek(position_ms)) => {
                 seek_to(&mut reader, position_ms, shared)?;
                 ctx.tail_hold.clear();
@@ -1626,6 +1681,7 @@ fn native_tick(state: &mut NativeDsdState, mainloop: &pw::main_loop::MainLoopRc)
             PlayerCommand::Stop => state.result = Some(Flow::Stop),
             PlayerCommand::Next => state.result = Some(Flow::NextTrack),
             PlayerCommand::Previous => state.result = Some(Flow::PreviousTrack),
+            PlayerCommand::JumpTo(index) => state.result = Some(Flow::JumpTo(index)),
             PlayerCommand::Load { track } => state.result = Some(Flow::Load(track)),
             PlayerCommand::PlayQueue { tracks, index } => {
                 state.result = Some(Flow::PlayQueue { tracks, index });
@@ -2181,6 +2237,9 @@ fn push_pcm(
                         }
                         Ok(PlayerCommand::Previous) => {
                             return Ok(PushOutcome::Flow(Flow::PreviousTrack));
+                        }
+                        Ok(PlayerCommand::JumpTo(index)) => {
+                            return Ok(PushOutcome::Flow(Flow::JumpTo(index)));
                         }
                         Ok(PlayerCommand::Seek(position_ms)) => {
                             seek_to(reader, position_ms, shared)?;
@@ -2951,5 +3010,16 @@ mod tests {
         queue.set(vec![track("a"), track("b")], 1);
         assert_eq!(queue.next(LoopMode::All).unwrap().title, "a");
         assert_eq!(queue.advance_on_eof(LoopMode::One).unwrap().title, "a");
+    }
+
+    #[test]
+    fn queue_jump_moves_index_and_rejects_out_of_range() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b"), track("c")], 0);
+
+        assert_eq!(queue.jump(2).unwrap().title, "c");
+        assert_eq!(queue.info(), (3, 2));
+        assert!(queue.jump(3).is_none());
+        assert_eq!(queue.info(), (3, 2));
     }
 }

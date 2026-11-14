@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use iced::Animation;
 use iced::theme::Palette;
 use iced::widget::{
     button, column, container, image, row, scrollable, slider, stack, text, text_input,
@@ -10,6 +11,7 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size, Subscription,
     Task, Theme,
 };
+use serde::Deserialize;
 use serde_json::json;
 
 use v1vid_core::dac::{BALANCE_MAX, DacStatus};
@@ -38,6 +40,12 @@ fn subscription(state: &App) -> Subscription<Message> {
         iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
         iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
     ];
+
+    // The drawer slide only needs frame ticks while it is moving, so the
+    // window is not redrawn at display rate the rest of the time.
+    if state.drawer.is_animating(Instant::now()) {
+        subscriptions.push(iced::window::frames().map(|_| Message::DrawerFrame));
+    }
 
     // A drag has to follow window-level events until the button is released,
     // otherwise the divider and the wall stop tracking once the cursor leaves
@@ -137,6 +145,13 @@ impl Default for App {
             wall_hover: None,
             bar_hover: None,
             search_open: false,
+            drawer: Animation::new(false).very_quick(),
+            drawer_tab: DrawerTab::Queue,
+            queue: Vec::new(),
+            playlists: Vec::new(),
+            open_playlist: None,
+            open_playlist_entries: Vec::new(),
+            playlist_name: String::new(),
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
@@ -174,9 +189,36 @@ pub struct App {
     wall_hover: Option<[f32; 2]>,
     bar_hover: Option<BarSide>,
     search_open: bool,
+    drawer: Animation<bool>,
+    drawer_tab: DrawerTab,
+    queue: Vec<Track>,
+    playlists: Vec<PlaylistSummary>,
+    open_playlist: Option<PlaylistSummary>,
+    open_playlist_entries: Vec<PlaylistEntry>,
+    playlist_name: String,
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
+}
+
+/// Which tab of the queue drawer is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    Queue,
+    Playlists,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaylistSummary {
+    pub id: i64,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PlaylistEntry {
+    path: String,
+    track: Option<Track>,
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +263,17 @@ pub enum Message {
     BarsExit(BarSide),
     ToggleSearch,
     CloseSearch,
+    ToggleDrawer,
+    CloseDrawer,
+    DrawerFrame,
+    DrawerTabSelected(DrawerTab),
+    JumpQueue(usize),
+    OpenPlaylist(i64),
+    ClosePlaylist,
+    PlayPlaylist(i64, usize),
+    PlaylistNameChanged(String),
+    SaveQueueAsPlaylist,
+    DeletePlaylist(i64),
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
 }
@@ -247,6 +300,9 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
                 state.lyrics_browse_at = None;
             }
             state.poll();
+            if state.drawer.value() {
+                state.refresh_queue();
+            }
             return if state.view == View::Library {
                 state.request_thumbs()
             } else {
@@ -288,6 +344,32 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             state.bar_hover = Some(BarSide::Top);
         }
         Message::CloseSearch => state.search_open = false,
+        Message::ToggleDrawer => {
+            let opening = !state.drawer.value();
+            state.drawer.go_mut(opening, Instant::now());
+            if opening {
+                state.refresh_queue();
+                state.refresh_playlists();
+            }
+        }
+        Message::CloseDrawer => {
+            state.drawer.go_mut(false, Instant::now());
+        }
+        // Only exists so the frame subscription makes iced redraw the slide.
+        Message::DrawerFrame => {}
+        Message::DrawerTabSelected(tab) => {
+            state.drawer_tab = tab;
+            if tab == DrawerTab::Playlists {
+                state.refresh_playlists();
+            }
+        }
+        Message::JumpQueue(index) => state.jump_queue(index),
+        Message::OpenPlaylist(id) => state.open_playlist_summary(id),
+        Message::ClosePlaylist => state.close_playlist(),
+        Message::PlayPlaylist(id, index) => state.play_playlist(id, index),
+        Message::PlaylistNameChanged(name) => state.playlist_name = name,
+        Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
+        Message::DeletePlaylist(id) => state.delete_playlist(id),
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
@@ -743,6 +825,90 @@ impl App {
 
         tracks.sort_by_key(|track| (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0)));
         tracks
+    }
+
+    fn refresh_queue(&mut self) {
+        match ipc::get::<Vec<Track>>("player.queue", json!({})) {
+            Ok(queue) => self.queue = queue,
+            Err(error) => self.status = format!("queue: {error}"),
+        }
+    }
+
+    fn refresh_playlists(&mut self) {
+        match ipc::get::<Vec<PlaylistSummary>>("playlist.list", json!({})) {
+            Ok(playlists) => self.playlists = playlists,
+            Err(error) => self.status = format!("playlists: {error}"),
+        }
+    }
+
+    fn jump_queue(&mut self, index: usize) {
+        match ipc::request("player.jump", json!({ "index": index })) {
+            Ok(_) => {
+                self.seeking = false;
+                self.poll();
+                self.refresh_queue();
+            }
+            Err(error) => self.status = format!("jump: {error}"),
+        }
+    }
+
+    fn open_playlist_summary(&mut self, id: i64) {
+        self.open_playlist = self.playlists.iter().find(|list| list.id == id).cloned();
+        match ipc::get::<Vec<PlaylistEntry>>("playlist.get", json!({ "id": id })) {
+            Ok(entries) => self.open_playlist_entries = entries,
+            Err(error) => {
+                self.open_playlist_entries.clear();
+                self.status = format!("playlist: {error}");
+            }
+        }
+    }
+
+    fn close_playlist(&mut self) {
+        self.open_playlist = None;
+        self.open_playlist_entries.clear();
+    }
+
+    fn play_playlist(&mut self, id: i64, index: usize) {
+        match ipc::request("playlist.play", json!({ "id": id, "index": index })) {
+            Ok(_) => {
+                self.seeking = false;
+                self.poll();
+                self.refresh_queue();
+            }
+            Err(error) => self.status = format!("playlist: {error}"),
+        }
+    }
+
+    fn save_queue_as_playlist(&mut self) {
+        let name = self.playlist_name.trim().to_string();
+        if name.is_empty() {
+            self.status = "输入歌单名称".into();
+            return;
+        }
+
+        match ipc::request("playlist.save_queue", json!({ "name": name })) {
+            Ok(_) => {
+                self.playlist_name.clear();
+                self.refresh_playlists();
+            }
+            Err(error) => self.status = format!("save playlist: {error}"),
+        }
+    }
+
+    fn delete_playlist(&mut self, id: i64) {
+        match ipc::request("playlist.delete", json!({ "id": id })) {
+            Ok(_) => {
+                if self
+                    .open_playlist
+                    .as_ref()
+                    .is_some_and(|list| list.id == id)
+                {
+                    self.close_playlist();
+                }
+                self.refresh_playlists();
+            }
+            Err(error) => self.status = format!("delete playlist: {error}"),
+        }
     }
 
     fn play_album(&mut self, key: &str, start: usize) {
@@ -2078,7 +2244,7 @@ fn view(state: &App) -> Element<'_, Message> {
         button(eq_label(state.player.eq_enabled)).on_press(Message::CycleEq),
         button(replaygain_label(state.player.replaygain_mode)).on_press(Message::CycleReplayGain),
         button(crossfeed_label(state.player.crossfeed)).on_press(Message::CycleCrossfeed),
-        text(queue_text).size(13).color(state.muted()),
+        button(text(queue_text).size(13)).on_press(Message::ToggleDrawer),
         text("PCM 音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .step(0.01_f32)
@@ -2121,10 +2287,11 @@ fn view(state: &App) -> Element<'_, Message> {
             content = content.push(hardware_controls);
         }
 
-        return container(content.spacing(12).padding(16))
+        let page = container(content.spacing(12).padding(16))
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        return with_drawer(state, page);
     }
 
     if state.view == View::Library {
@@ -2164,7 +2331,7 @@ fn view(state: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(Alignment::End);
 
-        return stack([
+        let page = stack([
             container(state.library_page())
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -2176,6 +2343,7 @@ fn view(state: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
+        return with_drawer(state, page);
     }
 
     if state.view == View::Player {
@@ -2212,7 +2380,7 @@ fn view(state: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(Alignment::End);
 
-        return stack([
+        let page = stack([
             container(state.now_playing())
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -2224,6 +2392,7 @@ fn view(state: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
+        return with_drawer(state, page);
     }
 
     let content = match state.view {
@@ -2236,6 +2405,271 @@ fn view(state: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// Width of the queue drawer. Fixed so the slide distance does not depend on
+/// the window size.
+const DRAWER_WIDTH: f32 = 340.0;
+
+/// Lays the drawer over a page: a scrim that fades in, plus the panel sliding
+/// in from the right edge. Both are driven by the same animation.
+fn with_drawer<'a>(state: &'a App, page: Element<'a, Message>) -> Element<'a, Message> {
+    let now = Instant::now();
+    let progress: f32 = state.drawer.interpolate(0.0, 1.0, now);
+
+    if progress <= 0.0 {
+        return page;
+    }
+
+    let scrim = container("")
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.0,
+                0.0,
+                0.0,
+                0.5 * progress,
+            ))),
+            ..container::Style::default()
+        });
+
+    // The panel's left edge starts at the window's right edge and moves left as
+    // the animation runs. Anything past the right edge is outside the window.
+    let spacer = (state.window_width - DRAWER_WIDTH * progress).max(0.0);
+    let panel = row![
+        iced::widget::space::horizontal().width(Length::Fixed(spacer)),
+        drawer_panel(state, state.accent(), state.muted()),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let scrim_click = iced::widget::mouse_area(scrim).on_press(Message::CloseDrawer);
+
+    stack([page, scrim_click.into(), panel.into()])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn drawer_panel<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    let tabs = row![
+        drawer_tab_button(
+            "播放队列",
+            DrawerTab::Queue,
+            state.drawer_tab,
+            accent,
+            muted
+        ),
+        drawer_tab_button(
+            "歌单",
+            DrawerTab::Playlists,
+            state.drawer_tab,
+            accent,
+            muted
+        ),
+        iced::widget::space::horizontal(),
+        button(text("关闭").size(13))
+            .on_press(Message::CloseDrawer)
+            .padding(6),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> = match state.drawer_tab {
+        DrawerTab::Queue => queue_list(state, accent, muted),
+        DrawerTab::Playlists => match &state.open_playlist {
+            Some(list) => playlist_detail(state, list, accent, muted),
+            None => playlist_list(state, muted),
+        },
+    };
+
+    let panel = column![tabs, body].spacing(12).padding(16);
+
+    container(panel)
+        .width(Length::Fixed(DRAWER_WIDTH))
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.96,
+                ..state.background()
+            })),
+            border: Border {
+                radius: 0.0.into(),
+                color: Color { a: 0.4, ..accent },
+                width: 1.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn drawer_tab_button<'a>(
+    label: &'a str,
+    target: DrawerTab,
+    current: DrawerTab,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let selected = target == current;
+
+    button(text(label).size(14))
+        .on_press(Message::DrawerTabSelected(target))
+        .padding(8)
+        .style(move |_theme, _status| button::Style {
+            background: selected.then(|| accent.into()),
+            text_color: if selected { Color::WHITE } else { muted },
+            border: Border {
+                radius: 6.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+        .into()
+}
+
+fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    if state.queue.is_empty() {
+        return container(text("队列为空").size(14).color(muted))
+            .padding(8)
+            .into();
+    }
+
+    let current = state.player.queue_index;
+    let rows = state.queue.iter().enumerate().map(|(index, track)| {
+        let is_current = index == current;
+        let label = format!("{:>3}  {}", index + 1, track.title);
+        button(
+            column![
+                text(label).size(14).color(if is_current {
+                    accent
+                } else {
+                    state.text_color()
+                }),
+                text(track_artist(track)).size(12).color(muted),
+            ]
+            .spacing(2),
+        )
+        .on_press(Message::JumpQueue(index))
+        .width(Length::Fill)
+        .padding(8)
+        .style(move |_theme, status| button::Style {
+            background: match (is_current, status) {
+                (true, _) => Some(Color { a: 0.18, ..accent }.into()),
+                (_, button::Status::Hovered) => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
+                _ => None,
+            },
+            text_color: state.text_color(),
+            border: Border {
+                radius: 6.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+        .into()
+    });
+
+    column![
+        button(text("保存为歌单").size(13))
+            .on_press(Message::SaveQueueAsPlaylist)
+            .padding(6),
+        scrollable(column(rows).spacing(2).width(Length::Fill)).height(Length::Fill),
+    ]
+    .spacing(12)
+    .height(Length::Fill)
+    .into()
+}
+
+fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
+    let rows = state.playlists.iter().map(|list| {
+        row![
+            button(
+                row![
+                    text(&list.name).size(14).width(Length::Fill),
+                    text(format!("{} 首", list.count)).size(12).color(muted),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::OpenPlaylist(list.id))
+            .width(Length::Fill)
+            .padding(8),
+            button(text("删除").size(12))
+                .on_press(Message::DeletePlaylist(list.id))
+                .padding(6),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    });
+
+    let list: Element<'a, Message> = if state.playlists.is_empty() {
+        text("还没有歌单").size(14).color(muted).into()
+    } else {
+        scrollable(column(rows).spacing(4).width(Length::Fill))
+            .height(Length::Fill)
+            .into()
+    };
+
+    column![list].height(Length::Fill).into()
+}
+
+fn playlist_detail<'a>(
+    state: &'a App,
+    list: &'a PlaylistSummary,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let rows = state
+        .open_playlist_entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (title, artist) = match &entry.track {
+                Some(track) => (track.title.clone(), track_artist(track)),
+                None => (entry.path.clone(), "文件缺失".to_string()),
+            };
+            let playable = entry.track.is_some();
+            let mut item = button(
+                column![text(title).size(14), text(artist).size(12).color(muted),].spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(8)
+            .style(move |_theme, status| button::Style {
+                background: match status {
+                    button::Status::Hovered => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
+                    _ => None,
+                },
+                text_color: if playable { Color::WHITE } else { muted },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+            if playable {
+                item = item.on_press(Message::PlayPlaylist(list.id, index));
+            }
+            item.into()
+        });
+
+    column![
+        row![
+            button(text("返回").size(13))
+                .on_press(Message::ClosePlaylist)
+                .padding(6),
+            text(&list.name).size(15).color(accent),
+            iced::widget::space::horizontal(),
+            button(text("播放").size(13))
+                .on_press(Message::PlayPlaylist(list.id, 0))
+                .padding(6),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        scrollable(column(rows).spacing(2).width(Length::Fill)).height(Length::Fill),
+    ]
+    .spacing(12)
+    .height(Length::Fill)
+    .into()
 }
 
 fn loop_label(mode: LoopMode) -> &'static str {

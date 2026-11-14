@@ -48,6 +48,19 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS playlists (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS playlist_items (
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    path        TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
 "#;
 
 const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak";
@@ -286,35 +299,242 @@ impl Db {
             .optional()?;
         Ok(value)
     }
+
+    pub fn create_playlist(&self, name: &str) -> Result<i64> {
+        let conn = self.lock()?;
+        conn.execute("INSERT INTO playlists (name) VALUES (?1)", [name])?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<(i64, String, usize)>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT p.id, p.name, COUNT(i.path)
+             FROM playlists p
+             LEFT JOIN playlist_items i ON i.playlist_id = p.id
+             GROUP BY p.id
+             ORDER BY p.created_at, p.id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize))
+        })?;
+        let mut playlists = Vec::new();
+        for row in rows {
+            playlists.push(row?);
+        }
+        Ok(playlists)
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE playlists SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<bool> {
+        let conn = self.lock()?;
+        let removed = conn.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+        Ok(removed > 0)
+    }
+
+    /// Replaces every item of a playlist in one transaction, so a crash can
+    /// never leave it half-written.
+    pub fn set_playlist_items(&self, id: i64, paths: &[String]) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
+        for (position, path) in paths.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, ?2, ?3)",
+                params![id, position as i64, path],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns each stored path with its track metadata when the file is still
+    /// in the library. Missing entries keep their path so they can come back
+    /// once the file is rescanned.
+    pub fn playlist_items(&self, id: i64) -> Result<Vec<(String, Option<Track>)>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT i.path, t.id, t.path, t.title, t.artist, t.album, t.album_artist,
+                    t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate,
+                    t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime,
+                    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak,
+                    t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak
+             FROM playlist_items i
+             LEFT JOIN tracks t ON t.path = i.path
+             WHERE i.playlist_id = ?1
+             ORDER BY i.position",
+        )?;
+        let rows = stmt.query_map([id], |row| {
+            let path: String = row.get(0)?;
+            let track = if row.get::<_, Option<i64>>(1)?.is_some() {
+                Some(row_to_track_at(row, 1)?)
+            } else {
+                None
+            };
+            Ok((path, track))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        Ok(items)
+    }
 }
 
 fn row_to_track(row: &Row<'_>) -> rusqlite::Result<Track> {
+    row_to_track_at(row, 0)
+}
+
+/// Reads a track whose columns start at `offset`, so queries that join other
+/// columns in front of `TRACK_COLS` can reuse the same mapping.
+fn row_to_track_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Track> {
     Ok(Track {
-        id: row.get(0)?,
-        path: row.get(1)?,
-        title: row.get(2)?,
-        artist: row.get(3)?,
-        album: row.get(4)?,
-        album_artist: row.get(5)?,
-        track_no: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
-        disc_no: row.get::<_, Option<i64>>(7)?.map(|value| value as u32),
-        year: row.get::<_, Option<i64>>(8)?.map(|value| value as i32),
-        genre: row.get(9)?,
-        duration_ms: row.get::<_, i64>(10)?.max(0) as u64,
-        bitrate: row.get::<_, Option<i64>>(11)?.map(|value| value as u32),
-        sample_rate: row.get::<_, Option<i64>>(12)?.map(|value| value as u32),
-        channels: row.get::<_, Option<i64>>(13)?.map(|value| value as u32),
-        codec: row.get(14)?,
-        cover_path: row.get(15)?,
-        size: row.get::<_, i64>(16)?.max(0) as u64,
-        mtime: row.get(17)?,
-        replaygain_track_gain: row.get::<_, Option<f64>>(18)?.map(|value| value as f32),
-        replaygain_track_peak: row.get::<_, Option<f64>>(19)?.map(|value| value as f32),
-        replaygain_album_gain: row.get::<_, Option<f64>>(20)?.map(|value| value as f32),
-        replaygain_album_peak: row.get::<_, Option<f64>>(21)?.map(|value| value as f32),
-        lufs: row.get::<_, Option<f64>>(22)?.map(|value| value as f32),
-        lufs_peak: row.get::<_, Option<f64>>(23)?.map(|value| value as f32),
-        album_lufs: row.get::<_, Option<f64>>(24)?.map(|value| value as f32),
-        album_lufs_peak: row.get::<_, Option<f64>>(25)?.map(|value| value as f32),
+        id: row.get(offset)?,
+        path: row.get(offset + 1)?,
+        title: row.get(offset + 2)?,
+        artist: row.get(offset + 3)?,
+        album: row.get(offset + 4)?,
+        album_artist: row.get(offset + 5)?,
+        track_no: row
+            .get::<_, Option<i64>>(offset + 6)?
+            .map(|value| value as u32),
+        disc_no: row
+            .get::<_, Option<i64>>(offset + 7)?
+            .map(|value| value as u32),
+        year: row
+            .get::<_, Option<i64>>(offset + 8)?
+            .map(|value| value as i32),
+        genre: row.get(offset + 9)?,
+        duration_ms: row.get::<_, i64>(offset + 10)?.max(0) as u64,
+        bitrate: row
+            .get::<_, Option<i64>>(offset + 11)?
+            .map(|value| value as u32),
+        sample_rate: row
+            .get::<_, Option<i64>>(offset + 12)?
+            .map(|value| value as u32),
+        channels: row
+            .get::<_, Option<i64>>(offset + 13)?
+            .map(|value| value as u32),
+        codec: row.get(offset + 14)?,
+        cover_path: row.get(offset + 15)?,
+        size: row.get::<_, i64>(offset + 16)?.max(0) as u64,
+        mtime: row.get(offset + 17)?,
+        replaygain_track_gain: row
+            .get::<_, Option<f64>>(offset + 18)?
+            .map(|value| value as f32),
+        replaygain_track_peak: row
+            .get::<_, Option<f64>>(offset + 19)?
+            .map(|value| value as f32),
+        replaygain_album_gain: row
+            .get::<_, Option<f64>>(offset + 20)?
+            .map(|value| value as f32),
+        replaygain_album_peak: row
+            .get::<_, Option<f64>>(offset + 21)?
+            .map(|value| value as f32),
+        lufs: row
+            .get::<_, Option<f64>>(offset + 22)?
+            .map(|value| value as f32),
+        lufs_peak: row
+            .get::<_, Option<f64>>(offset + 23)?
+            .map(|value| value as f32),
+        album_lufs: row
+            .get::<_, Option<f64>>(offset + 24)?
+            .map(|value| value as f32),
+        album_lufs_peak: row
+            .get::<_, Option<f64>>(offset + 25)?
+            .map(|value| value as f32),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_temp(name: &str) -> (Db, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("v1vid-db-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        (Db::open(&path).unwrap(), path)
+    }
+
+    fn sample_track(path: &str) -> Track {
+        Track {
+            path: path.into(),
+            title: format!("title of {path}"),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn playlist_items_keep_order_and_missing_entries() {
+        let (db, file) = open_temp("order");
+        db.upsert_track(&sample_track("/music/a.flac")).unwrap();
+        db.upsert_track(&sample_track("/music/c.flac")).unwrap();
+
+        let id = db.create_playlist("夜路").unwrap();
+        db.set_playlist_items(
+            id,
+            &[
+                "/music/c.flac".into(),
+                "/music/missing.flac".into(),
+                "/music/a.flac".into(),
+            ],
+        )
+        .unwrap();
+
+        let items = db.playlist_items(id).unwrap();
+        let paths: Vec<&str> = items.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/music/c.flac", "/music/missing.flac", "/music/a.flac"]
+        );
+        assert!(items[0].1.is_some());
+        assert!(items[1].1.is_none());
+        assert_eq!(items[2].1.as_ref().unwrap().title, "title of /music/a.flac");
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn set_items_replaces_previous_contents() {
+        let (db, file) = open_temp("replace");
+        let id = db.create_playlist("旧").unwrap();
+        db.set_playlist_items(id, &["/a".into(), "/b".into()])
+            .unwrap();
+        db.set_playlist_items(id, &["/c".into()]).unwrap();
+
+        let items = db.playlist_items(id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "/c");
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn deleting_playlist_removes_its_items_only() {
+        let (db, file) = open_temp("cascade");
+        let keep = db.create_playlist("保留").unwrap();
+        let drop = db.create_playlist("删除").unwrap();
+        db.set_playlist_items(keep, &["/a".into()]).unwrap();
+        db.set_playlist_items(drop, &["/b".into(), "/c".into()])
+            .unwrap();
+
+        assert!(db.delete_playlist(drop).unwrap());
+        assert!(db.playlist_items(drop).unwrap().is_empty());
+        assert_eq!(db.playlist_items(keep).unwrap().len(), 1);
+
+        let lists = db.list_playlists().unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].1, "保留");
+        assert_eq!(lists[0].2, 1);
+
+        let _ = std::fs::remove_file(file);
+    }
 }
