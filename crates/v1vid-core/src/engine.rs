@@ -429,8 +429,17 @@ impl Engine {
                     .get("path")
                     .and_then(|value| value.as_str())
                     .ok_or_else(|| Error::Other("missing track path".into()))?;
-                self.db.append_playlist_item(id, path)?;
-                Ok(json!({ "ok": true, "id": id }))
+                let added = self.db.append_playlist_item(id, path)?;
+                Ok(json!({ "ok": true, "id": id, "added": added }))
+            }
+            "playlist.remove_item" => {
+                let id = playlist_id(&params)?;
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing track path".into()))?;
+                let removed = self.db.remove_playlist_item(id, path)?;
+                Ok(json!({ "ok": true, "removed": removed }))
             }
             "playlist.set_items" => {
                 let id = playlist_id(&params)?;

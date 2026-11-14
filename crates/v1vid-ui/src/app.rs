@@ -154,6 +154,8 @@ impl Default for App {
             playlist_name: String::new(),
             add_picker_open: false,
             new_list_name: String::new(),
+            drawer_new_open: false,
+            drawer_new_name: String::new(),
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
@@ -200,6 +202,8 @@ pub struct App {
     playlist_name: String,
     add_picker_open: bool,
     new_list_name: String,
+    drawer_new_open: bool,
+    drawer_new_name: String,
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
@@ -283,11 +287,16 @@ pub enum Message {
     PlaylistNameChanged(String),
     SaveQueueAsPlaylist,
     DeletePlaylist(i64),
+    RemovePlaylistItem(i64, String),
     OpenAddPicker,
     CloseAddPicker,
     AddCurrentTo(i64),
     NewListNameChanged(String),
     CreateListAndAddCurrent,
+    OpenDrawerNewList,
+    DrawerNewNameChanged(String),
+    ConfirmDrawerNewList,
+    CancelDrawerNewList,
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
 }
@@ -384,6 +393,15 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::PlaylistNameChanged(name) => state.playlist_name = name,
         Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
         Message::DeletePlaylist(id) => state.delete_playlist(id),
+        Message::RemovePlaylistItem(id, path) => {
+            match ipc::request("playlist.remove_item", json!({ "id": id, "path": path })) {
+                Ok(_) => {
+                    state.open_playlist_summary(id);
+                    state.refresh_playlists();
+                }
+                Err(error) => state.status = format!("remove item: {error}"),
+            }
+        }
         Message::OpenAddPicker => {
             state.add_picker_open = true;
             state.refresh_playlists();
@@ -391,6 +409,30 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::CloseAddPicker => state.add_picker_open = false,
         Message::AddCurrentTo(id) => state.add_current_to(id),
         Message::NewListNameChanged(name) => state.new_list_name = name,
+        Message::OpenDrawerNewList => {
+            state.drawer_new_open = true;
+            state.drawer_new_name.clear();
+        }
+        Message::DrawerNewNameChanged(name) => state.drawer_new_name = name,
+        Message::ConfirmDrawerNewList => {
+            let name = state.drawer_new_name.trim().to_string();
+            if name.is_empty() {
+                state.status = "输入歌单名称".into();
+            } else {
+                match ipc::get::<CreatedPlaylist>("playlist.create", json!({ "name": name })) {
+                    Ok(_) => {
+                        state.drawer_new_open = false;
+                        state.drawer_new_name.clear();
+                        state.refresh_playlists();
+                    }
+                    Err(error) => state.status = format!("create playlist: {error}"),
+                }
+            }
+        }
+        Message::CancelDrawerNewList => {
+            state.drawer_new_open = false;
+            state.drawer_new_name.clear();
+        }
         Message::CreateListAndAddCurrent => state.create_list_and_add_current(),
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
@@ -2740,7 +2782,38 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
             .into()
     };
 
-    column![list].height(Length::Fill).into()
+    // Creating a playlist happens in place, at the top of the same list, so the
+    // drawer never opens a second dialog for it.
+    let creator: Element<'a, Message> = if state.drawer_new_open {
+        row![
+            text_input("歌单名称", &state.drawer_new_name)
+                .on_input(Message::DrawerNewNameChanged)
+                .on_submit(Message::ConfirmDrawerNewList)
+                .padding(8)
+                .size(13)
+                .width(Length::Fill),
+            button(text("确认").size(12))
+                .on_press(Message::ConfirmDrawerNewList)
+                .padding(6),
+            button(text("取消").size(12))
+                .on_press(Message::CancelDrawerNewList)
+                .padding(6),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        button(text("＋ 新建歌单").size(13))
+            .on_press(Message::OpenDrawerNewList)
+            .width(Length::Fill)
+            .padding(8)
+            .into()
+    };
+
+    column![creator, list]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
 }
 
 fn playlist_detail<'a>(
@@ -2759,7 +2832,7 @@ fn playlist_detail<'a>(
                 None => (entry.path.clone(), "文件缺失".to_string()),
             };
             let playable = entry.track.is_some();
-            let mut item = button(
+            let mut row_button = button(
                 column![text(title).size(14), text(artist).size(12).color(muted),].spacing(2),
             )
             .width(Length::Fill)
@@ -2777,9 +2850,32 @@ fn playlist_detail<'a>(
                 ..button::Style::default()
             });
             if playable {
-                item = item.on_press(Message::PlayPlaylist(list.id, index));
+                row_button = row_button.on_press(Message::PlayPlaylist(list.id, index));
             }
-            item.into()
+
+            let path = entry.path.clone();
+            row![
+                row_button,
+                button(crate::icons::trash(muted, 15.0))
+                    .on_press(Message::RemovePlaylistItem(list.id, path))
+                    .padding(6)
+                    .style(move |_theme, status| button::Style {
+                        background: match status {
+                            button::Status::Hovered => {
+                                Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into())
+                            }
+                            _ => None,
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
         });
 
     column![

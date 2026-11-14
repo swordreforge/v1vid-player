@@ -147,6 +147,28 @@ impl Db {
             conn.execute("ALTER TABLE tracks ADD COLUMN cover_path TEXT", [])?;
         }
 
+        // Older builds let the same song be added twice. Keep the first
+        // occurrence and close the gaps left in `position` afterwards, so the
+        // stored order still reads as a gapless sequence.
+        let duplicates = conn.execute(
+            "DELETE FROM playlist_items
+             WHERE rowid NOT IN (
+                 SELECT MIN(rowid) FROM playlist_items GROUP BY playlist_id, path
+             )",
+            [],
+        )?;
+        if duplicates > 0 {
+            conn.execute(
+                "UPDATE playlist_items
+                 SET position = (
+                     SELECT COUNT(*) FROM playlist_items AS other
+                     WHERE other.playlist_id = playlist_items.playlist_id
+                       AND other.position < playlist_items.position
+                 )",
+                [],
+            )?;
+        }
+
         for column in [
             "rg_track_gain",
             "rg_track_peak",
@@ -368,14 +390,31 @@ impl Db {
 
     /// Appends one path to the end of a playlist. The same path may appear
     /// more than once, since a song can belong in several positions.
-    pub fn append_playlist_item(&self, id: i64, path: &str) -> Result<()> {
+    /// Appends a track, ignoring it when the playlist already holds that path.
+    ///
+    /// A song appears at most once per playlist, so the list stays a set with an
+    /// order rather than accumulating duplicates.
+    pub fn append_playlist_item(&self, id: i64, path: &str) -> Result<bool> {
         let conn = self.lock()?;
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO playlist_items (playlist_id, position, path)
-             VALUES (?1, (SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1), ?2)",
+             SELECT ?1, COALESCE(MAX(position) + 1, 0), ?2
+             FROM playlist_items WHERE playlist_id = ?1
+             HAVING NOT EXISTS (
+                 SELECT 1 FROM playlist_items WHERE playlist_id = ?1 AND path = ?2
+             )",
             params![id, path],
         )?;
-        Ok(())
+        Ok(inserted > 0)
+    }
+
+    pub fn remove_playlist_item(&self, id: i64, path: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let removed = conn.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1 AND path = ?2",
+            params![id, path],
+        )?;
+        Ok(removed > 0)
     }
 
     /// Replaces every item of a playlist in one transaction, so a crash can
@@ -384,12 +423,22 @@ impl Db {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
-        for (position, path) in paths.iter().enumerate() {
+
+        // Positions are assigned as the list is written, so a duplicate path
+        // collapses into its first occurrence instead of splitting the order.
+        let mut seen = std::collections::HashSet::new();
+        let mut position = 0i64;
+        for path in paths {
+            if !seen.insert(path.as_str()) {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, ?2, ?3)",
-                params![id, position as i64, path],
+                params![id, position, path],
             )?;
+            position += 1;
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -508,6 +557,68 @@ mod tests {
             title: format!("title of {path}"),
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn a_song_appears_once_per_playlist() {
+        let (db, file) = open_temp("dedupe");
+        db.upsert_track(&sample_track("/music/a.flac")).unwrap();
+        let id = db.create_playlist("一次").unwrap();
+
+        assert!(db.append_playlist_item(id, "/music/a.flac").unwrap());
+        assert!(!db.append_playlist_item(id, "/music/a.flac").unwrap());
+        assert_eq!(db.playlist_items(id).unwrap().len(), 1);
+
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn set_items_collapses_duplicate_paths() {
+        let (db, file) = open_temp("set-dedupe");
+        let id = db.create_playlist("压缩").unwrap();
+
+        db.set_playlist_items(
+            id,
+            &[
+                "/music/a.flac".into(),
+                "/music/b.flac".into(),
+                "/music/a.flac".into(),
+            ],
+        )
+        .unwrap();
+
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/a.flac", "/music/b.flac"]);
+
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn removing_one_item_keeps_the_rest() {
+        let (db, file) = open_temp("remove-one");
+        db.upsert_track(&sample_track("/music/a.flac")).unwrap();
+        db.upsert_track(&sample_track("/music/b.flac")).unwrap();
+        let id = db.create_playlist("移除").unwrap();
+        db.append_playlist_item(id, "/music/a.flac").unwrap();
+        db.append_playlist_item(id, "/music/b.flac").unwrap();
+
+        assert!(db.remove_playlist_item(id, "/music/a.flac").unwrap());
+        assert!(!db.remove_playlist_item(id, "/music/a.flac").unwrap());
+
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/b.flac"]);
+
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
@@ -632,13 +743,16 @@ mod tests {
     }
 
     #[test]
-    fn append_keeps_duplicates_and_order() {
+    fn append_reports_whether_the_song_was_new() {
         let (db, file) = open_temp("append");
         db.upsert_track(&sample_track("/music/a.flac")).unwrap();
+        db.upsert_track(&sample_track("/music/b.flac")).unwrap();
         let id = db.create_playlist("夜路").unwrap();
 
-        db.append_playlist_item(id, "/music/a.flac").unwrap();
-        db.append_playlist_item(id, "/music/a.flac").unwrap();
+        assert!(db.append_playlist_item(id, "/music/a.flac").unwrap());
+        assert!(db.append_playlist_item(id, "/music/b.flac").unwrap());
+        // Re-adding an existing song is a no-op rather than a duplicate row.
+        assert!(!db.append_playlist_item(id, "/music/a.flac").unwrap());
 
         let paths: Vec<String> = db
             .playlist_items(id)
@@ -646,7 +760,7 @@ mod tests {
             .into_iter()
             .map(|(path, _)| path)
             .collect();
-        assert_eq!(paths, ["/music/a.flac", "/music/a.flac"]);
+        assert_eq!(paths, ["/music/a.flac", "/music/b.flac"]);
 
         let _ = std::fs::remove_file(file);
     }
