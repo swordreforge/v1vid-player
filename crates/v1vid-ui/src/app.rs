@@ -1,9 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use iced::Animation;
-use iced::{Subscription, Theme};
+use iced::{Animation, Theme};
 
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -15,6 +14,7 @@ mod format;
 mod message;
 mod prefs;
 mod services;
+mod subscription;
 mod theme;
 mod types;
 mod update;
@@ -50,42 +50,10 @@ pub fn run() -> iced::Result {
     iced::application(App::default, update::update, view::view)
         .title("v1vid")
         .theme(|state: &App| state.theme())
-        .subscription(subscription)
+        .subscription(subscription::subscription)
         .window(window)
         .antialiasing(true)
         .run()
-}
-
-fn subscription(state: &App) -> Subscription<Message> {
-    let mut subscriptions = vec![
-        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
-        iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
-    ];
-
-    // The drawer slide only needs frame ticks while it is moving, so the
-    // window is not redrawn at display rate the rest of the time.
-    if state.drawer.is_animating(Instant::now()) {
-        subscriptions.push(iced::window::frames().map(|_| Message::DrawerFrame));
-    }
-
-    // A drag has to follow window-level events until the button is released,
-    // otherwise the divider and the wall stop tracking once the cursor leaves
-    // their own bounds.
-    if state.wall_dragging {
-        subscriptions.push(iced::event::listen_with(
-            |event, _status, _window| match event {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(
-                    Message::WallHover(position.x, position.y, f32::NAN, f32::NAN),
-                ),
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::WallRelease),
-                _ => None,
-            },
-        ));
-    }
-
-    Subscription::batch(subscriptions)
 }
 
 impl Default for App {
@@ -185,6 +153,3 @@ pub struct App {
     wall_dragging: bool,
     wall_moved: f32,
 }
-
-/// How long a wheel-browsed lyric position is held before following playback.
-const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);

@@ -1,14 +1,15 @@
 //! Message routing for the main window.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use serde_json::json;
 
-use super::{
-    App, BarSide, CreatedPlaylist, DrawerTab, LYRICS_BROWSE_HOLD, Message, View, save_view,
-};
+use super::{App, BarSide, CreatedPlaylist, DrawerTab, Message, View, save_view};
 use crate::ipc;
+
+/// How long a wheel-browsed lyric position is held before following playback.
+const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     match message {
