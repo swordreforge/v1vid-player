@@ -4,6 +4,7 @@ mod frost;
 mod glass;
 mod icons;
 pub mod ipc;
+mod library;
 pub mod lyrics;
 mod palette;
 mod wall;

@@ -22,6 +22,7 @@ use v1vid_core::model::{
 
 use crate::canvas::{Canvas, Placed};
 use crate::ipc;
+use crate::library::{AlbumGroup, album_groups, track_artist, wall_groups, wrap};
 use crate::palette::{self, CoverPalette};
 use crate::wall;
 
@@ -1991,79 +1992,6 @@ fn choice_row(
     .into()
 }
 
-struct AlbumGroup {
-    key: String,
-    album: String,
-    artist: String,
-    indices: Vec<usize>,
-}
-
-fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
-    let mut groups: Vec<AlbumGroup> = Vec::new();
-    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-
-    for (index, track) in tracks.iter().enumerate() {
-        let album = if track.album.trim().is_empty() {
-            "未知专辑".to_string()
-        } else {
-            track.album.clone()
-        };
-
-        let key = album.clone();
-
-        if let Some(position) = positions.get(&key) {
-            groups[*position].indices.push(index);
-            continue;
-        }
-
-        positions.insert(key.clone(), groups.len());
-        groups.push(AlbumGroup {
-            key,
-            album,
-            artist: String::new(),
-            indices: vec![index],
-        });
-    }
-
-    for group in &mut groups {
-        let mut artists: Vec<String> = group
-            .indices
-            .iter()
-            .filter_map(|index| tracks.get(*index))
-            .map(track_artist)
-            .filter(|artist| !artist.trim().is_empty())
-            .collect();
-
-        artists.sort();
-        artists.dedup();
-
-        group.artist = match artists.len() {
-            0 => String::new(),
-            1 => artists.remove(0),
-            _ => "群星".to_string(),
-        };
-    }
-
-    // 保留“未知专辑”在末尾，其余按专辑名排序
-    groups.sort_by(|left, right| {
-        let left_unknown = left.album == "未知专辑";
-        let right_unknown = right.album == "未知专辑";
-        left_unknown
-            .cmp(&right_unknown)
-            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
-    });
-
-    groups
-}
-
-fn track_artist(track: &Track) -> String {
-    track
-        .album_artist
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| track.artist.clone())
-}
-
 /// Vertical padding added above and below each lyric row.
 const LYRIC_ROW_PADDING: f32 = 6.0;
 /// How many lines stay visible on each side of the active line.
@@ -2074,29 +2002,6 @@ const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
-
-/// Wraps a pan offset into `0..period`.
-fn wrap(value: f32, period: f32) -> f32 {
-    let wrapped = value % period;
-    if wrapped < 0.0 {
-        wrapped + period
-    } else {
-        wrapped
-    }
-}
-
-/// Albums in wall order: biggest first so large tiles anchor the top.
-fn wall_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
-    let mut groups = album_groups(tracks);
-    groups.sort_by(|left, right| {
-        right
-            .indices
-            .len()
-            .cmp(&left.indices.len())
-            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
-    });
-    groups
-}
 
 fn read_prefs() -> serde_json::Value {
     std::fs::read_to_string(v1vid_core::paths::ui_path())
