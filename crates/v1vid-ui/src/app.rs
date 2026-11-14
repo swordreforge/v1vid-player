@@ -221,6 +221,7 @@ pub enum Message {
     BarsExit(BarSide),
     ToggleSearch,
     CloseSearch,
+    ClearSearch,
     ThumbReady(String, Option<PathBuf>),
 }
 
@@ -265,7 +266,10 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
                 return state.request_thumbs();
             }
         }
-        Message::OpenAlbum(key) => state.wall_album = Some(key),
+        Message::OpenAlbum(key) => {
+            state.wall_album = Some(key);
+            state.search_open = false;
+        }
         Message::CloseAlbum => state.wall_album = None,
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
         Message::WallPress => {
@@ -314,9 +318,15 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
         Message::Search => {
-            state.search();
-            state.search_open = false;
+            // Jump to the wall with the filter applied, but keep the panel open:
+            // the point of the jump is to refine the query against the results.
+            state.view = View::Library;
+            state.wall_album = None;
+            save_view(View::Library);
+            state.wall_tracks_seen = usize::MAX;
+            return state.request_thumbs();
         }
+        Message::ClearSearch => state.query.clear(),
         Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),
         Message::TogglePause => state.toggle_pause(),
@@ -431,21 +441,6 @@ impl App {
                 self.refresh();
             }
             Err(error) => self.status = format!("scan failed: {error}"),
-        }
-    }
-
-    fn search(&mut self) {
-        match ipc::get::<Vec<Track>>("library.search", json!({ "query": self.query })) {
-            Ok(tracks) => {
-                self.tracks = tracks;
-                self.selected = if self.tracks.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                };
-                self.status = format!("{} results", self.tracks.len());
-            }
-            Err(error) => self.status = format!("search: {error}"),
         }
     }
 
@@ -708,6 +703,31 @@ impl App {
         })
     }
 
+    /// Keeps only the albums matching the current query.
+    ///
+    /// Filtering happens here, at the view layer, so the library itself is
+    /// never replaced by search results.
+    fn filtered_groups(&self, groups: Vec<AlbumGroup>) -> Vec<AlbumGroup> {
+        let query = self.query.trim().to_lowercase();
+        if query.is_empty() {
+            return groups;
+        }
+
+        groups
+            .into_iter()
+            .filter(|group| {
+                group.album.to_lowercase().contains(&query)
+                    || group.artist.to_lowercase().contains(&query)
+                    || group.indices.iter().any(|index| {
+                        self.tracks.get(*index).is_some_and(|track| {
+                            track.title.to_lowercase().contains(&query)
+                                || track.artist.to_lowercase().contains(&query)
+                        })
+                    })
+            })
+            .collect()
+    }
+
     fn album_tracks(&self, key: &str) -> Vec<&Track> {
         let mut tracks: Vec<&Track> = album_groups(&self.tracks)
             .into_iter()
@@ -853,13 +873,26 @@ impl App {
             });
 
         let mut header = column![
-            text(title).size(22).color(accent),
-            text(format!("{artist}  ·  {album}")).size(13).color(muted),
+            text(title)
+                .size(22)
+                .color(accent)
+                .align_x(Alignment::Center),
+            text(format!("{artist}  ·  {album}"))
+                .size(13)
+                .color(muted)
+                .align_x(Alignment::Center),
         ]
-        .spacing(6);
+        .spacing(6)
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
 
         if let Some(cover) = cover {
-            header = column![cover, header].spacing(12);
+            header = column![
+                container(cover).width(Length::Fill).center_x(Length::Fill),
+                header,
+            ]
+            .spacing(14)
+            .width(Length::Fill);
         }
 
         let lyrics_panel: Element<'_, Message> = match (&self.lyrics, active) {
@@ -955,7 +988,15 @@ impl App {
                 .into(),
         };
 
-        column![header, lyrics_panel].spacing(16).into()
+        container(
+            column![header, lyrics_panel]
+                .spacing(18)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([24, 32])
+        .into()
     }
 
     fn library_page(&self) -> Element<'_, Message> {
@@ -977,6 +1018,7 @@ impl App {
         let playing = self.playing_album();
 
         let groups = wall_groups(&self.tracks);
+        let groups = self.filtered_groups(groups);
         let counts: Vec<(String, usize)> = groups
             .iter()
             .map(|group| (group.key.clone(), group.indices.len()))
@@ -1112,7 +1154,7 @@ impl App {
     /// the tiles were built from.
     fn wall_tile_at(&self, x: f32, y: f32) -> Option<String> {
         let (width, height) = (self.wall_size[0], self.wall_size[1]);
-        let groups = wall_groups(&self.tracks);
+        let groups = self.filtered_groups(wall_groups(&self.tracks));
         let counts: Vec<(String, usize)> = groups
             .iter()
             .map(|group| (group.key.clone(), group.indices.len()))
@@ -1880,61 +1922,118 @@ fn floating_bar<'a>(
 fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
     let muted = state.muted();
-    let search_button = button(
-        text(if state.search_open {
-            "关闭搜索"
-        } else {
-            "搜索"
-        })
-        .size(14),
-    )
-    .on_press(Message::ToggleSearch)
-    .padding(8);
+    let filtering = !state.query.trim().is_empty();
+    let search_label = if state.search_open {
+        "关闭搜索".to_string()
+    } else if filtering {
+        format!(
+            "搜索 ({})",
+            state.filtered_groups(wall_groups(&state.tracks)).len()
+        )
+    } else {
+        "搜索".to_string()
+    };
 
-    let header = row![
+    let search_button = button(text(search_label).size(14))
+        .on_press(Message::ToggleSearch)
+        .padding(8);
+
+    let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
+        button(text("清除筛选").size(13))
+            .on_press(Message::ClearSearch)
+            .padding(6)
+            .into()
+    });
+
+    let mut header = row![
         text("v1vid").size(28).color(accent),
         tab("播放", View::Player, state.view, accent, muted),
         tab("曲库", View::Library, state.view, accent, muted),
         tab("设备", View::Device, state.view, accent, muted),
         search_button,
-        text(&state.status).size(12).color(muted),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
-    // Mini-search: closed by default, opened from the top bar, dismissed as soon
-    // as it loses focus or the query is submitted.
+    if let Some(clear_filter) = clear_filter {
+        header = header.push(clear_filter);
+    }
+
+    header = header.push(text(&state.status).size(12).color(muted));
+
+    // Mini-search: a centered overlay that filters the wall live and hands the
+    // window over to the library on submit, matching how a browser search works.
     let search: Element<'_, Message> = if state.search_open {
-        container(
+        let query = state.query.trim().to_lowercase();
+        let matches = state.filtered_groups(wall_groups(&state.tracks)).len();
+
+        let summary = if query.is_empty() {
+            format!("{} 个专辑", matches)
+        } else {
+            format!("{matches} 个匹配专辑")
+        };
+
+        let panel = container(
             column![
                 text_input("搜索标题 / 艺术家 / 专辑", &state.query)
                     .on_input(Message::SearchChanged)
                     .on_submit(Message::Search)
-                    .padding(10),
+                    .padding(12),
                 row![
-                    button("搜索").on_press(Message::Search),
-                    button("刷新").on_press(Message::Refresh),
-                    button("扫描").on_press(Message::Scan),
+                    text(summary).size(12).color(muted),
+                    button("在曲库中查看").on_press(Message::Search),
+                    button("清除").on_press(Message::ClearSearch),
                     button("关闭").on_press(Message::CloseSearch),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(8)
-            .padding(12),
+            .spacing(10)
+            .padding(14),
         )
-        .width(Length::Fixed(420.0))
+        .width(Length::Fixed(460.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(Color {
-                a: 0.92,
+                a: 0.96,
                 ..state.background()
             })),
             border: Border {
-                radius: 10.0.into(),
-                color: Color { a: 0.35, ..accent },
+                radius: 12.0.into(),
+                color: Color { a: 0.4, ..accent },
                 width: 1.0,
             },
             ..container::Style::default()
-        })
+        });
+
+        // While the library is shown behind the panel the scrim has to stay
+        // faint, otherwise it hides the very results the jump is about.
+        let scrim = if state.view == View::Library {
+            0.12
+        } else {
+            0.55
+        };
+
+        // Docked under the header instead of dead center, so the middle of the
+        // wall stays readable.
+        iced::widget::stack([
+            container("")
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, scrim))),
+                    ..container::Style::default()
+                })
+                .into(),
+            container(panel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .align_y(Alignment::Start)
+                .padding([84, 0])
+                .into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
     } else {
         iced::widget::space::vertical().height(0).into()
@@ -2072,6 +2171,7 @@ fn view(state: &App) -> Element<'_, Message> {
                 .into(),
             top_slot.into(),
             bottom_slot.into(),
+            search,
         ])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2087,7 +2187,7 @@ fn view(state: &App) -> Element<'_, Message> {
         }
 
         let top = floating_bar(
-            column![header, search].spacing(10),
+            header,
             state.bar_hover == Some(BarSide::Top),
             BarSide::Top,
             true,
@@ -2119,6 +2219,7 @@ fn view(state: &App) -> Element<'_, Message> {
                 .into(),
             top_slot.into(),
             bottom_slot.into(),
+            search,
         ])
         .width(Length::Fill)
         .height(Length::Fill)
