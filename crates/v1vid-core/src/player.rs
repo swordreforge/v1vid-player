@@ -43,8 +43,10 @@ use crate::model::{
 use crate::replaygain;
 use crate::resample::StreamResampler;
 
+mod mix;
 mod queue;
 
+use mix::{crossfade_mix, pending_frames, push_blocking};
 use queue::QueueState;
 
 /// 读取内核隔离核列表（/sys/devices/system/cpu/isolated，例如 "18-19"）。
@@ -2202,50 +2204,6 @@ fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<f32>, V
     Ok((all, remainder))
 }
 
-fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
-    let frames = (outgoing.len() / 2).min(incoming.len() / 2);
-
-    if frames == 0 {
-        return incoming.to_vec();
-    }
-
-    let mut mixed = Vec::with_capacity(incoming.len());
-
-    for frame in 0..frames {
-        let position = (frame as f32 + 0.5) / frames as f32;
-        let gain_out = 1.0 - position;
-        let gain_in = position;
-
-        for channel in 0..2 {
-            let a = outgoing[frame * 2 + channel] * gain_out;
-            let b = incoming[frame * 2 + channel] * gain_in;
-            mixed.push((a + b).clamp(-1.0, 1.0));
-        }
-    }
-
-    if incoming.len() > frames * 2 {
-        mixed.extend_from_slice(&incoming[frames * 2..]);
-    }
-
-    mixed
-}
-
-fn pending_frames(producer: &Producer<f32>) -> u64 {
-    let used = RING_SAMPLES.saturating_sub(producer.slots());
-    (used / CHANNELS) as u64
-}
-
-fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32]) {
-    for &sample in pcm {
-        let mut sample = sample;
-
-        while let Err(PushError::Full(returned)) = producer.push(sample) {
-            sample = returned;
-            thread::sleep(Duration::from_millis(2));
-        }
-    }
-}
-
 fn seek_to(reader: &mut Reader, position_ms: u64, shared: &Shared) -> Result<()> {
     reader.seek(position_ms)?;
     shared.flush();
@@ -2877,31 +2835,4 @@ fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()>
     drop(timer);
     drop(_listener);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crossfade_mix_ramps_between_tracks() {
-        let outgoing = vec![0.2f32; 200];
-        let incoming = vec![0.8f32; 200];
-        let mixed = crossfade_mix(&outgoing, &incoming);
-
-        assert_eq!(mixed.len(), 200);
-        assert!(mixed[0] >= 0.2 && mixed[0] <= 0.21);
-        assert!(mixed[mixed.len() - 1] >= 0.79 && mixed[mixed.len() - 1] <= 0.8);
-        assert!(mixed[100] > 0.2 && mixed[100] < 0.8);
-    }
-
-    #[test]
-    fn crossfade_mix_keeps_remaining_incoming() {
-        let outgoing = vec![0.2f32; 100];
-        let incoming = vec![0.8f32; 200];
-        let mixed = crossfade_mix(&outgoing, &incoming);
-
-        assert_eq!(mixed.len(), 200);
-        assert_eq!(&mixed[100..], &incoming[100..]);
-    }
 }
