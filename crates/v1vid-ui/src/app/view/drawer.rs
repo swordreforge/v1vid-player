@@ -1,0 +1,353 @@
+//! Queue drawer: playlist picker, sliding panel, queue and playlist lists.
+
+use std::time::Instant;
+
+use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Length};
+
+use super::super::{App, DrawerTab, Message, PlaylistSummary};
+use crate::library::track_artist;
+
+/// Width of the queue drawer. Fixed so the slide distance does not depend on
+/// the window size.
+const DRAWER_WIDTH: f32 = 340.0;
+
+/// Centered picker for adding the current song to a playlist. Lists every
+/// playlist, and creates a new one from the input at the bottom.
+pub(crate) fn add_picker<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    let rows = state.playlists.iter().map(|list| {
+        button(
+            row![
+                text(&list.name).size(14).width(Length::Fill),
+                text(format!("{} 首", list.count)).size(12).color(muted),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::AddCurrentTo(list.id))
+        .width(Length::Fill)
+        .padding(8)
+        .into()
+    });
+
+    let panel = column![
+        row![
+            text("加入歌单").size(16).color(accent),
+            iced::widget::space::horizontal(),
+            button(text("关闭").size(13))
+                .on_press(Message::CloseAddPicker)
+                .padding(6),
+        ]
+        .align_y(Alignment::Center),
+        scrollable(column(rows).spacing(4).width(Length::Fill)).height(Length::Fixed(280.0)),
+        row![
+            text_input("新建歌单名称", &state.new_list_name)
+                .on_input(Message::NewListNameChanged)
+                .on_submit(Message::CreateListAndAddCurrent)
+                .padding(8),
+            button(text("新建并加入").size(13))
+                .on_press(Message::CreateListAndAddCurrent)
+                .padding(8),
+        ]
+        .spacing(8),
+    ]
+    .spacing(12)
+    .padding(18)
+    .width(Length::Fixed(360.0));
+
+    let card = container(panel).style(move |_| container::Style {
+        background: Some(Background::Color(state.background())),
+        border: Border {
+            radius: 10.0.into(),
+            color: Color { a: 0.4, ..accent },
+            width: 1.0,
+        },
+        ..container::Style::default()
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
+
+/// Lays the drawer over a page: a scrim that fades in, plus the panel sliding
+/// in from the right edge. Both are driven by the same animation.
+pub(crate) fn with_drawer<'a>(state: &'a App, page: Element<'a, Message>) -> Element<'a, Message> {
+    let now = Instant::now();
+    let progress: f32 = state.drawer.interpolate(0.0, 1.0, now);
+
+    if progress <= 0.0 {
+        return page;
+    }
+
+    let scrim = container("")
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.0,
+                0.0,
+                0.0,
+                0.5 * progress,
+            ))),
+            ..container::Style::default()
+        });
+
+    // The panel's left edge starts at the window's right edge and moves left as
+    // the animation runs. Anything past the right edge is outside the window.
+    let spacer = (state.window_width - DRAWER_WIDTH * progress).max(0.0);
+    let panel = row![
+        iced::widget::space::horizontal().width(Length::Fixed(spacer)),
+        drawer_panel(state, state.accent(), state.muted()),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let scrim_click = iced::widget::mouse_area(scrim).on_press(Message::CloseDrawer);
+
+    stack([page, scrim_click.into(), panel.into()])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn drawer_panel<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    let tabs = row![
+        drawer_tab_button(
+            "播放队列",
+            DrawerTab::Queue,
+            state.drawer_tab,
+            accent,
+            muted
+        ),
+        drawer_tab_button(
+            "歌单",
+            DrawerTab::Playlists,
+            state.drawer_tab,
+            accent,
+            muted
+        ),
+        iced::widget::space::horizontal(),
+        button(text("关闭").size(13))
+            .on_press(Message::CloseDrawer)
+            .padding(6),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> = match state.drawer_tab {
+        DrawerTab::Queue => queue_list(state, accent, muted),
+        DrawerTab::Playlists => match &state.open_playlist {
+            Some(list) => playlist_detail(state, list, accent, muted),
+            None => playlist_list(state, muted),
+        },
+    };
+
+    let panel = column![tabs, body].spacing(12).padding(16);
+
+    container(panel)
+        .width(Length::Fixed(DRAWER_WIDTH))
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.96,
+                ..state.background()
+            })),
+            border: Border {
+                radius: 0.0.into(),
+                color: Color { a: 0.4, ..accent },
+                width: 1.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn drawer_tab_button<'a>(
+    label: &'a str,
+    target: DrawerTab,
+    current: DrawerTab,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let selected = target == current;
+
+    button(text(label).size(14))
+        .on_press(Message::DrawerTabSelected(target))
+        .padding(8)
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+        .into()
+}
+
+fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    if state.queue.is_empty() {
+        return container(text("队列为空").size(14).color(muted))
+            .padding(8)
+            .into();
+    }
+
+    let current = state.player.queue_index;
+    let rows = state.queue.iter().enumerate().map(|(index, track)| {
+        let is_current = index == current;
+        let label = format!("{:>3}  {}", index + 1, track.title);
+        button(
+            column![
+                text(label).size(14).color(if is_current {
+                    accent
+                } else {
+                    state.text_color()
+                }),
+                text(track_artist(track)).size(12).color(muted),
+            ]
+            .spacing(2),
+        )
+        .on_press(Message::JumpQueue(index))
+        .width(Length::Fill)
+        .padding(8)
+        .style(crate::glass::glass_row(
+            accent,
+            state.text_color(),
+            is_current,
+        ))
+        .into()
+    });
+
+    column![
+        button(text("保存为歌单").size(13))
+            .on_press(Message::SaveQueueAsPlaylist)
+            .padding(6),
+        scrollable(column(rows).spacing(2).width(Length::Fill)).height(Length::Fill),
+    ]
+    .spacing(12)
+    .height(Length::Fill)
+    .into()
+}
+
+fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
+    let rows = state.playlists.iter().map(|list| {
+        row![
+            button(
+                row![
+                    text(&list.name).size(14).width(Length::Fill),
+                    text(format!("{} 首", list.count)).size(12).color(muted),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::OpenPlaylist(list.id))
+            .width(Length::Fill)
+            .padding(8),
+            button(text("删除").size(12))
+                .on_press(Message::DeletePlaylist(list.id))
+                .padding(6),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    });
+
+    let list: Element<'a, Message> = if state.playlists.is_empty() {
+        text("还没有歌单").size(14).color(muted).into()
+    } else {
+        scrollable(column(rows).spacing(4).width(Length::Fill))
+            .height(Length::Fill)
+            .into()
+    };
+
+    // Creating a playlist happens in place, at the top of the same list, so the
+    // drawer never opens a second dialog for it.
+    let creator: Element<'a, Message> = if state.drawer_new_open {
+        row![
+            text_input("歌单名称", &state.drawer_new_name)
+                .on_input(Message::DrawerNewNameChanged)
+                .on_submit(Message::ConfirmDrawerNewList)
+                .padding(8)
+                .size(13)
+                .width(Length::Fill),
+            button(text("确认").size(12))
+                .on_press(Message::ConfirmDrawerNewList)
+                .padding(6),
+            button(text("取消").size(12))
+                .on_press(Message::CancelDrawerNewList)
+                .padding(6),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        button(text("＋ 新建歌单").size(13))
+            .on_press(Message::OpenDrawerNewList)
+            .width(Length::Fill)
+            .padding(8)
+            .into()
+    };
+
+    column![creator, list]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
+}
+
+fn playlist_detail<'a>(
+    state: &'a App,
+    list: &'a PlaylistSummary,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let rows = state
+        .open_playlist_entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (title, artist) = match &entry.track {
+                Some(track) => (track.title.clone(), track_artist(track)),
+                None => (entry.path.clone(), "文件缺失".to_string()),
+            };
+            let playable = entry.track.is_some();
+            let mut row_button = button(
+                column![text(title).size(14), text(artist).size(12).color(muted),].spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(8)
+            .style(crate::glass::glass_row(
+                accent,
+                if playable { Color::WHITE } else { muted },
+                false,
+            ));
+            if playable {
+                row_button = row_button.on_press(Message::PlayPlaylist(list.id, index));
+            }
+
+            let path = entry.path.clone();
+            row![
+                row_button,
+                button(crate::icons::trash(muted, 15.0))
+                    .on_press(Message::RemovePlaylistItem(list.id, path))
+                    .padding(6)
+                    .style(crate::glass::glass_plain(muted, 6.0)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        });
+
+    column![
+        row![
+            button(text("返回").size(13))
+                .on_press(Message::ClosePlaylist)
+                .padding(6),
+            text(&list.name).size(15).color(accent),
+            iced::widget::space::horizontal(),
+            button(text("播放").size(13))
+                .on_press(Message::PlayPlaylist(list.id, 0))
+                .padding(6),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        scrollable(column(rows).spacing(2).width(Length::Fill)).height(Length::Fill),
+    ]
+    .spacing(12)
+    .height(Length::Fill)
+    .into()
+}
