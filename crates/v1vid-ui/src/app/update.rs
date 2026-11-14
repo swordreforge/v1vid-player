@@ -3,10 +3,10 @@
 use std::time::{Duration, Instant};
 
 use iced::Task;
-use serde_json::json;
 
-use super::{App, BarSide, CreatedPlaylist, DrawerTab, Message, View, save_view};
-use crate::ipc;
+use v1vid_core::api;
+
+use super::{App, BarSide, DrawerTab, Message, View, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
@@ -103,15 +103,13 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::PlaylistNameChanged(name) => state.playlist_name = name,
         Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
         Message::DeletePlaylist(id) => state.delete_playlist(id),
-        Message::RemovePlaylistItem(id, path) => {
-            match ipc::request("playlist.remove_item", json!({ "id": id, "path": path })) {
-                Ok(_) => {
-                    state.open_playlist_summary(id);
-                    state.refresh_playlists();
-                }
-                Err(error) => state.status = format!("remove item: {error}"),
+        Message::RemovePlaylistItem(id, path) => match api::playlist_remove_item(id, &path) {
+            Ok(_) => {
+                state.open_playlist_summary(id);
+                state.refresh_playlists();
             }
-        }
+            Err(error) => state.status = format!("remove item: {error}"),
+        },
         Message::OpenAddPicker => {
             state.add_picker_open = true;
             state.refresh_playlists();
@@ -129,7 +127,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             if name.is_empty() {
                 state.status = "输入歌单名称".into();
             } else {
-                match ipc::get::<CreatedPlaylist>("playlist.create", json!({ "name": name })) {
+                match api::playlist_create(&name) {
                     Ok(_) => {
                         state.drawer_new_open = false;
                         state.drawer_new_name.clear();
@@ -200,21 +198,20 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::SeekCommit => state.commit_seek(),
         Message::Stop => {
-            if let Err(error) = ipc::request("player.stop", json!({})) {
+            if let Err(error) = api::player_stop() {
                 state.status = format!("stop: {error}");
             }
             state.seeking = false;
             state.poll()
         }
         Message::Volume(volume) => {
-            if let Err(error) = ipc::request("player.volume", json!({ "volume": volume })) {
+            if let Err(error) = api::player_volume(volume) {
                 state.status = format!("volume: {error}");
             }
             state.player.volume = volume;
         }
         Message::HardwareVolume(volume) => {
-            if let Err(error) = ipc::request("player.hardware_volume", json!({ "volume": volume }))
-            {
+            if let Err(error) = api::player_hardware_volume(volume) {
                 state.status = format!("hardware volume: {error}");
             }
             state.player.hardware_volume = Some(volume);

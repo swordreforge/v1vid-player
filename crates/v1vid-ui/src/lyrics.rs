@@ -6,12 +6,10 @@ use iced_exwlshell::layershell::application;
 use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, LayerSize, Margin, StartMode};
 use iced_exwlshell::to_exwlshell_message;
-use serde_json::json;
 
+use v1vid_core::api;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LyricsLayer, PlayerState};
-
-use crate::ipc;
 
 pub fn run() -> iced_exwlshell::Result {
     let settings = v1vid_core::config::Config::load();
@@ -93,7 +91,7 @@ fn update(state: &mut Lyrics, message: Message) -> Task<Message> {
 
 impl Lyrics {
     fn poll(&mut self) {
-        let Ok(player) = ipc::get::<PlayerState>("player.state", json!({})) else {
+        let Ok(player) = api::player_state() else {
             return;
         };
 
@@ -103,9 +101,7 @@ impl Lyrics {
 
         if path != self.lyrics_for {
             self.lyrics = match path.as_deref() {
-                Some(path) => ipc::get::<Option<LyricDoc>>("lyrics.get", json!({ "path": path }))
-                    .ok()
-                    .flatten(),
+                Some(path) => api::lyrics_get(path).ok().flatten(),
                 None => None,
             };
             self.lyrics_for = path;
