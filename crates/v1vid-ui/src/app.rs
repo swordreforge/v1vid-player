@@ -2151,6 +2151,22 @@ fn view(state: &App) -> Element<'_, Message> {
         None
     };
 
+    if state.view == View::Library && state.wall_album.is_some() {
+        // An album page is ordinary content: it keeps the usual padding so the
+        // back button and the track list never sit against the window edge or
+        // underneath the floating chrome.
+        let mut content = column![header, state.library_page()];
+        content = content.push(progress).push(controls);
+        if let Some(hardware_controls) = hardware_controls {
+            content = content.push(hardware_controls);
+        }
+
+        return container(content.spacing(12).padding(16))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+
     if state.view == View::Library {
         // The wall fills the window and the chrome floats above it, revealed
         // only while the pointer rests on the top or bottom edge.
