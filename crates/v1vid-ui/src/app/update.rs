@@ -1,0 +1,224 @@
+//! Message routing for the main window.
+
+use std::time::Instant;
+
+use iced::Task;
+use serde_json::json;
+
+use super::{
+    App, BarSide, CreatedPlaylist, DrawerTab, LYRICS_BROWSE_HOLD, Message, View, save_view,
+};
+use crate::ipc;
+
+pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
+    match message {
+        Message::Tick => {
+            if !state.loaded {
+                state.loaded = true;
+                state.refresh();
+                state.poll();
+                return iced::window::latest()
+                    .and_then(iced::window::size)
+                    .map(|size| Message::Resized(size.width));
+            }
+            if state.view == View::Device && state.dac.is_none() {
+                state.refresh_device();
+            }
+            if state
+                .lyrics_browse_at
+                .is_some_and(|at| at.elapsed() >= LYRICS_BROWSE_HOLD)
+            {
+                state.lyrics_browse = 0.0;
+                state.lyrics_browse_at = None;
+            }
+            state.poll();
+            if state.drawer.value() {
+                state.refresh_queue();
+            }
+            return if state.view == View::Library {
+                state.request_thumbs()
+            } else {
+                Task::none()
+            };
+        }
+        Message::Refresh => state.refresh(),
+        Message::SelectView(view) => {
+            state.view = view;
+            save_view(view);
+            if view == View::Device {
+                state.refresh_device();
+            }
+            if view == View::Library {
+                state.wall_tracks_seen = usize::MAX;
+                state.bar_hover = None;
+                return state.request_thumbs();
+            }
+        }
+        Message::OpenAlbum(key) => {
+            state.wall_album = Some(key);
+            state.search_open = false;
+        }
+        Message::CloseAlbum => state.wall_album = None,
+        Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
+        Message::WallPress => {
+            state.wall_dragging = true;
+            state.wall_moved = 0.0;
+            state.wall_press = state.wall_hover;
+        }
+        Message::WallRelease => state.wall_released(),
+        Message::WallWheel(dx, dy) => {
+            state.wall_offset[0] += dx;
+            state.wall_offset[1] += dy;
+        }
+        Message::BarsEnter(side) => state.bar_hover = Some(side),
+        Message::ToggleSearch => {
+            state.search_open = !state.search_open;
+            state.bar_hover = Some(BarSide::Top);
+        }
+        Message::CloseSearch => state.search_open = false,
+        Message::ToggleDrawer => {
+            let opening = !state.drawer.value();
+            state.drawer.go_mut(opening, Instant::now());
+            if opening {
+                state.refresh_queue();
+                state.refresh_playlists();
+            }
+        }
+        Message::CloseDrawer => {
+            state.drawer.go_mut(false, Instant::now());
+        }
+        // Only exists so the frame subscription makes iced redraw the slide.
+        Message::DrawerFrame => {}
+        Message::DrawerTabSelected(tab) => {
+            state.drawer_tab = tab;
+            if tab == DrawerTab::Playlists {
+                state.refresh_playlists();
+            }
+        }
+        Message::JumpQueue(index) => state.jump_queue(index),
+        Message::OpenPlaylist(id) => state.open_playlist_summary(id),
+        Message::ClosePlaylist => state.close_playlist(),
+        Message::PlayPlaylist(id, index) => state.play_playlist(id, index),
+        Message::PlaylistNameChanged(name) => state.playlist_name = name,
+        Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
+        Message::DeletePlaylist(id) => state.delete_playlist(id),
+        Message::RemovePlaylistItem(id, path) => {
+            match ipc::request("playlist.remove_item", json!({ "id": id, "path": path })) {
+                Ok(_) => {
+                    state.open_playlist_summary(id);
+                    state.refresh_playlists();
+                }
+                Err(error) => state.status = format!("remove item: {error}"),
+            }
+        }
+        Message::OpenAddPicker => {
+            state.add_picker_open = true;
+            state.refresh_playlists();
+        }
+        Message::CloseAddPicker => state.add_picker_open = false,
+        Message::AddCurrentTo(id) => state.add_current_to(id),
+        Message::NewListNameChanged(name) => state.new_list_name = name,
+        Message::OpenDrawerNewList => {
+            state.drawer_new_open = true;
+            state.drawer_new_name.clear();
+        }
+        Message::DrawerNewNameChanged(name) => state.drawer_new_name = name,
+        Message::ConfirmDrawerNewList => {
+            let name = state.drawer_new_name.trim().to_string();
+            if name.is_empty() {
+                state.status = "输入歌单名称".into();
+            } else {
+                match ipc::get::<CreatedPlaylist>("playlist.create", json!({ "name": name })) {
+                    Ok(_) => {
+                        state.drawer_new_open = false;
+                        state.drawer_new_name.clear();
+                        state.refresh_playlists();
+                    }
+                    Err(error) => state.status = format!("create playlist: {error}"),
+                }
+            }
+        }
+        Message::CancelDrawerNewList => {
+            state.drawer_new_open = false;
+            state.drawer_new_name.clear();
+        }
+        Message::CreateListAndAddCurrent => state.create_list_and_add_current(),
+        Message::BarsExit(side) => {
+            if state.bar_hover == Some(side) {
+                state.bar_hover = None;
+            }
+        }
+        Message::ThumbReady(key, thumb) => {
+            state.wall_thumbs.insert(key, thumb);
+        }
+        Message::PlayAlbum(key, start) => state.play_album(&key, start),
+        Message::RefreshDevice => state.refresh_device(),
+        Message::DacSet(field, value) => state.set_dac(field, value),
+        Message::BalanceChanged(value) => state.balance_drag = Some(value),
+        Message::BalanceCommit => state.commit_balance(),
+        Message::ToggleAlbum(key) => {
+            if !state.expanded_albums.remove(&key) {
+                state.expanded_albums.insert(key);
+            }
+        }
+        Message::Resized(width) => state.window_width = width,
+        Message::LyricsWheel(delta) => {
+            let lines = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+            };
+            state.lyrics_browse -= lines;
+            state.lyrics_browse_at = Some(Instant::now());
+        }
+        Message::Scan => state.scan(),
+        Message::SearchChanged(query) => state.query = query,
+        Message::Search => {
+            // Jump to the wall with the filter applied, but keep the panel open:
+            // the point of the jump is to refine the query against the results.
+            state.view = View::Library;
+            state.wall_album = None;
+            save_view(View::Library);
+            state.wall_tracks_seen = usize::MAX;
+            return state.request_thumbs();
+        }
+        Message::ClearSearch => state.query.clear(),
+        Message::Select(index) => state.select(index),
+        Message::PlaySelected => state.play_selected(),
+        Message::TogglePause => state.toggle_pause(),
+        Message::Next => state.next(),
+        Message::Previous => state.previous(),
+        Message::CycleLoop => state.cycle_loop(),
+        Message::CycleCrossfade => state.cycle_crossfade(),
+        Message::CycleDsd => state.cycle_dsd(),
+        Message::CycleEq => state.cycle_eq(),
+        Message::CycleReplayGain => state.cycle_replaygain(),
+        Message::CycleCrossfeed => state.cycle_crossfeed(),
+        Message::SeekChanged(position) => {
+            state.seeking = true;
+            state.seek_position = position;
+        }
+        Message::SeekCommit => state.commit_seek(),
+        Message::Stop => {
+            if let Err(error) = ipc::request("player.stop", json!({})) {
+                state.status = format!("stop: {error}");
+            }
+            state.seeking = false;
+            state.poll()
+        }
+        Message::Volume(volume) => {
+            if let Err(error) = ipc::request("player.volume", json!({ "volume": volume })) {
+                state.status = format!("volume: {error}");
+            }
+            state.player.volume = volume;
+        }
+        Message::HardwareVolume(volume) => {
+            if let Err(error) = ipc::request("player.hardware_volume", json!({ "volume": volume }))
+            {
+                state.status = format!("hardware volume: {error}");
+            }
+            state.player.hardware_volume = Some(volume);
+        }
+    }
+
+    Task::none()
+}
