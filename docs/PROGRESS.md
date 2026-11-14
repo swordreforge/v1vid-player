@@ -368,4 +368,4 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
-| 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 351 行，拆出 message/update/theme/services/view；core 外移 queue、mix、scan cover。阶段 1 完成，阶段 2 基本完成 |
+| 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |

@@ -1,12 +1,12 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：进行中（阶段 1 完成；阶段 2 基本完成；阶段 3–5 未开始）
+- 状态：阶段 1 完成；阶段 2 已完成；阶段 3–5 未开始
 - 日期：2026-11-14 创建，2026-11-15 同步进度
 - 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
-- 当前进度提交：`de8eaf3`（消息与歌单 DTO 拆分）
+- 当前进度提交：`cd1cd5e`（订阅拆分，阶段 2 收尾）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文描述职责边界、目标模块结构和迁移顺序。截至 `de8eaf3`，阶段 1 已完成，阶段 2 已拆出视图、主题、消息路由和领域服务；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至 `cd1cd5e`，阶段 1 和阶段 2 已完成；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
 
 ## 0. 执行进展（2026-11-15）
 
@@ -31,16 +31,21 @@
 | `913f7c9` | 播放控制 → `app/services/playback.rs` | 传输动作独立 |
 | `c1422ae` | 曲库动作 → `app/services/library.rs` | 刷新/筛选/专辑播放独立 |
 | `de8eaf3` | `Message`/歌单 DTO → `app/message.rs` | 消息与 DTO 独立 |
+| `f3d7325` | 统一刷新 → `app/services/session.rs` | 轮询与主题刷新独立 |
+| `f71c368` | UI prefs → `app/prefs.rs` | `ui.json` 读写独立 |
+| `b4c9d62` | 格式化 → `app/format.rs` | 模式字符串与 `format_ms` 独立 |
+| `e363bd7` | 共享枚举 → `app/types.rs` | `View`/`BarSide`/`DacField`/`DrawerTab` 独立 |
+| `cd1cd5e` | 订阅 → `app/subscription.rs` | 定时器/窗口事件独立 |
 
 当前行数：
 
 | 文件 | 拆分前 | 当前 |
 |---|---:|---:|
-| `crates/v1vid-ui/src/app.rs` | 3056 | 351 |
+| `crates/v1vid-ui/src/app.rs` | 3056 | 155 |
 | `crates/v1vid-core/src/player.rs` | 3025 | 2838 |
 | `crates/v1vid-core/src/scan.rs` | 607 | 444 |
 
-`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 仍保留 `App` 结构体、`Default`、`run`、`subscription`、`poll`、prefs 和格式化工具，这是阶段 2 的剩余部分。
+`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出，阶段 2 已收尾。
 
 ## 1. 目标与非目标
 
@@ -147,20 +152,25 @@ src/
 
 ### 4.2 `v1vid-ui`
 
-当前实际结构（`de8eaf3`）：
+当前实际结构（`cd1cd5e`）：
 
 ```text
 src/
-  app.rs                # App 字段、Default、run、subscription、poll、prefs、format
+  app.rs                # App 字段、Default、run、模块重导出
   app/
     message.rs          # Message + 歌单 DTO
     update.rs           # 顶层 match，按领域转调
+    subscription.rs     # 定时器、窗口大小、拖动事件
+    prefs.rs            # ui.json 读写、上次页面
+    format.rs           # 模式字符串、format_ms
+    types.rs            # View/BarSide/DacField/DrawerTab
     theme.rs            # ensure_palette、accent/background/muted、frost_layer
     services/
       device.rs         # DAC 读取/写入/平衡
       library.rs        # 刷新、扫描、缩略图、过滤、专辑播放
       playback.rs       # 传输、模式切换、seek
       playlists.rs      # 队列与歌单动作
+      session.rs        # 统一 poll（播放状态/歌词/主题）
     view/
       shell.rs          # 页面组装、顶/底栏、mini-search
       player.rs
@@ -277,26 +287,26 @@ pub fn dac_status() -> Result<DacStatus>;
 - 只发生移动，函数逻辑未变；`pub use`/模块可见性保持调用路径。
 - 每个主题单独提交。
 
-### 阶段 2：拆 `app.rs`（低风险）——基本完成
+### 阶段 2：拆 `app.rs`（低风险）——已完成
 
 已完成：
 
 1. `theme.rs`：`ensure_palette`、`palette`、`frost_layer`、`accent/background/muted/text_color`、`theme`（`29f7372`）。
 2. `library.rs`：专辑分组、墙排序、过滤（`c78042b`，后续筛选移入 `services/library.rs`）。
 3. `view/`：`device`、`player`、`album`、`wall`、`drawer`、`shell`（`45e6430`–`eb245f2`）。
-4. `update.rs`、`message.rs`（`3b5abf8`、`de8eaf3`）。
-5. `services/`：`device`、`playlists`、`playback`、`library`（`1757919`–`c1422ae`）。
+4. `update.rs`、`message.rs`：消息路由与消息/DTO（`3b5abf8`、`de8eaf3`）。
+5. `services/`：`device`、`playlists`、`playback`、`library`、`session`（`1757919`–`f3d7325`）。
+6. `prefs.rs`、`format.rs`、`types.rs`、`subscription.rs`（`f71c368`–`cd1cd5e`）。
 
 剩余：
 
-- `app.rs` 仍保留 `App` 字段与 `Default`、`run`、`subscription`、`poll`、`prefs`、`format` 工具。App 保持根模块是有意为之（见 4.2）。
-- 下一步可把 `poll` 移到 `services/session.rs`，prefs/format 各自独立。
+- 无。`app.rs` 只保留 `App` 字段与 `Default`、`run` 和模块重导出；App 保持根模块是有意为之（见 4.2）。
 
 验收结果：
 
-- `app.rs` 从 3056 行降到 351 行，已低于 400 行目标。
+- `app.rs` 从 3056 行降到 155 行，低于 400 行目标。
 - `Message` 枚举和现有交互不变。
-- 由于未做真实桌面冒烟，视图行为目前由现有 9 个 UI 测试和编译检查兜底；后续应补一次手动冒烟。
+- 由于未做真实桌面冒烟，视图行为目前由现有 9 个 UI 测试和编译检查兜底；阶段 3 前补一次手动冒烟。
 
 ### 阶段 3：类型化 API（中低风险）
 
@@ -392,12 +402,10 @@ cargo build --release
 
 ## 10. 当前进度与下一步
 
-已完成阶段 1 和阶段 2 的主体：`app.rs` 从 3056 行降到 351 行，视图、动作、消息、主题分别独立；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
+阶段 1 和阶段 2 已完成：`app.rs` 从 3056 行降到 155 行，视图、动作、消息、订阅、主题、prefs、格式化分别独立；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
 
 下一步建议：
 
-1. `app/services/session.rs`：把统一刷新入口 `poll` 移出 `app.rs`。
-2. `app/prefs.rs`、`app/format.rs`：拆出 prefs 读写、模式字符串和 `format_ms`。
-3. 阶段 3：类型化 IPC API，替换 UI 中剩余的方法名字符串和本地 DTO。
-4. 补一次 UI 手动冒烟：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
-5. 再评估阶段 4；播放线程拆分必须伴随真实播放回归，不能只依赖单测。
+1. 补一次 UI 手动冒烟：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
+2. 阶段 3：类型化 IPC API，替换 UI 中剩余的方法名字符串和 `app/message.rs` 里的本地 DTO。
+3. 再评估阶段 4；播放线程拆分必须伴随真实播放回归，不能只依赖单测。
