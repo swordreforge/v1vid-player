@@ -1,6 +1,7 @@
 pub mod app;
 mod canvas;
 mod frost;
+mod glass;
 mod icons;
 pub mod ipc;
 pub mod lyrics;

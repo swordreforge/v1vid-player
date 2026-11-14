@@ -1723,16 +1723,7 @@ impl App {
                 .on_press(Message::PlayAlbum(key.to_string(), position))
                 .width(Length::Fill)
                 .clip(true)
-                .style(move |_theme, status| button::Style {
-                    background: matches!(status, button::Status::Hovered)
-                        .then(|| Color { a: 0.12, ..accent }.into()),
-                    text_color: color,
-                    border: Border {
-                        radius: 6.0.into(),
-                        ..Border::default()
-                    },
-                    ..button::Style::default()
-                })
+                .style(crate::glass::glass_plain(accent, 6.0))
                 .into(),
             );
         }
@@ -1976,18 +1967,9 @@ fn choice_row(
         .iter()
         .map(|(name, value)| {
             let selected = current == Some(*value);
-            let mut control =
-                button(text(*name).size(12))
-                    .padding(6)
-                    .style(move |_theme, _status| button::Style {
-                        background: selected.then(|| accent.into()),
-                        text_color: if selected { Color::WHITE } else { muted },
-                        border: Border {
-                            radius: 5.0.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
-                    });
+            let mut control = button(text(*name).size(12))
+                .padding(6)
+                .style(crate::glass::glass_selected(accent, muted, 5.0, selected));
 
             if enabled {
                 control = control.on_press(Message::DacSet(field, *value));
@@ -2190,15 +2172,7 @@ fn tab<'a>(
         .on_press(Message::SelectView(target))
         .padding(8)
         .width(Length::Fixed(88.0))
-        .style(move |_theme, _status| button::Style {
-            background: selected.then(|| accent.into()),
-            text_color: if selected { Color::WHITE } else { muted },
-            border: Border {
-                radius: 6.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
         .into()
 }
 
@@ -2398,22 +2372,43 @@ fn view(state: &App) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let controls = row![
-        button("上一首").on_press(Message::Previous),
+        button("上一首")
+            .on_press(Message::Previous)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         button(if state.player.status == PlaybackStatus::Playing {
             "暂停"
         } else {
             "播放"
         })
-        .on_press(Message::TogglePause),
-        button("停止").on_press(Message::Stop),
-        button("下一首").on_press(Message::Next),
-        button(loop_label(state.player.loop_mode)).on_press(Message::CycleLoop),
-        button(text(crossfade_label(state.player.crossfade_ms))).on_press(Message::CycleCrossfade),
-        button(dsd_label(state.player.dsd_mode)).on_press(Message::CycleDsd),
-        button(eq_label(state.player.eq_enabled)).on_press(Message::CycleEq),
-        button(replaygain_label(state.player.replaygain_mode)).on_press(Message::CycleReplayGain),
-        button(crossfeed_label(state.player.crossfeed)).on_press(Message::CycleCrossfeed),
-        button(text(queue_text).size(13)).on_press(Message::ToggleDrawer),
+        .on_press(Message::TogglePause)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button("停止")
+            .on_press(Message::Stop)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button("下一首")
+            .on_press(Message::Next)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(loop_label(state.player.loop_mode))
+            .on_press(Message::CycleLoop)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(text(crossfade_label(state.player.crossfade_ms)))
+            .on_press(Message::CycleCrossfade)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(dsd_label(state.player.dsd_mode))
+            .on_press(Message::CycleDsd)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(eq_label(state.player.eq_enabled))
+            .on_press(Message::CycleEq)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(replaygain_label(state.player.replaygain_mode))
+            .on_press(Message::CycleReplayGain)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(crossfeed_label(state.player.crossfeed))
+            .on_press(Message::CycleCrossfeed)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(text(queue_text).size(13))
+            .on_press(Message::ToggleDrawer)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         text("PCM 音量").size(13),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .step(0.01_f32)
@@ -2795,15 +2790,7 @@ fn drawer_tab_button<'a>(
     button(text(label).size(14))
         .on_press(Message::DrawerTabSelected(target))
         .padding(8)
-        .style(move |_theme, _status| button::Style {
-            background: selected.then(|| accent.into()),
-            text_color: if selected { Color::WHITE } else { muted },
-            border: Border {
-                radius: 6.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
         .into()
 }
 
@@ -2832,19 +2819,11 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
         .on_press(Message::JumpQueue(index))
         .width(Length::Fill)
         .padding(8)
-        .style(move |_theme, status| button::Style {
-            background: match (is_current, status) {
-                (true, _) => Some(Color { a: 0.18, ..accent }.into()),
-                (_, button::Status::Hovered) => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
-                _ => None,
-            },
-            text_color: state.text_color(),
-            border: Border {
-                radius: 6.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(crate::glass::glass_row(
+            accent,
+            state.text_color(),
+            is_current,
+        ))
         .into()
     });
 
@@ -2944,18 +2923,11 @@ fn playlist_detail<'a>(
             )
             .width(Length::Fill)
             .padding(8)
-            .style(move |_theme, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
-                    _ => None,
-                },
-                text_color: if playable { Color::WHITE } else { muted },
-                border: Border {
-                    radius: 6.0.into(),
-                    ..Border::default()
-                },
-                ..button::Style::default()
-            });
+            .style(crate::glass::glass_row(
+                accent,
+                if playable { Color::WHITE } else { muted },
+                false,
+            ));
             if playable {
                 row_button = row_button.on_press(Message::PlayPlaylist(list.id, index));
             }
@@ -2966,19 +2938,7 @@ fn playlist_detail<'a>(
                 button(crate::icons::trash(muted, 15.0))
                     .on_press(Message::RemovePlaylistItem(list.id, path))
                     .padding(6)
-                    .style(move |_theme, status| button::Style {
-                        background: match status {
-                            button::Status::Hovered => {
-                                Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into())
-                            }
-                            _ => None,
-                        },
-                        border: Border {
-                            radius: 6.0.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
-                    }),
+                    .style(crate::glass::glass_plain(muted, 6.0)),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
