@@ -3,16 +3,21 @@
 //! The buttons sit on top of the frosted cover backdrop, so a translucent fill
 //! with a hairline border reads as glass: the softened artwork shows through the
 //! button instead of being covered by an opaque chip.
+//!
+//! The accent is threaded through every state. An idle button is a near-clear
+//! pane with an accent-tinted edge; hovering and pressing deepen it into the
+//! cover's own colour, so the controls belong to the artwork rather than
+//! floating on it as grey chips.
 
 use iced::widget::button;
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 /// Fill of an idle glass button. Low enough that the backdrop keeps showing.
-const REST_ALPHA: f32 = 0.07;
-/// Fill while the pointer is over the button.
-const HOVER_ALPHA: f32 = 0.16;
+const REST_ALPHA: f32 = 0.06;
+/// Fill while the pointer is over the button: the accent takes over here.
+const HOVER_ALPHA: f32 = 0.22;
 /// Fill while the button is held down.
-const PRESSED_ALPHA: f32 = 0.24;
+const PRESSED_ALPHA: f32 = 0.34;
 /// Fill of a selected button (the active tab, the chosen option), which keeps
 /// the accent instead of white so the state reads at a glance.
 const SELECTED_ALPHA: f32 = 0.30;
@@ -44,30 +49,61 @@ fn sheen(alpha: f32) -> Shadow {
     }
 }
 
-fn alpha_for(status: button::Status) -> f32 {
+/// Fill, border colour and sheen strength of an unselected glass button.
+///
+/// The rest state is white so the pane stays neutral, but both the fill and the
+/// edge pick up the accent as soon as the pointer arrives.
+fn unselected(accent: Color, status: button::Status) -> (Background, Color, f32) {
     match status {
-        button::Status::Active => REST_ALPHA,
-        button::Status::Hovered => HOVER_ALPHA,
-        button::Status::Pressed => PRESSED_ALPHA,
-        button::Status::Disabled => REST_ALPHA * 0.5,
+        button::Status::Hovered => (fill(accent, HOVER_ALPHA), Color { a: 0.45, ..accent }, 0.12),
+        button::Status::Pressed => (
+            fill(accent, PRESSED_ALPHA),
+            Color { a: 0.60, ..accent },
+            0.16,
+        ),
+        button::Status::Disabled => (
+            fill(Color::WHITE, REST_ALPHA * 0.5),
+            Color {
+                a: 0.06,
+                ..Color::WHITE
+            },
+            0.04,
+        ),
+        button::Status::Active => (
+            fill(Color::WHITE, REST_ALPHA),
+            Color { a: 0.22, ..accent },
+            0.06,
+        ),
     }
 }
 
-/// Neutral glass button: translucent white over whatever is behind it.
+fn edge(color: Color, radius: f32) -> Border {
+    Border {
+        radius: radius.into(),
+        color,
+        width: 1.0,
+    }
+}
+
+/// Neutral glass button, tinted with the cover accent on interaction.
 pub fn glass(
-    _accent: Color,
+    accent: Color,
     text: Color,
     radius: f32,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| button::Style {
-        background: Some(fill(Color::WHITE, alpha_for(status))),
-        text_color: match status {
-            button::Status::Disabled => Color { a: 0.55, ..text },
-            _ => text,
-        },
-        border: border(Color::WHITE, radius, 0.12),
-        shadow: sheen(0.06),
-        ..button::Style::default()
+    move |_theme, status| {
+        let (background, edge_color, sheen_alpha) = unselected(accent, status);
+
+        button::Style {
+            background: Some(background),
+            text_color: match status {
+                button::Status::Disabled => Color { a: 0.55, ..text },
+                _ => text,
+            },
+            border: edge(edge_color, radius),
+            shadow: sheen(sheen_alpha),
+            ..button::Style::default()
+        }
     }
 }
 
@@ -88,11 +124,13 @@ pub fn glass_selected(
                 ..button::Style::default()
             }
         } else {
+            let (background, edge_color, sheen_alpha) = unselected(accent, status);
+
             button::Style {
-                background: Some(fill(Color::WHITE, alpha_for(status))),
+                background: Some(background),
                 text_color: text,
-                border: border(Color::WHITE, radius, 0.12),
-                shadow: sheen(0.06),
+                border: edge(edge_color, radius),
+                shadow: sheen(sheen_alpha),
                 ..button::Style::default()
             }
         }
@@ -104,8 +142,8 @@ pub fn glass_selected(
 pub fn glass_plain(accent: Color, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| button::Style {
         background: match status {
-            button::Status::Hovered => Some(fill(Color::WHITE, 0.10)),
-            button::Status::Pressed => Some(fill(accent, 0.18)),
+            button::Status::Hovered => Some(fill(accent, 0.16)),
+            button::Status::Pressed => Some(fill(accent, 0.28)),
             _ => None,
         },
         text_color: accent,
@@ -125,14 +163,14 @@ pub fn glass_row(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| button::Style {
         background: if current {
-            Some(fill(accent, 0.20))
+            Some(fill(accent, 0.24))
         } else {
             match status {
-                button::Status::Hovered => Some(fill(Color::WHITE, 0.08)),
+                button::Status::Hovered => Some(fill(accent, 0.10)),
                 _ => None,
             }
         },
-        text_color: text,
+        text_color: if current { accent } else { text },
         border: Border {
             radius: 6.0.into(),
             ..Border::default()

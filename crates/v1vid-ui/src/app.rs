@@ -2245,12 +2245,14 @@ fn view(state: &App) -> Element<'_, Message> {
 
     let search_button = button(text(search_label).size(14))
         .on_press(Message::ToggleSearch)
-        .padding(8);
+        .padding(8)
+        .style(crate::glass::glass(accent, muted, 6.0));
 
     let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
         button(text("清除筛选").size(13))
             .on_press(Message::ClearSearch)
             .padding(6)
+            .style(crate::glass::glass(accent, muted, 6.0))
             .into()
     });
 
@@ -2290,9 +2292,15 @@ fn view(state: &App) -> Element<'_, Message> {
                     .padding(12),
                 row![
                     text(summary).size(12).color(muted),
-                    button("在曲库中查看").on_press(Message::Search),
-                    button("清除").on_press(Message::ClearSearch),
-                    button("关闭").on_press(Message::CloseSearch),
+                    button("在曲库中查看")
+                        .on_press(Message::Search)
+                        .style(crate::glass::glass_selected(accent, muted, 6.0, true)),
+                    button("清除")
+                        .on_press(Message::ClearSearch)
+                        .style(crate::glass::glass(accent, muted, 6.0)),
+                    button("关闭")
+                        .on_press(Message::CloseSearch)
+                        .style(crate::glass::glass(accent, muted, 6.0)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
