@@ -1,0 +1,525 @@
+//! Top-level page assembly, floating bars and the mini-search overlay.
+
+use iced::widget::{button, column, container, row, slider, stack, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Length};
+
+use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+
+use super::super::{App, BarSide, Message, View, format_ms};
+use super::drawer::{add_picker, with_drawer};
+use crate::library::wall_groups;
+
+/// Top inset on the device page so its first row clears the floating top bar.
+const DEVICE_TOP_INSET: f32 = 68.0;
+
+pub(crate) fn view(state: &App) -> Element<'_, Message> {
+    let accent = state.accent();
+    let muted = state.muted();
+    let filtering = !state.query.trim().is_empty();
+    let search_label = if state.search_open {
+        "关闭搜索".to_string()
+    } else if filtering {
+        format!(
+            "搜索 ({})",
+            state.filtered_groups(wall_groups(&state.tracks)).len()
+        )
+    } else {
+        "搜索".to_string()
+    };
+
+    let search_button = button(text(search_label).size(14))
+        .on_press(Message::ToggleSearch)
+        .padding(8)
+        .style(crate::glass::glass(accent, muted, 6.0));
+
+    let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
+        button(text("清除筛选").size(13))
+            .on_press(Message::ClearSearch)
+            .padding(6)
+            .style(crate::glass::glass(accent, muted, 6.0))
+            .into()
+    });
+
+    let mut header = row![
+        text("v1vid").size(28).color(accent),
+        tab("播放", View::Player, state.view, accent, muted),
+        tab("曲库", View::Library, state.view, accent, muted),
+        tab("设备", View::Device, state.view, accent, muted),
+        search_button,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    if let Some(clear_filter) = clear_filter {
+        header = header.push(clear_filter);
+    }
+
+    header = header.push(text(&state.status).size(12).color(muted));
+
+    // Mini-search: a centered overlay that filters the wall live and hands the
+    // window over to the library on submit, matching how a browser search works.
+    let search: Element<'_, Message> = if state.search_open {
+        let query = state.query.trim().to_lowercase();
+        let matches = state.filtered_groups(wall_groups(&state.tracks)).len();
+
+        let summary = if query.is_empty() {
+            format!("{} 个专辑", matches)
+        } else {
+            format!("{matches} 个匹配专辑")
+        };
+
+        let panel = container(
+            column![
+                text_input("搜索标题 / 艺术家 / 专辑", &state.query)
+                    .on_input(Message::SearchChanged)
+                    .on_submit(Message::Search)
+                    .padding(12),
+                row![
+                    text(summary).size(12).color(muted),
+                    button("在曲库中查看")
+                        .on_press(Message::Search)
+                        .style(crate::glass::glass_selected(accent, muted, 6.0, true)),
+                    button("清除")
+                        .on_press(Message::ClearSearch)
+                        .style(crate::glass::glass(accent, muted, 6.0)),
+                    button("关闭")
+                        .on_press(Message::CloseSearch)
+                        .style(crate::glass::glass(accent, muted, 6.0)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10)
+            .padding(14),
+        )
+        .width(Length::Fixed(460.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.96,
+                ..state.background()
+            })),
+            border: Border {
+                radius: 12.0.into(),
+                color: Color { a: 0.4, ..accent },
+                width: 1.0,
+            },
+            ..container::Style::default()
+        });
+
+        // While the library is shown behind the panel the scrim has to stay
+        // faint, otherwise it hides the very results the jump is about.
+        let scrim = if state.view == View::Library {
+            0.12
+        } else {
+            0.55
+        };
+
+        // Docked under the header instead of dead center, so the middle of the
+        // wall stays readable.
+        iced::widget::stack([
+            container("")
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, scrim))),
+                    ..container::Style::default()
+                })
+                .into(),
+            container(panel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .align_y(Alignment::Start)
+                .padding([84, 0])
+                .into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        iced::widget::space::vertical().height(0).into()
+    };
+
+    let duration = state.player.duration_ms.max(1) as f32;
+    let position = state.display_position();
+    let queue_text = if state.player.queue_len > 0 {
+        format!(
+            "{}/{}",
+            state.player.queue_index + 1,
+            state.player.queue_len
+        )
+    } else {
+        "0/0".to_string()
+    };
+
+    let progress = row![
+        text(format_ms(position as u64)).size(12),
+        slider(0.0..=duration, position, Message::SeekChanged)
+            .on_release(Message::SeekCommit)
+            .step(0.1_f32)
+            .width(Length::Fill),
+        text(format_ms(state.player.duration_ms)).size(12),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let controls = row![
+        button("上一首")
+            .on_press(Message::Previous)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(if state.player.status == PlaybackStatus::Playing {
+            "暂停"
+        } else {
+            "播放"
+        })
+        .on_press(Message::TogglePause)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button("停止")
+            .on_press(Message::Stop)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button("下一首")
+            .on_press(Message::Next)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(loop_label(state.player.loop_mode))
+            .on_press(Message::CycleLoop)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(text(crossfade_label(state.player.crossfade_ms)))
+            .on_press(Message::CycleCrossfade)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(dsd_label(state.player.dsd_mode))
+            .on_press(Message::CycleDsd)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(eq_label(state.player.eq_enabled))
+            .on_press(Message::CycleEq)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(replaygain_label(state.player.replaygain_mode))
+            .on_press(Message::CycleReplayGain)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(crossfeed_label(state.player.crossfeed))
+            .on_press(Message::CycleCrossfeed)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(text(queue_text).size(13))
+            .on_press(Message::ToggleDrawer)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        text("PCM 音量").size(13),
+        slider(0.0..=1.0, state.player.volume, Message::Volume)
+            .step(0.01_f32)
+            .width(160),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let hardware_controls: Option<Element<'_, Message>> = if state.player.native_dsd {
+        Some(match state.player.hardware_volume {
+            Some(volume) => row![
+                text("DSD 硬件音量").size(13),
+                slider(0.0..=1.0, volume, Message::HardwareVolume)
+                    .step(0.01_f32)
+                    .width(160),
+                text(format!("{:.0}%", volume * 100.0)).size(12),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+            None => row![
+                text("DSD 硬件音量").size(13),
+                text("不可用").size(12).color(state.muted()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        })
+    } else {
+        None
+    };
+
+    if state.view == View::Library && state.wall_album.is_some() {
+        // An album page is ordinary content: it keeps the usual padding so the
+        // back button and the track list never sit against the window edge or
+        // underneath the floating chrome.
+        let mut content = column![header, state.library_page()];
+        content = content.push(progress).push(controls);
+        if let Some(hardware_controls) = hardware_controls {
+            content = content.push(hardware_controls);
+        }
+
+        let page = container(content.spacing(12).padding(16))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        return with_drawer(state, page);
+    }
+
+    if state.view == View::Library {
+        // The wall fills the window and the chrome floats above it, revealed
+        // only while the pointer rests on the top or bottom edge.
+        let mut footer = column![progress, controls].spacing(8).padding(16);
+        if let Some(hardware_controls) = hardware_controls {
+            footer = footer.push(hardware_controls);
+        }
+
+        let top = floating_bar(
+            container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+
+        let bottom = floating_bar(
+            footer,
+            state.bar_hover == Some(BarSide::Bottom),
+            BarSide::Bottom,
+            false,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+
+        // `stack` centers its children, so each bar sits in a full-height
+        // column that pins it to its own edge while leaving the middle free.
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+        let bottom_slot = container(bottom)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::End);
+
+        let page = stack([
+            container(state.library_page())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            top_slot.into(),
+            bottom_slot.into(),
+            search,
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+        return with_drawer(state, page);
+    }
+
+    if state.view == View::Player {
+        // The lyric panel fills the window; the chrome floats over it exactly
+        // like the wall's, so both tabs read the same way.
+        let mut footer = column![progress, controls].spacing(8).padding(16);
+        if let Some(hardware_controls) = hardware_controls {
+            footer = footer.push(hardware_controls);
+        }
+
+        let top = floating_bar(
+            header,
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+        let bottom = floating_bar(
+            footer,
+            state.bar_hover == Some(BarSide::Bottom),
+            BarSide::Bottom,
+            false,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+        let bottom_slot = container(bottom)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::End);
+
+        let picker: Element<'_, Message> = if state.add_picker_open {
+            add_picker(state, state.accent(), state.muted())
+        } else {
+            iced::widget::space::horizontal()
+                .width(Length::Fixed(0.0))
+                .into()
+        };
+
+        let mut layers: Vec<Element<'_, Message>> = vec![
+            container(state.now_playing())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        ];
+
+        if let Some(frost) = state.frost_layer() {
+            layers.insert(0, frost);
+        }
+
+        layers.push(top_slot.into());
+        layers.push(bottom_slot.into());
+        layers.push(search);
+        layers.push(picker);
+
+        let page = stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        return with_drawer(state, page);
+    }
+
+    if state.view == View::Device {
+        // The device page is a form rather than full-bleed artwork, so only the
+        // top bar floats. The body keeps a top inset equal to the expanded bar,
+        // otherwise the labels would slide underneath it on hover.
+        let top = floating_bar(
+            container(header).padding(16),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start);
+
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(frost) = state.frost_layer() {
+            layers.push(frost);
+        }
+        layers.push(
+            container(state.device_page())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([DEVICE_TOP_INSET, 16.0])
+                .into(),
+        );
+        layers.push(top_slot.into());
+        layers.push(search);
+
+        let page = stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+
+        return with_drawer(state, page);
+    }
+
+    unreachable!("every view returns above")
+}
+
+fn tab<'a>(
+    label: &'a str,
+    target: View,
+    current: View,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let selected = target == current;
+
+    button(text(label).size(15))
+        .on_press(Message::SelectView(target))
+        .padding(8)
+        .width(Length::Fixed(88.0))
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+        .into()
+}
+
+/// Wraps a bar so it floats over the wall and only appears while hovered.
+///
+/// The hidden bar keeps a thin strip of colour at the edge, which both hints
+/// that something is there and gives the pointer a target to enter.
+fn floating_bar<'a>(
+    content: impl Into<Element<'a, Message>>,
+    shown: bool,
+    side: BarSide,
+    top: bool,
+    panel: Color,
+    accent: Color,
+) -> Element<'a, Message> {
+    let angle = if top { 0.0 } else { std::f32::consts::PI };
+
+    let body: Element<'a, Message> = if shown {
+        container(content.into())
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(
+                    iced::gradient::Linear::new(angle)
+                        .add_stop(0.0, Color::TRANSPARENT)
+                        .add_stop(0.35, panel)
+                        .add_stop(1.0, panel)
+                        .into(),
+                )),
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        // A hairline at the very edge: visible enough to invite a hover, thin
+        // enough not to cover the mosaic.
+        container("")
+            .width(Length::Fill)
+            .height(Length::Fixed(3.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.45, ..accent })),
+                ..container::Style::default()
+            })
+            .into()
+    };
+
+    iced::widget::mouse_area(
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .padding([0, 12]),
+    )
+    .on_enter(Message::BarsEnter(side))
+    .on_exit(Message::BarsExit(side))
+    .into()
+}
+
+fn loop_label(mode: LoopMode) -> &'static str {
+    match mode {
+        LoopMode::Off => "循环: 关",
+        LoopMode::All => "循环: 列表",
+        LoopMode::One => "循环: 单曲",
+    }
+}
+
+fn crossfade_label(crossfade_ms: u64) -> String {
+    match crossfade_ms {
+        0 => "淡化: 关".to_string(),
+        2000 => "淡化: 2s".to_string(),
+        5000 => "淡化: 5s".to_string(),
+        value => format!("淡化: {:.1}s", value as f32 / 1000.0),
+    }
+}
+
+fn dsd_label(mode: DsdMode) -> &'static str {
+    match mode {
+        DsdMode::Auto => "DSD: 自动",
+        DsdMode::Pcm => "DSD: PCM",
+        DsdMode::Native => "DSD: 原生",
+    }
+}
+
+fn eq_label(enabled: bool) -> &'static str {
+    if enabled { "EQ: 开" } else { "EQ: 关" }
+}
+
+fn replaygain_label(mode: ReplayGainMode) -> &'static str {
+    match mode {
+        ReplayGainMode::Off => "RG: 关",
+        ReplayGainMode::Track => "RG: 曲目",
+        ReplayGainMode::Album => "RG: 专辑",
+    }
+}
+
+fn crossfeed_label(mode: CrossfeedMode) -> &'static str {
+    match mode {
+        CrossfeedMode::Off => "CF: 关",
+        CrossfeedMode::Weak => "CF: 弱",
+        CrossfeedMode::Strong => "CF: 强",
+    }
+}

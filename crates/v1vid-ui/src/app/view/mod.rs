@@ -2,6 +2,7 @@ mod album;
 mod device;
 mod drawer;
 mod player;
+mod shell;
 mod wall;
 
-pub(crate) use drawer::{add_picker, with_drawer};
+pub(crate) use shell::view;
