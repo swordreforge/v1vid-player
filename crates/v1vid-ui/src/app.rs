@@ -1,10 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use iced::theme::Palette;
-use iced::widget::{button, column, container, image, row, scrollable, slider, text, text_input};
+use iced::widget::scrollable::AbsoluteOffset;
+use iced::widget::{
+    button, column, container, image, operation, row, scrollable, slider, stack, text, text_input,
+};
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Subscription, Task, Theme,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Size, Subscription, Task,
+    Theme,
 };
 use serde_json::json;
 
@@ -16,6 +21,7 @@ use v1vid_core::model::{
 
 use crate::ipc;
 use crate::palette::{self, CoverPalette};
+use crate::wall;
 
 pub fn run() -> iced::Result {
     iced::application(App::default, update, view)
@@ -56,6 +62,7 @@ fn subscription(state: &App) -> Subscription<Message> {
 pub enum View {
     #[default]
     Player,
+    Library,
     Device,
 }
 
@@ -106,7 +113,7 @@ impl Default for App {
             palette: None,
             palette_for: None,
             theme: None,
-            view: View::default(),
+            view: load_view(),
             dac: None,
             balance_drag: None,
             expanded_albums: HashSet::new(),
@@ -115,6 +122,12 @@ impl Default for App {
             window_width: 1100.0,
             lyrics_browse: 0.0,
             lyrics_browse_at: None,
+            wall_thumbs: HashMap::new(),
+            wall_requested: HashSet::new(),
+            wall_tracks_seen: usize::MAX,
+            wall_album: None,
+            wall_scroll: 0.0,
+            wall_viewport: 900.0,
         }
     }
 }
@@ -142,6 +155,12 @@ pub struct App {
     window_width: f32,
     lyrics_browse: f32,
     lyrics_browse_at: Option<Instant>,
+    wall_thumbs: HashMap<String, Option<PathBuf>>,
+    wall_requested: HashSet<String>,
+    wall_tracks_seen: usize,
+    wall_album: Option<String>,
+    wall_scroll: f32,
+    wall_viewport: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +198,12 @@ pub enum Message {
     CursorMoved(f32),
     Resized(f32),
     LyricsWheel(iced::mouse::ScrollDelta),
+    OpenAlbum(String),
+    CloseAlbum,
+    PlayAlbum(String, usize),
+    WallScrolled(f32, f32, f32),
+    WallRestore,
+    ThumbReady(String, Option<PathBuf>),
 }
 
 fn update(state: &mut App, message: Message) -> Task<Message> {
@@ -202,15 +227,47 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
                 state.lyrics_browse = 0.0;
                 state.lyrics_browse_at = None;
             }
-            state.poll()
+            state.poll();
+            return if state.view == View::Library {
+                state.request_thumbs()
+            } else {
+                Task::none()
+            };
         }
         Message::Refresh => state.refresh(),
         Message::SelectView(view) => {
             state.view = view;
+            save_view(view);
             if view == View::Device {
                 state.refresh_device();
             }
+            if view == View::Library {
+                state.wall_tracks_seen = usize::MAX;
+                return state.request_thumbs();
+            }
         }
+        Message::OpenAlbum(key) => state.wall_album = Some(key),
+        Message::CloseAlbum => {
+            state.wall_album = None;
+            return Task::perform(async {}, |_| Message::WallRestore);
+        }
+        Message::WallRestore => {
+            return operation::scroll_to(
+                wall_scroll_id(),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(state.wall_scroll),
+                },
+            );
+        }
+        Message::WallScrolled(offset, _width, height) => {
+            state.wall_scroll = offset;
+            state.wall_viewport = height;
+        }
+        Message::ThumbReady(key, thumb) => {
+            state.wall_thumbs.insert(key, thumb);
+        }
+        Message::PlayAlbum(key, start) => state.play_album(&key, start),
         Message::RefreshDevice => state.refresh_device(),
         Message::DacSet(field, value) => state.set_dac(field, value),
         Message::BalanceChanged(value) => state.balance_drag = Some(value),
@@ -602,6 +659,85 @@ impl App {
         }
     }
 
+    fn request_thumbs(&mut self) -> Task<Message> {
+        if self.wall_tracks_seen == self.tracks.len() {
+            return Task::none();
+        }
+        self.wall_tracks_seen = self.tracks.len();
+
+        let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+
+        for group in album_groups(&self.tracks) {
+            if self.wall_requested.contains(&group.key) {
+                continue;
+            }
+            self.wall_requested.insert(group.key.clone());
+
+            let mut covers: Vec<String> = Vec::new();
+            for index in &group.indices {
+                if let Some(cover) = self.tracks.get(*index).and_then(|t| t.cover_path.clone())
+                    && !covers.contains(&cover)
+                {
+                    covers.push(cover);
+                }
+            }
+
+            if covers.is_empty() {
+                self.wall_thumbs.insert(group.key, None);
+            } else {
+                pending.push((group.key, covers));
+            }
+        }
+
+        if pending.is_empty() {
+            return Task::none();
+        }
+
+        Task::run(wall::spawn(pending), |(key, thumb)| {
+            Message::ThumbReady(key, thumb)
+        })
+    }
+
+    fn album_tracks(&self, key: &str) -> Vec<&Track> {
+        let mut tracks: Vec<&Track> = album_groups(&self.tracks)
+            .into_iter()
+            .find(|group| group.key == key)
+            .map(|group| {
+                group
+                    .indices
+                    .iter()
+                    .filter_map(|index| self.tracks.get(*index))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        tracks.sort_by_key(|track| (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0)));
+        tracks
+    }
+
+    fn play_album(&mut self, key: &str, start: usize) {
+        let paths: Vec<String> = self
+            .album_tracks(key)
+            .iter()
+            .map(|track| track.path.clone())
+            .collect();
+
+        if paths.is_empty() {
+            return;
+        }
+
+        match ipc::request(
+            "player.play_queue",
+            json!({ "paths": paths, "index": start.min(paths.len() - 1) }),
+        ) {
+            Ok(_) => {
+                self.seeking = false;
+                self.poll();
+            }
+            Err(error) => self.status = format!("play: {error}"),
+        }
+    }
+
     fn playing_album(&self) -> Option<String> {
         let track = self.player.track.as_ref()?;
 
@@ -804,6 +940,310 @@ impl App {
         };
 
         column![header, lyrics_panel].spacing(16).into()
+    }
+
+    fn library_page(&self) -> Element<'_, Message> {
+        match &self.wall_album {
+            Some(key) => self.album_page(key),
+            None => self.wall_page(),
+        }
+    }
+
+    fn wall_page(&self) -> Element<'_, Message> {
+        // `responsive` hands over the exact space the wall gets after padding
+        // and the scrollbar, which a window size guess cannot reproduce.
+        iced::widget::responsive(move |size| self.wall_canvas(size.width)).into()
+    }
+
+    fn wall_canvas(&self, available: f32) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let playing = self.playing_album();
+
+        let mut groups = album_groups(&self.tracks);
+        // Biggest albums first so the large tiles anchor the top of the wall.
+        groups.sort_by(|left, right| {
+            right
+                .indices
+                .len()
+                .cmp(&left.indices.len())
+                .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
+        });
+
+        let width = (available - WALL_SCROLLBAR).max(320.0);
+        let counts: Vec<usize> = groups.iter().map(|group| group.indices.len()).collect();
+        let (placements, total) = wall::pack(&counts, width);
+
+        let top = self.wall_scroll - WALL_OVERSCAN;
+        let bottom = self.wall_scroll + self.wall_viewport + WALL_OVERSCAN;
+
+        let mut tiles: Vec<Element<'_, Message>> = Vec::new();
+
+        for (group, placement) in groups.iter().zip(&placements) {
+            if placement.y + placement.height < top || placement.y > bottom {
+                continue;
+            }
+
+            let is_playing = playing.as_deref() == Some(group.key.as_str());
+            let thumb = self
+                .wall_thumbs
+                .get(&group.key)
+                .and_then(|thumb| thumb.clone());
+
+            let tile = self.tile(group, placement, thumb, is_playing, accent, muted);
+
+            tiles.push(
+                iced::widget::pin(tile)
+                    .x(placement.x)
+                    .y(placement.y)
+                    .width(Length::Fixed(width))
+                    .height(Length::Fixed(total))
+                    .into(),
+            );
+        }
+
+        let canvas = stack(tiles)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(total.max(1.0)));
+
+        scrollable(canvas)
+            .id(wall_scroll_id())
+            .on_scroll(|viewport| {
+                let bounds = viewport.bounds();
+                Message::WallScrolled(viewport.absolute_offset().y, bounds.width, bounds.height)
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn tile(
+        &self,
+        group: &AlbumGroup,
+        placement: &wall::Placement,
+        thumb: Option<PathBuf>,
+        is_playing: bool,
+        accent: Color,
+        muted: Color,
+    ) -> Element<'_, Message> {
+        let size = Size::new(placement.width, placement.height);
+        let tall = placement.height >= placement.width * 1.2 || placement.width > 420.0;
+        let title_size = if placement.width >= 360.0 {
+            22
+        } else if tall {
+            19
+        } else {
+            16
+        };
+
+        let backdrop: Element<'_, Message> = match thumb {
+            Some(path) => image(image::Handle::from_path(path))
+                .width(Length::Fixed(size.width))
+                .height(Length::Fixed(size.height))
+                .content_fit(ContentFit::Cover)
+                .border_radius(8.0)
+                .into(),
+            None => container(
+                text(
+                    group
+                        .album
+                        .chars()
+                        .next()
+                        .map(String::from)
+                        .unwrap_or_default(),
+                )
+                .size(48)
+                .color(Color { a: 0.5, ..accent }),
+            )
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+            .center_x(Length::Fixed(size.width))
+            .center_y(Length::Fixed(size.height))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.18, ..accent })),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into(),
+        };
+
+        let scrim = container("")
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(
+                    iced::gradient::Linear::new(std::f32::consts::PI)
+                        .add_stop(0.0, Color::TRANSPARENT)
+                        .add_stop(0.45, Color::TRANSPARENT)
+                        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.78))
+                        .into(),
+                )),
+                border: Border {
+                    radius: 8.0.into(),
+                    color: if is_playing {
+                        accent
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if is_playing { 3.0 } else { 0.0 },
+                },
+                ..container::Style::default()
+            });
+
+        let artist_line = if group.artist.is_empty() {
+            String::new()
+        } else {
+            group.artist.clone()
+        };
+
+        let caption = container(
+            column![
+                text(group.album.clone())
+                    .size(title_size)
+                    .color(Color::WHITE),
+                text(artist_line)
+                    .size(12)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
+            ]
+            .spacing(2),
+        )
+        .padding(10)
+        .width(Length::Fixed(size.width))
+        .height(Length::Fixed(size.height))
+        .align_y(Alignment::End);
+
+        let badge = container(
+            text(format!("{}", group.indices.len()))
+                .size(12)
+                .color(Color::WHITE),
+        )
+        .padding([2, 7])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(if is_playing {
+                accent
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.55)
+            })),
+            border: Border {
+                radius: 10.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+        let badge_layer = container(badge)
+            .padding(8)
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height));
+
+        let _ = muted;
+
+        iced::widget::mouse_area(stack![backdrop, scrim, caption, badge_layer])
+            .on_press(Message::OpenAlbum(group.key.clone()))
+            .on_double_click(Message::PlayAlbum(group.key.clone(), 0))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    }
+
+    fn album_page(&self, key: &str) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+        let tracks = self.album_tracks(key);
+
+        let cover = tracks
+            .iter()
+            .find_map(|track| track.cover_path.clone())
+            .map(|path| {
+                image(image::Handle::from_path(path))
+                    .width(Length::Fixed(260.0))
+                    .height(Length::Fixed(260.0))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(8.0)
+            });
+
+        let artist = tracks
+            .first()
+            .map(|track| track_artist(track))
+            .unwrap_or_default();
+        let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
+        let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
+
+        let mut head = column![
+            text(key.to_string()).size(26).color(accent),
+            text(format!(
+                "{artist}  ·  {} 首  ·  {}",
+                tracks.len(),
+                format_ms(total_ms)
+            ))
+            .size(13)
+            .color(muted),
+            button(text("播放全部").size(14))
+                .on_press(Message::PlayAlbum(key.to_string(), 0))
+                .padding([6, 14]),
+        ]
+        .spacing(10);
+
+        if let Some(cover) = cover {
+            head = column![cover, head].spacing(14);
+        }
+
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        for (position, track) in tracks.iter().enumerate() {
+            let is_playing = playing_path == Some(track.path.as_str());
+            let color = if is_playing { accent } else { text_color };
+
+            rows.push(
+                button(
+                    row![
+                        text(format!("{:>2}", position + 1))
+                            .size(13)
+                            .color(muted)
+                            .width(Length::Fixed(28.0)),
+                        text(track.title.clone())
+                            .size(15)
+                            .color(color)
+                            .width(Length::Fill)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                        text(format_ms(track.duration_ms)).size(13).color(muted),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::PlayAlbum(key.to_string(), position))
+                .width(Length::Fill)
+                .clip(true)
+                .style(move |_theme, status| button::Style {
+                    background: matches!(status, button::Status::Hovered)
+                        .then(|| Color { a: 0.12, ..accent }.into()),
+                    text_color: color,
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into(),
+            );
+        }
+
+        let back = button(text("← 返回曲库").size(14))
+            .on_press(Message::CloseAlbum)
+            .padding([6, 12]);
+
+        row![
+            container(column![back, head].spacing(16))
+                .width(Length::Fixed(300.0))
+                .padding(8),
+            scrollable(column(rows).spacing(2).padding([0, 12]))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .spacing(16)
+        .into()
     }
 
     fn device_page(&self) -> Element<'_, Message> {
@@ -1147,21 +1587,56 @@ const SPLIT_MAX: f32 = 0.75;
 /// Outer padding of the player window, needed to map the cursor to a ratio.
 const WINDOW_PADDING: f32 = 16.0;
 const DIVIDER_WIDTH: f32 = 12.0;
+/// Space reserved for the wall's scrollbar so tiles never sit under it.
+const WALL_SCROLLBAR: f32 = 14.0;
+/// Extra pixels above and below the viewport that still get tiles built.
+const WALL_OVERSCAN: f32 = 300.0;
 
-fn load_split_ratio() -> f32 {
+fn wall_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("v1vid-wall")
+}
+
+fn read_prefs() -> serde_json::Value {
     std::fs::read_to_string(v1vid_core::paths::ui_path())
         .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| value.get("split_ratio")?.as_f64())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+fn write_prefs(prefs: &serde_json::Value) {
+    let _ = std::fs::write(v1vid_core::paths::ui_path(), prefs.to_string());
+}
+
+fn load_split_ratio() -> f32 {
+    read_prefs()
+        .get("split_ratio")
+        .and_then(|value| value.as_f64())
         .map(|ratio| (ratio as f32).clamp(SPLIT_MIN, SPLIT_MAX))
         .unwrap_or(SPLIT_DEFAULT)
 }
 
 fn save_split_ratio(ratio: f32) {
-    let _ = std::fs::write(
-        v1vid_core::paths::ui_path(),
-        json!({ "split_ratio": ratio }).to_string(),
-    );
+    let mut prefs = read_prefs();
+    prefs["split_ratio"] = json!(ratio);
+    write_prefs(&prefs);
+}
+
+fn load_view() -> View {
+    match read_prefs().get("view").and_then(|value| value.as_str()) {
+        Some("library") => View::Library,
+        Some("device") => View::Device,
+        _ => View::Player,
+    }
+}
+
+fn save_view(view: View) {
+    let mut prefs = read_prefs();
+    prefs["view"] = json!(match view {
+        View::Player => "player",
+        View::Library => "library",
+        View::Device => "device",
+    });
+    write_prefs(&prefs);
 }
 
 fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
@@ -1228,6 +1703,7 @@ fn view(state: &App) -> Element<'_, Message> {
     let header = row![
         text("v1vid").size(28).color(accent),
         tab("播放", View::Player, state.view, accent, muted),
+        tab("曲库", View::Library, state.view, accent, muted),
         tab("设备", View::Device, state.view, accent, muted),
         text(&state.status).size(12).color(muted),
     ]
@@ -1455,6 +1931,13 @@ fn view(state: &App) -> Element<'_, Message> {
     let content = match state.view {
         View::Player => {
             let mut content = column![header, search, body, progress, controls];
+            if let Some(hardware_controls) = hardware_controls {
+                content = content.push(hardware_controls);
+            }
+            content
+        }
+        View::Library => {
+            let mut content = column![header, state.library_page(), progress, controls];
             if let Some(hardware_controls) = hardware_controls {
                 content = content.push(hardware_controls);
             }

@@ -2,6 +2,7 @@ pub mod app;
 pub mod ipc;
 pub mod lyrics;
 mod palette;
+mod wall;
 
 pub fn run_ui() -> iced::Result {
     app::run()
