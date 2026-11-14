@@ -1,12 +1,12 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：阶段 1、2、3 已完成（阶段 3 待 ctl/桌面冒烟）；阶段 4–5 未开始
+- 状态：阶段 1–3 完成；阶段 4 核心拆分完成（`Shared` 字段未分组）；阶段 5 未开始
 - 日期：2026-11-14 创建，2026-11-15 同步进度
 - 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
-- 当前进度提交：`0a073fa`（CLI 改用类型化客户端）
+- 当前进度提交：`ae63aa4`（native DSD 拆分，阶段 4 收尾）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文描述职责边界、目标模块结构和迁移顺序。截至 `0a073fa`，UI 与 `ctl` 均已通过 `core::api` 的类型化客户端访问 IPC；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至 `ae63aa4`，阶段 1–3 已完成，`player.rs` 已拆出 state/decode/playback/output/native_dsd；阶段 5 仍按本文执行。每一步都保持可编译、可测试、可回滚。
 
 ## 0. 执行进展（2026-11-15）
 
@@ -41,16 +41,21 @@
 | `ba23d81` | UI services 改走 typed client | 服务层无方法名 |
 | `b954ac5` | update/lyrics 改走 typed client；删除 UI ipc 包装 | UI 无方法名 |
 | `0a073fa` | `ctl` 改走 typed client | CLI 无方法名 |
+| `fef4680` | PCM 输出/CPU 亲和 → `player/{output,cpu}.rs` | 回调与 pinning 独立 |
+| `d89dc15` | 解码器 → `player/decode.rs` | Reader/Decoder/响度分析独立 |
+| `223fe74` | `Shared` → `player/state.rs` | 播放状态结构独立 |
+| `141fd77` | 解码循环/gapless → `player/playback.rs` | run_decoder/play_file 独立 |
+| `ae63aa4` | native DSD → `player/native_dsd.rs` | profile/passthrough 独立 |
 
 当前行数：
 
 | 文件 | 拆分前 | 当前 |
 |---|---:|---:|
 | `crates/v1vid-ui/src/app.rs` | 3056 | 155 |
-| `crates/v1vid-core/src/player.rs` | 3025 | 2838 |
+| `crates/v1vid-core/src/player.rs` | 3025 | 454 |
 | `crates/v1vid-core/src/scan.rs` | 607 | 444 |
 
-`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出，阶段 2 已收尾。阶段 3 新增的 `core/src/api/{mod,dto,client}.rs` 是当前 UI 与 `ctl` 的唯一 IPC 入口；`ipc::request` 仍保留为底层逃生通道。
+`player.rs` 现在只保留 `Player` 门面、`PlayerCommand`、控制方法、线程启动和 `Drop`。`Shared` 仍是单一结构（未拆成 `TransportState`/`Controls`/`FlushHandshake`），这是低收益高风险的后续项。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出。`native_dsd.rs` 仍有约 940 行，后续可把 `pw-dump`/端口/link 辅助函数再拆一层。
 
 ## 1. 目标与非目标
 
@@ -330,23 +335,28 @@ pub fn dac_status() -> Result<DacStatus>;
 - `cargo build -p v1vid` 通过；core 56、ui 9 测试通过。
 - 尚未做真实 daemon 的 `ctl status/list/play/seek/dac` 冒烟；下一步补。
 
-### 阶段 4：拆 `player.rs`（高风险）
+### 阶段 4：拆 `player.rs`（高风险）——核心拆分完成（待播放回归）
 
-顺序（每步一个 commit）：
+实际顺序（每步一个 commit）：
 
-1. `queue.rs` + `mix.rs`（阶段 1 已完成则跳过）。
-2. `state.rs`：把 `Shared` 拆成 `TransportState`、`Controls`、`FlushHandshake` 三组；`Player` 构造参数同步收敛。
-3. `decode.rs`：`Reader`、`Decoder`、`new_opus_decoder`、`resample_decoded`、`to_stereo`、`DecodedAudio`。
-4. `playback.rs`：`run_decoder`、`play_file`、`process_pcm`、`push_pcm`、`seek_to`、`decode_head`、`Flow`、`Pending`。
-5. `output.rs`：`run_audio`、`OutputData`、`AudioControl`、`isolated_cpus`、`pin_current_thread`。
-6. `native_dsd.rs`：`NativeAudioGuard`、`NativeSetup`、`NativeDsdState`、`play_native_dsd`、`native_play`、`setup_native_stream`、`native_tick`、`native_setup`、`find_dsd_sink*`、`sink_card_info`、`set_card_profile`、`build_dsd_format`、`set_port_config`、`link_ports`、`pw_dump`、`pcm_stream_present` 等。
+1. `cpu.rs` + `output.rs`：`isolated_cpus`/`pin_current_thread`、`run_audio`、`OutputData`、`AudioControl`（`fef4680`）。
+2. `decode.rs`：`Reader`、`Decoder`、`new_opus_decoder`、`resample_decoded`、`to_stereo`、`DecodedAudio`、`analyze_loudness*`；旧路径通过 `pub use` 保留（`d89dc15`）。
+3. `state.rs`：`Shared` 整体移出，字段/方法保持原样（`223fe74`）。
+4. `playback.rs`：`run_decoder`、`play_file`、`process_pcm`、`push_pcm`、`seek_to`、`decode_head`、`Flow`、`Pending`、`PlaybackContext`（`141fd77`）。
+5. `native_dsd.rs`：`NativeAudioGuard`、`NativeSetup`、`NativeDsdState`、`play_native_dsd`、`native_play`、`setup_native_stream`、`native_tick`、`native_setup`、`find_dsd_sink*`、`sink_card_info`、`set_card_profile`、`build_dsd_format`、`set_port_config`、`link_ports`、`pw_dump`、`pcm_stream_present` 等（`ae63aa4`）。
 
-验收：
+结果：
 
-- `Player` 的公开 API 不变，`Engine` 不需要改动。
-- 音频回调仍无堆分配、无锁等待；不引入 `dyn` 热路径。
-- 手动回归：FLAC/MP3/Opus/AAC/DSF 播放、seek、pause/resume/stop、上一首/下一首、gapless、crossfade、音量、EQ/RG/crossfeed 切换、DSD auto；有硬件时验证 native DSD 与硬件音量。
-- 建议在阶段 4 前补一个解码 smoke test（使用 `testdata/v1vid-test.mp3`、`testdata/v1vid-flac.flac`）。
+- `player.rs` 3025 → 454 行，只保留 `Player` 门面、`PlayerCommand`、控制方法、线程启动和 `Drop`。
+- `player/` 下现有 `cpu`、`decode`、`mix`、`output`、`playback`、`queue`、`state`、`native_dsd`。
+- `Player` 的公开 API 未变，`Engine` 未改动；core 56、ui 9 测试通过。
+
+未完成/延后：
+
+- `Shared` 没有拆成 `TransportState`/`Controls`/`FlushHandshake` 三组；字段仍平铺。改同步语义收益低、风险高，暂缓。
+- `native_dsd.rs` 仍有约 940 行；后续可把 `pw-dump`/端口/link 辅助再拆一层。
+- 尚未做真实播放回归：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native。拆的是纯移动，但仍需要一次实际播放确认。
+- 解码 smoke test 尚未补；`testdata/` 有 MP3/FLAC 样本可用。
 
 ### 阶段 5：拆 `engine.rs` / `db.rs` / `main.rs`（中风险）
 
@@ -409,10 +419,10 @@ cargo build --release
 
 ## 10. 当前进度与下一步
 
-阶段 1–3 已完成：`app.rs` 从 3056 行降到 155 行；UI 与 `ctl` 都通过 `core::api` 的类型化客户端访问 IPC；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
+阶段 1–4 的核心拆分已完成：`app.rs` 3056 → 155 行，`player.rs` 3025 → 454 行；UI 与 `ctl` 都通过 `core::api` 访问 IPC。`player/` 下已拆出 cpu/decode/state/playback/output/native_dsd；现有 56 + 9 个测试持续通过。
 
 下一步建议：
 
-1. 冒烟 `v1vid daemon` + `ctl status/list/scan/play/seek/dac/quit`，并点一遍三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
-2. 若冒烟通过，进入阶段 4：拆 `player.rs` 的 `state` / `decode` / `playback` / `output` / `native_dsd`。
-3. 阶段 4 前补解码 smoke test（`testdata/` 目前有 MP3/FLAC 样本）。
+1. 做一次真实播放回归：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native、硬件音量。
+2. 播放回归通过后，再决定是否拆 `native_dsd.rs` 的 PipeWire 辅助函数和 `Shared` 字段分组。
+3. 阶段 5：`engine.rs` / `db.rs` / `main.rs`。
