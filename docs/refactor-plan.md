@@ -1,11 +1,46 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：提案（未执行）
-- 日期：2026-11-14
-- 基线提交：`e407917`（文档同步提交；代码基线 `5cf8e9a`）
+- 状态：进行中（阶段 1 完成；阶段 2 基本完成；阶段 3–5 未开始）
+- 日期：2026-11-14 创建，2026-11-15 同步进度
+- 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
+- 当前进度提交：`de8eaf3`（消息与歌单 DTO 拆分）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文只描述职责边界、目标模块结构和迁移顺序，不代表已经实施。执行时每一步都必须保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至 `de8eaf3`，阶段 1 已完成，阶段 2 已拆出视图、主题、消息路由和领域服务；后续阶段仍按本文执行。每一步都保持可编译、可测试、可回滚。
+
+## 0. 执行进展（2026-11-15）
+
+已提交的纯移动/拆分：
+
+| 提交 | 内容 | 结果 |
+|---|---|---|
+| `9b2350e` | `QueueState` → `player/queue.rs` | 队列状态与测试独立 |
+| `7a7b2a8` | 混音/ring 辅助 → `player/mix.rs` | 淡化与阻塞推入独立 |
+| `c78042b` | 专辑分组 → `ui/library.rs` | `app.rs` 减少约 96 行 |
+| `230c736` | 封面提取 → `scan/cover.rs` | `scan.rs` 607 → 444 行 |
+| `29f7372` | 取色/毛玻璃 → `app/theme.rs` | 主题状态独立 |
+| `45e6430` | 设备页 → `app/view/device.rs` | 展示与动作开始分离 |
+| `1fa509e` | 播放页 → `app/view/player.rs` | 歌词面板独立 |
+| `0bdbda7` | 曲库入口/专辑页 → `app/view/album.rs` | 专辑视图独立 |
+| `2c645be` | 封面墙 → `app/view/wall.rs` | 墙布局/交互独立 |
+| `84c4656` | 队列抽屉 → `app/view/drawer.rs` | 抽屉与歌单界面独立 |
+| `3b5abf8` | 消息路由 → `app/update.rs` | 顶层 `match` 独立 |
+| `eb245f2` | 窗口外壳 → `app/view/shell.rs` | 顶/底栏、搜索、页面组装独立 |
+| `1757919` | 设备动作 → `app/services/device.rs` | DAC 动作独立 |
+| `f91bd21` | 队列/歌单动作 → `app/services/playlists.rs` | 歌单动作独立 |
+| `913f7c9` | 播放控制 → `app/services/playback.rs` | 传输动作独立 |
+| `c1422ae` | 曲库动作 → `app/services/library.rs` | 刷新/筛选/专辑播放独立 |
+| `de8eaf3` | `Message`/歌单 DTO → `app/message.rs` | 消息与 DTO 独立 |
+
+当前行数：
+
+| 文件 | 拆分前 | 当前 |
+|---|---:|---:|
+| `crates/v1vid-ui/src/app.rs` | 3056 | 351 |
+| `crates/v1vid-core/src/player.rs` | 3025 | 2838 |
+| `crates/v1vid-core/src/scan.rs` | 607 | 444 |
+
+`player.rs` 只完成了阶段 1 的队列/混音外移；解码、输出、native DSD 仍在其中，等待阶段 4。`app.rs` 仍保留 `App` 结构体、`Default`、`run`、`subscription`、`poll`、prefs 和格式化工具，这是阶段 2 的剩余部分。
 
 ## 1. 目标与非目标
 
@@ -25,7 +60,9 @@
 - 不改变数据库 schema（除非另有迁移任务）。
 - 不追求把所有文件压到相同的行数。
 
-## 2. 当前耦合诊断
+## 2. 拆分前耦合诊断
+
+> 以下行数是方案创建时（`5cf8e9a`）的快照，用于说明问题来源；当前行数见第 0 节。
 
 | 文件 | 行数 | 现有职责 | 耦合表现 |
 |---|---:|---|---|
@@ -110,28 +147,36 @@ src/
 
 ### 4.2 `v1vid-ui`
 
+当前实际结构（`de8eaf3`）：
+
 ```text
 src/
+  app.rs                # App 字段、Default、run、subscription、poll、prefs、format
   app/
-    mod.rs              # App 字段、Default、run、subscription
-    message.rs          # Message
+    message.rs          # Message + 歌单 DTO
     update.rs           # 顶层 match，按领域转调
-    shell.rs            # header/footer/floating_bar/search
     theme.rs            # ensure_palette、accent/background/muted、frost_layer
+    services/
+      device.rs         # DAC 读取/写入/平衡
+      library.rs        # 刷新、扫描、缩略图、过滤、专辑播放
+      playback.rs       # 传输、模式切换、seek
+      playlists.rs      # 队列与歌单动作
     view/
+      shell.rs          # 页面组装、顶/底栏、mini-search
       player.rs
-      library.rs
+      wall.rs
       album.rs
       device.rs
       drawer.rs
-  library.rs            # AlbumGroup、album_groups、wall_groups、filter
-  widgets/              # canvas/frost/glass/palette/icons
+  library.rs            # AlbumGroup、album_groups、wall_groups、wrap
+  widgets/              # canvas/frost/glass/palette/icons/wall
 ```
 
 说明：
 
-- `App` 定义在 `app/mod.rs`，子模块通过 `impl App` 添加方法。Rust 子模块可以访问父模块的私有字段，不需要把字段改成 `pub`。
-- `Message` 暂不拆分，避免一次性改动所有事件匹配；后续如有必要再按领域分组。
+- `App` 定义在 `app.rs`（模块根），子模块通过 `impl App` 添加方法。子模块可以访问父模块的私有字段，不需要把字段改成 `pub`。如果以后把 `App` 移到 `app/state.rs`，它就成了兄弟模块，字段需要批量改成 `pub(crate)`；当前不做。
+- `Message` 和歌单 DTO 已移到 `app/message.rs`，`app.rs` 通过 `pub(crate) use` 重导出以保持现有导入路径。
+- `view/*` 只负责渲染与布局；`services/*` 负责 IPC 调用和状态变更；`update.rs` 只做消息路由。
 - 专辑分组和墙排序属于展示逻辑，放在 UI 的 `library.rs`，不下沉到 core。
 
 ### 4.3 `v1vid` 二进制
@@ -212,37 +257,46 @@ pub fn dac_status() -> Result<DacStatus>;
 
 ## 6. 分阶段计划
 
-### 阶段 1：纯逻辑外移（低风险）
+### 阶段 1：纯逻辑外移（低风险）——已完成（部分项延后）
 
-范围：
+已完成：
 
-- `QueueState`（`player.rs` 约 759–847 行）→ `player/queue.rs`。
-- `crossfade_mix`、`pending_frames`、`push_blocking` → `player/mix.rs`。
-- `analyze_loudness`、`analyze_loudness_blocks` → `analysis.rs`（通过 `pub use` 保持旧路径可用）。
-- `AlbumGroup`、`album_groups`、`track_artist`、`wall_groups`、`wrap` → `ui/library.rs`。
-- `scan.rs` 的封面函数 → `scan/cover.rs`；标签/DSF 读取 → `scan/read.rs`。
+- `QueueState` → `player/queue.rs`（`9b2350e`）。
+- `crossfade_mix`、`pending_frames`、`push_blocking` → `player/mix.rs`（`7a7b2a8`）。
+- `AlbumGroup`、`album_groups`、`track_artist`、`wall_groups`、`wrap` → `ui/library.rs`（`c78042b`）。
+- `scan.rs` 的封面函数与 sidecar 测试 → `scan/cover.rs`（`230c736`）。
 
-验收：
+延后：
 
-- `cargo test -p v1vid-core`（56）与 `cargo test -p v1vid-ui`（9）通过。
-- 只发生移动，不改变函数逻辑；必要时用 `pub use` 保持 import 路径。
-- 单个 commit 只移动一个主题。
+- `analyze_loudness` / `analyze_loudness_blocks`：依赖 `player::Reader`（解码器内部类型），直接移到 `analysis.rs` 会形成反向依赖。等阶段 4 拆出 `player/decode.rs` 后再移。
+- `scan/read.rs`：标签和 DSF 读取仍留在 `scan.rs`，留待后续按需拆分。
 
-### 阶段 2：拆 `app.rs`（低风险）
+验收结果：
 
-顺序：
+- `cargo test -p v1vid-core`（56）与 `cargo test -p v1vid-ui`（9）持续通过。
+- 只发生移动，函数逻辑未变；`pub use`/模块可见性保持调用路径。
+- 每个主题单独提交。
 
-1. 抽出 `theme.rs`：`ensure_palette`、`palette`、`frost_layer`、`accent/background/muted/text_color`、`theme`。
-2. 抽出 `library.rs`：专辑分组、墙排序、过滤。
-3. 抽出 `view/`：`now_playing`、`wall_*`、`tile`、`album_page`、`device_page`、`drawer_*`、`add_picker`、`queue_list`、`playlist_*`、`floating_bar`、`tab`、`info_row`。
-4. 抽出 `update.rs`、`message.rs`、`shell.rs`。
-5. `app/mod.rs` 只保留 `App` 字段、`Default`、`run`、`subscription` 和顶层 `view()` 分发。
+### 阶段 2：拆 `app.rs`（低风险）——基本完成
 
-验收：
+已完成：
 
-- `app/mod.rs` 目标 < 400 行；没有单文件 > 800 行。
+1. `theme.rs`：`ensure_palette`、`palette`、`frost_layer`、`accent/background/muted/text_color`、`theme`（`29f7372`）。
+2. `library.rs`：专辑分组、墙排序、过滤（`c78042b`，后续筛选移入 `services/library.rs`）。
+3. `view/`：`device`、`player`、`album`、`wall`、`drawer`、`shell`（`45e6430`–`eb245f2`）。
+4. `update.rs`、`message.rs`（`3b5abf8`、`de8eaf3`）。
+5. `services/`：`device`、`playlists`、`playback`、`library`（`1757919`–`c1422ae`）。
+
+剩余：
+
+- `app.rs` 仍保留 `App` 字段与 `Default`、`run`、`subscription`、`poll`、`prefs`、`format` 工具。App 保持根模块是有意为之（见 4.2）。
+- 下一步可把 `poll` 移到 `services/session.rs`，prefs/format 各自独立。
+
+验收结果：
+
+- `app.rs` 从 3056 行降到 351 行，已低于 400 行目标。
 - `Message` 枚举和现有交互不变。
-- 手动冒烟：三页切换、墙拖动/滚轮/环绕、专辑页、搜索、抽屉、歌单操作、设备页刷新。
+- 由于未做真实桌面冒烟，视图行为目前由现有 9 个 UI 测试和编译检查兜底；后续应补一次手动冒烟。
 
 ### 阶段 3：类型化 API（中低风险）
 
@@ -333,15 +387,17 @@ cargo build --release
 1. UI 轮询是否合并为一次批量请求（`player.state` + `player.queue` + `lyrics.get`）？这会改变 IPC 形状，需要在阶段 3 前决定。
 2. `Shared` 拆成三组结构后，是否值得把控制参数也收进一个 `Controls` 原子组，还是保持独立原子字段？
 3. 是否为 `output` 引入 `AudioOutput` trait 以便无 PipeWire 测试？当前建议：暂不引入，先补纯逻辑测试。
-4. 专辑分组是否未来需要 core 侧复用（例如 MPRIS 或 CLI 列表）？当前建议：留在 UI；出现第二个调用方再下沉。
+4. 专辑分组是否未来需要 core 侧复用（例如 MPRIS 或 CLI 列表）？当前结论：留在 UI；出现第二个调用方再下沉。（已在 `ui/library.rs` 实现）
 5. 阶段 4 是否需要 `testdata` 增加 Opus/AAC/DSF 样本，以覆盖解码分支？
 
-## 10. 建议起点
+## 10. 当前进度与下一步
 
-先执行阶段 1 + 2：
+已完成阶段 1 和阶段 2 的主体：`app.rs` 从 3056 行降到 351 行，视图、动作、消息、主题分别独立；core 的队列、混音、封面提取也已外移。现有 56 + 9 个测试持续通过。
 
-- 不触碰音频线程和 IPC 协议，风险最低。
-- 先把 `app.rs` 从 3056 行降到可维护规模，后续阶段 3 的替换面更清晰。
-- 阶段 1 的纯移动可以立即用现有 56 + 9 个测试兜底。
+下一步建议：
 
-阶段 3 完成后再评估阶段 4；播放线程的拆分必须伴随真实播放回归，不能只依赖单测。
+1. `app/services/session.rs`：把统一刷新入口 `poll` 移出 `app.rs`。
+2. `app/prefs.rs`、`app/format.rs`：拆出 prefs 读写、模式字符串和 `format_ms`。
+3. 阶段 3：类型化 IPC API，替换 UI 中剩余的方法名字符串和本地 DTO。
+4. 补一次 UI 手动冒烟：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
+5. 再评估阶段 4；播放线程拆分必须伴随真实播放回归，不能只依赖单测。
