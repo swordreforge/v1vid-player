@@ -423,6 +423,15 @@ impl Engine {
                 self.db.set_playlist_items(id, &paths)?;
                 Ok(json!({ "ok": true, "id": id, "count": paths.len() }))
             }
+            "playlist.add_item" => {
+                let id = playlist_id(&params)?;
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing track path".into()))?;
+                self.db.append_playlist_item(id, path)?;
+                Ok(json!({ "ok": true, "id": id }))
+            }
             "playlist.set_items" => {
                 let id = playlist_id(&params)?;
                 let paths = string_array(&params, "paths");

@@ -152,6 +152,8 @@ impl Default for App {
             open_playlist: None,
             open_playlist_entries: Vec::new(),
             playlist_name: String::new(),
+            add_picker_open: false,
+            new_list_name: String::new(),
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
@@ -196,6 +198,8 @@ pub struct App {
     open_playlist: Option<PlaylistSummary>,
     open_playlist_entries: Vec<PlaylistEntry>,
     playlist_name: String,
+    add_picker_open: bool,
+    new_list_name: String,
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
@@ -213,6 +217,11 @@ pub struct PlaylistSummary {
     pub id: i64,
     pub name: String,
     pub count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CreatedPlaylist {
+    id: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,6 +283,11 @@ pub enum Message {
     PlaylistNameChanged(String),
     SaveQueueAsPlaylist,
     DeletePlaylist(i64),
+    OpenAddPicker,
+    CloseAddPicker,
+    AddCurrentTo(i64),
+    NewListNameChanged(String),
+    CreateListAndAddCurrent,
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
 }
@@ -370,6 +384,14 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::PlaylistNameChanged(name) => state.playlist_name = name,
         Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
         Message::DeletePlaylist(id) => state.delete_playlist(id),
+        Message::OpenAddPicker => {
+            state.add_picker_open = true;
+            state.refresh_playlists();
+        }
+        Message::CloseAddPicker => state.add_picker_open = false,
+        Message::AddCurrentTo(id) => state.add_current_to(id),
+        Message::NewListNameChanged(name) => state.new_list_name = name,
+        Message::CreateListAndAddCurrent => state.create_list_and_add_current(),
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
@@ -863,6 +885,37 @@ impl App {
         }
     }
 
+    fn add_current_to(&mut self, id: i64) {
+        let Some(path) = self.player.track.as_ref().map(|track| track.path.clone()) else {
+            self.status = "没有正在播放的歌曲".into();
+            return;
+        };
+
+        match ipc::request("playlist.add_item", json!({ "id": id, "path": path })) {
+            Ok(_) => {
+                self.add_picker_open = false;
+                self.refresh_playlists();
+            }
+            Err(error) => self.status = format!("add to playlist: {error}"),
+        }
+    }
+
+    fn create_list_and_add_current(&mut self) {
+        let name = self.new_list_name.trim().to_string();
+        if name.is_empty() {
+            self.status = "输入歌单名称".into();
+            return;
+        }
+
+        match ipc::get::<CreatedPlaylist>("playlist.create", json!({ "name": name })) {
+            Ok(CreatedPlaylist { id }) => {
+                self.new_list_name.clear();
+                self.add_current_to(id);
+            }
+            Err(error) => self.status = format!("create playlist: {error}"),
+        }
+    }
+
     fn close_playlist(&mut self) {
         self.open_playlist = None;
         self.open_playlist_entries.clear();
@@ -1051,6 +1104,14 @@ impl App {
         .spacing(6)
         .width(Length::Fill)
         .align_x(Alignment::Center);
+
+        let add_button = button(text("＋ 加入歌单").size(13))
+            .on_press(Message::OpenAddPicker)
+            .padding(6);
+        header = column![header, add_button]
+            .spacing(8)
+            .width(Length::Fill)
+            .align_x(Alignment::Center);
 
         if let Some(cover) = cover {
             header = column![
@@ -2380,6 +2441,14 @@ fn view(state: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(Alignment::End);
 
+        let picker: Element<'_, Message> = if state.add_picker_open {
+            add_picker(state, state.accent(), state.muted())
+        } else {
+            iced::widget::space::horizontal()
+                .width(Length::Fixed(0.0))
+                .into()
+        };
+
         let page = stack([
             container(state.now_playing())
                 .width(Length::Fill)
@@ -2388,6 +2457,7 @@ fn view(state: &App) -> Element<'_, Message> {
             top_slot.into(),
             bottom_slot.into(),
             search,
+            picker,
         ])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2410,6 +2480,66 @@ fn view(state: &App) -> Element<'_, Message> {
 /// Width of the queue drawer. Fixed so the slide distance does not depend on
 /// the window size.
 const DRAWER_WIDTH: f32 = 340.0;
+
+/// Centered picker for adding the current song to a playlist. Lists every
+/// playlist, and creates a new one from the input at the bottom.
+fn add_picker<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
+    let rows = state.playlists.iter().map(|list| {
+        button(
+            row![
+                text(&list.name).size(14).width(Length::Fill),
+                text(format!("{} 首", list.count)).size(12).color(muted),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::AddCurrentTo(list.id))
+        .width(Length::Fill)
+        .padding(8)
+        .into()
+    });
+
+    let panel = column![
+        row![
+            text("加入歌单").size(16).color(accent),
+            iced::widget::space::horizontal(),
+            button(text("关闭").size(13))
+                .on_press(Message::CloseAddPicker)
+                .padding(6),
+        ]
+        .align_y(Alignment::Center),
+        scrollable(column(rows).spacing(4).width(Length::Fill)).height(Length::Fixed(280.0)),
+        row![
+            text_input("新建歌单名称", &state.new_list_name)
+                .on_input(Message::NewListNameChanged)
+                .on_submit(Message::CreateListAndAddCurrent)
+                .padding(8),
+            button(text("新建并加入").size(13))
+                .on_press(Message::CreateListAndAddCurrent)
+                .padding(8),
+        ]
+        .spacing(8),
+    ]
+    .spacing(12)
+    .padding(18)
+    .width(Length::Fixed(360.0));
+
+    let card = container(panel).style(move |_| container::Style {
+        background: Some(Background::Color(state.background())),
+        border: Border {
+            radius: 10.0.into(),
+            color: Color { a: 0.4, ..accent },
+            width: 1.0,
+        },
+        ..container::Style::default()
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
 
 /// Lays the drawer over a page: a scrim that fades in, plus the panel sliding
 /// in from the right edge. Both are driven by the same animation.

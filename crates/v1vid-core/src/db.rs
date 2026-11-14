@@ -109,6 +109,7 @@ impl Db {
             conn: Mutex::new(conn),
         };
         db.migrate()?;
+        db.seed_default_playlist()?;
         Ok(db)
     }
 
@@ -120,6 +121,19 @@ impl Db {
 
     fn migrate(&self) -> Result<()> {
         let conn = self.lock()?;
+
+        // An earlier build created playlist_items with track_path/sort_order and
+        // no path/position columns. Nothing reads that layout, so rebuild it.
+        let has_legacy_items = {
+            let mut stmt = conn.prepare("PRAGMA table_info(playlist_items)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .any(|name| name == "track_path")
+        };
+        if has_legacy_items {
+            conn.execute("DROP TABLE playlist_items", [])?;
+        }
+
         conn.execute_batch(SCHEMA)?;
 
         let has_cover_path = {
@@ -300,6 +314,18 @@ impl Db {
         Ok(value)
     }
 
+    /// Creates the built-in "我的喜欢" list the first time the database is
+    /// opened. A marker in `settings` keeps it from coming back after the user
+    /// deletes it.
+    fn seed_default_playlist(&self) -> Result<()> {
+        const MARKER: &str = "playlists.seeded_favorites";
+        if self.get_setting(MARKER)?.is_some() {
+            return Ok(());
+        }
+        self.create_playlist("我的喜欢")?;
+        self.set_setting(MARKER, "1")
+    }
+
     pub fn create_playlist(&self, name: &str) -> Result<i64> {
         let conn = self.lock()?;
         conn.execute("INSERT INTO playlists (name) VALUES (?1)", [name])?;
@@ -338,6 +364,18 @@ impl Db {
         let conn = self.lock()?;
         let removed = conn.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
         Ok(removed > 0)
+    }
+
+    /// Appends one path to the end of a playlist. The same path may appear
+    /// more than once, since a song can belong in several positions.
+    pub fn append_playlist_item(&self, id: i64, path: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO playlist_items (playlist_id, position, path)
+             VALUES (?1, (SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1), ?2)",
+            params![id, path],
+        )?;
+        Ok(())
     }
 
     /// Replaces every item of a playlist in one transaction, so a crash can
@@ -530,10 +568,85 @@ mod tests {
         assert!(db.playlist_items(drop).unwrap().is_empty());
         assert_eq!(db.playlist_items(keep).unwrap().len(), 1);
 
+        let kept: Vec<(String, usize)> = db
+            .list_playlists()
+            .unwrap()
+            .into_iter()
+            .filter(|(id, _, _)| *id == keep || *id == drop)
+            .map(|(_, name, count)| (name, count))
+            .collect();
+        assert_eq!(kept, [("保留".to_string(), 1)]);
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn favorites_is_seeded_once_and_stays_deleted() {
+        let (db, file) = open_temp("favorites");
+        let names: Vec<String> = db
+            .list_playlists()
+            .unwrap()
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect();
+        assert_eq!(names, ["我的喜欢"]);
+
+        let id = db.list_playlists().unwrap()[0].0;
+        db.delete_playlist(id).unwrap();
+        drop(db);
+
+        let reopened = Db::open(&file).unwrap();
+        assert!(reopened.list_playlists().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn legacy_playlist_items_table_is_rebuilt_on_open() {
+        let path = std::env::temp_dir().join(format!("v1vid-db-legacy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE playlists (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+                     created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+                 CREATE TABLE playlist_items (playlist_id INTEGER NOT NULL,
+                     track_path TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (playlist_id, track_path));",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        let id = db.create_playlist("新").unwrap();
+        db.append_playlist_item(id, "/music/a.flac").unwrap();
+
         let lists = db.list_playlists().unwrap();
-        assert_eq!(lists.len(), 1);
-        assert_eq!(lists[0].1, "保留");
-        assert_eq!(lists[0].2, 1);
+        assert!(
+            lists
+                .iter()
+                .any(|(list_id, name, count)| { *list_id == id && name == "新" && *count == 1 })
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn append_keeps_duplicates_and_order() {
+        let (db, file) = open_temp("append");
+        db.upsert_track(&sample_track("/music/a.flac")).unwrap();
+        let id = db.create_playlist("夜路").unwrap();
+
+        db.append_playlist_item(id, "/music/a.flac").unwrap();
+        db.append_playlist_item(id, "/music/a.flac").unwrap();
+
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/a.flac", "/music/a.flac"]);
 
         let _ = std::fs::remove_file(file);
     }
