@@ -7,7 +7,7 @@ use lofty::config::{ParseOptions, ParsingMode};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::Db;
@@ -20,7 +20,7 @@ mod cover;
 
 use cover::{cover_extension, embedded_cover, magic_extension, save_cover, sidecar_cover};
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanReport {
     pub scanned: u64,
     pub indexed: u64,

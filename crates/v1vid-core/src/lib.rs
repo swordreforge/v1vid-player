@@ -1,5 +1,6 @@
 pub mod aac;
 pub mod analysis;
+pub mod api;
 pub mod config;
 pub mod crossfeed;
 pub mod dac;

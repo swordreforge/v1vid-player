@@ -1,0 +1,163 @@
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::dto::{CreatedPlaylist, PlaylistEntry, PlaylistSummary};
+use crate::dac::DacStatus;
+use crate::error::{Error, Result};
+use crate::ipc;
+use crate::lyrics::LyricDoc;
+use crate::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
+use crate::scan::ScanReport;
+
+fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
+    let value = ipc::request(method, params)?;
+    serde_json::from_value(value).map_err(Error::from)
+}
+
+fn send(method: &str, params: Value) -> Result<()> {
+    ipc::request(method, params)?;
+    Ok(())
+}
+
+// Session / playback state.
+
+pub fn player_state() -> Result<PlayerState> {
+    get("player.state", json!({}))
+}
+
+pub fn player_queue() -> Result<Vec<Track>> {
+    get("player.queue", json!({}))
+}
+
+pub fn lyrics_get(path: &str) -> Result<Option<LyricDoc>> {
+    get("lyrics.get", json!({ "path": path }))
+}
+
+// Transport.
+
+pub fn player_play_queue(paths: &[String], index: usize) -> Result<()> {
+    send(
+        "player.play_queue",
+        json!({ "paths": paths, "index": index }),
+    )
+}
+
+pub fn player_jump(index: usize) -> Result<()> {
+    send("player.jump", json!({ "index": index }))
+}
+
+pub fn player_next() -> Result<()> {
+    send("player.next", json!({}))
+}
+
+pub fn player_previous() -> Result<()> {
+    send("player.previous", json!({}))
+}
+
+pub fn player_pause() -> Result<()> {
+    send("player.pause", json!({}))
+}
+
+pub fn player_resume() -> Result<()> {
+    send("player.resume", json!({}))
+}
+
+pub fn player_stop() -> Result<()> {
+    send("player.stop", json!({}))
+}
+
+pub fn player_seek(position_ms: u64) -> Result<()> {
+    send("player.seek", json!({ "position_ms": position_ms }))
+}
+
+pub fn player_volume(volume: f32) -> Result<()> {
+    send("player.volume", json!({ "volume": volume }))
+}
+
+pub fn player_hardware_volume(volume: f32) -> Result<()> {
+    send("player.hardware_volume", json!({ "volume": volume }))
+}
+
+// Playback options.
+
+pub fn player_loop(mode: LoopMode) -> Result<()> {
+    send("player.loop", json!({ "mode": mode.as_str() }))
+}
+
+pub fn player_crossfade(crossfade_ms: u64) -> Result<()> {
+    send("player.crossfade", json!({ "crossfade_ms": crossfade_ms }))
+}
+
+pub fn player_dsd(mode: DsdMode) -> Result<()> {
+    send("player.dsd", json!({ "mode": mode.as_str() }))
+}
+
+pub fn player_eq(enabled: bool) -> Result<()> {
+    send("player.eq", json!({ "enabled": enabled }))
+}
+
+pub fn player_replaygain(mode: ReplayGainMode) -> Result<()> {
+    send("player.replaygain", json!({ "mode": mode.as_str() }))
+}
+
+pub fn player_crossfeed(mode: CrossfeedMode) -> Result<()> {
+    send("player.crossfeed", json!({ "mode": mode.as_str() }))
+}
+
+// Library.
+
+pub fn library_list() -> Result<Vec<Track>> {
+    get("library.list", json!({}))
+}
+
+pub fn library_scan() -> Result<ScanReport> {
+    get("library.scan", json!({}))
+}
+
+// Playlists.
+
+pub fn playlist_list() -> Result<Vec<PlaylistSummary>> {
+    get("playlist.list", json!({}))
+}
+
+pub fn playlist_get(id: i64) -> Result<Vec<PlaylistEntry>> {
+    get("playlist.get", json!({ "id": id }))
+}
+
+pub fn playlist_create(name: &str) -> Result<CreatedPlaylist> {
+    get("playlist.create", json!({ "name": name }))
+}
+
+pub fn playlist_add_item(id: i64, path: &str) -> Result<()> {
+    send("playlist.add_item", json!({ "id": id, "path": path }))
+}
+
+pub fn playlist_remove_item(id: i64, path: &str) -> Result<()> {
+    send("playlist.remove_item", json!({ "id": id, "path": path }))
+}
+
+pub fn playlist_save_queue(name: &str) -> Result<()> {
+    send("playlist.save_queue", json!({ "name": name }))
+}
+
+pub fn playlist_play(id: i64, index: usize) -> Result<()> {
+    send("playlist.play", json!({ "id": id, "index": index }))
+}
+
+pub fn playlist_delete(id: i64) -> Result<()> {
+    send("playlist.delete", json!({ "id": id }))
+}
+
+// Device.
+
+pub fn dac_status() -> Result<DacStatus> {
+    get("dac.status", json!({}))
+}
+
+pub fn dac_set(field: &str, value: u8) -> Result<DacStatus> {
+    get("dac.set", json!({ "field": field, "value": value }))
+}
+
+pub fn dac_balance(left: u8, right: u8) -> Result<DacStatus> {
+    get("dac.balance", json!({ "left": left, "right": right }))
+}

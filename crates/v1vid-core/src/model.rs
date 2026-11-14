@@ -65,6 +65,14 @@ pub enum ReplayGainMode {
 }
 
 impl ReplayGainMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplayGainMode::Off => "off",
+            ReplayGainMode::Track => "track",
+            ReplayGainMode::Album => "album",
+        }
+    }
+
     pub fn as_u8(self) -> u8 {
         match self {
             ReplayGainMode::Off => 0,
@@ -92,6 +100,14 @@ pub enum CrossfeedMode {
 }
 
 impl CrossfeedMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrossfeedMode::Off => "off",
+            CrossfeedMode::Weak => "weak",
+            CrossfeedMode::Strong => "strong",
+        }
+    }
+
     pub fn as_u8(self) -> u8 {
         match self {
             CrossfeedMode::Off => 0,
@@ -145,6 +161,14 @@ pub enum DsdMode {
 }
 
 impl DsdMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DsdMode::Auto => "auto",
+            DsdMode::Pcm => "pcm",
+            DsdMode::Native => "native",
+        }
+    }
+
     pub fn as_u8(self) -> u8 {
         match self {
             DsdMode::Auto => 0,
@@ -163,6 +187,14 @@ impl DsdMode {
 }
 
 impl LoopMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoopMode::Off => "off",
+            LoopMode::All => "all",
+            LoopMode::One => "one",
+        }
+    }
+
     pub fn as_u8(self) -> u8 {
         match self {
             LoopMode::Off => 0,
