@@ -981,7 +981,10 @@ impl App {
         let playing = self.playing_album();
 
         let groups = wall_groups(&self.tracks);
-        let counts: Vec<usize> = groups.iter().map(|group| group.indices.len()).collect();
+        let counts: Vec<(String, usize)> = groups
+            .iter()
+            .map(|group| (group.key.clone(), group.indices.len()))
+            .collect();
         let (placements, total) = wall::pack(&counts, width);
 
         // Each axis repeats with a period, so panning never reaches an edge.
@@ -1114,7 +1117,10 @@ impl App {
     fn wall_tile_at(&self, x: f32, y: f32) -> Option<String> {
         let (width, height) = (self.wall_size[0], self.wall_size[1]);
         let groups = wall_groups(&self.tracks);
-        let counts: Vec<usize> = groups.iter().map(|group| group.indices.len()).collect();
+        let counts: Vec<(String, usize)> = groups
+            .iter()
+            .map(|group| (group.key.clone(), group.indices.len()))
+            .collect();
         let (placements, total) = wall::pack(&counts, width);
 
         let period_x = width.max(1.0);

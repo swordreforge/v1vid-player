@@ -8,9 +8,7 @@ const THUMB_SIZE: u32 = 480;
 const THUMB_WORKERS: usize = 4;
 const MAX_CANDIDATES: usize = 3;
 
-pub const GAP: f32 = 8.0;
-const MIN_TILE: f32 = 190.0;
-
+#[derive(Debug, Clone, Copy)]
 pub struct Placement {
     pub x: f32,
     pub y: f32,
@@ -85,56 +83,201 @@ pub fn spawn(
     receiver
 }
 
-fn shape(count: usize, columns: usize) -> (usize, f32) {
-    match count {
-        12.. => (columns.min(3), 1.5),
-        6.. => (columns.min(2), 2.0),
-        3.. => (1, 1.5),
-        _ => (1, 1.0),
+/// Weight of one album: track counts are compressed so a single huge
+/// soundtrack cannot take over the whole wall.
+fn weight(count: usize) -> f32 {
+    (count.max(1) as f32).sqrt()
+}
+
+/// Deterministic jitter in `-1..1` derived from the album name.
+///
+/// The wall keeps its character without reshuffling between runs, which a real
+/// random source would do on every rescan.
+fn jitter(key: &str) -> f32 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    ((hash >> 11) as f32 / (1u64 << 53) as f32) * 2.0 - 1.0
+}
+
+/// Splits `items` into two halves whose weights are as close as possible.
+fn bisect(items: &[(String, usize)]) -> usize {
+    let total: f32 = items.iter().map(|(_, count)| weight(*count)).sum();
+    let mut running = 0.0;
+
+    for (index, (_, count)) in items.iter().enumerate() {
+        running += weight(*count);
+        if running >= total / 2.0 {
+            return (index + 1).min(items.len() - 1).max(1);
+        }
+    }
+
+    1
+}
+
+/// Assigns `items` to `rect` with weighted recursive bisection.
+///
+/// Every split divides the rectangle along its longer side, so the pieces tile
+/// the parent exactly: the wall has no gaps by construction. The cut position
+/// follows the weight ratio and is kept away from the edges, which stops the
+/// layout from degenerating into slivers.
+fn divide(
+    items: &[(String, usize)],
+    rect: (f32, f32, f32, f32),
+    out: &mut Vec<(String, Placement)>,
+) {
+    let (x, y, width, height) = rect;
+
+    if items.len() == 1 {
+        out.push((
+            items[0].0.clone(),
+            Placement {
+                x,
+                y,
+                width,
+                height,
+            },
+        ));
+        return;
+    }
+
+    if items.is_empty() || width < 1.0 || height < 1.0 {
+        return;
+    }
+
+    let middle = bisect(items);
+    let (left, right) = items.split_at(middle);
+
+    let left_weight: f32 = left.iter().map(|(_, count)| weight(*count)).sum();
+    let right_weight: f32 = right.iter().map(|(_, count)| weight(*count)).sum();
+    let ratio = left_weight / (left_weight + right_weight).max(f32::EPSILON);
+
+    // Wobble the cut a little so the mosaic is not strictly proportional.
+    let wobble = (jitter(&left[0].0) + jitter(&right[0].0)) * 0.04;
+    let ratio = (ratio + wobble).clamp(0.28, 0.72);
+
+    if width >= height {
+        let split = width * ratio;
+        divide(left, (x, y, split, height), out);
+        divide(right, (x + split, y, width - split, height), out);
+    } else {
+        let split = height * ratio;
+        divide(left, (x, y, width, split), out);
+        divide(right, (x, y + split, width, height - split), out);
     }
 }
 
-/// Packs albums into a skyline layout and returns every tile's position and
-/// the total height.
+/// Lays albums out over `width` and returns their positions with the total
+/// height.
 ///
-/// The result depends only on the order and sizes of the albums, so the wall
-/// stays put between frames and rescans.
-pub fn pack(counts: &[usize], width: f32) -> (Vec<Placement>, f32) {
-    let columns = (((width + GAP) / (MIN_TILE + GAP)).floor() as usize).clamp(2, 10);
-    let unit = (width - GAP * (columns as f32 - 1.0)) / columns as f32;
+/// The result depends only on the album order and counts, so the wall stays put
+/// between frames and rescans.
+pub fn pack(counts: &[(String, usize)], width: f32) -> (Vec<Placement>, f32) {
+    let total_weight: f32 = counts.iter().map(|(_, count)| weight(*count)).sum();
+    if total_weight <= 0.0 || width < 1.0 {
+        return (Vec::new(), 0.0);
+    }
 
-    let mut heights = vec![0.0_f32; columns];
-    let mut placements = Vec::with_capacity(counts.len());
+    // A mosaic with more albums needs more rows, otherwise every tile ends up
+    // squeezed into a sliver. Target roughly one square tile per album, biased
+    // toward a landscape block.
+    let area = counts.len() as f32 * (width / 4.6).powi(2);
+    let height = (area / width).max(width * 0.5).max(320.0);
 
-    for &count in counts {
-        let (span, rows) = shape(count, columns);
-        let tile_width = span as f32 * unit + (span as f32 - 1.0) * GAP;
-        let tile_height = rows * unit + (rows - 1.0) * GAP;
+    let mut placed: Vec<(String, Placement)> = Vec::with_capacity(counts.len());
+    divide(counts, (0.0, 0.0, width, height), &mut placed);
 
-        let mut best = (0_usize, f32::MAX, f32::MAX);
-        for start in 0..=columns - span {
-            let slice = &heights[start..start + span];
-            let top = slice.iter().copied().fold(0.0_f32, f32::max);
-            let waste: f32 = slice.iter().map(|height| top - height).sum();
+    // Restore album order so callers can pair placements with their groups.
+    let mut order: Vec<Placement> = Vec::with_capacity(counts.len());
+    for (key, _) in counts {
+        let position = placed
+            .iter()
+            .position(|(placed_key, _)| placed_key == key)
+            .unwrap_or(0);
+        order.push(placed.swap_remove(position).1);
+    }
 
-            if top < best.1 - 0.5 || ((top - best.1).abs() <= 0.5 && waste < best.2) {
-                best = (start, top, waste);
-            }
-        }
+    (order, height)
+}
 
-        let (start, top, _) = best;
-        placements.push(Placement {
-            x: start as f32 * (unit + GAP),
-            y: top,
-            width: tile_width,
-            height: tile_height,
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        for height in &mut heights[start..start + span] {
-            *height = top + tile_height + GAP;
+    fn albums(counts: &[usize]) -> Vec<(String, usize)> {
+        counts
+            .iter()
+            .enumerate()
+            .map(|(index, count)| (format!("album-{index}"), *count))
+            .collect()
+    }
+
+    #[test]
+    fn tiles_cover_the_area_without_gaps() {
+        let counts = albums(&[1, 12, 3, 40, 1, 2, 7, 5, 1, 9, 2, 3]);
+        let (placed, total) = pack(&counts, 1000.0);
+
+        assert_eq!(placed.len(), counts.len());
+
+        let area: f32 = placed.iter().map(|p| p.width * p.height).sum();
+        assert!(
+            (area - 1000.0 * total).abs() < 1.0,
+            "area {area} != {total}"
+        );
+
+        // Nothing sticks out of the mosaic.
+        for placement in &placed {
+            assert!(placement.x >= -0.01 && placement.y >= -0.01);
+            assert!(placement.x + placement.width <= 1000.01);
+            assert!(placement.y + placement.height <= total + 0.01);
         }
     }
 
-    let total = heights.iter().copied().fold(0.0_f32, f32::max) - GAP;
-    (placements, total.max(0.0))
+    #[test]
+    fn tiles_do_not_overlap() {
+        let counts = albums(&[4, 9, 1, 33, 2, 6]);
+        let (placed, _) = pack(&counts, 800.0);
+
+        for (index, left) in placed.iter().enumerate() {
+            for right in placed.iter().skip(index + 1) {
+                let overlap_x =
+                    (left.x + left.width).min(right.x + right.width) - left.x.max(right.x);
+                let overlap_y =
+                    (left.y + left.height).min(right.y + right.height) - left.y.max(right.y);
+
+                assert!(
+                    overlap_x <= 0.01 || overlap_y <= 0.01,
+                    "overlap between {left:?} and {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn layout_is_stable_for_the_same_input() {
+        let counts = albums(&[3, 1, 8, 2, 12]);
+        assert_eq!(pack(&counts, 900.0).0.len(), pack(&counts, 900.0).0.len());
+
+        let first = pack(&counts, 900.0).0;
+        let second = pack(&counts, 900.0).0;
+        for (left, right) in first.iter().zip(&second) {
+            assert!((left.x - right.x).abs() < f32::EPSILON);
+            assert!((left.y - right.y).abs() < f32::EPSILON);
+            assert!((left.width - right.width).abs() < f32::EPSILON);
+            assert!((left.height - right.height).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn big_albums_get_more_room_than_singles() {
+        let counts = albums(&[40, 1, 1, 1]);
+        let (placed, _) = pack(&counts, 1000.0);
+        let biggest = placed[0].width * placed[0].height;
+        let smallest = placed[1].width * placed[1].height;
+
+        assert!(biggest > smallest * 2.0, "{biggest} vs {smallest}");
+    }
 }
