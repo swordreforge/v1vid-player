@@ -1,0 +1,63 @@
+# Memory
+
+## Project Overview
+`v1vid` is a local, lyrics-first music player for Wayland (target compositor: niri),
+written in Rust. See @README.md for the feature overview and @Cargo.toml for the
+workspace and profiles. Detailed design notes and history live in @docs/PROGRESS.md.
+
+The workspace has three crates:
+
+- `crates/v1vid-core` — engine: config, SQLite library/playlists, scanner/tags/covers,
+  LRC, decoding, DSP, PipeWire output, IPC, supervisor.
+- `crates/v1vid-ui` — iced 0.14 main window (cover wall, queue drawer, device page,
+  palette/frost/glass widgets) and the `iced_exwlshell` lyrics overlay.
+- `crates/v1vid` — one binary with `daemon` / `ui` / `lyrics` / `ctl` roles.
+
+## Architecture Notes
+
+- **Process model**: the daemon owns the engine and tray and supervises `ui`/`lyrics`
+  children from `state.json`. UI/lyrics are separate processes that talk to the daemon
+  over IPC; only the daemon registers the tray icon.
+- **IPC**: newline-delimited JSON over `$XDG_RUNTIME_DIR/v1vid/control.sock`. All
+  methods are routed through `Engine::dispatch` in `crates/v1vid-core/src/engine.rs`;
+  `frontend.set` is handled in `crates/v1vid/src/main.rs` because it mutates supervisor
+  state. When adding a method, update the `ctl` mapping in `main.rs` if it should be
+  reachable from the CLI.
+- **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ, ReplayGain
+  and crossfeed run in the callback before volume; the callback pins itself to isolated
+  CPUs on first run. Native DSD is a separate exclusive path that bypasses software DSP.
+- **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the
+  outgoing tail and mixes it with the incoming head.
+- **UI**: the main window is transparent and tinted from the current cover. The cover
+  wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
+  button styles and the absolute-position canvas are separate modules. The last active
+  view is stored in `ui.json`.
+- **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`;
+  caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
+- **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most
+  once per playlist, missing files keep their stored path, and `我的喜欢` is seeded once.
+
+## Code Style Guidelines
+- Use descriptive variable names.
+- Follow existing patterns in the codebase.
+- Extract complex conditions into meaningful boolean variables.
+- Keep comments about *why* a choice was made; the UI modules document layout
+  constraints (compositor behavior, iced widget quirks) inline.
+
+## Common Workflows
+
+```bash
+cargo build
+cargo test -p v1vid-core
+cargo test -p v1vid-ui
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+
+./target/debug/v1vid daemon      # engine + tray + supervisor
+./target/debug/v1vid ctl status
+./target/debug/v1vid ctl play /path/to/song.flac
+./target/debug/v1vid ctl quit
+```
+
+State and cache paths are listed in README.md. When changing the DB schema, add the
+migration to `Db::migrate` and a regression test in `db.rs`.

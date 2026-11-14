@@ -2,20 +2,26 @@
 
 A local, lyrics-first music player for Wayland, written in Rust.
 
-Current state: **Phase 0 vertical slice**. It can scan a local library, read tags and
-sidecar LRC, play through PipeWire, show a main iced window, show a transparent
-layer-shell lyrics overlay, and be supervised by a tray icon.
+Current state: **Phase 0 vertical slice, with a UI pass on top**. It scans a local
+library, reads tags and sidecar LRC, plays through PipeWire, and shows a frosted,
+cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), a
+LETECIEL device page (`设备`), a queue/playlist drawer, and a transparent layer-shell
+lyrics overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics`
+children.
 
 ## Decisions locked so far
 
 - **Pure Rust**: no C++/Qt, no Java/Python in the product.
 - **UI**: iced 0.14 + `iced_exwlshell` 0.21.4 (the maintained successor of
   `iced_layershell`; 0.19.1 currently fails to compile against the newest
-  `winit-core`).
+  `winit-core`). The main shell is transparent and tinted from the current cover;
+  the cover wall, the frosted backdrop, the per-cover accent and the floating bars
+  are drawn in-app (see `crates/v1vid-ui/src/{wall,frost,palette,glass,canvas}.rs`).
 - **Audio output**: `pipewire` 0.10 directly, f32 stereo at 48 kHz.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
-  (Ogg demux by Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM
-  converter. APE/WMA/HE-AAC remain later work.
+  (Ogg demux by Symphonia); AAC-LC/HE-AAC/xHE-AAC via `fdk-aac-rs` (MP4 demux by
+  Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM converter. APE and
+  WMA remain later work.
 - **DSD output**: `dsd_mode = auto|pcm|native` (default `auto`). `auto` tries native
   PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
   switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
@@ -117,38 +123,47 @@ v1vid ctl quit
 ## Layout
 
 ```
-crates/v1vid-core/   engine: DB, scanner, tags, LRC, player, PipeWire, IPC, supervisor
-crates/v1vid-ui/     iced main window + iced_exwlshell lyrics overlay
+crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire, IPC, supervisor
+crates/v1vid-ui/     iced main window (wall, drawer, device page, cover palette, frost, glass)
+                     + iced_exwlshell lyrics overlay
 crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 ```
 
 State and config:
 
-- `~/.local/share/v1vid/library.db` — SQLite library
+- `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
 - `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/ReplayGain modes
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
+- `~/.local/share/v1vid/ui.json` — UI preference (currently the last active view)
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
-- `~/.cache/v1vid/` — cache（歌词缓存、内嵌封面提取）
+- `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs/`、毛玻璃底图 `frost/`）
 
-## Verified in Phase 0
+## Verified so far
 
 - MP3/FLAC tag reading via lofty: title, artist, album, album artist, track/disc number,
   year, genre, duration, bitrate, sample rate, channels; ID3v2/ID3v1 are handled by lofty.
 - Cover art: embedded ID3/FLAC pictures are extracted to `~/.cache/v1vid/covers`; if absent,
   the scanner looks for `cover`/`folder`/`front`/`album`/`artwork` images in the same
   directory (or a single image file), and the UI shows it in the now-playing panel.
-- Cover palette/theme: the UI decodes the current cover, extracts a dominant accent and
-  derives a dark tinted background/panel, then applies them through a custom iced theme
-  and accent-colored title/lyrics. No cover falls back to the built-in dark theme.
-  Track/cover changes (including a same-path cover file with a new mtime) recolor
-  automatically without restarting.
+- Cover palette/theme: the UI decodes the current cover into a 32×32 sample, buckets
+  pixels by hue (weighted by saturation and mid lightness) and derives an accent, a
+  translucent window tint, panel/text/muted colors. No cover or no usable color falls
+  back to the app's own deep tint rather than iced's neutral grey. Track/cover changes
+  (including a same-path cover file with a new mtime) recolor automatically without
+  restarting.
+- Frosted shell: the cover is downscaled to 96px, gaussian-blurred and cached under
+  `~/.cache/v1vid/frost/`; it is stretched behind semi-transparent panels. The window
+  also asks winit for compositor blur, but niri exposes
+  `ext_background_effect_manager_v1` rather than the KDE blur protocol, so the visible
+  frost comes from the in-app backdrop. Buttons are translucent glass with an
+  accent-tinted edge and deeper accent on hover/press (`glass.rs`).
 - Library scan and IPC (`status`, `list`, `scan`).
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
   trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
-  covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a list row now
-  selects and starts that track; playback state also syncs the list selection.
+  covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a track starts it;
+  playback state also syncs the wall/queue selection.
 - DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
@@ -175,7 +190,30 @@ State and config:
 - Headphone crossfeed (`off`/`weak`/`strong`): delayed, low-passed opposite-channel
   bleed with slight direct-gain compensation, applied after EQ and before volume.
   Native DSD bypasses it; the default is off.
-- Steam-style `播放` / `设备` tabs. The `设备` tab shows USB identity, firmware,
+- Three tabs, `播放` / `曲库` / `设备`. The `播放` page shows a 150px cover,
+  title/artist/album, an **add to playlist** button and a scrolling lyric panel; the
+  active line is pinned to the middle without measuring row heights, and the wheel
+  browses ahead for 3s before the panel follows playback again.
+- `曲库` is a cover wall: albums are grouped by album tag, ordered largest first, and
+  packed by weighted recursive bisection (weight = √track count, capped). Tiles are
+  edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
+  horizontally always and vertically when it is taller than the pane. Drag or wheel pans
+  it; a click (movement under 6px) opens the album page, which lists tracks with a play
+  button per row. Thumbnails are 480px JPEGs built by four workers under
+  `~/.cache/v1vid/thumbs/`; the playing album gets an accent border.
+- Top and bottom chrome float over the wall and only appear while the pointer rests on
+  the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
+  album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
+  progress, transport, loop/crossfade/DSD/EQ/ReplayGain/crossfeed toggles and PCM volume.
+- Queue drawer (fixed 340px, animated slide) with two tabs: the live queue (click to
+  jump) and playlists. It can save the current queue as a playlist, create/delete
+  playlists, open one, play from a row and remove items.
+- Playlists are stored in SQLite (`playlists` / `playlist_items`). A song appears at most
+  once per playlist; entries keep their stored position, and missing files are skipped
+  when playing. `我的喜欢` is seeded once and stays deleted if removed. The playing
+  track can be added to any playlist from the `播放` page.
+- The last active tab is persisted in `~/.local/share/v1vid/ui.json`.
+- The `设备` tab shows USB identity, firmware,
   sample rate, filter, output, DAC class, HVC, LED, vendor volume and balance
   when a LETECIEL DAC is detected. Hardware writes for filter / output / DAC
   class / HVC / LED and left/right balance are allowed only while playback is
@@ -190,7 +228,8 @@ State and config:
 - Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
   local cache; the desktop lyric overlay can sit on the `overlay` or
   `background` layer (`ctl lyrics overlay|background`).
-- iced main window with Chinese text, search box, track list, now playing, lyrics.
+- The PipeWire process callback pins itself to the kernel's isolated CPUs
+  (`/sys/devices/system/cpu/isolated`) on its first run, when any are configured.
 - iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.
 - Tray `ksni` registration; supervisor spawns/kills UI and lyrics; clean `ctl quit`.
 
@@ -199,8 +238,21 @@ State and config:
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
   shift or shorten the fade.
 - Manual next/previous is an immediate flush, not a crossfade.
-- Cover palette is computed in memory per cover; there is no disk cache or manual
-  accent/contrast override yet.
+- Cover palette is computed in memory per cover; the accent/contrast cannot be
+  overridden manually. The frosted backdrop and wall thumbnails are cached on disk but
+  never pruned, so they grow with the library.
+- The wall groups by album name only (album artist is not part of the key), so two
+  different albums with the same name merge; a single artist name is shown per tile,
+  otherwise `群星`. Layout is recomputed from the full track list per frame and there is
+  no virtualisation for very large libraries.
+- Playlists: the UI can create, delete, open, play and remove items, but it does not
+  expose playlist rename (`playlist.rename` exists over IPC) or item reordering, and a
+  delete happens immediately with no confirmation.
+- Search in the UI is a case-insensitive local filter over the loaded track list; the
+  DB also exposes a `LIKE` search (`library.search`) but the UI does not call it. No
+  FTS5 or pinyin matching yet.
+- The wall cannot be sorted by artist/date (only largest album first) and there is no
+  list view; the album page is the only per-album view.
 - PCM resampling uses rubato; the DSD→PCM path still uses its final linear
   176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
@@ -225,7 +277,6 @@ State and config:
   license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
   (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
 - APE/WMA and CUE virtual tracks.
-- FTS5 + pinyin search; current search is `LIKE`.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.
