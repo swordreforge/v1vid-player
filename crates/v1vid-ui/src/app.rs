@@ -20,9 +20,7 @@ mod types;
 mod update;
 mod view;
 
-pub(crate) use format::{
-    crossfeed_mode_str, dsd_mode_str, format_ms, loop_mode_str, replaygain_mode_str,
-};
+pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{load_view, save_view};
 pub(crate) use types::{BarSide, DacField, DrawerTab, View};

@@ -1,11 +1,9 @@
 //! Playback transport actions: selection, transport, toggles and seeking.
 
-use serde_json::json;
-
+use v1vid_core::api;
 use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
 
-use super::super::{App, crossfeed_mode_str, dsd_mode_str, loop_mode_str, replaygain_mode_str};
-use crate::ipc;
+use super::super::App;
 
 impl App {
     pub(crate) fn select(&mut self, index: usize) {
@@ -23,16 +21,9 @@ impl App {
             return;
         }
 
-        let paths: Vec<&str> = self
-            .tracks
-            .iter()
-            .map(|track| track.path.as_str())
-            .collect();
+        let paths: Vec<String> = self.tracks.iter().map(|track| track.path.clone()).collect();
 
-        match ipc::request(
-            "player.play_queue",
-            json!({ "paths": paths, "index": index }),
-        ) {
+        match api::player_play_queue(&paths, index) {
             Ok(_) => {
                 self.seeking = false;
                 self.poll()
@@ -42,14 +33,14 @@ impl App {
     }
 
     pub(crate) fn next(&mut self) {
-        if let Err(error) = ipc::request("player.next", json!({})) {
+        if let Err(error) = api::player_next() {
             self.status = format!("next: {error}");
         }
         self.poll()
     }
 
     pub(crate) fn previous(&mut self) {
-        if let Err(error) = ipc::request("player.previous", json!({})) {
+        if let Err(error) = api::player_previous() {
             self.status = format!("previous: {error}");
         }
         self.poll()
@@ -62,7 +53,7 @@ impl App {
             LoopMode::One => LoopMode::Off,
         };
 
-        if let Err(error) = ipc::request("player.loop", json!({ "mode": loop_mode_str(mode) })) {
+        if let Err(error) = api::player_loop(mode) {
             self.status = format!("loop: {error}");
         }
 
@@ -76,9 +67,7 @@ impl App {
             _ => 0,
         };
 
-        if let Err(error) =
-            ipc::request("player.crossfade", json!({ "crossfade_ms": crossfade_ms }))
-        {
+        if let Err(error) = api::player_crossfade(crossfade_ms) {
             self.status = format!("crossfade: {error}");
         }
 
@@ -92,7 +81,7 @@ impl App {
             DsdMode::Pcm => DsdMode::Auto,
         };
 
-        if let Err(error) = ipc::request("player.dsd", json!({ "mode": dsd_mode_str(mode) })) {
+        if let Err(error) = api::player_dsd(mode) {
             self.status = format!("dsd: {error}");
         }
 
@@ -102,7 +91,7 @@ impl App {
     pub(crate) fn cycle_eq(&mut self) {
         let enabled = !self.player.eq_enabled;
 
-        if let Err(error) = ipc::request("player.eq", json!({ "enabled": enabled })) {
+        if let Err(error) = api::player_eq(enabled) {
             self.status = format!("eq: {error}");
         }
 
@@ -116,10 +105,7 @@ impl App {
             ReplayGainMode::Album => ReplayGainMode::Off,
         };
 
-        if let Err(error) = ipc::request(
-            "player.replaygain",
-            json!({ "mode": replaygain_mode_str(mode) }),
-        ) {
+        if let Err(error) = api::player_replaygain(mode) {
             self.status = format!("replaygain: {error}");
         }
 
@@ -133,10 +119,7 @@ impl App {
             CrossfeedMode::Strong => CrossfeedMode::Off,
         };
 
-        if let Err(error) = ipc::request(
-            "player.crossfeed",
-            json!({ "mode": crossfeed_mode_str(mode) }),
-        ) {
+        if let Err(error) = api::player_crossfeed(mode) {
             self.status = format!("crossfeed: {error}");
         }
 
@@ -153,7 +136,7 @@ impl App {
             .seek_position
             .clamp(0.0, self.player.duration_ms as f32) as u64;
 
-        if let Err(error) = ipc::request("player.seek", json!({ "position_ms": position_ms })) {
+        if let Err(error) = api::player_seek(position_ms) {
             self.status = format!("seek: {error}");
         }
 
@@ -170,13 +153,13 @@ impl App {
     }
 
     pub(crate) fn toggle_pause(&mut self) {
-        let method = if self.player.status == PlaybackStatus::Playing {
-            "player.pause"
+        let result = if self.player.status == PlaybackStatus::Playing {
+            api::player_pause()
         } else {
-            "player.resume"
+            api::player_resume()
         };
 
-        if let Err(error) = ipc::request(method, json!({})) {
+        if let Err(error) = result {
             self.status = format!("pause: {error}");
         }
         self.poll()

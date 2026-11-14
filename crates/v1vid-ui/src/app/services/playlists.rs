@@ -1,29 +1,26 @@
 //! Queue and playlist actions.
 
-use serde_json::json;
+use v1vid_core::api;
 
-use v1vid_core::model::Track;
-
-use super::super::{App, CreatedPlaylist, PlaylistEntry, PlaylistSummary};
-use crate::ipc;
+use super::super::App;
 
 impl App {
     pub(crate) fn refresh_queue(&mut self) {
-        match ipc::get::<Vec<Track>>("player.queue", json!({})) {
+        match api::player_queue() {
             Ok(queue) => self.queue = queue,
             Err(error) => self.status = format!("queue: {error}"),
         }
     }
 
     pub(crate) fn refresh_playlists(&mut self) {
-        match ipc::get::<Vec<PlaylistSummary>>("playlist.list", json!({})) {
+        match api::playlist_list() {
             Ok(playlists) => self.playlists = playlists,
             Err(error) => self.status = format!("playlists: {error}"),
         }
     }
 
     pub(crate) fn jump_queue(&mut self, index: usize) {
-        match ipc::request("player.jump", json!({ "index": index })) {
+        match api::player_jump(index) {
             Ok(_) => {
                 self.seeking = false;
                 self.poll();
@@ -35,7 +32,7 @@ impl App {
 
     pub(crate) fn open_playlist_summary(&mut self, id: i64) {
         self.open_playlist = self.playlists.iter().find(|list| list.id == id).cloned();
-        match ipc::get::<Vec<PlaylistEntry>>("playlist.get", json!({ "id": id })) {
+        match api::playlist_get(id) {
             Ok(entries) => self.open_playlist_entries = entries,
             Err(error) => {
                 self.open_playlist_entries.clear();
@@ -50,7 +47,7 @@ impl App {
             return;
         };
 
-        match ipc::request("playlist.add_item", json!({ "id": id, "path": path })) {
+        match api::playlist_add_item(id, &path) {
             Ok(_) => {
                 self.add_picker_open = false;
                 self.refresh_playlists();
@@ -66,10 +63,10 @@ impl App {
             return;
         }
 
-        match ipc::get::<CreatedPlaylist>("playlist.create", json!({ "name": name })) {
-            Ok(CreatedPlaylist { id }) => {
+        match api::playlist_create(&name) {
+            Ok(created) => {
                 self.new_list_name.clear();
-                self.add_current_to(id);
+                self.add_current_to(created.id);
             }
             Err(error) => self.status = format!("create playlist: {error}"),
         }
@@ -81,7 +78,7 @@ impl App {
     }
 
     pub(crate) fn play_playlist(&mut self, id: i64, index: usize) {
-        match ipc::request("playlist.play", json!({ "id": id, "index": index })) {
+        match api::playlist_play(id, index) {
             Ok(_) => {
                 self.seeking = false;
                 self.poll();
@@ -98,7 +95,7 @@ impl App {
             return;
         }
 
-        match ipc::request("playlist.save_queue", json!({ "name": name })) {
+        match api::playlist_save_queue(&name) {
             Ok(_) => {
                 self.playlist_name.clear();
                 self.refresh_playlists();
@@ -108,7 +105,7 @@ impl App {
     }
 
     pub(crate) fn delete_playlist(&mut self, id: i64) {
-        match ipc::request("playlist.delete", json!({ "id": id })) {
+        match api::playlist_delete(id) {
             Ok(_) => {
                 if self
                     .open_playlist

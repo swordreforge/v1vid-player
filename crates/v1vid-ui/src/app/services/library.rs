@@ -1,18 +1,17 @@
 //! Library refresh, filtering and album playback actions.
 
 use iced::Task;
-use serde_json::json;
 
+use v1vid_core::api;
 use v1vid_core::model::Track;
 
 use super::super::{App, Message};
-use crate::ipc;
 use crate::library::{AlbumGroup, album_groups};
 use crate::wall;
 
 impl App {
     pub(crate) fn refresh(&mut self) {
-        match ipc::get::<Vec<Track>>("library.list", json!({})) {
+        match api::library_list() {
             Ok(tracks) => {
                 self.tracks = tracks;
                 self.status = format!("{} tracks", self.tracks.len());
@@ -25,7 +24,7 @@ impl App {
     }
 
     pub(crate) fn scan(&mut self) {
-        match ipc::request("library.scan", json!({})) {
+        match api::library_scan() {
             Ok(report) => {
                 self.status = format!("scan: {report}");
                 self.refresh();
@@ -126,10 +125,7 @@ impl App {
             return;
         }
 
-        match ipc::request(
-            "player.play_queue",
-            json!({ "paths": paths, "index": start.min(paths.len() - 1) }),
-        ) {
+        match api::player_play_queue(&paths, start.min(paths.len() - 1)) {
             Ok(_) => {
                 self.seeking = false;
                 self.poll();

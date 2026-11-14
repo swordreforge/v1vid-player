@@ -28,6 +28,16 @@ pub struct ScanReport {
     pub removed: u64,
 }
 
+impl std::fmt::Display for ScanReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "scanned {} / indexed {} / errors {} / removed {}",
+            self.scanned, self.indexed, self.errors, self.removed
+        )
+    }
+}
+
 pub fn is_audio(path: &Path) -> bool {
     let extension = path
         .extension()

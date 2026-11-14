@@ -1,17 +1,15 @@
 //! Device-page actions: reading DAC status and writing stop-gated settings.
 
-use serde_json::json;
-
+use v1vid_core::api;
 use v1vid_core::dac::{BALANCE_MAX, DacStatus};
 use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, DacField};
-use crate::ipc;
 
 impl App {
     pub(crate) fn refresh_device(&mut self) {
         self.balance_drag = None;
-        self.dac = Some(match ipc::get::<DacStatus>("dac.status", json!({})) {
+        self.dac = Some(match api::dac_status() {
             Ok(status) => status,
             Err(error) => DacStatus {
                 error: Some(format!("dac.status: {error}")),
@@ -26,7 +24,7 @@ impl App {
             return;
         }
 
-        match ipc::get::<DacStatus>("dac.set", json!({ "field": field.key(), "value": value })) {
+        match api::dac_set(field.key(), value) {
             Ok(status) => {
                 self.dac = Some(status);
                 self.status = format!("DAC: {} 已写入并回读", field.label());
@@ -52,7 +50,7 @@ impl App {
             (amount, 0)
         };
 
-        match ipc::get::<DacStatus>("dac.balance", json!({ "left": left, "right": right })) {
+        match api::dac_balance(left, right) {
             Ok(status) => {
                 self.dac = Some(status);
                 self.status = "DAC: 平衡已写入并回读".into();

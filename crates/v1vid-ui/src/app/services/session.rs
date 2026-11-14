@@ -1,16 +1,12 @@
 //! Periodic session refresh: player state, lyrics and cover theme.
 
-use serde_json::json;
-
-use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::PlayerState;
+use v1vid_core::api;
 
 use super::super::App;
-use crate::ipc;
 
 impl App {
     pub(crate) fn poll(&mut self) {
-        match ipc::get::<PlayerState>("player.state", json!({})) {
+        match api::player_state() {
             Ok(player) => {
                 let previous_path = self.player.track.as_ref().map(|track| track.path.clone());
                 self.player = player;
@@ -35,11 +31,7 @@ impl App {
 
                 if path != self.lyrics_for {
                     self.lyrics = match path.as_deref() {
-                        Some(path) => {
-                            ipc::get::<Option<LyricDoc>>("lyrics.get", json!({ "path": path }))
-                                .ok()
-                                .flatten()
-                        }
+                        Some(path) => api::lyrics_get(path).ok().flatten(),
                         None => None,
                     };
                     self.lyrics_for = path;
