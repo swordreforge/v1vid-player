@@ -3,13 +3,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use iced::theme::Palette;
-use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    button, column, container, image, operation, row, scrollable, slider, stack, text, text_input,
+    button, column, container, image, row, scrollable, slider, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Size, Subscription, Task,
-    Theme,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size, Subscription,
+    Task, Theme,
 };
 use serde_json::json;
 
@@ -19,6 +18,7 @@ use v1vid_core::model::{
     CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
 
+use crate::canvas::{Canvas, Placed};
 use crate::ipc;
 use crate::palette::{self, CoverPalette};
 use crate::wall;
@@ -39,8 +39,23 @@ fn subscription(state: &App) -> Subscription<Message> {
         iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
     ];
 
-    // The divider only sees the cursor while it hovers over its own 8px, so a
-    // drag has to follow window-level events until the button is released.
+    // A drag has to follow window-level events until the button is released,
+    // otherwise the divider and the wall stop tracking once the cursor leaves
+    // their own bounds.
+    if state.wall_dragging {
+        subscriptions.push(iced::event::listen_with(
+            |event, _status, _window| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(
+                    Message::WallHover(position.x, position.y, f32::NAN, f32::NAN),
+                ),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::WallRelease),
+                _ => None,
+            },
+        ));
+    }
+
     if state.split_dragging {
         subscriptions.push(iced::event::listen_with(
             |event, _status, _window| match event {
@@ -126,8 +141,12 @@ impl Default for App {
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
             wall_album: None,
-            wall_scroll: 0.0,
-            wall_viewport: 900.0,
+            wall_offset: [0.0, 0.0],
+            wall_size: [1.0, 1.0],
+            wall_hover: None,
+            wall_press: None,
+            wall_dragging: false,
+            wall_moved: 0.0,
         }
     }
 }
@@ -159,8 +178,12 @@ pub struct App {
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,
     wall_album: Option<String>,
-    wall_scroll: f32,
-    wall_viewport: f32,
+    wall_offset: [f32; 2],
+    wall_size: [f32; 2],
+    wall_hover: Option<[f32; 2]>,
+    wall_press: Option<[f32; 2]>,
+    wall_dragging: bool,
+    wall_moved: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -201,8 +224,10 @@ pub enum Message {
     OpenAlbum(String),
     CloseAlbum,
     PlayAlbum(String, usize),
-    WallScrolled(f32, f32, f32),
-    WallRestore,
+    WallHover(f32, f32, f32, f32),
+    WallPress,
+    WallRelease,
+    WallWheel(f32, f32),
     ThumbReady(String, Option<PathBuf>),
 }
 
@@ -247,22 +272,17 @@ fn update(state: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::OpenAlbum(key) => state.wall_album = Some(key),
-        Message::CloseAlbum => {
-            state.wall_album = None;
-            return Task::perform(async {}, |_| Message::WallRestore);
+        Message::CloseAlbum => state.wall_album = None,
+        Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
+        Message::WallPress => {
+            state.wall_dragging = true;
+            state.wall_moved = 0.0;
+            state.wall_press = state.wall_hover;
         }
-        Message::WallRestore => {
-            return operation::scroll_to(
-                wall_scroll_id(),
-                AbsoluteOffset {
-                    x: None,
-                    y: Some(state.wall_scroll),
-                },
-            );
-        }
-        Message::WallScrolled(offset, _width, height) => {
-            state.wall_scroll = offset;
-            state.wall_viewport = height;
+        Message::WallRelease => state.wall_released(),
+        Message::WallWheel(dx, dy) => {
+            state.wall_offset[0] += dx;
+            state.wall_offset[1] += dy;
         }
         Message::ThumbReady(key, thumb) => {
             state.wall_thumbs.insert(key, thumb);
@@ -950,71 +970,185 @@ impl App {
     }
 
     fn wall_page(&self) -> Element<'_, Message> {
-        // `responsive` hands over the exact space the wall gets after padding
-        // and the scrollbar, which a window size guess cannot reproduce.
-        iced::widget::responsive(move |size| self.wall_canvas(size.width)).into()
+        // `responsive` hands over the exact space the wall gets after padding,
+        // so the pan offset and the wrapped tiles agree on one canvas size.
+        iced::widget::responsive(move |size| self.wall_canvas(size.width, size.height)).into()
     }
 
-    fn wall_canvas(&self, available: f32) -> Element<'_, Message> {
+    fn wall_canvas(&self, width: f32, height: f32) -> Element<'_, Message> {
         let accent = self.accent();
         let muted = self.muted();
         let playing = self.playing_album();
 
-        let mut groups = album_groups(&self.tracks);
-        // Biggest albums first so the large tiles anchor the top of the wall.
-        groups.sort_by(|left, right| {
-            right
-                .indices
-                .len()
-                .cmp(&left.indices.len())
-                .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
-        });
-
-        let width = (available - WALL_SCROLLBAR).max(320.0);
+        let groups = wall_groups(&self.tracks);
         let counts: Vec<usize> = groups.iter().map(|group| group.indices.len()).collect();
         let (placements, total) = wall::pack(&counts, width);
 
-        let top = self.wall_scroll - WALL_OVERSCAN;
-        let bottom = self.wall_scroll + self.wall_viewport + WALL_OVERSCAN;
+        // Each axis repeats with a period, so panning never reaches an edge.
+        // Vertical wrapping only makes sense once the library is taller than
+        // the pane; otherwise a second copy would just show duplicates.
+        let period_x = width.max(1.0);
+        let period_y = total + WALL_GAP;
+        let wraps_y = period_y > height;
 
-        let mut tiles: Vec<Element<'_, Message>> = Vec::new();
+        let origin_x = wrap(self.wall_offset[0], period_x);
+        let origin_y = if wraps_y {
+            wrap(self.wall_offset[1], period_y)
+        } else {
+            0.0
+        };
 
-        for (group, placement) in groups.iter().zip(&placements) {
-            if placement.y + placement.height < top || placement.y > bottom {
-                continue;
+        // Copies on both sides of the visible area are required: with the origin
+        // wrapped into the period, half the pane is filled by the copy before it.
+        let copies: [i32; 3] = if wraps_y { [-1, 0, 1] } else { [0, 0, 0] };
+
+        let mut tiles: Vec<Placed<'_, Message>> = Vec::new();
+
+        for copy_y in copies {
+            for copy_x in -1_i32..=1 {
+                for (group, placement) in groups.iter().zip(&placements) {
+                    let x = placement.x + origin_x + copy_x as f32 * period_x;
+                    let y = placement.y + origin_y + copy_y as f32 * period_y;
+
+                    if x > width
+                        || y > height
+                        || x + placement.width < 0.0
+                        || y + placement.height < 0.0
+                    {
+                        continue;
+                    }
+
+                    let is_playing = playing.as_deref() == Some(group.key.as_str());
+                    let thumb = self.wall_thumbs.get(&group.key).and_then(|t| t.clone());
+                    let tile = self.tile(group, placement, thumb, is_playing, accent, muted);
+
+                    tiles.push(Placed {
+                        element: tile,
+                        position: Point::new(x, y),
+                        size: Size::new(placement.width, placement.height),
+                    });
+                }
             }
-
-            let is_playing = playing.as_deref() == Some(group.key.as_str());
-            let thumb = self
-                .wall_thumbs
-                .get(&group.key)
-                .and_then(|thumb| thumb.clone());
-
-            let tile = self.tile(group, placement, thumb, is_playing, accent, muted);
-
-            tiles.push(
-                iced::widget::pin(tile)
-                    .x(placement.x)
-                    .y(placement.y)
-                    .width(Length::Fixed(width))
-                    .height(Length::Fixed(total))
-                    .into(),
-            );
         }
 
-        let canvas = stack(tiles)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(total.max(1.0)));
+        let hint = if self.wall_dragging {
+            "松开以停止拖动"
+        } else {
+            "拖动可无限环绕，滚轮也可移动"
+        };
 
-        scrollable(canvas)
-            .id(wall_scroll_id())
-            .on_scroll(|viewport| {
-                let bounds = viewport.bounds();
-                Message::WallScrolled(viewport.absolute_offset().y, bounds.width, bounds.height)
+        let overlay = container(container(text(hint).size(11).color(muted)).padding([3, 8]))
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .align_y(Alignment::End)
+            .align_x(Alignment::End)
+            .padding(6);
+
+        let canvas = stack([
+            Canvas::new(
+                tiles,
+                Length::Fixed(width),
+                Length::Fixed(height),
+                Size::new(width, height),
+            )
+            .into(),
+            overlay.into(),
+        ])
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height));
+
+        iced::widget::mouse_area(canvas)
+            .on_press(Message::WallPress)
+            .on_release(Message::WallRelease)
+            .on_move(move |point| Message::WallHover(point.x, point.y, width, height))
+            .on_scroll(|delta| {
+                let (x, y) = match delta {
+                    iced::mouse::ScrollDelta::Lines { x, y } => (x * 40.0, y * 40.0),
+                    iced::mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                };
+                Message::WallWheel(-x, -y)
             })
-            .width(Length::Fill)
-            .height(Length::Fill)
+            .interaction(if self.wall_dragging {
+                iced::mouse::Interaction::Grabbing
+            } else {
+                iced::mouse::Interaction::Grab
+            })
             .into()
+    }
+
+    fn wall_hover_at(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        if self.wall_dragging {
+            let [previous_x, previous_y] = self.wall_hover.unwrap_or([x, y]);
+            let delta = [x - previous_x, y - previous_y];
+
+            self.wall_offset[0] += delta[0];
+            self.wall_offset[1] += delta[1];
+            self.wall_moved += delta[0].abs() + delta[1].abs();
+        }
+
+        self.wall_hover = Some([x, y]);
+
+        if width.is_finite() && height.is_finite() {
+            self.wall_size = [width, height];
+        }
+    }
+
+    fn wall_released(&mut self) {
+        let was_drag = self.wall_moved > WALL_DRAG_THRESHOLD;
+        self.wall_dragging = false;
+        self.wall_moved = 0.0;
+
+        if was_drag {
+            return;
+        }
+
+        if let Some([x, y]) = self.wall_hover
+            && let Some(key) = self.wall_tile_at(x, y)
+        {
+            self.wall_album = Some(key);
+        }
+    }
+
+    /// Finds the album under a canvas position, using the same wrapped layout
+    /// the tiles were built from.
+    fn wall_tile_at(&self, x: f32, y: f32) -> Option<String> {
+        let (width, height) = (self.wall_size[0], self.wall_size[1]);
+        let groups = wall_groups(&self.tracks);
+        let counts: Vec<usize> = groups.iter().map(|group| group.indices.len()).collect();
+        let (placements, total) = wall::pack(&counts, width);
+
+        let period_x = width.max(1.0);
+        let period_y = total + WALL_GAP;
+        let wraps_y = period_y > height;
+
+        let origin_x = wrap(self.wall_offset[0], period_x);
+        let origin_y = if wraps_y {
+            wrap(self.wall_offset[1], period_y)
+        } else {
+            0.0
+        };
+
+        let copies_y: &[i32] = if wraps_y { &[-1, 0, 1] } else { &[0] };
+
+        for &copy_y in copies_y {
+            for copy_x in -1_i32..=1 {
+                let found = groups.iter().zip(&placements).find(|(_, placement)| {
+                    let left = placement.x + origin_x + copy_x as f32 * period_x;
+                    let top = placement.y + origin_y + copy_y as f32 * period_y;
+
+                    x >= left
+                        && x <= left + placement.width
+                        && y >= top
+                        && y <= top + placement.height
+                });
+
+                if let Some((group, _)) = found {
+                    return Some(group.key.clone());
+                }
+            }
+        }
+
+        None
     }
 
     fn tile(
@@ -1587,13 +1721,32 @@ const SPLIT_MAX: f32 = 0.75;
 /// Outer padding of the player window, needed to map the cursor to a ratio.
 const WINDOW_PADDING: f32 = 16.0;
 const DIVIDER_WIDTH: f32 = 12.0;
-/// Space reserved for the wall's scrollbar so tiles never sit under it.
-const WALL_SCROLLBAR: f32 = 14.0;
-/// Extra pixels above and below the viewport that still get tiles built.
-const WALL_OVERSCAN: f32 = 300.0;
+/// Gap between wall tiles, also used when wrapping rows.
+const WALL_GAP: f32 = 8.0;
+/// Movement in pixels below which a release still counts as a click.
+const WALL_DRAG_THRESHOLD: f32 = 6.0;
 
-fn wall_scroll_id() -> iced::widget::Id {
-    iced::widget::Id::new("v1vid-wall")
+/// Wraps a pan offset into `0..period`.
+fn wrap(value: f32, period: f32) -> f32 {
+    let wrapped = value % period;
+    if wrapped < 0.0 {
+        wrapped + period
+    } else {
+        wrapped
+    }
+}
+
+/// Albums in wall order: biggest first so large tiles anchor the top.
+fn wall_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
+    let mut groups = album_groups(tracks);
+    groups.sort_by(|left, right| {
+        right
+            .indices
+            .len()
+            .cmp(&left.indices.len())
+            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
+    });
+    groups
 }
 
 fn read_prefs() -> serde_json::Value {

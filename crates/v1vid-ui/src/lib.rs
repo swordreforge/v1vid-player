@@ -1,4 +1,5 @@
 pub mod app;
+mod canvas;
 pub mod ipc;
 pub mod lyrics;
 mod palette;
