@@ -1,0 +1,194 @@
+//! Now-playing page: cover, track identity and the lyric panel.
+
+use iced::widget::{button, column, container, image, text};
+use iced::{Alignment, Color, ContentFit, Element, Length};
+
+use super::super::{App, Message};
+
+/// Vertical padding added above and below each lyric row.
+const LYRIC_ROW_PADDING: f32 = 6.0;
+/// How many lines stay visible on each side of the active line.
+const LYRIC_VISIBLE_ROWS: usize = 6;
+
+impl App {
+    pub(crate) fn now_playing(&self) -> Element<'_, Message> {
+        let (title, artist, album) = match &self.player.track {
+            Some(track) => (
+                track.title.clone(),
+                track.artist.clone(),
+                track.album.clone(),
+            ),
+            None => ("未播放".to_string(), String::new(), String::new()),
+        };
+
+        let position_ms = self.display_position() as i64;
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+
+        let active = self
+            .lyrics
+            .as_ref()
+            .and_then(|doc| doc.line_at(position_ms))
+            .map(|(index, _)| index);
+
+        let cover = self
+            .player
+            .track
+            .as_ref()
+            .and_then(|track| track.cover_path.as_ref())
+            .map(|path| {
+                image(image::Handle::from_path(path.clone()))
+                    .width(Length::Fixed(150.0))
+                    .height(Length::Fixed(150.0))
+                    .content_fit(ContentFit::Cover)
+            });
+
+        let mut header = column![
+            text(title)
+                .size(22)
+                .color(accent)
+                .align_x(Alignment::Center),
+            text(format!("{artist}  ·  {album}"))
+                .size(13)
+                .color(muted)
+                .align_x(Alignment::Center),
+        ]
+        .spacing(6)
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+
+        let add_button = button(text("＋ 加入歌单").size(13))
+            .on_press(Message::OpenAddPicker)
+            .padding(6);
+        header = column![header, add_button]
+            .spacing(8)
+            .width(Length::Fill)
+            .align_x(Alignment::Center);
+
+        if let Some(cover) = cover {
+            header = column![
+                container(cover).width(Length::Fill).center_x(Length::Fill),
+                header,
+            ]
+            .spacing(14)
+            .width(Length::Fill);
+        }
+
+        let lyrics_panel: Element<'_, Message> = match (&self.lyrics, active) {
+            (Some(doc), Some(active)) if !doc.lines.is_empty() => {
+                let last = doc.lines.len() - 1;
+                let focus = (active as f32 + self.lyrics_browse)
+                    .round()
+                    .clamp(0.0, last as f32) as usize;
+
+                let row = |index: usize| -> Element<'_, Message> {
+                    let line = &doc.lines[index];
+                    let distance = index.abs_diff(focus);
+                    let size = lyric_font_size(index, Some(focus));
+
+                    let color = if index == active && focus != active {
+                        accent
+                    } else if distance == 0 {
+                        text_color
+                    } else if distance <= 2 {
+                        Color {
+                            a: 0.62,
+                            ..text_color
+                        }
+                    } else if distance <= 5 {
+                        Color {
+                            a: 0.38,
+                            ..text_color
+                        }
+                    } else {
+                        Color {
+                            a: 0.2,
+                            ..text_color
+                        }
+                    };
+
+                    let label = if line.text.trim().is_empty() {
+                        "· · ·".to_string()
+                    } else {
+                        line.text.clone()
+                    };
+
+                    container(
+                        text(label)
+                            .size(size)
+                            .color(color)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([LYRIC_ROW_PADDING, 0.0])
+                    .into()
+                };
+
+                let above: Vec<Element<'_, Message>> = (focus.saturating_sub(LYRIC_VISIBLE_ROWS)
+                    ..focus)
+                    .map(row)
+                    .collect();
+                let below: Vec<Element<'_, Message>> = (focus + 1
+                    ..doc.lines.len().min(focus + 1 + LYRIC_VISIBLE_ROWS))
+                    .map(row)
+                    .collect();
+
+                // The active line is pinned in the middle by giving both halves
+                // an equal share of the panel: the upper half aligns its content
+                // to the bottom and clips the overflow, the lower half to the top.
+                // Nothing is measured, so wrapping and window resizes cannot
+                // shift the active line away from the center.
+                iced::widget::mouse_area(
+                    column![
+                        container(column(above).width(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(1))
+                            .align_y(Alignment::End)
+                            .clip(true),
+                        row(focus),
+                        container(column(below).width(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(1))
+                            .align_y(Alignment::Start)
+                            .clip(true),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                )
+                .on_scroll(Message::LyricsWheel)
+                .into()
+            }
+            _ => container(text("暂无歌词").size(14).color(muted))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        };
+
+        container(
+            column![header, lyrics_panel]
+                .spacing(18)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([24, 32])
+        .into()
+    }
+}
+
+fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
+    let Some(active) = active else {
+        return 19.0;
+    };
+
+    match index.abs_diff(active) {
+        0 => 30.0,
+        1..=2 => 19.0,
+        3..=5 => 17.0,
+        _ => 15.0,
+    }
+}
