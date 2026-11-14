@@ -2,6 +2,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::dto::{CreatedPlaylist, PlaylistEntry, PlaylistSummary};
+use crate::analysis::AnalysisStatus;
 use crate::dac::DacStatus;
 use crate::error::{Error, Result};
 use crate::ipc;
@@ -33,6 +34,28 @@ pub fn lyrics_get(path: &str) -> Result<Option<LyricDoc>> {
     get("lyrics.get", json!({ "path": path }))
 }
 
+pub fn lyrics_layer(layer: &str) -> Result<()> {
+    send("lyrics.layer", json!({ "layer": layer }))
+}
+
+pub fn frontend_set(ui: Option<bool>, lyrics: Option<bool>, restart_lyrics: bool) -> Result<()> {
+    let mut params = serde_json::Map::new();
+    if let Some(ui) = ui {
+        params.insert("ui".into(), json!(ui));
+    }
+    if let Some(lyrics) = lyrics {
+        params.insert("lyrics".into(), json!(lyrics));
+    }
+    if restart_lyrics {
+        params.insert("restart_lyrics".into(), json!(true));
+    }
+    send("frontend.set", Value::Object(params))
+}
+
+pub fn app_quit() -> Result<()> {
+    send("app.quit", json!({}))
+}
+
 // Transport.
 
 pub fn player_play_queue(paths: &[String], index: usize) -> Result<()> {
@@ -40,6 +63,10 @@ pub fn player_play_queue(paths: &[String], index: usize) -> Result<()> {
         "player.play_queue",
         json!({ "paths": paths, "index": index }),
     )
+}
+
+pub fn player_play(path: &str) -> Result<()> {
+    send("player.play", json!({ "path": path }))
 }
 
 pub fn player_jump(index: usize) -> Result<()> {
@@ -96,8 +123,16 @@ pub fn player_eq(enabled: bool) -> Result<()> {
     send("player.eq", json!({ "enabled": enabled }))
 }
 
+pub fn player_eq_import(path: &str) -> Result<()> {
+    send("player.eq.import", json!({ "path": path }))
+}
+
 pub fn player_replaygain(mode: ReplayGainMode) -> Result<()> {
     send("player.replaygain", json!({ "mode": mode.as_str() }))
+}
+
+pub fn player_replaygain_target(lufs: f32) -> Result<()> {
+    send("player.replaygain.target", json!({ "lufs": lufs }))
 }
 
 pub fn player_crossfeed(mode: CrossfeedMode) -> Result<()> {
@@ -112,6 +147,18 @@ pub fn library_list() -> Result<Vec<Track>> {
 
 pub fn library_scan() -> Result<ScanReport> {
     get("library.scan", json!({}))
+}
+
+pub fn library_roots() -> Result<Vec<String>> {
+    get("library.roots", json!({}))
+}
+
+pub fn library_analyze(force: bool) -> Result<()> {
+    send("library.analyze", json!({ "force": force }))
+}
+
+pub fn library_analyze_status() -> Result<AnalysisStatus> {
+    get("library.analyze.status", json!({}))
 }
 
 // Playlists.

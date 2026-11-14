@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::error::Result;
@@ -11,7 +11,7 @@ use crate::loudness::integrated_from_blocks;
 use crate::model::Track;
 use crate::player::analyze_loudness_blocks;
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AnalysisStatus {
     pub running: bool,
     pub total: usize,

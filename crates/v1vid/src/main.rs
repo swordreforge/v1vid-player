@@ -9,8 +9,9 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing_subscriber::EnvFilter;
 
 use v1vid_core::engine::Engine;
+use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode};
 use v1vid_core::supervisor::{self, Supervisor};
-use v1vid_core::{ipc, paths};
+use v1vid_core::{api, ipc, paths};
 
 fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -116,6 +117,16 @@ fn daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
+macro_rules! show {
+    ($value:expr) => {
+        println!("{}", serde_json::to_string_pretty(&$value)?);
+    };
+}
+
+fn ctl_err(error: v1vid_core::Error) -> anyhow::Error {
+    anyhow::anyhow!(error.to_string())
+}
+
 fn ctl() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     let command = args.first().map(String::as_str).unwrap_or("");
@@ -126,19 +137,15 @@ fn ctl() -> anyhow::Result<()> {
             .get(1)
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(0);
-        let paths = &args[2..];
+        let paths: Vec<String> = args[2..].to_vec();
 
         if paths.is_empty() {
             eprintln!("usage: v1vid ctl queue <index> <path> [path...]");
             std::process::exit(2);
         }
 
-        let result = ipc::request(
-            "player.play_queue",
-            json!({ "paths": paths, "index": index }),
-        )
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        api::player_play_queue(&paths, index).map_err(ctl_err)?;
+        show!(json!({ "ok": true, "index": index }));
         return Ok(());
     }
 
@@ -151,9 +158,8 @@ fn ctl() -> anyhow::Result<()> {
             .get(3)
             .and_then(|value| value.parse::<u8>().ok())
             .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac balance <left> <right>"))?;
-        let result = ipc::request("dac.balance", json!({ "left": left, "right": right }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let status = api::dac_balance(left, right).map_err(ctl_err)?;
+        show!(status);
         return Ok(());
     }
 
@@ -165,59 +171,64 @@ fn ctl() -> anyhow::Result<()> {
             .get(3)
             .and_then(|value| value.parse::<u8>().ok())
             .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl dac set <field> <value>"))?;
-        let result = ipc::request("dac.set", json!({ "field": field, "value": value }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let status = api::dac_set(field, value).map_err(ctl_err)?;
+        show!(status);
         return Ok(());
     }
 
     if command == "lyric" {
-        let state = ipc::request("player.state", json!({}))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let state = api::player_state().map_err(ctl_err)?;
         let path = state
-            .pointer("/track/path")
-            .and_then(|value| value.as_str())
+            .track
+            .as_ref()
+            .map(|track| track.path.clone())
             .ok_or_else(|| anyhow::anyhow!("no track is loaded"))?;
-        let result = ipc::request("lyrics.get", json!({ "path": path }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let lyrics = api::lyrics_get(&path).map_err(ctl_err)?;
+        show!(lyrics);
         return Ok(());
     }
 
     if command == "eq" {
-        let result = match second {
-            Some("on") => ipc::request("player.eq", json!({ "enabled": true })),
-            Some("off") => ipc::request("player.eq", json!({ "enabled": false })),
+        match second {
+            Some("on") => {
+                api::player_eq(true).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": true }));
+            }
+            Some("off") => {
+                api::player_eq(false).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": false }));
+            }
             Some("import") => {
                 let path = args
                     .get(2)
                     .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl eq import <file>"))?;
-                ipc::request("player.eq.import", json!({ "path": path }))
+                api::player_eq_import(path).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": true }));
             }
-            _ => ipc::request("player.state", json!({})),
+            _ => {
+                let state = api::player_state().map_err(ctl_err)?;
+                show!(state);
+            }
         }
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
     }
 
     if command == "lyrics" && matches!(second, Some("overlay") | Some("background")) {
         let layer = second.unwrap_or("overlay");
-        let result = ipc::request("lyrics.layer", json!({ "layer": layer }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
-
-        ipc::request("frontend.set", json!({ "restart_lyrics": true }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-
+        api::lyrics_layer(layer).map_err(ctl_err)?;
+        api::frontend_set(None, None, true).map_err(ctl_err)?;
+        show!(json!({ "ok": true, "layer": layer }));
         return Ok(());
     }
 
     if command == "crossfeed" {
-        let mode = second.unwrap_or("off");
-        let result = ipc::request("player.crossfeed", json!({ "mode": mode }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let mode = match second.unwrap_or("off") {
+            "weak" => CrossfeedMode::Weak,
+            "strong" => CrossfeedMode::Strong,
+            _ => CrossfeedMode::Off,
+        };
+        api::player_crossfeed(mode).map_err(ctl_err)?;
+        show!(json!({ "ok": true, "mode": mode }));
         return Ok(());
     }
 
@@ -227,55 +238,42 @@ fn ctl() -> anyhow::Result<()> {
                 .get(2)
                 .and_then(|value| value.parse::<f32>().ok())
                 .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl replaygain target <lufs>"))?;
-            let result = ipc::request("player.replaygain.target", json!({ "lufs": lufs }))
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            api::player_replaygain_target(lufs).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "lufs": lufs }));
             return Ok(());
         }
 
-        let mode = second.unwrap_or("off");
-        let result = ipc::request("player.replaygain", json!({ "mode": mode }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let mode = match second.unwrap_or("off") {
+            "track" => ReplayGainMode::Track,
+            "album" => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        };
+        api::player_replaygain(mode).map_err(ctl_err)?;
+        show!(json!({ "ok": true, "mode": mode }));
         return Ok(());
     }
 
     if command == "analyze" || command == "loudness" {
         if second == Some("status") {
-            let status = ipc::request("library.analyze.status", json!({}))
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let status = api::library_analyze_status().map_err(ctl_err)?;
+            show!(status);
             return Ok(());
         }
 
         let force = second == Some("force");
-        ipc::request("library.analyze", json!({ "force": force }))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        api::library_analyze(force).map_err(ctl_err)?;
         let mut last_done = 0usize;
 
         loop {
-            let status = ipc::request("library.analyze.status", json!({}))
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            let done = status
-                .get("done")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0) as usize;
-            let total = status
-                .get("total")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0) as usize;
-            let running = status
-                .get("running")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
+            let status = api::library_analyze_status().map_err(ctl_err)?;
 
-            if done != last_done {
-                eprintln!("analyze {done}/{total}");
-                last_done = done;
+            if status.done != last_done {
+                eprintln!("analyze {}/{}", status.done, status.total);
+                last_done = status.done;
             }
 
-            if !running {
-                println!("{}", serde_json::to_string_pretty(&status)?);
+            if !status.running {
+                show!(status);
                 break;
             }
 
@@ -286,55 +284,111 @@ fn ctl() -> anyhow::Result<()> {
     }
 
     if command == "quit" {
-        let result = ipc::request("app.quit", json!({}))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        api::app_quit().map_err(ctl_err)?;
+        show!(json!({ "ok": true }));
         return Ok(());
     }
 
-    let (method, params) = match (command, second) {
-        ("status", _) => ("player.state", json!({})),
-        ("dac", _) => ("dac.status", json!({})),
-        ("list", _) => ("library.list", json!({})),
-        ("scan", _) => ("library.scan", json!({})),
-        ("roots", _) => ("library.roots", json!({})),
-        ("pause", _) => ("player.pause", json!({})),
-        ("resume", _) => ("player.resume", json!({})),
-        ("stop", _) => ("player.stop", json!({})),
-        ("next", _) => ("player.next", json!({})),
-        ("prev", _) => ("player.previous", json!({})),
-        ("seek", Some(position_ms)) => (
-            "player.seek",
-            json!({ "position_ms": position_ms.parse::<u64>().unwrap_or(0) }),
-        ),
-        ("loop", Some(mode)) => ("player.loop", json!({ "mode": mode })),
-        ("crossfade", Some(crossfade_ms)) => (
-            "player.crossfade",
-            json!({ "crossfade_ms": crossfade_ms.parse::<u64>().unwrap_or(0) }),
-        ),
-        ("dsd", Some(mode)) => ("player.dsd", json!({ "mode": mode })),
-        ("ui", Some(action)) => ("frontend.set", json!({ "ui": action == "on" })),
-        ("lyrics", Some("on")) => ("frontend.set", json!({ "lyrics": true })),
-        ("lyrics", Some("off")) => ("frontend.set", json!({ "lyrics": false })),
-        ("play", Some(path)) => ("player.play", json!({ "path": path })),
-        ("volume", Some(value)) => (
-            "player.volume",
-            json!({ "volume": value.parse::<f32>().unwrap_or(0.7) }),
-        ),
-        ("hwvolume", Some(value)) => (
-            "player.hardware_volume",
-            json!({ "volume": value.parse::<f32>().unwrap_or(0.0) }),
-        ),
+    match (command, second) {
+        ("status", _) => {
+            let state = api::player_state().map_err(ctl_err)?;
+            show!(state);
+        }
+        ("dac", _) => {
+            let status = api::dac_status().map_err(ctl_err)?;
+            show!(status);
+        }
+        ("list", _) => {
+            let tracks = api::library_list().map_err(ctl_err)?;
+            show!(tracks);
+        }
+        ("scan", _) => {
+            let report = api::library_scan().map_err(ctl_err)?;
+            show!(report);
+        }
+        ("roots", _) => {
+            let roots = api::library_roots().map_err(ctl_err)?;
+            show!(roots);
+        }
+        ("pause", _) => {
+            api::player_pause().map_err(ctl_err)?;
+            show!(json!({ "ok": true }));
+        }
+        ("resume", _) => {
+            api::player_resume().map_err(ctl_err)?;
+            show!(json!({ "ok": true }));
+        }
+        ("stop", _) => {
+            api::player_stop().map_err(ctl_err)?;
+            show!(json!({ "ok": true }));
+        }
+        ("next", _) => {
+            api::player_next().map_err(ctl_err)?;
+            show!(json!({ "ok": true }));
+        }
+        ("prev", _) => {
+            api::player_previous().map_err(ctl_err)?;
+            show!(json!({ "ok": true }));
+        }
+        ("seek", Some(position_ms)) => {
+            let position_ms = position_ms.parse::<u64>().unwrap_or(0);
+            api::player_seek(position_ms).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "position_ms": position_ms }));
+        }
+        ("loop", Some(mode)) => {
+            let mode = match mode {
+                "all" => LoopMode::All,
+                "one" => LoopMode::One,
+                _ => LoopMode::Off,
+            };
+            api::player_loop(mode).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "mode": mode }));
+        }
+        ("crossfade", Some(crossfade_ms)) => {
+            let crossfade_ms = crossfade_ms.parse::<u64>().unwrap_or(0);
+            api::player_crossfade(crossfade_ms).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "crossfade_ms": crossfade_ms }));
+        }
+        ("dsd", Some(mode)) => {
+            let mode = match mode {
+                "pcm" => DsdMode::Pcm,
+                "native" => DsdMode::Native,
+                _ => DsdMode::Auto,
+            };
+            api::player_dsd(mode).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "mode": mode }));
+        }
+        ("ui", Some(action)) => {
+            let enabled = action == "on";
+            api::frontend_set(Some(enabled), None, false).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "ui": enabled }));
+        }
+        ("lyrics", Some(action @ ("on" | "off"))) => {
+            let enabled = action == "on";
+            api::frontend_set(None, Some(enabled), false).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "lyrics": enabled }));
+        }
+        ("play", Some(path)) => {
+            api::player_play(path).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "path": path }));
+        }
+        ("volume", Some(value)) => {
+            let volume = value.parse::<f32>().unwrap_or(0.7);
+            api::player_volume(volume).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "volume": volume }));
+        }
+        ("hwvolume", Some(value)) => {
+            let volume = value.parse::<f32>().unwrap_or(0.0);
+            api::player_hardware_volume(volume).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "volume": volume }));
+        }
         _ => {
             eprintln!(
                 "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }
-    };
+    }
 
-    let result =
-        ipc::request(method, params).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
