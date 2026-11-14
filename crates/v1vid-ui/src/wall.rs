@@ -8,6 +8,11 @@ const THUMB_SIZE: u32 = 480;
 const THUMB_WORKERS: usize = 4;
 const MAX_CANDIDATES: usize = 3;
 
+/// Average tile edge, kept independent of the window size.
+const TILE_SIZE: f32 = 250.0;
+/// Weight ceiling: a 400-track soundtrack competes like a 36-track album.
+const MAX_WEIGHT: f32 = 6.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
     pub x: f32,
@@ -86,7 +91,7 @@ pub fn spawn(
 /// Weight of one album: track counts are compressed so a single huge
 /// soundtrack cannot take over the whole wall.
 fn weight(count: usize) -> f32 {
-    (count.max(1) as f32).sqrt()
+    (count.max(1) as f32).sqrt().min(MAX_WEIGHT)
 }
 
 /// Deterministic jitter in `-1..1` derived from the album name.
@@ -157,7 +162,7 @@ fn divide(
 
     // Wobble the cut a little so the mosaic is not strictly proportional.
     let wobble = (jitter(&left[0].0) + jitter(&right[0].0)) * 0.04;
-    let ratio = (ratio + wobble).clamp(0.28, 0.72);
+    let ratio = (ratio + wobble).clamp(0.34, 0.66);
 
     if width >= height {
         let split = width * ratio;
@@ -181,11 +186,11 @@ pub fn pack(counts: &[(String, usize)], width: f32) -> (Vec<Placement>, f32) {
         return (Vec::new(), 0.0);
     }
 
-    // A mosaic with more albums needs more rows, otherwise every tile ends up
-    // squeezed into a sliver. Target roughly one square tile per album, biased
-    // toward a landscape block.
-    let area = counts.len() as f32 * (width / 4.6).powi(2);
-    let height = (area / width).max(width * 0.5).max(320.0);
+    // Hold the average tile at a fixed pixel size so a wider window gets more
+    // columns rather than larger covers. Deriving it from the width instead
+    // makes the mosaic grow with the square of the window.
+    let area = counts.len() as f32 * TILE_SIZE * TILE_SIZE;
+    let height = (area / width).max(width * 0.35).max(320.0);
 
     let mut placed: Vec<(String, Placement)> = Vec::with_capacity(counts.len());
     divide(counts, (0.0, 0.0, width, height), &mut placed);
@@ -269,6 +274,21 @@ mod tests {
             assert!((left.width - right.width).abs() < f32::EPSILON);
             assert!((left.height - right.height).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn tiles_keep_their_scale_when_the_window_grows() {
+        // A full-screen window must produce more columns, not a 2x cover.
+        let counts = albums(&[4, 9, 2, 6, 3, 1, 5]);
+        let (narrow, _) = pack(&counts, 900.0);
+        let (wide, _) = pack(&counts, 1800.0);
+
+        let average = |placed: &[Placement]| {
+            placed.iter().map(|p| p.width.min(p.height)).sum::<f32>() / placed.len() as f32
+        };
+
+        let growth = average(&wide) / average(&narrow);
+        assert!(growth < 1.6, "tiles grew {growth}x with the window");
     }
 
     #[test]
