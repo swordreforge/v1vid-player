@@ -1,0 +1,271 @@
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::eq::EqPreset;
+use crate::error::{Error, Result};
+use crate::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::scan;
+
+use crate::engine::Engine;
+
+impl Engine {
+    pub(crate) fn handle_player(&self, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "player.play" => {
+                let track = self.resolve_track(&params)?;
+                let path = track.path.clone();
+                self.player.load(track)?;
+                Ok(json!({ "ok": true, "path": path }))
+            }
+            "player.play_queue" => {
+                let paths: Vec<String> = params
+                    .get("paths")
+                    .and_then(|value| value.as_array())
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(|path| path.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let index = params
+                    .get("index")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0) as usize;
+                let tracks = self.resolve_paths(&paths)?;
+                self.player.play_queue(tracks, index)?;
+                Ok(json!({ "ok": true, "index": index }))
+            }
+            "player.queue" => Ok(serde_json::to_value(self.player.queue())?),
+            "player.jump" => {
+                let index = params
+                    .get("index")
+                    .and_then(|value| value.as_u64())
+                    .ok_or_else(|| Error::Other("missing queue index".into()))?
+                    as usize;
+                self.player.jump_to(index)?;
+                Ok(json!({ "ok": true, "index": index }))
+            }
+            "player.next" => {
+                self.player.next()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.previous" => {
+                self.player.previous()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.seek" => {
+                let position_ms = params
+                    .get("position_ms")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0);
+                self.player.seek(position_ms)?;
+                Ok(json!({ "ok": true, "position_ms": position_ms }))
+            }
+            "player.loop" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("all") => LoopMode::All,
+                    Some("one") => LoopMode::One,
+                    _ => LoopMode::Off,
+                };
+                self.player.set_loop(mode)?;
+                Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.crossfade" => {
+                let crossfade_ms = params
+                    .get("crossfade_ms")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0)
+                    .min(30_000);
+                self.player.set_crossfade(crossfade_ms)?;
+                Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+            }
+            "player.crossfeed" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("weak") => CrossfeedMode::Weak,
+                    Some("strong") => CrossfeedMode::Strong,
+                    _ => CrossfeedMode::Off,
+                };
+                self.player.set_crossfeed(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.crossfeed = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.eq" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                self.player.set_eq(enabled, None)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.eq.enabled = enabled;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "enabled": enabled }))
+            }
+            "player.eq.import" => {
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing path".into()))?;
+                let text = std::fs::read_to_string(path)?;
+                let name = params
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        Path::new(path)
+                            .file_stem()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("Imported EQ")
+                            .to_string()
+                    });
+                let preset = EqPreset::from_autoeq(&text, name.clone())
+                    .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
+
+                self.player.set_eq(true, Some(preset.clone()))?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.eq.enabled = true;
+                    config.eq.preset = preset;
+                    config.save()?;
+                }
+
+                Ok(json!({
+                    "ok": true,
+                    "enabled": true,
+                    "preset": name,
+                }))
+            }
+            "player.replaygain.target" => {
+                let lufs = params
+                    .get("lufs")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(crate::replaygain::R128_TARGET_LUFS as f64)
+                    as f32;
+                self.player.set_replaygain_target(lufs)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.replaygain_target_lufs = lufs.clamp(-30.0, -10.0);
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "lufs": lufs.clamp(-30.0, -10.0) }))
+            }
+            "player.replaygain" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("track") => ReplayGainMode::Track,
+                    Some("album") => ReplayGainMode::Album,
+                    _ => ReplayGainMode::Off,
+                };
+                self.player.set_replaygain_mode(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.replaygain_mode = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.dsd" => {
+                let mode = match params.get("mode").and_then(|value| value.as_str()) {
+                    Some("pcm") => DsdMode::Pcm,
+                    Some("native") => DsdMode::Native,
+                    _ => DsdMode::Auto,
+                };
+                self.player.set_dsd_mode(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.dsd_mode = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.pause" => {
+                self.player.pause()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.resume" => {
+                self.player.resume()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.stop" => {
+                self.player.stop()?;
+                Ok(json!({ "ok": true }))
+            }
+            "player.state" => Ok(serde_json::to_value(self.player.state())?),
+            "player.volume" => {
+                let volume = params
+                    .get("volume")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.7) as f32;
+                self.player.set_volume(volume)?;
+                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+            }
+            "player.hardware_volume" => {
+                let volume = params
+                    .get("volume")
+                    .and_then(|value| value.as_f64())
+                    .unwrap_or(0.0) as f32;
+                self.player.set_hardware_volume(volume)?;
+                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+            }
+            _ => Err(Error::Ipc(format!("unknown method: {method}"))),
+        }
+    }
+}
+
+impl Engine {
+    fn resolve_track(&self, params: &Value) -> Result<Track> {
+        if let Some(id) = params.get("id").and_then(|value| value.as_i64()) {
+            return self
+                .db
+                .get_track(id)?
+                .ok_or_else(|| Error::Other(format!("track id {id} not found")));
+        }
+
+        let path = params
+            .get("path")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| Error::Other("missing path or id".into()))?;
+
+        if let Some(track) = self.db.get_track_by_path(path)? {
+            return Ok(track);
+        }
+
+        let track = scan::read_track(Path::new(path))
+            .ok_or_else(|| Error::Other(format!("cannot read track: {path}")))?;
+        let id = self.db.upsert_track(&track)?;
+        self.db
+            .get_track(id)?
+            .ok_or_else(|| Error::Other(format!("track id {id} disappeared")))
+    }
+
+    fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {
+        let mut tracks = Vec::with_capacity(paths.len());
+
+        for path in paths {
+            if let Some(track) = self.db.get_track_by_path(path)? {
+                tracks.push(track);
+                continue;
+            }
+
+            if let Some(track) = scan::read_track(Path::new(path)) {
+                let id = self.db.upsert_track(&track)?;
+                if let Some(track) = self.db.get_track(id)? {
+                    tracks.push(track);
+                }
+            }
+        }
+
+        Ok(tracks)
+    }
+}
