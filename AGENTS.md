@@ -20,13 +20,21 @@ The workspace has three crates:
   children from `state.json`. UI/lyrics are separate processes that talk to the daemon
   over IPC; only the daemon registers the tray icon.
 - **IPC**: newline-delimited JSON over `$XDG_RUNTIME_DIR/v1vid/control.sock`. All
-  methods are routed through `Engine::dispatch` in `crates/v1vid-core/src/engine.rs`;
-  `frontend.set` is handled in `crates/v1vid/src/main.rs` because it mutates supervisor
-  state. When adding a method, update the `ctl` mapping in `main.rs` if it should be
+  methods are routed through `Engine::dispatch` in `crates/v1vid-core/src/engine.rs`,
+  which dispatches by prefix to `engine/handlers/*`; `frontend.set` is handled in
+  `crates/v1vid/src/daemon.rs` because it mutates supervisor state. When adding a
+  method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
   reachable from the CLI.
 - **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ, ReplayGain
   and crossfeed run in the callback before volume; the callback pins itself to isolated
   CPUs on first run. Native DSD is a separate exclusive path that bypasses software DSP.
+  `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
+  `queue`, `mix` and `cpu`.
+- **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
+  switches the system default via `pactl set-default-sink`. The player reconnects its
+  PCM stream when the default changes. `player/hotplug.rs` watches the PipeWire
+  registry and pauses with `PlayerState.output_notice` when the watched sink disappears
+  or becomes virtual. This is system-wide routing, not per-app pinning yet.
 - **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the
   outgoing tail and mixes it with the incoming head.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
@@ -56,6 +64,8 @@ cargo clippy --workspace --all-targets
 
 ./target/debug/v1vid daemon      # engine + tray + supervisor
 ./target/debug/v1vid ctl status
+./target/debug/v1vid ctl output
+./target/debug/v1vid ctl output set <sink>
 ./target/debug/v1vid ctl play /path/to/song.flac
 ./target/debug/v1vid ctl quit
 ```

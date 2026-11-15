@@ -5,9 +5,9 @@ A local, lyrics-first music player for Wayland, written in Rust.
 Current state: **Phase 0 vertical slice, with a UI pass on top**. It scans a local
 library, reads tags and sidecar LRC, plays through PipeWire, and shows a frosted,
 cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), a
-LETECIEL device page (`设备`), a queue/playlist drawer, and a transparent layer-shell
-lyrics overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics`
-children.
+LETECIEL device page (`设备`), a queue/playlist drawer, output-sink selection with
+hotplug pause/notice, and a transparent layer-shell lyrics overlay. The daemon owns
+the engine and tray and supervises the `ui`/`lyrics` children.
 
 ## Decisions locked so far
 
@@ -42,7 +42,8 @@ cargo build
 ```
 
 System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
-wayland-client, SQLite (via the bundled `rusqlite`).
+wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
+also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`).
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`
@@ -125,7 +126,8 @@ v1vid ctl quit
 ## Layout
 
 ```
-crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire, IPC, supervisor
+crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire/output routing,
+                     IPC, supervisor
 crates/v1vid-ui/     iced main window (wall, drawer, device page, cover palette, frost, glass)
                      + iced_exwlshell lyrics overlay
 crates/v1vid/        one binary: daemon / ui / lyrics / ctl
@@ -134,7 +136,8 @@ crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
-- `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/ReplayGain modes
+- `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/ReplayGain modes,
+  last selected output sink
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `~/.local/share/v1vid/ui.json` — UI preference (currently the last active view)

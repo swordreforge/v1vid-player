@@ -1,11 +1,11 @@
 # v1vid 进度追踪
 
-最后更新：2026-11-14
+最后更新：2026-11-15
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口已完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、PipeWire 热插拔监听、断开暂停/提示；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`5cf8e9a`（fix:the accent color；实际以 `git log -1` 为准）
+- 当前 HEAD：`8e7294b`（输出热插拔文档；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -23,12 +23,12 @@
 
 ```text
 crates/
-  v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/crossfeed、PipeWire 输出、IPC、supervisor
+  v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/crossfeed、PipeWire 输出（含输出枚举/热插拔）、IPC、supervisor
   v1vid-ui/     iced 主窗口（播放 / 曲库 / 设备、封面墙、队列抽屉、取色、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
-  v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色
+  v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色（main / daemon / ctl / tray 分文件）
 ```
 
-模块拆分与解耦方案（未执行）见 `docs/refactor-plan.md`。
+模块拆分与解耦方案（阶段 1–5 已完成）见 `docs/refactor-plan.md`。
 
 关键依赖（已实测可编译）：
 
@@ -311,12 +311,16 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
+- 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；`pactl set-card-profile ... off` 模拟拔出后状态变 paused 且提示“输出设备已断开”，恢复后 `resume` 重新连上
+- 内核：7.4-rc2 的 SOF/HDA ASoC 回归（`fail to add hda routes, ret -19`）在 7.3.1 稳定内核上消失，`sof-hda-dsp` 与内置扬声器正常枚举
 - UI：release 下封面墙可拖动/滚轮平移并环绕；点击专辑进入专辑页，点击曲目从该行开始播放；外部 `ctl play` 后 500ms 轮询会同步当前曲目与队列；毛玻璃底图与强调色随封面切换
 - 歌单：`我的喜欢` 首次启动自动出现；同一首歌重复加入不会产生重复条目；保存队列、新建/删除歌单、播放歌单时缺失文件被跳过
 - AAC 容器声道占位值：xHE-AAC M4A 的 `channels` 元数据显示 32，但 FDK `stream_info` 输出 1 声道，播放按实际值处理
 
 ## 6. 已知限制
 
+- 输出选择是系统级默认 sink（`pactl set-default-sink`），会影响其他应用；尚未做 per-app pinned
+- 热插拔只做暂停/提示，不自动恢复播放、不自动选首选设备；native DSD 播放中切换输出不会立即迁移 DSD link；默认 sink 为虚拟/缺失时会被 monitor 判为不可用并暂停
 - 交叉淡化起点依赖曲目 duration 元数据；VBR/异常元数据可能让淡化提前或缩短
 - 手动上一首/下一首是立即 flush，不是交叉淡化
 - 封面缓存、墙缩略图和毛玻璃底图都不会自动清理，随曲库增长占用 `~/.cache/v1vid/`
@@ -350,9 +354,10 @@ cargo build
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
 2. 音质：R128 LRA/True Peak；EQ 逐段编辑/preset 选择器；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：歌单重命名/拖动排序、FTS5/拼音搜索、增量扫描；AAC seek/gapless 回归
-4. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
-5. 系统集成：MPRIS、媒体键、托盘菜单完善
-6. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
+4. 输出：per-app pinned、首选设备自动恢复、断线自动暂停策略、native DSD 输出切换
+5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
+6. 系统集成：MPRIS、媒体键、托盘菜单完善
+7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
 
 ## 8. 变更记录
 
