@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`0657157`（歌词查找不阻塞；实际以 `git log -1` 为准）
+- 当前 HEAD：`ccad2e4`（封面准备不阻塞；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -161,13 +161,18 @@ crates/
 
 - 主窗口：1100×720，透明 + `application_id=v1vid`；最后停留的页写入 `~/.local/share/v1vid/ui.json`（`player`/`library`/`device`）
 - 三页：`播放`（正在播放 + 歌词）、`曲库`（封面墙 + 专辑页）、`设备`（LETECIEL）
+- 封面准备：`app/art.rs` 在 `v1vid-art` 线程上从 480px 缩略图派生三样产物（缩略图、调色板、毛玻璃底图），结果以 `Message::ArtReady` 回到 UI；`App::art_requested` 只接受最新请求，过期结果丢弃。`App::update` 每条消息后调用一次 `ensure_palette`，所以切歌不需要各调用点各自触发，`poll()` 不再解码
+  - 原做法在 `poll()` 里同步解码两次原图（调色板、毛玻璃各一次），本机 3000×3000 封面约 90ms×2 加 48ms，阻塞 UI 线程
+  - 播放页与专辑页改用缩略图：播放页读 `App::now_art`，专辑页读 `wall_thumbs[album_key]`，不再解码原图（首次绘制时在渲染线程解码，原图约 90ms）
+  - 缩略图改为保持宽高比（`thumbnail` 后不再 `resize` 成正方形），缓存目录改为 `thumbs-v2`；旧 `thumbs/` 不再读取，可手动删除
+  - 临时文件改为按调用唯一的 `*.{pid}.{n}.part`：墙 worker 与封面 worker 可能同时生成同一张缩略图，共用 `.part` 会互相截断
 - 取色主题：封面缩到 32×32，按色相分 24 桶，用饱和度 × 中间亮度加权；取权重最高的桶得到主色，饱和度夹到 0.55–0.85、亮度 0.58 作为强调色，再派生 0.72 透明度的窗底色、文字色和 muted 色；无封面或无可取颜色时回退到应用自身的深色调（不使用 iced 默认灰）
 - 毛玻璃：封面缩到 384px、`imageops::blur`（半径 7）后再缩到 96px，缓存在 `~/.cache/v1vid/frost/{stem}.png`，拉伸到窗口作为底图。winit 的 `blur` 请求在 niri 上会被丢弃（niri 暴露 `ext_background_effect_manager_v1`，不是 `org_kde_kwin_blur_manager`），所以可见的磨砂来自这张自绘底图
 - 玻璃控件：`glass.rs` 用低透明度填充 + 1px 强调色描边 + 顶部高光；hover/pressed/selected 逐级加深强调色，让按钮读作玻璃而不是灰色块
 - 封面墙：按专辑 tag 分组（同名专辑合并，空专辑归「未知专辑」，多艺术家显示「群星」），大专辑优先；权重 `sqrt(曲目数)` 上限 6，用加权递归二分切分矩形，切分比例带按专辑名派生的确定性抖动（0.34–0.66），因此无缝隙、无重叠且重扫后布局稳定
 - 墙的瓦片平均边长固定 250px，窗口变宽是增加列数而不是放大封面；`WALL_GAP = 0`，贴边铺满
 - 平移：水平方向按窗口宽度无限环绕；内容高于面板时垂直也环绕，否则只显示单份。拖动超过 6px 才算拖动，否则松手视为点击；滚轮同样平移
-- 缩略图：每张专辑最多取 3 个候选封面，4 个 worker 生成 480×480 JPEG 到 `~/.cache/v1vid/thumbs/`，失败/无封面时显示强调色首字母块；正在播放的专辑瓦片有强调色边框
+- 缩略图：每张专辑最多取 3 个候选封面，4 个 worker 生成不超过 480px、保持宽高比的 JPEG 到 `~/.cache/v1vid/thumbs-v2/`，失败/无封面时显示强调色首字母块；正在播放的专辑瓦片有强调色边框
 - 专辑页：260px 封面、艺术家/曲目数/总时长、「播放全部」、逐行曲目（点击从该行开始播放），返回按钮回到墙
 - 浮动 chrome：顶部栏（标签页、mini-search、状态、队列按钮）和底部栏（进度、上一首/暂停/停止/下一首、循环/淡化/DSD/EQ/ReplayGain/crossfeed、队列计数、PCM 音量；native DSD 时再加硬件音量）浮在内容上，只在指针进入对应边缘时展开，隐藏时保留一条细边提示
 - mini-search：停靠在顶栏下方的居中面板，实时过滤墙（专辑/艺术家/标题/曲目艺术家，忽略大小写），回车或「在曲库中查看」跳到曲库；面板在曲库页保留较淡的遮罩，便于继续改查询
@@ -298,7 +303,7 @@ cargo build
 - `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`device`）
 - `~/.cache/v1vid/lyrics/`：歌词缓存
 - `~/.cache/v1vid/covers/`：内嵌封面提取缓存
-- `~/.cache/v1vid/thumbs/`：封面墙缩略图（480×480 JPEG）
+- `~/.cache/v1vid/thumbs-v2/`：封面缩略图（不超过 480px、保持宽高比的 JPEG；播放页与墙共用）
 - `~/.cache/v1vid/frost/`：毛玻璃底图（96×96 PNG）
 - `$XDG_RUNTIME_DIR/v1vid/control.sock`：本地 IPC
 
@@ -442,6 +447,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 封面准备不阻塞：调色板、毛玻璃与播放页/专辑页封面改用 480px 缩略图，在 `v1vid-art` 线程完成；缩略图保持宽高比（缓存目录 `thumbs-v2`） |
 | 2026-11-15 | 歌词查找不阻塞：在线查找移入后台 worker（`core::lyrics_lookup`），`lyrics.get` 本地即答；无结果的歌曲 10 分钟内不重复联网 |
 | 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |
 | 2026-11-15 | 阶段 3：新增 `core::api` 类型化客户端与 DTO，UI/`ctl` 全部改走该入口，删除 UI 的 IPC 包装与本地歌单 DTO；模式枚举新增 `as_str()` |

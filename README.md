@@ -149,7 +149,7 @@ State and config:
 - `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
   wheel direction, UI font family, text scale)
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
-- `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs/`、毛玻璃底图 `frost/`）
+- `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs-v2/`、毛玻璃底图 `frost/`）
 
 ## Verified so far
 
@@ -158,8 +158,9 @@ State and config:
 - Cover art: embedded ID3/FLAC pictures are extracted to `~/.cache/v1vid/covers`; if absent,
   the scanner looks for `cover`/`folder`/`front`/`album`/`artwork` images in the same
   directory (or a single image file), and the UI shows it in the now-playing panel.
-- Cover palette/theme: the UI decodes the current cover into a 32×32 sample, buckets
-  pixels by hue (weighted by saturation and mid lightness) and derives an accent, a
+- Cover palette/theme: a worker thread prepares the current cover from its 480px
+  thumbnail (the full image is never decoded on the UI thread). The thumbnail is
+  reduced to a 32×32 sample, which buckets pixels by hue (weighted by saturation and mid lightness) and derives an accent, a
   translucent window tint, panel/text/muted colors. No cover or no usable color falls
   back to the app's own deep tint rather than iced's neutral grey. Track/cover changes
   (including a same-path cover file with a new mtime) recolor automatically without
@@ -211,8 +212,9 @@ State and config:
   edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
   horizontally always and vertically when it is taller than the pane. Drag or wheel pans
   it; a click (movement under 6px) opens the album page, which lists tracks with a play
-  button per row. Thumbnails are 480px JPEGs built by four workers under
-  `~/.cache/v1vid/thumbs/`; the playing album gets an accent border.
+  button per row. Thumbnails keep the cover's aspect ratio, fit in 480px and are
+  stored as JPEGs under `~/.cache/v1vid/thumbs-v2/`; the playing album gets an accent
+  border. The player and album pages show these thumbnails instead of the full cover.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
