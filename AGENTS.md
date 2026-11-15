@@ -47,7 +47,10 @@ The workspace has three crates:
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
-  `ui.json.text_scale`) is a form page like the device page. All text sizes live in
+  `ui.json.text_scale`, main-window mode `ui.json.window_mode`) is a form page like the
+  device page. `window_mode = wallpaper` runs the same `App`/`update`/`view` through
+  `iced_exwlshell::layershell::application` on `Layer::Background`; `Message` has a
+  pass-through `TryFrom` for `ExWlShellCustomActionWithId`. All text sizes live in
   `crates/v1vid-ui/src/typography.rs` and scale through `App::px()`; the font family is
   applied with iced's `default_font` when the window is created, so the settings page
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active

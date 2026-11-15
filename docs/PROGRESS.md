@@ -223,7 +223,14 @@ crates/
 - 新增 `View::Settings`，顶栏第 4 个 tab「设置」；与设备页共用表单页布局：只有顶栏浮动，正文留 `FORM_TOP_INSET` 上内边距避开悬浮栏
 - 常规设置一：冷启动默认页面，选项为「跟上次一样」/ 播放 / 曲库 / 设备 / 设置
 - 常规设置二：滚动手势，`传统` / `自然（反向）`，只翻转应用自己处理的滚轮手势（封面墙平移、歌词浏览）；列表滚动仍由 iced/合成器处理，不受影响
-- 常规设置三：字体族与字号
+- 常规设置三：显示模式 `window_mode`
+  - `窗口`（默认）：现有 `iced::application` → `xdg_toplevel`，行为不变
+  - `壁纸层`：同一个 `App` / `update` / `view` 改用 `iced_exwlshell::layershell::application`，`Layer::Background`、`Anchor::all`、`LayerSize::FILL`、`exclusive_zone 0`、`KeyboardInteractivity::OnDemand`、`StartMode::Active`，namespace 为 `v1vid`
+  - `Message` 手写 `TryFrom<Message> for ExWlShellCustomActionWithId`（全部返回 `Err`），不往主消息枚举里塞 layer action 变体
+  - 切换写入 `ui.json` 后调用 `frontend.set restart_ui`，只重启 UI（`ui_generation`），歌词层不受影响
+  - 实测：`niri msg layers` 的 Background 层出现 `Namespace: "v1vid"`、`Keyboard interactivity: on-demand`；`niri msg windows` 不再出现 v1vid toplevel；进程正常轮询 daemon
+  - 限制：壁纸层被普通窗口覆盖时不可见；键盘焦点是 on-demand（点击才拿到），搜索框 IME 尚未实测；多屏暂用 `StartMode::Active`（当前输出）
+- 常规设置四：字体族与字号
   - `typography.rs` 收编全部文本尺寸（`CAPTION 11` … `HERO 48`），`App::px()` 统一乘字号系数；view 里不再出现裸 `.size(数字)`
   - 字号三档：小 0.9 / 标准 1.0 / 大 1.15，当前窗口立即生效，歌词层共用同一基准（34/20、64/32）
   - 字体族通过 iced `.default_font()` 在窗口创建时应用，主窗口与歌词层共用 `ui.json` 的选择
@@ -231,7 +238,7 @@ crates/
   - 每个搜索结果自带预览：字体名直接用该字体渲染（14px）；缺拉丁字形的族会把自己的名字显示成方块，这是字体/系统覆盖范围的真实反馈，不用默认字体掩盖
   - 预览字体句柄在 `font_entries()` 构建时一次性生产（`Family::Name` 需要 `'static`），避免每帧 leak
   - 改字体后提供「重启界面」按钮：`frontend.set restart_ui` → daemon 递增 `DesiredState.ui_generation` → supervisor 杀掉并重建 UI，同时递增 `lyrics_generation` 让歌词层也换字体
-- 持久化仍由 UI 进程直接读写 `ui.json`：`view`、`default_view`、`natural_scroll`、`font_family`、`text_scale`
+- 持久化仍由 UI 进程直接读写 `ui.json`：`view`、`default_view`、`window_mode`、`natural_scroll`、`font_family`、`text_scale`
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射、字号 key、字体族读写与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返与字体搜索单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
 - 实测：把 `default_view` 设为 `settings` 后启动 debug UI，窗口直接停在设置页且「设置」按钮为选中态；`ui.json` 恢复后原窗口不受影响；字号设为 `large`、字体设为 `Noto Sans CJK SC` 后重启 debug UI，设置页与顶栏文本按 115% 渲染，字体列表显示「699 个已安装字体」；搜索 `DejaVu` 时 Sans / Mono / Serif 的名字字形明显不同
@@ -339,7 +346,7 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
-- 设置页：冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页；滚动手势写入 `natural_scroll`，`WallWheel` / `LyricsWheel` 按 `scroll_sign()` 取反；字体族与字号写入 `font_family` / `text_scale`，字号即时生效，字体族经 `ui_generation` 重启 UI/歌词后生效
+- 设置页：显示模式写成 `window_mode`，`wallpaper` 启动后 `niri msg layers` 的 Background 层出现 namespace `v1vid`、on-demand 焦点，且没有新 toplevel；冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页；滚动手势写入 `natural_scroll`，`WallWheel` / `LyricsWheel` 按 `scroll_sign()` 取反；字体族与字号写入 `font_family` / `text_scale`，字号即时生效，字体族经 `ui_generation` 重启 UI/歌词后生效
 - 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；首选设为 LETECIEL 后，启动时从扬声器自动认领、外部改默认不被抢、DAC 节点重建时播放中自动切回；`pactl set-card-profile ... off` 后状态变 paused 且提示“输出设备已断开”，节点恢复后提示变“首选输出已恢复（按播放继续）”但仍暂停，`resume` 后重新连上；`ctl output preferred off` 后停止认领
 - 内核：7.4-rc2 的 SOF/HDA ASoC 回归（`fail to add hda routes, ret -19`）在 7.3.1 稳定内核上消失，`sof-hda-dsp` 与内置扬声器正常枚举
 - UI：release 下封面墙可拖动/滚轮平移并环绕；点击专辑进入专辑页，点击曲目从该行开始播放；外部 `ctl play` 后 500ms 轮询会同步当前曲目与队列；毛玻璃底图与强调色随封面切换
@@ -434,3 +441,4 @@ cargo build
 | 2026-11-15 | 滚动手势设置：`ui.json.natural_scroll`，反向封面墙平移与歌词浏览（`scroll_sign()`），列表滚动保持系统方向 |
 | 2026-11-15 | 字体系统：`typography.rs` 收编全部文本尺寸与三档字号；`font_family` 经 `.default_font()` 应用；`fc-list` 字体搜索；`ui_generation` + 「重启界面」按钮 |
 | 2026-11-15 | 字体预览：搜索结果的字体名按该字体本身渲染，方块表示该族缺对应字形；预览句柄一次构建，避免重复 leak |
+| 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；壁纸层复用同一 App/view，经 layershell background surface 渲染，切换走 `restart_ui` |

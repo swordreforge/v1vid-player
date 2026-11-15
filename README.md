@@ -234,7 +234,13 @@ State and config:
     coverage signal (the missing glyphs are a font/system limitation, not the app's);
   - text scale (`text_scale`: `小` 90% / `标准` 100% / `大` 115%): every text size in
     the main window comes from `crates/v1vid-ui/src/typography.rs` and scales
-    immediately; the lyric overlay uses the same base sizes.
+    immediately; the lyric overlay uses the same base sizes;
+  - display mode (`window_mode`): `窗口` is a normal toplevel (default); `壁纸层`
+    renders the same main window into a layer-shell background surface
+    (namespace `v1vid`, on-demand keyboard focus) below all normal windows.
+    Switching restarts the UI only; the lyric overlay keeps its own setting.
+    In niri the wallpaper surface is covered by tiled windows, follows
+    workspaces, and is interactive only where it is visible.
   Changing the font family needs a UI restart, offered by the `重启界面` button; it
   restarts the UI and the lyric overlay through the daemon (the supervisor owns both
   children).
