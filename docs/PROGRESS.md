@@ -226,6 +226,7 @@ crates/
 - 常规设置三：显示模式 `window_mode`
   - `窗口`（默认）：现有 `iced::application` → `xdg_toplevel`，行为不变
   - `壁纸层`：同一个 `App` / `update` / `view` 改用 `iced_exwlshell::layershell::application`，`Layer::Bottom`、`Anchor::all`、`LayerSize::FILL`、`exclusive_zone -1`、`KeyboardInteractivity::OnDemand`、`StartMode::Active`，namespace 为 `v1vid`
+  - 安全上边距：壁纸模式下 `App::safe_top_inset()` 返回 48px，应用到浮动顶栏（`top_slot`）、设置/设备表单（`FORM_TOP_INSET` 之上叠加）、搜索面板、曲库详情页、右侧抽屉；普通窗口为 0。歌单选择器居中，不需要处理。封面墙/播放页的全屏背景不加，顶部 48px 的点击由 compositor bar 接管
   - `exclusive_zone -1` 是关键：负值不套用其他 panel 的 exclusive zone，于是和参考项目 `bevy_live_wallpaper` 一样全屏铺满，顶栏/Dock 只是浮在它上面；之前用 `0` 会被 noctalia bar 挤出一条壁纸
   - `Message` 手写 `TryFrom<Message> for ExWlShellCustomActionWithId`（全部返回 `Err`），不往主消息枚举里塞 layer action 变体
   - 切换写入 `ui.json` 后调用 `frontend.set restart_ui`，只重启 UI（`ui_generation`），歌词层不受影响
@@ -442,4 +443,5 @@ cargo build
 | 2026-11-15 | 滚动手势设置：`ui.json.natural_scroll`，反向封面墙平移与歌词浏览（`scroll_sign()`），列表滚动保持系统方向 |
 | 2026-11-15 | 字体系统：`typography.rs` 收编全部文本尺寸与三档字号；`font_family` 经 `.default_font()` 应用；`fc-list` 字体搜索；`ui_generation` + 「重启界面」按钮 |
 | 2026-11-15 | 字体预览：搜索结果的字体名按该字体本身渲染，方块表示该族缺对应字形；预览句柄一次构建，避免重复 leak |
+| 2026-11-15 | 壁纸模式安全边距：顶栏、表单、搜索、曲库详情、抽屉统一下移 48px，避开 noctalia 顶栏点击区 |
 | 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；复用同一 App/view，经 layershell Bottom 层 + `exclusive_zone -1` 全屏渲染，切换走 `restart_ui` |

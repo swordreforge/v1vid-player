@@ -243,6 +243,9 @@ State and config:
     In niri the surface is covered by tiled windows and is interactive only
     where it is visible. Lyrics on the `background` layer sit below it; use the
     overlay layer when both should be visible.
+    Because the surface fills the output, a 48px top inset keeps the top bar,
+    settings/device forms, album detail, search panel and queue drawer clear of
+    the compositor bar; normal window mode uses no inset.
   Changing the font family needs a UI restart, offered by the `重启界面` button; it
   restarts the UI and the lyric overlay through the daemon (the supervisor owns both
   children).
