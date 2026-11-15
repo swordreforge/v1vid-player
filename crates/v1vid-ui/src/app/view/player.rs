@@ -4,6 +4,7 @@ use iced::widget::{button, column, container, image, text};
 use iced::{Alignment, Color, ContentFit, Element, Length};
 
 use super::super::{App, Message};
+use crate::typography;
 
 /// Vertical padding added above and below each lyric row.
 const LYRIC_ROW_PADDING: f32 = 6.0;
@@ -46,11 +47,11 @@ impl App {
 
         let mut header = column![
             text(title)
-                .size(22)
+                .size(self.px(typography::SUBHEADING))
                 .color(accent)
                 .align_x(Alignment::Center),
             text(format!("{artist}  ·  {album}"))
-                .size(13)
+                .size(self.px(typography::BODY))
                 .color(muted)
                 .align_x(Alignment::Center),
         ]
@@ -58,7 +59,7 @@ impl App {
         .width(Length::Fill)
         .align_x(Alignment::Center);
 
-        let add_button = button(text("＋ 加入歌单").size(13))
+        let add_button = button(text("＋ 加入歌单").size(self.px(typography::BODY)))
             .on_press(Message::OpenAddPicker)
             .padding(6);
         header = column![header, add_button]
@@ -116,7 +117,7 @@ impl App {
 
                     container(
                         text(label)
-                            .size(size)
+                            .size(self.px(size))
                             .color(color)
                             .width(Length::Fill)
                             .align_x(Alignment::Center),
@@ -160,12 +161,16 @@ impl App {
                 .on_scroll(Message::LyricsWheel)
                 .into()
             }
-            _ => container(text("暂无歌词").size(14).color(muted))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .into(),
+            _ => container(
+                text("暂无歌词")
+                    .size(self.px(typography::SUBTITLE))
+                    .color(muted),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into(),
         };
 
         container(

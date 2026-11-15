@@ -11,6 +11,9 @@ use v1vid_core::api;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LyricsLayer, PlayerState};
 
+use crate::app::{load_font_family, load_text_scale};
+use crate::typography::{self, TextScale};
+
 pub fn run() -> iced_exwlshell::Result {
     let settings = v1vid_core::config::Config::load();
     let background = settings.lyrics_layer == LyricsLayer::Background;
@@ -36,10 +39,12 @@ pub fn run() -> iced_exwlshell::Result {
 
     let state = move || Lyrics {
         background,
+        text_scale: load_text_scale(),
         ..Lyrics::default()
     };
 
     application(state, namespace, update, view)
+        .default_font(typography::font(load_font_family().as_deref()))
         .style(style)
         .subscription(subscription)
         .wl_settings(ExWlSettings {
@@ -73,6 +78,7 @@ struct Lyrics {
     lyrics: Option<LyricDoc>,
     lyrics_for: Option<String>,
     background: bool,
+    text_scale: TextScale,
 }
 
 #[to_exwlshell_message]
@@ -133,9 +139,17 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
     }
 
     let (current_size, next_size, panel_alpha) = if state.background {
-        (64, 32, 0.45)
+        (
+            typography::scaled(64.0, state.text_scale),
+            typography::scaled(32.0, state.text_scale),
+            0.45,
+        )
     } else {
-        (34, 20, 0.28)
+        (
+            typography::scaled(34.0, state.text_scale),
+            typography::scaled(20.0, state.text_scale),
+            0.28,
+        )
     };
 
     let content = column![

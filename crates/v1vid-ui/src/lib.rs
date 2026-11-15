@@ -6,6 +6,7 @@ mod icons;
 mod library;
 pub mod lyrics;
 mod palette;
+mod typography;
 mod wall;
 
 pub fn run_ui() -> iced::Result {

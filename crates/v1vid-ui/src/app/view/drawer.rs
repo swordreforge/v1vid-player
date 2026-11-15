@@ -7,6 +7,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use super::super::{App, DrawerTab, Message, PlaylistSummary};
 use crate::library::track_artist;
+use crate::typography::{self, TextScale};
 
 /// Width of the queue drawer. Fixed so the slide distance does not depend on
 /// the window size.
@@ -18,8 +19,12 @@ pub(crate) fn add_picker<'a>(state: &'a App, accent: Color, muted: Color) -> Ele
     let rows = state.playlists.iter().map(|list| {
         button(
             row![
-                text(&list.name).size(14).width(Length::Fill),
-                text(format!("{} 首", list.count)).size(12).color(muted),
+                text(&list.name)
+                    .size(state.px(typography::SUBTITLE))
+                    .width(Length::Fill),
+                text(format!("{} 首", list.count))
+                    .size(state.px(typography::LABEL))
+                    .color(muted),
             ]
             .align_y(Alignment::Center),
         )
@@ -31,9 +36,11 @@ pub(crate) fn add_picker<'a>(state: &'a App, accent: Color, muted: Color) -> Ele
 
     let panel = column![
         row![
-            text("加入歌单").size(16).color(accent),
+            text("加入歌单")
+                .size(state.px(typography::TITLE))
+                .color(accent),
             iced::widget::space::horizontal(),
-            button(text("关闭").size(13))
+            button(text("关闭").size(state.px(typography::BODY)))
                 .on_press(Message::CloseAddPicker)
                 .padding(6),
         ]
@@ -44,7 +51,7 @@ pub(crate) fn add_picker<'a>(state: &'a App, accent: Color, muted: Color) -> Ele
                 .on_input(Message::NewListNameChanged)
                 .on_submit(Message::CreateListAndAddCurrent)
                 .padding(8),
-            button(text("新建并加入").size(13))
+            button(text("新建并加入").size(state.px(typography::BODY)))
                 .on_press(Message::CreateListAndAddCurrent)
                 .padding(8),
         ]
@@ -120,17 +127,19 @@ fn drawer_panel<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, 
             DrawerTab::Queue,
             state.drawer_tab,
             accent,
-            muted
+            muted,
+            state.text_scale,
         ),
         drawer_tab_button(
             "歌单",
             DrawerTab::Playlists,
             state.drawer_tab,
             accent,
-            muted
+            muted,
+            state.text_scale,
         ),
         iced::widget::space::horizontal(),
-        button(text("关闭").size(13))
+        button(text("关闭").size(state.px(typography::BODY)))
             .on_press(Message::CloseDrawer)
             .padding(6),
     ]
@@ -171,10 +180,11 @@ fn drawer_tab_button<'a>(
     current: DrawerTab,
     accent: Color,
     muted: Color,
+    scale: TextScale,
 ) -> Element<'a, Message> {
     let selected = target == current;
 
-    button(text(label).size(14))
+    button(text(label).size(typography::scaled(typography::SUBTITLE, scale)))
         .on_press(Message::DrawerTabSelected(target))
         .padding(8)
         .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
@@ -183,9 +193,13 @@ fn drawer_tab_button<'a>(
 
 fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
     if state.queue.is_empty() {
-        return container(text("队列为空").size(14).color(muted))
-            .padding(8)
-            .into();
+        return container(
+            text("队列为空")
+                .size(state.px(typography::SUBTITLE))
+                .color(muted),
+        )
+        .padding(8)
+        .into();
     }
 
     let current = state.player.queue_index;
@@ -194,12 +208,16 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
         let label = format!("{:>3}  {}", index + 1, track.title);
         button(
             column![
-                text(label).size(14).color(if is_current {
-                    accent
-                } else {
-                    state.text_color()
-                }),
-                text(track_artist(track)).size(12).color(muted),
+                text(label)
+                    .size(state.px(typography::SUBTITLE))
+                    .color(if is_current {
+                        accent
+                    } else {
+                        state.text_color()
+                    }),
+                text(track_artist(track))
+                    .size(state.px(typography::LABEL))
+                    .color(muted),
             ]
             .spacing(2),
         )
@@ -215,7 +233,7 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
     });
 
     column![
-        button(text("保存为歌单").size(13))
+        button(text("保存为歌单").size(state.px(typography::BODY)))
             .on_press(Message::SaveQueueAsPlaylist)
             .padding(6),
         scrollable(column(rows).spacing(2).width(Length::Fill)).height(Length::Fill),
@@ -230,15 +248,19 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
         row![
             button(
                 row![
-                    text(&list.name).size(14).width(Length::Fill),
-                    text(format!("{} 首", list.count)).size(12).color(muted),
+                    text(&list.name)
+                        .size(state.px(typography::SUBTITLE))
+                        .width(Length::Fill),
+                    text(format!("{} 首", list.count))
+                        .size(state.px(typography::LABEL))
+                        .color(muted),
                 ]
                 .align_y(Alignment::Center),
             )
             .on_press(Message::OpenPlaylist(list.id))
             .width(Length::Fill)
             .padding(8),
-            button(text("删除").size(12))
+            button(text("删除").size(state.px(typography::LABEL)))
                 .on_press(Message::DeletePlaylist(list.id))
                 .padding(6),
         ]
@@ -248,7 +270,10 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
     });
 
     let list: Element<'a, Message> = if state.playlists.is_empty() {
-        text("还没有歌单").size(14).color(muted).into()
+        text("还没有歌单")
+            .size(state.px(typography::SUBTITLE))
+            .color(muted)
+            .into()
     } else {
         scrollable(column(rows).spacing(4).width(Length::Fill))
             .height(Length::Fill)
@@ -263,12 +288,12 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
                 .on_input(Message::DrawerNewNameChanged)
                 .on_submit(Message::ConfirmDrawerNewList)
                 .padding(8)
-                .size(13)
+                .size(state.px(typography::BODY))
                 .width(Length::Fill),
-            button(text("确认").size(12))
+            button(text("确认").size(state.px(typography::LABEL)))
                 .on_press(Message::ConfirmDrawerNewList)
                 .padding(6),
-            button(text("取消").size(12))
+            button(text("取消").size(state.px(typography::LABEL)))
                 .on_press(Message::CancelDrawerNewList)
                 .padding(6),
         ]
@@ -276,7 +301,7 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .into()
     } else {
-        button(text("＋ 新建歌单").size(13))
+        button(text("＋ 新建歌单").size(state.px(typography::BODY)))
             .on_press(Message::OpenDrawerNewList)
             .width(Length::Fill)
             .padding(8)
@@ -306,7 +331,11 @@ fn playlist_detail<'a>(
             };
             let playable = entry.track.is_some();
             let mut row_button = button(
-                column![text(title).size(14), text(artist).size(12).color(muted),].spacing(2),
+                column![
+                    text(title).size(state.px(typography::SUBTITLE)),
+                    text(artist).size(state.px(typography::LABEL)).color(muted),
+                ]
+                .spacing(2),
             )
             .width(Length::Fill)
             .padding(8)
@@ -334,12 +363,14 @@ fn playlist_detail<'a>(
 
     column![
         row![
-            button(text("返回").size(13))
+            button(text("返回").size(state.px(typography::BODY)))
                 .on_press(Message::ClosePlaylist)
                 .padding(6),
-            text(&list.name).size(15).color(accent),
+            text(&list.name)
+                .size(state.px(typography::CALLOUT))
+                .color(accent),
             iced::widget::space::horizontal(),
-            button(text("播放").size(13))
+            button(text("播放").size(state.px(typography::BODY)))
                 .on_press(Message::PlayPlaylist(list.id, 0))
                 .padding(6),
         ]

@@ -5,6 +5,7 @@ use iced::{Alignment, ContentFit, Element, Length};
 
 use super::super::{App, Message, format_ms};
 use crate::library::track_artist;
+use crate::typography;
 
 impl App {
     pub(crate) fn library_page(&self) -> Element<'_, Message> {
@@ -38,15 +39,17 @@ impl App {
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
 
         let mut head = column![
-            text(key.to_string()).size(26).color(accent),
+            text(key.to_string())
+                .size(self.px(typography::HEADING_LARGE))
+                .color(accent),
             text(format!(
                 "{artist}  ·  {} 首  ·  {}",
                 tracks.len(),
                 format_ms(total_ms)
             ))
-            .size(13)
+            .size(self.px(typography::BODY))
             .color(muted),
-            button(text("播放全部").size(14))
+            button(text("播放全部").size(self.px(typography::SUBTITLE)))
                 .on_press(Message::PlayAlbum(key.to_string(), 0))
                 .padding([6, 14]),
         ]
@@ -65,15 +68,17 @@ impl App {
                 button(
                     row![
                         text(format!("{:>2}", position + 1))
-                            .size(13)
+                            .size(self.px(typography::BODY))
                             .color(muted)
                             .width(Length::Fixed(28.0)),
                         text(track.title.clone())
-                            .size(15)
+                            .size(self.px(typography::CALLOUT))
                             .color(color)
                             .width(Length::Fill)
                             .wrapping(iced::widget::text::Wrapping::None),
-                        text(format_ms(track.duration_ms)).size(13).color(muted),
+                        text(format_ms(track.duration_ms))
+                            .size(self.px(typography::BODY))
+                            .color(muted),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -86,7 +91,7 @@ impl App {
             );
         }
 
-        let back = button(text("← 返回曲库").size(14))
+        let back = button(text("← 返回曲库").size(self.px(typography::SUBTITLE)))
             .on_press(Message::CloseAlbum)
             .padding([6, 12]);
 

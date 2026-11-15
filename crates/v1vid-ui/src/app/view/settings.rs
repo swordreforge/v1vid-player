@@ -3,13 +3,17 @@
 //! Kept as a form like the device page: the top bar floats and the body sits
 //! below its inset, so both non-full-bleed pages read the same way.
 
-use iced::widget::{button, column, row, scrollable, text};
+use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
-use super::super::{App, Message, View};
+use super::super::{App, Message, TextScale, View};
+use crate::typography;
 
 /// Width of one choice in a settings row, wide enough for "跟上次一样".
 const OPTION_WIDTH: f32 = 124.0;
+/// The font list is filtered by name; showing every match would make the page
+/// thousands of pixels tall, so a narrower query is the way to reach the rest.
+const FONT_RESULTS: usize = 24;
 
 impl App {
     pub(crate) fn settings_page(&self) -> Element<'_, Message> {
@@ -18,20 +22,22 @@ impl App {
 
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
-                text("设置").size(24).color(accent),
-                text("常规").size(12).color(muted),
+                text("设置")
+                    .size(self.px(typography::HEADING))
+                    .color(accent),
+                text("常规").size(self.px(typography::LABEL)).color(muted),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
             .into(),
-            text("主窗口").size(16).color(accent).into(),
-            row![
-                text("冷启动默认页面").size(13),
-                text("打开主窗口时停在哪一页").size(11).color(muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
+            scope("主窗口", accent, self.px(typography::TITLE)),
+            label_row(
+                "冷启动默认页面",
+                "打开主窗口时停在哪一页",
+                self.px(typography::BODY),
+                self.px(typography::CAPTION),
+                muted,
+            ),
         ];
 
         let mut choices: Vec<Element<'_, Message>> = vec![option(
@@ -40,6 +46,7 @@ impl App {
             Message::SetDefaultView(None),
             accent,
             muted,
+            self.px(typography::LABEL),
         )];
 
         for view in [View::Player, View::Library, View::Device, View::Settings] {
@@ -49,33 +56,36 @@ impl App {
                 Message::SetDefaultView(Some(view)),
                 accent,
                 muted,
+                self.px(typography::LABEL),
             ));
         }
 
         rows.push(row(choices).spacing(6).into());
         rows.push(
             column![
-                text("「跟上次一样」记住最后停留的页面；固定页面则每次冷启动都从这里开始。")
-                    .size(11)
-                    .color(muted),
-                text("设置写入 ui.json，歌词悬浮层不受影响。")
-                    .size(11)
-                    .color(muted),
+                note(
+                    "「跟上次一样」记住最后停留的页面；固定页面则每次冷启动都从这里开始。",
+                    self.px(typography::CAPTION),
+                    muted
+                ),
+                note(
+                    "设置写入 ui.json，歌词悬浮层不受影响。",
+                    self.px(typography::CAPTION),
+                    muted
+                ),
             ]
             .spacing(4)
             .into(),
         );
 
-        rows.push(text("滚动").size(16).color(accent).into());
-        rows.push(
-            row![
-                text("滚动手势").size(13),
-                text("触摸板两指滑动的方向").size(11).color(muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-        );
+        rows.push(scope("滚动", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "滚动手势",
+            "触摸板两指滑动的方向",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
         rows.push(
             row![
                 option(
@@ -84,6 +94,7 @@ impl App {
                     Message::SetNaturalScroll(false),
                     accent,
                     muted,
+                    self.px(typography::LABEL),
                 ),
                 option(
                     "自然（反向）",
@@ -91,25 +102,169 @@ impl App {
                     Message::SetNaturalScroll(true),
                     accent,
                     muted,
+                    self.px(typography::LABEL),
                 ),
             ]
             .spacing(6)
             .into(),
         );
+        rows.push(note(
+            "反向只作用于封面墙平移和歌词浏览；列表滚动跟随系统设置。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        rows.push(scope("字体", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "界面字体",
+            match self.font_family.as_deref() {
+                Some(name) => name,
+                None => "跟随系统默认",
+            },
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
         rows.push(
-            column![
-                text("反向只作用于封面墙平移和歌词浏览；列表滚动跟随系统设置。")
-                    .size(11)
-                    .color(muted),
+            row![
+                option(
+                    "跟随系统",
+                    self.font_family.is_none(),
+                    Message::SelectFont(None),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                button(text("重启界面").size(self.px(typography::TITLE)))
+                    .on_press(Message::RestartUi)
+                    .padding(8)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
             ]
-            .spacing(4)
+            .spacing(6)
+            .align_y(Alignment::Center)
             .into(),
         );
+
+        rows.push(
+            text_input("搜索已安装字体", &self.font_query)
+                .on_input(Message::FontQueryChanged)
+                .padding(8)
+                .into(),
+        );
+
+        if self.font_query.trim().is_empty() {
+            rows.push(note(
+                format!(
+                    "输入名称筛选，共 {} 个已安装字体；字体族改动后需要重启界面（主窗口与歌词层）",
+                    self.font_families.len()
+                ),
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        } else {
+            let matches = typography::matches(&self.font_families, &self.font_query, FONT_RESULTS);
+
+            if matches.is_empty() {
+                rows.push(note("没有匹配的字体", self.px(typography::CAPTION), muted));
+            } else {
+                let choices: Vec<Element<'_, Message>> = matches
+                    .iter()
+                    .map(|name| {
+                        font_choice(
+                            name,
+                            self.font_family.as_deref() == Some(name.as_str()),
+                            Message::SelectFont(Some((*name).clone())),
+                            accent,
+                            muted,
+                            self.px(typography::LABEL),
+                        )
+                    })
+                    .collect();
+
+                rows.push(column(choices).spacing(2).into());
+                rows.push(note(
+                    format!("显示前 {FONT_RESULTS} 个匹配，输入更具体的名称可缩小范围"),
+                    self.px(typography::CAPTION),
+                    muted,
+                ));
+            }
+        }
+
+        rows.push(label_row(
+            "字号",
+            "主窗口与歌词层的基础字号",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    TextScale::Small.label(),
+                    self.text_scale == TextScale::Small,
+                    Message::SelectTextScale(TextScale::Small),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    TextScale::Standard.label(),
+                    self.text_scale == TextScale::Standard,
+                    Message::SelectTextScale(TextScale::Standard),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    TextScale::Large.label(),
+                    self.text_scale == TextScale::Large,
+                    Message::SelectTextScale(TextScale::Large),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "字号立即生效；「小 / 标准 / 大」分别为 90% / 100% / 115%。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
 
         scrollable(column(rows).spacing(10))
             .height(Length::Fill)
             .into()
     }
+}
+
+fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
+    text(title).size(size).color(accent).into()
+}
+
+fn label_row<'a>(
+    label: &'a str,
+    hint: &'a str,
+    label_size: f32,
+    hint_size: f32,
+    muted: Color,
+) -> Element<'a, Message> {
+    row![
+        text(label).size(label_size),
+        text(hint).size(hint_size).color(muted),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn note<'a>(
+    message: impl iced::widget::text::IntoFragment<'a>,
+    size: f32,
+    muted: Color,
+) -> Element<'a, Message> {
+    text(message).size(size).color(muted).into()
 }
 
 fn option<'a>(
@@ -118,10 +273,42 @@ fn option<'a>(
     message: Message,
     accent: Color,
     muted: Color,
+    size: f32,
 ) -> Element<'a, Message> {
-    button(text(label).size(12))
+    choice(
+        label,
+        selected,
+        message,
+        accent,
+        muted,
+        size,
+        Length::Fixed(OPTION_WIDTH),
+    )
+}
+
+fn font_choice<'a>(
+    label: &'a str,
+    selected: bool,
+    message: Message,
+    accent: Color,
+    muted: Color,
+    size: f32,
+) -> Element<'a, Message> {
+    choice(label, selected, message, accent, muted, size, Length::Fill)
+}
+
+fn choice<'a>(
+    label: &'a str,
+    selected: bool,
+    message: Message,
+    accent: Color,
+    muted: Color,
+    size: f32,
+    width: Length,
+) -> Element<'a, Message> {
+    button(text(label).size(size))
         .on_press(message)
-        .width(Length::Fixed(OPTION_WIDTH))
+        .width(width)
         .padding(8)
         .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
         .into()

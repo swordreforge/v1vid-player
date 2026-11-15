@@ -1,6 +1,10 @@
 //! Settings-page actions: persisting UI-only preferences.
 
-use super::super::{App, View, save_default_view, save_natural_scroll};
+use v1vid_core::api;
+
+use super::super::{
+    App, TextScale, View, save_default_view, save_font_family, save_natural_scroll, save_text_scale,
+};
 
 impl App {
     /// Stores the cold-start page. `None` restores "follow the last page".
@@ -28,5 +32,33 @@ impl App {
     /// `-1.0` when the custom gestures should follow the fingers.
     pub(crate) fn scroll_sign(&self) -> f32 {
         if self.natural_scroll { -1.0 } else { 1.0 }
+    }
+
+    /// Stores the UI font. iced only reads a default font when the window is
+    /// created, so the settings page asks the daemon for a restart.
+    pub(crate) fn set_font(&mut self, family: Option<String>) {
+        save_font_family(family.as_deref());
+        self.font_family = family;
+
+        self.status = match self.font_family.as_deref() {
+            Some(name) => format!("字体：{name}（重启界面生效）"),
+            None => "字体：跟随系统（重启界面生效）".into(),
+        };
+    }
+
+    /// Applies the text scale to the running window as well as to the next one.
+    pub(crate) fn set_text_scale(&mut self, scale: TextScale) {
+        save_text_scale(scale);
+        self.text_scale = scale;
+        self.status = format!("字号：{}", scale.label());
+    }
+
+    /// Asks the daemon to respawn the UI and the lyrics overlay; the supervisor
+    /// owns that lifecycle.
+    pub(crate) fn restart_ui(&mut self) {
+        match api::frontend_set(None, None, true, true) {
+            Ok(()) => self.status = "正在重启界面…".into(),
+            Err(error) => self.status = format!("重启界面: {error}"),
+        }
     }
 }

@@ -106,7 +106,7 @@ pub fn run() -> anyhow::Result<()> {
     if command == "lyrics" && matches!(second, Some("overlay") | Some("background")) {
         let layer = second.unwrap_or("overlay");
         api::lyrics_layer(layer).map_err(ctl_err)?;
-        api::frontend_set(None, None, true).map_err(ctl_err)?;
+        api::frontend_set(None, None, true, false).map_err(ctl_err)?;
         show!(json!({ "ok": true, "layer": layer }));
         return Ok(());
     }
@@ -276,12 +276,12 @@ pub fn run() -> anyhow::Result<()> {
         }
         ("ui", Some(action)) => {
             let enabled = action == "on";
-            api::frontend_set(Some(enabled), None, false).map_err(ctl_err)?;
+            api::frontend_set(Some(enabled), None, false, false).map_err(ctl_err)?;
             show!(json!({ "ok": true, "ui": enabled }));
         }
         ("lyrics", Some(action @ ("on" | "off"))) => {
             let enabled = action == "on";
-            api::frontend_set(None, Some(enabled), false).map_err(ctl_err)?;
+            api::frontend_set(None, Some(enabled), false, false).map_err(ctl_err)?;
             show!(json!({ "ok": true, "lyrics": enabled }));
         }
         ("play", Some(path)) => {

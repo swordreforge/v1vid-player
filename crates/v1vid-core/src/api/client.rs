@@ -39,7 +39,12 @@ pub fn lyrics_layer(layer: &str) -> Result<()> {
     send("lyrics.layer", json!({ "layer": layer }))
 }
 
-pub fn frontend_set(ui: Option<bool>, lyrics: Option<bool>, restart_lyrics: bool) -> Result<()> {
+pub fn frontend_set(
+    ui: Option<bool>,
+    lyrics: Option<bool>,
+    restart_lyrics: bool,
+    restart_ui: bool,
+) -> Result<()> {
     let mut params = serde_json::Map::new();
     if let Some(ui) = ui {
         params.insert("ui".into(), json!(ui));
@@ -49,6 +54,9 @@ pub fn frontend_set(ui: Option<bool>, lyrics: Option<bool>, restart_lyrics: bool
     }
     if restart_lyrics {
         params.insert("restart_lyrics".into(), json!(true));
+    }
+    if restart_ui {
+        params.insert("restart_ui".into(), json!(true));
     }
     send("frontend.set", Value::Object(params))
 }

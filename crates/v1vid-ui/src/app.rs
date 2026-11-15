@@ -10,6 +10,9 @@ use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{PlayerState, Track};
 
 use crate::palette::CoverPalette;
+use crate::typography;
+
+pub(crate) use crate::typography::TextScale;
 
 mod format;
 mod message;
@@ -24,8 +27,8 @@ mod view;
 pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
-    load_default_view, load_natural_scroll, save_default_view, save_natural_scroll, save_view,
-    startup_view,
+    load_default_view, load_font_family, load_natural_scroll, load_text_scale, save_default_view,
+    save_font_family, save_natural_scroll, save_text_scale, save_view, startup_view,
 };
 pub(crate) use types::{BarSide, DacField, DrawerTab, View};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
@@ -50,8 +53,11 @@ pub fn run() -> iced::Result {
         ..iced::window::Settings::default()
     };
 
+    let default_font = typography::font(load_font_family().as_deref());
+
     iced::application(App::default, update::update, view::view)
         .title("v1vid")
+        .default_font(default_font)
         .theme(|state: &App| state.theme())
         .subscription(subscription::subscription)
         .window(window)
@@ -59,9 +65,23 @@ pub fn run() -> iced::Result {
         .run()
 }
 
+impl App {
+    /// Scales a base text size by the settings-page choice.
+    pub(crate) fn px(&self, size: f32) -> f32 {
+        typography::scaled(size, self.text_scale)
+    }
+
+    /// Installed families, loaded the first time the settings page opens.
+    pub(crate) fn ensure_fonts(&mut self) {
+        if self.font_families.is_empty() {
+            self.font_families = typography::system_families();
+        }
+    }
+}
+
 impl Default for App {
     fn default() -> Self {
-        Self {
+        let mut app = Self {
             tracks: Vec::new(),
             selected: None,
             player: PlayerState::default(),
@@ -79,6 +99,10 @@ impl Default for App {
             view: startup_view(),
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
+            text_scale: load_text_scale(),
+            font_family: load_font_family(),
+            font_query: String::new(),
+            font_families: Vec::new(),
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,
@@ -109,7 +133,10 @@ impl Default for App {
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
-        }
+        };
+
+        app.ensure_fonts();
+        app
     }
 }
 
@@ -133,6 +160,13 @@ pub struct App {
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.
     natural_scroll: bool,
+    /// Global text scale; applied to every size in `view/`.
+    text_scale: TextScale,
+    /// Chosen UI font family; `None` follows the system default. Requires a
+    /// UI restart because iced only takes a default font at startup.
+    font_family: Option<String>,
+    font_query: String,
+    font_families: Vec<String>,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,

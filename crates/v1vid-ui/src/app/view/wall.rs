@@ -8,6 +8,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Po
 use super::super::{App, Message};
 use crate::canvas::{Canvas, Placed};
 use crate::library::{AlbumGroup, wall_groups, wrap};
+use crate::typography;
 use crate::wall;
 
 /// Spacing between wall tiles; the wall is meant to read as one solid mosaic.
@@ -88,12 +89,14 @@ impl App {
             "拖动可无限环绕，滚轮也可移动"
         };
 
-        let overlay = container(container(text(hint).size(11).color(muted)).padding([3, 8]))
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .align_y(Alignment::End)
-            .align_x(Alignment::End)
-            .padding(6);
+        let overlay = container(
+            container(text(hint).size(self.px(typography::CAPTION)).color(muted)).padding([3, 8]),
+        )
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .align_y(Alignment::End)
+        .align_x(Alignment::End)
+        .padding(6);
 
         let canvas = stack([
             Canvas::new(
@@ -217,11 +220,11 @@ impl App {
         let size = Size::new(placement.width, placement.height);
         let tall = placement.height >= placement.width * 1.2 || placement.width > 420.0;
         let title_size = if placement.width >= 360.0 {
-            22
+            typography::SUBHEADING
         } else if tall {
-            19
+            19.0
         } else {
-            16
+            typography::TITLE
         };
 
         let backdrop: Element<'_, Message> = match thumb {
@@ -239,7 +242,7 @@ impl App {
                         .map(String::from)
                         .unwrap_or_default(),
                 )
-                .size(48)
+                .size(self.px(typography::HERO))
                 .color(Color { a: 0.5, ..accent }),
             )
             .width(Length::Fixed(size.width))
@@ -285,10 +288,10 @@ impl App {
         let caption = container(
             column![
                 text(group.album.clone())
-                    .size(title_size)
+                    .size(self.px(title_size))
                     .color(Color::WHITE),
                 text(artist_line)
-                    .size(12)
+                    .size(self.px(typography::LABEL))
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
             ]
             .spacing(2),
@@ -300,7 +303,7 @@ impl App {
 
         let badge = container(
             text(format!("{}", group.indices.len()))
-                .size(12)
+                .size(self.px(typography::LABEL))
                 .color(Color::WHITE),
         )
         .padding([2, 7])

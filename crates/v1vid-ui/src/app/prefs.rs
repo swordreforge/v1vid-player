@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::View;
+use crate::typography::{self, TextScale};
 
 const LAST_VIEW: &str = "last";
 
@@ -84,6 +85,36 @@ pub(crate) fn load_natural_scroll() -> bool {
 pub(crate) fn save_natural_scroll(enabled: bool) {
     let mut prefs = read_prefs();
     prefs["natural_scroll"] = json!(enabled);
+    write_prefs(&prefs);
+}
+
+/// `None` follows the system default font.
+pub(crate) fn load_font_family() -> Option<String> {
+    read_prefs()
+        .get("font_family")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn save_font_family(family: Option<&str>) {
+    let mut prefs = read_prefs();
+    prefs["font_family"] = json!(family.map(str::trim).filter(|name| !name.is_empty()));
+    write_prefs(&prefs);
+}
+
+pub(crate) fn load_text_scale() -> TextScale {
+    read_prefs()
+        .get("text_scale")
+        .and_then(Value::as_str)
+        .and_then(typography::text_scale_from_key)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_text_scale(scale: TextScale) {
+    let mut prefs = read_prefs();
+    prefs["text_scale"] = json!(scale.key());
     write_prefs(&prefs);
 }
 

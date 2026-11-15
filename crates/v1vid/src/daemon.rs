@@ -56,12 +56,20 @@ pub fn run() -> anyhow::Result<()> {
                         {
                             state.lyrics_generation = state.lyrics_generation.wrapping_add(1);
                         }
+                        if params
+                            .get("restart_ui")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or(false)
+                        {
+                            state.ui_generation = state.ui_generation.wrapping_add(1);
+                        }
 
                         supervisor::save_state(&paths::state_path(), &state)?;
                         return Ok(json!({
                             "ui": state.ui,
                             "lyrics": state.lyrics,
                             "lyrics_generation": state.lyrics_generation,
+                            "ui_generation": state.ui_generation,
                         }));
                     }
 

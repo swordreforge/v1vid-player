@@ -45,11 +45,18 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::Refresh => state.refresh(),
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
+        Message::FontQueryChanged(query) => state.font_query = query,
+        Message::SelectFont(family) => state.set_font(family),
+        Message::SelectTextScale(scale) => state.set_text_scale(scale),
+        Message::RestartUi => state.restart_ui(),
         Message::SelectView(view) => {
             state.view = view;
             save_view(view);
             if view == View::Device {
                 state.refresh_device();
+            }
+            if view == View::Settings {
+                state.ensure_fonts();
             }
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;

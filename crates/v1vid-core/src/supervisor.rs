@@ -42,6 +42,10 @@ pub struct DesiredState {
     /// layer-shell layer changes). The supervisor restarts the child on change.
     #[serde(default)]
     pub lyrics_generation: u64,
+    /// Bumped when the UI must be recreated, e.g. after changing the UI font:
+    /// iced only takes a default font when the window is created.
+    #[serde(default)]
+    pub ui_generation: u64,
 }
 
 fn default_ui() -> bool {
@@ -54,6 +58,7 @@ impl Default for DesiredState {
             ui: true,
             lyrics: false,
             lyrics_generation: 0,
+            ui_generation: 0,
         }
     }
 }
@@ -82,6 +87,7 @@ pub struct Supervisor {
     children: HashMap<Role, Child>,
     shutdown: Arc<AtomicBool>,
     lyrics_generation: u64,
+    ui_generation: u64,
 }
 
 impl Supervisor {
@@ -93,6 +99,7 @@ impl Supervisor {
             children: HashMap::new(),
             shutdown,
             lyrics_generation: 0,
+            ui_generation: 0,
         })
     }
 
@@ -115,6 +122,16 @@ impl Supervisor {
                 let _ = child.kill();
                 let _ = child.wait();
                 tracing::info!("restarting lyrics for a new surface");
+            }
+        }
+
+        if desired.ui_generation != self.ui_generation {
+            self.ui_generation = desired.ui_generation;
+
+            if let Some(mut child) = self.children.remove(&Role::Ui) {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::info!("restarting ui for a new font");
             }
         }
 

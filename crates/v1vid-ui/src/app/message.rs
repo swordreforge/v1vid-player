@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{BarSide, DacField, DrawerTab, View};
+use super::{BarSide, DacField, DrawerTab, TextScale, View};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
@@ -31,6 +31,10 @@ pub enum Message {
     SelectView(View),
     SetDefaultView(Option<View>),
     SetNaturalScroll(bool),
+    FontQueryChanged(String),
+    SelectFont(Option<String>),
+    SelectTextScale(TextScale),
+    RestartUi,
     RefreshDevice,
     OutputSelect(String),
     DacSet(DacField, u8),
