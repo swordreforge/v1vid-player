@@ -14,6 +14,7 @@ use crate::replaygain;
 
 mod cpu;
 mod decode;
+mod hotplug;
 mod mix;
 mod native_dsd;
 mod output;
@@ -21,6 +22,7 @@ mod playback;
 mod queue;
 mod state;
 
+use hotplug::OutputWatch;
 use output::{AudioControl, run_audio};
 use playback::run_decoder;
 use state::Shared;
@@ -71,6 +73,8 @@ pub struct Player {
     native_active: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     output_epoch: Arc<AtomicU64>,
+    output_watch: Arc<Mutex<OutputWatch>>,
+    monitor_shutdown: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -128,6 +132,28 @@ impl Player {
             hardware: hardware.clone(),
             pcm_connected: pcm_connected.clone(),
         };
+
+        let output_watch = Arc::new(Mutex::new(OutputWatch {
+            watched: crate::output::default_sink_name(),
+        }));
+        let monitor_shutdown = Arc::new(AtomicBool::new(false));
+
+        if output_watch
+            .lock()
+            .ok()
+            .and_then(|watch| watch.watched.clone())
+            .as_deref()
+            .is_some_and(crate::output::is_virtual_name)
+        {
+            shared.output_lost("输出设备不可用（虚拟输出）");
+        }
+
+        hotplug::spawn(
+            shared.clone(),
+            output_epoch.clone(),
+            output_watch.clone(),
+            monitor_shutdown.clone(),
+        );
 
         let audio_paused = paused.clone();
         let audio_volume = volume.clone();
@@ -187,6 +213,8 @@ impl Player {
             native_active,
             hardware,
             output_epoch,
+            output_watch,
+            monitor_shutdown,
         })
     }
 
@@ -195,6 +223,17 @@ impl Player {
     pub fn reconnect_output(&self) -> Result<()> {
         self.output_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Updates the sink the hotplug monitor should protect.
+    pub fn watch_output(&self, node_name: Option<String>) {
+        if let Ok(mut watch) = self.output_watch.lock() {
+            watch.watched = node_name;
+        }
+
+        if let Ok(mut state) = self.state.lock() {
+            state.output_notice = None;
+        }
     }
 
     pub fn state(&self) -> PlayerState {
@@ -415,6 +454,15 @@ impl Player {
     }
 
     pub fn resume(&self) -> Result<()> {
+        let needs_reconnect = self
+            .state
+            .lock()
+            .map(|state| state.output_notice.is_some())
+            .unwrap_or(false);
+        if needs_reconnect {
+            self.output_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+
         let status = self
             .state
             .lock()
@@ -461,6 +509,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.monitor_shutdown.store(true, Ordering::Relaxed);
         let _ = self.tx.send(PlayerCommand::Shutdown);
     }
 }

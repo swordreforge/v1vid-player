@@ -149,13 +149,17 @@ fn prop_bool(props: &Value, key: &str) -> Option<bool> {
     }
 }
 
+pub fn is_virtual_name(node_name: &str) -> bool {
+    let name = node_name.to_ascii_lowercase();
+    name.contains("auto_null") || name.contains("dummy") || name.contains("null_sink")
+}
+
 fn virtual_sink(node_name: &str, props: &Value) -> bool {
     if prop_bool(props, "node.virtual").unwrap_or(false) {
         return true;
     }
 
-    let name = node_name.to_ascii_lowercase();
-    name.contains("auto_null") || name.contains("dummy") || name.contains("null_sink")
+    is_virtual_name(node_name)
 }
 
 fn supports_dsd(info: &Value) -> bool {

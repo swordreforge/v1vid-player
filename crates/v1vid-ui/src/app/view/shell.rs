@@ -56,6 +56,14 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
 
     header = header.push(text(&state.status).size(12).color(muted));
 
+    if let Some(notice) = &state.player.output_notice {
+        header = header.push(
+            text(notice)
+                .size(12)
+                .color(Color::from_rgb(0.95, 0.55, 0.45)),
+        );
+    }
+
     // Mini-search: a centered overlay that filters the wall live and hands the
     // window over to the library on submit, matching how a browser search works.
     let search: Element<'_, Message> = if state.search_open {

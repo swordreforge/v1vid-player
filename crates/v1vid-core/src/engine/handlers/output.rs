@@ -16,6 +16,7 @@ impl Engine {
                     .ok_or_else(|| Error::Other("missing output sink name".into()))?;
 
                 crate::output::select_sink(node_name)?;
+                self.player.watch_output(Some(node_name.to_string()));
                 self.player.reconnect_output()?;
 
                 if let Ok(mut config) = self.config.lock() {

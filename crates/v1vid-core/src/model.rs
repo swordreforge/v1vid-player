@@ -248,4 +248,7 @@ pub struct PlayerState {
     pub replaygain_target_lufs: f32,
     #[serde(default)]
     pub crossfeed: CrossfeedMode,
+    /// Set when the current output disappears or only a virtual sink remains.
+    #[serde(default)]
+    pub output_notice: Option<String>,
 }

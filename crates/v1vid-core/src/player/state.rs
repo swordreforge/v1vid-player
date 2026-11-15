@@ -53,6 +53,7 @@ impl Shared {
             state.position_ms = 0;
             state.duration_ms = track.duration_ms;
             state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+            state.output_notice = None;
         }
     }
 
@@ -73,6 +74,7 @@ impl Shared {
             state.position_ms = 0;
             state.duration_ms = track.duration_ms;
             state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+            state.output_notice = None;
         }
     }
 
@@ -116,6 +118,7 @@ impl Shared {
     pub(super) fn resume(&self) {
         self.paused.store(false, Ordering::Relaxed);
         self.set_status(PlaybackStatus::Playing);
+        self.clear_output_notice();
     }
 
     pub(super) fn stop(&self) {
@@ -129,6 +132,27 @@ impl Shared {
             *pending = None;
         }
         self.set_status(PlaybackStatus::Stopped);
+    }
+
+    /// Pauses playback because the selected output disappeared or only a
+    /// virtual sink remains, and exposes a notice for the UI.
+    pub(super) fn output_lost(&self, notice: impl Into<String>) {
+        let notice = notice.into();
+        tracing::warn!("output lost: {notice}");
+        self.paused.store(true, Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            if state.status == PlaybackStatus::Playing {
+                state.status = PlaybackStatus::Paused;
+            }
+            state.output_notice = Some(notice);
+        }
+    }
+
+    pub(super) fn clear_output_notice(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.output_notice = None;
+        }
     }
 
     pub(super) fn schedule_finish(&self, pending_frames: u64) {
