@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::lyrics_lookup::LyricsLookup;
 use crate::paths;
 use crate::player::Player;
+use crate::scan::ScanJob;
 
 mod handlers;
 
@@ -17,6 +18,7 @@ pub struct Engine {
     pub config: Arc<Mutex<Config>>,
     pub player: Player,
     analysis: Arc<AnalysisJob>,
+    scan_job: Arc<ScanJob>,
     lyrics_lookup: LyricsLookup,
 }
 
@@ -40,6 +42,7 @@ impl Engine {
             config: Arc::new(Mutex::new(config)),
             player,
             analysis: AnalysisJob::new(),
+            scan_job: ScanJob::new(),
         })
     }
 

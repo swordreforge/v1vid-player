@@ -1,5 +1,7 @@
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use id3::TagLike;
@@ -60,7 +62,112 @@ pub fn is_audio(path: &Path) -> bool {
     )
 }
 
-pub fn scan_roots(roots: &[PathBuf], db: &Db) -> Result<ScanReport> {
+/// Progress and outcome of the library scan, as clients see it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScanStatus {
+    pub running: bool,
+    /// Counts of the scan in progress; once it has finished, its final counts.
+    pub current: ScanReport,
+    /// Report of the last scan that finished.
+    pub last: Option<ScanReport>,
+    /// Incremented each time a scan finishes, so a client can tell the library
+    /// changed without comparing track lists.
+    pub generation: u64,
+    pub last_error: Option<String>,
+}
+
+/// Runs the library scan on its own thread. Only one scan runs at a time;
+/// starting another while one runs reports the running one.
+pub struct ScanJob {
+    running: AtomicBool,
+    status: Mutex<ScanStatus>,
+}
+
+impl ScanJob {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            running: AtomicBool::new(false),
+            status: Mutex::new(ScanStatus::default()),
+        })
+    }
+
+    pub fn status(&self) -> ScanStatus {
+        self.status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default()
+    }
+
+    /// Starts a scan of `roots` and returns straight away with the status; the
+    /// scan itself runs on a worker thread.
+    pub fn start(self: &Arc<Self>, db: Arc<Db>, roots: Vec<PathBuf>) -> ScanStatus {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return self.status();
+        }
+
+        if let Ok(mut status) = self.status.lock() {
+            status.running = true;
+            status.current = ScanReport::default();
+            status.last_error = None;
+        }
+
+        let job = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-scan".into())
+            .spawn(move || {
+                let result = scan_roots(&roots, &db, &mut |report| job.record_progress(report));
+                job.finish(result);
+                job.running.store(false, Ordering::Release);
+            });
+
+        if let Err(error) = spawned {
+            self.running.store(false, Ordering::Release);
+            if let Ok(mut status) = self.status.lock() {
+                status.running = false;
+                status.last_error = Some(error.to_string());
+            }
+        }
+
+        self.status()
+    }
+
+    fn record_progress(&self, report: &ScanReport) {
+        if let Ok(mut status) = self.status.lock() {
+            status.current = report.clone();
+        }
+    }
+
+    fn finish(&self, result: Result<ScanReport>) {
+        let Ok(mut status) = self.status.lock() else {
+            return;
+        };
+
+        status.running = false;
+        status.generation += 1;
+        match result {
+            Ok(report) => {
+                tracing::info!("library scan finished: {report}");
+                status.current = report.clone();
+                status.last = Some(report);
+            }
+            Err(error) => {
+                tracing::warn!("library scan failed: {error}");
+                status.last_error = Some(error.to_string());
+            }
+        }
+    }
+}
+
+/// Scans every root. `progress` receives the running counts after each file.
+pub fn scan_roots(
+    roots: &[PathBuf],
+    db: &Db,
+    progress: &mut dyn FnMut(&ScanReport),
+) -> Result<ScanReport> {
     let mut report = ScanReport::default();
 
     for root in roots {
@@ -89,9 +196,12 @@ pub fn scan_roots(roots: &[PathBuf], db: &Db) -> Result<ScanReport> {
                 },
                 None => report.errors += 1,
             }
+
+            progress(&report);
         }
 
         report.removed += remove_missing(root, db)?;
+        progress(&report);
     }
 
     Ok(report)
@@ -387,6 +497,30 @@ fn dsf_cover(tag: &id3::Tag, audio_path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_runs_once_and_reports_when_it_finishes() {
+        let directory = std::env::temp_dir().join(format!("v1vid-scanjob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = Arc::new(Db::open(&directory.join("library.db")).unwrap());
+
+        let job = ScanJob::new();
+        job.start(db.clone(), Vec::new());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while job.status().running && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let status = job.status();
+        assert!(!status.running);
+        assert_eq!(status.generation, 1);
+        assert!(status.last.is_some());
+        assert!(status.last_error.is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn removes_missing_tracks_but_keeps_present_ones() {

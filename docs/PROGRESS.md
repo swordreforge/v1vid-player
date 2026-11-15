@@ -93,6 +93,12 @@ crates/
 ### 3.4 扫描、标签容错与 WavPack
 
 - 扫描只做 upsert，从不删除；现在每轮扫描结束会清理磁盘上已不存在的记录，并把数量写进 `ScanReport.removed`
+- 扫描作为后台任务运行（`scan::ScanJob`，独立线程，同一时间只跑一个）：
+  - IPC `library.scan` 立即返回 `ScanStatus`（已在运行则返回正在运行的那次）；`library.scan.status` 查询进度：`running`、`current`（已读取 / 入库 / 错误 / 删除计数）、`last`（上次完成的报告）、`generation`（每次完成加一）、`last_error`
+  - 守护进程启动时的初始扫描也走这个入口
+  - `ctl scan` 用 `api::library_scan_wait()` 轮询到结束后输出完整状态
+  - UI 每 2 秒查询一次（`App::poll_scan`）：扫描中显示进度；代数增加且不再运行时重新加载曲库（`refresh_library`，后台执行）
+  - 实测（隔离守护进程，696 首，缓存热）：`library.scan` 0.3ms 返回；扫描期间 `ping` 最长 0.2ms；扫描本身约 0.4 秒
 - 清理范围严格限制在“本次实际遍历且根目录存在”的路径下；根目录缺失（移动盘未挂载）时跳过，不会误删整盘记录
 - MP3 标签容错：部分 ID3v2.4 文件带非法 UTF-16 帧（奇数长度），`lofty::read_from_path` 会整体报 `TextDecode` 失败；现在先退回 `ParseOptions::read_tags(false)` 只读音频属性，再用 `id3` 单独读标签补回标题/艺术家/专辑等
 - 实测该修复把音乐库从 12 首恢复到 383/384 首，扫描错误从 373 降到 0
@@ -453,6 +459,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 扫描后台化：`ScanJob` 独立线程，`library.scan` 立即返回、`library.scan.status` 报进度；初始扫描与 `ctl scan` 同路径；UI 扫描完成后后台重载曲库；`poll()` 只在连接状态变化时改状态文字（此前每 500ms 覆盖一次，进度与提示不可见） |
 | 2026-11-15 | 热插拔默认 sink 改为事件驱动：监听 `default` metadata 的 `default.audio.sink`，监视器不再每秒 `spawn` `pactl`（strace 实测空闲 15 秒仅启动时一次） |
 | 2026-11-15 | 设备页 IPC 不阻塞：刷新、输出切换、DAC 写入与平衡全部后台执行（`DeviceUpdate`）；刷新只允许一个在途请求；新增 `background` 模块统一「后台执行一次、结果转消息」 |
 | 2026-11-15 | 字体枚举移出启动路径：`fc-list` 改为进入设置页时在后台线程执行（`FontsReady`），启动不再枚举 |

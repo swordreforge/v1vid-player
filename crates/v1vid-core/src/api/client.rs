@@ -9,7 +9,7 @@ use crate::ipc;
 use crate::lyrics::LyricDoc;
 use crate::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
 use crate::output::SinkInfo;
-use crate::scan::ScanReport;
+use crate::scan::ScanStatus;
 
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
     let value = ipc::request(method, params)?;
@@ -154,8 +154,25 @@ pub fn library_list() -> Result<Vec<Track>> {
     get("library.list", json!({}))
 }
 
-pub fn library_scan() -> Result<ScanReport> {
+/// Starts a library scan and returns at once; follow it with
+/// `library_scan_status`. A scan that is already running is reported instead.
+pub fn library_scan() -> Result<ScanStatus> {
     get("library.scan", json!({}))
+}
+
+pub fn library_scan_status() -> Result<ScanStatus> {
+    get("library.scan.status", json!({}))
+}
+
+/// Starts a scan and waits for it to finish. For the CLI only: the UI follows a
+/// scan through `library_scan_status` so it never blocks on one.
+pub fn library_scan_wait() -> Result<ScanStatus> {
+    let mut status = library_scan()?;
+    while status.running {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        status = library_scan_status()?;
+    }
+    Ok(status)
 }
 
 pub fn library_roots() -> Result<Vec<String>> {

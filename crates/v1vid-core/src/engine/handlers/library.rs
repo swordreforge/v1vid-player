@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
-use crate::scan;
 
 use crate::engine::Engine;
 
@@ -22,9 +21,11 @@ impl Engine {
                     .lock()
                     .map(|config| config.music_roots.clone())
                     .unwrap_or_default();
-                let report = scan::scan_roots(&roots, &self.db)?;
-                Ok(serde_json::to_value(report)?)
+                Ok(serde_json::to_value(
+                    self.scan_job.start(self.db.clone(), roots),
+                )?)
             }
+            "library.scan.status" => Ok(serde_json::to_value(self.scan_job.status())?),
             "library.analyze" => {
                 let force = params
                     .get("force")
