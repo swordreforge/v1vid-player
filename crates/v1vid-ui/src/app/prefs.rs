@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::View;
+use super::types::{View, WindowMode, window_mode_from_key};
 use crate::typography::{self, TextScale};
 
 const LAST_VIEW: &str = "last";
@@ -118,6 +118,20 @@ pub(crate) fn save_text_scale(scale: TextScale) {
     write_prefs(&prefs);
 }
 
+pub(crate) fn load_window_mode() -> WindowMode {
+    read_prefs()
+        .get("window_mode")
+        .and_then(Value::as_str)
+        .and_then(window_mode_from_key)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_window_mode(mode: WindowMode) {
+    let mut prefs = read_prefs();
+    prefs["window_mode"] = json!(mode.key());
+    write_prefs(&prefs);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +147,13 @@ mod tests {
     fn follow_last_is_not_a_page() {
         assert_eq!(view_from_key(LAST_VIEW), None);
         assert_eq!(view_from_key("garbage"), None);
+    }
+
+    #[test]
+    fn window_mode_keys_round_trip() {
+        for mode in [WindowMode::Window, WindowMode::Wallpaper] {
+            assert_eq!(window_mode_from_key(mode.key()), Some(mode));
+        }
+        assert_eq!(window_mode_from_key("floating"), None);
     }
 }

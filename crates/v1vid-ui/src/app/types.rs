@@ -20,6 +20,42 @@ impl View {
     }
 }
 
+/// How the main window is presented.
+///
+/// `Window` is a normal toplevel (the default); `Wallpaper` renders the same
+/// window into a layer-shell background surface, below all normal windows.
+/// Only the main window is affected; the lyric overlay keeps its own setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowMode {
+    #[default]
+    Window,
+    Wallpaper,
+}
+
+impl WindowMode {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            WindowMode::Window => "window",
+            WindowMode::Wallpaper => "wallpaper",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            WindowMode::Window => "窗口",
+            WindowMode::Wallpaper => "壁纸层",
+        }
+    }
+}
+
+pub(crate) fn window_mode_from_key(key: &str) -> Option<WindowMode> {
+    match key {
+        "window" => Some(WindowMode::Window),
+        "wallpaper" => Some(WindowMode::Wallpaper),
+        _ => None,
+    }
+}
+
 /// Which floating bar the pointer is resting on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarSide {

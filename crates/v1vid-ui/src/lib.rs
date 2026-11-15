@@ -9,7 +9,7 @@ mod palette;
 mod typography;
 mod wall;
 
-pub fn run_ui() -> iced::Result {
+pub fn run_ui() -> Result<(), Box<dyn std::error::Error>> {
     app::run()
 }
 

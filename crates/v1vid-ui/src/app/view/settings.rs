@@ -6,7 +6,7 @@
 use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
-use super::super::{App, FontEntry, Message, TextScale, View};
+use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
 use crate::typography;
 
 /// Width of one choice in a settings row, wide enough for "跟上次一样".
@@ -32,13 +32,49 @@ impl App {
             .into(),
             scope("主窗口", accent, self.px(typography::TITLE)),
             label_row(
-                "冷启动默认页面",
-                "打开主窗口时停在哪一页",
+                "显示模式",
+                "普通窗口，或铺在桌面上的壁纸层",
                 self.px(typography::BODY),
                 self.px(typography::CAPTION),
                 muted,
             ),
         ];
+
+        rows.push(
+            row![
+                option(
+                    WindowMode::Window.label(),
+                    self.window_mode == WindowMode::Window,
+                    Message::SetWindowMode(WindowMode::Window),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    WindowMode::Wallpaper.label(),
+                    self.window_mode == WindowMode::Wallpaper,
+                    Message::SetWindowMode(WindowMode::Wallpaper),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "壁纸层铺满当前输出、位于普通窗口之下，只在桌面空白处可见；切换会重启界面，只影响主窗口。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        rows.push(label_row(
+            "冷启动默认页面",
+            "打开主窗口时停在哪一页",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
 
         let mut choices: Vec<Element<'_, Message>> = vec![option(
             "跟上次一样",

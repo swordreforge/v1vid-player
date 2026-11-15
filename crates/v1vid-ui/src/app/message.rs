@@ -35,6 +35,7 @@ pub enum Message {
     SelectFont(Option<String>),
     SelectTextScale(TextScale),
     RestartUi,
+    SetWindowMode(crate::app::WindowMode),
     RefreshDevice,
     OutputSelect(String),
     DacSet(DacField, u8),
@@ -77,4 +78,16 @@ pub enum Message {
     CancelDrawerNewList,
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
+}
+
+// The main window normally runs under `iced::application`, which never asks for
+// a layer-shell action. Wallpaper mode reuses this same message enum; every
+// message is a plain application message, so none of them convert into a
+// custom shell action.
+impl TryFrom<Message> for iced_exwlshell::actions::ExWlShellCustomActionWithId {
+    type Error = Message;
+
+    fn try_from(message: Message) -> Result<Self, Self::Error> {
+        Err(message)
+    }
 }

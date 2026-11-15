@@ -3,7 +3,8 @@
 use v1vid_core::api;
 
 use super::super::{
-    App, TextScale, View, save_default_view, save_font_family, save_natural_scroll, save_text_scale,
+    App, TextScale, View, WindowMode, save_default_view, save_font_family, save_natural_scroll,
+    save_text_scale, save_window_mode,
 };
 
 impl App {
@@ -51,6 +52,19 @@ impl App {
         save_text_scale(scale);
         self.text_scale = scale;
         self.status = format!("字号：{}", scale.label());
+    }
+
+    /// Stores the main-window presentation and asks the daemon to respawn the
+    /// UI, which is where the mode is applied. The lyric overlay keeps its own
+    /// layer setting.
+    pub(crate) fn set_window_mode(&mut self, mode: WindowMode) {
+        save_window_mode(mode);
+        self.window_mode = mode;
+        self.status = format!("显示模式：{}（正在重启界面…）", mode.label());
+
+        if let Err(error) = api::frontend_set(None, None, false, true) {
+            self.status = format!("显示模式: {error}");
+        }
     }
 
     /// Asks the daemon to respawn the UI and the lyrics overlay; the supervisor

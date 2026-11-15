@@ -33,7 +33,7 @@ pub(crate) const HERO: f32 = 48.0;
 
 /// Global text scale, chosen in the settings page.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum TextScale {
+pub enum TextScale {
     Small,
     #[default]
     Standard,

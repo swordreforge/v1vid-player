@@ -28,12 +28,21 @@ pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
     load_default_view, load_font_family, load_natural_scroll, load_text_scale, save_default_view,
-    save_font_family, save_natural_scroll, save_text_scale, save_view, startup_view,
+    save_font_family, save_natural_scroll, save_text_scale, save_view, save_window_mode,
+    startup_view,
 };
-pub(crate) use types::{BarSide, DacField, DrawerTab, View};
+pub(crate) use types::{BarSide, DacField, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
-pub fn run() -> iced::Result {
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    match prefs::load_window_mode() {
+        WindowMode::Window => run_window().map_err(Into::into),
+        WindowMode::Wallpaper => run_wallpaper().map_err(Into::into),
+    }
+}
+
+/// Normal toplevel window: the default mode.
+fn run_window() -> iced::Result {
     // The window itself is blurred by the compositor behind a translucent
     // theme background, which is what produces the frosted look. On Wayland the
     // blur comes from `org_kde_kwin_blur_manager`, so a compositor that does not
@@ -62,6 +71,39 @@ pub fn run() -> iced::Result {
         .subscription(subscription::subscription)
         .window(window)
         .antialiasing(true)
+        .run()
+}
+
+/// Wallpaper mode: the same main window rendered into a layer-shell background
+/// surface. It sits below normal windows, receives on-demand keyboard focus and
+/// keeps the namespace "v1vid" so niri layer rules can match it.
+fn run_wallpaper() -> iced_exwlshell::Result {
+    use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer};
+    use iced_exwlshell::settings::{
+        ExWlSettings, LayerShellSettings, LayerSize, Margin, StartMode,
+    };
+
+    let default_font = typography::font(load_font_family().as_deref());
+
+    iced_exwlshell::layershell::application(App::default, "v1vid", update::update, view::view)
+        .theme(|state: &App| state.theme())
+        .subscription(subscription::subscription)
+        .default_font(default_font)
+        .antialiasing(true)
+        .wl_settings(ExWlSettings {
+            layer_settings: LayerShellSettings {
+                anchor: Anchor::all(),
+                layer: Layer::Background,
+                exclusive_zone: 0,
+                size: LayerSize::FILL,
+                margin: Margin::default(),
+                keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                start_mode: StartMode::Active,
+                events_transparent: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .run()
 }
 
@@ -113,6 +155,7 @@ impl Default for App {
             font_family: load_font_family(),
             font_query: String::new(),
             font_families: Vec::new(),
+            window_mode: prefs::load_window_mode(),
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,
@@ -177,6 +220,8 @@ pub struct App {
     font_family: Option<String>,
     font_query: String,
     font_families: Vec<FontEntry>,
+    /// Presentation of the main window; changing it restarts the UI.
+    window_mode: WindowMode,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,
