@@ -294,10 +294,15 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             content = content.push(hardware_controls);
         }
 
-        let page = container(content.spacing(12).padding(16))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+        let page = container(content.spacing(12).padding(Padding {
+            top: 16.0 + state.safe_top_inset(),
+            right: 16.0,
+            bottom: 16.0,
+            left: 16.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
         return with_drawer(state, page);
     }
 
