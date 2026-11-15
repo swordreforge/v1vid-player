@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`d43e8b8`（默认输出事件驱动；实际以 `git log -1` 为准）
+- 当前 HEAD：`0943edd`（扫描后台化；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
