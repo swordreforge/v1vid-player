@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`f4363a7`（字体枚举移出启动路径；实际以 `git log -1` 为准）
+- 当前 HEAD：`889d3eb`（设备页 IPC 后台化；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -218,6 +218,8 @@ crates/
   - 首选回来后：`Shared::output_recovered` 把提示改为「首选输出已恢复：<desc>（按播放继续）」，**不自动续播**
   - `PlayerState.output_notice` 在 UI 顶栏以橙色显示；`play` / `resume` 清除提示，`resume` 另触发一次重连
 - IPC：`output.sinks`（带 ★）、`output.select`（选择并记住首选）、`output.preferred`、`output.preferred.clear`
+  - 设备页的所有 IPC 都在后台执行（`app/services/device.rs` + `background::task`），UI 线程不等待：`output.sinks` 会在守护进程里跑 `pw-dump`，`output.select` 还会再跑一次；`dac.status` / `dac.set` / `dac.balance` 同样走后台
+  - 结果以 `DeviceUpdate` 回到 UI：刷新用 `DeviceRefreshed`（同时只允许一次，`device_refreshing`），写入与切换输出用 `DeviceChanged`；`None` 字段保持原值
 - CLI/UI：`ctl output`、`ctl output set <sink>`、`ctl output preferred [off]`；`设备` 页默认项高亮，★ 标出首选，显示「虚拟」与「DSD」
 - 实测：
   - 启动前把默认切到内置扬声器，daemon 启动 1s 内自动切回 LETECIEL
@@ -448,6 +450,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 设备页 IPC 不阻塞：刷新、输出切换、DAC 写入与平衡全部后台执行（`DeviceUpdate`）；刷新只允许一个在途请求；新增 `background` 模块统一「后台执行一次、结果转消息」 |
 | 2026-11-15 | 字体枚举移出启动路径：`fc-list` 改为进入设置页时在后台线程执行（`FontsReady`），启动不再枚举 |
 | 2026-11-15 | 封面准备不阻塞：调色板、毛玻璃与播放页/专辑页封面改用 480px 缩略图，在 `v1vid-art` 线程完成；缩略图保持宽高比（缓存目录 `thumbs-v2`） |
 | 2026-11-15 | 歌词查找不阻塞：在线查找移入后台 worker（`core::lyrics_lookup`），`lyrics.get` 本地即答；无结果的歌曲 10 分钟内不重复联网 |
