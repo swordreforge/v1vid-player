@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`889d3eb`（设备页 IPC 后台化；实际以 `git log -1` 为准）
+- 当前 HEAD：`d43e8b8`（默认输出事件驱动；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -212,7 +212,10 @@ crates/
   - 首选设备从无到有（插回、profile off→on）→ 立即抢占，即使正在其他真实设备上播放
   - 当前默认缺失或虚拟 → 切回首选
   - 稳定后其他应用改默认 → 跟随，不每秒纠偏；认领失败 5s 后重试；native DSD 期间不认领
-- 热插拔：独立线程建立自己的 PipeWire 连接，registry 维护 `Audio/Sink` 的 `{name, card_name, description}`；每秒读一次系统默认 sink
+- 热插拔：独立线程建立自己的 PipeWire 连接，registry 维护 `Audio/Sink` 的 `{name, card_name, description}`
+  - 系统默认 sink 由事件得到：绑定 `metadata.name == "default"` 的 metadata 对象，监听 `default.audio.sink`（值为 `{"name":"..."}`）的 property 事件；绑定时 PipeWire 会推送已有值，所以启动时无需再问 `pactl`；metadata 被移除时清空缓存，重新出现时重新绑定
+  - 1 秒定时器保留，用于认领重试、断开提示与 `output_recovered`，但不再起子进程
+  - 启动时 `Player::new` 仍取一次 `watched`（`pactl get-default-sink`），之后不再重复
   - 出声 sink 被移除：`Shared::output_lost` 暂停播放并写入 `output_notice`
   - 默认变成虚拟/不存在：同样暂停并提示，同一轮不重复刷
   - 首选回来后：`Shared::output_recovered` 把提示改为「首选输出已恢复：<desc>（按播放继续）」，**不自动续播**
@@ -450,6 +453,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 热插拔默认 sink 改为事件驱动：监听 `default` metadata 的 `default.audio.sink`，监视器不再每秒 `spawn` `pactl`（strace 实测空闲 15 秒仅启动时一次） |
 | 2026-11-15 | 设备页 IPC 不阻塞：刷新、输出切换、DAC 写入与平衡全部后台执行（`DeviceUpdate`）；刷新只允许一个在途请求；新增 `background` 模块统一「后台执行一次、结果转消息」 |
 | 2026-11-15 | 字体枚举移出启动路径：`fc-list` 改为进入设置页时在后台线程执行（`FontsReady`），启动不再枚举 |
 | 2026-11-15 | 封面准备不阻塞：调色板、毛玻璃与播放页/专辑页封面改用 480px 缩略图，在 `v1vid-art` 线程完成；缩略图保持宽高比（缓存目录 `thumbs-v2`） |
