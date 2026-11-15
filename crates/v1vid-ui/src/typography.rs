@@ -106,13 +106,7 @@ pub struct FontEntry {
 /// on the UI thread. The single result arrives on the returned receiver.
 pub(crate) fn spawn_font_entries() -> iced::futures::channel::mpsc::UnboundedReceiver<Vec<FontEntry>>
 {
-    let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
-
-    std::thread::spawn(move || {
-        let _ = sender.unbounded_send(font_entries());
-    });
-
-    receiver
+    crate::background::receiver(font_entries)
 }
 
 /// Installed font families reported by fontconfig, each with a preview font.

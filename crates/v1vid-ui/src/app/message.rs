@@ -6,7 +6,7 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use crate::art::ArtResult;
 
-use super::{BarSide, DacField, DrawerTab, FontEntry, TextScale, View};
+use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
@@ -44,6 +44,8 @@ pub enum Message {
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),
     RefreshDevice,
+    DeviceRefreshed(DeviceUpdate),
+    DeviceChanged(DeviceUpdate),
     OutputSelect(String),
     DacSet(DacField, u8),
     BalanceChanged(f32),

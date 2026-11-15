@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::futures::channel::mpsc;
 
+use crate::background;
 use crate::frost;
 use crate::palette::{self, CoverPalette};
 use crate::wall;
@@ -28,13 +29,7 @@ pub struct ArtResult {
 /// Prepares `cover` on a worker thread; the single result is delivered on the
 /// returned receiver, which then ends.
 pub fn spawn(cover: String, key: Key) -> mpsc::UnboundedReceiver<ArtResult> {
-    let (sender, receiver) = mpsc::unbounded();
-
-    std::thread::spawn(move || {
-        let _ = sender.unbounded_send(prepare(&cover, key));
-    });
-
-    receiver
+    background::receiver(move || prepare(&cover, key))
 }
 
 fn prepare(cover: &str, key: Key) -> ArtResult {

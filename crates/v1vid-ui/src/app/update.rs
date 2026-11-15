@@ -35,9 +35,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     state.wallpaper_input_task(),
                 ]);
             }
-            if state.view == View::Device && state.dac.is_none() {
-                state.refresh_device();
-            }
+            let device = if state.view == View::Device && state.dac.is_none() {
+                state.refresh_device()
+            } else {
+                Task::none()
+            };
             if state
                 .lyrics_browse_at
                 .is_some_and(|at| at.elapsed() >= LYRICS_BROWSE_HOLD)
@@ -50,9 +52,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.refresh_queue();
             }
             return if state.view == View::Library {
-                state.request_thumbs()
+                Task::batch([device, state.request_thumbs()])
             } else {
-                Task::none()
+                device
             };
         }
         Message::Refresh => state.refresh(),
@@ -69,9 +71,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             let was_disguised = state.wallpaper_disguised();
             state.view = view;
             save_view(view);
-            if view == View::Device {
-                state.refresh_device();
-            }
+            let device = if view == View::Device {
+                state.refresh_device()
+            } else {
+                Task::none()
+            };
             let fonts = if view == View::Settings {
                 state.ensure_fonts()
             } else {
@@ -89,9 +93,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
                 state.bar_hover = None;
-                return Task::batch([input, fonts, state.request_thumbs()]);
+                return Task::batch([input, fonts, device, state.request_thumbs()]);
             }
-            return Task::batch([input, fonts]);
+            return Task::batch([input, fonts, device]);
         }
         Message::OpenAlbum(key) => {
             state.wall_album = Some(key);
@@ -199,11 +203,16 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.wall_thumbs.insert(key, thumb);
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),
-        Message::RefreshDevice => state.refresh_device(),
-        Message::OutputSelect(node) => state.select_output(node),
-        Message::DacSet(field, value) => state.set_dac(field, value),
+        Message::RefreshDevice => return state.refresh_device(),
+        Message::DeviceRefreshed(update) => {
+            state.device_refreshing = false;
+            state.apply_device(update);
+        }
+        Message::DeviceChanged(update) => state.apply_device(update),
+        Message::OutputSelect(node) => return state.select_output(node),
+        Message::DacSet(field, value) => return state.set_dac(field, value),
         Message::BalanceChanged(value) => state.balance_drag = Some(value),
-        Message::BalanceCommit => state.commit_balance(),
+        Message::BalanceCommit => return state.commit_balance(),
         Message::ToggleAlbum(key) => {
             if !state.expanded_albums.remove(&key) {
                 state.expanded_albums.insert(key);

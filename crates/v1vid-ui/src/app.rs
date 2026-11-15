@@ -31,7 +31,7 @@ pub(crate) use prefs::{
     save_font_family, save_natural_scroll, save_text_scale, save_view, save_window_mode,
     startup_view,
 };
-pub(crate) use types::{BarSide, DacField, DrawerTab, View, WindowMode};
+pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -190,6 +190,7 @@ impl Default for App {
             font_families: Vec::new(),
             fonts_requested: false,
             fonts_loaded: false,
+            device_refreshing: false,
             window_mode: prefs::load_window_mode(),
             dac: None,
             sinks: Vec::new(),
@@ -260,6 +261,8 @@ pub struct App {
     fonts_requested: bool,
     /// Set when the enumeration has finished, even if it found nothing.
     fonts_loaded: bool,
+    /// A DAC/output refresh is in flight; the page does not start another.
+    device_refreshing: bool,
     /// Presentation of the main window; changing it restarts the UI.
     window_mode: WindowMode,
     dac: Option<DacStatus>,

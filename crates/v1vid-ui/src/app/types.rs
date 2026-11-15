@@ -1,5 +1,8 @@
 //! Small UI enums shared by messages, views and services.
 
+use v1vid_core::api::SinkInfo;
+use v1vid_core::dac::DacStatus;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -103,4 +106,12 @@ impl DacField {
 pub enum DrawerTab {
     Queue,
     Playlists,
+}
+
+/// What a device request changed. `None` leaves that part of the page alone.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceUpdate {
+    pub dac: Option<DacStatus>,
+    pub sinks: Option<Vec<SinkInfo>>,
+    pub status: Option<String>,
 }
