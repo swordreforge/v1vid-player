@@ -6,6 +6,9 @@ pub enum View {
     Player,
     Library,
     Device,
+    /// Disguise page: only the toolbar is drawn, so the wallpaper below shows
+    /// through. Wallpaper mode only; selecting another page leaves it.
+    Wallpaper,
     Settings,
 }
 
@@ -15,6 +18,7 @@ impl View {
             View::Player => "播放",
             View::Library => "曲库",
             View::Device => "设备",
+            View::Wallpaper => "壁纸",
             View::Settings => "设置",
         }
     }

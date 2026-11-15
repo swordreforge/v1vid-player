@@ -9,8 +9,7 @@ use v1vid_core::api;
 
 use super::super::{
     App, Message, TextScale, View, WALLPAPER_TOP_INSET, WindowMode, save_default_view,
-    save_font_family, save_natural_scroll, save_text_scale, save_wallpaper_disguise,
-    save_window_mode,
+    save_font_family, save_natural_scroll, save_text_scale, save_window_mode,
 };
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
@@ -78,23 +77,10 @@ impl App {
     }
 
     /// Whether the wallpaper surface is showing only the toolbar over the
-    /// desktop. Ignored outside wallpaper mode, so a stale flag never hides a
+    /// desktop. Ignored outside wallpaper mode, so a stale page never hides a
     /// normal window.
     pub(crate) fn wallpaper_disguised(&self) -> bool {
-        self.window_mode == WindowMode::Wallpaper && self.wallpaper_disguise
-    }
-
-    /// Stores the disguise choice and applies it to the running surface. The
-    /// surface itself is kept, so no UI restart is needed.
-    pub(crate) fn set_wallpaper_disguise(&mut self, disguised: bool) -> Task<Message> {
-        save_wallpaper_disguise(disguised);
-        self.wallpaper_disguise = disguised;
-        self.status = if disguised {
-            "伪装壁纸：界面已隐藏，点工具栏恢复".into()
-        } else {
-            "伪装壁纸：界面已恢复".into()
-        };
-        self.wallpaper_input_task()
+        self.window_mode == WindowMode::Wallpaper && self.view == View::Wallpaper
     }
 
     /// Re-applies the input region when the toolbar's hover state changes,

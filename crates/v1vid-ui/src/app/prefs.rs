@@ -26,6 +26,7 @@ fn view_key(view: View) -> &'static str {
         View::Player => "player",
         View::Library => "library",
         View::Device => "device",
+        View::Wallpaper => "wallpaper",
         View::Settings => "settings",
     }
 }
@@ -35,6 +36,7 @@ fn view_from_key(key: &str) -> Option<View> {
         "player" => Some(View::Player),
         "library" => Some(View::Library),
         "device" => Some(View::Device),
+        "wallpaper" => Some(View::Wallpaper),
         "settings" => Some(View::Settings),
         _ => None,
     }
@@ -42,8 +44,15 @@ fn view_from_key(key: &str) -> Option<View> {
 
 /// Page the window opens on: the configured cold-start page, otherwise the
 /// page that was active when it last closed.
+/// The wallpaper page only exists in wallpaper mode, so a saved choice falls
+/// back to the player when the window opens as a normal toplevel.
 pub(crate) fn startup_view() -> View {
-    load_default_view().unwrap_or_else(load_view)
+    let view = load_default_view().unwrap_or_else(load_view);
+    if view == View::Wallpaper && load_window_mode() != WindowMode::Wallpaper {
+        View::Player
+    } else {
+        view
+    }
 }
 
 pub(crate) fn load_view() -> View {
@@ -132,28 +141,19 @@ pub(crate) fn save_window_mode(mode: WindowMode) {
     write_prefs(&prefs);
 }
 
-/// Wallpaper-mode only: hides everything but the toolbar. Read through
-/// `App::wallpaper_disguised`, which also requires the wallpaper window mode.
-pub(crate) fn load_wallpaper_disguise() -> bool {
-    read_prefs()
-        .get("wallpaper_disguise")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-pub(crate) fn save_wallpaper_disguise(disguised: bool) {
-    let mut prefs = read_prefs();
-    prefs["wallpaper_disguise"] = json!(disguised);
-    write_prefs(&prefs);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn view_keys_round_trip() {
-        for view in [View::Player, View::Library, View::Device, View::Settings] {
+        for view in [
+            View::Player,
+            View::Library,
+            View::Device,
+            View::Wallpaper,
+            View::Settings,
+        ] {
             assert_eq!(view_from_key(view_key(view)), Some(view));
         }
     }

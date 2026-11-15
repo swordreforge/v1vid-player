@@ -38,7 +38,6 @@ pub enum Message {
     SelectTextScale(TextScale),
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
-    SetWallpaperDisguise(bool),
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

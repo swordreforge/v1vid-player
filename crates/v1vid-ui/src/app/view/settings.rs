@@ -68,43 +68,6 @@ impl App {
             muted,
         ));
 
-        if self.window_mode == WindowMode::Wallpaper {
-            rows.push(label_row(
-                "伪装壁纸",
-                "隐藏所有内容，只留工具栏，让其他软件的壁纸透出来",
-                self.px(typography::BODY),
-                self.px(typography::CAPTION),
-                muted,
-            ));
-            rows.push(
-                row![
-                    option(
-                        "正常",
-                        !self.wallpaper_disguise,
-                        Message::SetWallpaperDisguise(false),
-                        accent,
-                        muted,
-                        self.px(typography::LABEL),
-                    ),
-                    option(
-                        "伪装",
-                        self.wallpaper_disguise,
-                        Message::SetWallpaperDisguise(true),
-                        accent,
-                        muted,
-                        self.px(typography::LABEL),
-                    ),
-                ]
-                .spacing(6)
-                .into(),
-            );
-            rows.push(note(
-                "也可以用工具栏的「伪装壁纸」切换；伪装时桌面可以点击，只有工具栏区域接收输入。",
-                self.px(typography::CAPTION),
-                muted,
-            ));
-        }
-
         rows.push(label_row(
             "冷启动默认页面",
             "打开主窗口时停在哪一页",
@@ -122,7 +85,13 @@ impl App {
             self.px(typography::LABEL),
         )];
 
-        for view in [View::Player, View::Library, View::Device, View::Settings] {
+        let mut views = vec![View::Player, View::Library, View::Device];
+        if self.window_mode == WindowMode::Wallpaper {
+            views.push(View::Wallpaper);
+        }
+        views.push(View::Settings);
+
+        for view in views {
             choices.push(option(
                 view.label(),
                 self.default_view == Some(view),
@@ -134,6 +103,13 @@ impl App {
         }
 
         rows.push(row(choices).spacing(6).into());
+        if self.window_mode == WindowMode::Wallpaper {
+            rows.push(note(
+                "「壁纸」页只留工具栏，桌面壁纸透出来；选它作为冷启动页面，启动即是伪装态。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
         rows.push(
             column![
                 note(

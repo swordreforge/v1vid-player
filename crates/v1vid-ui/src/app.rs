@@ -28,8 +28,8 @@ pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
     load_default_view, load_font_family, load_natural_scroll, load_text_scale, save_default_view,
-    save_font_family, save_natural_scroll, save_text_scale, save_view, save_wallpaper_disguise,
-    save_window_mode, startup_view,
+    save_font_family, save_natural_scroll, save_text_scale, save_view, save_window_mode,
+    startup_view,
 };
 pub(crate) use types::{BarSide, DacField, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
@@ -183,7 +183,6 @@ impl Default for App {
             font_query: String::new(),
             font_families: Vec::new(),
             window_mode: prefs::load_window_mode(),
-            wallpaper_disguise: prefs::load_wallpaper_disguise(),
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,
@@ -250,8 +249,6 @@ pub struct App {
     font_families: Vec<FontEntry>,
     /// Presentation of the main window; changing it restarts the UI.
     window_mode: WindowMode,
-    /// Persisted "disguise" choice; only effective in wallpaper mode.
-    wallpaper_disguise: bool,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,

@@ -69,18 +69,31 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             muted,
             state.text_scale,
         ),
-        tab(
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    if state.window_mode == WindowMode::Wallpaper {
+        header = header.push(tab(
+            "壁纸",
+            View::Wallpaper,
+            state.view,
+            accent,
+            muted,
+            state.text_scale,
+        ));
+    }
+
+    header = header
+        .push(tab(
             "设置",
             View::Settings,
             state.view,
             accent,
             muted,
             state.text_scale,
-        ),
-        search_button,
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
+        ))
+        .push(search_button);
 
     if let Some(clear_filter) = clear_filter {
         header = header.push(clear_filter);
@@ -100,21 +113,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         );
     }
 
-    if state.window_mode == WindowMode::Wallpaper {
-        let (label, disguise_next) = if state.wallpaper_disguise {
-            ("恢复界面", false)
-        } else {
-            ("伪装壁纸", true)
-        };
-        header = header.push(
-            button(text(label).size(state.px(typography::SUBTITLE)))
-                .on_press(Message::SetWallpaperDisguise(disguise_next))
-                .padding(8)
-                .style(crate::glass::glass(accent, muted, 6.0)),
-        );
-    }
-
-    if state.wallpaper_disguised() {
+    if state.view == View::Wallpaper {
         // Only the toolbar survives: nothing else is drawn, so the layer stays
         // transparent and the wallpaper below shows through.
         let top = floating_bar(

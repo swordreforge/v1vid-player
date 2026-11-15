@@ -51,9 +51,6 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
-        Message::SetWallpaperDisguise(disguised) => {
-            return state.set_wallpaper_disguise(disguised);
-        }
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
@@ -61,6 +58,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
         Message::SelectView(view) => {
+            let was_disguised = state.wallpaper_disguised();
             state.view = view;
             save_view(view);
             if view == View::Device {
@@ -69,11 +67,21 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Settings {
                 state.ensure_fonts();
             }
+            if view == View::Wallpaper {
+                state.bar_hover = None;
+            }
+            // The input region only changes when the disguise state does.
+            let input = if was_disguised != state.wallpaper_disguised() {
+                state.wallpaper_input_task()
+            } else {
+                Task::none()
+            };
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
                 state.bar_hover = None;
-                return state.request_thumbs();
+                return Task::batch([input, state.request_thumbs()]);
             }
+            return input;
         }
         Message::OpenAlbum(key) => {
             state.wall_album = Some(key);
