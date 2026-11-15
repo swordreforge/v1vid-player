@@ -33,17 +33,12 @@ impl App {
             .and_then(|doc| doc.line_at(position_ms))
             .map(|(index, _)| index);
 
-        let cover = self
-            .player
-            .track
-            .as_ref()
-            .and_then(|track| track.cover_path.as_ref())
-            .map(|path| {
-                image(image::Handle::from_path(path.clone()))
-                    .width(Length::Fixed(150.0))
-                    .height(Length::Fixed(150.0))
-                    .content_fit(ContentFit::Cover)
-            });
+        let cover = self.now_art.as_ref().map(|path| {
+            image(image::Handle::from_path(path.clone()))
+                .width(Length::Fixed(150.0))
+                .height(Length::Fixed(150.0))
+                .content_fit(ContentFit::Cover)
+        });
 
         let mut header = column![
             text(title)

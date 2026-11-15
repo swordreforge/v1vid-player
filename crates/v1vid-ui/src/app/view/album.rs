@@ -21,9 +21,10 @@ impl App {
         let text_color = self.text_color();
         let tracks = self.album_tracks(key);
 
-        let cover = tracks
-            .iter()
-            .find_map(|track| track.cover_path.clone())
+        let cover = self
+            .wall_thumbs
+            .get(key)
+            .and_then(|thumb| thumb.clone())
             .map(|path| {
                 image(image::Handle::from_path(path))
                     .width(Length::Fixed(260.0))

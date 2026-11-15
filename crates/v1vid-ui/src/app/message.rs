@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
+use crate::art::ArtResult;
+
 use super::{BarSide, DacField, DrawerTab, TextScale, View};
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,7 @@ pub enum Message {
     CancelDrawerNewList,
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
+    ArtReady(ArtResult),
 }
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the

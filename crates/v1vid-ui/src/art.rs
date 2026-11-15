@@ -1,0 +1,63 @@
+//! Cover art prepared off the UI thread.
+//!
+//! Decoding a full-size cover takes long enough to hitch a frame, so the display
+//! thumbnail, the palette and the blurred backdrop are all made on a worker
+//! thread, starting from the same 480px thumbnail. The result is applied when it
+//! arrives.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use iced::futures::channel::mpsc;
+
+use crate::frost;
+use crate::palette::{self, CoverPalette};
+use crate::wall;
+
+/// Cover path plus its modification time, so an edited cover is prepared again.
+pub type Key = (String, u64);
+
+#[derive(Debug, Clone)]
+pub struct ArtResult {
+    pub key: Key,
+    pub palette: CoverPalette,
+    pub frost: Option<PathBuf>,
+    pub thumb: Option<PathBuf>,
+}
+
+/// Prepares `cover` on a worker thread; the single result is delivered on the
+/// returned receiver, which then ends.
+pub fn spawn(cover: String, key: Key) -> mpsc::UnboundedReceiver<ArtResult> {
+    let (sender, receiver) = mpsc::unbounded();
+
+    std::thread::spawn(move || {
+        let _ = sender.unbounded_send(prepare(&cover, key));
+    });
+
+    receiver
+}
+
+fn prepare(cover: &str, key: Key) -> ArtResult {
+    let thumb = wall::make_thumb(cover);
+    let source = thumb.as_ref().and_then(|path| path.to_str());
+
+    ArtResult {
+        key,
+        palette: source
+            .and_then(palette::extract)
+            .unwrap_or_else(palette::fallback),
+        frost: source.and_then(frost::backdrop),
+        thumb,
+    }
+}
+
+/// A temporary sibling for writing `target` before it is renamed into place.
+///
+/// Unique per call, so two threads building the same cache entry cannot
+/// truncate each other's half-written file.
+pub fn temp_path(target: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    target.with_extension(format!("{}.{id}.part", std::process::id()))
+}

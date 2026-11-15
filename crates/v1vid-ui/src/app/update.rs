@@ -12,6 +12,14 @@ use super::{App, BarSide, DrawerTab, Message, View, save_view};
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
+    let task = route(state, message);
+
+    // Artwork is checked after every message, so a track change from any source
+    // (poll, keyboard, playlist) picks up its cover without each caller knowing.
+    Task::batch([task, state.ensure_palette()])
+}
+
+fn route(state: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
             if !state.loaded {
@@ -180,6 +188,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             }
             return state.sync_wallpaper_input();
         }
+        Message::ArtReady(result) => state.apply_art(result),
         Message::ThumbReady(key, thumb) => {
             state.wall_thumbs.insert(key, thumb);
         }

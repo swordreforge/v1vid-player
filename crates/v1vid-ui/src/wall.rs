@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use iced::futures::channel::mpsc;
-use image::{ImageFormat, imageops::FilterType};
+use image::{DynamicImage, ImageFormat, RgbImage};
 use v1vid_core::paths;
+
+use crate::art::temp_path;
 
 const THUMB_SIZE: u32 = 480;
 const THUMB_WORKERS: usize = 4;
@@ -23,28 +25,32 @@ pub struct Placement {
 
 pub fn thumb_path(cover: &str) -> Option<PathBuf> {
     let stem = Path::new(cover).file_stem()?.to_str()?;
+    // `thumbs-v2`: earlier thumbnails were stretched to a square, which the
+    // player and album pages would show distorted; they are not reused.
     Some(
         paths::cache_dir()
-            .join("thumbs")
+            .join("thumbs-v2")
             .join(format!("{stem}.jpg")),
     )
 }
 
-fn make_thumb(cover: &str) -> Option<PathBuf> {
+/// Fits the cover inside `THUMB_SIZE` keeping its aspect ratio. Pages crop it
+/// to a square at display time, so it must not be stretched first.
+fn fit(image: &DynamicImage) -> RgbImage {
+    image.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgb8()
+}
+
+/// Cached 480px thumbnail of `cover`, generated on first use.
+pub fn make_thumb(cover: &str) -> Option<PathBuf> {
     let target = thumb_path(cover)?;
     if target.exists() {
         return Some(target);
     }
 
+    let thumb = fit(&image::open(cover).ok()?);
     std::fs::create_dir_all(target.parent()?).ok()?;
 
-    let thumb = image::open(cover)
-        .ok()?
-        .thumbnail(THUMB_SIZE, THUMB_SIZE)
-        .resize(THUMB_SIZE, THUMB_SIZE, FilterType::Triangle)
-        .to_rgb8();
-
-    let temporary = target.with_extension("part");
+    let temporary = temp_path(&target);
     thumb.save_with_format(&temporary, ImageFormat::Jpeg).ok()?;
     std::fs::rename(&temporary, &target).ok()?;
 
@@ -289,6 +295,14 @@ mod tests {
 
         let growth = average(&wide) / average(&narrow);
         assert!(growth < 1.6, "tiles grew {growth}x with the window");
+    }
+
+    #[test]
+    fn thumbnails_keep_their_aspect_ratio() {
+        let wide = DynamicImage::new_rgb8(960, 480);
+        let thumb = fit(&wide);
+
+        assert_eq!((thumb.width(), thumb.height()), (480, 240));
     }
 
     #[test]

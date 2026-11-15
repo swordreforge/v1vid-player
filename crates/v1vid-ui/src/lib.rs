@@ -1,4 +1,5 @@
 pub mod app;
+mod art;
 mod canvas;
 mod frost;
 mod glass;

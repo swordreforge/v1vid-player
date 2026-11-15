@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use image::{ImageFormat, imageops};
 use v1vid_core::paths;
 
+use crate::art::temp_path;
+
 /// Resolution the blurred backdrop is stored at.
 ///
 /// Small on purpose: stretching it to window size is what produces the even,
@@ -27,19 +29,22 @@ pub fn backdrop_path(cover: &str) -> Option<PathBuf> {
     Some(paths::cache_dir().join("frost").join(format!("{stem}.png")))
 }
 
-/// Returns the cached blurred backdrop for `cover`, generating it on first use.
-pub fn backdrop(cover: &str) -> Option<PathBuf> {
-    let target = backdrop_path(cover)?;
+/// Returns the cached blurred backdrop for `source`, generating it on first use.
+///
+/// `source` is normally the 480px cover thumbnail: the backdrop is 96px anyway,
+/// and the cache is keyed by the cover's file stem either way.
+pub fn backdrop(source: &str) -> Option<PathBuf> {
+    let target = backdrop_path(source)?;
     if target.exists() {
         return Some(target);
     }
 
     std::fs::create_dir_all(target.parent()?).ok()?;
 
-    let source = image::open(cover).ok()?;
+    let image = image::open(source).ok()?;
     // Downscale first: blurring a 32px image is both faster and smoother than
     // blurring the original and then shrinking it.
-    let small = source.thumbnail(BACKDROP_SIZE * 4, BACKDROP_SIZE * 4);
+    let small = image.thumbnail(BACKDROP_SIZE * 4, BACKDROP_SIZE * 4);
     let blurred = imageops::blur(&small, BACKDROP_BLUR);
     let resized = imageops::resize(
         &blurred,
@@ -50,7 +55,7 @@ pub fn backdrop(cover: &str) -> Option<PathBuf> {
 
     // Written to a sibling and renamed so a crash never leaves a half file that
     // would then be treated as a valid cache hit.
-    let temporary = target.with_extension("part");
+    let temporary = temp_path(&target);
     resized
         .save_with_format(&temporary, ImageFormat::Png)
         .ok()?;

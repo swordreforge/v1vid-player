@@ -173,6 +173,8 @@ impl Default for App {
             seek_position: 0.0,
             palette: None,
             palette_for: None,
+            art_requested: None,
+            now_art: None,
             frost: None,
             theme: None,
             view: startup_view(),
@@ -233,6 +235,10 @@ pub struct App {
     seek_position: f32,
     palette: Option<CoverPalette>,
     palette_for: Option<(String, u64)>,
+    /// Cover whose art is being prepared; only this request is applied.
+    art_requested: Option<(String, u64)>,
+    /// 480px thumbnail of the current cover, for the player page.
+    now_art: Option<PathBuf>,
     frost: Option<PathBuf>,
     theme: Option<Theme>,
     view: View,

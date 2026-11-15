@@ -43,8 +43,6 @@ impl App {
                     self.lyrics_for = path;
                 }
 
-                self.ensure_palette();
-
                 self.status = "connected".into();
             }
             Err(error) => {
