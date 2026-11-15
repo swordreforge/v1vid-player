@@ -9,8 +9,8 @@ use super::super::{App, BarSide, Message, View, format_ms};
 use super::drawer::{add_picker, with_drawer};
 use crate::library::wall_groups;
 
-/// Top inset on the device page so its first row clears the floating top bar.
-const DEVICE_TOP_INSET: f32 = 68.0;
+/// Top inset on the form pages so their first row clears the floating top bar.
+const FORM_TOP_INSET: f32 = 68.0;
 
 pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
@@ -45,6 +45,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         tab("播放", View::Player, state.view, accent, muted),
         tab("曲库", View::Library, state.view, accent, muted),
         tab("设备", View::Device, state.view, accent, muted),
+        tab("设置", View::Settings, state.view, accent, muted),
         search_button,
     ]
     .spacing(12)
@@ -375,10 +376,16 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         return with_drawer(state, page);
     }
 
-    if state.view == View::Device {
-        // The device page is a form rather than full-bleed artwork, so only the
-        // top bar floats. The body keeps a top inset equal to the expanded bar,
+    if matches!(state.view, View::Device | View::Settings) {
+        // These pages are forms rather than full-bleed artwork, so only the top
+        // bar floats. The body keeps a top inset equal to the expanded bar,
         // otherwise the labels would slide underneath it on hover.
+        let body = if state.view == View::Device {
+            state.device_page()
+        } else {
+            state.settings_page()
+        };
+
         let top = floating_bar(
             container(header).padding(16),
             state.bar_hover == Some(BarSide::Top),
@@ -398,10 +405,10 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             layers.push(frost);
         }
         layers.push(
-            container(state.device_page())
+            container(body)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding([DEVICE_TOP_INSET, 16.0])
+                .padding([FORM_TOP_INSET, 16.0])
                 .into(),
         );
         layers.push(top_slot.into());

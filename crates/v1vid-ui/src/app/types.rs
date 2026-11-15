@@ -6,6 +6,18 @@ pub enum View {
     Player,
     Library,
     Device,
+    Settings,
+}
+
+impl View {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            View::Player => "播放",
+            View::Library => "曲库",
+            View::Device => "设备",
+            View::Settings => "设置",
+        }
+    }
 }
 
 /// Which floating bar the pointer is resting on.

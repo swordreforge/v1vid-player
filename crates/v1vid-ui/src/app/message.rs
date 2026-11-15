@@ -29,6 +29,7 @@ pub enum Message {
     Volume(f32),
     HardwareVolume(f32),
     SelectView(View),
+    SetDefaultView(Option<View>),
     RefreshDevice,
     OutputSelect(String),
     DacSet(DacField, u8),

@@ -43,6 +43,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             };
         }
         Message::Refresh => state.refresh(),
+        Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SelectView(view) => {
             state.view = view;
             save_view(view);
