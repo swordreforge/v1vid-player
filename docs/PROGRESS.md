@@ -225,11 +225,12 @@ crates/
 - 常规设置二：滚动手势，`传统` / `自然（反向）`，只翻转应用自己处理的滚轮手势（封面墙平移、歌词浏览）；列表滚动仍由 iced/合成器处理，不受影响
 - 常规设置三：显示模式 `window_mode`
   - `窗口`（默认）：现有 `iced::application` → `xdg_toplevel`，行为不变
-  - `壁纸层`：同一个 `App` / `update` / `view` 改用 `iced_exwlshell::layershell::application`，`Layer::Background`、`Anchor::all`、`LayerSize::FILL`、`exclusive_zone 0`、`KeyboardInteractivity::OnDemand`、`StartMode::Active`，namespace 为 `v1vid`
+  - `壁纸层`：同一个 `App` / `update` / `view` 改用 `iced_exwlshell::layershell::application`，`Layer::Bottom`、`Anchor::all`、`LayerSize::FILL`、`exclusive_zone -1`、`KeyboardInteractivity::OnDemand`、`StartMode::Active`，namespace 为 `v1vid`
+  - `exclusive_zone -1` 是关键：负值不套用其他 panel 的 exclusive zone，于是和参考项目 `bevy_live_wallpaper` 一样全屏铺满，顶栏/Dock 只是浮在它上面；之前用 `0` 会被 noctalia bar 挤出一条壁纸
   - `Message` 手写 `TryFrom<Message> for ExWlShellCustomActionWithId`（全部返回 `Err`），不往主消息枚举里塞 layer action 变体
   - 切换写入 `ui.json` 后调用 `frontend.set restart_ui`，只重启 UI（`ui_generation`），歌词层不受影响
-  - 实测：`niri msg layers` 的 Background 层出现 `Namespace: "v1vid"`、`Keyboard interactivity: on-demand`；`niri msg windows` 不再出现 v1vid toplevel；进程正常轮询 daemon
-  - 限制：壁纸层被普通窗口覆盖时不可见；键盘焦点是 on-demand（点击才拿到），搜索框 IME 尚未实测；多屏暂用 `StartMode::Active`（当前输出）
+  - 实测：`niri msg layers` 的 Bottom 层出现 `Namespace: "v1vid"`、`Keyboard interactivity: on-demand`；封面墙从屏幕左上到右下全屏铺满，noctalia 顶栏与 Dock 浮在其上；`niri msg windows` 不再出现 v1vid toplevel
+  - 限制：壁纸层被普通窗口覆盖时不可见；键盘焦点是 on-demand（点击才拿到），搜索框 IME 尚未实测；多屏暂用 `StartMode::Active`（当前输出）；歌词若设为 `background` 会被它盖住，同时显示需改用 overlay
 - 常规设置四：字体族与字号
   - `typography.rs` 收编全部文本尺寸（`CAPTION 11` … `HERO 48`），`App::px()` 统一乘字号系数；view 里不再出现裸 `.size(数字)`
   - 字号三档：小 0.9 / 标准 1.0 / 大 1.15，当前窗口立即生效，歌词层共用同一基准（34/20、64/32）
@@ -346,7 +347,7 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
-- 设置页：显示模式写成 `window_mode`，`wallpaper` 启动后 `niri msg layers` 的 Background 层出现 namespace `v1vid`、on-demand 焦点，且没有新 toplevel；冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页；滚动手势写入 `natural_scroll`，`WallWheel` / `LyricsWheel` 按 `scroll_sign()` 取反；字体族与字号写入 `font_family` / `text_scale`，字号即时生效，字体族经 `ui_generation` 重启 UI/歌词后生效
+- 设置页：显示模式写成 `window_mode`，`wallpaper` 启动后 `niri msg layers` 的 Bottom 层出现 namespace `v1vid`、on-demand 焦点，封面墙全屏铺满且没有新 toplevel；冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页；滚动手势写入 `natural_scroll`，`WallWheel` / `LyricsWheel` 按 `scroll_sign()` 取反；字体族与字号写入 `font_family` / `text_scale`，字号即时生效，字体族经 `ui_generation` 重启 UI/歌词后生效
 - 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；首选设为 LETECIEL 后，启动时从扬声器自动认领、外部改默认不被抢、DAC 节点重建时播放中自动切回；`pactl set-card-profile ... off` 后状态变 paused 且提示“输出设备已断开”，节点恢复后提示变“首选输出已恢复（按播放继续）”但仍暂停，`resume` 后重新连上；`ctl output preferred off` 后停止认领
 - 内核：7.4-rc2 的 SOF/HDA ASoC 回归（`fail to add hda routes, ret -19`）在 7.3.1 稳定内核上消失，`sof-hda-dsp` 与内置扬声器正常枚举
 - UI：release 下封面墙可拖动/滚轮平移并环绕；点击专辑进入专辑页，点击曲目从该行开始播放；外部 `ctl play` 后 500ms 轮询会同步当前曲目与队列；毛玻璃底图与强调色随封面切换
@@ -441,4 +442,4 @@ cargo build
 | 2026-11-15 | 滚动手势设置：`ui.json.natural_scroll`，反向封面墙平移与歌词浏览（`scroll_sign()`），列表滚动保持系统方向 |
 | 2026-11-15 | 字体系统：`typography.rs` 收编全部文本尺寸与三档字号；`font_family` 经 `.default_font()` 应用；`fc-list` 字体搜索；`ui_generation` + 「重启界面」按钮 |
 | 2026-11-15 | 字体预览：搜索结果的字体名按该字体本身渲染，方块表示该族缺对应字形；预览句柄一次构建，避免重复 leak |
-| 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；壁纸层复用同一 App/view，经 layershell background surface 渲染，切换走 `restart_ui` |
+| 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；复用同一 App/view，经 layershell Bottom 层 + `exclusive_zone -1` 全屏渲染，切换走 `restart_ui` |
