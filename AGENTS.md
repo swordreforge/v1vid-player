@@ -52,7 +52,9 @@ The workspace has three crates:
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a
   48px top inset via `App::safe_top_inset()` on every top-touching surface;
-  `Message` has a pass-through `TryFrom` for `ExWlShellCustomActionWithId`. All text sizes live in
+  `Message::ShellAction` is the only variant that converts to `ExWlShellCustomActionWithId`
+  (the wallpaper input region). `ui.json.wallpaper_disguise` hides everything but the toolbar
+  in wallpaper mode and makes the window transparent (`App::wallpaper_disguised()`). All text sizes live in
   `crates/v1vid-ui/src/typography.rs` and scale through `App::px()`; the font family is
   applied with iced's `default_font` when the window is created, so the settings page
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active
