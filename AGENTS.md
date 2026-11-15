@@ -45,8 +45,9 @@ The workspace has three crates:
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/device/
-  settings and the settings page (cold-start page, `ui.json.default_view`) is a form
-  page like the device page. The last active view is stored in `ui.json` as `view`.
+  settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
+  `ui.json.natural_scroll`) is a form page like the device page. The last active view
+  is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`;
   caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
 - **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most

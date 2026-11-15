@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页与主窗口冷启动页面设置；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`b70488f`（设置页与冷启动页面；实际以 `git log -1` 为准）
+- 当前 HEAD：`e7a0183`（滚动手势设置；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -221,11 +221,12 @@ crates/
 ### 3.12 主窗口设置页
 
 - 新增 `View::Settings`，顶栏第 4 个 tab「设置」；与设备页共用表单页布局：只有顶栏浮动，正文留 `FORM_TOP_INSET` 上内边距避开悬浮栏
-- 首个常规设置：冷启动默认页面，选项为「跟上次一样」/ 播放 / 曲库 / 设备 / 设置
-- 持久化仍由 UI 进程直接读写 `ui.json`：`view` 始终记录最后停留页，`default_view` 记录固定开屏页（`last` 表示跟上次）
+- 常规设置一：冷启动默认页面，选项为「跟上次一样」/ 播放 / 曲库 / 设备 / 设置
+- 常规设置二：滚动手势，`传统` / `自然（反向）`，只翻转应用自己处理的滚轮手势（封面墙平移、歌词浏览）；列表滚动仍由 iced/合成器处理，不受影响
+- 持久化仍由 UI 进程直接读写 `ui.json`：`view` 始终记录最后停留页，`default_view` 记录固定开屏页（`last` 表示跟上次），`natural_scroll` 记录是否反向
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
 - 实测：把 `default_view` 设为 `settings` 后启动 debug UI，窗口直接停在设置页且「设置」按钮为选中态；`ui.json` 恢复后原窗口不受影响
-- 限制：设置页目前只有这一项；以后新增常规项继续放在同一页面，仍按 `view/` + `services/` 拆分
+- 限制：滚动手势只覆盖自定义手势面（墙、歌词），不改变列表滚动；以后新增常规项继续放在同一页面，仍按 `view/` + `services/` 拆分
 
 ## 4. 常用命令
 
@@ -329,7 +330,7 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
-- 设置页：冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页
+- 设置页：冷启动默认页面写成 `ui.json` 的 `default_view`，设为 `settings` 后重启 UI 直接停在设置页；滚动手势写入 `natural_scroll`，`WallWheel` / `LyricsWheel` 按 `scroll_sign()` 取反
 - 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；首选设为 LETECIEL 后，启动时从扬声器自动认领、外部改默认不被抢、DAC 节点重建时播放中自动切回；`pactl set-card-profile ... off` 后状态变 paused 且提示“输出设备已断开”，节点恢复后提示变“首选输出已恢复（按播放继续）”但仍暂停，`resume` 后重新连上；`ctl output preferred off` 后停止认领
 - 内核：7.4-rc2 的 SOF/HDA ASoC 回归（`fail to add hda routes, ret -19`）在 7.3.1 稳定内核上消失，`sof-hda-dsp` 与内置扬声器正常枚举
 - UI：release 下封面墙可拖动/滚轮平移并环绕；点击专辑进入专辑页，点击曲目从该行开始播放；外部 `ctl play` 后 500ms 轮询会同步当前曲目与队列；毛玻璃底图与强调色随封面切换
@@ -421,3 +422,4 @@ cargo build
 | 2026-11-15 | 输出热插拔：PipeWire registry 监听 sink 移除 + 默认 sink 轮询；断开时暂停并写入 `output_notice`，恢复后 `resume` 重连 |
 | 2026-11-15 | 首选输出设备：`Config.output_preferred`（node/card/描述三级匹配）、`output.preferred[.clear]`、★ 标记；启动/出现/默认失效时认领，恢复只切设备不续播 |
 | 2026-11-15 | 设置页：`View::Settings` + `view/settings.rs` + `services/settings.rs`；主窗口冷启动页面写入 `ui.json.default_view`，`startup_view()` 优先固定页 |
+| 2026-11-15 | 滚动手势设置：`ui.json.natural_scroll`，反向封面墙平移与歌词浏览（`scroll_sign()`），列表滚动保持系统方向 |

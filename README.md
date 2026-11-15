@@ -220,9 +220,10 @@ State and config:
   when playing. `我的喜欢` is seeded once and stays deleted if removed. The playing
   track can be added to any playlist from the `播放` page.
 - The last active tab is persisted in `~/.local/share/v1vid/ui.json` (`view`). The
-  `设置` page chooses the cold-start page (`default_view`: follow the last tab, or a
-  fixed `播放` / `曲库` / `设备` / `设置`); the settings page currently holds just that
-  one general option.
+  `设置` page holds the general options: the cold-start page (`default_view`: follow
+  the last tab, or a fixed `播放` / `曲库` / `设备` / `设置`) and the wheel gesture
+  direction (`natural_scroll`: traditional or natural/reversed for the cover wall and
+  lyric browsing; list scrolling keeps following the system setting).
 - The `设备` tab shows USB identity, firmware,
   sample rate, filter, output, DAC class, HVC, LED, vendor volume and balance
   when a LETECIEL DAC is detected. Hardware writes for filter / output / DAC
