@@ -10,10 +10,33 @@ use iced::{Background, Color, Element, Length, Task, Theme};
 use super::{App, Message};
 use crate::art::{self, ArtResult};
 use crate::palette::{self, CoverPalette};
+use crate::system_theme;
 
 impl App {
     pub(super) fn theme(&self) -> Theme {
-        self.theme.clone().unwrap_or(Theme::Dark)
+        // `theme` is empty only until the first cover is prepared. The idle
+        // palette is resolved once at startup, so this never falls back to
+        // iced's neutral grey.
+        self.theme
+            .clone()
+            .unwrap_or_else(|| theme_for(self.idle_palette()))
+    }
+
+    /// Palette used while nothing plays.
+    ///
+    /// Resolved once, when the app starts: this is read on every frame through
+    /// `accent`/`muted`, and the desktop palette involves reading files.
+    fn idle_palette(&self) -> CoverPalette {
+        self.idle.unwrap_or_else(palette::fallback)
+    }
+
+    /// Where the idle colours came from, for the settings page.
+    pub(super) fn idle_palette_source(&self) -> String {
+        if self.palette.is_some() {
+            return "当前封面".to_string();
+        }
+
+        self.idle_source.to_string()
     }
 
     /// Starts preparing the current cover when it is not the one on screen.
@@ -30,7 +53,7 @@ impl App {
         else {
             self.art_requested = None;
             if self.palette_for.is_some() {
-                self.palette = Some(palette::fallback());
+                self.palette = Some(self.idle_palette());
                 self.palette_for = None;
                 self.frost = None;
                 self.now_art = None;
@@ -59,12 +82,13 @@ impl App {
         self.frost = result.frost;
         self.now_art = result.thumb;
         self.theme = Some(theme_for(result.palette));
+        super::prefs::save_last_palette(result.palette);
     }
 
     /// The active palette, falling back to the app's own deep tint so surfaces
     /// never disagree with the window background.
     fn palette(&self) -> CoverPalette {
-        self.palette.unwrap_or_else(palette::fallback)
+        self.palette.unwrap_or_else(|| self.idle_palette())
     }
 
     /// The softened current cover, stretched over the window.
@@ -118,6 +142,24 @@ impl App {
     pub(super) fn text_color(&self) -> Color {
         self.palette().text
     }
+}
+
+/// Resolves the palette for a window with nothing playing.
+///
+/// Three sources, most specific first: the last cover that was played, the
+/// desktop's own theme, and the built-in tint. The first two keep the window
+/// looking like part of the session; the last one only appears on a desktop
+/// that publishes no palette at all.
+pub(super) fn resolve_idle_palette() -> (CoverPalette, &'static str) {
+    if let Some(last) = super::prefs::load_last_palette() {
+        return (last, "上次播放的封面");
+    }
+
+    if let Some(palette) = system_theme::detect() {
+        return (palette, "桌面主题色板");
+    }
+
+    (palette::fallback(), "内置深色（未找到桌面色板）")
 }
 
 /// Always a custom theme: `Theme::Dark` would paint the window in iced's neutral

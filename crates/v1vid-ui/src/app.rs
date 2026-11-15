@@ -164,6 +164,10 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
+        // Read once: the idle palette is consulted on every frame and the
+        // themed sources live in files.
+        let (idle, idle_source) = theme::resolve_idle_palette();
+
         Self {
             tracks: Vec::new(),
             selected: None,
@@ -177,6 +181,8 @@ impl Default for App {
             seek_position: 0.0,
             palette: None,
             palette_for: None,
+            idle: Some(idle),
+            idle_source,
             art_requested: None,
             now_art: None,
             frost: None,
@@ -242,6 +248,10 @@ pub struct App {
     seek_position: f32,
     palette: Option<CoverPalette>,
     palette_for: Option<(String, u64)>,
+    /// Palette for a window with nothing playing, resolved at startup.
+    idle: Option<CoverPalette>,
+    /// Human-readable origin of `idle`, shown on the settings page.
+    idle_source: &'static str,
     /// Cover whose art is being prepared; only this request is applied.
     art_requested: Option<(String, u64)>,
     /// 480px thumbnail of the current cover, for the player page.

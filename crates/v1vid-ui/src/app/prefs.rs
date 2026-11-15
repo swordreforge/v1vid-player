@@ -3,9 +3,11 @@
 //! `view` is the last active page; `default_view` is the cold-start choice made
 //! on the settings page. `"last"` (or a missing key) means "open the last page".
 
+use iced::Color;
 use serde_json::{Value, json};
 
 use super::types::{View, WindowMode, window_mode_from_key};
+use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
 
 const LAST_VIEW: &str = "last";
@@ -124,6 +126,35 @@ pub(crate) fn load_text_scale() -> TextScale {
 pub(crate) fn save_text_scale(scale: TextScale) {
     let mut prefs = read_prefs();
     prefs["text_scale"] = json!(scale.key());
+    write_prefs(&prefs);
+}
+
+/// Palette of the last track that was played.
+///
+/// Kept so the idle window continues the colour of the music instead of
+/// snapping back to a theme tint the moment playback stops.
+pub(crate) fn load_last_palette() -> Option<CoverPalette> {
+    let prefs = read_prefs();
+    let stored = prefs.get("last_palette")?.as_object()?;
+
+    let channel = |key: &str| -> Option<Color> { palette::from_hex(stored.get(key)?.as_str()?) };
+
+    Some(CoverPalette {
+        background: channel("background")?,
+        text: channel("text")?,
+        muted: channel("muted")?,
+        accent: channel("accent")?,
+    })
+}
+
+pub(crate) fn save_last_palette(palette: CoverPalette) {
+    let mut prefs = read_prefs();
+    prefs["last_palette"] = json!({
+        "background": palette::to_hex(palette.background),
+        "text": palette::to_hex(palette.text),
+        "muted": palette::to_hex(palette.muted),
+        "accent": palette::to_hex(palette.accent),
+    });
     write_prefs(&prefs);
 }
 

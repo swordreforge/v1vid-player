@@ -8,6 +8,7 @@ mod icons;
 mod library;
 pub mod lyrics;
 mod palette;
+mod system_theme;
 mod typography;
 mod wall;
 

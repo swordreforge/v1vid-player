@@ -16,6 +16,22 @@ pub fn cache_dir() -> PathBuf {
         .join(APP)
 }
 
+/// Adjacent tools keep their generated files under the XDG directories, so
+/// their palettes can be read without guessing a home-directory layout.
+pub fn xdg_config_home() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn xdg_cache_home() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

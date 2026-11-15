@@ -68,6 +68,21 @@ impl App {
             muted,
         ));
 
+        rows.push(scope("配色", accent, self.px(typography::TITLE)));
+        let palette_source = self.idle_palette_source();
+        rows.push(label_row(
+            "无曲目底色",
+            palette_source,
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(note(
+            "播放中取当前封面颜色；没有曲目时依次用上次播放的封面、桌面主题色板（Noctalia / niri），最后才是内置色。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(label_row(
             "冷启动默认页面",
             "打开主窗口时停在哪一页",
@@ -315,7 +330,7 @@ fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
 
 fn label_row<'a>(
     label: &'a str,
-    hint: &'a str,
+    hint: impl iced::widget::text::IntoFragment<'a>,
     label_size: f32,
     hint_size: f32,
     muted: Color,

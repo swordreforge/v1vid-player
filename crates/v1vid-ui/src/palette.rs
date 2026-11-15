@@ -33,10 +33,27 @@ pub fn fallback() -> CoverPalette {
 /// lost.
 const WINDOW_OPACITY: f32 = 0.72;
 
-fn window_tint(color: Color) -> Color {
+pub(crate) fn window_tint(color: Color) -> Color {
     Color {
         a: WINDOW_OPACITY,
         ..color
+    }
+}
+
+/// Palette built around a single known accent.
+///
+/// Used when only an accent is available, such as when the desktop theme is
+/// read from a file that carries nothing else. The background, text and muted
+/// tones follow the accent's hue so the result stays coherent instead of
+/// pairing a warm accent with the built-in blue tint.
+pub fn from_accent(accent: Color) -> CoverPalette {
+    let (hue, _, _) = rgb_to_hsl([accent.r, accent.g, accent.b]);
+
+    CoverPalette {
+        background: window_tint(hsl_to_color(hue, 0.20, 0.09)),
+        text: hsl_to_color(hue, 0.08, 0.94),
+        muted: hsl_to_color(hue, 0.16, 0.62),
+        accent,
     }
 }
 
@@ -115,6 +132,42 @@ pub fn extract(path: &str) -> Option<CoverPalette> {
         muted: hsl_to_color(hue, 0.16, 0.62),
         accent,
     })
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa`, with or without surrounding quotes.
+pub(crate) fn from_hex(value: &str) -> Option<Color> {
+    let value = value.trim().trim_start_matches('"');
+    let hex = value.strip_prefix('#')?;
+    let digits = hex.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+
+    let channel = |start: usize| -> Option<f32> {
+        u8::from_str_radix(hex.get(start..start + 2)?, 16)
+            .ok()
+            .map(|raw| raw as f32 / 255.0)
+    };
+
+    match digits {
+        6 | 8 => Some(Color {
+            r: channel(0)?,
+            g: channel(2)?,
+            b: channel(4)?,
+            a: if digits == 8 { channel(6)? } else { 1.0 },
+        }),
+        _ => None,
+    }
+}
+
+/// `#rrggbbaa`, for storing a palette in `ui.json`.
+pub(crate) fn to_hex(color: Color) -> String {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+    format!(
+        "#{:02x}{:02x}{:02x}{:02x}",
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a)
+    )
 }
 
 fn rgb_to_hsl(rgb: [f32; 3]) -> (f32, f32, f32) {
@@ -197,6 +250,17 @@ mod tests {
         // Translucent, so the compositor's blur is visible through the window.
         assert!(palette.background.a > 0.4 && palette.background.a < 1.0);
         assert!(palette.text.r > 0.8 && palette.text.g > 0.8 && palette.text.b > 0.8);
+    }
+
+    #[test]
+    fn hex_roundtrip_preserves_channels() {
+        // Hex stores whole bytes, so the round trip is exact only for values
+        // that came from a byte in the first place.
+        let color = from_hex("#ffb49c").expect("colour");
+        assert_eq!(from_hex(&to_hex(color)), Some(color));
+
+        assert_eq!(from_hex("#ffb59c").map(|c| c.a), Some(1.0));
+        assert_eq!(from_hex("#fff"), None);
     }
 
     #[test]
