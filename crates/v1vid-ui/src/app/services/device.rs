@@ -16,6 +16,25 @@ impl App {
                 ..DacStatus::default()
             },
         });
+        self.refresh_output();
+    }
+
+    pub(crate) fn refresh_output(&mut self) {
+        match api::output_sinks() {
+            Ok(sinks) => self.sinks = sinks,
+            Err(error) => self.status = format!("output sinks: {error}"),
+        }
+    }
+
+    pub(crate) fn select_output(&mut self, node_name: String) {
+        match api::output_select(&node_name) {
+            Ok(_) => {
+                self.status = format!("output: {node_name}");
+                self.refresh_output();
+                self.poll();
+            }
+            Err(error) => self.status = format!("output: {error}"),
+        }
     }
 
     pub(crate) fn set_dac(&mut self, field: DacField, value: u8) {

@@ -23,6 +23,45 @@ impl App {
             .into(),
         ];
 
+        rows.push(text("输出设备").size(16).color(accent).into());
+        if self.sinks.is_empty() {
+            rows.push(text("未发现输出设备").size(12).color(muted).into());
+        } else {
+            let choices: Vec<Element<'_, Message>> = self
+                .sinks
+                .iter()
+                .map(|sink| {
+                    let mut label = sink.description.clone();
+                    if sink.is_virtual {
+                        label.push_str("（虚拟）");
+                    }
+                    if sink.supports_dsd {
+                        label.push_str(" · DSD");
+                    }
+
+                    button(text(label).size(12))
+                        .on_press(Message::OutputSelect(sink.node_name.clone()))
+                        .width(Length::Fill)
+                        .padding(6)
+                        .style(crate::glass::glass_selected(
+                            accent,
+                            muted,
+                            6.0,
+                            sink.is_default,
+                        ))
+                        .into()
+                })
+                .collect();
+
+            rows.push(column(choices).spacing(2).into());
+        }
+        rows.push(
+            text("选择会切换系统默认输出，并让播放流重新连接。")
+                .size(11)
+                .color(muted)
+                .into(),
+        );
+
         let Some(status) = self.dac.as_ref() else {
             rows.push(text("正在读取设备信息…").size(14).color(muted).into());
             return scrollable(column(rows).spacing(10))

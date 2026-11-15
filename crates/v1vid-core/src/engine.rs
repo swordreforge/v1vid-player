@@ -48,6 +48,7 @@ impl Engine {
             "lyrics.get" | "lyrics.layer" => self.handle_lyrics(method, params),
             _ if method.starts_with("library.") => self.handle_library(method, params),
             _ if method.starts_with("player.") => self.handle_player(method, params),
+            _ if method.starts_with("output.") => self.handle_output(method, params),
             _ if method.starts_with("playlist.") => self.handle_playlist(method, params),
             _ if method.starts_with("dac.") => self.handle_device(method, params),
             _ => Err(Error::Ipc(format!("unknown method: {method}"))),

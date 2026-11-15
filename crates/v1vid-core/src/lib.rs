@@ -15,6 +15,7 @@ pub mod loudness;
 pub mod lyrics;
 pub mod model;
 pub mod online_lyrics;
+pub mod output;
 pub mod paths;
 pub mod player;
 pub mod replaygain;

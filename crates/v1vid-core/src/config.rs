@@ -25,6 +25,10 @@ pub struct Config {
     pub crossfeed: CrossfeedMode,
     #[serde(default)]
     pub lyrics_layer: LyricsLayer,
+    /// Last output sink explicitly chosen in the UI. `None` means follow the
+    /// system default; the system default itself is owned by PipeWire.
+    #[serde(default)]
+    pub output_device: Option<String>,
 }
 
 fn default_replaygain_target() -> f32 {
@@ -56,6 +60,7 @@ impl Default for Config {
             replaygain_target_lufs: default_replaygain_target(),
             crossfeed: CrossfeedMode::Off,
             lyrics_layer: LyricsLayer::Overlay,
+            output_device: None,
         }
     }
 }

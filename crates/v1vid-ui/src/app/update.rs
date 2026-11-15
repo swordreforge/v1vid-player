@@ -152,6 +152,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),
         Message::RefreshDevice => state.refresh_device(),
+        Message::OutputSelect(node) => state.select_output(node),
         Message::DacSet(field, value) => state.set_dac(field, value),
         Message::BalanceChanged(value) => state.balance_drag = Some(value),
         Message::BalanceCommit => state.commit_balance(),

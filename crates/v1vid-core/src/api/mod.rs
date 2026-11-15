@@ -6,5 +6,6 @@
 pub mod client;
 pub mod dto;
 
+pub use crate::output::SinkInfo;
 pub use client::*;
 pub use dto::{CreatedPlaylist, PlaylistEntry, PlaylistSummary};

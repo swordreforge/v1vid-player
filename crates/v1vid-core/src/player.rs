@@ -70,6 +70,7 @@ pub struct Player {
     eq: Arc<EqControl>,
     native_active: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
+    output_epoch: Arc<AtomicU64>,
 }
 
 impl Player {
@@ -101,6 +102,7 @@ impl Player {
         let crossfeed = Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8()));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
+        let output_epoch = Arc::new(AtomicU64::new(0));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
 
@@ -136,6 +138,7 @@ impl Player {
         let audio_pcm_connected = pcm_connected.clone();
         let audio_eq = eq.clone();
         let audio_crossfeed = crossfeed.clone();
+        let audio_output_epoch = output_epoch.clone();
 
         std::thread::Builder::new()
             .name("v1vid-audio".into())
@@ -152,6 +155,7 @@ impl Player {
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
                         crossfeed: audio_crossfeed,
+                        output_epoch: audio_output_epoch,
                     },
                 ) {
                     tracing::error!("audio output stopped: {error}");
@@ -182,7 +186,15 @@ impl Player {
             eq,
             native_active,
             hardware,
+            output_epoch,
         })
+    }
+
+    /// Asks the audio thread to re-create its PipeWire links on the next timer
+    /// tick. Used after the system default sink changes.
+    pub fn reconnect_output(&self) -> Result<()> {
+        self.output_epoch.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn state(&self) -> PlayerState {

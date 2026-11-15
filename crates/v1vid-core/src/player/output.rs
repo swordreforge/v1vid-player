@@ -1,5 +1,6 @@
 //! PipeWire PCM output: stream setup, audio callback and DSP application.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -42,6 +43,7 @@ pub(super) struct AudioControl {
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) eq: Arc<EqControl>,
     pub(super) crossfeed: Arc<AtomicU8>,
+    pub(super) output_epoch: Arc<AtomicU64>,
 }
 
 pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
@@ -55,6 +57,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         pcm_connected,
         eq,
         crossfeed,
+        output_epoch,
     } = control;
 
     pw::init();
@@ -242,10 +245,32 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     let timer_stream = stream.clone();
     let timer_native = native_active.clone();
     let timer_connected = pcm_connected.clone();
+    let timer_output_epoch = output_epoch.clone();
     let timer_values = values.clone();
+    let seen_output_epoch = Cell::new(0u64);
     let timer = mainloop.loop_().add_timer(move |_| {
         let active = timer_native.load(Ordering::Relaxed);
-        let connected = timer_connected.load(Ordering::Relaxed);
+        let mut connected = timer_connected.load(Ordering::Relaxed);
+
+        // The system default sink may have changed. Drop the current links so
+        // the reconnect below lets PipeWire autoconnect to the new default.
+        let epoch = timer_output_epoch.load(Ordering::Relaxed);
+        if epoch != seen_output_epoch.get() {
+            seen_output_epoch.set(epoch);
+
+            if connected && !active {
+                match timer_stream.disconnect() {
+                    Ok(()) => {
+                        connected = false;
+                        timer_connected.store(false, Ordering::Release);
+                        tracing::debug!("PCM stream disconnected for output change");
+                    }
+                    Err(error) => {
+                        tracing::warn!("PCM stream disconnect: {error}");
+                    }
+                }
+            }
+        }
 
         if active && connected {
             match timer_stream.disconnect() {

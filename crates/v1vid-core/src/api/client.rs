@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::ipc;
 use crate::lyrics::LyricDoc;
 use crate::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
+use crate::output::SinkInfo;
 use crate::scan::ScanReport;
 
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
@@ -195,12 +196,21 @@ pub fn playlist_delete(id: i64) -> Result<()> {
     send("playlist.delete", json!({ "id": id }))
 }
 
+// Output routing.
+
+pub fn output_sinks() -> Result<Vec<SinkInfo>> {
+    get("output.sinks", json!({}))
+}
+
+pub fn output_select(node_name: &str) -> Result<()> {
+    send("output.select", json!({ "node_name": node_name }))
+}
+
 // Device.
 
 pub fn dac_status() -> Result<DacStatus> {
     get("dac.status", json!({}))
 }
-
 pub fn dac_set(field: &str, value: u8) -> Result<DacStatus> {
     get("dac.set", json!({ "field": field, "value": value }))
 }

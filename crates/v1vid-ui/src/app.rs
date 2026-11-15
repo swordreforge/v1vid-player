@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use iced::{Animation, Theme};
 
+use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{PlayerState, Track};
@@ -74,6 +75,7 @@ impl Default for App {
             theme: None,
             view: load_view(),
             dac: None,
+            sinks: Vec::new(),
             balance_drag: None,
             expanded_albums: HashSet::new(),
             window_width: 1100.0,
@@ -123,6 +125,7 @@ pub struct App {
     theme: Option<Theme>,
     view: View,
     dac: Option<DacStatus>,
+    sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
     window_width: f32,

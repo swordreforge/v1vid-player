@@ -30,6 +30,7 @@ pub enum Message {
     HardwareVolume(f32),
     SelectView(View),
     RefreshDevice,
+    OutputSelect(String),
     DacSet(DacField, u8),
     BalanceChanged(f32),
     BalanceCommit,
