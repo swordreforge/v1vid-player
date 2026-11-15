@@ -89,7 +89,7 @@ pub fn run() -> anyhow::Result<()> {
         .name("v1vid-initial-scan".into())
         .spawn(
             move || match scan_engine.dispatch("library.scan", json!({})) {
-                Ok(report) => tracing::info!("initial scan: {report}"),
+                Ok(_) => tracing::info!("initial scan started"),
                 Err(error) => tracing::warn!("initial scan: {error}"),
             },
         )?;

@@ -1,17 +1,39 @@
 //! Library refresh, filtering and album playback actions.
 
+use std::time::{Duration, Instant};
+
 use iced::Task;
 
 use v1vid_core::api;
 use v1vid_core::model::Track;
+use v1vid_core::scan::ScanStatus;
 
 use super::super::{App, Message};
+use crate::background;
 use crate::library::{AlbumGroup, album_groups};
 use crate::wall;
 
+/// How often the UI asks the daemon about a running scan.
+const SCAN_POLL: Duration = Duration::from_secs(2);
+
+/// A scan has finished since the last look: the generation moved on and nothing
+/// is running any more.
+fn scan_finished(seen: Option<u64>, status: &ScanStatus) -> bool {
+    !status.running && seen.is_some_and(|seen| status.generation > seen)
+}
+
 impl App {
-    pub(crate) fn refresh(&mut self) {
-        match api::library_list() {
+    /// Reloads the track list on a worker; the result arrives as
+    /// `Message::LibraryLoaded`.
+    pub(crate) fn refresh_library(&mut self) -> Task<Message> {
+        background::task(
+            || api::library_list().map_err(|error| error.to_string()),
+            Message::LibraryLoaded,
+        )
+    }
+
+    pub(crate) fn apply_library(&mut self, result: Result<Vec<Track>, String>) {
+        match result {
             Ok(tracks) => {
                 self.tracks = tracks;
                 self.status = format!("{} tracks", self.tracks.len());
@@ -23,14 +45,55 @@ impl App {
         }
     }
 
+    /// Starts a scan on the daemon, or reports the one already running. The
+    /// progress and the reload are followed by `poll_scan`.
     pub(crate) fn scan(&mut self) {
         match api::library_scan() {
-            Ok(report) => {
-                self.status = format!("scan: {report}");
-                self.refresh();
+            Ok(status) => {
+                if let Some(error) = &status.last_error {
+                    self.status = format!("scan failed: {error}");
+                } else {
+                    self.status = "扫描中…".into();
+                }
+                self.scan_polled_at = None;
             }
             Err(error) => self.status = format!("scan failed: {error}"),
         }
+    }
+
+    /// Follows the library scan: shows its progress and reloads the tracks once
+    /// it has finished. Asked every few seconds, not on every tick.
+    pub(crate) fn poll_scan(&mut self) -> Task<Message> {
+        let due = self
+            .scan_polled_at
+            .is_none_or(|at| at.elapsed() >= SCAN_POLL);
+        if !due {
+            return Task::none();
+        }
+        self.scan_polled_at = Some(Instant::now());
+
+        let Ok(status) = api::library_scan_status() else {
+            return Task::none();
+        };
+        let finished = scan_finished(self.scan_generation, &status);
+        self.scan_generation = Some(status.generation);
+
+        if finished {
+            self.status = match (&status.last_error, &status.last) {
+                (Some(error), _) => format!("扫描失败：{error}"),
+                (None, Some(report)) => format!("扫描完成：{report}"),
+                (None, None) => "扫描完成".into(),
+            };
+            return self.refresh_library();
+        }
+
+        if status.running {
+            self.status = format!(
+                "扫描中：已读取 {} 个文件，入库 {} 首",
+                status.current.scanned, status.current.indexed
+            );
+        }
+        Task::none()
     }
 
     pub(crate) fn request_thumbs(&mut self) -> Task<Message> {
@@ -142,5 +205,30 @@ impl App {
         } else {
             track.album.clone()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(running: bool, generation: u64) -> ScanStatus {
+        ScanStatus {
+            running,
+            generation,
+            ..ScanStatus::default()
+        }
+    }
+
+    #[test]
+    fn a_finished_scan_is_seen_once_its_generation_moves() {
+        assert!(scan_finished(Some(1), &status(false, 2)));
+        assert!(!scan_finished(Some(2), &status(false, 2)));
+        assert!(!scan_finished(Some(1), &status(true, 2)));
+    }
+
+    #[test]
+    fn the_first_look_does_not_count_as_a_finished_scan() {
+        assert!(!scan_finished(None, &status(false, 5)));
     }
 }

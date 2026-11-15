@@ -24,7 +24,6 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::Tick => {
             if !state.loaded {
                 state.loaded = true;
-                state.refresh();
                 state.poll();
                 // The layer surface only exists once the first tick runs, so the
                 // wallpaper input region is applied here rather than at boot.
@@ -33,6 +32,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                         .and_then(iced::window::size)
                         .map(|size| Message::Resized(size.width)),
                     state.wallpaper_input_task(),
+                    state.refresh_library(),
                 ]);
             }
             let device = if state.view == View::Device && state.dac.is_none() {
@@ -48,16 +48,19 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.lyrics_browse_at = None;
             }
             state.poll();
+            let scan = state.poll_scan();
             if state.drawer.value() {
                 state.refresh_queue();
             }
-            return if state.view == View::Library {
-                Task::batch([device, state.request_thumbs()])
+            let thumbs = if state.view == View::Library {
+                state.request_thumbs()
             } else {
-                device
+                Task::none()
             };
+            return Task::batch([device, scan, thumbs]);
         }
-        Message::Refresh => state.refresh(),
+        Message::Refresh => return state.refresh_library(),
+        Message::LibraryLoaded(result) => state.apply_library(result),
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),

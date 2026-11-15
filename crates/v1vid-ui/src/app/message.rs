@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
+use v1vid_core::model::Track;
+
 use crate::art::ArtResult;
 
 use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
@@ -89,6 +91,7 @@ pub enum Message {
     ThumbReady(String, Option<PathBuf>),
     ArtReady(ArtResult),
     FontsReady(Vec<FontEntry>),
+    LibraryLoaded(Result<Vec<Track>, String>),
 }
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the

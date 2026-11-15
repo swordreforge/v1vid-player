@@ -8,6 +8,11 @@ impl App {
     pub(crate) fn poll(&mut self) {
         match api::player_state() {
             Ok(player) => {
+                if !self.daemon_online {
+                    self.status = "connected".into();
+                }
+                self.daemon_online = true;
+
                 let previous_path = self.player.track.as_ref().map(|track| track.path.clone());
                 self.player = player;
 
@@ -42,10 +47,9 @@ impl App {
                     };
                     self.lyrics_for = path;
                 }
-
-                self.status = "connected".into();
             }
             Err(error) => {
+                self.daemon_online = false;
                 self.status = format!("daemon offline: {error}");
             }
         }

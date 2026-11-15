@@ -219,8 +219,8 @@ pub fn run() -> anyhow::Result<()> {
             show!(tracks);
         }
         ("scan", _) => {
-            let report = api::library_scan().map_err(ctl_err)?;
-            show!(report);
+            let status = api::library_scan_wait().map_err(ctl_err)?;
+            show!(status);
         }
         ("roots", _) => {
             let roots = api::library_roots().map_err(ctl_err)?;
