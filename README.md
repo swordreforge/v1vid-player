@@ -30,6 +30,9 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Lyrics**: local LRC sidecar first, then embedded tags, then an online lookup
   through `api.vkeys.cn` (search + lyric). Encoding detection covers
   UTF-8/UTF-16/GBK/GB18030; online results are cached under `~/.cache/v1vid/lyrics/`.
+  The online lookup runs in the background, so a track without local lyrics shows
+  none for a moment and fills in when the lookup finishes. A track with no result
+  anywhere is asked about again after 10 minutes.
   Embedded USLT/SYLT is not implemented yet.
 - **Compositor target**: niri (wlr-layer-shell). GNOME fallback is not implemented yet.
 - **Process model**: one binary, multiple roles; the daemon owns the engine and tray,

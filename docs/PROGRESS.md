@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`40859b3`（伪装壁纸；实际以 `git log -1` 为准）
+- 当前 HEAD：`0657157`（歌词查找不阻塞；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -133,6 +133,9 @@ crates/
 - LRC sidecar 解析，支持基础 LRC 和增强 LRC
 - 中文编码探测：UTF-8 / UTF-16 / GBK / GB18030，含中文优先启发式
 - 在线歌词：本地 sidecar → 内嵌标签 → `api.vkeys.cn`（搜索 + 歌词）
+  - 查找不阻塞请求：`core::lyrics_lookup`。`lyrics.get` 只做本地查找（内存、在线磁盘缓存、sidecar、内嵌标签），缺失时入队并立即返回 `None`；单个后台 worker `v1vid-lyrics` 顺序执行在线查找
+  - 每首歌三种状态：`Found`（永久）、`Pending`（查找中，不重复入队）、`Missing`（无结果，10 分钟后允许再查）
+  - UI 主窗口与歌词层在「切歌」或「当前歌无歌词」时每次轮询都会重取，守护进程从内存回答，在线结果出现后下一次轮询即显示
   - 搜索按 `title + artist` 查询，匹配优先级为 标题+歌手 → 标题+专辑 → 仅标题
   - 标题规范化后双向包含，兼容从文件名派生的标题（如 `Mili - world.execute (me) ;_20k`）
   - 反向包含要求标题至少 4 个字符，避免短标题误配
@@ -439,6 +442,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 歌词查找不阻塞：在线查找移入后台 worker（`core::lyrics_lookup`），`lyrics.get` 本地即答；无结果的歌曲 10 分钟内不重复联网 |
 | 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |
 | 2026-11-15 | 阶段 3：新增 `core::api` 类型化客户端与 DTO，UI/`ctl` 全部改走该入口，删除 UI 的 IPC 包装与本地歌单 DTO；模式枚举新增 `as_str()` |
 | 2026-11-15 | 阶段 4：`player.rs` 3025 → 454 行，拆出 `player/{cpu,decode,state,playback,output,native_dsd}.rs`；Player 公开 API 与 Engine 未变 |
