@@ -1,7 +1,9 @@
 //! Output hotplug monitoring and preferred-sink claiming.
 //!
-//! A dedicated PipeWire connection watches `Audio/Sink` globals and a one-second
-//! timer follows the system default. The configured preferred sink is claimed
+//! A dedicated PipeWire connection watches `Audio/Sink` globals and the `default`
+//! metadata object, so the system default is known from events rather than by
+//! asking `pactl`. A one-second timer applies the policy below. The configured
+//! preferred sink is claimed
 //! (made the system default) when the daemon starts, when it appears, and when
 //! the current default becomes unusable; a later default chosen by another
 //! application is followed instead of being fought over.
@@ -27,6 +29,72 @@ use super::state::Shared;
 
 /// A failed `pactl set-default-sink` is retried at most this often.
 const CLAIM_RETRY: Duration = Duration::from_secs(5);
+
+/// Metadata key PipeWire uses for the system default output.
+const DEFAULT_SINK_KEY: &str = "default.audio.sink";
+
+/// The `default` metadata object, kept alive while it exists.
+struct DefaultMetadata {
+    id: u32,
+    _proxy: pw::metadata::Metadata,
+    _listener: pw::metadata::MetadataListener,
+}
+
+/// Node name from a `default.audio.sink` value, which PipeWire stores as
+/// `{"name":"<node.name>"}`.
+fn default_sink_name_from_metadata(value: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(value).ok()?;
+    parsed
+        .get("name")?
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// Binds the `default` metadata object the first time it is seen and keeps the
+/// default sink name in `default_sink` up to date.
+fn bind_default_metadata(
+    registry: &pw::registry::RegistryRc,
+    global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
+    bound: &RefCell<Option<DefaultMetadata>>,
+    default_sink: &Rc<RefCell<Option<String>>>,
+) {
+    let is_default = global
+        .props
+        .as_ref()
+        .and_then(|props| props.get("metadata.name"))
+        == Some("default");
+    if !is_default || bound.borrow().is_some() {
+        return;
+    }
+
+    let proxy: pw::metadata::Metadata = match registry.bind(global) {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            tracing::warn!("default metadata bind: {error}");
+            return;
+        }
+    };
+
+    let current = default_sink.clone();
+    let listener = proxy
+        .add_listener_local()
+        .property(move |_subject, key, _type, value| {
+            // PipeWire sends the existing properties when the listener is added,
+            // so the first default is known without asking anyone.
+            if key.is_none() || key == Some(DEFAULT_SINK_KEY) {
+                *current.borrow_mut() = value.and_then(default_sink_name_from_metadata);
+            }
+            0
+        })
+        .register();
+
+    *bound.borrow_mut() = Some(DefaultMetadata {
+        id: global.id,
+        _proxy: proxy,
+        _listener: listener,
+    });
+}
 
 /// Whether the preferred sink takes over the system default.
 ///
@@ -99,15 +167,27 @@ fn run(
         .map_err(|error| Error::Audio(format!("output monitor registry: {error}")))?;
 
     let sinks: Rc<RefCell<HashMap<u32, SinkNode>>> = Rc::new(RefCell::new(HashMap::new()));
+    let default_sink: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let default_metadata: Rc<RefCell<Option<DefaultMetadata>>> = Rc::new(RefCell::new(None));
 
     let global_sinks = sinks.clone();
     let removed_sinks = sinks.clone();
     let removed_watch = watch.clone();
     let removed_shared = shared.clone();
+    let bind_registry = registry.clone();
+    let bind_metadata = default_metadata.clone();
+    let bind_default = default_sink.clone();
+    let removed_metadata = default_metadata.clone();
+    let removed_default = default_sink.clone();
 
     let _listener = registry
         .add_listener_local()
         .global(move |global| {
+            if global.type_ == pw::types::ObjectType::Metadata {
+                bind_default_metadata(&bind_registry, global, &bind_metadata, &bind_default);
+                return;
+            }
+
             let Some(props) = global.props else {
                 return;
             };
@@ -130,6 +210,18 @@ fn run(
             global_sinks.borrow_mut().insert(global.id, node);
         })
         .global_remove(move |id| {
+            let is_default_metadata = removed_metadata
+                .borrow()
+                .as_ref()
+                .is_some_and(|bound| bound.id == id);
+            if is_default_metadata {
+                // Dropping the proxy and listener unregisters them; the default is
+                // unknown until the object comes back.
+                removed_metadata.borrow_mut().take();
+                removed_default.borrow_mut().take();
+                return;
+            }
+
             let Some(node) = removed_sinks.borrow_mut().remove(&id) else {
                 return;
             };
@@ -151,6 +243,7 @@ fn run(
 
     let timer_loop = mainloop.clone();
     let timer_sinks = sinks;
+    let timer_default = default_sink;
     let timer_watch = watch;
     let timer_shared = shared;
     let timer_epoch = output_epoch;
@@ -161,7 +254,7 @@ fn run(
             return;
         }
 
-        let default = output::default_sink_name();
+        let default = timer_default.borrow().clone();
         let snapshot: Vec<SinkNode> = timer_sinks.borrow().values().cloned().collect();
         let Ok(mut watch) = timer_watch.lock() else {
             return;
@@ -182,6 +275,7 @@ fn run(
         let default_usable = default.as_deref().is_some_and(usable);
         let default_changed = default != watch.seen_default;
         if default_changed {
+            tracing::debug!("default output: {default:?}");
             watch.seen_default = default.clone();
         }
 
@@ -326,5 +420,16 @@ mod tests {
     #[test]
     fn does_not_reclaim_when_already_default() {
         assert!(!should_claim(true, true, true));
+    }
+
+    #[test]
+    fn reads_the_default_sink_from_metadata() {
+        assert_eq!(
+            default_sink_name_from_metadata(r#"{"name":"alsa_output.usb-x"}"#).as_deref(),
+            Some("alsa_output.usb-x")
+        );
+        assert_eq!(default_sink_name_from_metadata(r#"{"name":""}"#), None);
+        assert_eq!(default_sink_name_from_metadata(r#"{"other":1}"#), None);
+        assert_eq!(default_sink_name_from_metadata("not json"), None);
     }
 }
