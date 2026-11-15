@@ -208,7 +208,19 @@ impl App {
                 .into(),
         );
 
-        if self.font_query.trim().is_empty() {
+        if !self.fonts_loaded {
+            rows.push(note(
+                "正在读取已安装字体…",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        } else if self.font_families.is_empty() {
+            rows.push(note(
+                "没有读取到已安装字体（需要 fontconfig 的 fc-list）",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        } else if self.font_query.trim().is_empty() {
             rows.push(note(
                 format!(
                     "输入名称筛选，共 {} 个已安装字体；字体族改动后需要重启界面（主窗口与歌词层）",

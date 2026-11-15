@@ -131,3 +131,35 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::FontEntry;
+    use crate::app::update::update;
+
+    #[test]
+    fn startup_does_not_enumerate_fonts() {
+        let app = App::default();
+
+        assert!(!app.fonts_requested);
+        assert!(app.font_families.is_empty());
+    }
+
+    #[test]
+    fn font_list_is_applied_when_it_arrives() {
+        let mut app = App::default();
+        let _ = app.ensure_fonts();
+        assert!(app.fonts_requested);
+        assert!(!app.fonts_loaded);
+
+        let families = vec![FontEntry {
+            name: "Test Sans".to_string(),
+            font: iced::Font::DEFAULT,
+        }];
+        let _ = update(&mut app, Message::FontsReady(families));
+
+        assert!(app.fonts_loaded);
+        assert_eq!(app.font_families.len(), 1);
+    }
+}

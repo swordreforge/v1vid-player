@@ -6,7 +6,7 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use crate::art::ArtResult;
 
-use super::{BarSide, DacField, DrawerTab, TextScale, View};
+use super::{BarSide, DacField, DrawerTab, FontEntry, TextScale, View};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
@@ -86,6 +86,7 @@ pub enum Message {
     ClearSearch,
     ThumbReady(String, Option<PathBuf>),
     ArtReady(ArtResult),
+    FontsReady(Vec<FontEntry>),
 }
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the

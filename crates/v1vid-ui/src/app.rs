@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use iced::{Animation, Theme};
+use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
@@ -140,11 +140,15 @@ impl App {
         }
     }
 
-    /// Installed families, loaded once; each carries a preview font handle.
-    pub(crate) fn ensure_fonts(&mut self) {
-        if self.font_families.is_empty() {
-            self.font_families = typography::font_entries();
+    /// Starts reading the installed families the first time the settings page
+    /// needs them. The result arrives as `Message::FontsReady`.
+    pub(crate) fn ensure_fonts(&mut self) -> Task<Message> {
+        if self.fonts_requested {
+            return Task::none();
         }
+
+        self.fonts_requested = true;
+        Task::run(typography::spawn_font_entries(), Message::FontsReady)
     }
 
     /// Preview font for a family name, falling back to the default font when
@@ -160,7 +164,7 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
-        let mut app = Self {
+        Self {
             tracks: Vec::new(),
             selected: None,
             player: PlayerState::default(),
@@ -184,6 +188,8 @@ impl Default for App {
             font_family: load_font_family(),
             font_query: String::new(),
             font_families: Vec::new(),
+            fonts_requested: false,
+            fonts_loaded: false,
             window_mode: prefs::load_window_mode(),
             dac: None,
             sinks: Vec::new(),
@@ -215,10 +221,7 @@ impl Default for App {
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
-        };
-
-        app.ensure_fonts();
-        app
+        }
     }
 }
 
@@ -253,6 +256,10 @@ pub struct App {
     font_family: Option<String>,
     font_query: String,
     font_families: Vec<FontEntry>,
+    /// Set once the enumeration has been started; it runs at most once.
+    fonts_requested: bool,
+    /// Set when the enumeration has finished, even if it found nothing.
+    fonts_loaded: bool,
     /// Presentation of the main window; changing it restarts the UI.
     window_mode: WindowMode,
     dac: Option<DacStatus>,

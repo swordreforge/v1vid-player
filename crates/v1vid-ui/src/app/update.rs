@@ -72,9 +72,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Device {
                 state.refresh_device();
             }
-            if view == View::Settings {
-                state.ensure_fonts();
-            }
+            let fonts = if view == View::Settings {
+                state.ensure_fonts()
+            } else {
+                Task::none()
+            };
             if view == View::Wallpaper {
                 state.bar_hover = None;
             }
@@ -87,9 +89,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
                 state.bar_hover = None;
-                return Task::batch([input, state.request_thumbs()]);
+                return Task::batch([input, fonts, state.request_thumbs()]);
             }
-            return input;
+            return Task::batch([input, fonts]);
         }
         Message::OpenAlbum(key) => {
             state.wall_album = Some(key);
@@ -189,6 +191,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             return state.sync_wallpaper_input();
         }
         Message::ArtReady(result) => state.apply_art(result),
+        Message::FontsReady(families) => {
+            state.font_families = families;
+            state.fonts_loaded = true;
+        }
         Message::ThumbReady(key, thumb) => {
             state.wall_thumbs.insert(key, thumb);
         }

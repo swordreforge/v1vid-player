@@ -93,16 +93,30 @@ pub(crate) fn font(family: Option<&str>) -> iced::Font {
 
 /// A family from fontconfig plus the iced font handle used to preview it.
 ///
-/// `Family::Name` needs a `'static` string, so the name is leaked once when the
-/// list is built; leaking it again on every frame would grow without bound.
+/// `Family::Name` needs a `'static` string, so each name is leaked once when the
+/// list is built. The list is built at most once per run, so the leak is bounded
+/// by the number of installed families.
 #[derive(Debug, Clone)]
-pub(crate) struct FontEntry {
+pub struct FontEntry {
     pub name: String,
     pub font: iced::Font,
 }
 
+/// Enumerates the installed families on a worker thread, so `fc-list` never runs
+/// on the UI thread. The single result arrives on the returned receiver.
+pub(crate) fn spawn_font_entries() -> iced::futures::channel::mpsc::UnboundedReceiver<Vec<FontEntry>>
+{
+    let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+
+    std::thread::spawn(move || {
+        let _ = sender.unbounded_send(font_entries());
+    });
+
+    receiver
+}
+
 /// Installed font families reported by fontconfig, each with a preview font.
-pub(crate) fn font_entries() -> Vec<FontEntry> {
+fn font_entries() -> Vec<FontEntry> {
     system_families()
         .into_iter()
         .map(|name| {
