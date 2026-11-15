@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`ccad2e4`（封面准备不阻塞；实际以 `git log -1` 为准）
+- 当前 HEAD：`f4363a7`（字体枚举移出启动路径；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -254,7 +254,8 @@ crates/
   - 字体族通过 iced `.default_font()` 在窗口创建时应用，主窗口与歌词层共用 `ui.json` 的选择
   - 字体列表来自 `fc-list : family`（本机 699 个 family），设置页用 `text_input` 过滤，最多显示 24 个，避免一次渲染上千行
   - 每个搜索结果自带预览：字体名直接用该字体渲染（14px）；缺拉丁字形的族会把自己的名字显示成方块，这是字体/系统覆盖范围的真实反馈，不用默认字体掩盖
-  - 预览字体句柄在 `font_entries()` 构建时一次性生产（`Family::Name` 需要 `'static`），避免每帧 leak
+  - 预览字体句柄在枚举时一次性生产（`Family::Name` 需要 `'static`），每个族名只 leak 一次，枚举至多执行一次，不会随帧或随进入设置页增长
+  - 枚举不在启动时进行：`App::default` 不调用 `fc-list`；第一次进入设置页时 `ensure_fonts()` 在后台线程读取，结果以 `Message::FontsReady` 回到 UI。读取期间设置页显示「正在读取已安装字体…」；没有读取到时显示提示而不是「没有匹配」
   - 改字体后提供「重启界面」按钮：`frontend.set restart_ui` → daemon 递增 `DesiredState.ui_generation` → supervisor 杀掉并重建 UI，同时递增 `lyrics_generation` 让歌词层也换字体
 - 持久化仍由 UI 进程直接读写 `ui.json`：`view`、`default_view`、`window_mode`、`natural_scroll`、`font_family`、`text_scale`
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射、字号 key、字体族读写与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返与字体搜索单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
@@ -447,6 +448,7 @@ cargo build
 | 2026-11-14 | 毛玻璃封面底图、玻璃按钮、封面色窗口底色；强调色修正 |
 | 2026-11-14 | 文档同步到封面墙/歌单版本（README、PROGRESS，测试数 56 + 9） |
 | 2026-11-14 | 新增 `docs/refactor-plan.md`：模块拆分、类型化 IPC 边界与分阶段迁移方案（未执行） |
+| 2026-11-15 | 字体枚举移出启动路径：`fc-list` 改为进入设置页时在后台线程执行（`FontsReady`），启动不再枚举 |
 | 2026-11-15 | 封面准备不阻塞：调色板、毛玻璃与播放页/专辑页封面改用 480px 缩略图，在 `v1vid-art` 线程完成；缩略图保持宽高比（缓存目录 `thumbs-v2`） |
 | 2026-11-15 | 歌词查找不阻塞：在线查找移入后台 worker（`core::lyrics_lookup`），`lyrics.get` 本地即答；无结果的歌曲 10 分钟内不重复联网 |
 | 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |
