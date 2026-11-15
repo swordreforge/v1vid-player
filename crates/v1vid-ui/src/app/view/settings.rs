@@ -183,8 +183,7 @@ impl App {
                             Message::SelectFont(Some(entry.name.clone())),
                             accent,
                             muted,
-                            self.px(typography::LABEL),
-                            self.px(typography::CAPTION),
+                            self.px(typography::SUBTITLE),
                         )
                     })
                     .collect();
@@ -192,7 +191,7 @@ impl App {
                 rows.push(column(choices).spacing(2).into());
                 rows.push(note(
                     format!(
-                        "显示前 {FONT_RESULTS} 个匹配，每行按该字体渲染；输入更具体的名称可缩小范围"
+                        "显示前 {FONT_RESULTS} 个匹配，字体名按该字体渲染；没有拉丁字形的族会显示方块"
                     ),
                     self.px(typography::CAPTION),
                     muted,
@@ -296,9 +295,9 @@ fn option<'a>(
     )
 }
 
-/// One search result: the name stays in the UI font so it is always readable,
-/// while the sample on the right is rendered in the family itself. The sample is
-/// the same for every row, which makes weight, width and CJK shape comparable.
+/// One search result, rendered in the family it names. A family without Latin
+/// glyphs shows tofu for its own name; that is the honest coverage signal and is
+/// not something the picker should hide behind a fallback font.
 fn font_choice<'a>(
     entry: &'a FontEntry,
     selected: bool,
@@ -306,15 +305,13 @@ fn font_choice<'a>(
     accent: Color,
     muted: Color,
     size: f32,
-    sample_size: f32,
 ) -> Element<'a, Message> {
     button(
         row![
-            text(entry.name.as_str()).size(size).width(Length::Fill),
-            text("Aa 汉字 123")
-                .size(sample_size)
+            text(entry.name.as_str())
+                .size(size)
                 .font(entry.font)
-                .color(muted),
+                .width(Length::Fill)
         ]
         .spacing(8)
         .align_y(Alignment::Center),
