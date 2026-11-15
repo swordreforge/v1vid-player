@@ -34,19 +34,19 @@ impl App {
             .into(),
         ];
 
-        let mut choices: Vec<Element<'_, Message>> = vec![choice(
+        let mut choices: Vec<Element<'_, Message>> = vec![option(
             "跟上次一样",
             self.default_view.is_none(),
-            None,
+            Message::SetDefaultView(None),
             accent,
             muted,
         )];
 
         for view in [View::Player, View::Library, View::Device, View::Settings] {
-            choices.push(choice(
+            choices.push(option(
                 view.label(),
                 self.default_view == Some(view),
-                Some(view),
+                Message::SetDefaultView(Some(view)),
                 accent,
                 muted,
             ));
@@ -66,21 +66,61 @@ impl App {
             .into(),
         );
 
+        rows.push(text("滚动").size(16).color(accent).into());
+        rows.push(
+            row![
+                text("滚动手势").size(13),
+                text("触摸板两指滑动的方向").size(11).color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(
+            row![
+                option(
+                    "传统",
+                    !self.natural_scroll,
+                    Message::SetNaturalScroll(false),
+                    accent,
+                    muted,
+                ),
+                option(
+                    "自然（反向）",
+                    self.natural_scroll,
+                    Message::SetNaturalScroll(true),
+                    accent,
+                    muted,
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(
+            column![
+                text("反向只作用于封面墙平移和歌词浏览；列表滚动跟随系统设置。")
+                    .size(11)
+                    .color(muted),
+            ]
+            .spacing(4)
+            .into(),
+        );
+
         scrollable(column(rows).spacing(10))
             .height(Length::Fill)
             .into()
     }
 }
 
-fn choice<'a>(
+fn option<'a>(
     label: &'a str,
     selected: bool,
-    view: Option<View>,
+    message: Message,
     accent: Color,
     muted: Color,
 ) -> Element<'a, Message> {
     button(text(label).size(12))
-        .on_press(Message::SetDefaultView(view))
+        .on_press(message)
         .width(Length::Fixed(OPTION_WIDTH))
         .padding(8)
         .style(crate::glass::glass_selected(accent, muted, 6.0, selected))

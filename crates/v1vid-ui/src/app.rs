@@ -23,7 +23,10 @@ mod view;
 
 pub(crate) use format::format_ms;
 pub(crate) use message::Message;
-pub(crate) use prefs::{load_default_view, save_default_view, save_view, startup_view};
+pub(crate) use prefs::{
+    load_default_view, load_natural_scroll, save_default_view, save_natural_scroll, save_view,
+    startup_view,
+};
 pub(crate) use types::{BarSide, DacField, DrawerTab, View};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
@@ -75,6 +78,7 @@ impl Default for App {
             theme: None,
             view: startup_view(),
             default_view: load_default_view(),
+            natural_scroll: load_natural_scroll(),
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,
@@ -127,6 +131,8 @@ pub struct App {
     view: View,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
     default_view: Option<View>,
+    /// Reverse the wheel gestures handled by the app itself.
+    natural_scroll: bool,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,

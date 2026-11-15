@@ -30,6 +30,7 @@ pub enum Message {
     HardwareVolume(f32),
     SelectView(View),
     SetDefaultView(Option<View>),
+    SetNaturalScroll(bool),
     RefreshDevice,
     OutputSelect(String),
     DacSet(DacField, u8),

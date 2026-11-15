@@ -73,6 +73,20 @@ pub(crate) fn save_default_view(view: Option<View>) {
     write_prefs(&prefs);
 }
 
+/// Reverses the custom wheel gestures (wall panning, lyric browsing).
+pub(crate) fn load_natural_scroll() -> bool {
+    read_prefs()
+        .get("natural_scroll")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(crate) fn save_natural_scroll(enabled: bool) {
+    let mut prefs = read_prefs();
+    prefs["natural_scroll"] = json!(enabled);
+    write_prefs(&prefs);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

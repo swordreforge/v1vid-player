@@ -44,6 +44,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::Refresh => state.refresh(),
         Message::SetDefaultView(view) => state.set_default_view(view),
+        Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SelectView(view) => {
             state.view = view;
             save_view(view);
@@ -69,8 +70,9 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::WallRelease => state.wall_released(),
         Message::WallWheel(dx, dy) => {
-            state.wall_offset[0] += dx;
-            state.wall_offset[1] += dy;
+            let sign = state.scroll_sign();
+            state.wall_offset[0] += dx * sign;
+            state.wall_offset[1] += dy * sign;
         }
         Message::BarsEnter(side) => state.bar_hover = Some(side),
         Message::ToggleSearch => {
@@ -168,7 +170,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
                 iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
             };
-            state.lyrics_browse -= lines;
+            state.lyrics_browse -= lines * state.scroll_sign();
             state.lyrics_browse_at = Some(Instant::now());
         }
         Message::Scan => state.scan(),
