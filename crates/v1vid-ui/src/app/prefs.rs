@@ -132,6 +132,21 @@ pub(crate) fn save_window_mode(mode: WindowMode) {
     write_prefs(&prefs);
 }
 
+/// Wallpaper-mode only: hides everything but the toolbar. Read through
+/// `App::wallpaper_disguised`, which also requires the wallpaper window mode.
+pub(crate) fn load_wallpaper_disguise() -> bool {
+    read_prefs()
+        .get("wallpaper_disguise")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(crate) fn save_wallpaper_disguise(disguised: bool) {
+    let mut prefs = read_prefs();
+    prefs["wallpaper_disguise"] = json!(disguised);
+    write_prefs(&prefs);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

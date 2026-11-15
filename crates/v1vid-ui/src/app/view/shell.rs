@@ -5,7 +5,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
 
-use super::super::{App, BarSide, Message, View, format_ms};
+use super::super::{App, BarSide, Message, View, WindowMode, format_ms};
 use super::drawer::{add_picker, with_drawer};
 use crate::library::wall_groups;
 use crate::typography::{self, TextScale};
@@ -98,6 +98,43 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
                 .size(state.px(typography::LABEL))
                 .color(Color::from_rgb(0.95, 0.55, 0.45)),
         );
+    }
+
+    if state.window_mode == WindowMode::Wallpaper {
+        let (label, disguise_next) = if state.wallpaper_disguise {
+            ("恢复界面", false)
+        } else {
+            ("伪装壁纸", true)
+        };
+        header = header.push(
+            button(text(label).size(state.px(typography::SUBTITLE)))
+                .on_press(Message::SetWallpaperDisguise(disguise_next))
+                .padding(8)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+        );
+    }
+
+    if state.wallpaper_disguised() {
+        // Only the toolbar survives: nothing else is drawn, so the layer stays
+        // transparent and the wallpaper below shows through.
+        let top = floating_bar(
+            container(header).padding(16),
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+        );
+
+        return container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: state.safe_top_inset(),
+                ..Padding::default()
+            })
+            .into();
     }
 
     // Mini-search: a centered overlay that filters the wall live and hands the

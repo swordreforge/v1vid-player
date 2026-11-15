@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use iced_exwlshell::actions::ExWlShellCustomActionWithId;
+
 use super::{BarSide, DacField, DrawerTab, TextScale, View};
 
 #[derive(Debug, Clone)]
@@ -36,6 +38,10 @@ pub enum Message {
     SelectTextScale(TextScale),
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
+    SetWallpaperDisguise(bool),
+    /// Layer-shell request, such as the wallpaper input region. Produced only by
+    /// `App::wallpaper_input_task`; `update` never sees it.
+    ShellAction(ExWlShellCustomActionWithId),
     RefreshDevice,
     OutputSelect(String),
     DacSet(DacField, u8),
@@ -80,14 +86,15 @@ pub enum Message {
     ThumbReady(String, Option<PathBuf>),
 }
 
-// The main window normally runs under `iced::application`, which never asks for
-// a layer-shell action. Wallpaper mode reuses this same message enum; every
-// message is a plain application message, so none of them convert into a
-// custom shell action.
-impl TryFrom<Message> for iced_exwlshell::actions::ExWlShellCustomActionWithId {
+// Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the
+// layer shell; every other message is an application message.
+impl TryFrom<Message> for ExWlShellCustomActionWithId {
     type Error = Message;
 
     fn try_from(message: Message) -> Result<Self, Self::Error> {
-        Err(message)
+        match message {
+            Message::ShellAction(action) => Ok(action),
+            other => Err(other),
+        }
     }
 }

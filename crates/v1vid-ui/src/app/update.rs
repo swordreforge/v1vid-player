@@ -18,9 +18,14 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
                 state.loaded = true;
                 state.refresh();
                 state.poll();
-                return iced::window::latest()
-                    .and_then(iced::window::size)
-                    .map(|size| Message::Resized(size.width));
+                // The layer surface only exists once the first tick runs, so the
+                // wallpaper input region is applied here rather than at boot.
+                return Task::batch([
+                    iced::window::latest()
+                        .and_then(iced::window::size)
+                        .map(|size| Message::Resized(size.width)),
+                    state.wallpaper_input_task(),
+                ]);
             }
             if state.view == View::Device && state.dac.is_none() {
                 state.refresh_device();
@@ -46,6 +51,11 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
+        Message::SetWallpaperDisguise(disguised) => {
+            return state.set_wallpaper_disguise(disguised);
+        }
+        // Routed to the layer shell by `TryFrom`; it never reaches `update`.
+        Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
         Message::SelectFont(family) => state.set_font(family),
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
@@ -82,7 +92,10 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             state.wall_offset[0] += dx * sign;
             state.wall_offset[1] += dy * sign;
         }
-        Message::BarsEnter(side) => state.bar_hover = Some(side),
+        Message::BarsEnter(side) => {
+            state.bar_hover = Some(side);
+            return state.sync_wallpaper_input();
+        }
         Message::ToggleSearch => {
             state.search_open = !state.search_open;
             state.bar_hover = Some(BarSide::Top);
@@ -157,6 +170,7 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
             }
+            return state.sync_wallpaper_input();
         }
         Message::ThumbReady(key, thumb) => {
             state.wall_thumbs.insert(key, thumb);

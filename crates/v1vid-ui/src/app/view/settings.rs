@@ -68,6 +68,43 @@ impl App {
             muted,
         ));
 
+        if self.window_mode == WindowMode::Wallpaper {
+            rows.push(label_row(
+                "伪装壁纸",
+                "隐藏所有内容，只留工具栏，让其他软件的壁纸透出来",
+                self.px(typography::BODY),
+                self.px(typography::CAPTION),
+                muted,
+            ));
+            rows.push(
+                row![
+                    option(
+                        "正常",
+                        !self.wallpaper_disguise,
+                        Message::SetWallpaperDisguise(false),
+                        accent,
+                        muted,
+                        self.px(typography::LABEL),
+                    ),
+                    option(
+                        "伪装",
+                        self.wallpaper_disguise,
+                        Message::SetWallpaperDisguise(true),
+                        accent,
+                        muted,
+                        self.px(typography::LABEL),
+                    ),
+                ]
+                .spacing(6)
+                .into(),
+            );
+            rows.push(note(
+                "也可以用工具栏的「伪装壁纸」切换；伪装时桌面可以点击，只有工具栏区域接收输入。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+
         rows.push(label_row(
             "冷启动默认页面",
             "打开主窗口时停在哪一页",

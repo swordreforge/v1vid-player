@@ -1,11 +1,21 @@
 //! Settings-page actions: persisting UI-only preferences.
 
+use iced::Task;
+use iced_exwlshell::actions::{
+    ExWlShellCustomAction, ExWlShellCustomActionWithId, InputRegion, RegionActionCB,
+};
+
 use v1vid_core::api;
 
 use super::super::{
-    App, TextScale, View, WindowMode, save_default_view, save_font_family, save_natural_scroll,
-    save_text_scale, save_window_mode,
+    App, Message, TextScale, View, WALLPAPER_TOP_INSET, WindowMode, save_default_view,
+    save_font_family, save_natural_scroll, save_text_scale, save_wallpaper_disguise,
+    save_window_mode,
 };
+
+/// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
+/// It is the only part of the bar that takes input while the toolbar is hidden.
+const TOOLBAR_HAIRLINE: i32 = 3;
 
 impl App {
     /// Stores the cold-start page. `None` restores "follow the last page".
@@ -65,6 +75,65 @@ impl App {
         if let Err(error) = api::frontend_set(None, None, false, true) {
             self.status = format!("显示模式: {error}");
         }
+    }
+
+    /// Whether the wallpaper surface is showing only the toolbar over the
+    /// desktop. Ignored outside wallpaper mode, so a stale flag never hides a
+    /// normal window.
+    pub(crate) fn wallpaper_disguised(&self) -> bool {
+        self.window_mode == WindowMode::Wallpaper && self.wallpaper_disguise
+    }
+
+    /// Stores the disguise choice and applies it to the running surface. The
+    /// surface itself is kept, so no UI restart is needed.
+    pub(crate) fn set_wallpaper_disguise(&mut self, disguised: bool) -> Task<Message> {
+        save_wallpaper_disguise(disguised);
+        self.wallpaper_disguise = disguised;
+        self.status = if disguised {
+            "伪装壁纸：界面已隐藏，点工具栏恢复".into()
+        } else {
+            "伪装壁纸：界面已恢复".into()
+        };
+        self.wallpaper_input_task()
+    }
+
+    /// Re-applies the input region when the toolbar's hover state changes,
+    /// which only matters while disguised.
+    pub(crate) fn sync_wallpaper_input(&self) -> Task<Message> {
+        if self.wallpaper_disguised() {
+            self.wallpaper_input_task()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Input region of the wallpaper surface. Normally the whole surface takes
+    /// input. While disguised, only the toolbar's hairline does, so clicks reach
+    /// the desktop; once the toolbar is revealed the whole surface takes input,
+    /// because the bar's height comes from layout and a fixed rectangle would
+    /// drift out of sync with it.
+    pub(crate) fn wallpaper_input_task(&self) -> Task<Message> {
+        if self.window_mode != WindowMode::Wallpaper {
+            return Task::none();
+        }
+
+        let restricted = self.wallpaper_disguised() && self.bar_hover.is_none();
+        let top_inset = WALLPAPER_TOP_INSET as i32;
+        let action = ExWlShellCustomAction::SetInputRegion(RegionActionCB::new(
+            move |region: &mut InputRegion| {
+                let (width, height) = region.surface_size();
+                let (width, height) = (width as i32, height as i32);
+                let _ = if restricted {
+                    region.add(0, top_inset, width, TOOLBAR_HAIRLINE)
+                } else {
+                    region.add(0, 0, width, height)
+                };
+            },
+        ));
+
+        Task::done(Message::ShellAction(ExWlShellCustomActionWithId::new(
+            None, action,
+        )))
     }
 
     /// Asks the daemon to respawn the UI and the lyrics overlay; the supervisor
