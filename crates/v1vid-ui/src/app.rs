@@ -93,8 +93,10 @@ fn run_wallpaper() -> iced_exwlshell::Result {
         .wl_settings(ExWlSettings {
             layer_settings: LayerShellSettings {
                 anchor: Anchor::all(),
-                layer: Layer::Background,
-                exclusive_zone: 0,
+                // Match the reference wallpaper implementation: bottom layer,
+                // negative exclusive zone so panels do not shrink the surface.
+                layer: Layer::Bottom,
+                exclusive_zone: -1,
                 size: LayerSize::FILL,
                 margin: Margin::default(),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
