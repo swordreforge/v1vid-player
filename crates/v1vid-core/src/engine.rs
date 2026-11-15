@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -7,7 +6,7 @@ use crate::analysis::AnalysisJob;
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
-use crate::lyrics::LyricDoc;
+use crate::lyrics_lookup::LyricsLookup;
 use crate::paths;
 use crate::player::Player;
 
@@ -18,7 +17,7 @@ pub struct Engine {
     pub config: Arc<Mutex<Config>>,
     pub player: Player,
     analysis: Arc<AnalysisJob>,
-    lyrics_cache: Mutex<HashMap<String, LyricDoc>>,
+    lyrics_lookup: LyricsLookup,
 }
 
 impl Engine {
@@ -33,12 +32,14 @@ impl Engine {
         player.set_crossfeed(config.crossfeed)?;
         player.set_output_preference(config.output_preferred.clone());
 
+        let db = Arc::new(db);
+
         Ok(Self {
-            db: Arc::new(db),
+            lyrics_lookup: LyricsLookup::new(db.clone()),
+            db,
             config: Arc::new(Mutex::new(config)),
             player,
             analysis: AnalysisJob::new(),
-            lyrics_cache: Mutex::new(HashMap::new()),
         })
     }
 

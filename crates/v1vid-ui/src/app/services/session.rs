@@ -29,7 +29,13 @@ impl App {
                     self.lyrics_browse_at = None;
                 }
 
-                if path != self.lyrics_for {
+                let track_changed = path != self.lyrics_for;
+                // While a track has no lyrics it is asked again on every poll: the
+                // daemon answers from memory, so an online result appears as soon
+                // as the background lookup finishes.
+                let lyrics_missing = self.lyrics.is_none();
+
+                if track_changed || lyrics_missing {
                     self.lyrics = match path.as_deref() {
                         Some(path) => api::lyrics_get(path).ok().flatten(),
                         None => None,

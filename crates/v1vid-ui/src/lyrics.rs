@@ -105,7 +105,12 @@ impl Lyrics {
 
         let path = self.player.track.as_ref().map(|track| track.path.clone());
 
-        if path != self.lyrics_for {
+        let track_changed = path != self.lyrics_for;
+        // Same as the main window: a track without lyrics is asked again each
+        // poll, and the daemon answers from memory.
+        let lyrics_missing = self.lyrics.is_none();
+
+        if track_changed || lyrics_missing {
             self.lyrics = match path.as_deref() {
                 Some(path) => api::lyrics_get(path).ok().flatten(),
                 None => None,

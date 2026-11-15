@@ -1,0 +1,292 @@
+//! Lyrics lookup that never makes the caller wait on the network.
+//!
+//! Local sources (memory, the online disk cache, `.lrc` sidecar, embedded tags)
+//! are answered on the calling thread. A miss is handed to one background worker
+//! that asks the online source. While that is pending the track reports no
+//! lyrics straight away; callers ask again and pick up the result from memory.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::db::Db;
+use crate::lyrics::{self, LyricDoc};
+use crate::online_lyrics;
+use crate::paths;
+
+/// How long a track without lyrics waits before the online source is asked
+/// again, so a song that has no lyrics anywhere is not re-queried on each play.
+const MISSING_RETRY: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone)]
+enum Slot {
+    Found(LyricDoc),
+    Pending,
+    Missing(Instant),
+}
+
+type Slots = Mutex<HashMap<String, Slot>>;
+type Fetcher = Arc<dyn Fn(&str) -> Option<LyricDoc> + Send + Sync>;
+
+pub struct LyricsLookup {
+    slots: Arc<Slots>,
+    queue: mpsc::Sender<String>,
+    missing_retry: Duration,
+}
+
+impl LyricsLookup {
+    pub fn new(db: Arc<Db>) -> Self {
+        Self::with_fetcher(
+            Arc::new(move |path: &str| fetch_online(&db, path)),
+            MISSING_RETRY,
+        )
+    }
+
+    fn with_fetcher(fetcher: Fetcher, missing_retry: Duration) -> Self {
+        let slots: Arc<Slots> = Arc::new(Mutex::new(HashMap::new()));
+        let (queue, receiver) = mpsc::channel::<String>();
+
+        let worker_slots = slots.clone();
+        // If the thread cannot start, the receiver is dropped with the closure,
+        // so `enqueue` sees the failed send and marks the track as missing.
+        let _ = std::thread::Builder::new()
+            .name("v1vid-lyrics".into())
+            .spawn(move || {
+                for path in receiver {
+                    let slot = match fetcher(&path) {
+                        Some(doc) => Slot::Found(doc),
+                        None => Slot::Missing(Instant::now()),
+                    };
+                    put(&worker_slots, &path, slot);
+                }
+            });
+
+        Self {
+            slots,
+            queue,
+            missing_retry,
+        }
+    }
+
+    /// Lyrics for `path`, or `None` while they are unknown or being fetched.
+    /// Never waits on the network.
+    pub fn get(&self, path: &str) -> Option<LyricDoc> {
+        match slot(&self.slots, path) {
+            Some(Slot::Found(doc)) => return Some(doc),
+            Some(Slot::Pending) => return None,
+            Some(Slot::Missing(at)) if at.elapsed() < self.missing_retry => return None,
+            _ => {}
+        }
+
+        if let Some(doc) =
+            lyrics::load_for_track(Path::new(path)).or_else(|| read_online_cache(path))
+        {
+            put(&self.slots, path, Slot::Found(doc.clone()));
+            return Some(doc);
+        }
+
+        self.enqueue(path);
+        None
+    }
+
+    fn enqueue(&self, path: &str) {
+        {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(slots.get(path), Some(Slot::Pending)) {
+                return;
+            }
+            slots.insert(path.to_string(), Slot::Pending);
+        }
+
+        if self.queue.send(path.to_string()).is_err() {
+            put(&self.slots, path, Slot::Missing(Instant::now()));
+        }
+    }
+}
+
+fn slot(slots: &Slots, path: &str) -> Option<Slot> {
+    slots
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .cloned()
+}
+
+fn put(slots: &Slots, path: &str, slot: Slot) {
+    slots
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path.to_string(), slot);
+}
+
+/// Online source for one track. Only ever runs on the worker thread.
+fn fetch_online(db: &Db, path: &str) -> Option<LyricDoc> {
+    let track = db.get_track_by_path(path).ok().flatten()?;
+    let online = match online_lyrics::fetch_for_track(&track) {
+        Ok(Some(online)) => online,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!("online lyrics for {}: {error}", track.path);
+            return None;
+        }
+    };
+
+    if let Ok(text) = serde_json::to_string(&online.doc) {
+        let _ = std::fs::create_dir_all(paths::lyrics_cache_dir());
+        let _ = std::fs::write(cache_file(path), text);
+    }
+
+    tracing::info!(
+        "online lyrics: {} - {} ({:?})",
+        online.artist,
+        online.title,
+        online.quality
+    );
+
+    Some(online.doc)
+}
+
+fn read_online_cache(path: &str) -> Option<LyricDoc> {
+    let text = std::fs::read_to_string(cache_file(path)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn cache_file(path: &str) -> PathBuf {
+    paths::lyrics_cache_dir().join(format!("{:016x}.json", cache_key(path)))
+}
+
+fn cache_key(path: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn doc() -> LyricDoc {
+        LyricDoc {
+            source: "test".into(),
+            format: "lrc".into(),
+            offset_ms: 0,
+            lines: Vec::new(),
+        }
+    }
+
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// A fetcher that counts its calls and blocks until the test releases it.
+    fn gated(calls: Arc<AtomicUsize>, found: bool) -> (Fetcher, mpsc::Sender<()>) {
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let fetcher: Fetcher = Arc::new(move |_: &str| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.lock().unwrap().recv();
+            found.then(doc)
+        });
+        (fetcher, release)
+    }
+
+    #[test]
+    fn answers_without_waiting_for_the_network() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetcher, release) = gated(calls.clone(), true);
+        let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        let path = "/nonexistent/v1vid-test/blocked.flac";
+
+        let started = Instant::now();
+        assert!(lookup.get(path).is_none());
+        assert!(started.elapsed() < Duration::from_millis(500));
+
+        release.send(()).unwrap();
+        assert!(wait_until(|| lookup.get(path).is_some()));
+    }
+
+    #[test]
+    fn concurrent_requests_queue_one_fetch() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetcher, release) = gated(calls.clone(), true);
+        let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        let path = "/nonexistent/v1vid-test/once.flac";
+
+        for _ in 0..5 {
+            assert!(lookup.get(path).is_none());
+        }
+
+        release.send(()).unwrap();
+        assert!(wait_until(|| lookup.get(path).is_some()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn missing_lyrics_are_remembered() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetcher, release) = gated(calls.clone(), false);
+        let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        let path = "/nonexistent/v1vid-test/none.flac";
+
+        assert!(lookup.get(path).is_none());
+        release.send(()).unwrap();
+        assert!(wait_until(|| calls.load(Ordering::SeqCst) == 1));
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert!(lookup.get(path).is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn missing_lyrics_are_asked_again_after_the_window() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetcher, release) = gated(calls.clone(), false);
+        let lookup = LyricsLookup::with_fetcher(fetcher, Duration::ZERO);
+        let path = "/nonexistent/v1vid-test/retry.flac";
+
+        assert!(lookup.get(path).is_none());
+        release.send(()).unwrap();
+        assert!(wait_until(|| {
+            release.send(()).ok();
+            lookup.get(path);
+            calls.load(Ordering::SeqCst) >= 2
+        }));
+    }
+
+    #[test]
+    fn local_lyrics_skip_the_online_source() {
+        let directory = std::env::temp_dir().join(format!("v1vid-lyrics-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let audio = directory.join("local.flac");
+        std::fs::write(audio.with_extension("lrc"), "[00:01.00]hello\n").unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetcher: Fetcher = Arc::new(move |_: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+
+        let found = lookup.get(audio.to_str().unwrap());
+        assert!(found.is_some_and(|doc| !doc.lines.is_empty()));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}
