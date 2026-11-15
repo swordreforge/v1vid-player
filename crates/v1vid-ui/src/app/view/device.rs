@@ -32,6 +32,9 @@ impl App {
                 .iter()
                 .map(|sink| {
                     let mut label = sink.description.clone();
+                    if sink.is_preferred {
+                        label.insert_str(0, "★ ");
+                    }
                     if sink.is_virtual {
                         label.push_str("（虚拟）");
                     }
@@ -56,7 +59,7 @@ impl App {
             rows.push(column(choices).spacing(2).into());
         }
         rows.push(
-            text("选择会切换系统默认输出，并让播放流重新连接。")
+            text("选择会切换系统默认输出并记为首选；首选设备出现时会自动切回。")
                 .size(11)
                 .color(muted)
                 .into(),
