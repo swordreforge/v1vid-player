@@ -192,6 +192,18 @@ crates/
 - 「播放」页的「＋ 加入歌单」选择一个已有歌单，或直接新建并加入当前曲目
 - 外部 `ctl` 切歌后 500ms 轮询会同步队列/正在播放状态
 
+### 3.11 输出设备切换
+
+- `core/src/output.rs` 用 `pw-dump` 枚举 PipeWire `Audio/Sink`，返回 `SinkInfo`：`node_name`、描述、是否默认、是否虚拟、是否支持 DSD（检查 `info.params.EnumFormat` 的 `mediaSubtype=dsd`）
+- 虚拟 sink 识别：`node.virtual`、名称含 `auto_null`/`dummy`/`null_sink`；手动选择时拒绝虚拟 sink
+- 默认 sink 通过 `pactl get-default-sink` 读取；选择调用 `pactl set-default-sink`
+- `Player::reconnect_output()` 递增 `output_epoch`，音频线程 timer 检测到变化后断开 PCM 流，下一 tick 重新 `connect`，从而跟随新的系统默认 sink
+- IPC：`output.sinks`、`output.select`；`ctl output` 列出，`ctl output set <sink>` 切换
+- UI：`设备` 页顶部列出输出设备，默认项高亮，显示「虚拟」与「DSD」标记；选择后刷新列表并同步状态
+- 配置：`output_device` 记录上次选择（当前仅记录，不在启动时强制重放；系统默认由 WirePlumber 持久化）
+- 实测：播放中切换 LETECIEL → 内置扬声器 → LETECIEL，`pactl list sink-inputs` 的 `Sink` 从 151 → 62 → 151
+- 限制：方案 A 切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned、热插拔自动策略，以及自动回落到虚拟 sink 的拦截
+
 ## 4. 常用命令
 
 ```bash
@@ -215,6 +227,8 @@ cargo build
 ./target/debug/v1vid ctl dac            # 小尾巴状态
 ./target/debug/v1vid ctl dac set filter 4  # 停止播放后写 hardware setting
 ./target/debug/v1vid ctl dac balance 0 5   # 左/右衰减 0..200
+./target/debug/v1vid ctl output            # 列出输出 sink
+./target/debug/v1vid ctl output set <sink> # 切换系统默认输出并重连播放流
 ./target/debug/v1vid ctl lyric
 ./target/debug/v1vid ctl lyrics background  # overlay / background
 ./target/debug/v1vid ctl ui on
@@ -225,7 +239,7 @@ cargo build
 
 配置与数据：
 
-- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target
+- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target、上次输出设备
 - `~/.local/share/v1vid/library.db`：SQLite 曲库、歌单、歌单条目
 - `~/.local/share/v1vid/state.json`：ui/lyrics 期望状态
 - `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`device`）
@@ -373,3 +387,4 @@ cargo build
 | 2026-11-15 | 阶段 4：`player.rs` 3025 → 454 行，拆出 `player/{cpu,decode,state,playback,output,native_dsd}.rs`；Player 公开 API 与 Engine 未变 |
 | 2026-11-15 | 阶段 5：`engine.rs` 669 → 56 行（domain handlers）、`db.rs` 767 → 327 行（schema/tracks/playlists/settings）、`main.rs` 340 → 30 行（daemon/ctl） |
 | 2026-11-15 | 模块拆分收口：最终功能回归通过；fmt/clippy/tests/build 全部通过，无行为变化 |
+| 2026-11-15 | 输出设备切换（方案 A）：`output.sinks/select`、`ctl output`、设备页选择器、`Player::reconnect_output`；实测播放中 LETECIEL ↔ 内置扬声器切换正常 |

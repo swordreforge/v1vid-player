@@ -90,6 +90,8 @@ v1vid ctl status
 v1vid ctl dac            # read-only LETECIEL USB DAC status
 v1vid ctl dac set filter 4   # stop playback first; filter 0..4
 v1vid ctl dac balance 0 5    # left/right attenuation, 0..200
+v1vid ctl output             # list output sinks
+v1vid ctl output set <sink>  # switch system default and reconnect playback
 v1vid ctl list
 v1vid ctl scan
 v1vid ctl play /path/to/song.flac
@@ -219,6 +221,11 @@ State and config:
   class / HVC / LED and left/right balance are allowed only while playback is
   stopped and are read back immediately; the vendor numeric volume remains
   read-only to avoid fighting the ALSA/DSD volume control.
+- Output selection: `设备` lists PipeWire sinks with description, default marker,
+  virtual/real state and DSD capability. Selecting one sets the **system default
+  sink** and asks the player to reconnect its PCM stream; virtual sinks are
+  rejected. `ctl output` and `ctl output set <sink>` expose the same actions.
+  Verified live: sink-input moved LETECIEL → built-in Speaker → LETECIEL.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -235,6 +242,14 @@ State and config:
 
 ## Known limitations / next steps
 
+- Output routing is global: selecting a sink calls `pactl set-default-sink`, so it
+  affects every application, not just v1vid. There is no per-app pinned target yet.
+- There is no hotplug auto-switch policy yet. On unplug, WirePlumber chooses the next
+  default; if no real sink remains, the PCM stream can still follow a virtual/null
+  sink. Virtual sinks cannot be selected manually, but automatic fallback to one is
+  not intercepted yet.
+- Native DSD ignores an output change until the DSD stream ends; switching sinks while
+  native DSD is active changes the system default but not the live DSD link.
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
   shift or shorten the fade.
 - Manual next/previous is an immediate flush, not a crossfade.
