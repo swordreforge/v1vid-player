@@ -1,12 +1,12 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：阶段 1–3 完成；阶段 4 核心拆分完成（`Shared` 字段未分组）；阶段 5 未开始
+- 状态：阶段 1–5 核心拆分完成
 - 日期：2026-11-14 创建，2026-11-15 同步进度
 - 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
-- 当前进度提交：`ae63aa4`（native DSD 拆分，阶段 4 收尾）
+- 当前进度提交：`0f6710a`（daemon/CLI 拆分，阶段 5 收尾）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文描述职责边界、目标模块结构和迁移顺序。截至 `ae63aa4`，阶段 1–3 已完成，`player.rs` 已拆出 state/decode/playback/output/native_dsd；阶段 5 仍按本文执行。每一步都保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至 `0f6710a`，阶段 1–5 的核心拆分均已完成；剩余项是手动回归与可选的进一步细分。每一步都保持可编译、可测试、可回滚。
 
 ## 0. 执行进展（2026-11-15）
 
@@ -46,6 +46,9 @@
 | `223fe74` | `Shared` → `player/state.rs` | 播放状态结构独立 |
 | `141fd77` | 解码循环/gapless → `player/playback.rs` | run_decoder/play_file 独立 |
 | `ae63aa4` | native DSD → `player/native_dsd.rs` | profile/passthrough 独立 |
+| `4b00fed` | `engine.rs` → `engine/handlers/*` | dispatch 只剩路由，engine 56 行 |
+| `042189b` | `db.rs` → `db/{schema,tracks,playlists,settings}.rs` | 迁移/领域 SQL 分离 |
+| `0f6710a` | `main.rs` → `main/daemon/ctl` | 角色入口与 CLI 分离 |
 
 当前行数：
 
@@ -53,9 +56,12 @@
 |---|---:|---:|
 | `crates/v1vid-ui/src/app.rs` | 3056 | 155 |
 | `crates/v1vid-core/src/player.rs` | 3025 | 454 |
+| `crates/v1vid-core/src/engine.rs` | 669 | 56 |
+| `crates/v1vid-core/src/db.rs` | 767 | 327（含测试） |
 | `crates/v1vid-core/src/scan.rs` | 607 | 444 |
+| `crates/v1vid/src/main.rs` | 340 | 30（daemon 95 / ctl 284） |
 
-`player.rs` 现在只保留 `Player` 门面、`PlayerCommand`、控制方法、线程启动和 `Drop`。`Shared` 仍是单一结构（未拆成 `TransportState`/`Controls`/`FlushHandshake`），这是低收益高风险的后续项。`app.rs` 现在只保留 `App` 结构体、`Default`、`run` 和模块重导出。`native_dsd.rs` 仍有约 940 行，后续可把 `pw-dump`/端口/link 辅助函数再拆一层。
+剩余大文件：`player/native_dsd.rs` 约 940 行、`view/shell.rs` 约 525 行、`player/playback.rs` 约 582 行；它们已经是单一职责，进一步拆分收益递减。
 
 ## 1. 目标与非目标
 
@@ -115,41 +121,39 @@ crate 级依赖方向本身是清楚的：`v1vid` → `v1vid-ui` → `v1vid-core
 
 ```text
 src/
-  api/                  # 新增：类型化 IPC 边界
-    mod.rs              # DTO 与 method 常量
+  api/                  # 类型化 IPC 边界
+    mod.rs
+    dto.rs              # 歌单 DTO
     client.rs           # 类型化请求函数
 
-  engine/
-    mod.rs              # Engine 组装 + 薄 dispatch
-    handlers/
-      library.rs
-      player.rs
-      playlist.rs
-      lyrics.rs
-      device.rs
+  engine.rs             # Engine 组装 + 薄 dispatch（56 行）
+  engine/handlers/
+    library.rs
+    player.rs
+    playlist.rs
+    lyrics.rs
+    device.rs
 
+  player.rs             # Player 门面、PlayerCommand、Drop
   player/
-    mod.rs              # Player 门面、PlayerCommand、Drop
-    state.rs            # TransportState / Controls / FlushHandshake / Shared
+    state.rs            # Shared
     queue.rs            # QueueState、循环与前进
-    decode.rs           # Reader / Decoder（Symphonia/Opus/AAC/DSF）
     mix.rs              # crossfade_mix、push_pcm、pending_frames
+    decode.rs           # Reader / Decoder / 响度分析
     playback.rs         # run_decoder、play_file、process_pcm、seek
     output.rs           # run_audio、PipeWire 流、音频回调、DSP 链
     native_dsd.rs       # profile 切换、pw-cli/pactl、DSD 流、端口 link
-    dsp.rs              # 可选：EQ/RG/crossfeed 的回调编排
+    cpu.rs              # isolated CPU 亲和
 
+  db.rs                 # Db、open/lock、行映射、测试
   db/
-    mod.rs              # Db + connection
     schema.rs           # SCHEMA + migrate
     tracks.rs
     playlists.rs
     settings.rs
 
-  scan/
-    mod.rs              # scan_roots / ScanReport / is_audio
-    read.rs             # read_track / tagged / raw id3 / DSF 标签
-    cover.rs            # embedded / sidecar / save / magic
+  scan.rs               # scan_roots / ScanReport / 标签读取
+  scan/cover.rs         # embedded / sidecar / save / magic
 ```
 
 依赖约束：
@@ -162,7 +166,7 @@ src/
 
 ### 4.2 `v1vid-ui`
 
-当前实际结构（`cd1cd5e`）：
+当前实际结构（`0f6710a`）：
 
 ```text
 src/
@@ -358,20 +362,20 @@ pub fn dac_status() -> Result<DacStatus>;
 - 尚未做真实播放回归：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native。拆的是纯移动，但仍需要一次实际播放确认。
 - 解码 smoke test 尚未补；`testdata/` 有 MP3/FLAC 样本可用。
 
-### 阶段 5：拆 `engine.rs` / `db.rs` / `main.rs`（中风险）
+### 阶段 5：拆 `engine.rs` / `db.rs` / `main.rs`（中风险）——已完成
 
-范围：
+实际完成：
 
-- `engine/handlers/{library,player,playlist,lyrics,device}.rs`：每个领域一个 `impl Engine` 文件的 handler，`dispatch` 只做路由。
-- 歌单的「缺失文件跳过 / 起始索引映射」保持 `playable_from` 及其测试。
-- 歌词缓存与在线查询移到 `engine/lyrics.rs`。
-- `db/` 按 tracks、playlists、settings、schema 拆分；`Db` 与连接仍唯一。
-- `main.rs` 拆成 `daemon.rs`、`ctl.rs`，`frontend.set` 归 daemon。
+- `engine.rs` 669 → 56 行；`engine/handlers/{library,player,playlist,lyrics,device}.rs` 各自 `impl Engine`，`dispatch` 只按前缀路由。
+- 歌单的 `playable_from` 及三个测试移到 `handlers/playlist.rs`；歌词缓存/在线查询移到 `handlers/lyrics.rs`；`resolve_track`/`resolve_paths` 移到 `handlers/player.rs`。
+- `db.rs` 767 → 327 行（含测试）；`db/{schema,tracks,playlists,settings}.rs` 分离。迁移仍只有 `Db::migrate` 一个入口，`Db` 与连接仍唯一。
+- `main.rs` 340 → 30 行；`daemon.rs`（Engine + IPC + tray + supervisor）和 `ctl.rs`（类型化客户端 + 参数解析）分离，`tray.rs` 不变。
 
-验收：
+验收结果：
 
-- 每个 IPC 方法逐一冒烟；歌单、扫描、设备、歌词、前端开关回归。
-- 迁移逻辑仍只有一处入口 `Db::migrate`，schema 变更仍附带回归测试。
+- `cargo build -p v1vid` 通过；core 56、ui 9 测试通过。
+- 尚未做完整 IPC 逐方法冒烟；`ctl status/list/scan/play/seek/dac/quit` 与 UI 的页面操作仍需在最后一次回归中确认。
+- `db` 的 9 个歌单/迁移测试随模块移动后全部通过。
 
 ## 7. 回归清单
 
@@ -419,10 +423,13 @@ cargo build --release
 
 ## 10. 当前进度与下一步
 
-阶段 1–4 的核心拆分已完成：`app.rs` 3056 → 155 行，`player.rs` 3025 → 454 行；UI 与 `ctl` 都通过 `core::api` 访问 IPC。`player/` 下已拆出 cpu/decode/state/playback/output/native_dsd；现有 56 + 9 个测试持续通过。
+阶段 1–5 的核心拆分全部完成：`app.rs` 3056 → 155 行，`player.rs` 3025 → 454 行，`engine.rs` 669 → 56 行，`db.rs` 767 → 327 行（含测试），`main.rs` 340 → 30 行。现有 56 + 9 个测试持续通过，`v1vid` 二进制构建通过。
 
 下一步建议：
 
-1. 做一次真实播放回归：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native、硬件音量。
-2. 播放回归通过后，再决定是否拆 `native_dsd.rs` 的 PipeWire 辅助函数和 `Shared` 字段分组。
-3. 阶段 5：`engine.rs` / `db.rs` / `main.rs`。
+1. 做最终回归：
+   - UI：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
+   - 播放：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native、硬件音量。
+   - CLI：`status/list/scan/play/seek/dac/quit`。
+2. 可选后续：拆 `native_dsd.rs` 的 `pw-dump`/端口/link 辅助；补解码 smoke test；评估 `Shared` 字段分组。
+3. 功能层面回到 `docs/PROGRESS.md` 的第 7 节候选（歌词格式、MPRIS、FTS5 等）。

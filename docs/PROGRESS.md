@@ -371,3 +371,4 @@ cargo build
 | 2026-11-15 | 模块拆分进度：`app.rs` 3056 → 155 行，拆出 message/update/theme/services/view/prefs/format/types/subscription；core 外移 queue、mix、scan cover。阶段 1、2 完成 |
 | 2026-11-15 | 阶段 3：新增 `core::api` 类型化客户端与 DTO，UI/`ctl` 全部改走该入口，删除 UI 的 IPC 包装与本地歌单 DTO；模式枚举新增 `as_str()` |
 | 2026-11-15 | 阶段 4：`player.rs` 3025 → 454 行，拆出 `player/{cpu,decode,state,playback,output,native_dsd}.rs`；Player 公开 API 与 Engine 未变 |
+| 2026-11-15 | 阶段 5：`engine.rs` 669 → 56 行（domain handlers）、`db.rs` 767 → 327 行（schema/tracks/playlists/settings）、`main.rs` 340 → 30 行（daemon/ctl） |
