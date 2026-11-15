@@ -243,11 +243,12 @@ State and config:
     In niri the surface is covered by tiled windows and is interactive only
     where it is visible. Lyrics on the `background` layer sit below it; use the
     overlay layer when both should be visible.
-    In wallpaper mode, `伪装壁纸` (toolbar button, or 设置 → 主窗口 → 伪装壁纸)
-    hides everything except the toolbar and makes the surface transparent, so
-    another program's wallpaper shows through. Only the toolbar strip takes
-    input while disguised, so the desktop stays clickable; the choice is kept in
-    `ui.json` as `wallpaper_disguise` and needs no UI restart.
+    In wallpaper mode the toolbar has a `壁纸` tab between `设备` and `设置`.
+    Selecting it hides everything except the toolbar and makes the surface
+    transparent, so another program's wallpaper shows through; selecting any
+    other tab restores the UI. Only the toolbar strip takes input while
+    disguised, so the desktop stays clickable. It is an ordinary page, so the
+    cold-start page setting can choose it (the UI then starts disguised).
     Because the surface fills the output, a 48px top inset keeps the top bar,
     settings/device forms, album detail, search panel and queue drawer clear of
     the compositor bar; normal window mode uses no inset.
