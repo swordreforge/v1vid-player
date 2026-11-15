@@ -155,6 +155,16 @@ impl Shared {
         }
     }
 
+    /// Replaces an output-loss notice once the preferred sink is back and in
+    /// use. Playback deliberately stays paused; the user decides when to go on.
+    pub(super) fn output_recovered(&self, description: &str) {
+        if let Ok(mut state) = self.state.lock()
+            && state.output_notice.is_some()
+        {
+            state.output_notice = Some(format!("首选输出已恢复：{description}（按播放继续）"));
+        }
+    }
+
     pub(super) fn schedule_finish(&self, pending_frames: u64) {
         let at = self
             .position

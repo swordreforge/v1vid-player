@@ -1,27 +1,67 @@
-//! Output hotplug monitoring.
+//! Output hotplug monitoring and preferred-sink claiming.
 //!
 //! A dedicated PipeWire connection watches `Audio/Sink` globals and a one-second
-//! timer follows the system default. If the watched sink disappears, or the
-//! default turns into a virtual/null sink, playback is paused and a notice is
-//! exposed through `PlayerState.output_notice`.
+//! timer follows the system default. The configured preferred sink is claimed
+//! (made the system default) when the daemon starts, when it appears, and when
+//! the current default becomes unusable; a later default chosen by another
+//! application is followed instead of being fought over.
+//!
+//! If the sink carrying audio disappears, playback is paused and a notice is
+//! exposed through `PlayerState.output_notice`. When the preferred sink is back
+//! the notice turns into a "press play" hint; playback is never resumed
+//! automatically.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 
 use crate::error::{Error, Result};
-use crate::output;
+use crate::output::{self, OutputPreference};
 
 use super::state::Shared;
 
+/// A failed `pactl set-default-sink` is retried at most this often.
+const CLAIM_RETRY: Duration = Duration::from_secs(5);
+
+/// Whether the preferred sink takes over the system default.
+///
+/// It is claimed at startup, when it (re)appears, and when the current default
+/// is unusable. A real default chosen by the user or another application is
+/// respected instead of being fought over.
+fn should_claim(claim_pending: bool, already_default: bool, default_usable: bool) -> bool {
+    !already_default && (claim_pending || !default_usable)
+}
+
+/// Everything the monitor knows about one `Audio/Sink` global.
+#[derive(Debug, Clone)]
+struct SinkNode {
+    name: String,
+    card_name: Option<String>,
+    description: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct OutputWatch {
+    /// Sink currently carrying audio; removal of this node pauses playback.
     pub(super) watched: Option<String>,
+    pub(super) preferred: Option<OutputPreference>,
+    /// Node name the preference matched on the previous tick.
+    pub(super) preferred_name: Option<String>,
+    /// Claim the preferred sink on the next tick even if another real sink is
+    /// the default (startup, appearance, explicit selection).
+    pub(super) claim_pending: bool,
+    /// A loss notice is showing, so it is not re-issued every second.
+    pub(super) notice_active: bool,
+    pub(super) last_claim_failure: Option<Instant>,
+    pub(super) seen_default: Option<String>,
+    /// The registry has delivered at least one snapshot; an empty map before
+    /// that is startup noise, not an unplugged system.
+    pub(super) seen_sinks: bool,
 }
 
 pub(super) fn spawn(
@@ -58,7 +98,7 @@ fn run(
         .get_registry_rc()
         .map_err(|error| Error::Audio(format!("output monitor registry: {error}")))?;
 
-    let sinks: Rc<RefCell<HashMap<u32, String>>> = Rc::new(RefCell::new(HashMap::new()));
+    let sinks: Rc<RefCell<HashMap<u32, SinkNode>>> = Rc::new(RefCell::new(HashMap::new()));
 
     let global_sinks = sinks.clone();
     let removed_sinks = sinks.clone();
@@ -77,28 +117,40 @@ fn run(
             let Some(name) = props.get("node.name") else {
                 return;
             };
-            global_sinks
-                .borrow_mut()
-                .insert(global.id, name.to_string());
+
+            let node = SinkNode {
+                name: name.to_string(),
+                card_name: props.get("api.alsa.card.name").map(str::to_string),
+                description: props
+                    .get("node.description")
+                    .or_else(|| props.get("node.nick"))
+                    .map(str::to_string),
+            };
+
+            global_sinks.borrow_mut().insert(global.id, node);
         })
         .global_remove(move |id| {
-            let Some(name) = removed_sinks.borrow_mut().remove(&id) else {
+            let Some(node) = removed_sinks.borrow_mut().remove(&id) else {
                 return;
             };
 
-            let watched = removed_watch
-                .lock()
-                .ok()
-                .and_then(|watch| watch.watched.clone());
+            let watched = removed_watch.lock().ok().and_then(|mut watch| {
+                let watched = watch.watched.clone();
+                if watched.as_deref() == Some(node.name.as_str()) {
+                    watch.notice_active = true;
+                }
+                watched
+            });
 
-            if watched.as_deref() == Some(name.as_str()) {
-                tracing::info!("watched output removed: {name}");
-                removed_shared.output_lost(format!("输出设备已断开：{name}"));
+            if watched.as_deref() == Some(node.name.as_str()) {
+                tracing::info!("watched output removed: {}", node.name);
+                removed_shared.output_lost(format!("输出设备已断开：{}", node.name));
             }
         })
         .register();
 
     let timer_loop = mainloop.clone();
+    let timer_sinks = sinks;
     let timer_watch = watch;
     let timer_shared = shared;
     let timer_epoch = output_epoch;
@@ -110,42 +162,132 @@ fn run(
         }
 
         let default = output::default_sink_name();
+        let snapshot: Vec<SinkNode> = timer_sinks.borrow().values().cloned().collect();
         let Ok(mut watch) = timer_watch.lock() else {
             return;
         };
 
-        match default {
-            Some(default) => {
-                if watch.watched.as_deref() == Some(default.as_str()) {
-                    return;
-                }
+        if !watch.seen_sinks {
+            if snapshot.is_empty() {
+                return;
+            }
+            watch.seen_sinks = true;
+        }
 
-                watch.watched = Some(default.clone());
-                drop(watch);
+        let usable = |name: &str| {
+            snapshot
+                .iter()
+                .any(|node| node.name == name && !output::is_virtual_name(&node.name))
+        };
+        let default_usable = default.as_deref().is_some_and(usable);
+        let default_changed = default != watch.seen_default;
+        if default_changed {
+            watch.seen_default = default.clone();
+        }
 
-                let sinks = output::list_sinks().unwrap_or_default();
-                let sink = sinks.iter().find(|sink| sink.node_name == default);
+        // Effective sink: the claimed preferred sink, otherwise the default.
+        let mut effective: Option<(String, Option<String>)> = None;
+        let mut claimed = false;
+        let mut preferred_effective: Option<String> = None;
 
-                match sink {
-                    Some(sink) if sink.is_virtual => {
-                        tracing::warn!("default output became virtual: {default}");
-                        timer_shared.output_lost(format!("输出设备不可用（虚拟输出）：{default}"));
+        if let Some(preference) = watch.preferred.clone() {
+            let matched = snapshot
+                .iter()
+                .find(|node| {
+                    !output::is_virtual_name(&node.name)
+                        && preference.matches(
+                            &node.name,
+                            node.card_name.as_deref(),
+                            node.description.as_deref(),
+                        )
+                })
+                .cloned();
+
+            match matched {
+                Some(node) => {
+                    let appeared = watch.preferred_name.as_deref() != Some(node.name.as_str());
+                    watch.preferred_name = Some(node.name.clone());
+                    if appeared {
+                        watch.claim_pending = true;
                     }
-                    Some(_) => {
-                        tracing::info!("default output changed: {default}");
+
+                    let already_default = default.as_deref() == Some(node.name.as_str());
+                    let retry_ready = watch
+                        .last_claim_failure
+                        .is_none_or(|at| at.elapsed() >= CLAIM_RETRY);
+                    let native = timer_shared.native_active.load(Ordering::Relaxed);
+
+                    if already_default {
+                        watch.claim_pending = false;
+                    } else if !native
+                        && should_claim(watch.claim_pending, already_default, default_usable)
+                        && retry_ready
+                    {
+                        match output::select_sink(&node.name) {
+                            Ok(_) => {
+                                tracing::info!("preferred output claimed: {}", node.name);
+                                watch.claim_pending = false;
+                                watch.last_claim_failure = None;
+                                timer_epoch.fetch_add(1, Ordering::Relaxed);
+                                claimed = true;
+                            }
+                            Err(error) => {
+                                tracing::warn!("preferred output claim failed: {error}");
+                                watch.last_claim_failure = Some(Instant::now());
+                            }
+                        }
+                    }
+
+                    if already_default || claimed {
+                        preferred_effective = Some(
+                            node.description
+                                .clone()
+                                .unwrap_or_else(|| node.name.clone()),
+                        );
+                        effective = Some((node.name.clone(), node.description.clone()));
+                    }
+                }
+                None => {
+                    watch.preferred_name = None;
+                    // Stay armed: the device may still show up after the daemon.
+                    watch.claim_pending = true;
+                }
+            }
+        }
+
+        if effective.is_none() {
+            effective = default.as_ref().map(|name| {
+                let description = snapshot
+                    .iter()
+                    .find(|node| &node.name == name)
+                    .and_then(|node| node.description.clone());
+                (name.clone(), description)
+            });
+        }
+
+        match effective {
+            Some((name, _)) => {
+                if usable(&name) {
+                    watch.watched = Some(name.clone());
+                    if let Some(description) = preferred_effective.as_deref() {
+                        timer_shared.output_recovered(description);
+                    }
+                    watch.notice_active = false;
+
+                    if default_changed && !claimed {
                         timer_epoch.fetch_add(1, Ordering::Relaxed);
                     }
-                    None => {
-                        tracing::warn!("default output is missing: {default}");
-                        timer_shared.output_lost(format!("输出设备已断开：{default}"));
-                    }
+                } else if !watch.notice_active {
+                    tracing::warn!("output unavailable: {name}");
+                    timer_shared.output_lost(format!("输出设备已断开：{name}"));
+                    watch.notice_active = true;
                 }
             }
             None => {
-                if watch.watched.is_some() {
-                    watch.watched = None;
-                    drop(watch);
+                if !watch.notice_active {
+                    tracing::warn!("no output sink");
                     timer_shared.output_lost("输出设备已断开");
+                    watch.notice_active = true;
                 }
             }
         }
@@ -159,4 +301,30 @@ fn run(
 
     mainloop.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_when_starting_or_appearing() {
+        assert!(should_claim(true, false, true));
+        assert!(should_claim(true, false, false));
+    }
+
+    #[test]
+    fn claims_when_the_default_broke() {
+        assert!(should_claim(false, false, false));
+    }
+
+    #[test]
+    fn leaves_a_working_default_alone() {
+        assert!(!should_claim(false, false, true));
+    }
+
+    #[test]
+    fn does_not_reclaim_when_already_default() {
+        assert!(!should_claim(true, true, true));
+    }
 }

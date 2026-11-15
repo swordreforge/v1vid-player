@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::eq::EqConfig;
 use crate::error::Result;
 use crate::model::{CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
+use crate::output::OutputPreference;
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,10 +26,10 @@ pub struct Config {
     pub crossfeed: CrossfeedMode,
     #[serde(default)]
     pub lyrics_layer: LyricsLayer,
-    /// Last output sink explicitly chosen in the UI. `None` means follow the
-    /// system default; the system default itself is owned by PipeWire.
+    /// Sink the player keeps as the system default while it is available.
+    /// `None` means plain follow-the-system-default behaviour.
     #[serde(default)]
-    pub output_device: Option<String>,
+    pub output_preferred: Option<OutputPreference>,
 }
 
 fn default_replaygain_target() -> f32 {
@@ -60,7 +61,7 @@ impl Default for Config {
             replaygain_target_lufs: default_replaygain_target(),
             crossfeed: CrossfeedMode::Off,
             lyrics_layer: LyricsLayer::Overlay,
-            output_device: None,
+            output_preferred: None,
         }
     }
 }

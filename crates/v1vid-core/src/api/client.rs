@@ -1,7 +1,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::dto::{CreatedPlaylist, PlaylistEntry, PlaylistSummary};
+use super::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
 use crate::analysis::AnalysisStatus;
 use crate::dac::DacStatus;
 use crate::error::{Error, Result};
@@ -204,6 +204,14 @@ pub fn output_sinks() -> Result<Vec<SinkInfo>> {
 
 pub fn output_select(node_name: &str) -> Result<()> {
     send("output.select", json!({ "node_name": node_name }))
+}
+
+pub fn output_preferred() -> Result<OutputPreferenceStatus> {
+    get("output.preferred", json!({}))
+}
+
+pub fn output_preferred_clear() -> Result<()> {
+    send("output.preferred.clear", json!({}))
 }
 
 // Device.

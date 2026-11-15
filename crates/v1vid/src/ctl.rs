@@ -174,15 +174,27 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     if command == "output" {
-        if second == Some("set") {
-            let node_name = args
-                .get(2)
-                .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl output set <sink>"))?;
-            api::output_select(node_name).map_err(ctl_err)?;
-            show!(json!({ "ok": true, "default": node_name }));
-        } else {
-            let sinks = api::output_sinks().map_err(ctl_err)?;
-            show!(sinks);
+        match second {
+            Some("set") => {
+                let node_name = args
+                    .get(2)
+                    .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl output set <sink>"))?;
+                api::output_select(node_name).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "preferred": node_name }));
+            }
+            Some("preferred") => {
+                if args.get(2).map(String::as_str) == Some("off") {
+                    api::output_preferred_clear().map_err(ctl_err)?;
+                    show!(json!({ "ok": true, "preferred": null }));
+                } else {
+                    let status = api::output_preferred().map_err(ctl_err)?;
+                    show!(status);
+                }
+            }
+            _ => {
+                let sinks = api::output_sinks().map_err(ctl_err)?;
+                show!(sinks);
+            }
         }
         return Ok(());
     }
@@ -288,7 +300,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

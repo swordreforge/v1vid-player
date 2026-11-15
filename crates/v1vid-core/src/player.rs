@@ -10,6 +10,7 @@ use crate::hardware_volume::HardwareVolume;
 use crate::model::{
     CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
+use crate::output::OutputPreference;
 use crate::replaygain;
 
 mod cpu;
@@ -135,6 +136,7 @@ impl Player {
 
         let output_watch = Arc::new(Mutex::new(OutputWatch {
             watched: crate::output::default_sink_name(),
+            ..Default::default()
         }));
         let monitor_shutdown = Arc::new(AtomicBool::new(false));
 
@@ -228,7 +230,24 @@ impl Player {
     /// Updates the sink the hotplug monitor should protect.
     pub fn watch_output(&self, node_name: Option<String>) {
         if let Ok(mut watch) = self.output_watch.lock() {
-            watch.watched = node_name;
+            watch.watched = node_name.clone();
+            watch.seen_default = node_name;
+            watch.notice_active = false;
+        }
+
+        if let Ok(mut state) = self.state.lock() {
+            state.output_notice = None;
+        }
+    }
+
+    /// Sets the sink the player keeps as the system default while it is
+    /// available. `None` restores plain follow-the-default behaviour.
+    pub fn set_output_preference(&self, preference: Option<OutputPreference>) {
+        if let Ok(mut watch) = self.output_watch.lock() {
+            watch.claim_pending = preference.is_some();
+            watch.preferred_name = None;
+            watch.preferred = preference;
+            watch.last_claim_failure = None;
         }
 
         if let Ok(mut state) = self.state.lock() {
