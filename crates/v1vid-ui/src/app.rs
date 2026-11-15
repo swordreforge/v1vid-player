@@ -109,10 +109,24 @@ fn run_wallpaper() -> iced_exwlshell::Result {
         .run()
 }
 
+/// Height reserved for the compositor's bar in wallpaper mode. The layer
+/// surface ignores the bar's exclusive zone (so it can fill the output), which
+/// also means the bar's click region covers the top of the surface.
+const WALLPAPER_TOP_INSET: f32 = 48.0;
+
 impl App {
     /// Scales a base text size by the settings-page choice.
     pub(crate) fn px(&self, size: f32) -> f32 {
         typography::scaled(size, self.text_scale)
+    }
+
+    /// Extra top inset for all chrome that touches the top edge.
+    pub(crate) fn safe_top_inset(&self) -> f32 {
+        if self.window_mode == WindowMode::Wallpaper {
+            WALLPAPER_TOP_INSET
+        } else {
+            0.0
+        }
     }
 
     /// Installed families, loaded once; each carries a preview font handle.

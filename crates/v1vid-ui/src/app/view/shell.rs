@@ -1,7 +1,7 @@
 //! Top-level page assembly, floating bars and the mini-search overlay.
 
 use iced::widget::{button, column, container, row, slider, stack, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
 
@@ -174,7 +174,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .align_y(Alignment::Start)
-                .padding([84, 0])
+                .padding([84.0 + state.safe_top_inset(), 0.0])
                 .into(),
         ])
         .width(Length::Fill)
@@ -332,7 +332,11 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let top_slot = container(top)
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_y(Alignment::Start);
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: state.safe_top_inset(),
+                ..Padding::default()
+            });
         let bottom_slot = container(bottom)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -381,7 +385,11 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let top_slot = container(top)
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_y(Alignment::Start);
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: state.safe_top_inset(),
+                ..Padding::default()
+            });
         let bottom_slot = container(bottom)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -440,7 +448,11 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let top_slot = container(top)
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_y(Alignment::Start);
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: state.safe_top_inset(),
+                ..Padding::default()
+            });
 
         let mut layers: Vec<Element<'_, Message>> = Vec::new();
         if let Some(frost) = state.frost_layer() {
@@ -450,7 +462,12 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             container(body)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding([FORM_TOP_INSET, 16.0])
+                .padding(Padding {
+                    top: FORM_TOP_INSET + state.safe_top_inset(),
+                    right: 16.0,
+                    bottom: 0.0,
+                    left: 16.0,
+                })
                 .into(),
         );
         layers.push(top_slot.into());

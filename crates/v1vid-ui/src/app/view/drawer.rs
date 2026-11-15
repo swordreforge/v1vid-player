@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use super::super::{App, DrawerTab, Message, PlaylistSummary};
 use crate::library::track_artist;
@@ -154,7 +154,12 @@ fn drawer_panel<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, 
         },
     };
 
-    let panel = column![tabs, body].spacing(12).padding(16);
+    let panel = column![tabs, body].spacing(12).padding(Padding {
+        top: 16.0 + state.safe_top_inset(),
+        right: 16.0,
+        bottom: 16.0,
+        left: 16.0,
+    });
 
     container(panel)
         .width(Length::Fixed(DRAWER_WIDTH))
