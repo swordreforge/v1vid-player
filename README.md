@@ -43,7 +43,8 @@ cargo build
 
 System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
-also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`).
+also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`); the font
+picker lists installed families through fontconfig (`fc-list`).
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`
@@ -142,7 +143,8 @@ State and config:
   preferred output sink (node name, ALSA card name, description)
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
-- `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page)
+- `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
+  wheel direction, UI font family, text scale)
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
 - `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs/`、毛玻璃底图 `frost/`）
 
@@ -220,10 +222,19 @@ State and config:
   when playing. `我的喜欢` is seeded once and stays deleted if removed. The playing
   track can be added to any playlist from the `播放` page.
 - The last active tab is persisted in `~/.local/share/v1vid/ui.json` (`view`). The
-  `设置` page holds the general options: the cold-start page (`default_view`: follow
-  the last tab, or a fixed `播放` / `曲库` / `设备` / `设置`) and the wheel gesture
-  direction (`natural_scroll`: traditional or natural/reversed for the cover wall and
-  lyric browsing; list scrolling keeps following the system setting).
+  `设置` page holds the general options:
+  - cold-start page (`default_view`: follow the last tab, or a fixed `播放` / `曲库` /
+    `设备` / `设置`);
+  - wheel direction (`natural_scroll`: traditional or natural/reversed for the cover
+    wall and lyric browsing; list scrolling keeps following the system setting);
+  - UI font family (`font_family`): the system default or any family reported by
+    `fc-list`, narrowed with a search box (the first 24 matches are shown);
+  - text scale (`text_scale`: `小` 90% / `标准` 100% / `大` 115%): every text size in
+    the main window comes from `crates/v1vid-ui/src/typography.rs` and scales
+    immediately; the lyric overlay uses the same base sizes.
+  Changing the font family needs a UI restart, offered by the `重启界面` button; it
+  restarts the UI and the lyric overlay through the daemon (the supervisor owns both
+  children).
 - The `设备` tab shows USB identity, firmware,
   sample rate, filter, output, DAC class, HVC, LED, vendor volume and balance
   when a LETECIEL DAC is detected. Hardware writes for filter / output / DAC
