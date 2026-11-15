@@ -5,9 +5,9 @@ A local, lyrics-first music player for Wayland, written in Rust.
 Current state: **Phase 0 vertical slice, with a UI pass on top**. It scans a local
 library, reads tags and sidecar LRC, plays through PipeWire, and shows a frosted,
 cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), a
-LETECIEL device page (`设备`), a queue/playlist drawer, output-sink selection with
-hotplug pause/notice, and a transparent layer-shell lyrics overlay. The daemon owns
-the engine and tray and supervises the `ui`/`lyrics` children.
+LETECIEL device page (`设备`), a settings page (`设置`), a queue/playlist drawer,
+output-sink selection with hotplug pause/notice, and a transparent layer-shell lyrics
+overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` children.
 
 ## Decisions locked so far
 
@@ -142,7 +142,7 @@ State and config:
   preferred output sink (node name, ALSA card name, description)
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
-- `~/.local/share/v1vid/ui.json` — UI preference (currently the last active view)
+- `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page)
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
 - `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs/`、毛玻璃底图 `frost/`）
 
@@ -219,7 +219,10 @@ State and config:
   once per playlist; entries keep their stored position, and missing files are skipped
   when playing. `我的喜欢` is seeded once and stays deleted if removed. The playing
   track can be added to any playlist from the `播放` page.
-- The last active tab is persisted in `~/.local/share/v1vid/ui.json`.
+- The last active tab is persisted in `~/.local/share/v1vid/ui.json` (`view`). The
+  `设置` page chooses the cold-start page (`default_view`: follow the last tab, or a
+  fixed `播放` / `曲库` / `设备` / `设置`); the settings page currently holds just that
+  one general option.
 - The `设备` tab shows USB identity, firmware,
   sample rate, filter, output, DAC class, HVC, LED, vendor volume and balance
   when a LETECIEL DAC is detected. Hardware writes for filter / output / DAC

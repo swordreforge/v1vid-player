@@ -43,8 +43,10 @@ The workspace has three crates:
   outgoing tail and mixes it with the incoming head.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
-  button styles and the absolute-position canvas are separate modules. The last active
-  view is stored in `ui.json`.
+  button styles and the absolute-position canvas are separate modules. Pages live in
+  `app/view/*` with actions in `app/services/*`; `View` covers player/library/device/
+  settings and the settings page (cold-start page, `ui.json.default_view`) is a form
+  page like the device page. The last active view is stored in `ui.json` as `view`.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`;
   caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
 - **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most
