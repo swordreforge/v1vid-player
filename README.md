@@ -225,7 +225,11 @@ State and config:
   virtual/real state and DSD capability. Selecting one sets the **system default
   sink** and asks the player to reconnect its PCM stream; virtual sinks are
   rejected. `ctl output` and `ctl output set <sink>` expose the same actions.
-  Verified live: sink-input moved LETECIEL → built-in Speaker → LETECIEL.
+  A PipeWire registry monitor watches `Audio/Sink` removal and the system default:
+  if the watched sink disappears, playback pauses and the window shows a notice;
+  resuming reconnects the stream. Verified live: sink-input moved
+  LETECIEL → built-in Speaker → LETECIEL, and a forced card removal paused with
+  `输出设备已断开`.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -244,10 +248,11 @@ State and config:
 
 - Output routing is global: selecting a sink calls `pactl set-default-sink`, so it
   affects every application, not just v1vid. There is no per-app pinned target yet.
-- There is no hotplug auto-switch policy yet. On unplug, WirePlumber chooses the next
-  default; if no real sink remains, the PCM stream can still follow a virtual/null
-  sink. Virtual sinks cannot be selected manually, but automatic fallback to one is
-  not intercepted yet.
+- Hotplug handling pauses on loss and shows a notice; it does not auto-resume or
+  automatically choose a preferred device when a DAC is plugged back in. If no real
+  sink remains, a virtual/null sink can still become the system default; manual
+  selection refuses virtual sinks, but automatic fallback to one is not intercepted
+  (playback is already paused by the loss notice).
 - Native DSD ignores an output change until the DSD stream ends; switching sinks while
   native DSD is active changes the system default but not the live DSD link.
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can

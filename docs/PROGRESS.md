@@ -198,11 +198,16 @@ crates/
 - 虚拟 sink 识别：`node.virtual`、名称含 `auto_null`/`dummy`/`null_sink`；手动选择时拒绝虚拟 sink
 - 默认 sink 通过 `pactl get-default-sink` 读取；选择调用 `pactl set-default-sink`
 - `Player::reconnect_output()` 递增 `output_epoch`，音频线程 timer 检测到变化后断开 PCM 流，下一 tick 重新 `connect`，从而跟随新的系统默认 sink
+- 热插拔：独立 `player/hotplug.rs` 线程建立自己的 PipeWire 连接，registry 监听 `Audio/Sink` add/remove；每秒检查系统默认 sink
+  - 被监听的 sink 被移除：`Shared::output_lost` 暂停播放并写入 `output_notice`
+  - 默认真实 sink 变化：递增 `output_epoch` 让 PCM 流重连
+  - 默认变成虚拟/不存在：同样暂停并提示
+  - `PlayerState.output_notice` 在 UI 顶栏以橙色显示；`resume` 清除提示并触发一次重连
 - IPC：`output.sinks`、`output.select`；`ctl output` 列出，`ctl output set <sink>` 切换
 - UI：`设备` 页顶部列出输出设备，默认项高亮，显示「虚拟」与「DSD」标记；选择后刷新列表并同步状态
 - 配置：`output_device` 记录上次选择（当前仅记录，不在启动时强制重放；系统默认由 WirePlumber 持久化）
-- 实测：播放中切换 LETECIEL → 内置扬声器 → LETECIEL，`pactl list sink-inputs` 的 `Sink` 从 151 → 62 → 151
-- 限制：方案 A 切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned、热插拔自动策略，以及自动回落到虚拟 sink 的拦截
+- 实测：播放中切换 LETECIEL → 内置扬声器 → LETECIEL，`pactl list sink-inputs` 的 `Sink` 从 151 → 62 → 151；播放中把 LETECIEL card profile 置 off，状态变为 paused 且提示「输出设备已断开」，恢复后 `resume` 重新连上
+- 限制：方案 A 切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned、自动恢复/首选设备策略；native DSD 播放中不会立即迁移 DSD link
 
 ## 4. 常用命令
 
@@ -388,3 +393,4 @@ cargo build
 | 2026-11-15 | 阶段 5：`engine.rs` 669 → 56 行（domain handlers）、`db.rs` 767 → 327 行（schema/tracks/playlists/settings）、`main.rs` 340 → 30 行（daemon/ctl） |
 | 2026-11-15 | 模块拆分收口：最终功能回归通过；fmt/clippy/tests/build 全部通过，无行为变化 |
 | 2026-11-15 | 输出设备切换（方案 A）：`output.sinks/select`、`ctl output`、设备页选择器、`Player::reconnect_output`；实测播放中 LETECIEL ↔ 内置扬声器切换正常 |
+| 2026-11-15 | 输出热插拔：PipeWire registry 监听 sink 移除 + 默认 sink 轮询；断开时暂停并写入 `output_notice`，恢复后 `resume` 重连 |
