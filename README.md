@@ -228,7 +228,9 @@ State and config:
   - wheel direction (`natural_scroll`: traditional or natural/reversed for the cover
     wall and lyric browsing; list scrolling keeps following the system setting);
   - UI font family (`font_family`): the system default or any family reported by
-    `fc-list`, narrowed with a search box (the first 24 matches are shown);
+    `fc-list`, narrowed with a search box. The first 24 matches are listed with the
+    family name in the UI font and a `Aa 汉字 123` sample rendered in that family, so
+    the result list doubles as a font preview;
   - text scale (`text_scale`: `小` 90% / `标准` 100% / `大` 115%): every text size in
     the main window comes from `crates/v1vid-ui/src/typography.rs` and scales
     immediately; the lyric overlay uses the same base sizes.
