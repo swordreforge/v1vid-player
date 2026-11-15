@@ -6,7 +6,7 @@
 use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
-use super::super::{App, Message, TextScale, View};
+use super::super::{App, FontEntry, Message, TextScale, View};
 use crate::typography;
 
 /// Width of one choice in a settings row, wide enough for "跟上次一样".
@@ -115,16 +115,23 @@ impl App {
         ));
 
         rows.push(scope("字体", accent, self.px(typography::TITLE)));
-        rows.push(label_row(
-            "界面字体",
-            match self.font_family.as_deref() {
-                Some(name) => name,
-                None => "跟随系统默认",
-            },
-            self.px(typography::BODY),
-            self.px(typography::CAPTION),
-            muted,
-        ));
+        rows.push(
+            row![
+                text("界面字体").size(self.px(typography::BODY)),
+                text(self.font_family.as_deref().unwrap_or("跟随系统默认"))
+                    .size(self.px(typography::SUBTITLE))
+                    .font(
+                        self.font_family
+                            .as_deref()
+                            .map(|name| self.font_for(name))
+                            .unwrap_or(iced::Font::DEFAULT)
+                    )
+                    .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
         rows.push(
             row![
                 option(
@@ -169,21 +176,24 @@ impl App {
             } else {
                 let choices: Vec<Element<'_, Message>> = matches
                     .iter()
-                    .map(|name| {
+                    .map(|entry| {
                         font_choice(
-                            name,
-                            self.font_family.as_deref() == Some(name.as_str()),
-                            Message::SelectFont(Some((*name).clone())),
+                            entry,
+                            self.font_family.as_deref() == Some(entry.name.as_str()),
+                            Message::SelectFont(Some(entry.name.clone())),
                             accent,
                             muted,
                             self.px(typography::LABEL),
+                            self.px(typography::CAPTION),
                         )
                     })
                     .collect();
 
                 rows.push(column(choices).spacing(2).into());
                 rows.push(note(
-                    format!("显示前 {FONT_RESULTS} 个匹配，输入更具体的名称可缩小范围"),
+                    format!(
+                        "显示前 {FONT_RESULTS} 个匹配，每行按该字体渲染；输入更具体的名称可缩小范围"
+                    ),
                     self.px(typography::CAPTION),
                     muted,
                 ));
@@ -286,15 +296,34 @@ fn option<'a>(
     )
 }
 
+/// One search result: the name stays in the UI font so it is always readable,
+/// while the sample on the right is rendered in the family itself. The sample is
+/// the same for every row, which makes weight, width and CJK shape comparable.
 fn font_choice<'a>(
-    label: &'a str,
+    entry: &'a FontEntry,
     selected: bool,
     message: Message,
     accent: Color,
     muted: Color,
     size: f32,
+    sample_size: f32,
 ) -> Element<'a, Message> {
-    choice(label, selected, message, accent, muted, size, Length::Fill)
+    button(
+        row![
+            text(entry.name.as_str()).size(size).width(Length::Fill),
+            text("Aa 汉字 123")
+                .size(sample_size)
+                .font(entry.font)
+                .color(muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .on_press(message)
+    .width(Length::Fill)
+    .padding(8)
+    .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+    .into()
 }
 
 fn choice<'a>(

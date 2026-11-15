@@ -12,7 +12,7 @@ use v1vid_core::model::{PlayerState, Track};
 use crate::palette::CoverPalette;
 use crate::typography;
 
-pub(crate) use crate::typography::TextScale;
+pub(crate) use crate::typography::{FontEntry, TextScale};
 
 mod format;
 mod message;
@@ -71,11 +71,21 @@ impl App {
         typography::scaled(size, self.text_scale)
     }
 
-    /// Installed families, loaded the first time the settings page opens.
+    /// Installed families, loaded once; each carries a preview font handle.
     pub(crate) fn ensure_fonts(&mut self) {
         if self.font_families.is_empty() {
-            self.font_families = typography::system_families();
+            self.font_families = typography::font_entries();
         }
+    }
+
+    /// Preview font for a family name, falling back to the default font when
+    /// the family is no longer installed.
+    pub(crate) fn font_for(&self, name: &str) -> iced::Font {
+        self.font_families
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.font)
+            .unwrap_or(iced::Font::DEFAULT)
     }
 }
 
@@ -166,7 +176,7 @@ pub struct App {
     /// UI restart because iced only takes a default font at startup.
     font_family: Option<String>,
     font_query: String,
-    font_families: Vec<String>,
+    font_families: Vec<FontEntry>,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,

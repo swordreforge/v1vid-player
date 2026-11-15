@@ -91,6 +91,27 @@ pub(crate) fn font(family: Option<&str>) -> iced::Font {
     }
 }
 
+/// A family from fontconfig plus the iced font handle used to preview it.
+///
+/// `Family::Name` needs a `'static` string, so the name is leaked once when the
+/// list is built; leaking it again on every frame would grow without bound.
+#[derive(Debug, Clone)]
+pub(crate) struct FontEntry {
+    pub name: String,
+    pub font: iced::Font,
+}
+
+/// Installed font families reported by fontconfig, each with a preview font.
+pub(crate) fn font_entries() -> Vec<FontEntry> {
+    system_families()
+        .into_iter()
+        .map(|name| {
+            let font = iced::Font::with_name(Box::leak(name.clone().into_boxed_str()));
+            FontEntry { name, font }
+        })
+        .collect()
+}
+
 /// Installed font families reported by fontconfig.
 ///
 /// Many entries are weight variants of the same family, which is why the
@@ -115,7 +136,11 @@ pub(crate) fn system_families() -> Vec<String> {
 }
 
 /// Filters the font list for the settings search box.
-pub(crate) fn matches<'a>(families: &'a [String], query: &str, limit: usize) -> Vec<&'a String> {
+pub(crate) fn matches<'a>(
+    families: &'a [FontEntry],
+    query: &str,
+    limit: usize,
+) -> Vec<&'a FontEntry> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -123,13 +148,15 @@ pub(crate) fn matches<'a>(families: &'a [String], query: &str, limit: usize) -> 
 
     families
         .iter()
-        .filter(|name| name.to_lowercase().contains(&query))
+        .filter(|entry| entry.name.to_lowercase().contains(&query))
         .take(limit)
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use iced::Font;
+
     use super::*;
 
     #[test]
@@ -149,11 +176,14 @@ mod tests {
 
     #[test]
     fn search_matches_ignore_case_and_are_limited() {
-        let families = vec![
-            "JetBrains Mono".to_string(),
-            "Noto Sans CJK SC".to_string(),
-            "DejaVu Sans".to_string(),
-        ];
+        let families: Vec<FontEntry> = ["JetBrains Mono", "Noto Sans CJK SC", "DejaVu Sans"]
+            .into_iter()
+            .map(|name| FontEntry {
+                name: name.to_string(),
+                font: Font::DEFAULT,
+            })
+            .collect();
+
         let found = matches(&families, "sans", 10);
         assert_eq!(found.len(), 2);
         assert!(matches(&families, "", 10).is_empty());
