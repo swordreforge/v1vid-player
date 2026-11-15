@@ -5,7 +5,7 @@
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`52b14d6`（字体预览；实际以 `git log -1` 为准）
+- 当前 HEAD：`a9b86b5`（字体名按自身字体渲染；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -228,13 +228,13 @@ crates/
   - 字号三档：小 0.9 / 标准 1.0 / 大 1.15，当前窗口立即生效，歌词层共用同一基准（34/20、64/32）
   - 字体族通过 iced `.default_font()` 在窗口创建时应用，主窗口与歌词层共用 `ui.json` 的选择
   - 字体列表来自 `fc-list : family`（本机 699 个 family），设置页用 `text_input` 过滤，最多显示 24 个，避免一次渲染上千行
-  - 每个搜索结果自带预览：名字仍用界面默认字体（保证可读），右侧 `Aa 汉字 123` 用该字体渲染；缺字形时样张会显示豆腐块，正好提示该族覆盖范围
+  - 每个搜索结果自带预览：字体名直接用该字体渲染（14px）；缺拉丁字形的族会把自己的名字显示成方块，这是字体/系统覆盖范围的真实反馈，不用默认字体掩盖
   - 预览字体句柄在 `font_entries()` 构建时一次性生产（`Family::Name` 需要 `'static`），避免每帧 leak
   - 改字体后提供「重启界面」按钮：`frontend.set restart_ui` → daemon 递增 `DesiredState.ui_generation` → supervisor 杀掉并重建 UI，同时递增 `lyrics_generation` 让歌词层也换字体
 - 持久化仍由 UI 进程直接读写 `ui.json`：`view`、`default_view`、`natural_scroll`、`font_family`、`text_scale`
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射、字号 key、字体族读写与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返与字体搜索单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
 - `app/prefs.rs` 统一 `View` ↔ 字符串映射与 `startup_view()`（固定页优先，否则回落最后页面），并补 key 往返单测；`app/services/settings.rs` 负责保存与状态栏提示，`app/view/settings.rs` 负责页面渲染
-- 实测：把 `default_view` 设为 `settings` 后启动 debug UI，窗口直接停在设置页且「设置」按钮为选中态；`ui.json` 恢复后原窗口不受影响；字号设为 `large`、字体设为 `Noto Sans CJK SC` 后重启 debug UI，设置页与顶栏文本按 115% 渲染，字体列表显示「699 个已安装字体」；搜索 `Noto Sans` 时每行样张按各自字体渲染，名字保持默认字体
+- 实测：把 `default_view` 设为 `settings` 后启动 debug UI，窗口直接停在设置页且「设置」按钮为选中态；`ui.json` 恢复后原窗口不受影响；字号设为 `large`、字体设为 `Noto Sans CJK SC` 后重启 debug UI，设置页与顶栏文本按 115% 渲染，字体列表显示「699 个已安装字体」；搜索 `DejaVu` 时 Sans / Mono / Serif 的名字字形明显不同
 - 限制：滚动手势只覆盖自定义手势面（墙、歌词），不改变列表滚动；字体族必须重启 UI 才生效（iced 只在建窗时取默认字体），字号可即时；字体列表含字重变体，靠搜索收窄；以后新增常规项继续放在同一页面，仍按 `view/` + `services/` 拆分
 
 ## 4. 常用命令
@@ -433,4 +433,4 @@ cargo build
 | 2026-11-15 | 设置页：`View::Settings` + `view/settings.rs` + `services/settings.rs`；主窗口冷启动页面写入 `ui.json.default_view`，`startup_view()` 优先固定页 |
 | 2026-11-15 | 滚动手势设置：`ui.json.natural_scroll`，反向封面墙平移与歌词浏览（`scroll_sign()`），列表滚动保持系统方向 |
 | 2026-11-15 | 字体系统：`typography.rs` 收编全部文本尺寸与三档字号；`font_family` 经 `.default_font()` 应用；`fc-list` 字体搜索；`ui_generation` + 「重启界面」按钮 |
-| 2026-11-15 | 字体预览：搜索结果按各自字体渲染 `Aa 汉字 123` 样张，名字保持界面字体；预览句柄一次构建，避免重复 leak |
+| 2026-11-15 | 字体预览：搜索结果的字体名按该字体本身渲染，方块表示该族缺对应字形；预览句柄一次构建，避免重复 leak |
