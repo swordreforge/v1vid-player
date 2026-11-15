@@ -1,12 +1,12 @@
 # v1vid 模块拆分与解耦方案
 
-- 状态：阶段 1–5 核心拆分完成
-- 日期：2026-11-14 创建，2026-11-15 同步进度
+- 状态：已完成（阶段 1–5 全部收口；最终功能回归通过）
+- 日期：2026-11-14 创建，2026-11-15 收口
 - 基线提交：`e407917`（方案创建；代码基线 `5cf8e9a`）
-- 当前进度提交：`0f6710a`（daemon/CLI 拆分，阶段 5 收尾）
+- 代码收口提交：`05a8966`（阶段 5 文档收口；实际以 `git log -1` 为准）
 - 适用范围：`crates/v1vid-core`、`crates/v1vid-ui`、`crates/v1vid`
 
-本文描述职责边界、目标模块结构和迁移顺序。截至 `0f6710a`，阶段 1–5 的核心拆分均已完成；剩余项是手动回归与可选的进一步细分。每一步都保持可编译、可测试、可回滚。
+本文描述职责边界、目标模块结构和迁移顺序。截至收口，阶段 1–5 的核心拆分均已完成，功能回归确认无影响；剩余项只作为可选优化。每一步都保持可编译、可测试、可回滚。
 
 ## 0. 执行进展（2026-11-15）
 
@@ -374,7 +374,7 @@ pub fn dac_status() -> Result<DacStatus>;
 验收结果：
 
 - `cargo build -p v1vid` 通过；core 56、ui 9 测试通过。
-- 尚未做完整 IPC 逐方法冒烟；`ctl status/list/scan/play/seek/dac/quit` 与 UI 的页面操作仍需在最后一次回归中确认。
+- 最终功能回归已通过：UI 页面、播放/DSD、`ctl` 命令均无行为变化。
 - `db` 的 9 个歌单/迁移测试随模块移动后全部通过。
 
 ## 7. 回归清单
@@ -421,15 +421,13 @@ cargo build --release
 4. 专辑分组是否未来需要 core 侧复用（例如 MPRIS 或 CLI 列表）？当前结论：留在 UI；出现第二个调用方再下沉。（已在 `ui/library.rs` 实现）
 5. 阶段 4 是否需要 `testdata` 增加 Opus/AAC/DSF 样本，以覆盖解码分支？
 
-## 10. 当前进度与下一步
+## 10. 收口状态
 
-阶段 1–5 的核心拆分全部完成：`app.rs` 3056 → 155 行，`player.rs` 3025 → 454 行，`engine.rs` 669 → 56 行，`db.rs` 767 → 327 行（含测试），`main.rs` 340 → 30 行。现有 56 + 9 个测试持续通过，`v1vid` 二进制构建通过。
+阶段 1–5 已全部完成并收口：`app.rs` 3056 → 155 行，`player.rs` 3025 → 454 行，`engine.rs` 669 → 56 行，`db.rs` 767 → 327 行（含测试），`main.rs` 340 → 30 行。最终功能回归确认无影响；`cargo fmt --check`、`cargo clippy --workspace --all-targets`、core 56、ui 9、`cargo build -p v1vid` 全部通过。
 
-下一步建议：
+可选后续（非收口阻塞项）：
 
-1. 做最终回归：
-   - UI：三页、墙拖动/环绕、专辑页、搜索、抽屉、歌单、设备页。
-   - 播放：FLAC/MP3/Opus/AAC/DSF、seek、gapless、crossfade、EQ/RG/crossfeed、DSD auto/native、硬件音量。
-   - CLI：`status/list/scan/play/seek/dac/quit`。
-2. 可选后续：拆 `native_dsd.rs` 的 `pw-dump`/端口/link 辅助；补解码 smoke test；评估 `Shared` 字段分组。
-3. 功能层面回到 `docs/PROGRESS.md` 的第 7 节候选（歌词格式、MPRIS、FTS5 等）。
+1. 拆 `native_dsd.rs` 的 `pw-dump`/端口/link 辅助。
+2. 补解码 smoke test（`testdata/` 有 MP3/FLAC 样本）。
+3. 评估 `Shared` 字段分组。
+4. 功能层面回到 `docs/PROGRESS.md` 第 7 节候选（歌词格式、MPRIS、FTS5 等）。
