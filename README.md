@@ -91,8 +91,10 @@ v1vid ctl status
 v1vid ctl dac            # read-only LETECIEL USB DAC status
 v1vid ctl dac set filter 4   # stop playback first; filter 0..4
 v1vid ctl dac balance 0 5    # left/right attenuation, 0..200
-v1vid ctl output             # list output sinks
-v1vid ctl output set <sink>  # switch system default and reconnect playback
+v1vid ctl output              # list output sinks (★ = preferred)
+v1vid ctl output set <sink>   # switch system default and remember as preferred
+v1vid ctl output preferred    # show the preferred sink and whether it is plugged in
+v1vid ctl output preferred off
 v1vid ctl list
 v1vid ctl scan
 v1vid ctl play /path/to/song.flac
@@ -137,7 +139,7 @@ State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
 - `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/ReplayGain modes,
-  last selected output sink
+  preferred output sink (node name, ALSA card name, description)
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `~/.local/share/v1vid/ui.json` — UI preference (currently the last active view)
@@ -225,14 +227,21 @@ State and config:
   stopped and are read back immediately; the vendor numeric volume remains
   read-only to avoid fighting the ALSA/DSD volume control.
 - Output selection: `设备` lists PipeWire sinks with description, default marker,
-  virtual/real state and DSD capability. Selecting one sets the **system default
-  sink** and asks the player to reconnect its PCM stream; virtual sinks are
-  rejected. `ctl output` and `ctl output set <sink>` expose the same actions.
-  A PipeWire registry monitor watches `Audio/Sink` removal and the system default:
-  if the watched sink disappears, playback pauses and the window shows a notice;
-  resuming reconnects the stream. Verified live: sink-input moved
-  LETECIEL → built-in Speaker → LETECIEL, and a forced card removal paused with
-  `输出设备已断开`.
+  virtual/real state and DSD capability; ★ marks the preferred sink. Selecting one
+  sets the **system default sink**, remembers it as the preferred sink and asks the
+  player to reconnect its PCM stream; virtual sinks are rejected. `ctl output`,
+  `ctl output set <sink>`, `ctl output preferred` and `ctl output preferred off`
+  expose the same actions.
+  A PipeWire registry monitor watches `Audio/Sink` globals and the system default:
+  the preferred sink is claimed at daemon start, when it appears, and when the
+  current default disappears or becomes virtual; a working default chosen by
+  another application is respected. If the sink carrying audio disappears,
+  playback pauses and the window shows a notice; once the preferred sink is back
+  the notice becomes `首选输出已恢复…（按播放继续）` but playback stays paused.
+  Verified live: startup claimed the DAC from the built-in Speaker; an external
+  default change was not fought; plugging the DAC back while playing on the
+  Speaker moved the sink-input back (62 → 2242); a card removal paused with
+  `输出设备已断开`, then the recovery hint appeared without auto-resume.
 - Play / pause / resume / stop, volume, seek, previous/next.
 - Queue playback, loop off/all/one, draggable progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
@@ -251,13 +260,17 @@ State and config:
 
 - Output routing is global: selecting a sink calls `pactl set-default-sink`, so it
   affects every application, not just v1vid. There is no per-app pinned target yet.
-- Hotplug handling pauses on loss and shows a notice; it does not auto-resume or
-  automatically choose a preferred device when a DAC is plugged back in. If no real
-  sink remains, a virtual/null sink can still become the system default; manual
-  selection refuses virtual sinks, but automatic fallback to one is not intercepted
-  (playback is already paused by the loss notice).
+- Recovery never auto-resumes: the preferred sink is made the default again and
+  the notice becomes a "press play" hint, but the transport stays paused.
+- Preferred claiming is event-based (startup, appearance, broken default), not
+  continuously enforced: if another application changes the system default while
+  the preferred sink stays plugged in, v1vid follows that choice.
+- If no real sink remains, a virtual/null sink can still become the system default;
+  manual selection refuses virtual sinks, but automatic fallback to one is not
+  intercepted (playback is already paused by the loss notice).
 - Native DSD ignores an output change until the DSD stream ends; switching sinks while
-  native DSD is active changes the system default but not the live DSD link.
+  native DSD is active changes the system default but not the live DSD link, and the
+  monitor neither claims the preferred sink nor rewrites the DSD link while DSD runs.
 - Crossfade start uses the track's duration metadata; unusual VBR duration metadata can
   shift or shorten the fade.
 - Manual next/previous is an immediate flush, not a crossfade.

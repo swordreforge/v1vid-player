@@ -3,9 +3,9 @@
 最后更新：2026-11-15
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、PipeWire 热插拔监听、断开暂停/提示；模块拆分阶段 1–5 已收口
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`8e7294b`（输出热插拔文档；实际以 `git log -1` 为准）
+- 当前 HEAD：`69a7067`（首选输出设备；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -192,22 +192,31 @@ crates/
 - 「播放」页的「＋ 加入歌单」选择一个已有歌单，或直接新建并加入当前曲目
 - 外部 `ctl` 切歌后 500ms 轮询会同步队列/正在播放状态
 
-### 3.11 输出设备切换
+### 3.11 输出设备与首选设备
 
-- `core/src/output.rs` 用 `pw-dump` 枚举 PipeWire `Audio/Sink`，返回 `SinkInfo`：`node_name`、描述、是否默认、是否虚拟、是否支持 DSD（检查 `info.params.EnumFormat` 的 `mediaSubtype=dsd`）
-- 虚拟 sink 识别：`node.virtual`、名称含 `auto_null`/`dummy`/`null_sink`；手动选择时拒绝虚拟 sink
+- `core/src/output.rs` 用 `pw-dump` 枚举 PipeWire `Audio/Sink`，返回 `SinkInfo`：`node_name`、描述、是否默认、是否虚拟、是否支持 DSD（检查 `info.params.EnumFormat` 的 `mediaSubtype=dsd`）、`card_name`（`api.alsa.card.name`）与 `is_preferred`
+- 虚拟 sink 识别：`node.virtual`、名称含 `auto_null`/`dummy`/`null_sink`；手动选择和首选认领都拒绝虚拟 sink
 - 默认 sink 通过 `pactl get-default-sink` 读取；选择调用 `pactl set-default-sink`
 - `Player::reconnect_output()` 递增 `output_epoch`，音频线程 timer 检测到变化后断开 PCM 流，下一 tick 重新 `connect`，从而跟随新的系统默认 sink
-- 热插拔：独立 `player/hotplug.rs` 线程建立自己的 PipeWire 连接，registry 监听 `Audio/Sink` add/remove；每秒检查系统默认 sink
-  - 被监听的 sink 被移除：`Shared::output_lost` 暂停播放并写入 `output_notice`
-  - 默认真实 sink 变化：递增 `output_epoch` 让 PCM 流重连
-  - 默认变成虚拟/不存在：同样暂停并提示
-  - `PlayerState.output_notice` 在 UI 顶栏以橙色显示；`resume` 清除提示并触发一次重连
-- IPC：`output.sinks`、`output.select`；`ctl output` 列出，`ctl output set <sink>` 切换
-- UI：`设备` 页顶部列出输出设备，默认项高亮，显示「虚拟」与「DSD」标记；选择后刷新列表并同步状态
-- 配置：`output_device` 记录上次选择（当前仅记录，不在启动时强制重放；系统默认由 WirePlumber 持久化）
-- 实测：播放中切换 LETECIEL → 内置扬声器 → LETECIEL，`pactl list sink-inputs` 的 `Sink` 从 151 → 62 → 151；播放中把 LETECIEL card profile 置 off，状态变为 paused 且提示「输出设备已断开」，恢复后 `resume` 重新连上
-- 限制：方案 A 切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned、自动恢复/首选设备策略；native DSD 播放中不会立即迁移 DSD link
+- 首选设备：`Config.output_preferred` 保存 `{node_name, card_name, description}`；匹配依次比 node name、ALSA card name、描述，USB 重插导致节点名里的卡序号变化后仍能认回同一台设备
+- 认领策略（`player/hotplug.rs` 的 `should_claim`）：
+  - daemon 启动时首选在线 → 切为系统默认（若 daemon 比设备先起则挂起，设备出现后补做）
+  - 首选设备从无到有（插回、profile off→on）→ 立即抢占，即使正在其他真实设备上播放
+  - 当前默认缺失或虚拟 → 切回首选
+  - 稳定后其他应用改默认 → 跟随，不每秒纠偏；认领失败 5s 后重试；native DSD 期间不认领
+- 热插拔：独立线程建立自己的 PipeWire 连接，registry 维护 `Audio/Sink` 的 `{name, card_name, description}`；每秒读一次系统默认 sink
+  - 出声 sink 被移除：`Shared::output_lost` 暂停播放并写入 `output_notice`
+  - 默认变成虚拟/不存在：同样暂停并提示，同一轮不重复刷
+  - 首选回来后：`Shared::output_recovered` 把提示改为「首选输出已恢复：<desc>（按播放继续）」，**不自动续播**
+  - `PlayerState.output_notice` 在 UI 顶栏以橙色显示；`play` / `resume` 清除提示，`resume` 另触发一次重连
+- IPC：`output.sinks`（带 ★）、`output.select`（选择并记住首选）、`output.preferred`、`output.preferred.clear`
+- CLI/UI：`ctl output`、`ctl output set <sink>`、`ctl output preferred [off]`；`设备` 页默认项高亮，★ 标出首选，显示「虚拟」与「DSD」
+- 实测：
+  - 启动前把默认切到内置扬声器，daemon 启动 1s 内自动切回 LETECIEL
+  - 外部 `pactl set-default-sink` 切到扬声器后不被抢回；播放中让 DAC 节点重建，默认与 `sink-input` 从 62 回到 LETECIEL 的 2242，播放不中断
+  - DAC 移除后状态变 paused 并提示「输出设备已断开」；节点恢复后提示变为「首选输出已恢复…（按播放继续）」，状态仍为 paused；手动 `resume` 后 `sink-input` 回到 LETECIEL
+  - `ctl output preferred off` 后不再认领，外部默认切换保持
+- 限制：切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned；恢复不自动续播；native DSD 播放中不会立即迁移 DSD link
 
 ## 4. 常用命令
 
@@ -244,7 +253,7 @@ cargo build
 
 配置与数据：
 
-- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target、上次输出设备
+- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target、首选输出设备
 - `~/.local/share/v1vid/library.db`：SQLite 曲库、歌单、歌单条目
 - `~/.local/share/v1vid/state.json`：ui/lyrics 期望状态
 - `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`device`）
@@ -311,7 +320,7 @@ cargo build
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
-- 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；`pactl set-card-profile ... off` 模拟拔出后状态变 paused 且提示“输出设备已断开”，恢复后 `resume` 重新连上
+- 输出设备：`ctl output` 枚举出 LETECIEL、内置扬声器、HDMI；播放中 `ctl output set` 切换，`pactl list sink-inputs` 的 sink 从 151 → 62 → 151；首选设为 LETECIEL 后，启动时从扬声器自动认领、外部改默认不被抢、DAC 节点重建时播放中自动切回；`pactl set-card-profile ... off` 后状态变 paused 且提示“输出设备已断开”，节点恢复后提示变“首选输出已恢复（按播放继续）”但仍暂停，`resume` 后重新连上；`ctl output preferred off` 后停止认领
 - 内核：7.4-rc2 的 SOF/HDA ASoC 回归（`fail to add hda routes, ret -19`）在 7.3.1 稳定内核上消失，`sof-hda-dsp` 与内置扬声器正常枚举
 - UI：release 下封面墙可拖动/滚轮平移并环绕；点击专辑进入专辑页，点击曲目从该行开始播放；外部 `ctl play` 后 500ms 轮询会同步当前曲目与队列；毛玻璃底图与强调色随封面切换
 - 歌单：`我的喜欢` 首次启动自动出现；同一首歌重复加入不会产生重复条目；保存队列、新建/删除歌单、播放歌单时缺失文件被跳过
@@ -320,7 +329,8 @@ cargo build
 ## 6. 已知限制
 
 - 输出选择是系统级默认 sink（`pactl set-default-sink`），会影响其他应用；尚未做 per-app pinned
-- 热插拔只做暂停/提示，不自动恢复播放、不自动选首选设备；native DSD 播放中切换输出不会立即迁移 DSD link；默认 sink 为虚拟/缺失时会被 monitor 判为不可用并暂停
+- 首选设备按“启动/出现/默认失效”认领，不常驻强制；其他应用改默认后 v1vid 会跟随
+- 热插拔只做暂停/提示和切回首选，不自动恢复播放；native DSD 播放中不认领首选、也不会立即迁移 DSD link；默认 sink 为虚拟/缺失时会被 monitor 判为不可用并暂停
 - 交叉淡化起点依赖曲目 duration 元数据；VBR/异常元数据可能让淡化提前或缩短
 - 手动上一首/下一首是立即 flush，不是交叉淡化
 - 封面缓存、墙缩略图和毛玻璃底图都不会自动清理，随曲库增长占用 `~/.cache/v1vid/`
@@ -354,7 +364,7 @@ cargo build
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
 2. 音质：R128 LRA/True Peak；EQ 逐段编辑/preset 选择器；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：歌单重命名/拖动排序、FTS5/拼音搜索、增量扫描；AAC seek/gapless 回归
-4. 输出：per-app pinned、首选设备自动恢复、断线自动暂停策略、native DSD 输出切换
+4. 输出：per-app pinned、断线自动续播策略（当前只切回设备）、native DSD 输出切换
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
 6. 系统集成：MPRIS、媒体键、托盘菜单完善
 7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
@@ -399,3 +409,4 @@ cargo build
 | 2026-11-15 | 模块拆分收口：最终功能回归通过；fmt/clippy/tests/build 全部通过，无行为变化 |
 | 2026-11-15 | 输出设备切换（方案 A）：`output.sinks/select`、`ctl output`、设备页选择器、`Player::reconnect_output`；实测播放中 LETECIEL ↔ 内置扬声器切换正常 |
 | 2026-11-15 | 输出热插拔：PipeWire registry 监听 sink 移除 + 默认 sink 轮询；断开时暂停并写入 `output_notice`，恢复后 `resume` 重连 |
+| 2026-11-15 | 首选输出设备：`Config.output_preferred`（node/card/描述三级匹配）、`output.preferred[.clear]`、★ 标记；启动/出现/默认失效时认领，恢复只切设备不续播 |

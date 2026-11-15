@@ -31,10 +31,14 @@ The workspace has three crates:
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
-  switches the system default via `pactl set-default-sink`. The player reconnects its
-  PCM stream when the default changes. `player/hotplug.rs` watches the PipeWire
-  registry and pauses with `PlayerState.output_notice` when the watched sink disappears
-  or becomes virtual. This is system-wide routing, not per-app pinning yet.
+  switches the system default via `pactl set-default-sink`. Selecting a sink also
+  stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
+  falls back from node name to ALSA card name to description so a re-plugged USB DAC
+  is recognised. `player/hotplug.rs` owns the claim policy (`should_claim`): claim on
+  startup, on appearance, and when the default is missing/virtual; a working default
+  chosen elsewhere is respected. Loss of the sink carrying audio pauses with
+  `PlayerState.output_notice`, and recovery rewrites it to a "press play" hint without
+  auto-resuming. This is system-wide routing, not per-app pinning yet.
 - **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the
   outgoing tail and mixes it with the incoming head.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
@@ -66,6 +70,7 @@ cargo clippy --workspace --all-targets
 ./target/debug/v1vid ctl status
 ./target/debug/v1vid ctl output
 ./target/debug/v1vid ctl output set <sink>
+./target/debug/v1vid ctl output preferred [off]
 ./target/debug/v1vid ctl play /path/to/song.flac
 ./target/debug/v1vid ctl quit
 ```
