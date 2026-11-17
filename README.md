@@ -254,7 +254,8 @@ State and config:
     other tab restores the UI. Only the toolbar strip takes input while
     disguised, so the desktop stays clickable. It is an ordinary page, so the
     cold-start page setting can choose it (the UI then starts disguised).
-    Because the surface fills the output, a 48px top inset keeps the top bar,
+    Because the surface fills the output, a top inset (`ui.json.safe_inset`,
+    default 48px) keeps the top bar,
     settings/device forms, album detail, search panel and queue drawer clear of
     the compositor bar; normal window mode uses no inset.
   Changing the font family needs a UI restart, offered by the `重启界面` button; it
