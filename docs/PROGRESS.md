@@ -482,3 +482,4 @@ cargo build
 | 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；复用同一 App/view，经 layershell Bottom 层 + `exclusive_zone -1` 全屏渲染，切换走 `restart_ui` |
 | 2026-11-15 | 无曲目底色跟随桌面：新增 `system_theme`，依次读 `~/.cache/nyxuri/palette.toml`（Material You）与 `~/.config/niri/colors.kdl`；兜底链为当前封面 → `ui.json.last_palette` → 桌面色板 → 内置深色，启动时解析一次；设置页显示当前来源 |
 | 2026-11-15 | 封面模糊可开关：`ui.json.frost`，默认开；关闭后不绘制模糊封面底图，只留半透明底色，壁纸直接透出 |
+| 2026-11-17 | 封面句柄复用：调色板结果直接给出 `iced::widget::image::Handle`，墙/播放页/专辑页每帧改为克隆已缓存的句柄（重建 32.7ns → 克隆 7.9ns），不再每帧重算路径哈希 |

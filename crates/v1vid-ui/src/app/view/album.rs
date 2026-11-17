@@ -24,9 +24,9 @@ impl App {
         let cover = self
             .wall_thumbs
             .get(key)
-            .and_then(|thumb| thumb.clone())
-            .map(|path| {
-                image(image::Handle::from_path(path))
+            .and_then(|handle| handle.clone())
+            .map(|handle| {
+                image(handle)
                     .width(Length::Fixed(260.0))
                     .height(Length::Fixed(260.0))
                     .content_fit(ContentFit::Cover)

@@ -1,7 +1,5 @@
 //! Cover wall: wrapped tile layout, panning and tile rendering.
 
-use std::path::PathBuf;
-
 use iced::widget::{column, container, image, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
 
@@ -212,7 +210,7 @@ impl App {
         &self,
         group: &AlbumGroup,
         placement: &wall::Placement,
-        thumb: Option<PathBuf>,
+        thumb: Option<image::Handle>,
         is_playing: bool,
         accent: Color,
         muted: Color,
@@ -228,7 +226,7 @@ impl App {
         };
 
         let backdrop: Element<'_, Message> = match thumb {
-            Some(path) => image(image::Handle::from_path(path))
+            Some(handle) => image(handle)
                 .width(Length::Fixed(size.width))
                 .height(Length::Fixed(size.height))
                 .content_fit(ContentFit::Cover)

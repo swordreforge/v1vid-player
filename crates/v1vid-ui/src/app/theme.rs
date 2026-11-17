@@ -101,14 +101,14 @@ impl App {
             return None;
         }
 
-        let path = self.frost.clone()?;
+        let handle = self.frost.clone()?;
 
         // The artwork has to read as texture, not as a picture: a cover that is
         // too present makes the lyric text unreadable, so it sits under a scrim
         // of the theme background.
         Some(
             stack([
-                iced::widget::image(iced::widget::image::Handle::from_path(path))
+                iced::widget::image(handle)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(iced::ContentFit::Cover)
@@ -189,8 +189,6 @@ fn cover_stamp(cover: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use v1vid_core::model::Track;
 
     use super::*;
@@ -223,10 +221,36 @@ mod tests {
             key: requested.clone(),
             palette: palette::fallback(),
             frost: None,
-            thumb: Some(PathBuf::from("/nonexistent/v1vid-art/thumb.jpg")),
+            thumb: Some(iced::widget::image::Handle::from_path(
+                "/nonexistent/v1vid-art/thumb.jpg",
+            )),
         };
         app.apply_art(fresh);
         assert_eq!(app.palette_for, Some(requested));
         assert!(app.now_art.is_some());
+    }
+}
+
+#[cfg(test)]
+mod handle_identity {
+    use iced::widget::image::Handle;
+
+    #[test]
+    fn cloned_handle_keeps_its_cache_id() {
+        let path = "/home/x/.cache/v1vid/cover.jpg";
+
+        // Two independent builds of the same path already agree, which is why
+        // the renderer cache works at all.
+        assert_eq!(Handle::from_path(path).id(), Handle::from_path(path).id());
+
+        // And a clone keeps that id, so the per-frame clone can never miss.
+        let cached = Handle::from_path(path);
+        assert_eq!(cached.clone().id(), cached.id());
+
+        // Different paths stay distinct.
+        assert_ne!(
+            Handle::from_path("/a.jpg").id(),
+            Handle::from_path("/b.jpg").id()
+        );
     }
 }

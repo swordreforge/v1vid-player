@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::futures::channel::mpsc;
+use iced::widget::image::Handle as ImageHandle;
 
 use crate::background;
 use crate::frost;
@@ -22,8 +23,8 @@ pub type Key = (String, u64);
 pub struct ArtResult {
     pub key: Key,
     pub palette: CoverPalette,
-    pub frost: Option<PathBuf>,
-    pub thumb: Option<PathBuf>,
+    pub frost: Option<ImageHandle>,
+    pub thumb: Option<ImageHandle>,
 }
 
 /// Prepares `cover` on a worker thread; the single result is delivered on the
@@ -41,8 +42,8 @@ fn prepare(cover: &str, key: Key) -> ArtResult {
         palette: source
             .and_then(palette::extract)
             .unwrap_or_else(palette::fallback),
-        frost: source.and_then(frost::backdrop),
-        thumb,
+        frost: source.and_then(frost::backdrop).map(ImageHandle::from_path),
+        thumb: thumb.map(ImageHandle::from_path),
     }
 }
 

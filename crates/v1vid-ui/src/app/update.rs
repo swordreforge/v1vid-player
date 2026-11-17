@@ -204,6 +204,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.fonts_loaded = true;
         }
         Message::ThumbReady(key, thumb) => {
+            // The worker deals in paths; the handle is built once here so the
+            // wall can clone it on every frame instead of rebuilding it.
+            let thumb = thumb.map(iced::widget::image::Handle::from_path);
             state.wall_thumbs.insert(key, thumb);
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),

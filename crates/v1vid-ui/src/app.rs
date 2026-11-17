@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::time::Instant;
 
+use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::SinkInfo;
@@ -256,8 +256,8 @@ pub struct App {
     /// Cover whose art is being prepared; only this request is applied.
     art_requested: Option<(String, u64)>,
     /// 480px thumbnail of the current cover, for the player page.
-    now_art: Option<PathBuf>,
-    frost: Option<PathBuf>,
+    now_art: Option<ImageHandle>,
+    frost: Option<ImageHandle>,
     theme: Option<Theme>,
     view: View,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
@@ -294,7 +294,7 @@ pub struct App {
     window_width: f32,
     lyrics_browse: f32,
     lyrics_browse_at: Option<Instant>,
-    wall_thumbs: HashMap<String, Option<PathBuf>>,
+    wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,
     wall_album: Option<String>,
