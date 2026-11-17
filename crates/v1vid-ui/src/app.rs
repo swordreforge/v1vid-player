@@ -28,8 +28,8 @@ pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
     load_default_view, load_font_family, load_natural_scroll, load_text_scale, save_default_view,
-    save_font_family, save_natural_scroll, save_text_scale, save_view, save_window_mode,
-    startup_view,
+    save_font_family, save_frost, save_natural_scroll, save_text_scale, save_view,
+    save_window_mode, startup_view,
 };
 pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
@@ -190,6 +190,7 @@ impl Default for App {
             view: startup_view(),
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
+            frost_enabled: prefs::load_frost(),
             text_scale: load_text_scale(),
             font_family: load_font_family(),
             font_query: String::new(),
@@ -263,6 +264,8 @@ pub struct App {
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.
     natural_scroll: bool,
+    /// Whether the player page draws the blurred cover behind its content.
+    frost_enabled: bool,
     /// Global text scale; applied to every size in `view/`.
     text_scale: TextScale,
     /// Chosen UI font family; `None` follows the system default. Requires a

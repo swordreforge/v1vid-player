@@ -85,6 +85,23 @@ pub(crate) fn save_default_view(view: Option<View>) {
     write_prefs(&prefs);
 }
 
+/// Whether the player page draws a blurred cover behind its content.
+///
+/// Defaults to on: the frost is what makes the window read as glass, but it
+/// also hides the wallpaper, so it has to be switchable.
+pub(crate) fn load_frost() -> bool {
+    read_prefs()
+        .get("frost")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+pub(crate) fn save_frost(enabled: bool) {
+    let mut prefs = read_prefs();
+    prefs["frost"] = json!(enabled);
+    write_prefs(&prefs);
+}
+
 /// Reverses the custom wheel gestures (wall panning, lyric browsing).
 pub(crate) fn load_natural_scroll() -> bool {
     read_prefs()

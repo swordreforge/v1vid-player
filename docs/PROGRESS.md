@@ -481,3 +481,4 @@ cargo build
 | 2026-11-15 | 伪装壁纸：壁纸模式下新增「壁纸」页签（设备与设置之间），选中即只留工具栏、窗口透明，输入区域只留收起态条带；归冷启动默认页面管，切换不重启 UI |
 | 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；复用同一 App/view，经 layershell Bottom 层 + `exclusive_zone -1` 全屏渲染，切换走 `restart_ui` |
 | 2026-11-15 | 无曲目底色跟随桌面：新增 `system_theme`，依次读 `~/.cache/nyxuri/palette.toml`（Material You）与 `~/.config/niri/colors.kdl`；兜底链为当前封面 → `ui.json.last_palette` → 桌面色板 → 内置深色，启动时解析一次；设置页显示当前来源 |
+| 2026-11-15 | 封面模糊可开关：`ui.json.frost`，默认开；关闭后不绘制模糊封面底图，只留半透明底色，壁纸直接透出 |

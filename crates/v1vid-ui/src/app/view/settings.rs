@@ -142,6 +142,42 @@ impl App {
             .into(),
         );
 
+        rows.push(scope("外观", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "封面模糊",
+            "播放页背后铺一张模糊的当前封面",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "开",
+                    self.frost_enabled,
+                    Message::SetFrost(true),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "关",
+                    !self.frost_enabled,
+                    Message::SetFrost(false),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "关闭后不再绘制封面底图，窗口只保留半透明底色，桌面壁纸直接透出来。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(scope("滚动", accent, self.px(typography::TITLE)));
         rows.push(label_row(
             "滚动手势",

@@ -9,7 +9,7 @@ use v1vid_core::api;
 
 use super::super::{
     App, Message, TextScale, View, WALLPAPER_TOP_INSET, WindowMode, save_default_view,
-    save_font_family, save_natural_scroll, save_text_scale, save_window_mode,
+    save_font_family, save_frost, save_natural_scroll, save_text_scale, save_window_mode,
 };
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
@@ -36,6 +36,17 @@ impl App {
             "滚动手势：自然".into()
         } else {
             "滚动手势：传统".into()
+        };
+    }
+
+    /// Turns the blurred cover behind the player page on or off.
+    pub(crate) fn set_frost(&mut self, enabled: bool) {
+        save_frost(enabled);
+        self.frost_enabled = enabled;
+        self.status = if enabled {
+            "封面模糊：开".into()
+        } else {
+            "封面模糊：关".into()
         };
     }
 

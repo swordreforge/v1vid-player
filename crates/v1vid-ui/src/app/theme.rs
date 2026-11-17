@@ -93,9 +93,14 @@ impl App {
 
     /// The softened current cover, stretched over the window.
     ///
-    /// Returns `None` while nothing plays, in which case the page keeps the
-    /// plain tinted background.
+    /// Returns `None` while nothing plays or when the frost is switched off, in
+    /// which case the page keeps the plain tinted background and the wallpaper
+    /// shows through it.
     pub(super) fn frost_layer(&self) -> Option<Element<'_, Message>> {
+        if !self.frost_enabled {
+            return None;
+        }
+
         let path = self.frost.clone()?;
 
         // The artwork has to read as texture, not as a picture: a cover that is

@@ -37,6 +37,7 @@ pub enum Message {
     SelectView(View),
     SetDefaultView(Option<View>),
     SetNaturalScroll(bool),
+    SetFrost(bool),
     FontQueryChanged(String),
     SelectFont(Option<String>),
     SelectTextScale(TextScale),
