@@ -51,7 +51,8 @@ The workspace has three crates:
   device page. `window_mode = wallpaper` runs the same `App`/`update`/`view` through
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a
-  48px top inset via `App::safe_top_inset()` on every top-touching surface;
+  top inset via `App::safe_top_inset()` (`ui.json.safe_inset`, default 48px) on
+  every top-touching surface;
   `Message::ShellAction` is the only variant that converts to `ExWlShellCustomActionWithId`
   (the wallpaper input region). `View::Wallpaper` (tab 「壁纸」, wallpaper mode only) hides
   everything but the toolbar and makes the window transparent (`App::wallpaper_disguised()`).

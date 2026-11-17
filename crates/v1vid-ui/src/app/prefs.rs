@@ -12,6 +12,11 @@ use crate::typography::{self, TextScale};
 
 const LAST_VIEW: &str = "last";
 
+/// Default top inset in wallpaper mode; matches a 1x compositor bar.
+pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
+/// Upper bound for the inset, far past any real bar.
+pub(crate) const MAX_SAFE_INSET: f32 = 200.0;
+
 pub(super) fn read_prefs() -> Value {
     std::fs::read_to_string(v1vid_core::paths::ui_path())
         .ok()
@@ -82,6 +87,43 @@ pub(crate) fn load_default_view() -> Option<View> {
 pub(crate) fn save_default_view(view: Option<View>) {
     let mut prefs = read_prefs();
     prefs["default_view"] = json!(view.map(view_key).unwrap_or(LAST_VIEW));
+    write_prefs(&prefs);
+}
+
+/// Height reserved at the top of the wallpaper surface for the compositor bar.
+///
+/// Not a constant because the bar's height depends on the bar itself and on the
+/// output scale, so one number cannot fit every session.
+pub(crate) fn load_safe_inset() -> f32 {
+    read_prefs()
+        .get("safe_inset")
+        .and_then(Value::as_f64)
+        .map(|value| value as f32)
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, MAX_SAFE_INSET))
+        .unwrap_or(DEFAULT_SAFE_INSET)
+}
+
+pub(crate) fn save_safe_inset(inset: f32) {
+    let mut prefs = read_prefs();
+    prefs["safe_inset"] = json!(inset.clamp(0.0, MAX_SAFE_INSET));
+    write_prefs(&prefs);
+}
+
+/// Whether a collapsed floating bar keeps its accent hairline at the edge.
+///
+/// The hairline is the only hint that a bar is there, but it is a coloured line
+/// across the window, so it has to be possible to turn it off.
+pub(crate) fn load_bar_hint() -> bool {
+    read_prefs()
+        .get("bar_hint")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+pub(crate) fn save_bar_hint(enabled: bool) {
+    let mut prefs = read_prefs();
+    prefs["bar_hint"] = json!(enabled);
     write_prefs(&prefs);
 }
 
@@ -210,6 +252,20 @@ mod tests {
     fn follow_last_is_not_a_page() {
         assert_eq!(view_from_key(LAST_VIEW), None);
         assert_eq!(view_from_key("garbage"), None);
+    }
+
+    #[test]
+    fn safe_inset_is_clamped() {
+        // A value outside the range would leave the page scrolled off the
+        // surface with no way back.
+        save_safe_inset(9_999.0);
+        assert_eq!(load_safe_inset(), MAX_SAFE_INSET);
+
+        save_safe_inset(-5.0);
+        assert_eq!(load_safe_inset(), 0.0);
+
+        save_safe_inset(DEFAULT_SAFE_INSET);
+        assert_eq!(load_safe_inset(), DEFAULT_SAFE_INSET);
     }
 
     #[test]

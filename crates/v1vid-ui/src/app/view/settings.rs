@@ -3,7 +3,7 @@
 //! Kept as a form like the device page: the top bar floats and the body sits
 //! below its inset, so both non-full-bleed pages read the same way.
 
-use iced::widget::{button, column, row, scrollable, text, text_input};
+use iced::widget::{button, column, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
@@ -67,6 +67,66 @@ impl App {
             self.px(typography::CAPTION),
             muted,
         ));
+
+        rows.push(scope("顶栏", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "悬停提示线",
+            "顶栏收起时边缘那条强调色细线",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "显示",
+                    self.bar_hint,
+                    Message::SetBarHint(true),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "隐藏",
+                    !self.bar_hint,
+                    Message::SetBarHint(false),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "隐藏后那条线不再绘制，但边缘仍保留一块透明区域用于唤出顶栏，否则顶栏无法再展开。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        if self.window_mode == WindowMode::Wallpaper {
+            rows.push(label_row(
+                "安全区高度",
+                format!("{:.0}px", self.safe_inset),
+                self.px(typography::BODY),
+                self.px(typography::CAPTION),
+                muted,
+            ));
+            rows.push(
+                slider(
+                    0.0..=super::super::MAX_SAFE_INSET,
+                    self.safe_inset,
+                    Message::SetSafeInset,
+                )
+                .step(1.0_f32)
+                .into(),
+            );
+            rows.push(note(
+                "壁纸层铺满整个输出，不缩小可用区，所以顶栏的点击区会压在层上；这里预留的高度要和顶栏实际高度对齐。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
 
         rows.push(scope("配色", accent, self.px(typography::TITLE)));
         let palette_source = self.idle_palette_source();

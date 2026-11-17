@@ -8,8 +8,9 @@ use iced_exwlshell::actions::{
 use v1vid_core::api;
 
 use super::super::{
-    App, Message, TextScale, View, WALLPAPER_TOP_INSET, WindowMode, save_default_view,
-    save_font_family, save_frost, save_natural_scroll, save_text_scale, save_window_mode,
+    App, MAX_SAFE_INSET, Message, TextScale, View, WindowMode, save_bar_hint, save_default_view,
+    save_font_family, save_frost, save_natural_scroll, save_safe_inset, save_text_scale,
+    save_window_mode,
 };
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
@@ -47,6 +48,32 @@ impl App {
             "封面模糊：开".into()
         } else {
             "封面模糊：关".into()
+        };
+    }
+
+    /// Sets the height reserved for the compositor bar in wallpaper mode.
+    ///
+    /// The input region places its hairline at this offset, so it is rebuilt;
+    /// otherwise the strip that receives clicks would stay where it was.
+    pub(crate) fn set_safe_inset(&mut self, inset: f32) -> Task<Message> {
+        let inset = inset.clamp(0.0, MAX_SAFE_INSET);
+        save_safe_inset(inset);
+        self.safe_inset = inset;
+        self.status = format!("安全区高度：{inset:.0}px");
+        self.wallpaper_input_task()
+    }
+
+    /// Turns the collapsed bar's accent hairline on or off.
+    ///
+    /// The bar keeps its height either way, since that strip is the pointer's
+    /// target for revealing it.
+    pub(crate) fn set_bar_hint(&mut self, enabled: bool) {
+        save_bar_hint(enabled);
+        self.bar_hint = enabled;
+        self.status = if enabled {
+            "顶栏提示线：开".into()
+        } else {
+            "顶栏提示线：关".into()
         };
     }
 
@@ -115,7 +142,7 @@ impl App {
         }
 
         let restricted = self.wallpaper_disguised() && self.bar_hover.is_none();
-        let top_inset = WALLPAPER_TOP_INSET as i32;
+        let top_inset = self.safe_inset as i32;
         let action = ExWlShellCustomAction::SetInputRegion(RegionActionCB::new(
             move |region: &mut InputRegion| {
                 let (width, height) = region.surface_size();

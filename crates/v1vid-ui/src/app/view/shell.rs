@@ -123,6 +123,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
 
         return container(top)
@@ -357,6 +358,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
 
         let bottom = floating_bar(
@@ -366,6 +368,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
 
         // `stack` centers its children, so each bar sits in a full-height
@@ -413,6 +416,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
         let bottom = floating_bar(
             footer,
@@ -421,6 +425,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
 
         let top_slot = container(top)
@@ -484,6 +489,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
+            state.bar_hint,
         );
 
         let top_slot = container(top)
@@ -554,6 +560,7 @@ fn floating_bar<'a>(
     top: bool,
     panel: Color,
     accent: Color,
+    hint: bool,
 ) -> Element<'a, Message> {
     let angle = if top { 0.0 } else { std::f32::consts::PI };
 
@@ -573,12 +580,15 @@ fn floating_bar<'a>(
             .into()
     } else {
         // A hairline at the very edge: visible enough to invite a hover, thin
-        // enough not to cover the mosaic.
+        // enough not to cover the mosaic. It can be switched off, but the strip
+        // itself stays because it is the pointer's target for revealing the bar.
+        let hint = hint.then_some(Color { a: 0.45, ..accent });
+
         container("")
             .width(Length::Fill)
             .height(Length::Fixed(3.0))
             .style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: 0.45, ..accent })),
+                background: hint.map(Background::Color),
                 ..container::Style::default()
             })
             .into()
