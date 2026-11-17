@@ -64,8 +64,6 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetFrost(enabled) => state.set_frost(enabled),
-        Message::SetSafeInset(inset) => return state.set_safe_inset(inset),
-        Message::SetShowSafeArea(enabled) => state.set_show_safe_area(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}

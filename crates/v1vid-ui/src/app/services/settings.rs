@@ -8,8 +8,8 @@ use iced_exwlshell::actions::{
 use v1vid_core::api;
 
 use super::super::{
-    App, Message, TextScale, View, WindowMode, save_default_view, save_font_family, save_frost,
-    save_natural_scroll, save_safe_inset, save_show_safe_area, save_text_scale, save_window_mode,
+    App, Message, TextScale, View, WALLPAPER_TOP_INSET, WindowMode, save_default_view,
+    save_font_family, save_frost, save_natural_scroll, save_text_scale, save_window_mode,
 };
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
@@ -47,29 +47,6 @@ impl App {
             "封面模糊：开".into()
         } else {
             "封面模糊：关".into()
-        };
-    }
-
-    /// Sets the height reserved for the compositor bar in wallpaper mode.
-    ///
-    /// The input region is rebuilt because its hairline sits at that offset;
-    /// without it, the strip that receives clicks would stay at the old height.
-    pub(crate) fn set_safe_inset(&mut self, inset: f32) -> Task<Message> {
-        let inset = inset.clamp(0.0, 400.0);
-        save_safe_inset(inset);
-        self.safe_inset = inset;
-        self.status = format!("安全区高度：{inset:.0}px");
-        self.wallpaper_input_task()
-    }
-
-    /// Outlines the safe area so it can be lined up with the compositor bar.
-    pub(crate) fn set_show_safe_area(&mut self, enabled: bool) {
-        save_show_safe_area(enabled);
-        self.show_safe_area = enabled;
-        self.status = if enabled {
-            "安全区预览：开".into()
-        } else {
-            "安全区预览：关".into()
         };
     }
 
@@ -138,7 +115,7 @@ impl App {
         }
 
         let restricted = self.wallpaper_disguised() && self.bar_hover.is_none();
-        let top_inset = self.safe_inset as i32;
+        let top_inset = WALLPAPER_TOP_INSET as i32;
         let action = ExWlShellCustomAction::SetInputRegion(RegionActionCB::new(
             move |region: &mut InputRegion| {
                 let (width, height) = region.surface_size();

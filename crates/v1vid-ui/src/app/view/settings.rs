@@ -3,7 +3,7 @@
 //! Kept as a form like the device page: the top bar floats and the body sits
 //! below its inset, so both non-full-bleed pages read the same way.
 
-use iced::widget::{button, column, row, scrollable, slider, text, text_input};
+use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
@@ -67,64 +67,6 @@ impl App {
             self.px(typography::CAPTION),
             muted,
         ));
-
-        if self.window_mode == WindowMode::Wallpaper {
-            rows.push(scope("安全区", accent, self.px(typography::TITLE)));
-            rows.push(label_row(
-                "顶部预留",
-                format!("{:.0}px", self.safe_inset),
-                self.px(typography::BODY),
-                self.px(typography::CAPTION),
-                muted,
-            ));
-            rows.push(label_row(
-                "高度",
-                "与顶栏高度对齐；输入区域的条带也落在这里",
-                self.px(typography::LABEL),
-                self.px(typography::CAPTION),
-                muted,
-            ));
-            rows.push(
-                slider(0.0..=200.0, self.safe_inset, Message::SetSafeInset)
-                    .step(1.0_f32)
-                    .into(),
-            );
-
-            rows.push(label_row(
-                "预览辅助线",
-                "在屏幕上标出这块区域",
-                self.px(typography::BODY),
-                self.px(typography::CAPTION),
-                muted,
-            ));
-            rows.push(
-                row![
-                    option(
-                        "开",
-                        self.show_safe_area,
-                        Message::SetShowSafeArea(true),
-                        accent,
-                        muted,
-                        self.px(typography::LABEL),
-                    ),
-                    option(
-                        "关",
-                        !self.show_safe_area,
-                        Message::SetShowSafeArea(false),
-                        accent,
-                        muted,
-                        self.px(typography::LABEL),
-                    ),
-                ]
-                .spacing(6)
-                .into(),
-            );
-            rows.push(note(
-                "壁纸层无视顶栏的独占区，顶栏的点击区会压在这块区域上；预留高度不足时界面控件会被顶栏挡住，过多则留下空白。",
-                self.px(typography::CAPTION),
-                muted,
-            ));
-        }
 
         rows.push(scope("配色", accent, self.px(typography::TITLE)));
         let palette_source = self.idle_palette_source();

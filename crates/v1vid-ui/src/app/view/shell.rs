@@ -123,7 +123,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            !state.safe_area_visible(),
         );
 
         return container(top)
@@ -358,7 +357,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            !state.safe_area_visible(),
         );
 
         let bottom = floating_bar(
@@ -368,7 +366,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            true,
         );
 
         // `stack` centers its children, so each bar sits in a full-height
@@ -416,7 +413,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            !state.safe_area_visible(),
         );
         let bottom = floating_bar(
             footer,
@@ -425,7 +421,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            true,
         );
 
         let top_slot = container(top)
@@ -489,7 +484,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
             accent,
-            !state.safe_area_visible(),
         );
 
         let top_slot = container(top)
@@ -549,46 +543,6 @@ fn tab<'a>(
         .into()
 }
 
-/// Outlines the reserved safe area so it can be lined up with the compositor
-/// bar.
-///
-/// A column rather than a stack: `stack` centres its children, which would put
-/// the band in the middle of the output instead of at the top. The edge is a
-/// one-pixel container, because `Border` has no per-side width and would
-/// otherwise draw a rectangle around the whole surface.
-///
-/// It takes no input, so switching it on cannot make the surface swallow clicks
-/// it would otherwise pass through.
-pub(super) fn safe_area_preview(state: &App, accent: Color) -> Element<'_, Message> {
-    if !state.safe_area_visible() {
-        return iced::widget::space::vertical().height(0).into();
-    }
-
-    let inset = state.safe_top_inset();
-
-    column![
-        container("")
-            .width(Length::Fill)
-            .height(Length::Fixed(inset))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: 0.10, ..accent })),
-                ..container::Style::default()
-            }),
-        container("")
-            .width(Length::Fill)
-            .height(Length::Fixed(1.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: 0.9, ..accent })),
-                ..container::Style::default()
-            }),
-        // Takes the rest of the height so the two above stay at the top.
-        iced::widget::space::vertical(),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
 /// Wraps a bar so it floats over the wall and only appears while hovered.
 ///
 /// The hidden bar keeps a thin strip of colour at the edge, which both hints
@@ -600,7 +554,6 @@ fn floating_bar<'a>(
     top: bool,
     panel: Color,
     accent: Color,
-    hint: bool,
 ) -> Element<'a, Message> {
     let angle = if top { 0.0 } else { std::f32::consts::PI };
 
@@ -618,7 +571,7 @@ fn floating_bar<'a>(
                 ..container::Style::default()
             })
             .into()
-    } else if hint {
+    } else {
         // A hairline at the very edge: visible enough to invite a hover, thin
         // enough not to cover the mosaic.
         container("")
@@ -628,13 +581,6 @@ fn floating_bar<'a>(
                 background: Some(Background::Color(Color { a: 0.45, ..accent })),
                 ..container::Style::default()
             })
-            .into()
-    } else {
-        // Nothing to show, but the bar still has to keep a target for the
-        // pointer to enter, otherwise it could never be revealed again.
-        container("")
-            .width(Length::Fill)
-            .height(Length::Fixed(3.0))
             .into()
     };
 

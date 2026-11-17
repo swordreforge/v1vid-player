@@ -28,8 +28,8 @@ pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
     load_default_view, load_font_family, load_natural_scroll, load_text_scale, save_default_view,
-    save_font_family, save_frost, save_natural_scroll, save_safe_inset, save_show_safe_area,
-    save_text_scale, save_view, save_window_mode, startup_view,
+    save_font_family, save_frost, save_natural_scroll, save_text_scale, save_view,
+    save_window_mode, startup_view,
 };
 pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
@@ -120,6 +120,11 @@ fn run_wallpaper() -> iced_exwlshell::Result {
         .run()
 }
 
+/// Height reserved for the compositor's bar in wallpaper mode. The layer
+/// surface ignores the bar's exclusive zone (so it can fill the output), which
+/// also means the bar's click region covers the top of the surface.
+const WALLPAPER_TOP_INSET: f32 = 48.0;
+
 impl App {
     /// Scales a base text size by the settings-page choice.
     pub(crate) fn px(&self, size: f32) -> f32 {
@@ -127,19 +132,9 @@ impl App {
     }
 
     /// Extra top inset for all chrome that touches the top edge.
-    /// The layer surface ignores the compositor bar's exclusive zone (so it can
-    /// fill the output), which also means the bar's click region covers the top
-    /// of the surface. This inset keeps the chrome clear of it.
-    /// Whether the preview overlay should be drawn: only in wallpaper mode,
-    /// and only when it is switched on, since a normal window has no reserved
-    /// area to line up.
-    pub(crate) fn safe_area_visible(&self) -> bool {
-        self.window_mode == WindowMode::Wallpaper && self.show_safe_area
-    }
-
     pub(crate) fn safe_top_inset(&self) -> f32 {
         if self.window_mode == WindowMode::Wallpaper {
-            self.safe_inset
+            WALLPAPER_TOP_INSET
         } else {
             0.0
         }
@@ -196,8 +191,6 @@ impl Default for App {
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
             frost_enabled: prefs::load_frost(),
-            safe_inset: prefs::load_safe_inset(),
-            show_safe_area: prefs::load_show_safe_area(),
             text_scale: load_text_scale(),
             font_family: load_font_family(),
             font_query: String::new(),
@@ -273,10 +266,6 @@ pub struct App {
     natural_scroll: bool,
     /// Whether the player page draws the blurred cover behind its content.
     frost_enabled: bool,
-    /// Height reserved for the compositor bar in wallpaper mode.
-    safe_inset: f32,
-    /// Whether that safe area is outlined on screen.
-    show_safe_area: bool,
     /// Global text scale; applied to every size in `view/`.
     text_scale: TextScale,
     /// Chosen UI font family; `None` follows the system default. Requires a

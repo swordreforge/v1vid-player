@@ -85,17 +85,6 @@ pub(crate) fn with_drawer<'a>(state: &'a App, page: Element<'a, Message>) -> Ele
     let now = Instant::now();
     let progress: f32 = state.drawer.interpolate(0.0, 1.0, now);
 
-    // Every page returns through here, so the preview overlays all of them
-    // without each view having to remember it.
-    let page = if state.safe_area_visible() {
-        stack([page, super::shell::safe_area_preview(state, state.accent())])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        page
-    };
-
     if progress <= 0.0 {
         return page;
     }

@@ -12,9 +12,6 @@ use crate::typography::{self, TextScale};
 
 const LAST_VIEW: &str = "last";
 
-/// Default top inset in wallpaper mode; matches a 1x compositor bar.
-pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
-
 pub(super) fn read_prefs() -> Value {
     std::fs::read_to_string(v1vid_core::paths::ui_path())
         .ok()
@@ -85,40 +82,6 @@ pub(crate) fn load_default_view() -> Option<View> {
 pub(crate) fn save_default_view(view: Option<View>) {
     let mut prefs = read_prefs();
     prefs["default_view"] = json!(view.map(view_key).unwrap_or(LAST_VIEW));
-    write_prefs(&prefs);
-}
-
-/// Height reserved at the top of the wallpaper surface for the compositor bar.
-///
-/// Configurable because the bar's height and the output's scale differ per
-/// machine; the default matches a 1x noctalia bar.
-pub(crate) fn load_safe_inset() -> f32 {
-    read_prefs()
-        .get("safe_inset")
-        .and_then(Value::as_f64)
-        .map(|value| value as f32)
-        .filter(|value| (0.0..=400.0).contains(value))
-        .unwrap_or(DEFAULT_SAFE_INSET)
-}
-
-pub(crate) fn save_safe_inset(inset: f32) {
-    let mut prefs = read_prefs();
-    prefs["safe_inset"] = json!(inset.clamp(0.0, 400.0));
-    write_prefs(&prefs);
-}
-
-/// Whether the safe area is outlined on screen, for lining the inset up with
-/// the compositor bar.
-pub(crate) fn load_show_safe_area() -> bool {
-    read_prefs()
-        .get("show_safe_area")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-pub(crate) fn save_show_safe_area(enabled: bool) {
-    let mut prefs = read_prefs();
-    prefs["show_safe_area"] = json!(enabled);
     write_prefs(&prefs);
 }
 
@@ -247,20 +210,6 @@ mod tests {
     fn follow_last_is_not_a_page() {
         assert_eq!(view_from_key(LAST_VIEW), None);
         assert_eq!(view_from_key("garbage"), None);
-    }
-
-    #[test]
-    fn safe_inset_falls_back_and_clamps() {
-        // A value outside the sane range must not leave a page permanently
-        // scrolled off the surface.
-        assert_eq!(save_safe_inset(9_999.0), ());
-        assert_eq!(load_safe_inset(), 400.0);
-
-        save_safe_inset(-5.0);
-        assert_eq!(load_safe_inset(), 0.0);
-
-        save_safe_inset(DEFAULT_SAFE_INSET);
-        assert_eq!(load_safe_inset(), DEFAULT_SAFE_INSET);
     }
 
     #[test]

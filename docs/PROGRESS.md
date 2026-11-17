@@ -245,12 +245,12 @@ crates/
 - 常规设置三：显示模式 `window_mode`
   - `窗口`（默认）：现有 `iced::application` → `xdg_toplevel`，行为不变
   - `壁纸层`：同一个 `App` / `update` / `view` 改用 `iced_exwlshell::layershell::application`，`Layer::Bottom`、`Anchor::all`、`LayerSize::FILL`、`exclusive_zone -1`、`KeyboardInteractivity::OnDemand`、`StartMode::Active`，namespace 为 `v1vid`
-  - 安全上边距：壁纸模式下 `App::safe_top_inset()` 返回 `ui.json.safe_inset`（默认 48px，可在设置页调 0–200），应用到浮动顶栏（`top_slot`）、设置/设备表单（`FORM_TOP_INSET` 之上叠加）、搜索面板、曲库详情页、右侧抽屉；普通窗口为 0。歌单选择器居中，不需要处理。封面墙/播放页的全屏背景不加，顶部 48px 的点击由 compositor bar 接管
+  - 安全上边距：壁纸模式下 `App::safe_top_inset()` 返回 48px，应用到浮动顶栏（`top_slot`）、设置/设备表单（`FORM_TOP_INSET` 之上叠加）、搜索面板、曲库详情页、右侧抽屉；普通窗口为 0。歌单选择器居中，不需要处理。封面墙/播放页的全屏背景不加，顶部 48px 的点击由 compositor bar 接管
   - `exclusive_zone -1` 是关键：负值不套用其他 panel 的 exclusive zone，于是和参考项目 `bevy_live_wallpaper` 一样全屏铺满，顶栏/Dock 只是浮在它上面；之前用 `0` 会被 noctalia bar 挤出一条壁纸
   - `Message` 手写 `TryFrom<Message> for ExWlShellCustomActionWithId`：只有 `Message::ShellAction` 转换成功，其余都返回 `Err` 走 `update`；layer 动作只由 `App::wallpaper_input_task` 产生，不把 layer action 变体散落到业务消息里
   - 伪装壁纸是一个页面 `View::Wallpaper`（页签「壁纸」，位于「设备」与「设置」之间，仅壁纸模式显示），进入/离开由页签切换；`App::wallpaper_disguised()` = 壁纸模式且当前页为 `Wallpaper`
     - 它是普通页面，持久化走 `ui.json.view` / `default_view`，冷启动默认页面可选「壁纸」；窗口模式下读到 `wallpaper` 会回退到播放页（`prefs::startup_view`）
-    - 伪装态下 `view()` 在工具栏之后直接返回，只画悬浮顶栏（同样叠加安全边距），不画封面墙、播放页、歌单抽屉、搜索面板和底栏；`frost_layer` 也不画
+    - 伪装态下 `view()` 在工具栏之后直接返回，只画悬浮顶栏（同样叠加 48px 安全边距），不画封面墙、播放页、歌单抽屉、搜索面板和底栏；`frost_layer` 也不画
     - 窗口底色经 `.style()` 改为 `Color::TRANSPARENT`，非伪装时仍是 `theme.base()`；合成器里透出的就是下层的壁纸（如 noctalia 的 Background 层）
     - 输入区域用 `ExWlShellCustomAction::SetInputRegion`：伪装且工具栏收起时只保留收起态细线所在的条带（`y = 48`、高 3px），其他位置点击直通桌面；工具栏展开（`bar_hover` 非空）时整张 surface 接收输入，避免写死顶栏高度
     - 输入区域在首个 `Tick` 应用（layer surface 出现之后；`iced_exwlshell` 对 `None` 窗口 ID 的动作在窗口不存在时直接丢弃），之后只在切换和 `BarsEnter` / `BarsExit` 时重设；库不释放 `wl_region`，所以不在每个 tick 上重设
@@ -478,7 +478,6 @@ cargo build
 | 2026-11-15 | 字体系统：`typography.rs` 收编全部文本尺寸与三档字号；`font_family` 经 `.default_font()` 应用；`fc-list` 字体搜索；`ui_generation` + 「重启界面」按钮 |
 | 2026-11-15 | 字体预览：搜索结果的字体名按该字体本身渲染，方块表示该族缺对应字形；预览句柄一次构建，避免重复 leak |
 | 2026-11-15 | 壁纸模式安全边距：顶栏、表单、搜索、曲库详情、抽屉统一下移 48px，避开 noctalia 顶栏点击区 |
-| 2026-11-17 | 安全区可调：`ui.json.safe_inset`（默认 48，0–200 滑条）取代硬编码常量；设置页「安全区」可开预览辅助线（顶部色带 + 1px 边界线，仅在壁纸模式绘制，不占输入）。预览开启时顶栏收起态的强调色 hairline 不再绘制，避免与边界线混淆 |
 | 2026-11-15 | 伪装壁纸：壁纸模式下新增「壁纸」页签（设备与设置之间），选中即只留工具栏、窗口透明，输入区域只留收起态条带；归冷启动默认页面管，切换不重启 UI |
 | 2026-11-15 | 主窗口双模式：`ui.json.window_mode` = `window` / `wallpaper`；复用同一 App/view，经 layershell Bottom 层 + `exclusive_zone -1` 全屏渲染，切换走 `restart_ui` |
 | 2026-11-15 | 无曲目底色跟随桌面：新增 `system_theme`，依次读 `~/.cache/nyxuri/palette.toml`（Material You）与 `~/.config/niri/colors.kdl`；兜底链为当前封面 → `ui.json.last_palette` → 桌面色板 → 内置深色，启动时解析一次；设置页显示当前来源 |
