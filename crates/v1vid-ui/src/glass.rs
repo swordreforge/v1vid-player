@@ -9,7 +9,7 @@
 //! cover's own colour, so the controls belong to the artwork rather than
 //! floating on it as grey chips.
 
-use iced::widget::button;
+use iced::widget::{button, container};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 /// Fill of an idle glass button. Low enough that the backdrop keeps showing.
@@ -21,7 +21,6 @@ const PRESSED_ALPHA: f32 = 0.34;
 /// Fill of a selected button (the active tab, the chosen option), which keeps
 /// the accent instead of white so the state reads at a glance.
 const SELECTED_ALPHA: f32 = 0.30;
-
 fn fill(color: Color, alpha: f32) -> Background {
     Background::Color(Color { a: alpha, ..color })
 }
@@ -152,6 +151,27 @@ pub fn glass_plain(accent: Color, radius: f32) -> impl Fn(&Theme, button::Status
             ..Border::default()
         },
         ..button::Style::default()
+    }
+}
+
+/// Glass surface for a large panel: a translucent pane in the theme's own
+/// colour, with the same accent edge and top sheen as the buttons, so the
+/// drawer belongs to the artwork instead of sitting on it as an opaque slab.
+///
+/// `alpha` is passed in because the panel has to be denser in window mode,
+/// where nothing sits behind it, than in wallpaper mode, where the wallpaper
+/// does.
+pub fn glass_panel(
+    base: Color,
+    accent: Color,
+    radius: f32,
+    alpha: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(fill(base, alpha)),
+        border: border(accent, radius, 0.35),
+        shadow: sheen(0.10),
+        ..container::Style::default()
     }
 }
 

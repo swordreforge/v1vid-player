@@ -174,22 +174,15 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             .padding(14),
         )
         .width(Length::Fixed(460.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color {
-                a: 0.96,
-                ..state.background()
-            })),
-            border: Border {
-                radius: 12.0.into(),
-                color: Color { a: 0.4, ..accent },
-                width: 1.0,
-            },
-            ..container::Style::default()
-        });
+        .style(search_panel_style(state, accent));
 
         // While the library is shown behind the panel the scrim has to stay
-        // faint, otherwise it hides the very results the jump is about.
-        let scrim = if state.view == View::Library {
+        // faint, otherwise it hides the very results the jump is about. In
+        // wallpaper mode it is fainter still: the wallpaper is the point of that
+        // mode, and a dark scrim would black it out.
+        let scrim = if state.window_mode == WindowMode::Wallpaper {
+            0.10
+        } else if state.view == View::Library {
             0.12
         } else {
             0.55
@@ -647,5 +640,24 @@ fn crossfeed_label(mode: CrossfeedMode) -> &'static str {
         CrossfeedMode::Off => "CF: 关",
         CrossfeedMode::Weak => "CF: 弱",
         CrossfeedMode::Strong => "CF: 强",
+    }
+}
+
+/// Style of the mini-search panel, sharing the queue drawer's fill so the two
+/// floating panels read as the same material.
+fn search_panel_style(
+    state: &App,
+    accent: Color,
+) -> impl Fn(&iced::Theme) -> iced::widget::container::Style + '_ {
+    let (base, alpha) = state.panel_fill();
+
+    move |_| iced::widget::container::Style {
+        background: Some(Background::Color(Color { a: alpha, ..base })),
+        border: Border {
+            radius: 12.0.into(),
+            color: Color { a: 0.4, ..accent },
+            width: 1.0,
+        },
+        ..iced::widget::container::Style::default()
     }
 }

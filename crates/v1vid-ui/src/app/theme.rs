@@ -7,7 +7,7 @@ use iced::theme::Palette;
 use iced::widget::{container, stack};
 use iced::{Background, Color, Element, Length, Task, Theme};
 
-use super::{App, Message};
+use super::{App, Message, WindowMode};
 use crate::art::{self, ArtResult};
 use crate::palette::{self, CoverPalette};
 use crate::system_theme;
@@ -146,6 +146,21 @@ impl App {
 
     pub(super) fn text_color(&self) -> Color {
         self.palette().text
+    }
+
+    /// Fill of a large floating panel (the queue drawer, the search overlay).
+    ///
+    /// Window mode paints the whole window in the theme background, so a panel
+    /// in the same colour reads as part of it. Wallpaper mode leaves the
+    /// window clear, so the theme background shows the wallpaper through as a
+    /// near-black hole and white shows as fog; the cover-tinted base sits
+    /// between the two and reads as glass over the artwork.
+    pub(super) fn panel_fill(&self) -> (Color, f32) {
+        if self.window_mode == WindowMode::Wallpaper {
+            (crate::palette::panel_base(self.accent()), 0.42)
+        } else {
+            (self.background(), 0.96)
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use std::time::Instant;
 use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use super::super::{App, DrawerTab, Message, PlaylistSummary};
+use super::super::{App, DrawerTab, Message, PlaylistSummary, WindowMode};
 use crate::library::track_artist;
 use crate::typography::{self, TextScale};
 
@@ -89,6 +89,15 @@ pub(crate) fn with_drawer<'a>(state: &'a App, page: Element<'a, Message>) -> Ele
         return page;
     }
 
+    // In wallpaper mode the page is transparent so the wallpaper shows through;
+    // a half-black scrim would swallow it and the drawer would look like it
+    // blacked out the desktop. A faint one still separates the panel.
+    let scrim_alpha = if state.window_mode == WindowMode::Wallpaper {
+        0.10
+    } else {
+        0.5
+    };
+
     let scrim = container("")
         .width(Length::Fill)
         .height(Length::Fill)
@@ -97,7 +106,7 @@ pub(crate) fn with_drawer<'a>(state: &'a App, page: Element<'a, Message>) -> Ele
                 0.0,
                 0.0,
                 0.0,
-                0.5 * progress,
+                scrim_alpha * progress,
             ))),
             ..container::Style::default()
         });
@@ -161,21 +170,12 @@ fn drawer_panel<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, 
         left: 16.0,
     });
 
+    let (base, panel_alpha) = state.panel_fill();
+
     container(panel)
         .width(Length::Fixed(DRAWER_WIDTH))
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color {
-                a: 0.96,
-                ..state.background()
-            })),
-            border: Border {
-                radius: 0.0.into(),
-                color: Color { a: 0.4, ..accent },
-                width: 1.0,
-            },
-            ..container::Style::default()
-        })
+        .style(crate::glass::glass_panel(base, accent, 0.0, panel_alpha))
         .into()
 }
 

@@ -40,6 +40,19 @@ pub(crate) fn window_tint(color: Color) -> Color {
     }
 }
 
+/// Base of a large glass panel, derived from the cover accent.
+///
+/// Same hue as the accent so the panel belongs to the artwork. A panel covers a
+/// lot of the cover, so its lightness decides the whole look: at the window
+/// background's near-black the panel reads as a hole punched in the artwork,
+/// and at mid lightness it reads as an opaque slab. Low but not black, then,
+/// with most of the weight carried by the alpha it is drawn at.
+pub(crate) fn panel_base(accent: Color) -> Color {
+    let (hue, _, _) = rgb_to_hsl([accent.r, accent.g, accent.b]);
+
+    hsl_to_color(hue, 0.20, 0.14)
+}
+
 /// Palette built around a single known accent.
 ///
 /// Used when only an accent is available, such as when the desktop theme is
@@ -233,6 +246,20 @@ mod tests {
         assert!(palette.background.g < 0.15);
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn panel_base_keeps_the_accent_hue_between_black_and_white() {
+        let accent = Color::from_rgb(0.98, 0.36, 0.24);
+        let panel = panel_base(accent);
+
+        // Same hue: a red accent gives a panel that is still reddish.
+        assert!(panel.r > panel.g && panel.r > panel.b);
+
+        // Dark enough to stay a tint rather than a slab, light enough not to be
+        // the window background.
+        let lightness = panel.r.max(panel.g).max(panel.b);
+        assert!(lightness > 0.09 && lightness < 0.28);
     }
 
     #[test]
