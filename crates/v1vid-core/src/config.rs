@@ -30,6 +30,14 @@ pub struct Config {
     /// `None` means plain follow-the-system-default behaviour.
     #[serde(default)]
     pub output_preferred: Option<OutputPreference>,
+    /// Base URL of a Meting-compatible lyric service, tried after the built-in
+    /// source finds nothing.
+    ///
+    /// Left configurable because the public instances come and go, and because
+    /// a self-hosted one keeps the requests off someone else's server. Empty
+    /// means the fallback is off.
+    #[serde(default)]
+    pub meting_url: String,
 }
 
 fn default_replaygain_target() -> f32 {
@@ -62,6 +70,7 @@ impl Default for Config {
             crossfeed: CrossfeedMode::Off,
             lyrics_layer: LyricsLayer::Overlay,
             output_preferred: None,
+            meting_url: String::new(),
         }
     }
 }

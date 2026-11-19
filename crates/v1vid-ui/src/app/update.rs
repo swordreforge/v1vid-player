@@ -83,6 +83,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             };
             let fonts = if view == View::Settings {
+                // Reading the stored endpoint on entry keeps the field honest
+                // even if `ctl` changed it while the page was closed.
+                state.load_meting_url();
                 state.ensure_fonts()
             } else {
                 Task::none()
@@ -236,6 +239,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.lyrics_browse -= lines * state.scroll_sign();
             state.lyrics_browse_at = Some(Instant::now());
         }
+        Message::MetingUrlChanged(url) => state.meting_url = url,
+        Message::MetingUrlCommit => state.commit_meting_url(),
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),

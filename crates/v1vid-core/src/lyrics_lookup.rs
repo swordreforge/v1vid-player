@@ -11,8 +11,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::config::Config;
 use crate::db::Db;
 use crate::lyrics::{self, LyricDoc};
+use crate::meting;
 use crate::online_lyrics;
 use crate::paths;
 
@@ -37,9 +39,11 @@ pub struct LyricsLookup {
 }
 
 impl LyricsLookup {
-    pub fn new(db: Arc<Db>) -> Self {
+    /// `config` is read per fetch rather than captured, so changing the Meting
+    /// endpoint in the settings takes effect without restarting the daemon.
+    pub fn new(db: Arc<Db>, config: Arc<Mutex<Config>>) -> Self {
         Self::with_fetcher(
-            Arc::new(move |path: &str| fetch_online(&db, path)),
+            Arc::new(move |path: &str| fetch_online(&db, &config, path)),
             MISSING_RETRY,
         )
     }
@@ -122,30 +126,59 @@ fn put(slots: &Slots, path: &str, slot: Slot) {
 }
 
 /// Online source for one track. Only ever runs on the worker thread.
-fn fetch_online(db: &Db, path: &str) -> Option<LyricDoc> {
+///
+/// The built-in source is asked first and the Meting fallback only after it
+/// comes back empty, so the better-indexed source keeps priority and the extra
+/// request is spent only on tracks it cannot serve.
+fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc> {
     let track = db.get_track_by_path(path).ok().flatten()?;
-    let online = match online_lyrics::fetch_for_track(&track) {
-        Ok(Some(online)) => online,
-        Ok(None) => return None,
+
+    match online_lyrics::fetch_for_track(&track) {
+        Ok(Some(online)) => {
+            tracing::info!(
+                "online lyrics: {} - {} ({:?})",
+                online.artist,
+                online.title,
+                online.quality
+            );
+            return cache_lyrics(path, online.doc);
+        }
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!("online lyrics for {}: {error}", track.path);
-            return None;
         }
-    };
+    }
 
-    if let Ok(text) = serde_json::to_string(&online.doc) {
+    let meting_url = config
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .meting_url
+        .clone();
+
+    if meting_url.trim().is_empty() {
+        return None;
+    }
+
+    match meting::fetch(&meting_url, &track) {
+        Ok(Some(doc)) => {
+            tracing::info!("meting lyrics: {} - {}", track.artist, track.title);
+            cache_lyrics(path, doc)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!("meting lyrics for {}: {error}", track.path);
+            None
+        }
+    }
+}
+
+fn cache_lyrics(path: &str, doc: LyricDoc) -> Option<LyricDoc> {
+    if let Ok(text) = serde_json::to_string(&doc) {
         let _ = std::fs::create_dir_all(paths::lyrics_cache_dir());
         let _ = std::fs::write(cache_file(path), text);
     }
 
-    tracing::info!(
-        "online lyrics: {} - {} ({:?})",
-        online.artist,
-        online.title,
-        online.quality
-    );
-
-    Some(online.doc)
+    Some(doc)
 }
 
 fn read_online_cache(path: &str) -> Option<LyricDoc> {

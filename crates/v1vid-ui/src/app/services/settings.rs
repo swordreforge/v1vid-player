@@ -77,6 +77,29 @@ impl App {
         };
     }
 
+    /// Loads the stored Meting endpoint when the settings page is first shown.
+    pub(crate) fn load_meting_url(&mut self) {
+        self.meting_url = api::lyrics_meting().unwrap_or_default();
+    }
+
+    /// Saves the typed endpoint. The daemon reads it per lookup, so the next
+    /// track that misses locally uses the new value without a restart.
+    pub(crate) fn commit_meting_url(&mut self) {
+        let url = self.meting_url.trim().to_string();
+
+        match api::lyrics_meting_set(&url) {
+            Ok(()) => {
+                self.meting_url = url.clone();
+                self.status = if url.is_empty() {
+                    "歌词兜底：关".into()
+                } else {
+                    format!("歌词兜底：{url}")
+                };
+            }
+            Err(error) => self.status = format!("歌词兜底保存失败：{error}"),
+        }
+    }
+
     /// `-1.0` when the custom gestures should follow the fingers.
     pub(crate) fn scroll_sign(&self) -> f32 {
         if self.natural_scroll { -1.0 } else { 1.0 }

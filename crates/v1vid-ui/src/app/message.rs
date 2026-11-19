@@ -58,6 +58,8 @@ pub enum Message {
     ToggleAlbum(String),
     Resized(f32),
     LyricsWheel(iced::mouse::ScrollDelta),
+    MetingUrlChanged(String),
+    MetingUrlCommit,
     LyricSeek(usize),
     LyricHover(Option<usize>),
     OpenAlbum(String),

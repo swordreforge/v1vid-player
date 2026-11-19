@@ -35,11 +35,12 @@ impl Engine {
         player.set_output_preference(config.output_preferred.clone());
 
         let db = Arc::new(db);
+        let config = Arc::new(Mutex::new(config));
 
         Ok(Self {
-            lyrics_lookup: LyricsLookup::new(db.clone()),
+            lyrics_lookup: LyricsLookup::new(db.clone(), config.clone()),
             db,
-            config: Arc::new(Mutex::new(config)),
+            config,
             player,
             analysis: AnalysisJob::new(),
             scan_job: ScanJob::new(),
@@ -50,7 +51,7 @@ impl Engine {
         match method {
             "ping" => Ok(json!("pong")),
             "app.version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
-            "lyrics.get" | "lyrics.layer" => self.handle_lyrics(method, params),
+            _ if method.starts_with("lyrics.") => self.handle_lyrics(method, params),
             _ if method.starts_with("library.") => self.handle_library(method, params),
             _ if method.starts_with("player.") => self.handle_player(method, params),
             _ if method.starts_with("output.") => self.handle_output(method, params),

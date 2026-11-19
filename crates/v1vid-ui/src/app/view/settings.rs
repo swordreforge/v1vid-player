@@ -312,6 +312,36 @@ impl App {
             .into(),
         );
 
+        rows.push(scope("歌词", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "兜底服务",
+            "内置歌词源找不到时，再问一个 Meting 兼容地址",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                text_input("https://example.com/meting/", &self.meting_url)
+                    .on_input(Message::MetingUrlChanged)
+                    .on_submit(Message::MetingUrlCommit)
+                    .padding(8)
+                    .width(Length::Fill),
+                button(text("保存").size(self.px(typography::TITLE)))
+                    .on_press(Message::MetingUrlCommit)
+                    .padding(8)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "留空即关闭。留空后本地与内置源仍然照常使用，只是不再多问一层；             自部署时填自己的地址，公共实例可能随时失效。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(
             text_input("搜索已安装字体", &self.font_query)
                 .on_input(Message::FontQueryChanged)

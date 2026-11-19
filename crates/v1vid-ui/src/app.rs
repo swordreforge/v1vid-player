@@ -211,6 +211,7 @@ impl Default for App {
             lyrics_browse: 0.0,
             lyrics_browse_at: None,
             lyric_hover: None,
+            meting_url: String::new(),
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
@@ -306,6 +307,9 @@ pub struct App {
     lyrics_browse_at: Option<Instant>,
     /// Lyric row under the pointer, so it can show that it is clickable.
     lyric_hover: Option<usize>,
+    /// Meting endpoint being edited on the settings page. Applied on submit, so
+    /// a half-typed URL is never saved and then used by a background lookup.
+    meting_url: String,
     wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,

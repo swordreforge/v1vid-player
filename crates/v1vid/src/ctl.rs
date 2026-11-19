@@ -21,6 +21,7 @@ pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     let command = args.first().map(String::as_str).unwrap_or("");
     let second = args.get(1).map(String::as_str);
+    let third = args.get(2).map(String::as_str);
 
     if command == "queue" {
         let index = args
@@ -98,6 +99,26 @@ pub fn run() -> anyhow::Result<()> {
             _ => {
                 let state = api::player_state().map_err(ctl_err)?;
                 show!(state);
+            }
+        }
+        return Ok(());
+    }
+
+    if command == "lyrics" && second == Some("meting") {
+        match third {
+            // No argument reads the stored endpoint back, so it doubles as
+            // "how is the fallback currently configured".
+            None => {
+                let url = api::lyrics_meting().map_err(ctl_err)?;
+                show!(json!({ "url": url }));
+            }
+            Some("off") => {
+                api::lyrics_meting_set("").map_err(ctl_err)?;
+                show!(json!({ "ok": true, "url": "" }));
+            }
+            Some(url) => {
+                api::lyrics_meting_set(url).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "url": url }));
             }
         }
         return Ok(());
@@ -300,7 +321,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

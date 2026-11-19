@@ -39,6 +39,19 @@ pub fn lyrics_layer(layer: &str) -> Result<()> {
     send("lyrics.layer", json!({ "layer": layer }))
 }
 
+pub fn lyrics_meting() -> Result<String> {
+    let value: Value = get("lyrics.meting", json!({}))?;
+    Ok(value
+        .get("url")
+        .and_then(|url| url.as_str())
+        .unwrap_or_default()
+        .to_string())
+}
+
+pub fn lyrics_meting_set(url: &str) -> Result<()> {
+    send("lyrics.meting", json!({ "url": url }))
+}
+
 pub fn frontend_set(
     ui: Option<bool>,
     lyrics: Option<bool>,

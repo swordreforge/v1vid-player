@@ -14,6 +14,7 @@ pub mod ipc;
 pub mod loudness;
 pub mod lyrics;
 pub mod lyrics_lookup;
+pub mod meting;
 pub mod model;
 pub mod online_lyrics;
 pub mod output;

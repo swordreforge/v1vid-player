@@ -28,6 +28,28 @@ impl Engine {
                     "restart_required": true,
                 }))
             }
+            "lyrics.meting" => {
+                match params.get("url").and_then(|value| value.as_str()) {
+                    Some(url) => {
+                        let url = url.trim().to_string();
+                        if let Ok(mut config) = self.config.lock() {
+                            config.meting_url = url.clone();
+                            config.save()?;
+                        }
+                        Ok(json!({ "ok": true, "url": url }))
+                    }
+                    // Read back, so the settings page can show what is stored
+                    // instead of only what it last typed.
+                    None => {
+                        let url = self
+                            .config
+                            .lock()
+                            .map(|config| config.meting_url.clone())
+                            .unwrap_or_default();
+                        Ok(json!({ "url": url }))
+                    }
+                }
+            }
             "lyrics.get" => {
                 let path = params
                     .get("path")
