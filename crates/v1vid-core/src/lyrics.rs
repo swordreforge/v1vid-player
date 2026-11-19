@@ -36,6 +36,38 @@ pub struct LyricWord {
 }
 
 impl LyricDoc {
+    /// Folds `offset_ms` into every timestamp and clears it.
+    ///
+    /// `[offset:]` shifts the whole file: a positive value delays the lines, a
+    /// negative one advances them. Applying it at the edge keeps `start_ms`
+    /// meaning "the moment this line is on screen" for the reader and for
+    /// anything else that maps a position to a line, so no consumer has to
+    /// remember the offset exists. It is idempotent, which is what lets a
+    /// cached document written before this existed be fixed up on read.
+    pub fn apply_offset(&mut self) {
+        if self.offset_ms == 0 {
+            return;
+        }
+
+        let offset = self.offset_ms;
+        let shift = |stamp: &mut i64| *stamp = (*stamp + offset).max(0);
+
+        for line in &mut self.lines {
+            shift(&mut line.start_ms);
+            if let Some(end_ms) = line.end_ms.as_mut() {
+                shift(end_ms);
+            }
+            for word in &mut line.words {
+                shift(&mut word.start_ms);
+                if let Some(end_ms) = word.end_ms.as_mut() {
+                    shift(end_ms);
+                }
+            }
+        }
+
+        self.offset_ms = 0;
+    }
+
     pub fn line_at(&self, position_ms: i64) -> Option<(usize, &LyricLine)> {
         let index = self
             .lines
@@ -185,12 +217,15 @@ pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
         lines[index].end_ms = lines.get(index + 1).map(|line| line.start_ms);
     }
 
-    LyricDoc {
+    let mut doc = LyricDoc {
         source: source.to_string(),
         format: "lrc".to_string(),
         offset_ms,
         lines,
-    }
+    };
+    doc.apply_offset();
+
+    doc
 }
 
 fn parse_timestamp(value: &str) -> Option<i64> {
@@ -301,15 +336,59 @@ mod tests {
 
     #[test]
     fn parses_basic_lrc() {
-        let doc = parse_lrc(
-            "[ti:Test]\n[offset:100]\n[00:01.50]Hello\n[00:03.000]World\n",
-            "test",
-        );
-        assert_eq!(doc.offset_ms, 100);
+        let doc = parse_lrc("[ti:Test]\n[00:01.50]Hello\n[00:03.000]World\n", "test");
         assert_eq!(doc.lines.len(), 2);
         assert_eq!(doc.lines[0].start_ms, 1500);
         assert_eq!(doc.lines[0].text, "Hello");
         assert_eq!(doc.lines[0].end_ms, Some(3000));
+    }
+
+    #[test]
+    fn a_positive_offset_delays_every_line() {
+        let doc = parse_lrc("[offset:500]\n[00:01.00]Hello\n[00:03.00]World\n", "test");
+
+        // Shifted by 500ms and consumed, so nothing downstream has to know.
+        assert_eq!(doc.offset_ms, 0);
+        assert_eq!(doc.lines[0].start_ms, 1500);
+        assert_eq!(doc.lines[0].end_ms, Some(3500));
+        assert_eq!(doc.lines[1].start_ms, 3500);
+    }
+
+    #[test]
+    fn a_negative_offset_advances_every_line() {
+        let doc = parse_lrc("[offset:-500]\n[00:01.00]Hello\n", "test");
+
+        assert_eq!(doc.offset_ms, 0);
+        assert_eq!(doc.lines[0].start_ms, 500);
+    }
+
+    #[test]
+    fn an_offset_cannot_pull_a_line_before_the_track_start() {
+        let doc = parse_lrc("[offset:-5000]\n[00:01.00]Hello\n[00:03.00]World\n", "test");
+
+        assert_eq!(doc.lines[0].start_ms, 0);
+        assert_eq!(doc.lines[1].start_ms, 0);
+    }
+
+    #[test]
+    fn an_offset_shifts_word_timestamps_too() {
+        let doc = parse_lrc(
+            "[offset:250]\n[00:01.00]<00:01.00>Hel<00:01.50>lo\n",
+            "test",
+        );
+
+        assert_eq!(doc.lines[0].words[0].start_ms, 1250);
+        assert_eq!(doc.lines[0].words[1].start_ms, 1750);
+    }
+
+    #[test]
+    fn applying_an_already_consumed_offset_changes_nothing() {
+        let mut doc = parse_lrc("[offset:500]\n[00:01.00]Hello\n", "test");
+        let before = doc.lines[0].start_ms;
+
+        doc.apply_offset();
+
+        assert_eq!(doc.lines[0].start_ms, before);
     }
 
     #[test]

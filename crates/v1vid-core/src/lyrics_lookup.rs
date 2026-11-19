@@ -150,7 +150,12 @@ fn fetch_online(db: &Db, path: &str) -> Option<LyricDoc> {
 
 fn read_online_cache(path: &str) -> Option<LyricDoc> {
     let text = std::fs::read_to_string(cache_file(path)).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut doc: LyricDoc = serde_json::from_str(&text).ok()?;
+    // Entries written before the offset was folded into the timestamps still
+    // carry it in the document; normalising on read keeps them correct without
+    // a cache format change.
+    doc.apply_offset();
+    Some(doc)
 }
 
 fn cache_file(path: &str) -> PathBuf {

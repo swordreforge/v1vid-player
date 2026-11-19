@@ -236,6 +236,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.lyrics_browse -= lines * state.scroll_sign();
             state.lyrics_browse_at = Some(Instant::now());
         }
+        Message::LyricSeek(index) => state.seek_to_lyric(index),
+        Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),
         Message::SearchChanged(query) => state.query = query,
         Message::Search => {

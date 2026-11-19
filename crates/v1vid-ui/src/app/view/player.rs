@@ -110,15 +110,35 @@ impl App {
                         line.text.clone()
                     };
 
-                    container(
-                        text(label)
-                            .size(self.px(size))
-                            .color(color)
-                            .width(Length::Fill)
-                            .align_x(Alignment::Center),
+                    let hovered = self.lyric_hover == Some(index);
+
+                    // A faint accent wash on hover is the only affordance a
+                    // lyric line needs: it says "this seeks" without turning a
+                    // line of lyrics into a button.
+                    let row_style = move |_: &iced::Theme| iced::widget::container::Style {
+                        background: hovered
+                            .then_some(iced::Background::Color(Color { a: 0.10, ..accent })),
+                        border: iced::Border {
+                            radius: 6.0.into(),
+                            ..iced::Border::default()
+                        },
+                        ..iced::widget::container::Style::default()
+                    };
+
+                    iced::widget::mouse_area(
+                        container(
+                            text(label)
+                                .size(self.px(size))
+                                .color(color)
+                                .width(Length::Fill)
+                                .align_x(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([LYRIC_ROW_PADDING, 0.0])
+                        .style(row_style),
                     )
-                    .width(Length::Fill)
-                    .padding([LYRIC_ROW_PADDING, 0.0])
+                    .on_press(Message::LyricSeek(index))
+                    .on_enter(Message::LyricHover(Some(index)))
                     .into()
                 };
 
@@ -154,6 +174,11 @@ impl App {
                     .height(Length::Fill),
                 )
                 .on_scroll(Message::LyricsWheel)
+                // Clearing the highlight belongs to the whole panel, not to the
+                // row: a per-row exit fires alongside the next row's enter, and
+                // whichever lands last wins, which flickers while the pointer
+                // sweeps down the lines.
+                .on_exit(Message::LyricHover(None))
                 .into()
             }
             _ => container(

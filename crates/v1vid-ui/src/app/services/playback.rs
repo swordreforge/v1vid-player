@@ -144,6 +144,33 @@ impl App {
         self.poll()
     }
 
+    /// Jumps to the start of a lyric line.
+    ///
+    /// Clears the wheel-browse offset so the panel snaps back to following
+    /// playback: without that the click would seek the audio and leave the view
+    /// parked at the browsed position, which reads as the click having done
+    /// nothing.
+    pub(crate) fn seek_to_lyric(&mut self, index: usize) {
+        let Some(line) = self.lyrics.as_ref().and_then(|doc| doc.lines.get(index)) else {
+            return;
+        };
+        if self.player.duration_ms == 0 {
+            return;
+        }
+
+        let Some(target) = lyric_seek_target(line.start_ms, self.player.duration_ms) else {
+            return;
+        };
+
+        if let Err(error) = api::player_seek(target) {
+            self.status = format!("seek: {error}");
+        }
+
+        self.lyrics_browse = 0.0;
+        self.lyrics_browse_at = None;
+        self.poll();
+    }
+
     pub(crate) fn display_position(&self) -> f32 {
         if self.seeking {
             self.seek_position
@@ -163,5 +190,38 @@ impl App {
             self.status = format!("pause: {error}");
         }
         self.poll()
+    }
+}
+
+/// Seek position for clicking a lyric line, or `None` when it must not seek.
+///
+/// A negative stamp (which a malformed LRC can produce) clamps to the start
+/// rather than wrapping, and a stamp past the track clamps to the end. The
+/// unknown duration is rejected here instead of being passed on as 0, which
+/// would silently rewind the track to the beginning.
+fn lyric_seek_target(start_ms: i64, duration_ms: u64) -> Option<u64> {
+    if duration_ms == 0 {
+        return None;
+    }
+
+    let target = start_ms.max(0) as u64;
+
+    Some(target.min(duration_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lyric_seek_target_stays_inside_the_track() {
+        assert_eq!(lyric_seek_target(12_000, 200_000), Some(12_000));
+        assert_eq!(lyric_seek_target(-500, 200_000), Some(0));
+        assert_eq!(lyric_seek_target(300_000, 200_000), Some(200_000));
+    }
+
+    #[test]
+    fn the_unknown_duration_does_not_seek() {
+        assert_eq!(lyric_seek_target(12_000, 0), None);
     }
 }

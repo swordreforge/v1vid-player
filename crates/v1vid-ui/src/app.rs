@@ -200,6 +200,7 @@ impl Default for App {
             device_refreshing: false,
             scan_generation: None,
             scan_polled_at: None,
+            scan_running: false,
             daemon_online: false,
             window_mode: prefs::load_window_mode(),
             dac: None,
@@ -209,6 +210,7 @@ impl Default for App {
             window_width: 1100.0,
             lyrics_browse: 0.0,
             lyrics_browse_at: None,
+            lyric_hover: None,
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
@@ -286,6 +288,10 @@ pub struct App {
     /// Scan generation seen by the last poll; `None` before the first one.
     scan_generation: Option<u64>,
     scan_polled_at: Option<Instant>,
+    /// A scan is running, as of the last daemon answer. Drives the toolbar
+    /// button, so it is cleared when the poll stops hearing back rather than
+    /// leaving the button stuck on "扫描中".
+    scan_running: bool,
     /// Whether the last daemon call succeeded; the status line only changes on a
     /// transition, so progress messages are not overwritten every tick.
     daemon_online: bool,
@@ -298,6 +304,8 @@ pub struct App {
     window_width: f32,
     lyrics_browse: f32,
     lyrics_browse_at: Option<Instant>,
+    /// Lyric row under the pointer, so it can show that it is clickable.
+    lyric_hover: Option<usize>,
     wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,

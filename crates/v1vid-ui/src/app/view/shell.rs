@@ -33,6 +33,22 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         .padding(8)
         .style(crate::glass::glass(accent, muted, 6.0));
 
+    // The daemon makes a repeat scan a no-op, but disabling the button while
+    // one runs says so instead of leaving a click with no visible effect.
+    let scan_label = if state.scan_running {
+        "扫描中…"
+    } else {
+        "刷新曲库"
+    };
+    let scan_button = button(text(scan_label).size(state.px(typography::SUBTITLE)))
+        .padding(8)
+        .style(crate::glass::glass(accent, muted, 6.0));
+    let scan_button = if state.scan_running {
+        scan_button
+    } else {
+        scan_button.on_press(Message::Scan)
+    };
+
     let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
         button(text("清除筛选").size(state.px(typography::BODY)))
             .on_press(Message::ClearSearch)
@@ -93,6 +109,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             muted,
             state.text_scale,
         ))
+        .push(scan_button)
         .push(search_button);
 
     if let Some(clear_filter) = clear_filter {

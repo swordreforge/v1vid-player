@@ -32,6 +32,7 @@ impl App {
                     self.seek_position = 0.0;
                     self.lyrics_browse = 0.0;
                     self.lyrics_browse_at = None;
+                    self.lyric_hover = None;
                 }
 
                 let track_changed = path != self.lyrics_for;

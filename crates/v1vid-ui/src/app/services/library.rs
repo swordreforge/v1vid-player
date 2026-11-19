@@ -55,6 +55,9 @@ impl App {
                 } else {
                     self.status = "扫描中…".into();
                 }
+                // A scan already running comes back as `running = true`, so the
+                // button reflects the daemon's answer rather than the click.
+                self.scan_running = status.running;
                 self.scan_polled_at = None;
             }
             Err(error) => self.status = format!("scan failed: {error}"),
@@ -73,10 +76,14 @@ impl App {
         self.scan_polled_at = Some(Instant::now());
 
         let Ok(status) = api::library_scan_status() else {
+            // The daemon stopped answering; leaving the flag set would strand
+            // the button on "扫描中" until the next successful start.
+            self.scan_running = false;
             return Task::none();
         };
         let finished = scan_finished(self.scan_generation, &status);
         self.scan_generation = Some(status.generation);
+        self.scan_running = status.running;
 
         if finished {
             self.status = match (&status.last_error, &status.last) {
