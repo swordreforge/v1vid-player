@@ -1,9 +1,9 @@
 # v1vid 进度追踪
 
-最后更新：2026-11-15
+最后更新：2026-11-22
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、WavPack、Monkey's Audio（APE）、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 当前 HEAD：`0943edd`（扫描后台化；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
@@ -36,6 +36,9 @@ crates/
 - `iced_exwlshell 0.21.4`（不要用 `iced_layershell 0.19.1`，其 `iced_exdevtools` 与新版 `winit-core` 不兼容）
 - `image 0.25`（UI：封面墙缩略图、毛玻璃底图、取色）
 - `symphonia 0.6`
+- `oxideav-wavpack 0.0.5`（纯 Rust WavPack 解码；本库只用块层：头部扫描建索引 + 逐块解码；`rust-version` 1.95，实际 MSRV 由它决定）
+- `oxideav-ape 0.0.5`（纯 Rust Monkey's Audio 解码；MIT，`default-features = false` 关掉 oxideav 框架注册）
+- `memmap2 0.9.12`（`.wv`/`.ape` 只读整文件映射）
 - `rusty-opus 1.0.2`（纯 Rust Opus 解码）
 - `fdk-aac-rs 0.1`（纯 Rust FDK-AAC 移植；AAC-LC/HE-AAC/xHE-AAC，需遵守上游许可证/专利条款）
 - `rubato 0.16.2`（流式 sinc 重采样）
@@ -53,7 +56,7 @@ crates/
 ### 3.1 曲库与标签
 
 - 默认曲库：`~/音乐`；如果 `config.json` 显式写了 `music_roots`，以配置为准
-- 扫描：按扩展名识别 mp3/flac/m4a/mp4/aac/ogg/oga/opus/dsf/wav/aif/aiff
+- 扫描：按扩展名识别 mp3/flac/m4a/mp4/aac/ogg/oga/opus/dsf/wv/ape/wav/aif/aiff
 - SQLite 曲库：路径唯一，重复扫描 upsert；按艺术家/专辑/碟号/音轨号/标题排序
 - 搜索：标题/艺术家/专辑的 `LIKE` 查询
 - ID3/标签通过 lofty：
@@ -102,9 +105,9 @@ crates/
 - 清理范围严格限制在“本次实际遍历且根目录存在”的路径下；根目录缺失（移动盘未挂载）时跳过，不会误删整盘记录
 - MP3 标签容错：部分 ID3v2.4 文件带非法 UTF-16 帧（奇数长度），`lofty::read_from_path` 会整体报 `TextDecode` 失败；现在先退回 `ParseOptions::read_tags(false)` 只读音频属性，再用 `id3` 单独读标签补回标题/艺术家/专辑等
 - 实测该修复把音乐库从 12 首恢复到 383/384 首，扫描错误从 373 降到 0
-- WavPack（`.wv`）不支持：Symphonia 无解码器，扫描白名单也不含 `wv`；需要先用 `ffmpeg -i in.wv -c:a flac out.flac` 转换
+- WavPack/APE 曾不在扫描白名单里，`.wv`/`.ape` 根本不会进库；现在两者都已接入扫描与播放，见 3.5
 
-### 3.5 Opus、AAC 与 DSF/DSD
+### 3.5 Opus、AAC、DSF/DSD、WavPack 与 APE
 
 - AAC/M4A：Symphonia 做 MP4 demux，`fdk-aac-rs` 解码；支持 AAC-LC / HE-AAC / xHE-AAC/USAC（`mp4a.40.42`），seek 后重建解码器
 - AAC 输出采样率/声道以 FDK `stream_info` 为准；MP4 容器里的声道数偶有占位值（例如 32），不能直接使用
@@ -121,6 +124,19 @@ crates/
   - native 是独占模式：无 PCM 混音、无交叉淡化、软件音量不生效
   - native 激活时 UI 额外显示「DSD 硬件音量」滑条，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时显示不可用，改用 DAC 旋钮
   - 硬件音量 0 会关闭 mixer 的 playback switch（真正 mute）；若 card 没有 pswitch，则只能到最小 dB（MAGIVANT 为 −63.5 dB）
+- WavPack（`.wv`）：`oxideav-wavpack` 只暴露整文件 API，对 1.9 GB 单文件专辑不适用，因此只用了它的块层
+  - 打开时扫描 32 字节块头（`ck_size` 决定跳转长度），11,373 个块约 6.5 ms，得到「块字节区间 → 起始采样」索引；尾部 APEv2 标签在扫描前按 `wvpk` 魔数截断
+  - 解码按块进行（48,000 采样/块）：`parse_block` → `decode_samples`，i32 按 `effective_bit_depth()` 缩放成 f32；内存不随文件增长
+  - seek 二分定位到块，再丢弃块内前置采样，采样级精确
+  - 实测（debug，单核）：`ffmpeg` 对比前 20 s（7.68M 采样）与 600 s 处 seek 逐采样差 0；解码吞吐约 6.7× 实时
+  - 混合模式只解 `.wv` 本体（有损但不失败），`.wvc` 修正文件不读；WavPack 里的 DSD 负载（子块 `0x0e`）直接报错，不当 PCM 放
+  - 全线均为 f32 → 单文件 24/192 专辑仍走固定 48 kHz 管线（rubato 重采样），bit-perfect/采样率跟随仍未做
+- Monkey's Audio（`.ape`）：`oxideav-ape` 是整文件解码模型，因此映射整个文件（本机最大 50 MB），逐帧解码
+  - 一帧最多 294,912 采样（44.1 kHz 约 6.7 s），seek 落到帧边界后再丢弃帧内前置采样，代价是解一帧（约 0.5 s）
+  - v3.99 文件会写出远超真实帧数的 seek 表，解码器按条目校验时报 `seek table entry outside frame payload`；打开时把 seek 表截断到 `total_frames` 即恢复
+  - 实测：4 个 APE 文件全曲与 `ffmpeg` f32le 对比差 0；60 s 处 seek 后 2.6 s 内逐采样差 0
+  - 标签/封面/时长仍走 lofty（`codec` 显示 `Ape` / `WavPack`），扫描 1149 个文件 0 错误
+- 放弃 `ape-decoder 0.3.2`：`unprepare.rs` 里 `y / 2` 与 C 版的算术右移不等价，且带硬性 16-bit 溢出判断；本地打补丁后仍卡在 range coder 越界，改用 `oxideav-ape`
 
 ### 3.6 Gapless 与交叉淡化
 
@@ -331,9 +347,9 @@ cargo test -p v1vid-ui
 cargo build
 ```
 
-当前结果（2026-11-14）：
+当前结果（2026-11-22）：
 
-- `cargo test -p v1vid-core`：56 个测试通过
+- `cargo test -p v1vid-core`：83 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - 交叉淡化混合、队列前进/循环/跳转
   - 默认曲库为 `~/音乐`、同目录封面/通用图片回退、失效记录清理与根目录边界
@@ -345,11 +361,11 @@ cargo build
   - crossfeed off/weak/strong 与低通混合
   - 歌单：同曲只存一次（append / set_items）、缺文件保持位置、删除歌单只删自身条目、`我的喜欢` 只播种一次且删除后不复活、旧表重建、append 返回值
   - 专辑分组与单曲专辑保留
-- `cargo test -p v1vid-ui`：9 个测试通过
+- `cargo test -p v1vid-ui`：34 个测试通过
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
-- 本次文档更新只重跑了上面两组测试（core 56 / ui 9，均通过）；fmt/clippy/build 的结果沿用最近一次开发记录，改动后应重跑
+- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 83 / ui 34）、`cargo build`，全部通过
 
 手工验证：
 
@@ -359,6 +375,8 @@ cargo build
 - 内嵌封面 MP3：提取到缓存并在 UI 显示；同目录封面回退也验证通过
 - Opus：实际 `.opus` 文件扫描、播放、seek（120s）正常
 - xHE-AAC：实际 `mp4a.40.42` M4A（exhale 编码）通过 Symphonia MP4 demux + `fdk-aac-rs` 解码播放正常；AAC-LC/HE-AAC 走同一 FDK 路径
+- WavPack：实际 1.9 GB / 24-bit / 192 kHz 整轨专辑被扫描入库（`codec=WavPack`、时长 47:22），隔离守护进程播放、`ctl seek 1200000` 即时跳转并继续播放；解码输出与 `ffmpeg` f32le 逐采样一致（前 20 s 与 600 s 处 seek 各 0 差异），块内非对齐 seek（600.001 s）同样 0 差异
+- APE：4 个实际 `.ape`（含 v3.99 seek 表异常的那个）扫描、播放、seek 正常；整曲与 `ffmpeg` f32le 逐采样 0 差异，60 s 处 seek 后 2.6 s 内 0 差异；扫描 1149 个文件 0 错误
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
 - native DSD 硬件音量：DSD 激活时状态返回 `native_dsd=true` / `hardware_volume=0.299`，UI 显示独立滑条；`ctl hwvolume 0.35` 将 ALSA `PCM` 从 30% 改到 35%，再恢复 30% 验证通过；`ctl hwvolume 0` 将 `PCM` 置 0% 并显示 `[off]`，确认是 switch mute 而非仅最小音量
@@ -400,7 +418,10 @@ cargo build
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 歌词本地只有 LRC / 内嵌标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗/AMLL TTML；逐字 `yrc` 已能取到但暂未渲染
-- Opus/DSF/AAC（含 xHE-AAC）已原生支持；APE/WMA/WavPack（`.wv`）未支持，WavPack 需先用 ffmpeg 转 FLAC
+- WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（混合模式按有损解），WavPack 内 DSD 负载直接报错
+- `.wv`/`.ape` 与其他格式一样先转 f32 再固定重采样到 48 kHz：24/192 的 WavPack 专辑、44.1 kHz 的 APE 都被 rubato 重采样，尚未做采样率跟随或 bit-perfect 直通
+- 声道仍按「前两声道」处理：>2 声道的 WavPack 组只解第一个成员（FL/FR），APE 也只取前两个声道，没有下混
+- CUE 未支持：单文件整轨 + `.cue`（本机 1 个 WavPack 专辑、3 个 cue）目前作为一整条曲目播放，没有虚拟分轨、分轨时长和分轨 seek
 - MP3 标签容错只在 `lofty` 整体失败时启用；若只是单个字段解码失败但 `lofty` 仍返回成功，该字段会按 lofty 的结果处理
 - AAC 解码使用 `fdk-aac-rs`（FDK-AAC 纯 Rust 移植），需遵守其上游许可证/专利条款
 - DSD 是转 PCM 播放或可选 native；native 依赖 PipeWire/WirePlumber `PortConfig` passthrough 和 `pactl`/`pw-cli`/`pw-link`
@@ -425,6 +446,7 @@ cargo build
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
 6. 系统集成：MPRIS、媒体键、托盘菜单完善
 7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
+8. 高清格式：CUE 虚拟分轨（`.cue` + 整轨 `.wv`/`.flac`）、采样率跟随/bit-perfect 输出（替代固定 48 kHz）、DFF/DSDIFF、WMA/MPC/TTA/TAK
 
 ## 8. 变更记录
 
@@ -484,3 +506,5 @@ cargo build
 | 2026-11-15 | 无曲目底色跟随桌面：新增 `system_theme`，依次读 `~/.cache/nyxuri/palette.toml`（Material You）与 `~/.config/niri/colors.kdl`；兜底链为当前封面 → `ui.json.last_palette` → 桌面色板 → 内置深色，启动时解析一次；设置页显示当前来源 |
 | 2026-11-15 | 封面模糊可开关：`ui.json.frost`，默认开；关闭后不绘制模糊封面底图，只留半透明底色，壁纸直接透出 |
 | 2026-11-17 | 封面句柄复用：调色板结果直接给出 `iced::widget::image::Handle`，墙/播放页/专辑页每帧改为克隆已缓存的句柄（重建 32.7ns → 克隆 7.9ns），不再每帧重算路径哈希 |
+| 2026-11-22 | WavPack（`.wv`）原生解码：`oxideav-wavpack` 块层 + 头部扫描索引，采样级 seek，与 `ffmpeg` 逐采样一致；`.wv` 进扫描白名单 |
+| 2026-11-22 | Monkey's Audio（`.ape`）原生解码：`oxideav-ape` + memmap 整文件逐帧解码，v3.99 seek 表截断修复；4 个文件全曲与 `ffmpeg` 差 0 |

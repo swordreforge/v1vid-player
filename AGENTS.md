@@ -30,6 +30,14 @@ The workspace has three crates:
   CPUs on first run. Native DSD is a separate exclusive path that bypasses software DSP.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
+- **Decode routing**: `player/decode.rs` dispatches by extension before Symphonia:
+  `.dsf` → `dsd.rs` (DSF parser + FIR → 176.4 kHz), `.wv` → `wavpack.rs`
+  (`oxideav-wavpack` block layer: block headers scanned once at open into a
+  sample-accurate index, then per-block decode), `.ape` → `ape.rs` (`oxideav-ape`
+  whole-file decode over a `mmap`, frame-at-a-time, seek via frame boundary + skip).
+  Both new readers return interleaved f32 at the file's native rate and are converted
+  by the shared `resample_decoded` / `to_stereo` path, so >2 channels keep only FL/FR
+  as before. `.wvc` correction files are ignored and DSD-in-WavPack is rejected.
 - **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching

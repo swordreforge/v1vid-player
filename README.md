@@ -20,8 +20,10 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Audio output**: `pipewire` 0.10 directly, f32 stereo at 48 kHz.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); AAC-LC/HE-AAC/xHE-AAC via `fdk-aac-rs` (MP4 demux by
-  Symphonia); native DSF/DSD64/128/256 via a multi-stage FIR PCM converter. APE and
-  WMA remain later work.
+  Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
+  decode, `.wvc` correction files ignored, DSD payloads rejected); Monkey's Audio
+  via `oxideav-ape` (whole-file mmap + frame decode, bit-exact against the reference);
+  native DSF/DSD64/128/256 via a multi-stage FIR PCM converter. WMA remains later work.
 - **DSD output**: `dsd_mode = auto|pcm|native` (default `auto`). `auto` tries native
   PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
   switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
@@ -44,7 +46,8 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 cargo build
 ```
 
-System requirements: Rust 1.88+, PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
+System requirements: Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape` set the floor; the
+workspace manifest still declares 1.88), PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
 also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`); the font
 picker lists installed families through fontconfig (`fc-list`).
@@ -179,6 +182,16 @@ State and config:
   playback state also syncs the wall/queue selection.
 - DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
+- WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
+  24-bit/192 kHz album indexes in milliseconds), then each audio block is decoded on
+  demand, so memory stays flat and seek is sample-accurate. Output is bit-exact
+  against `ffmpeg` on the album in this library, including mid-block seeks. Hybrid
+  `.wvc` correction files are not read; DSD-in-WavPack is refused with an error.
+- Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
+  frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
+  boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
+  here, including the v3.99 file whose seek table needs clamping to the real frame
+  count. Tags and covers come from lofty like every other container.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
   `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
@@ -353,7 +366,9 @@ State and config:
 - AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream
   license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
   (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
-- APE/WMA and CUE virtual tracks.
+- WMA decoding, CUE virtual tracks, and rate-following (bit-perfect) output: everything
+  still runs through the fixed 48 kHz f32 pipeline, so 24/192 WavPack and 44.1 kHz APE
+  are resampled rather than passed through untouched.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.
