@@ -13,10 +13,12 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
 use crate::aac::AacDecoder;
+use crate::ape::ApeReader;
 use crate::dsd::DsfReader;
 use crate::error::{Error, Result};
 use crate::loudness::{EbuR128, LoudnessAnalysis};
 use crate::resample::StreamResampler;
+use crate::wavpack::WavpackReader;
 
 use super::SAMPLE_RATE;
 
@@ -35,6 +37,8 @@ pub(super) enum Reader {
         resampler: Option<StreamResampler>,
     },
     Dsf(Box<DsfReader>, Option<StreamResampler>),
+    Wavpack(Box<WavpackReader>, Option<StreamResampler>),
+    Ape(Box<ApeReader>, Option<StreamResampler>),
 }
 
 pub(super) enum Decoder {
@@ -48,12 +52,16 @@ pub(super) enum Decoder {
 
 impl Reader {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        if path
+        let extension = path
             .extension()
             .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
-        {
-            return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), None));
+            .map(|value| value.to_ascii_lowercase());
+
+        match extension.as_deref() {
+            Some("dsf") => return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), None)),
+            Some("wv") => return Ok(Self::Wavpack(Box::new(WavpackReader::open(path)?), None)),
+            Some("ape") => return Ok(Self::Ape(Box::new(ApeReader::open(path)?), None)),
+            _ => {}
         }
 
         let file = std::fs::File::open(path)?;
@@ -166,12 +174,47 @@ impl Reader {
                     )
                 }))
             }
+            Self::Wavpack(reader, resampler) => {
+                let rate = reader.sample_rate();
+                let channels = reader.channels();
+
+                Ok(reader.next_pcm()?.map(|samples| {
+                    resample_decoded(
+                        DecodedAudio {
+                            samples,
+                            rate,
+                            channels,
+                            mono: channels == 1,
+                        },
+                        resampler,
+                    )
+                }))
+            }
+            Self::Ape(reader, resampler) => {
+                let rate = reader.sample_rate();
+                let channels = reader.channels();
+
+                Ok(reader.next_pcm()?.map(|samples| {
+                    resample_decoded(
+                        DecodedAudio {
+                            samples,
+                            rate,
+                            channels,
+                            mono: channels == 1,
+                        },
+                        resampler,
+                    )
+                }))
+            }
         }
     }
 
     pub(super) fn finish_audio(&mut self) -> Vec<f32> {
         match self {
-            Self::Symphonia { resampler, .. } | Self::Dsf(_, resampler) => resampler
+            Self::Symphonia { resampler, .. }
+            | Self::Dsf(_, resampler)
+            | Self::Wavpack(_, resampler)
+            | Self::Ape(_, resampler) => resampler
                 .take()
                 .map(|mut resampler| resampler.finish())
                 .unwrap_or_default(),
@@ -200,6 +243,16 @@ impl Reader {
                 decoder.reset()
             }
             Self::Dsf(reader, resampler) => {
+                reader.seek(position_ms)?;
+                *resampler = None;
+                Ok(())
+            }
+            Self::Wavpack(reader, resampler) => {
+                reader.seek(position_ms)?;
+                *resampler = None;
+                Ok(())
+            }
+            Self::Ape(reader, resampler) => {
                 reader.seek(position_ms)?;
                 *resampler = None;
                 Ok(())

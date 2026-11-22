@@ -3583,6 +3583,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-ape"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aef80c61f11680a0381b05fea01df41088f31b7c6d490408e729e5092ce91c91"
+
+[[package]]
+name = "oxideav-core"
+version = "0.1.41"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3be7e0bb531e2acacae221b386a6a2892a5dce4ef1ce6b58e48888c568e9139f"
+dependencies = [
+ "bytemuck",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxideav-wavpack"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff032a975588a0e09ca9b07ba08e6d46942cffdb1f8a617f583aefe3a6c624cb"
+dependencies = [
+ "oxideav-core",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5489,7 +5515,10 @@ dependencies = [
  "id3",
  "libc",
  "lofty",
+ "memmap2",
  "nusb",
+ "oxideav-ape",
+ "oxideav-wavpack",
  "pipewire",
  "rtrb",
  "rubato",

@@ -1,5 +1,6 @@
 pub mod aac;
 pub mod analysis;
+pub mod ape;
 pub mod api;
 pub mod config;
 pub mod crossfeed;
@@ -15,6 +16,7 @@ pub mod loudness;
 pub mod lyrics;
 pub mod lyrics_lookup;
 pub mod meting;
+mod mmap;
 pub mod model;
 pub mod online_lyrics;
 pub mod output;
@@ -24,5 +26,6 @@ pub mod replaygain;
 pub mod resample;
 pub mod scan;
 pub mod supervisor;
+pub mod wavpack;
 
 pub use error::{Error, Result};

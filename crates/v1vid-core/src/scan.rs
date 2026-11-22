@@ -56,6 +56,8 @@ pub fn is_audio(path: &Path) -> bool {
             | Some("oga")
             | Some("opus")
             | Some("dsf")
+            | Some("wv")
+            | Some("ape")
             | Some("wav")
             | Some("aif")
             | Some("aiff")
