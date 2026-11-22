@@ -265,6 +265,7 @@ crates/
   - DAC 移除后状态变 paused 并提示「输出设备已断开」；节点恢复后提示变为「首选输出已恢复…（按播放继续）」，状态仍为 paused；手动 `resume` 后 `sink-input` 回到 LETECIEL
   - `ctl output preferred off` 后不再认领，外部默认切换保持
   - 认领互抢回归（单测，`claim_step`）：启动丢了一次认领后默认始终缺失 → 后续每拍 `Blocked`，不再每秒 claim；认领被别的策略改回 → 一直 `Blocked`，直到那个默认消失才允许再试一次；别人给的可用默认 → 跟随
+  - 实测（用户环境，Sunshine 串流期间切换输出、再手动切回后重启 daemon）：不再每秒刷 `preferred output claimed`，而是最多一次认领 + 一次「没保持住」记录，之后安静，爆音消失
 - 限制：切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned；恢复不自动续播；native DSD 播放中不会立即迁移 DSD link
 
 ### 3.12 主窗口设置页
