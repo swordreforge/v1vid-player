@@ -84,7 +84,9 @@ The workspace has three crates:
 ## Common Workflows
 
 ```bash
-cargo build
+cargo build                      # debug
+cargo build --release            # nightly: profile.release uses panic-immediate-abort
+                                 # stable: CARGO_PROFILE_RELEASE_PANIC=abort (or edit the manifest)
 cargo test -p v1vid-core
 cargo test -p v1vid-ui
 cargo fmt --all --check

@@ -43,11 +43,17 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 ## Build
 
 ```bash
-cargo build
+cargo build            # debug
+cargo build --release  # release binary, needs nightly
 ```
 
-System requirements: Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape` set the floor; the
-workspace manifest still declares 1.88), PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
+Toolchain: the workspace manifest declares `cargo-features = ["panic-immediate-abort"]`
+and `panic = "immediate-abort"` in `[profile.release]`, a binary-size choice that only
+nightly accepts. On a stable toolchain delete those two declarations and use
+`panic = "abort"`, or build once with `CARGO_PROFILE_RELEASE_PANIC=abort`. The codec
+crates also require Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape`).
+
+System requirements: PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
 also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`); the font
 picker lists installed families through fontconfig (`fc-list`).

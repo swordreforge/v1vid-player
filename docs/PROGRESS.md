@@ -294,6 +294,9 @@ crates/
 
 ```bash
 cargo build
+cargo build --release      # 需要 nightly（profile.release 用 panic-immediate-abort 压体积）
+                           # stable 上：删掉根 Cargo.toml 的 cargo-features 与 immediate-abort 改 abort，
+                           # 或单次用 CARGO_PROFILE_RELEASE_PANIC=abort cargo build --release
 
 ./target/debug/v1vid daemon
 ./target/debug/v1vid ctl scan
@@ -414,6 +417,7 @@ cargo build
 - 墙每帧从完整曲目列表重新分组和 pack（只实例化可见的环绕副本），超大曲库没有虚拟化/缓存布局
 - 搜索在 UI 侧对已加载的完整列表做大小写不敏感过滤；DB 另有 `library.search`（`LIKE`），但 UI 未调用；没有 FTS5 / 拼音
 - 歌单：UI 只提供新建/删除/打开/播放/移除条目；`playlist.rename` 虽在 IPC 中可用但 UI 未接，条目不能拖动排序，删除歌单无确认弹窗
+- 构建工具链是 nightly：根 `Cargo.toml` 用 `cargo-features` 开启 `panic = "immediate-abort"` 压体积，stable 上需按 README「Build」改成 `abort`；依赖侧 MSRV 1.95（`oxideav-wavpack`/`oxideav-ape`），工作区清单仍写 1.88
 - PCM 重采样已换 rubato；DSD→PCM 路径的最后一级仍是线性 176.4→48k
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
