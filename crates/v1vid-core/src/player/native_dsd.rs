@@ -106,7 +106,7 @@ pub(super) fn play_native_dsd(
         return Ok(None);
     }
 
-    let path = Path::new(&track.path);
+    let path = Path::new(track.media());
     let header = match DsfHeader::read(path) {
         Ok(header) => header,
         Err(error) => {

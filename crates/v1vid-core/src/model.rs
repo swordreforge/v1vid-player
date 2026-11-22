@@ -53,6 +53,33 @@ pub struct Track {
     pub album_lufs: Option<f32>,
     #[serde(default)]
     pub album_lufs_peak: Option<f32>,
+    /// Audio file that holds the samples. `None` for ordinary files; a CUE
+    /// virtual track keeps the whole-file path here while `path` carries the
+    /// `#cueN` fragment that makes the row unique.
+    #[serde(default)]
+    pub media_path: Option<String>,
+    /// Start of this track inside [`Self::media`], for CUE virtual tracks.
+    #[serde(default)]
+    pub cue_start_ms: Option<u64>,
+    /// End of this track inside [`Self::media`], for CUE virtual tracks.
+    #[serde(default)]
+    pub cue_end_ms: Option<u64>,
+}
+
+impl Track {
+    /// Filesystem path of the audio data — [`Self::path`] unless this row is a
+    /// CUE virtual track.
+    pub fn media(&self) -> &str {
+        self.media_path.as_deref().unwrap_or(&self.path)
+    }
+
+    /// Byte range of this track inside [`Self::media`], when it is a CUE span.
+    pub fn cue_span(&self) -> Option<(u64, u64)> {
+        match (self.cue_start_ms, self.cue_end_ms) {
+            (Some(start), Some(end)) if end > start => Some((start, end)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]

@@ -39,6 +39,14 @@ pub(super) enum Reader {
     Dsf(Box<DsfReader>, Option<StreamResampler>),
     Wavpack(Box<WavpackReader>, Option<StreamResampler>),
     Ape(Box<ApeReader>, Option<StreamResampler>),
+    /// One CUE span of a whole-file album: starts at `start_ms`, ends at
+    /// `end_ms`, and reports positions relative to `start_ms`.
+    Span {
+        inner: Box<Reader>,
+        start_ms: u64,
+        end_ms: u64,
+        remaining_frames: u64,
+    },
 }
 
 pub(super) enum Decoder {
@@ -135,6 +143,32 @@ impl Reader {
         })
     }
 
+    /// Opens `path`, optionally restricted to `[start_ms, end_ms)` inside it.
+    ///
+    /// A CUE virtual track is the same file with a different window, so the
+    /// wrapper seeks once at open and counts down the frames still owed.
+    /// Everything downstream (crossfade, tail hold, end of file) then sees an
+    /// ordinary stream that simply ends early.
+    pub(super) fn open_span(path: &Path, span: Option<(u64, u64)>) -> Result<Self> {
+        let inner = Self::open(path)?;
+        let Some((start_ms, end_ms)) = span.filter(|(start, end)| end > start) else {
+            return Ok(inner);
+        };
+
+        let mut reader = Self::Span {
+            inner: Box::new(inner),
+            start_ms,
+            end_ms,
+            remaining_frames: frames_for_ms(end_ms - start_ms),
+        };
+
+        if start_ms > 0 {
+            reader.seek(0)?;
+        }
+
+        Ok(reader)
+    }
+
     pub(super) fn next_audio(&mut self) -> Result<Option<DecodedAudio>> {
         match self {
             Self::Symphonia {
@@ -206,6 +240,34 @@ impl Reader {
                     )
                 }))
             }
+            Self::Span {
+                inner,
+                remaining_frames,
+                ..
+            } => {
+                if *remaining_frames == 0 {
+                    return Ok(None);
+                }
+
+                let Some(mut decoded) = inner.next_audio()? else {
+                    *remaining_frames = 0;
+                    return Ok(None);
+                };
+
+                let channels = decoded.channels.max(1);
+                let frames = decoded.samples.len() / channels;
+
+                if frames as u64 > *remaining_frames {
+                    decoded
+                        .samples
+                        .truncate(*remaining_frames as usize * channels);
+                    *remaining_frames = 0;
+                } else {
+                    *remaining_frames -= frames as u64;
+                }
+
+                Ok(Some(decoded))
+            }
         }
     }
 
@@ -218,6 +280,17 @@ impl Reader {
                 .take()
                 .map(|mut resampler| resampler.finish())
                 .unwrap_or_default(),
+            Self::Span {
+                inner,
+                remaining_frames,
+                ..
+            } => {
+                if *remaining_frames == 0 {
+                    Vec::new()
+                } else {
+                    inner.finish_audio()
+                }
+            }
         }
     }
 
@@ -255,6 +328,18 @@ impl Reader {
             Self::Ape(reader, resampler) => {
                 reader.seek(position_ms)?;
                 *resampler = None;
+                Ok(())
+            }
+            Self::Span {
+                inner,
+                start_ms,
+                end_ms,
+                remaining_frames,
+            } => {
+                let length = end_ms.saturating_sub(*start_ms);
+                let offset = position_ms.min(length);
+                inner.seek(start_ms.saturating_add(offset))?;
+                *remaining_frames = frames_for_ms(length - offset);
                 Ok(())
             }
         }
@@ -381,6 +466,11 @@ impl Decoder {
 fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
     rusty_opus::OpusDecoder::new(SAMPLE_RATE as i32, channels)
         .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
+}
+
+/// Output frames for a millisecond duration at the fixed pipeline rate.
+fn frames_for_ms(ms: u64) -> u64 {
+    ms.saturating_mul(SAMPLE_RATE as u64) / 1000
 }
 
 fn resample_decoded(

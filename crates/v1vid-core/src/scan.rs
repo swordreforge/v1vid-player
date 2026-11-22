@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,36 +165,84 @@ impl ScanJob {
     }
 }
 
+fn is_cue(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("cue"))
+}
+
 /// Scans every root. `progress` receives the running counts after each file.
+///
+/// CUE sheets need the whole directory tree classified before anything is
+/// indexed: a sheet that describes spans of a single file replaces that file's
+/// row entirely, so the scanner has to know the coverage in advance. That is
+/// why the walk is split into collect → parse cues → index audio → index spans
+/// → prune.
 pub fn scan_roots(
     roots: &[PathBuf],
     db: &Db,
     progress: &mut dyn FnMut(&ScanReport),
 ) -> Result<ScanReport> {
     let mut report = ScanReport::default();
+    let mut trees: Vec<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> = Vec::new();
 
     for root in roots {
         if !root.exists() {
             continue;
         }
 
+        let mut audio = Vec::new();
+        let mut cues = Vec::new();
         for entry in WalkDir::new(root)
             .follow_links(false)
             .into_iter()
             .filter_map(|entry| entry.ok())
         {
-            if !entry.file_type().is_file() || !is_audio(entry.path()) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path().to_path_buf();
+            if is_cue(&path) {
+                cues.push(path);
+            } else if is_audio(&path) {
+                audio.push(path);
+            }
+        }
+
+        trees.push((root.clone(), audio, cues));
+    }
+
+    // CUE sheets first: their spans claim the media files they describe.
+    let mut covered: HashSet<PathBuf> = HashSet::new();
+    let mut spans: Vec<Track> = Vec::new();
+    for (_, _, cues) in &trees {
+        for cue in cues {
+            report.scanned += 1;
+            if let Some((media, tracks)) = cue_spans(cue)?
+                && covered.insert(identity(&media))
+            {
+                spans.extend(tracks);
+            }
+            progress(&report);
+        }
+    }
+
+    // Audio files that no sheet claims.
+    for (_, audio, _) in &trees {
+        for path in audio {
+            if covered.contains(&identity(path)) {
                 continue;
             }
 
             report.scanned += 1;
 
-            match read_track(entry.path()) {
+            match read_track(path) {
                 Some(track) => match db.upsert_track(&track) {
                     Ok(_) => report.indexed += 1,
                     Err(error) => {
                         report.errors += 1;
-                        tracing::warn!("index {}: {error}", entry.path().display());
+                        tracing::warn!("index {}: {error}", path.display());
                     }
                 },
                 None => report.errors += 1,
@@ -201,19 +250,139 @@ pub fn scan_roots(
 
             progress(&report);
         }
+    }
 
-        report.removed += remove_missing(root, db)?;
+    for track in &spans {
+        match db.upsert_track(track) {
+            Ok(_) => report.indexed += 1,
+            Err(error) => {
+                report.errors += 1;
+                tracing::warn!("index {}: {error}", track.path);
+            }
+        }
+        progress(&report);
+    }
+
+    for (root, _, _) in &trees {
+        report.removed += remove_missing(root, db, &covered)?;
         progress(&report);
     }
 
     Ok(report)
 }
 
-fn remove_missing(root: &Path, db: &Db) -> Result<u64> {
+/// Expand one `.cue` sheet into the virtual tracks it describes.
+///
+/// Returns the media path plus the span rows, or `None` when the sheet does
+/// not describe spans of one file (multi-file "tracks+.cue" rips, single-track
+/// sheets, unreadable media, offsets past the end). The media file itself is
+/// then indexed normally by the caller.
+fn cue_spans(path: &Path) -> Result<Option<(PathBuf, Vec<Track>)>> {
+    let Some(sheet) = crate::cue::load(path)? else {
+        return Ok(None);
+    };
+    let Some(file) = sheet.spans() else {
+        return Ok(None);
+    };
+    let Some(media) = crate::cue::resolve_media(path, &file.name) else {
+        tracing::debug!("cue {}: media {:?} not found", path.display(), file.name);
+        return Ok(None);
+    };
+
+    // Native DSD has its own reader and seek path; a DSD sheet would need the
+    // span logic there too, so it keeps playing as one file for now.
+    if is_dsd(&media) {
+        return Ok(None);
+    }
+
+    let Some(base) = read_track(&media) else {
+        return Ok(None);
+    };
+    if base.duration_ms == 0 {
+        return Ok(None);
+    }
+
+    let Some(spans) = crate::cue::spans(file, base.duration_ms) else {
+        tracing::debug!(
+            "cue {}: offsets do not fit {} ms of media",
+            path.display(),
+            base.duration_ms
+        );
+        return Ok(None);
+    };
+
+    let media_path = media.to_string_lossy().to_string();
+    let tracks = file
+        .tracks
+        .iter()
+        .zip(&spans)
+        .enumerate()
+        .map(|(index, (track, &(start_ms, end_ms)))| Track {
+            id: 0,
+            path: format!("{media_path}#cue{}", index + 1),
+            media_path: Some(media_path.clone()),
+            cue_start_ms: Some(start_ms),
+            cue_end_ms: Some(end_ms),
+            title: track
+                .title
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| base.title.clone()),
+            artist: track
+                .performer
+                .clone()
+                .or_else(|| sheet.performer.clone())
+                .unwrap_or_else(|| base.artist.clone()),
+            album: sheet.title.clone().unwrap_or_else(|| base.album.clone()),
+            album_artist: sheet
+                .performer
+                .clone()
+                .or_else(|| base.album_artist.clone()),
+            track_no: Some(track.number),
+            year: sheet.year.or(base.year),
+            genre: sheet.genre.clone().or_else(|| base.genre.clone()),
+            duration_ms: end_ms - start_ms,
+            replaygain_track_gain: track.replaygain_gain.or(sheet.album_gain),
+            replaygain_track_peak: track.replaygain_peak.or(sheet.album_peak),
+            replaygain_album_gain: sheet.album_gain.or(base.replaygain_album_gain),
+            replaygain_album_peak: sheet.album_peak.or(base.replaygain_album_peak),
+            ..base.clone()
+        })
+        .collect();
+
+    Ok(Some((media, tracks)))
+}
+
+fn is_dsd(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
+}
+
+/// Comparison key for a media file: symlinked roots and CUE `FILE` names can
+/// spell the same file differently, so coverage is matched on the resolved
+/// path. Database rows still keep the path the walk produced.
+fn identity(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u64> {
     let mut removed = 0;
 
-    for path in db.paths_under_root(root)? {
-        if Path::new(&path).exists() {
+    for (path, media) in db.paths_under_root(root)? {
+        // A span row is alive while its media exists and still belongs to a
+        // sheet this scan accepted; deleting the sheet or repointing it must
+        // retire the old spans.
+        let alive = match media {
+            Some(media) => {
+                Path::new(&media).exists() && covered.contains(&identity(Path::new(&media)))
+            }
+            // A plain row whose file is now split by a CUE sheet gives way to
+            // the spans; this is what retires it when a sheet appears later.
+            None => Path::new(&path).exists() && !covered.contains(&identity(Path::new(&path))),
+        };
+
+        if alive {
             continue;
         }
 
@@ -348,6 +517,9 @@ pub fn read_track(path: &Path) -> Option<Track> {
         lufs_peak: None,
         album_lufs: None,
         album_lufs_peak: None,
+        media_path: None,
+        cue_start_ms: None,
+        cue_end_ms: None,
     })
 }
 
@@ -459,6 +631,9 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         lufs_peak: None,
         album_lufs: None,
         album_lufs_peak: None,
+        media_path: None,
+        cue_start_ms: None,
+        cue_end_ms: None,
     })
 }
 
@@ -546,7 +721,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(remove_missing(&directory, &db).unwrap(), 1);
+        assert_eq!(remove_missing(&directory, &db, &HashSet::new()).unwrap(), 1);
         assert!(
             db.get_track_by_path(&present.to_string_lossy())
                 .unwrap()
@@ -578,7 +753,10 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(remove_missing(&directory.join("root"), &db).unwrap(), 0);
+        assert_eq!(
+            remove_missing(&directory.join("root"), &db, &HashSet::new()).unwrap(),
+            0
+        );
         assert!(
             db.get_track_by_path(&outside.to_string_lossy())
                 .unwrap()

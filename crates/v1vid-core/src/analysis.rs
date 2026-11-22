@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -158,13 +158,23 @@ fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
         let mut blocks = Vec::new();
         let mut peak = 0.0f32;
         let mut ids = Vec::new();
+        let mut measured: HashSet<String> = HashSet::new();
 
         for track in group {
             job.set_current(&track);
 
-            match analyze_loudness_blocks(Path::new(&track.path)) {
+            // Every CUE span of one media file measures the same signal; the
+            // stored value already applies to all of them (`set_loudness`
+            // updates by media path).
+            if track.media_path.is_some() && !measured.insert(track.media().to_string()) {
+                ids.push(track.id);
+                job.finish_track(false, true, None);
+                continue;
+            }
+
+            match analyze_loudness_blocks(Path::new(track.media())) {
                 Ok(analysis) => {
-                    db.set_loudness(&track.path, analysis.lufs, analysis.peak)?;
+                    db.set_loudness(track.media(), analysis.lufs, analysis.peak)?;
                     blocks.extend_from_slice(&analysis.blocks);
                     peak = peak.max(analysis.peak);
                     ids.push(track.id);

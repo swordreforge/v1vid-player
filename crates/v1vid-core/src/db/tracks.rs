@@ -9,14 +9,15 @@ use crate::model::Track;
 
 use super::{Db, row_to_track};
 
-const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak";
+const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak, media_path, cue_start_ms, cue_end_ms";
 
 const UPSERT: &str = r#"
 INSERT INTO tracks (
     path, title, artist, album, album_artist, track_no, disc_no, year, genre,
     duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime,
-    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak,
+    media_path, cue_start_ms, cue_end_ms
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
 ON CONFLICT(path) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
@@ -37,7 +38,10 @@ ON CONFLICT(path) DO UPDATE SET
     rg_track_gain = excluded.rg_track_gain,
     rg_track_peak = excluded.rg_track_peak,
     rg_album_gain = excluded.rg_album_gain,
-    rg_album_peak = excluded.rg_album_peak
+    rg_album_peak = excluded.rg_album_peak,
+    media_path = excluded.media_path,
+    cue_start_ms = excluded.cue_start_ms,
+    cue_end_ms = excluded.cue_end_ms
 RETURNING id
 "#;
 
@@ -68,6 +72,9 @@ impl Db {
                 track.replaygain_track_peak,
                 track.replaygain_album_gain,
                 track.replaygain_album_peak,
+                track.media_path.as_deref(),
+                track.cue_start_ms.map(|value| value as i64),
+                track.cue_end_ms.map(|value| value as i64),
             ],
             |row| row.get(0),
         )?;
@@ -119,8 +126,10 @@ impl Db {
 
     pub fn set_loudness(&self, path: &str, lufs: f32, peak: f32) -> Result<()> {
         let conn = self.lock()?;
+        // A CUE virtual track stores the analysis of its whole media file, so
+        // one measurement updates every span that shares it.
         conn.execute(
-            "UPDATE tracks SET lufs = ?1, lufs_peak = ?2 WHERE path = ?3",
+            "UPDATE tracks SET lufs = ?1, lufs_peak = ?2 WHERE path = ?3 OR media_path = ?3",
             params![lufs, peak, path],
         )?;
         Ok(())
@@ -143,17 +152,36 @@ impl Db {
         Ok(removed > 0)
     }
 
-    pub fn paths_under_root(&self, root: &Path) -> Result<Vec<String>> {
+    /// Every CUE span of `media`, in disc order.
+    pub fn spans_for_media(&self, media: &str) -> Result<Vec<Track>> {
+        let conn = self.lock()?;
+        let sql =
+            format!("SELECT {TRACK_COLS} FROM tracks WHERE media_path = ?1 ORDER BY track_no, id");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([media], row_to_track)?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            tracks.push(row?);
+        }
+        Ok(tracks)
+    }
+
+    /// Every indexed row under `root`, as `(path, media_path)`. A CUE virtual
+    /// track reports the whole-file path in the second slot so the scanner can
+    /// decide whether it still exists and is still covered by a cue sheet.
+    pub fn paths_under_root(&self, root: &Path) -> Result<Vec<(String, Option<String>)>> {
         let conn = self.lock()?;
         let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
-        let mut stmt = conn.prepare("SELECT path FROM tracks")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT path, media_path FROM tracks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
 
         let mut paths = Vec::new();
         for row in rows {
-            let path = row?;
+            let (path, media) = row?;
             if path.starts_with(&prefix) {
-                paths.push(path);
+                paths.push((path, media));
             }
         }
         Ok(paths)

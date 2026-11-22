@@ -122,7 +122,8 @@ impl Db {
                     t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate,
                     t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime,
                     t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak,
-                    t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak
+                    t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak,
+                    t.media_path, t.cue_start_ms, t.cue_end_ms
              FROM playlist_items i
              LEFT JOIN tracks t ON t.path = i.path
              WHERE i.playlist_id = ?1

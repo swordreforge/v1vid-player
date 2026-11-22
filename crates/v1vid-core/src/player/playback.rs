@@ -238,7 +238,7 @@ fn play_file(
     auto: bool,
     incoming_tail: Vec<f32>,
 ) -> Result<Flow> {
-    if Path::new(&track.path)
+    if Path::new(track.media())
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
@@ -247,7 +247,7 @@ fn play_file(
         return Ok(flow);
     }
 
-    let mut reader = Reader::open(Path::new(&track.path))?;
+    let mut reader = Reader::open_span(Path::new(track.media()), track.cue_span())?;
     let fade_frames = shared.crossfade_frames();
     let duration_frames =
         ((track.duration_ms as usize).saturating_mul(SAMPLE_RATE as usize)) / 1000;

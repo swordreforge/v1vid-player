@@ -98,6 +98,13 @@ fn row_to_track_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Track> {
         album_lufs_peak: row
             .get::<_, Option<f64>>(offset + 25)?
             .map(|value| value as f32),
+        media_path: row.get(offset + 26)?,
+        cue_start_ms: row
+            .get::<_, Option<i64>>(offset + 27)?
+            .map(|value| value.max(0) as u64),
+        cue_end_ms: row
+            .get::<_, Option<i64>>(offset + 28)?
+            .map(|value| value.max(0) as u64),
     })
 }
 

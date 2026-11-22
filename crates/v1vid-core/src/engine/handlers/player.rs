@@ -15,6 +15,19 @@ impl Engine {
             "player.play" => {
                 let track = self.resolve_track(&params)?;
                 let path = track.path.clone();
+
+                // A whole-file album reached by its media path plays as its
+                // CUE spans, so `ctl play album.wv` behaves like opening the
+                // album in the wall.
+                if track.media_path.is_none() {
+                    let spans = self.db.spans_for_media(&path)?;
+                    if !spans.is_empty() {
+                        let tracks = spans.len();
+                        self.player.play_queue(spans, 0)?;
+                        return Ok(json!({ "ok": true, "path": path, "tracks": tracks }));
+                    }
+                }
+
                 self.player.load(track)?;
                 Ok(json!({ "ok": true, "path": path }))
             }
@@ -253,17 +266,30 @@ impl Engine {
         let mut tracks = Vec::with_capacity(paths.len());
 
         for path in paths {
-            if let Some(track) = self.db.get_track_by_path(path)? {
-                tracks.push(track);
-                continue;
-            }
+            let track = match self.db.get_track_by_path(path)? {
+                Some(track) => track,
+                None => {
+                    let Some(track) = scan::read_track(Path::new(path)) else {
+                        continue;
+                    };
+                    let id = self.db.upsert_track(&track)?;
+                    match self.db.get_track(id)? {
+                        Some(track) => track,
+                        None => continue,
+                    }
+                }
+            };
 
-            if let Some(track) = scan::read_track(Path::new(path)) {
-                let id = self.db.upsert_track(&track)?;
-                if let Some(track) = self.db.get_track(id)? {
-                    tracks.push(track);
+            // A bare media path expands to the spans its CUE sheet defines.
+            if track.media_path.is_none() {
+                let spans = self.db.spans_for_media(&track.path)?;
+                if !spans.is_empty() {
+                    tracks.extend(spans);
+                    continue;
                 }
             }
+
+            tracks.push(track);
         }
 
         Ok(tracks)

@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     lufs_peak    REAL,
     album_lufs   REAL,
     album_lufs_peak REAL,
+    media_path   TEXT,
+    cue_start_ms INTEGER,
+    cue_end_ms   INTEGER,
     added_at     INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -131,6 +134,27 @@ impl Db {
 
             if !exists {
                 conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {column} REAL"), [])?;
+            }
+        }
+
+        // CUE virtual tracks: one row per span of a whole-file album.
+        for (column, kind) in [
+            ("media_path", "TEXT"),
+            ("cue_start_ms", "INTEGER"),
+            ("cue_end_ms", "INTEGER"),
+        ] {
+            let exists = {
+                let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+                stmt.query_map([], |row| row.get::<_, String>(1))?
+                    .flatten()
+                    .any(|name| name == column)
+            };
+
+            if !exists {
+                conn.execute(
+                    &format!("ALTER TABLE tracks ADD COLUMN {column} {kind}"),
+                    [],
+                )?;
             }
         }
 

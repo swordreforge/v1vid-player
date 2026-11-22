@@ -85,7 +85,7 @@ impl LyricsLookup {
         }
 
         if let Some(doc) =
-            lyrics::load_for_track(Path::new(path)).or_else(|| read_online_cache(path))
+            lyrics::load_for_track(Path::new(media_of(path))).or_else(|| read_online_cache(path))
         {
             put(&self.slots, path, Slot::Found(doc.clone()));
             return Some(doc);
@@ -108,6 +108,12 @@ impl LyricsLookup {
             put(&self.slots, path, Slot::Missing(Instant::now()));
         }
     }
+}
+
+/// A CUE virtual track carries a `#cueN` fragment in its identity path; the
+/// LRC sidecar and embedded lyrics belong to the media file.
+fn media_of(path: &str) -> &str {
+    path.split("#cue").next().unwrap_or(path)
 }
 
 fn slot(slots: &Slots, path: &str) -> Option<Slot> {
