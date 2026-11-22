@@ -248,6 +248,10 @@ impl Player {
             watch.preferred_name = None;
             watch.preferred = preference;
             watch.last_claim_failure = None;
+            // An explicit choice from the user overrides whatever held the
+            // default before; the monitor gets one fresh attempt.
+            watch.claim_attempt = None;
+            watch.overridden_by = None;
         }
 
         if let Ok(mut state) = self.state.lock() {
