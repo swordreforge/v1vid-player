@@ -17,7 +17,11 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   `winit-core`). The main shell is transparent and tinted from the current cover;
   the cover wall, the frosted backdrop, the per-cover accent and the floating bars
   are drawn in-app (see `crates/v1vid-ui/src/{wall,frost,palette,glass,canvas}.rs`).
-- **Audio output**: `pipewire` 0.10 directly, f32 stereo at 48 kHz.
+- **Audio output**: `pipewire` 0.10 directly, f32 stereo. Three quality modes:
+  `fixed48` (everything resampled to 48 kHz), `follow` (the stream and the PipeWire
+  graph follow the track's own rate so nothing is resampled) and `bitperfect`
+  (`follow` plus bypassing software volume, EQ, crossfeed, ReplayGain and crossfade;
+  volume moves to the DAC's hardware mixer).
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); AAC-LC/HE-AAC/xHE-AAC via `fdk-aac-rs` (MP4 demux by
   Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
@@ -125,6 +129,7 @@ v1vid ctl seek 42000
 v1vid ctl loop all
 v1vid ctl crossfade 3000
 v1vid ctl dsd auto        # auto / pcm / native
+v1vid ctl quality follow  # fixed48 / follow / bitperfect (no arg: show)
 v1vid ctl eq on           # on / off
 v1vid ctl eq import /path/to/ParametricEQ.txt
 v1vid ctl crossfeed off|weak|strong
@@ -216,7 +221,8 @@ State and config:
   bypassed in native mode, the UI shows a separate **DSD hardware volume** slider that
   controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works); position 0
   turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
-- Symphonia/Opus decode → stereo f32 → rubato resampler to 48 kHz → f32 ring →
+- Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
+  differs) → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
 - 10-band parametric EQ on the 48 kHz PCM path: RBJ peaking biquads, preamp, and a
   -1 dBFS soft limiter. AutoEQ `ParametricEQ.txt` files can be imported with
@@ -385,12 +391,18 @@ State and config:
   back to PCM in `auto`.
 - DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
   profile so debug playback keeps up.
+- Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
+  outputs, HDMI with software volume only) cannot change volume in that mode, and
+  crossfade is skipped because mixing would alter the samples. A rate change flushes
+  the ring, so consecutive tracks at different rates are not gapless.
 - AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream
   license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
   (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
-- WMA decoding and rate-following (bit-perfect) output: everything still runs through
-  the fixed 48 kHz f32 pipeline, so 24/192 WavPack and 44.1 kHz APE are resampled
-  rather than passed through untouched.
+- WMA decoding, and an *exclusive* bit-perfect path: PipeWire stays in the chain, so
+  `bitperfect` means "no resampling and no DSP inside v1vid", not a DMA link around
+  the sound server. `follow`/`bitperfect` force the PipeWire graph to the track rate;
+  the switch is system-wide (other apps are resampled to it), costs one short gap per
+  rate change, and falls back to the sink's own rate when it cannot follow.
 - CUE limits: only single-`FILE` sheets are expanded; a span boundary costs one decoder
   seek (free for WavPack, ~0.5 s for APE because a frame is 6.7 s long); a `.dsf` sheet
   keeps playing as one file; loudness is measured per media file, not per span.

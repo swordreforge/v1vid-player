@@ -305,6 +305,20 @@ crates/
 - 实测：把 `default_view` 设为 `settings` 后启动 debug UI，窗口直接停在设置页且「设置」按钮为选中态；`ui.json` 恢复后原窗口不受影响；字号设为 `large`、字体设为 `Noto Sans CJK SC` 后重启 debug UI，设置页与顶栏文本按 115% 渲染，字体列表显示「699 个已安装字体」；搜索 `DejaVu` 时 Sans / Mono / Serif 的名字字形明显不同
 - 限制：滚动手势只覆盖自定义手势面（墙、歌词），不改变列表滚动；字体族必须重启 UI 才生效（iced 只在建窗时取默认字体），字号可即时；字体列表含字重变体，靠搜索收窄；以后新增常规项继续放在同一页面，仍按 `view/` + `services/` 拆分
 
+### 3.13 采样率跟随与 bit-perfect
+
+- 三档 `Config.audio_mode` / `queue` 无关的全局设置：`fixed48`（默认，原行为）、`follow`（跟随曲目采样率）、`bitperfect`（跟随 + 旁路一切改样点的处理）；`ctl quality [mode]` 读写，设置页「音质」一栏三选一，`PlayerState.audio_mode`/`output_rate`/`bitperfect` 回显
+- 解码侧：`Reader::rate()`（Symphonia 取容器参数、WV/APE 取文件头、DSF 取 FIR 输出 176.4k）决定目标频率；`Reader::set_target_rate()` 让 `Pipeline` 只在源/目标不同频率时才建 rubato，同频直通；`fixed48` 仍是 48k
+- 输出侧：ring 按 `MAX_RATE = 384 kHz × 3 s` 预分配（约 9 MB），stream 格式 pod 改为按需重建；音频线程 20 ms 定时器发现 `requested_rate != connected_rate` 就断开重连（日志 `output rate X Hz -> Y Hz`），`stream_rate` 原子量是唯一的「当前输出频率」，位置/时长/交叉淡化都按它换算
+- PipeWire 侧：`follow`/`bitperfect` 在开播前 `pw-metadata -n settings 0 clock.force-rate <rate>`，让 graph 和 DAC 一起切频；Stream 以同频率 `F32LE` 连接，PipeWire 全程不重采样
+  - 该版本 PipeWire 的 `clock.rate` 元数据不刷新（sink 实际已在 44100，元数据仍写 48000），所以不能用它判断成功：改为重新连接后轮询 `pactl list sinks` 的 `Sample Specification`（`wait_for_sink_rate`，最多 700 ms），sink 跟不上就把 stream 退回 sink 自带频率并按该频率重采样
+  - 停止/队列结束/退出时清 `clock.force-rate 0` 并把 stream 放回 48k；native DSD 开始前也清一次，避免和 passthrough 抢频率
+- bit-perfect 语义：回调里增益固定 1.0、跳过 EQ/crossfeed；解码侧跳过 ReplayGain、交叉淡化设为 0（淡化混音本身就改样点）；音量命令改走 DAC 硬件 mixer（`default_sink_alsa_card()` → `HardwareVolume::open`，状态里 `volume` 回显硬件音量，`hardware_volume` 同步）
+  - 没有 ALSA mixer 的 sink（虚拟输出、只有软件音量的 HDMI）在 bitperfect 下拒绝音量命令并提示用 DAC 旋钮，而不是偷偷改软件增益
+- 频率变化会 flush ring（旧频率的样点不能和新频率混播），所以跨频率的相邻曲目不是无缝的；同频率仍走原 gapless 路径
+- 实测（隔离守护进程 + 真实 DAC，模式 `follow`）：44.1k APE → `output_rate` 44100、`pw-top` 显示 DAC `S32LE 44100`、本进程 stream `F32LE 44100`；192k WavPack → 192000；两种频率下播放位置每秒推进 1000 ms，seek 到 120 s 后位置正确；`ctl stop` 后 `clock.force-rate` 回 0、stream 回 48000
+- 实测（bitperfect）：启动即读出 DAC 硬件音量（0.638），`ctl volume 0.5` 把 `hardware_volume` 改成 0.503937（硬件档位），软件音量原子量不变；DAC 拔掉后默认输出变内置扬声器（48k-only），播放 44.1k 曲目时按预期先试 44100 再退回 48000 并重采样，硬件音量落到 HDA `Master`（测试后已复位为 0）
+
 ## 4. 常用命令
 
 ```bash
@@ -323,6 +337,7 @@ cargo build --release      # 需要 nightly（profile.release 用 panic-immediat
 ./target/debug/v1vid ctl crossfade 3000
 ./target/debug/v1vid ctl crossfeed weak   # off / weak / strong
 ./target/debug/v1vid ctl dsd auto      # auto / pcm / native
+./target/debug/v1vid ctl quality follow # fixed48 / follow / bitperfect；不带参数显示当前模式与输出频率
 ./target/debug/v1vid ctl eq on        # on / off / import <file>
 ./target/debug/v1vid ctl replaygain track   # off / track / album
 ./target/debug/v1vid ctl replaygain target -18
@@ -367,7 +382,7 @@ cargo build
 
 当前结果（2026-11-22）：
 
-- `cargo test -p v1vid-core`：96 个测试通过
+- `cargo test -p v1vid-core`：97 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -384,7 +399,7 @@ cargo build
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
-- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 96 / ui 34）、`cargo build`，全部通过
+- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 97 / ui 34）、`cargo build`，全部通过
 
 手工验证：
 
@@ -441,7 +456,10 @@ cargo build
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 歌词本地只有 LRC / 内嵌标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗/AMLL TTML；逐字 `yrc` 已能取到但暂未渲染
 - WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（混合模式按有损解），WavPack 内 DSD 负载直接报错
-- `.wv`/`.ape` 与其他格式一样先转 f32 再固定重采样到 48 kHz：24/192 的 WavPack 专辑、44.1 kHz 的 APE 都被 rubato 重采样，尚未做采样率跟随或 bit-perfect 直通
+- `fixed48` 仍是默认：24/192 的 WavPack、44.1 kHz 的 APE 都被 rubato 重采样；要用原生频率需手动切到 `follow`/`bitperfect`（设置页或 `ctl quality`）
+- `follow`/`bitperfect` 的频率切换是系统级的：graph 换频会把其他应用的流一起重采样，切换瞬间有一次短暂中断；不支持该频率的 sink 会回落并在本进程重采样
+- `bitperfect` 依赖 DAC 的 ALSA mixer 控制音量；没有 mixer 的输出不能在该模式下调音量。PipeWire 仍在链路里（非独占 DMA），所以是「v1vid 不重采样、不改样点」，不是绕过声音服务器的绝对位精确
+- 跨采样率的相邻曲目会 flush ring，不是无缝；同采样率仍 gapless。native DSD 不受这三个模式影响（本来就是独立 passthrough 路径）
 - 声道仍按「前两声道」处理：>2 声道的 WavPack 组只解第一个成员（FL/FR），APE 也只取前两个声道，没有下混
 - CUE 分轨只支持单 `FILE` 整轨；分轨边界要重新 open + seek，WavPack 有块索引基本无缝，APE 一帧 6.7 s、seek 要解一帧（约 0.5 s），整轨 APE + cue 连播会有一次可听的停顿
 - 分轨的响度是整文件测一次的同一个值，没有按区间分析；LRC 侧车按媒体文件名找，整轨专辑只能有一个同名 LRC（分轨共享），在线歌词按分轨 title/artist 查
@@ -534,3 +552,4 @@ cargo build
 | 2026-11-22 | Monkey's Audio（`.ape`）原生解码：`oxideav-ape` + memmap 整文件逐帧解码，v3.99 seek 表截断修复；4 个文件全曲与 `ffmpeg` 差 0 |
 | 2026-11-22 | CUE 虚拟分轨：`cue.rs` 解析器（单 FILE、75fps、GBK 回退、REM ReplayGain），扫描两阶段 + 覆盖抑制/清理，`media_path`/`cue_start_ms`/`cue_end_ms` 迁移，`Reader::Span` 精确切分，整文件路径入队展开为整张分轨 |
 | 2026-11-23 | 首选输出认领不再每秒重抢：metadata 只接受 `subject == 0` 的事件（客户端注销的 `key=None` 曾把默认清空），认领结果下一拍确认，被别的策略按住时记下来并停手，直到该默认变化或用户重选/设备重现 |
+| 2026-11-23 | 采样率跟随 + bit-perfect：`audio_mode` 三档、`Reader::rate/set_target_rate`、按需重建 stream、`clock.force-rate` + sink 回读校验、bitperfect 旁路软件音量/EQ/crossfeed/ReplayGain/淡化并改用 DAC 硬件音量；`ctl quality` 与设置页入口 |

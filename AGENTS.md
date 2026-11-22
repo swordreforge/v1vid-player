@@ -48,6 +48,17 @@ The workspace has three crates:
   which seeks to the start, truncates the block that crosses the end and reports
   positions relative to the span. Loudness is measured once per media, and LRC/embedded
   lyrics are looked up on the media path.
+- **Sample rate / bit-perfect**: `Config.audio_mode` is `fixed48` (default, 48 kHz
+  pipeline), `follow` (decode and stream at the track rate) or `bitperfect` (`follow`
+  with software volume, EQ, crossfeed, ReplayGain and crossfade bypassed; volume goes
+  to the DAC mixer). `Reader::rate()`/`set_target_rate()` make the pipeline resample
+  only when source and target differ. `Shared::sync_output_rate` forces
+  `clock.force-rate` through `pw-metadata`, reconnects the stream at the new rate, then
+  verifies against the sink with `pactl` (`wait_for_sink_rate`) because this PipeWire
+  version does not refresh `clock.rate`; on mismatch the stream falls back to the
+  sink's rate. A rate change flushes the ring, so it is not gapless. Stop/finish clears
+  the forced rate. `ctl quality [fixed48|follow|bitperfect]` and the settings page
+  drive it.
 - **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
