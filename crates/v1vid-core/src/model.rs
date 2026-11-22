@@ -119,6 +119,55 @@ impl ReplayGainMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum AudioMode {
+    /// Everything is resampled to 48 kHz and mixed in f32, as it always was.
+    #[default]
+    Fixed48,
+    /// The output stream follows the track's sample rate; the PipeWire graph is
+    /// forced to that rate so it does not resample in between.
+    Follow,
+    /// `Follow` plus bypassing everything that changes the samples: software
+    /// volume, EQ, crossfeed, ReplayGain and crossfade.
+    Bitperfect,
+}
+
+impl AudioMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AudioMode::Fixed48 => "fixed48",
+            AudioMode::Follow => "follow",
+            AudioMode::Bitperfect => "bitperfect",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            AudioMode::Fixed48 => 0,
+            AudioMode::Follow => 1,
+            AudioMode::Bitperfect => 2,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => AudioMode::Follow,
+            2 => AudioMode::Bitperfect,
+            _ => AudioMode::Fixed48,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fixed48" | "fixed" | "48k" => Some(AudioMode::Fixed48),
+            "follow" | "auto" => Some(AudioMode::Follow),
+            "bitperfect" | "bit-perfect" => Some(AudioMode::Bitperfect),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum CrossfeedMode {
     #[default]
     Off,
@@ -263,6 +312,16 @@ pub struct PlayerState {
     pub dsd_mode: DsdMode,
     #[serde(default)]
     pub native_dsd: bool,
+    /// How the output rate is chosen and whether the DSP path is bypassed.
+    #[serde(default)]
+    pub audio_mode: AudioMode,
+    /// Sample rate the output stream is currently running at.
+    #[serde(default)]
+    pub output_rate: u32,
+    /// True while [`AudioMode::Bitperfect`] is actually in effect (a hardware
+    /// volume is available and no DSP is being applied).
+    #[serde(default)]
+    pub bitperfect: bool,
     #[serde(default)]
     pub hardware_volume: Option<f32>,
     #[serde(default)]

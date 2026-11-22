@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use v1vid_core::api;
-use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode};
+use v1vid_core::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode};
 
 macro_rules! show {
     ($value:expr) => {
@@ -286,6 +286,19 @@ pub fn run() -> anyhow::Result<()> {
             api::player_crossfade(crossfade_ms).map_err(ctl_err)?;
             show!(json!({ "ok": true, "crossfade_ms": crossfade_ms }));
         }
+        ("quality", None) => {
+            let state = api::player_state().map_err(ctl_err)?;
+            show!(
+                json!({ "audio_mode": state.audio_mode.as_str(), "output_rate": state.output_rate })
+            );
+        }
+        ("quality", Some(mode)) => {
+            let mode = AudioMode::parse(mode).ok_or_else(|| {
+                anyhow::anyhow!("usage: v1vid ctl quality fixed48|follow|bitperfect")
+            })?;
+            api::player_audio_mode(mode).map_err(ctl_err)?;
+            show!(json!({ "ok": true, "audio_mode": mode.as_str() }));
+        }
         ("dsd", Some(mode)) => {
             let mode = match mode {
                 "pcm" => DsdMode::Pcm,
@@ -321,7 +334,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|quality fixed48|follow|bitperfect|eq on|off|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

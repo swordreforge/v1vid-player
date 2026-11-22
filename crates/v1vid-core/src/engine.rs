@@ -28,6 +28,7 @@ impl Engine {
         let db = Db::open(&paths::db_path())?;
         let player = Player::new()?;
         player.set_dsd_mode(config.dsd_mode)?;
+        player.set_audio_mode(config.audio_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
         player.set_replaygain_mode(config.replaygain_mode)?;
         player.set_replaygain_target(config.replaygain_target_lufs)?;

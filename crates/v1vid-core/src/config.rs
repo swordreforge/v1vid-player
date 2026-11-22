@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::eq::EqConfig;
 use crate::error::Result;
-use crate::model::{CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
+use crate::model::{AudioMode, CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
 use crate::output::OutputPreference;
 use crate::paths;
 
@@ -16,6 +16,9 @@ pub struct Config {
     pub volume: f32,
     #[serde(default)]
     pub dsd_mode: DsdMode,
+    /// Rate selection and DSP bypass policy.
+    #[serde(default)]
+    pub audio_mode: AudioMode,
     #[serde(default)]
     pub eq: EqConfig,
     #[serde(default)]
@@ -64,6 +67,7 @@ impl Default for Config {
             music_roots: default_music_roots(),
             volume: default_volume(),
             dsd_mode: DsdMode::Auto,
+            audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
             replaygain_target_lufs: default_replaygain_target(),

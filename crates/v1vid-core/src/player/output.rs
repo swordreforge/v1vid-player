@@ -15,8 +15,8 @@ use crate::eq::{EqControl, EqProcessor, soft_limit};
 use crate::error::{Error, Result};
 use crate::model::CrossfeedMode;
 
+use super::CHANNELS;
 use super::cpu::{isolated_cpus, pin_current_thread};
-use super::{CHANNELS, SAMPLE_RATE};
 
 struct OutputData {
     consumer: rtrb::Consumer<f32>,
@@ -43,6 +43,9 @@ pub(super) struct AudioControl {
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) eq: Arc<EqControl>,
     pub(super) crossfeed: Arc<AtomicU8>,
+    pub(super) audio_mode: Arc<AtomicU8>,
+    pub(super) requested_rate: Arc<AtomicU32>,
+    pub(super) stream_rate: Arc<AtomicU32>,
     pub(super) output_epoch: Arc<AtomicU64>,
 }
 
@@ -57,6 +60,9 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         pcm_connected,
         eq,
         crossfeed,
+        audio_mode,
+        requested_rate,
+        stream_rate,
         output_epoch,
     } = control;
 
@@ -100,6 +106,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     };
 
     let process_native = native_active.clone();
+    let process_mode = audio_mode.clone();
     let pin_cpus = isolated_cpus();
     let pinned = AtomicBool::new(false);
     let _listener = stream
@@ -145,10 +152,20 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             }
 
             let paused = data.paused.load(Ordering::Relaxed);
-            let gain = f32::from_bits(data.volume.load(Ordering::Relaxed));
-            let eq_enabled = data.eq_control.enabled();
-            let crossfeed_mode =
-                CrossfeedMode::from_u8(data.crossfeed_mode.load(Ordering::Relaxed));
+            // Bit-perfect output must not modify the samples at all.
+            let bitperfect = crate::model::AudioMode::from_u8(process_mode.load(Ordering::Relaxed))
+                == crate::model::AudioMode::Bitperfect;
+            let gain = if bitperfect {
+                1.0
+            } else {
+                f32::from_bits(data.volume.load(Ordering::Relaxed))
+            };
+            let eq_enabled = !bitperfect && data.eq_control.enabled();
+            let crossfeed_mode = if bitperfect {
+                CrossfeedMode::Off
+            } else {
+                CrossfeedMode::from_u8(data.crossfeed_mode.load(Ordering::Relaxed))
+            };
             data.crossfeed.set_mode(crossfeed_mode);
             let effects_enabled = eq_enabled || crossfeed_mode != CrossfeedMode::Off;
             data.eq_control
@@ -208,66 +225,56 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         .register()
         .map_err(|error| Error::Audio(format!("listener: {error}")))?;
 
-    let mut audio_info = spa::param::audio::AudioInfoRaw::new();
-    audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
-    audio_info.set_rate(SAMPLE_RATE);
-    audio_info.set_channels(CHANNELS as u32);
-
-    let mut positions = [0u32; spa::param::audio::MAX_CHANNELS];
-    positions[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
-    positions[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
-    audio_info.set_position(positions);
-
-    let values: Vec<u8> = spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()),
-        &spa::pod::Value::Object(spa::pod::Object {
-            type_: spa::sys::SPA_TYPE_OBJECT_Format,
-            id: spa::sys::SPA_PARAM_EnumFormat,
-            properties: audio_info.into(),
-        }),
-    )
-    .map_err(|error| Error::Audio(format!("format: {error:?}")))?
-    .0
-    .into_inner();
-
     let flags = pw::stream::StreamFlags::AUTOCONNECT
         | pw::stream::StreamFlags::MAP_BUFFERS
         | pw::stream::StreamFlags::RT_PROCESS;
 
-    let pod = Pod::from_bytes(&values).ok_or_else(|| Error::Audio("invalid format pod".into()))?;
-    let mut params = [pod];
-
-    stream
-        .connect(spa::utils::Direction::Output, None, flags, &mut params)
+    let initial_rate = requested_rate.load(Ordering::Relaxed).max(1);
+    connect_at(&stream, flags, initial_rate)
         .map_err(|error| Error::Audio(format!("connect stream: {error}")))?;
     pcm_connected.store(true, Ordering::Release);
+    stream_rate.store(initial_rate, Ordering::Relaxed);
 
     let timer_stream = stream.clone();
     let timer_native = native_active.clone();
     let timer_connected = pcm_connected.clone();
     let timer_output_epoch = output_epoch.clone();
-    let timer_values = values.clone();
+    let timer_requested = requested_rate.clone();
+    let timer_rate = stream_rate.clone();
+    let connected_rate = Cell::new(initial_rate);
     let seen_output_epoch = Cell::new(0u64);
+
     let timer = mainloop.loop_().add_timer(move |_| {
         let active = timer_native.load(Ordering::Relaxed);
         let mut connected = timer_connected.load(Ordering::Relaxed);
+        let requested = timer_requested.load(Ordering::Relaxed).max(1);
 
-        // The system default sink may have changed. Drop the current links so
-        // the reconnect below lets PipeWire autoconnect to the new default.
+        // The system default sink may have changed, or the track asked for a
+        // different rate: drop the links so the reconnect below renegotiates.
         let epoch = timer_output_epoch.load(Ordering::Relaxed);
-        if epoch != seen_output_epoch.get() {
+        let epoch_changed = epoch != seen_output_epoch.get();
+        if epoch_changed {
             seen_output_epoch.set(epoch);
+        }
+        let rate_changed = connected && requested != connected_rate.get();
 
-            if connected && !active {
-                match timer_stream.disconnect() {
-                    Ok(()) => {
-                        connected = false;
-                        timer_connected.store(false, Ordering::Release);
+        if connected && !active && (epoch_changed || rate_changed) {
+            match timer_stream.disconnect() {
+                Ok(()) => {
+                    connected = false;
+                    timer_connected.store(false, Ordering::Release);
+                    if rate_changed {
+                        tracing::info!(
+                            "output rate {} Hz -> {} Hz",
+                            connected_rate.get(),
+                            requested
+                        );
+                    } else {
                         tracing::debug!("PCM stream disconnected for output change");
                     }
-                    Err(error) => {
-                        tracing::warn!("PCM stream disconnect: {error}");
-                    }
+                }
+                Err(error) => {
+                    tracing::warn!("PCM stream disconnect: {error}");
                 }
             }
         }
@@ -282,16 +289,19 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                     tracing::warn!("PCM stream disconnect: {error}");
                 }
             }
-        } else if !active
-            && !connected
-            && let Some(pod) = Pod::from_bytes(&timer_values)
-        {
-            let mut params = [pod];
-            if timer_stream
-                .connect(spa::utils::Direction::Output, None, flags, &mut params)
-                .is_ok()
-            {
-                timer_connected.store(true, Ordering::Release);
+        } else if !active && !connected {
+            match connect_at(&timer_stream, flags, requested) {
+                Ok(()) => {
+                    timer_connected.store(true, Ordering::Release);
+                    connected_rate.set(requested);
+                    timer_rate.store(requested, Ordering::Relaxed);
+                }
+                Err(error) => {
+                    tracing::warn!("PCM stream connect at {requested} Hz: {error}");
+                    // Keep the old rate so the decoder does not wait forever
+                    // and resamples to what the stream can do.
+                    timer_requested.store(connected_rate.get(), Ordering::Relaxed);
+                }
             }
         }
     });
@@ -308,4 +318,43 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     drop(timer);
     drop(_listener);
     Ok(())
+}
+
+/// Connects the PCM stream at `rate`. The format pod is rebuilt per connect so
+/// a rate change renegotiates instead of resampling inside PipeWire.
+fn connect_at(
+    stream: &pw::stream::StreamRc,
+    flags: pw::stream::StreamFlags,
+    rate: u32,
+) -> std::result::Result<(), String> {
+    let values = format_pod(rate);
+    let pod = Pod::from_bytes(&values).ok_or_else(|| "invalid format pod".to_string())?;
+    let mut params = [pod];
+
+    stream
+        .connect(spa::utils::Direction::Output, None, flags, &mut params)
+        .map_err(|error| error.to_string())
+}
+
+fn format_pod(rate: u32) -> Vec<u8> {
+    let mut audio_info = spa::param::audio::AudioInfoRaw::new();
+    audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
+    audio_info.set_rate(rate);
+    audio_info.set_channels(CHANNELS as u32);
+
+    let mut positions = [0u32; spa::param::audio::MAX_CHANNELS];
+    positions[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+    positions[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    audio_info.set_position(positions);
+
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(spa::pod::Object {
+            type_: spa::sys::SPA_TYPE_OBJECT_Format,
+            id: spa::sys::SPA_PARAM_EnumFormat,
+            properties: audio_info.into(),
+        }),
+    )
+    .map(|(cursor, _)| cursor.into_inner())
+    .unwrap_or_default()
 }

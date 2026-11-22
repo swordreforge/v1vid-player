@@ -7,7 +7,9 @@ use crate::dac::DacStatus;
 use crate::error::{Error, Result};
 use crate::ipc;
 use crate::lyrics::LyricDoc;
-use crate::model::{CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
+use crate::model::{
+    AudioMode, CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track,
+};
 use crate::output::SinkInfo;
 use crate::scan::ScanStatus;
 
@@ -135,6 +137,10 @@ pub fn player_loop(mode: LoopMode) -> Result<()> {
 
 pub fn player_crossfade(crossfade_ms: u64) -> Result<()> {
     send("player.crossfade", json!({ "crossfade_ms": crossfade_ms }))
+}
+
+pub fn player_audio_mode(mode: AudioMode) -> Result<()> {
+    send("player.audio_mode", json!({ "mode": mode.as_str() }))
 }
 
 pub fn player_dsd(mode: DsdMode) -> Result<()> {

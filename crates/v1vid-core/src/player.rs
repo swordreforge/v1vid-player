@@ -8,7 +8,7 @@ use crate::eq::{EqControl, EqPreset};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
-    CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+    AudioMode, CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
 use crate::output::OutputPreference;
 use crate::replaygain;
@@ -30,10 +30,16 @@ use state::Shared;
 
 pub use decode::{analyze_loudness, analyze_loudness_blocks};
 
+/// Fixed pipeline rate: the target in `fixed48` mode and the fallback when a
+/// source rate cannot be followed.
 const SAMPLE_RATE: u32 = 48_000;
+/// Fastest rate the ring is sized for; `follow`/`bitperfect` fall back to
+/// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
+const MAX_RATE: u32 = 384_000;
 const CHANNELS: usize = 2;
-const RING_SECONDS: usize = 4;
-const RING_SAMPLES: usize = SAMPLE_RATE as usize * CHANNELS * RING_SECONDS;
+/// Ring depth in seconds, at [`MAX_RATE`].
+const RING_SECONDS: usize = 3;
+const RING_SAMPLES: usize = MAX_RATE as usize * CHANNELS * RING_SECONDS;
 const DEFAULT_VOLUME: f32 = 0.7;
 
 #[derive(Debug)]
@@ -70,6 +76,13 @@ pub struct Player {
     replaygain_mode: Arc<AtomicU8>,
     replaygain_target_lufs: Arc<AtomicU32>,
     crossfeed: Arc<AtomicU8>,
+    audio_mode: Arc<AtomicU8>,
+    /// Rate the audio thread should connect the stream at.
+    requested_rate: Arc<AtomicU32>,
+    /// Rate the stream is actually running at.
+    stream_rate: Arc<AtomicU32>,
+    /// This process forced `clock.force-rate` and must undo it.
+    clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
     native_active: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
@@ -105,6 +118,10 @@ impl Player {
         let replaygain_target_lufs =
             Arc::new(AtomicU32::new(replaygain::R128_TARGET_LUFS.to_bits()));
         let crossfeed = Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8()));
+        let audio_mode = Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8()));
+        let clock_forced = Arc::new(AtomicBool::new(false));
+        let requested_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
+        let stream_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
@@ -132,6 +149,10 @@ impl Player {
             native_active: native_active.clone(),
             hardware: hardware.clone(),
             pcm_connected: pcm_connected.clone(),
+            audio_mode: audio_mode.clone(),
+            requested_rate: requested_rate.clone(),
+            stream_rate: stream_rate.clone(),
+            clock_forced: clock_forced.clone(),
         };
 
         let output_watch = Arc::new(Mutex::new(OutputWatch {
@@ -167,6 +188,10 @@ impl Player {
         let audio_eq = eq.clone();
         let audio_crossfeed = crossfeed.clone();
         let audio_output_epoch = output_epoch.clone();
+        let audio_mode = audio_mode.clone();
+        let audio_requested_rate = requested_rate.clone();
+        let audio_stream_rate = stream_rate.clone();
+        let stored_audio_mode = audio_mode.clone();
 
         std::thread::Builder::new()
             .name("v1vid-audio".into())
@@ -183,6 +208,9 @@ impl Player {
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
                         crossfeed: audio_crossfeed,
+                        audio_mode,
+                        requested_rate: audio_requested_rate,
+                        stream_rate: audio_stream_rate,
                         output_epoch: audio_output_epoch,
                     },
                 ) {
@@ -211,6 +239,10 @@ impl Player {
             replaygain_mode,
             replaygain_target_lufs,
             crossfeed,
+            audio_mode: stored_audio_mode,
+            requested_rate,
+            stream_rate,
+            clock_forced,
             eq,
             native_active,
             hardware,
@@ -303,15 +335,17 @@ impl Player {
             }
         }
 
+        let rate = self.stream_rate.load(Ordering::Relaxed).max(1) as u64;
         let current_start = self.current_start_frames.load(Ordering::Relaxed);
         state.position_ms = if state.status == PlaybackStatus::Stopped {
             if finished { state.duration_ms } else { 0 }
         } else {
-            frames.saturating_sub(current_start).saturating_mul(1000) / SAMPLE_RATE as u64
+            frames.saturating_sub(current_start).saturating_mul(1000) / rate
         };
-        state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         state.crossfade_ms = self.crossfade_ms.load(Ordering::Relaxed);
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
+        state.audio_mode = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed));
+        state.output_rate = self.stream_rate.load(Ordering::Relaxed);
         state.eq_enabled = self.eq.enabled();
         state.eq_preset = self.eq.preset_name();
         state.replaygain_mode =
@@ -320,13 +354,22 @@ impl Player {
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
         state.native_dsd = self.native_active.load(Ordering::Relaxed);
-        state.hardware_volume = if state.native_dsd {
+        state.bitperfect = state.audio_mode == AudioMode::Bitperfect && !state.native_dsd;
+        state.hardware_volume = if state.native_dsd || state.bitperfect {
             self.hardware
                 .lock()
                 .ok()
                 .and_then(|hardware| hardware.as_ref().and_then(HardwareVolume::read))
         } else {
             None
+        };
+        // In bit-perfect mode the slider drives the DAC mixer, so it reports
+        // that level; the software gain stays untouched for when the mode is
+        // left again.
+        state.volume = if state.bitperfect {
+            state.hardware_volume.unwrap_or(1.0)
+        } else {
+            f32::from_bits(self.volume.load(Ordering::Relaxed))
         };
         state
     }
@@ -422,6 +465,55 @@ impl Player {
         Ok(())
     }
 
+    pub fn set_audio_mode(&self, mode: AudioMode) -> Result<()> {
+        self.audio_mode.store(mode.as_u8(), Ordering::Relaxed);
+
+        // Entering bit-perfect: pick up the DAC mixer now so the volume slider
+        // works immediately instead of on the first move. The hardware lock is
+        // taken and released before the state lock (set_hardware uses the
+        // opposite order in a different thread).
+        if mode == AudioMode::Bitperfect {
+            let cached = self
+                .hardware
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().cloned());
+
+            let hardware = match cached {
+                Some(hardware) => Some(hardware),
+                None => {
+                    let opened =
+                        crate::output::default_sink_alsa_card().and_then(HardwareVolume::open);
+                    if let (Some(hardware), Ok(mut slot)) = (opened.as_ref(), self.hardware.lock())
+                    {
+                        *slot = Some(hardware.clone());
+                    }
+                    opened
+                }
+            };
+
+            let volume = hardware.as_ref().and_then(HardwareVolume::read);
+            if let Ok(mut state) = self.state.lock() {
+                state.hardware_volume = volume;
+            }
+        }
+
+        if mode == AudioMode::Fixed48 {
+            // Leaving the following modes: hand the graph rate back now. The
+            // next track reconnects the stream at 48 kHz.
+            if self.clock_forced.swap(false, Ordering::Relaxed) {
+                crate::output::force_clock_rate(None);
+                self.requested_rate.store(SAMPLE_RATE, Ordering::Relaxed);
+            }
+        }
+
+        if let Ok(mut state) = self.state.lock() {
+            state.audio_mode = mode;
+        }
+
+        Ok(())
+    }
+
     pub fn set_replaygain_mode(&self, mode: ReplayGainMode) -> Result<()> {
         self.replaygain_mode.store(mode.as_u8(), Ordering::Relaxed);
 
@@ -503,7 +595,50 @@ impl Player {
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {
+        // Bit-perfect output bypasses the software gain, so the only honest
+        // volume control is the DAC's own mixer.
+        if self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8() {
+            return self.set_bitperfect_volume(volume);
+        }
+
         self.send(PlayerCommand::SetVolume(volume))
+    }
+
+    /// Volume for [`AudioMode::Bitperfect`]: the DAC mixer, or an error when the
+    /// sink has none (software gain would change the samples).
+    fn set_bitperfect_volume(&self, volume: f32) -> Result<()> {
+        let volume = volume.clamp(0.0, 1.0);
+        let hardware = {
+            let mut slot = self
+                .hardware
+                .lock()
+                .map_err(|_| Error::Audio("hardware mixer state poisoned".into()))?;
+
+            match slot.as_ref() {
+                Some(hardware) => hardware.clone(),
+                None => {
+                    let card = crate::output::default_sink_alsa_card().ok_or_else(|| {
+                        Error::Audio(
+                            "bit-perfect：当前输出没有可用的硬件音量，请用 DAC 自己的旋钮".into(),
+                        )
+                    })?;
+                    let hardware = HardwareVolume::open(card).ok_or_else(|| {
+                        Error::Audio("bit-perfect：DAC 没有可用的音量 mixer".into())
+                    })?;
+                    *slot = Some(hardware.clone());
+                    hardware
+                }
+            }
+        };
+
+        hardware.set(volume)?;
+
+        if let Ok(mut state) = self.state.lock() {
+            state.hardware_volume = Some(volume);
+            state.volume = volume;
+        }
+
+        Ok(())
     }
 
     pub fn set_hardware_volume(&self, volume: f32) -> Result<()> {

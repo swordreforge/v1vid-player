@@ -6,9 +6,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hardware_volume::HardwareVolume;
-use crate::model::{DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track};
+use crate::model::{
+    AudioMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+};
 
-use super::SAMPLE_RATE;
+use super::{MAX_RATE, SAMPLE_RATE};
 
 #[derive(Clone)]
 pub(super) struct Shared {
@@ -32,6 +34,13 @@ pub(super) struct Shared {
     pub(super) native_active: Arc<AtomicBool>,
     pub(super) hardware: Arc<Mutex<Option<HardwareVolume>>>,
     pub(super) pcm_connected: Arc<AtomicBool>,
+    pub(super) audio_mode: Arc<AtomicU8>,
+    /// Rate the audio thread should connect the stream at.
+    pub(super) requested_rate: Arc<AtomicU32>,
+    /// Rate the stream is actually connected at.
+    pub(super) stream_rate: Arc<AtomicU32>,
+    /// This process forced `clock.force-rate` and must undo it.
+    pub(super) clock_forced: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -105,9 +114,110 @@ impl Shared {
         }
     }
 
+    /// Rate the output stream runs at.
+    pub(super) fn rate(&self) -> u32 {
+        self.stream_rate.load(Ordering::Relaxed).max(1)
+    }
+
+    pub(super) fn audio_mode(&self) -> AudioMode {
+        AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed))
+    }
+
+    /// Bit-perfect means the samples must reach the DAC untouched: no software
+    /// gain, EQ, crossfeed, ReplayGain or crossfade.
+    pub(super) fn bitperfect(&self) -> bool {
+        self.audio_mode() == AudioMode::Bitperfect
+    }
+
+    /// Rate to decode and output `source_rate` at.
+    ///
+    /// `fixed48` keeps the old behaviour; the following modes take the source
+    /// rate as-is, and fall back to 48 kHz for anything the ring was not sized
+    /// for (above [`MAX_RATE`] or nonsense).
+    pub(super) fn target_rate(&self, source_rate: u32) -> u32 {
+        match self.audio_mode() {
+            AudioMode::Fixed48 => SAMPLE_RATE,
+            AudioMode::Follow | AudioMode::Bitperfect => {
+                if (8_000..=MAX_RATE).contains(&source_rate) {
+                    source_rate
+                } else {
+                    SAMPLE_RATE
+                }
+            }
+        }
+    }
+
+    /// Makes the output stream run at `rate` and returns the rate it ended up
+    /// at. The decoder flushes first (the ring still holds frames of the old
+    /// rate) and waits for the audio thread to reconnect.
+    pub(super) fn sync_output_rate(&self, target: u32) -> u32 {
+        let following = match self.audio_mode() {
+            AudioMode::Fixed48 => false,
+            AudioMode::Follow | AudioMode::Bitperfect => {
+                !self.native_active.load(Ordering::Relaxed)
+            }
+        };
+
+        if !following {
+            self.clear_clock_force();
+            self.connect_stream_rate(target);
+            return target;
+        }
+
+        // A stream only avoids PipeWire's resampler when the graph runs at the
+        // same rate. The switch is only observable on the sink, and the sink
+        // renegotiates when the graph restarts, so: ask, reconnect, verify.
+        self.clock_forced.store(true, Ordering::Relaxed);
+        crate::output::force_clock_rate(Some(target));
+        self.connect_stream_rate(target);
+
+        let actual = crate::output::default_sink_name()
+            .and_then(|sink| crate::output::wait_for_sink_rate(&sink, target))
+            .unwrap_or(target);
+
+        if actual != target && actual != 0 {
+            // The sink refused: run the stream at what it does support so the
+            // graph does not have to convert.
+            self.connect_stream_rate(actual);
+            actual
+        } else {
+            target
+        }
+    }
+
+    /// Asks the audio thread for a new stream rate and waits for it.
+    fn connect_stream_rate(&self, rate: u32) -> u32 {
+        if self.rate() == rate {
+            return rate;
+        }
+
+        self.flush();
+        self.requested_rate.store(rate, Ordering::Relaxed);
+
+        let start = Instant::now();
+        while self.rate() != rate && start.elapsed() < Duration::from_millis(1000) {
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        let actual = self.rate();
+        if actual != rate {
+            tracing::warn!("output stayed at {actual} Hz instead of {rate} Hz");
+        }
+        actual
+    }
+
+    /// Undoes a `clock.force-rate` this player set and puts the stream back on
+    /// the fixed rate.
+    pub(super) fn clear_clock_force(&self) {
+        if self.clock_forced.swap(false, Ordering::Relaxed) {
+            crate::output::force_clock_rate(None);
+            self.connect_stream_rate(SAMPLE_RATE);
+        }
+    }
+
     pub(super) fn crossfade_frames(&self) -> usize {
         let millis = self.crossfade_ms.load(Ordering::Relaxed);
-        ((millis.saturating_mul(SAMPLE_RATE as u64)) / 1000) as usize
+        ((millis.saturating_mul(self.rate() as u64)) / 1000) as usize
     }
 
     pub(super) fn pause(&self) {
@@ -123,6 +233,7 @@ impl Shared {
 
     pub(super) fn stop(&self) {
         self.paused.store(true, Ordering::Relaxed);
+        self.clear_clock_force();
         self.flush();
         self.position.store(0, Ordering::Relaxed);
         self.pending_start.store(0, Ordering::Relaxed);
@@ -166,6 +277,8 @@ impl Shared {
     }
 
     pub(super) fn schedule_finish(&self, pending_frames: u64) {
+        // The queue is over: give the graph its own rate back.
+        self.clear_clock_force();
         let at = self
             .position
             .load(Ordering::Relaxed)
@@ -244,7 +357,7 @@ impl Shared {
     }
 
     pub(super) fn seek_to(&self, position_ms: u64) {
-        let frames = position_ms.saturating_mul(SAMPLE_RATE as u64) / 1000;
+        let frames = position_ms.saturating_mul(self.rate() as u64) / 1000;
         self.position.store(frames, Ordering::Relaxed);
         self.pending_start.store(0, Ordering::Relaxed);
         self.current_start.store(0, Ordering::Relaxed);

@@ -13,12 +13,12 @@ use crate::error::Result;
 use crate::model::Track;
 use crate::replaygain;
 
+use super::PlayerCommand;
 use super::decode::Reader;
 use super::mix::{crossfade_mix, pending_frames, push_blocking};
 use super::native_dsd::play_native_dsd;
 use super::queue::QueueState;
 use super::state::Shared;
-use super::{PlayerCommand, SAMPLE_RATE};
 
 pub(super) enum Flow {
     Done { tail: Vec<f32> },
@@ -248,9 +248,31 @@ fn play_file(
     }
 
     let mut reader = Reader::open_span(Path::new(track.media()), track.cue_span())?;
-    let fade_frames = shared.crossfade_frames();
-    let duration_frames =
-        ((track.duration_ms as usize).saturating_mul(SAMPLE_RATE as usize)) / 1000;
+
+    // Pick the output rate before anything is decoded: `fixed48` keeps the old
+    // pipeline, `follow`/`bitperfect` take the track's own rate.
+    let previous_rate = shared.rate();
+    let target_rate = shared.target_rate(reader.rate());
+    reader.set_target_rate(target_rate);
+    let rate = shared.sync_output_rate(target_rate);
+    if rate != target_rate {
+        reader.set_target_rate(rate);
+    }
+
+    // A rate change cannot be crossfaded (the ring holds frames of the old
+    // rate and is flushed above); the transition becomes a cut.
+    let mut incoming_tail = incoming_tail;
+    if rate != previous_rate {
+        incoming_tail.clear();
+    }
+
+    // Crossfade mixes two signals, which is not bit-perfect by definition.
+    let fade_frames = if shared.bitperfect() {
+        0
+    } else {
+        shared.crossfade_frames()
+    };
+    let duration_frames = ((track.duration_ms as usize).saturating_mul(rate as usize)) / 1000;
 
     tracing::debug!(
         "play_file title={} auto={} tail_frames={} fade_frames={} duration_frames={}",
@@ -275,11 +297,15 @@ fn play_file(
     if !incoming_tail.is_empty() {
         let wanted_frames = incoming_tail.len() / 2;
         let (mut head, remainder) = decode_head(&mut reader, wanted_frames)?;
-        let rg_gain = replaygain::gain_for_track(
-            track,
-            shared.replaygain_mode(),
-            shared.replaygain_target_lufs(),
-        );
+        let rg_gain = if shared.bitperfect() {
+            1.0
+        } else {
+            replaygain::gain_for_track(
+                track,
+                shared.replaygain_mode(),
+                shared.replaygain_target_lufs(),
+            )
+        };
         if (rg_gain - 1.0).abs() > 1e-6 {
             for sample in &mut head {
                 *sample *= rg_gain;
@@ -415,11 +441,15 @@ fn process_pcm(
         return Ok(None);
     }
 
-    let rg_gain = replaygain::gain_for_track(
-        ctx.track,
-        shared.replaygain_mode(),
-        shared.replaygain_target_lufs(),
-    );
+    let rg_gain = if shared.bitperfect() {
+        1.0
+    } else {
+        replaygain::gain_for_track(
+            ctx.track,
+            shared.replaygain_mode(),
+            shared.replaygain_target_lufs(),
+        )
+    };
     let pcm = if (rg_gain - 1.0).abs() > 1e-6 {
         Cow::Owned(pcm.iter().map(|sample| sample * rg_gain).collect())
     } else {

@@ -29,22 +29,93 @@ pub(super) struct DecodedAudio {
     pub(super) mono: bool,
 }
 
+/// Converts decoded audio to the output stream's rate and stereo layout.
+pub(super) struct Pipeline {
+    target_rate: u32,
+    resampler: Option<StreamResampler>,
+}
+
+impl Pipeline {
+    fn new() -> Self {
+        Self {
+            target_rate: SAMPLE_RATE,
+            resampler: None,
+        }
+    }
+
+    /// Changes the output rate. Only called before the first block of a track
+    /// is decoded (or after a seek, which drops the resampler anyway).
+    fn set_target_rate(&mut self, rate: u32) {
+        if self.target_rate == rate {
+            return;
+        }
+        self.target_rate = rate;
+        self.resampler = None;
+    }
+
+    fn convert(&mut self, decoded: DecodedAudio) -> DecodedAudio {
+        let mono = decoded.channels == 1;
+        let stereo = to_stereo(&decoded.samples, decoded.channels);
+
+        if decoded.rate == self.target_rate {
+            return DecodedAudio {
+                samples: stereo,
+                rate: self.target_rate,
+                channels: 2,
+                mono,
+            };
+        }
+
+        if self.resampler.is_none() {
+            self.resampler = Some(StreamResampler::new_to(decoded.rate, self.target_rate));
+        }
+
+        let samples = self
+            .resampler
+            .as_mut()
+            .map(|resampler| resampler.push(&stereo))
+            .unwrap_or(stereo);
+
+        DecodedAudio {
+            samples,
+            rate: self.target_rate,
+            channels: 2,
+            mono,
+        }
+    }
+
+    fn finish(&mut self) -> Vec<f32> {
+        self.resampler
+            .take()
+            .map(|mut resampler| resampler.finish())
+            .unwrap_or_default()
+    }
+
+    fn reset(&mut self) {
+        self.resampler = None;
+    }
+}
+
 pub(super) enum Reader {
     Symphonia {
         format: Box<dyn FormatReader>,
         decoder: Decoder,
         track_id: u32,
-        resampler: Option<StreamResampler>,
+        pipeline: Pipeline,
     },
-    Dsf(Box<DsfReader>, Option<StreamResampler>),
-    Wavpack(Box<WavpackReader>, Option<StreamResampler>),
-    Ape(Box<ApeReader>, Option<StreamResampler>),
+    Dsf(Box<DsfReader>, Pipeline),
+    Wavpack(Box<WavpackReader>, Pipeline),
+    Ape(Box<ApeReader>, Pipeline),
     /// One CUE span of a whole-file album: starts at `start_ms`, ends at
     /// `end_ms`, and reports positions relative to `start_ms`.
     Span {
         inner: Box<Reader>,
         start_ms: u64,
         end_ms: u64,
+        /// Position inside the span, in milliseconds.
+        offset_ms: u64,
+        /// Rate `remaining_frames` is counted in.
+        rate: u32,
         remaining_frames: u64,
     },
 }
@@ -66,9 +137,18 @@ impl Reader {
             .map(|value| value.to_ascii_lowercase());
 
         match extension.as_deref() {
-            Some("dsf") => return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), None)),
-            Some("wv") => return Ok(Self::Wavpack(Box::new(WavpackReader::open(path)?), None)),
-            Some("ape") => return Ok(Self::Ape(Box::new(ApeReader::open(path)?), None)),
+            Some("dsf") => {
+                return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), Pipeline::new()));
+            }
+            Some("wv") => {
+                return Ok(Self::Wavpack(
+                    Box::new(WavpackReader::open(path)?),
+                    Pipeline::new(),
+                ));
+            }
+            Some("ape") => {
+                return Ok(Self::Ape(Box::new(ApeReader::open(path)?), Pipeline::new()));
+            }
             _ => {}
         }
 
@@ -139,7 +219,7 @@ impl Reader {
             format,
             decoder,
             track_id,
-            resampler: None,
+            pipeline: Pipeline::new(),
         })
     }
 
@@ -159,7 +239,9 @@ impl Reader {
             inner: Box::new(inner),
             start_ms,
             end_ms,
-            remaining_frames: frames_for_ms(end_ms - start_ms),
+            offset_ms: 0,
+            rate: SAMPLE_RATE,
+            remaining_frames: frames_for_ms(end_ms - start_ms, SAMPLE_RATE),
         };
 
         if start_ms > 0 {
@@ -169,13 +251,58 @@ impl Reader {
         Ok(reader)
     }
 
+    /// Rate of the audio inside this reader, before conversion.
+    ///
+    /// This is the container's declared rate: it decides the output stream
+    /// rate, and the pipeline treats a differing per-block rate (AAC with SBR,
+    /// for example) as something to resample.
+    pub(super) fn rate(&self) -> u32 {
+        match self {
+            Self::Symphonia { format, .. } => format
+                .default_track(TrackType::Audio)
+                .and_then(|track| track.codec_params.as_ref())
+                .and_then(|params| params.audio())
+                .and_then(|audio| audio.sample_rate)
+                .unwrap_or(SAMPLE_RATE),
+            Self::Dsf(reader, _) => reader.output_rate(),
+            Self::Wavpack(reader, _) => reader.sample_rate(),
+            Self::Ape(reader, _) => reader.sample_rate(),
+            Self::Span { inner, .. } => inner.rate(),
+        }
+    }
+
+    /// Sets the rate this reader converts to. Safe to call before the first
+    /// block; later calls drop the resampler (only used right after opening or
+    /// seeking).
+    pub(super) fn set_target_rate(&mut self, rate: u32) {
+        match self {
+            Self::Symphonia { pipeline, .. }
+            | Self::Dsf(_, pipeline)
+            | Self::Wavpack(_, pipeline)
+            | Self::Ape(_, pipeline) => pipeline.set_target_rate(rate),
+            Self::Span {
+                inner,
+                start_ms,
+                end_ms,
+                offset_ms,
+                rate: span_rate,
+                remaining_frames,
+            } => {
+                inner.set_target_rate(rate);
+                *span_rate = rate;
+                *remaining_frames =
+                    frames_for_ms(end_ms.saturating_sub(*start_ms + *offset_ms), rate);
+            }
+        }
+    }
+
     pub(super) fn next_audio(&mut self) -> Result<Option<DecodedAudio>> {
         match self {
             Self::Symphonia {
                 format,
                 decoder,
                 track_id,
-                resampler,
+                pipeline,
             } => loop {
                 let Some(packet) = format
                     .next_packet()
@@ -189,55 +316,46 @@ impl Reader {
                 }
 
                 if let Some(decoded) = decoder.decode(&packet)? {
-                    return Ok(Some(resample_decoded(decoded, resampler)));
+                    return Ok(Some(pipeline.convert(decoded)));
                 }
             },
-            Self::Dsf(reader, resampler) => {
+            Self::Dsf(reader, pipeline) => {
                 let rate = reader.output_rate();
                 let channels = reader.channels();
 
                 Ok(reader.next_pcm()?.map(|samples| {
-                    resample_decoded(
-                        DecodedAudio {
-                            samples,
-                            rate,
-                            channels,
-                            mono: channels == 1,
-                        },
-                        resampler,
-                    )
+                    pipeline.convert(DecodedAudio {
+                        samples,
+                        rate,
+                        channels,
+                        mono: channels == 1,
+                    })
                 }))
             }
-            Self::Wavpack(reader, resampler) => {
+            Self::Wavpack(reader, pipeline) => {
                 let rate = reader.sample_rate();
                 let channels = reader.channels();
 
                 Ok(reader.next_pcm()?.map(|samples| {
-                    resample_decoded(
-                        DecodedAudio {
-                            samples,
-                            rate,
-                            channels,
-                            mono: channels == 1,
-                        },
-                        resampler,
-                    )
+                    pipeline.convert(DecodedAudio {
+                        samples,
+                        rate,
+                        channels,
+                        mono: channels == 1,
+                    })
                 }))
             }
-            Self::Ape(reader, resampler) => {
+            Self::Ape(reader, pipeline) => {
                 let rate = reader.sample_rate();
                 let channels = reader.channels();
 
                 Ok(reader.next_pcm()?.map(|samples| {
-                    resample_decoded(
-                        DecodedAudio {
-                            samples,
-                            rate,
-                            channels,
-                            mono: channels == 1,
-                        },
-                        resampler,
-                    )
+                    pipeline.convert(DecodedAudio {
+                        samples,
+                        rate,
+                        channels,
+                        mono: channels == 1,
+                    })
                 }))
             }
             Self::Span {
@@ -273,13 +391,10 @@ impl Reader {
 
     pub(super) fn finish_audio(&mut self) -> Vec<f32> {
         match self {
-            Self::Symphonia { resampler, .. }
-            | Self::Dsf(_, resampler)
-            | Self::Wavpack(_, resampler)
-            | Self::Ape(_, resampler) => resampler
-                .take()
-                .map(|mut resampler| resampler.finish())
-                .unwrap_or_default(),
+            Self::Symphonia { pipeline, .. }
+            | Self::Dsf(_, pipeline)
+            | Self::Wavpack(_, pipeline)
+            | Self::Ape(_, pipeline) => pipeline.finish(),
             Self::Span {
                 inner,
                 remaining_frames,
@@ -300,7 +415,7 @@ impl Reader {
                 format,
                 decoder,
                 track_id,
-                resampler,
+                pipeline,
             } => {
                 format
                     .seek(
@@ -312,34 +427,37 @@ impl Reader {
                     )
                     .map_err(|error| Error::Audio(format!("seek: {error}")))?;
 
-                *resampler = None;
+                pipeline.reset();
                 decoder.reset()
             }
-            Self::Dsf(reader, resampler) => {
+            Self::Dsf(reader, pipeline) => {
                 reader.seek(position_ms)?;
-                *resampler = None;
+                pipeline.reset();
                 Ok(())
             }
-            Self::Wavpack(reader, resampler) => {
+            Self::Wavpack(reader, pipeline) => {
                 reader.seek(position_ms)?;
-                *resampler = None;
+                pipeline.reset();
                 Ok(())
             }
-            Self::Ape(reader, resampler) => {
+            Self::Ape(reader, pipeline) => {
                 reader.seek(position_ms)?;
-                *resampler = None;
+                pipeline.reset();
                 Ok(())
             }
             Self::Span {
                 inner,
                 start_ms,
                 end_ms,
+                offset_ms,
+                rate,
                 remaining_frames,
             } => {
                 let length = end_ms.saturating_sub(*start_ms);
                 let offset = position_ms.min(length);
                 inner.seek(start_ms.saturating_add(offset))?;
-                *remaining_frames = frames_for_ms(length - offset);
+                *offset_ms = offset;
+                *remaining_frames = frames_for_ms(length - offset, *rate);
                 Ok(())
             }
         }
@@ -468,42 +586,9 @@ fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
         .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
 }
 
-/// Output frames for a millisecond duration at the fixed pipeline rate.
-fn frames_for_ms(ms: u64) -> u64 {
-    ms.saturating_mul(SAMPLE_RATE as u64) / 1000
-}
-
-fn resample_decoded(
-    decoded: DecodedAudio,
-    resampler: &mut Option<StreamResampler>,
-) -> DecodedAudio {
-    let mono = decoded.channels == 1;
-    let stereo = to_stereo(&decoded.samples, decoded.channels);
-
-    if decoded.rate == SAMPLE_RATE {
-        return DecodedAudio {
-            samples: stereo,
-            rate: SAMPLE_RATE,
-            channels: 2,
-            mono,
-        };
-    }
-
-    if resampler.is_none() {
-        *resampler = Some(StreamResampler::new(decoded.rate));
-    }
-
-    let samples = resampler
-        .as_mut()
-        .map(|resampler| resampler.push(&stereo))
-        .unwrap_or(stereo);
-
-    DecodedAudio {
-        samples,
-        rate: SAMPLE_RATE,
-        channels: 2,
-        mono,
-    }
+/// Output frames for a millisecond duration at `rate`.
+fn frames_for_ms(ms: u64, rate: u32) -> u64 {
+    ms.saturating_mul(rate as u64) / 1000
 }
 
 fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {

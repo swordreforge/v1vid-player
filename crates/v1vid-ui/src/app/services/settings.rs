@@ -6,18 +6,48 @@ use iced_exwlshell::actions::{
 };
 
 use v1vid_core::api;
+use v1vid_core::model::AudioMode;
 
 use super::super::{
-    App, MAX_SAFE_INSET, Message, TextScale, View, WindowMode, save_bar_hint, save_default_view,
-    save_font_family, save_frost, save_natural_scroll, save_safe_inset, save_text_scale,
-    save_window_mode,
+    App, DeviceUpdate, MAX_SAFE_INSET, Message, TextScale, View, WindowMode, save_bar_hint,
+    save_default_view, save_font_family, save_frost, save_natural_scroll, save_safe_inset,
+    save_text_scale, save_window_mode,
 };
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
 /// It is the only part of the bar that takes input while the toolbar is hidden.
 const TOOLBAR_HAIRLINE: i32 = 3;
 
+fn audio_mode_label(mode: AudioMode) -> &'static str {
+    match mode {
+        AudioMode::Fixed48 => "固定 48 kHz",
+        AudioMode::Follow => "跟随采样率",
+        AudioMode::Bitperfect => "bit-perfect",
+    }
+}
+
 impl App {
+    /// Changes how the output rate is chosen (and whether the DSP path is
+    /// bypassed). The daemon owns the setting, so it is persisted there.
+    pub(crate) fn set_audio_mode(&mut self, mode: AudioMode) -> Task<Message> {
+        self.player.audio_mode = mode;
+        self.status = format!("输出质量：{}", audio_mode_label(mode));
+
+        crate::background::task(
+            move || match api::player_audio_mode(mode) {
+                Ok(()) => DeviceUpdate {
+                    status: Some(format!("输出质量：{}", audio_mode_label(mode))),
+                    ..DeviceUpdate::default()
+                },
+                Err(error) => DeviceUpdate {
+                    status: Some(format!("输出质量：{error}")),
+                    ..DeviceUpdate::default()
+                },
+            },
+            Message::DeviceChanged,
+        )
+    }
+
     /// Stores the cold-start page. `None` restores "follow the last page".
     pub(crate) fn set_default_view(&mut self, view: Option<View>) {
         save_default_view(view);

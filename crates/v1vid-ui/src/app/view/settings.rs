@@ -6,6 +6,8 @@
 use iced::widget::{button, column, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
+use v1vid_core::model::AudioMode;
+
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
 use crate::typography;
 
@@ -234,6 +236,50 @@ impl App {
         );
         rows.push(note(
             "关闭后不再绘制封面底图，窗口只保留半透明底色，桌面壁纸直接透出来。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        rows.push(scope("音质", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "输出质量",
+            "固定 48 kHz、跟随曲目采样率，或跟随并旁路 DSP",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "固定 48 kHz",
+                    self.player.audio_mode == AudioMode::Fixed48,
+                    Message::SetAudioMode(AudioMode::Fixed48),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "跟随",
+                    self.player.audio_mode == AudioMode::Follow,
+                    Message::SetAudioMode(AudioMode::Follow),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "bit-perfect",
+                    self.player.audio_mode == AudioMode::Bitperfect,
+                    Message::SetAudioMode(AudioMode::Bitperfect),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "跟随会把系统输出频率切到当前曲目的采样率（全局生效，切歌瞬间可能有一下中断；切不动时回落到设备支持的值）。bit-perfect 另外关闭软件音量、EQ、crossfeed、ReplayGain 和交叉淡化，音量改用 DAC 的硬件音量。",
             self.px(typography::CAPTION),
             muted,
         ));

@@ -12,10 +12,16 @@ pub struct StreamResampler {
 }
 
 impl StreamResampler {
+    /// Resamples `source_rate` to the fixed 48 kHz pipeline.
     pub fn new(source_rate: u32) -> Self {
+        Self::new_to(source_rate, TARGET_RATE)
+    }
+
+    /// Resamples `source_rate` to `target_rate`.
+    pub fn new_to(source_rate: u32, target_rate: u32) -> Self {
         let pending = [Vec::new(), Vec::new()];
 
-        if source_rate == 0 || source_rate == TARGET_RATE {
+        if source_rate == 0 || source_rate == target_rate {
             return Self {
                 inner: None,
                 pending,
@@ -30,7 +36,7 @@ impl StreamResampler {
             window: WindowFunction::BlackmanHarris2,
         };
 
-        let ratio = TARGET_RATE as f64 / source_rate as f64;
+        let ratio = target_rate as f64 / source_rate as f64;
         let inner = SincFixedIn::<f32>::new(ratio, 1.0, parameters, CHUNK_SIZE, CHANNELS).ok();
 
         if inner.is_none() {

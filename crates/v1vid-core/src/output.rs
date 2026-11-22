@@ -224,6 +224,99 @@ pub fn is_virtual_name(node_name: &str) -> bool {
     name.contains("auto_null") || name.contains("dummy") || name.contains("null_sink")
 }
 
+/// ALSA card index behind the default sink, when it is an ALSA device.
+///
+/// Bit-perfect playback hands the volume to the DAC's mixer, and the mixer is
+/// addressed by card index.
+pub fn default_sink_alsa_card() -> Option<u32> {
+    let default = default_sink_name()?;
+    let output = Command::new("pw-dump").output().ok()?;
+    let dump: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let objects = dump.as_array()?;
+
+    let node = objects.iter().find(|object| {
+        object["type"] == "PipeWire:Interface:Node"
+            && object["info"]["props"]["media.class"].as_str() == Some("Audio/Sink")
+            && object["info"]["props"]["node.name"].as_str() == Some(default.as_str())
+    })?;
+
+    let device_id = node["info"]["props"]["device.id"].as_u64()?;
+    let device = objects.iter().find(|object| {
+        object["type"] == "PipeWire:Interface:Device" && object["id"].as_u64() == Some(device_id)
+    })?;
+
+    device["info"]["props"]["alsa.card"]
+        .as_u64()
+        .map(|card| card as u32)
+}
+
+/// Forces the PipeWire graph (and therefore the DAC) to run at `rate`, or lets
+/// it return to its configured rate with `None`.
+///
+/// A stream running at the source rate only avoids PipeWire's resampler when
+/// the graph runs at that rate too, so `follow`/`bitperfect` ask for it here.
+/// Fire-and-forget: the switch is asynchronous, and `clock.rate` in the
+/// settings metadata is not refreshed by this PipeWire version (the sink
+/// actually moves while it keeps reporting the old value), so the result is
+/// verified against the sink itself with [`wait_for_sink_rate`].
+pub fn force_clock_rate(rate: Option<u32>) {
+    let value = match rate {
+        Some(rate) => rate.to_string(),
+        None => "0".to_string(),
+    };
+
+    let _ = Command::new("pw-metadata")
+        .args(["-n", "settings", "0", "clock.force-rate", &value])
+        .output();
+}
+
+/// Waits until `node_name` runs at `rate` and returns the rate it reports.
+///
+/// The sink only renegotiates when the graph restarts, which happens after the
+/// caller reconnects its stream, so this polls `pactl` for a while instead of
+/// reading the graph rate once.
+pub fn wait_for_sink_rate(node_name: &str, rate: u32) -> Option<u32> {
+    let start = std::time::Instant::now();
+    let mut last = None;
+
+    loop {
+        last = sink_rate(node_name).or(last);
+        if last == Some(rate) || start.elapsed() > std::time::Duration::from_millis(700) {
+            return last;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+}
+
+/// Current rate of one sink, from `pactl list sinks`.
+pub fn sink_rate(node_name: &str) -> Option<u32> {
+    let output = Command::new("pactl")
+        .args(["list", "sinks"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    parse_sink_rate(&text, node_name)
+}
+
+fn parse_sink_rate(text: &str, node_name: &str) -> Option<u32> {
+    let mut matches = false;
+
+    for line in text.lines() {
+        let line = line.trim();
+
+        if let Some(name) = line.strip_prefix("Name: ") {
+            matches = name == node_name;
+        } else if matches && let Some(spec) = line.strip_prefix("Sample Specification: ") {
+            return spec
+                .split_whitespace()
+                .find_map(|part| part.strip_suffix("Hz"))
+                .and_then(|value| value.parse().ok());
+        }
+    }
+
+    None
+}
+
 fn virtual_sink(node_name: &str, props: &Value) -> bool {
     if prop_bool(props, "node.virtual").unwrap_or(false) {
         return true;
@@ -305,5 +398,27 @@ mod tests {
         mark_preferred(&mut sinks, Some(&preference));
         assert!(sinks[0].is_preferred);
         assert!(!sinks[1].is_preferred);
+    }
+
+    const SINKS: &str = "Sink #70
+	State: RUNNING
+	Name: alsa_output.usb-DAC.analog-stereo
+	Description: DAC
+	Sample Specification: s32le 2ch 44100Hz
+	Channel Map: front-left,front-right
+Sink #71
+	State: SUSPENDED
+	Name: alsa_output.pci.HDMI
+	Sample Specification: s32le 2ch 48000Hz
+";
+
+    #[test]
+    fn reads_the_rate_of_one_sink_only() {
+        assert_eq!(
+            parse_sink_rate(SINKS, "alsa_output.usb-DAC.analog-stereo"),
+            Some(44_100)
+        );
+        assert_eq!(parse_sink_rate(SINKS, "alsa_output.pci.HDMI"), Some(48_000));
+        assert_eq!(parse_sink_rate(SINKS, "alsa_output.missing"), None);
     }
 }

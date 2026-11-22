@@ -26,10 +26,10 @@ use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{DsdMode, PlayerState, Track};
 
+use super::PlayerCommand;
 use super::cpu::{isolated_cpus, pin_current_thread};
 use super::playback::Flow;
 use super::state::Shared;
-use super::{PlayerCommand, SAMPLE_RATE};
 
 struct NativeAudioGuard {
     active: Arc<AtomicBool>,
@@ -105,6 +105,10 @@ pub(super) fn play_native_dsd(
     if mode == DsdMode::Pcm {
         return Ok(None);
     }
+
+    // Native DSD negotiates its own rate through the passthrough link; a
+    // forced graph rate from a previous PCM track would fight it.
+    shared.clear_clock_force();
 
     let path = Path::new(track.media());
     let header = match DsfHeader::read(path) {
@@ -332,7 +336,7 @@ fn native_play(
                 let position_ms =
                     state.frames_done.saturating_mul(1000) / state.frame_rate.max(1) as u64;
                 state.shared.position.store(
-                    position_ms.saturating_mul(SAMPLE_RATE as u64) / 1000,
+                    position_ms.saturating_mul(state.shared.rate() as u64) / 1000,
                     Ordering::Relaxed,
                 );
             }

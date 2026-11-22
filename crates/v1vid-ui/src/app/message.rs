@@ -45,6 +45,7 @@ pub enum Message {
     SelectTextScale(TextScale),
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
+    SetAudioMode(v1vid_core::model::AudioMode),
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

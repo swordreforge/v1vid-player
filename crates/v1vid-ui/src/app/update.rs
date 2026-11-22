@@ -67,6 +67,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetSafeInset(inset) => return state.set_safe_inset(inset),
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
+        Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,

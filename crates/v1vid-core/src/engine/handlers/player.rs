@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::eq::EqPreset;
 use crate::error::{Error, Result};
-use crate::model::{CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
 
 use crate::engine::Engine;
@@ -186,6 +186,21 @@ impl Engine {
                 }
 
                 Ok(json!({ "ok": true, "mode": mode }))
+            }
+            "player.audio_mode" => {
+                let mode = params
+                    .get("mode")
+                    .and_then(|value| value.as_str())
+                    .and_then(AudioMode::parse)
+                    .ok_or_else(|| Error::Other("unknown audio mode".into()))?;
+                self.player.set_audio_mode(mode)?;
+
+                if let Ok(mut config) = self.config.lock() {
+                    config.audio_mode = mode;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "mode": mode, "label": mode.as_str() }))
             }
             "player.dsd" => {
                 let mode = match params.get("mode").and_then(|value| value.as_str()) {
