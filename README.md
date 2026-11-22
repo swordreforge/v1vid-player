@@ -306,7 +306,10 @@ State and config:
   A PipeWire registry monitor watches `Audio/Sink` globals and the system default:
   the preferred sink is claimed at daemon start, when it appears, and when the
   current default disappears or becomes virtual; a working default chosen by
-  another application is respected. If the sink carrying audio disappears,
+  another application is respected. A claim is confirmed on the next tick: if
+  something else immediately kept the default (Sunshine's virtual sink rewrites
+  it after every `pactl set-default-sink`), v1vid stops claiming until that
+  default changes instead of re-claiming once per second. If the sink carrying audio disappears,
   playback pauses and the window shows a notice; once the preferred sink is back
   the notice becomes `首选输出已恢复…（按播放继续）` but playback stays paused.
   Verified live: startup claimed the DAC from the built-in Speaker; an external
@@ -335,7 +338,9 @@ State and config:
   the notice becomes a "press play" hint, but the transport stays paused.
 - Preferred claiming is event-based (startup, appearance, broken default), not
   continuously enforced: if another application changes the system default while
-  the preferred sink stays plugged in, v1vid follows that choice.
+  the preferred sink stays plugged in, v1vid follows that choice. A claim that
+  another policy undoes is not repeated until that default changes, so two
+  applications cannot end up switching the default every second.
 - If no real sink remains, a virtual/null sink can still become the system default;
   manual selection refuses virtual sinks, but automatic fallback to one is not
   intercepted (playback is already paused by the loss notice).

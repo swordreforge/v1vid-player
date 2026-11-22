@@ -52,9 +52,14 @@ The workspace has three crates:
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
   falls back from node name to ALSA card name to description so a re-plugged USB DAC
-  is recognised. `player/hotplug.rs` owns the claim policy (`should_claim`): claim on
+  is recognised. `player/hotplug.rs` owns the claim policy (`claim_step`): claim on
   startup, on appearance, and when the default is missing/virtual; a working default
-  chosen elsewhere is respected. Loss of the sink carrying audio pauses with
+  chosen elsewhere is respected. A claim is confirmed on the next tick — if something
+  else kept the default (Sunshine's virtual sink does this after every
+  `set-default-sink`), the monitor records what holds it and stops claiming until that
+  default changes, so two policies cannot switch it once per second. The metadata
+  listener only accepts `subject == 0` events; client-scoped metadata clears
+  (`key = None`) are not the default. Loss of the sink carrying audio pauses with
   `PlayerState.output_notice`, and recovery rewrites it to a "press play" hint without
   auto-resuming. This is system-wide routing, not per-app pinning yet.
 - **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the

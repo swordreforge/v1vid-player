@@ -244,8 +244,11 @@ crates/
   - 首选设备从无到有（插回、profile off→on）→ 立即抢占，即使正在其他真实设备上播放
   - 当前默认缺失或虚拟 → 切回首选
   - 稳定后其他应用改默认 → 跟随，不每秒纠偏；认领失败 5s 后重试；native DSD 期间不认领
+  - 认领要在下一拍确认：若认领后默认仍被别人按着（Sunshine 串流会在每次 `pactl set-default-sink` 后把自己的虚拟 sink 改回来），记下「谁按着默认」并停止认领，直到那个默认发生变化（消失/换成别的）或用户显式重选/设备重新出现；没有这一条时两边会每秒互抢一次，日志刷屏且每次切换都可能爆音
+  - 确认失败但默认完全缺失（metadata 没给值）时，仍把首选视为有效输出，只停止重试，避免误判「输出断开」而暂停
 - 热插拔：独立线程建立自己的 PipeWire 连接，registry 维护 `Audio/Sink` 的 `{name, card_name, description}`
   - 系统默认 sink 由事件得到：绑定 `metadata.name == "default"` 的 metadata 对象，监听 `default.audio.sink`（值为 `{"name":"..."}`）的 property 事件；绑定时 PipeWire 会推送已有值，所以启动时无需再问 `pactl`；metadata 被移除时清空缓存，重新出现时重新绑定
+  - 只接受 `subject == 0` 的事件：同一个 `default` metadata 对象里还挂着每个客户端的 `target.node` 等条目，客户端注销时会发 `key=None`（清空该 subject），以前会被误当成「默认设备消失」——串流软件（Sunshine）反复建连/断开正是每秒刷盘的触发条件
   - 1 秒定时器保留，用于认领重试、断开提示与 `output_recovered`，但不再起子进程
   - 启动时 `Player::new` 仍取一次 `watched`（`pactl get-default-sink`），之后不再重复
   - 出声 sink 被移除：`Shared::output_lost` 暂停播放并写入 `output_notice`
@@ -261,6 +264,7 @@ crates/
   - 外部 `pactl set-default-sink` 切到扬声器后不被抢回；播放中让 DAC 节点重建，默认与 `sink-input` 从 62 回到 LETECIEL 的 2242，播放不中断
   - DAC 移除后状态变 paused 并提示「输出设备已断开」；节点恢复后提示变为「首选输出已恢复…（按播放继续）」，状态仍为 paused；手动 `resume` 后 `sink-input` 回到 LETECIEL
   - `ctl output preferred off` 后不再认领，外部默认切换保持
+  - 认领互抢回归（单测，`claim_step`）：启动丢了一次认领后默认始终缺失 → 后续每拍 `Blocked`，不再每秒 claim；认领被别的策略改回 → 一直 `Blocked`，直到那个默认消失才允许再试一次；别人给的可用默认 → 跟随
 - 限制：切换的是系统默认输出，会影响其他应用；尚未做 per-app pinned；恢复不自动续播；native DSD 播放中不会立即迁移 DSD link
 
 ### 3.12 主窗口设置页
@@ -362,7 +366,7 @@ cargo build
 
 当前结果（2026-11-22）：
 
-- `cargo test -p v1vid-core`：90 个测试通过
+- `cargo test -p v1vid-core`：96 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -379,7 +383,7 @@ cargo build
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
-- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 90 / ui 34）、`cargo build`，全部通过
+- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 96 / ui 34）、`cargo build`，全部通过
 
 手工验证：
 
@@ -528,3 +532,4 @@ cargo build
 | 2026-11-22 | WavPack（`.wv`）原生解码：`oxideav-wavpack` 块层 + 头部扫描索引，采样级 seek，与 `ffmpeg` 逐采样一致；`.wv` 进扫描白名单 |
 | 2026-11-22 | Monkey's Audio（`.ape`）原生解码：`oxideav-ape` + memmap 整文件逐帧解码，v3.99 seek 表截断修复；4 个文件全曲与 `ffmpeg` 差 0 |
 | 2026-11-22 | CUE 虚拟分轨：`cue.rs` 解析器（单 FILE、75fps、GBK 回退、REM ReplayGain），扫描两阶段 + 覆盖抑制/清理，`media_path`/`cue_start_ms`/`cue_end_ms` 迁移，`Reader::Span` 精确切分，整文件路径入队展开为整张分轨 |
+| 2026-11-23 | 首选输出认领不再每秒重抢：metadata 只接受 `subject == 0` 的事件（客户端注销的 `key=None` 曾把默认清空），认领结果下一拍确认，被别的策略按住时记下来并停手，直到该默认变化或用户重选/设备重现 |
