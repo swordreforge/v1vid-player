@@ -24,6 +24,10 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   decode, `.wvc` correction files ignored, DSD payloads rejected); Monkey's Audio
   via `oxideav-ape` (whole-file mmap + frame decode, bit-exact against the reference);
   native DSF/DSD64/128/256 via a multi-stage FIR PCM converter. WMA remains later work.
+- **CUE sheets**: a single-`FILE` sheet with two or more `INDEX 01` offsets turns the
+  whole-file album into virtual tracks (one row per span, tags from the sheet). The
+  underlying file stops being listed on its own; multi-`FILE` "tracks+.cue" rips are
+  left as individual files.
 - **DSD output**: `dsd_mode = auto|pcm|native` (default `auto`). `auto` tries native
   PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
   switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
@@ -198,6 +202,13 @@ State and config:
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
   here, including the v3.99 file whose seek table needs clamping to the real frame
   count. Tags and covers come from lofty like every other container.
+- CUE virtual tracks: `The Beatles - Abbey Road.cue` (single `FILE`, 17 `INDEX 01`)
+  becomes 17 rows whose `path` is `…/The Beatles - Abbey Road.wv#cueN` and whose
+  `media_path` is the album; the whole-file row is not listed. Playback seeks to the
+  span start and ends at the span end, so track 1 → 2 hands over at 260.533 s exactly
+  (measured 4.83 s after a seek to 256 s, i.e. at the cue boundary). Deleting the sheet
+  restores the single 47-minute row on the next scan, and a bare `ctl play album.wv`
+  queues all 17 spans. The two multi-`FILE` sheets in this library are left alone.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
   `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
@@ -372,9 +383,12 @@ State and config:
 - AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream
   license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
   (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
-- WMA decoding, CUE virtual tracks, and rate-following (bit-perfect) output: everything
-  still runs through the fixed 48 kHz f32 pipeline, so 24/192 WavPack and 44.1 kHz APE
-  are resampled rather than passed through untouched.
+- WMA decoding and rate-following (bit-perfect) output: everything still runs through
+  the fixed 48 kHz f32 pipeline, so 24/192 WavPack and 44.1 kHz APE are resampled
+  rather than passed through untouched.
+- CUE limits: only single-`FILE` sheets are expanded; a span boundary costs one decoder
+  seek (free for WavPack, ~0.5 s for APE because a frame is 6.7 s long); a `.dsf` sheet
+  keeps playing as one file; loudness is measured per media file, not per span.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.

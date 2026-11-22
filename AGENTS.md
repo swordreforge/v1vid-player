@@ -38,6 +38,16 @@ The workspace has three crates:
   Both new readers return interleaved f32 at the file's native rate and are converted
   by the shared `resample_decoded` / `to_stereo` path, so >2 channels keep only FL/FR
   as before. `.wvc` correction files are ignored and DSD-in-WavPack is rejected.
+- **CUE virtual tracks**: `cue.rs` parses a sheet; the scanner only expands a single
+  `FILE` sheet with ≥2 tracks (multi-`FILE` "tracks+.cue" rips stay individual files).
+  Each span is a `tracks` row with `path = "<media>#cueN"` (the unique identity used by
+  playlists and the UI), plus `media_path` (the real file), `cue_start_ms`/`cue_end_ms`.
+  Use `Track::media()` whenever you need the filesystem path and `Track::cue_span()`
+  for the window; the covered whole-file row is not indexed, and `remove_missing`
+  retires spans when the sheet goes away. Playback wraps the reader in `Reader::Span`,
+  which seeks to the start, truncates the block that crosses the end and reports
+  positions relative to the span. Loudness is measured once per media, and LRC/embedded
+  lyrics are looked up on the media path.
 - **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
