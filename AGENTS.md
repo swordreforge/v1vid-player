@@ -38,6 +38,10 @@ The workspace has three crates:
   `MappedFile::bytes()` re-stats the file and returns an error if it shrank, since a
   truncation under a live mapping is a `SIGBUS` the `panic = "abort"` binary cannot
   catch; a rename over the path stays valid because the mapping holds the old inode.
+  `MappedFile::identity()` is the inode the mapping actually holds, and the WavPack
+  scan cache in `wavpack.rs` keys on it (not on a fresh `stat(path)`), so a CUE
+  album's later spans reuse the first span's index. The cache holds at most 16
+  entries and stores only the index, never the mapping.
 - **Decode routing**: `player/decode.rs` dispatches by extension before Symphonia:
   `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
   `dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through

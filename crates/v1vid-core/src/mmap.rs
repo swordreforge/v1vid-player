@@ -60,6 +60,31 @@ impl MappedFile {
         }
         Ok(&self.map)
     }
+
+    /// Identity of the inode this mapping actually holds.
+    ///
+    /// Callers that cache anything derived from the bytes key it on this
+    /// rather than on a fresh `stat(path)`: a file replaced between the two
+    /// calls would otherwise be cached under the new file's identity.
+    pub(crate) fn identity(&self) -> Result<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = self.file.metadata()?;
+        Ok(Identity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        })
+    }
+}
+
+/// What a cache needs to tell one version of a file from another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Identity {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    pub(crate) modified: Option<std::time::SystemTime>,
+    pub(crate) len: u64,
 }
 
 #[cfg(test)]

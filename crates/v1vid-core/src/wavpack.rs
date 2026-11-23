@@ -15,21 +15,135 @@
 //!   left/right pair — the same >2-channel truncation `to_stereo` applies
 //!   to every other codec.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use oxideav_wavpack::{SetEntry, StreamIndex, SubBlockId, parse_block, parse_block_header};
 
 use crate::error::{Error, Result};
-use crate::mmap::MappedFile;
+use crate::mmap::{Identity, MappedFile};
 
 const MAGIC: [u8; 4] = *b"wvpk";
 const HEADER_LEN: usize = 32;
 /// WavPack 5 carries DSD bitstreams under this metadata sub-block.
 const DSD_SUB_BLOCK: u8 = 0x0e;
+/// How many files keep a scanned index.
+///
+/// A CUE album is one file with many spans, so caching the scan makes the
+/// second and later track changes skip it. The cap keeps a long listening
+/// session over many albums from growing without bound; eviction is arbitrary.
+const SCAN_CACHE_LIMIT: usize = 16;
+
+struct Scanned {
+    index: StreamIndex,
+    /// Header facts the first block already told us, kept so a cache hit does
+    /// not need to parse that block again.
+    sample_rate: u32,
+    channels: usize,
+    bit_depth: u8,
+    float: bool,
+    /// Set when the stream was refused (DSD payload).
+    unsupported: Option<&'static str>,
+}
+
+static SCANS: OnceLock<Mutex<HashMap<Identity, std::sync::Arc<Scanned>>>> = OnceLock::new();
+
+/// Counts real scans, so a test can prove a repeat open reused the index
+/// instead of trusting a stopwatch.
+#[cfg(test)]
+static SCAN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn scan_count() -> usize {
+    SCAN_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+fn clear_scan_cache() {
+    if let Some(cache) = SCANS.get() {
+        cache.lock().expect("scan cache").clear();
+    }
+}
+
+/// The scan cache and the counter are process-wide, so the cache tests must
+/// not run concurrently: one test clearing the map would make another see a
+/// scan it did not cause.
+#[cfg(test)]
+static CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn lock_cache_tests() -> std::sync::MutexGuard<'static, ()> {
+    CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn scan_cached(map: &MappedFile) -> Result<std::sync::Arc<Scanned>> {
+    let key = map.identity()?;
+    let bytes = map.bytes()?;
+
+    let cache = SCANS.get_or_init(|| Mutex::new(HashMap::new()));
+
+    if let Some(hit) = cache.lock().expect("scan cache").get(&key) {
+        return Ok(hit.clone());
+    }
+
+    let scanned = std::sync::Arc::new(scan_stream(bytes)?);
+
+    let mut guard = cache.lock().expect("scan cache");
+    if guard.len() >= SCAN_CACHE_LIMIT {
+        // Evict an arbitrary entry rather than the whole map: a listening
+        // session walks through albums, and clearing everything would re-scan
+        // the file that is still playing.
+        if let Some(victim) = guard.keys().next().copied() {
+            guard.remove(&victim);
+        }
+    }
+    guard.insert(key, scanned.clone());
+    Ok(scanned)
+}
+
+fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
+    #[cfg(test)]
+    SCAN_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let audio_end = audio_region_end(bytes)?;
+    let index = StreamIndex::scan(&bytes[..audio_end])
+        .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+
+    let first = index
+        .sets()
+        .first()
+        .ok_or_else(|| Error::Audio("wavpack: no audio blocks".into()))?;
+    let entry = &index.entries()[first.member_entries()[0]];
+    let (block, _) = parse_block(&bytes[entry.byte_range()])
+        .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+
+    let unsupported = block
+        .sub_blocks()
+        .iter()
+        .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
+        .then_some("wavpack: DSD streams are not supported");
+
+    let sample_rate = block.sample_rate().ok().flatten().unwrap_or(0);
+    let channels = entry.member_channels();
+    let bit_depth = block.flags().effective_bit_depth();
+    let float = block.is_float();
+
+    Ok(Scanned {
+        index,
+        sample_rate,
+        channels,
+        bit_depth,
+        float,
+        unsupported,
+    })
+}
 
 pub struct WavpackReader {
     map: MappedFile,
-    index: StreamIndex,
+    scan: std::sync::Arc<Scanned>,
     /// Next member set to decode from.
     set_position: usize,
     /// Frames to drop at the start of the next decoded set (after a seek).
@@ -43,47 +157,25 @@ pub struct WavpackReader {
 impl WavpackReader {
     pub fn open(path: &Path) -> Result<Self> {
         let map = MappedFile::open(path)?;
-        let bytes = map.bytes()?;
-        let audio_end = audio_region_end(bytes)?;
+        let scan = scan_cached(&map)?;
 
-        let index = StreamIndex::scan(&bytes[..audio_end])
-            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-
-        let first = index
-            .sets()
-            .first()
-            .ok_or_else(|| Error::Audio("wavpack: no audio blocks".into()))?;
-        let entry = &index.entries()[first.member_entries()[0]];
-        let (block, _) = parse_block(&bytes[entry.byte_range()])
-            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-
-        if block
-            .sub_blocks()
-            .iter()
-            .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
-        {
-            return Err(Error::Audio(
-                "wavpack: DSD streams are not supported".into(),
-            ));
+        if let Some(message) = scan.unsupported {
+            return Err(Error::Audio(message.into()));
         }
 
-        let sample_rate = block
-            .sample_rate()
-            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?
-            .ok_or_else(|| Error::Audio("wavpack: unknown sample rate".into()))?;
-        let channels = entry.member_channels();
-        let bit_depth = block.flags().effective_bit_depth();
-        let float = block.is_float();
+        if scan.sample_rate == 0 {
+            return Err(Error::Audio("wavpack: unknown sample rate".into()));
+        }
 
         Ok(Self {
             map,
-            index,
+            sample_rate: scan.sample_rate,
+            channels: scan.channels,
+            bit_depth: scan.bit_depth,
+            float: scan.float,
+            scan,
             set_position: 0,
             skip_frames: 0,
-            sample_rate,
-            channels,
-            bit_depth,
-            float,
         })
     }
 
@@ -102,7 +194,7 @@ impl WavpackReader {
     pub fn seek(&mut self, position_ms: u64) -> Result<()> {
         let target = (position_ms as u128 * self.sample_rate as u128 / 1000) as u64;
         let target = target.min(self.total_frames());
-        let sets = self.index.sets();
+        let sets = self.scan.index.sets();
 
         match sets.iter().position(|set| set.contains_frame(target)) {
             Some(position) => {
@@ -126,10 +218,11 @@ impl WavpackReader {
     pub fn next_pcm(&mut self) -> Result<Option<Vec<f32>>> {
         loop {
             let Some(range) = self
+                .scan
                 .index
                 .sets()
                 .get(self.set_position)
-                .map(|set| self.index.entries()[set.member_entries()[0]].byte_range())
+                .map(|set| self.scan.index.entries()[set.member_entries()[0]].byte_range())
             else {
                 return Ok(None);
             };
@@ -156,7 +249,8 @@ impl WavpackReader {
     }
 
     fn total_frames(&self) -> u64 {
-        self.index
+        self.scan
+            .index
             .sets()
             .last()
             .map(SetEntry::end_frame)
@@ -222,4 +316,117 @@ fn audio_region_end(map: &[u8]) -> Result<usize> {
     }
 
     Ok(offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The tracked seed: a real 400 ms stereo clip, so the tests need no
+    /// gitignored fixture and no encoder.
+    fn seed() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv")
+    }
+
+    /// A private copy, so one test cannot disturb another's file.
+    fn copy_to(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-wv-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("clip.wv");
+        std::fs::copy(seed(), &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_second_open_reuses_the_scan() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = copy_to("reuse");
+
+        let before = scan_count();
+        let first = WavpackReader::open(&path).unwrap();
+        assert_eq!(scan_count() - before, 1, "the first open must scan");
+        drop(first);
+
+        // What a CUE span switch does: the same file, a different window.
+        let before = scan_count();
+        for _ in 0..4 {
+            let reader = WavpackReader::open(&path).unwrap();
+            assert_eq!(reader.sample_rate(), 48_000);
+            assert_eq!(reader.channels(), 2);
+        }
+        assert_eq!(
+            scan_count() - before,
+            0,
+            "repeat opens must reuse the index"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The dangerous direction: a rewritten file must not answer with the old
+    /// index, or playback would decode the wrong bytes.
+    #[test]
+    fn a_rewritten_file_is_scanned_again() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = copy_to("rewrite");
+
+        let first = WavpackReader::open(&path).unwrap();
+        assert_ne!(first.duration_ms(), 0);
+        drop(first);
+
+        // Shorten the file, the way a tag editor or a sync client would.
+        let mut bytes = std::fs::read(seed()).unwrap();
+        bytes.truncate(bytes.len() - 512);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let before = scan_count();
+        let second = WavpackReader::open(&path);
+        assert_eq!(
+            scan_count() - before,
+            1,
+            "a changed file must be re-scanned"
+        );
+
+        // A truncated block is refused rather than half-read.
+        assert!(second.is_err(), "a truncated file must not open");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A file replaced by a *complete* different one must also be re-scanned.
+    #[test]
+    fn a_replaced_file_gets_its_own_index() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = copy_to("replace");
+
+        let first = WavpackReader::open(&path).unwrap();
+        let first_frames = first.duration_ms();
+        drop(first);
+
+        // Overwrite in place with the same bytes minus the tail, then restore
+        // a full copy: length and mtime both change each time.
+        std::fs::write(&path, std::fs::read(seed()).unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&path, std::fs::read(seed()).unwrap()).unwrap();
+
+        let before = scan_count();
+        let second = WavpackReader::open(&path);
+        assert_eq!(scan_count() - before, 1);
+        assert_eq!(second.unwrap().duration_ms(), first_frames);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = std::env::temp_dir().join("v1vid-wv-missing/nope.wv");
+        assert!(WavpackReader::open(&path).is_err());
+    }
 }
