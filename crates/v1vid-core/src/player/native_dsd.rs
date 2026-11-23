@@ -21,7 +21,7 @@ use pipewire::spa::utils::Id as SpaId;
 use serde_json::Value as JsonValue;
 use spa::pod::Pod;
 
-use crate::dsd::{DsfHeader, DsfRawReader};
+use crate::dsd::{DsdLayout, DsdRawSource, open_raw, read_layout};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{DsdMode, PlayerState, Track};
@@ -79,7 +79,7 @@ impl Drop for NativeSetup {
 }
 
 struct NativeDsdState {
-    reader: DsfRawReader,
+    reader: Box<dyn DsdRawSource>,
     track: Track,
     channels: usize,
     frame_rate: u32,
@@ -111,7 +111,7 @@ pub(super) fn play_native_dsd(
     shared.clear_clock_force();
 
     let path = Path::new(track.media());
-    let header = match DsfHeader::read(path) {
+    let header = match read_layout(path) {
         Ok(header) => header,
         Err(error) => {
             if mode == DsdMode::Native {
@@ -174,12 +174,12 @@ pub(super) fn play_native_dsd(
 fn native_play(
     track: &Track,
     path: &Path,
-    header: &DsfHeader,
+    header: &DsdLayout,
     setup: NativeSetup,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<Option<Flow>> {
-    let reader = match DsfRawReader::open(path) {
+    let reader = match open_raw(path) {
         Ok(reader) => reader,
         Err(error) => {
             tracing::warn!("native DSD reader: {error}");
@@ -543,7 +543,7 @@ fn native_tick(state: &mut NativeDsdState, mainloop: &pw::main_loop::MainLoopRc)
     }
 }
 
-fn native_setup(header: &DsfHeader) -> Result<NativeSetup> {
+fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
     let rate = header.sample_rate / 8;
     let (current_sink, _) = find_dsd_sink(rate, header.channels)?;
     let (card, profile, alsa_card) = sink_card_info(current_sink)?;

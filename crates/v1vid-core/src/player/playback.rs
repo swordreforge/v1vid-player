@@ -230,6 +230,21 @@ struct PlaybackContext<'a> {
     started: bool,
 }
 
+/// Whether a track may use the native DSD passthrough.
+///
+/// Only whole files qualify: passthrough streams the file from its first
+/// block, so a CUE span of a DSD file has to stay on the PCM path where its
+/// start and end are honoured.
+fn native_candidate(track: &Track) -> bool {
+    track.cue_span().is_none()
+        && Path::new(track.media())
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff")
+            })
+}
+
 fn play_file(
     track: &Track,
     producer: &mut Producer<f32>,
@@ -238,10 +253,7 @@ fn play_file(
     auto: bool,
     incoming_tail: Vec<f32>,
 ) -> Result<Flow> {
-    if Path::new(track.media())
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
+    if native_candidate(track)
         && let Some(flow) = play_native_dsd(track, rx, shared)?
     {
         return Ok(flow);

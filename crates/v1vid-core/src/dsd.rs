@@ -522,6 +522,140 @@ impl DffReader {
     }
 }
 
+/// What the native passthrough path needs from a DSD file, whatever container
+/// it came from.
+#[derive(Debug, Clone, Copy)]
+pub struct DsdLayout {
+    pub channels: usize,
+    pub sample_rate: u32,
+}
+
+/// A stream of `DSD_U32_BE` blocks: MSB-first, four bytes per channel in turn,
+/// ready for a passthrough stream.
+pub trait DsdRawSource: Send {
+    fn next_block(&mut self) -> Result<Option<Vec<u8>>>;
+    fn seek(&mut self, position_ms: u64) -> Result<()>;
+}
+
+impl DsdRawSource for DsfRawReader {
+    fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+        DsfRawReader::next_block(self)
+    }
+
+    fn seek(&mut self, position_ms: u64) -> Result<()> {
+        DsfRawReader::seek(self, position_ms)
+    }
+}
+
+impl DsdRawSource for DffRawReader {
+    fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+        DffRawReader::next_block(self)
+    }
+
+    fn seek(&mut self, position_ms: u64) -> Result<()> {
+        DffRawReader::seek(self, position_ms)
+    }
+}
+
+fn is_dff(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("dff"))
+}
+
+pub fn read_layout(path: &Path) -> Result<DsdLayout> {
+    if is_dff(path) {
+        let header = DffHeader::read(path)?;
+        return Ok(DsdLayout {
+            channels: header.channels,
+            sample_rate: header.sample_rate,
+        });
+    }
+
+    let header = DsfHeader::read(path)?;
+    Ok(DsdLayout {
+        channels: header.channels,
+        sample_rate: header.sample_rate,
+    })
+}
+
+pub fn open_raw(path: &Path) -> Result<Box<dyn DsdRawSource>> {
+    if is_dff(path) {
+        Ok(Box::new(DffRawReader::open(path)?))
+    } else {
+        Ok(Box::new(DsfRawReader::open(path)?))
+    }
+}
+
+/// Raw DSDIFF reader for passthrough. The file is already MSB-first, so the
+/// only work is regrouping the byte-interleaved stream into four-byte runs per
+/// channel, which is what `DSD_U32_BE` expects.
+pub struct DffRawReader {
+    file: BufReader<File>,
+    channels: usize,
+    sample_rate: u32,
+    data_offset: u64,
+    bytes_per_channel: u64,
+    bytes_read: u64,
+}
+
+impl DffRawReader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let header = DffHeader::read(path)?;
+        if !header.bytes_per_channel.is_multiple_of(4) {
+            return Err(Error::Audio(
+                "DSDIFF: sound data is not a multiple of 4 bytes".into(),
+            ));
+        }
+
+        let mut file = BufReader::new(File::open(path)?);
+        file.seek(SeekFrom::Start(header.data_offset))?;
+
+        Ok(Self {
+            file,
+            channels: header.channels,
+            sample_rate: header.sample_rate,
+            data_offset: header.data_offset,
+            bytes_per_channel: header.bytes_per_channel,
+            bytes_read: 0,
+        })
+    }
+
+    pub fn seek(&mut self, position_ms: u64) -> Result<()> {
+        let bits = (position_ms as u128 * self.sample_rate as u128 / 1000) as u64;
+        // Land on a four-byte group so no channel's run is split.
+        let bytes = ((bits / 8) / 4 * 4).min(self.bytes_per_channel);
+
+        self.file.seek(SeekFrom::Start(
+            self.data_offset + bytes * self.channels as u64,
+        ))?;
+        self.bytes_read = bytes;
+        Ok(())
+    }
+
+    pub fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.bytes_read >= self.bytes_per_channel {
+            return Ok(None);
+        }
+
+        let take = (self.bytes_per_channel - self.bytes_read).min(DFF_CHUNK_BYTES) as usize;
+        let mut raw = vec![0u8; take * self.channels];
+        self.file.read_exact(&mut raw)?;
+
+        let mut output = Vec::with_capacity(take * self.channels);
+        for group in (0..take).step_by(4) {
+            for channel in 0..self.channels {
+                for index in 0..4 {
+                    output.push(raw[(group + index) * self.channels + channel]);
+                }
+            }
+        }
+
+        self.bytes_read += take as u64;
+        Ok(Some(output))
+    }
+}
+
 struct ChannelFilter {
     stages: Vec<Stage>,
 }
@@ -853,6 +987,32 @@ mod tests {
         let path = directory.join(name);
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn dsdiff_raw_stream_matches_dsf_raw_stream() {
+        let rate = 11_289_600;
+        let bits = dsd_bits(2, 8192);
+
+        let dff = write_temp("raw.dff", &dff_bytes(&bits, rate, b"DSD "));
+        let dsf = write_temp("raw.dsf", &dsf_bytes(&bits, rate));
+
+        let mut from_dff = DffRawReader::open(&dff).unwrap();
+        let mut from_dsf = DsfRawReader::open(&dsf).unwrap();
+
+        let mut dff_stream = Vec::new();
+        while let Some(block) = from_dff.next_block().unwrap() {
+            dff_stream.extend(block);
+        }
+        let mut dsf_stream = Vec::new();
+        while let Some(block) = from_dsf.next_block().unwrap() {
+            dsf_stream.extend(block);
+        }
+
+        assert_eq!(dff_stream.len(), 8192 * 2);
+        assert_eq!(dff_stream, dsf_stream);
+
+        let _ = std::fs::remove_dir_all(dff.parent().unwrap());
     }
 
     #[test]

@@ -93,6 +93,11 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Result<Self> {
+        // A previous daemon killed mid-switch can leave the graph forced to a
+        // rate, and this process would not know to clear it. Nothing else
+        // sets `clock.force-rate`, so every start begins from the default.
+        crate::output::force_clock_rate(None);
+
         let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let (tx, rx) = unbounded();
 
