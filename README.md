@@ -216,10 +216,12 @@ State and config:
   files; a `.cue` span of a DSDIFF file plays through the PCM path so its start and
   end are honoured.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
-  24-bit/192 kHz album indexes in milliseconds), then each audio block is decoded on
-  demand, so memory stays flat and seek is sample-accurate. Output is bit-exact
-  against `ffmpeg` on the album in this library, including mid-block seeks. Hybrid
-  `.wvc` correction files are not read; DSD-in-WavPack is refused with an error.
+  24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
+  not the byte size, so it stays flat as files grow), then each audio block is
+  decoded on demand, so memory stays flat and seek is sample-accurate. Output is
+  bit-exact against `ffmpeg` on the album in this library, including mid-block
+  seeks. Hybrid `.wvc` correction files are not read; DSD-in-WavPack is refused
+  with an error.
 - Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
   frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
@@ -424,6 +426,14 @@ State and config:
 - CUE limits: only single-`FILE` sheets are expanded; a span boundary costs one decoder
   seek (free for WavPack, ~0.5 s for APE because a frame is 6.7 s long); a `.dsf` sheet
   keeps playing as one file; loudness is measured per media file, not per span.
+  Each span also re-opens the media, which re-scans the WavPack block index — about
+  20 ms per track change, hidden behind the 3 s output ring. There is no cached
+  index shared between spans.
+- Mapped files (`.wv`, `.ape`) are guarded against a file that shrinks under playback:
+  reads re-check the length and return `file shrank while playing` instead of faulting.
+  An in-place truncation in the microseconds between that check and the read can still
+  raise `SIGBUS`, which a `panic = "abort"` binary cannot catch. A rename over the path
+  is safe and keeps playing, because the mapping holds the old inode.
 - QRC/YRC/KRC/TTML lyric formats.
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.

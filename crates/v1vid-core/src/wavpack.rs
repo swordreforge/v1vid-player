@@ -17,11 +17,10 @@
 
 use std::path::Path;
 
-use memmap2::Mmap;
 use oxideav_wavpack::{SetEntry, StreamIndex, SubBlockId, parse_block, parse_block_header};
 
 use crate::error::{Error, Result};
-use crate::mmap;
+use crate::mmap::MappedFile;
 
 const MAGIC: [u8; 4] = *b"wvpk";
 const HEADER_LEN: usize = 32;
@@ -29,7 +28,7 @@ const HEADER_LEN: usize = 32;
 const DSD_SUB_BLOCK: u8 = 0x0e;
 
 pub struct WavpackReader {
-    map: Mmap,
+    map: MappedFile,
     index: StreamIndex,
     /// Next member set to decode from.
     set_position: usize,
@@ -43,10 +42,11 @@ pub struct WavpackReader {
 
 impl WavpackReader {
     pub fn open(path: &Path) -> Result<Self> {
-        let map = mmap::open(path)?;
-        let audio_end = audio_region_end(&map)?;
+        let map = MappedFile::open(path)?;
+        let bytes = map.bytes()?;
+        let audio_end = audio_region_end(bytes)?;
 
-        let index = StreamIndex::scan(&map[..audio_end])
+        let index = StreamIndex::scan(&bytes[..audio_end])
             .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
 
         let first = index
@@ -54,7 +54,7 @@ impl WavpackReader {
             .first()
             .ok_or_else(|| Error::Audio("wavpack: no audio blocks".into()))?;
         let entry = &index.entries()[first.member_entries()[0]];
-        let (block, _) = parse_block(&map[entry.byte_range()])
+        let (block, _) = parse_block(&bytes[entry.byte_range()])
             .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
 
         if block
@@ -135,7 +135,8 @@ impl WavpackReader {
             };
 
             let mut samples = {
-                let (block, _) = parse_block(&self.map[range])
+                let bytes = self.map.bytes()?;
+                let (block, _) = parse_block(&bytes[range])
                     .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
                 decode_block(&block, self.bit_depth, self.float)?
             };

@@ -30,6 +30,14 @@ The workspace has three crates:
   CPUs on first run. Native DSD is a separate exclusive path that bypasses software DSP.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
+- **Whole-file mapping**: only `.wv` and `.ape` map the file, because
+  `oxideav-wavpack` and `oxideav-ape` take a whole-file `&[u8]`; `.dsf`/`.dff` walk
+  chunks with `BufReader`+`SeekFrom` and Symphonia pulls packets, so neither needs it.
+  Random access alone does not require a mapping — `mmap::MappedFile` exists because
+  the codec *API* forces a contiguous slice, not because the format is indexed.
+  `MappedFile::bytes()` re-stats the file and returns an error if it shrank, since a
+  truncation under a live mapping is a `SIGBUS` the `panic = "abort"` binary cannot
+  catch; a rename over the path stays valid because the mapping holds the old inode.
 - **Decode routing**: `player/decode.rs` dispatches by extension before Symphonia:
   `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
   `dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through

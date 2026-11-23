@@ -17,15 +17,14 @@
 
 use std::path::Path;
 
-use memmap2::Mmap;
 use oxideav_ape::decoder::ApeDecoder;
 use oxideav_ape::file_header::FileInfo;
 
 use crate::error::{Error, Result};
-use crate::mmap;
+use crate::mmap::MappedFile;
 
 pub struct ApeReader {
-    map: Mmap,
+    map: MappedFile,
     info: FileInfo,
     /// Next frame to decode.
     frame_position: u32,
@@ -37,9 +36,10 @@ pub struct ApeReader {
 
 impl ApeReader {
     pub fn open(path: &Path) -> Result<Self> {
-        let map = mmap::open(path)?;
+        let map = MappedFile::open(path)?;
+        let bytes = map.bytes()?;
         let mut info =
-            FileInfo::parse(&map).map_err(|error| Error::Audio(format!("ape: {error}")))?;
+            FileInfo::parse(bytes).map_err(|error| Error::Audio(format!("ape: {error}")))?;
 
         if info.seek_table.len() > info.total_frames as usize {
             info.seek_table.truncate(info.total_frames as usize);
@@ -47,7 +47,7 @@ impl ApeReader {
 
         // Fail here rather than on the first frame: `from_parsed` is the
         // same validation every later frame decode performs.
-        ApeDecoder::from_parsed(&map, info.clone())
+        ApeDecoder::from_parsed(bytes, info.clone())
             .map_err(|error| Error::Audio(format!("ape: {error}")))?;
 
         let channels = usize::from(info.channels).clamp(1, 2);
@@ -95,7 +95,7 @@ impl ApeReader {
             return Ok(None);
         }
 
-        let decoder = ApeDecoder::from_parsed(&self.map, self.info.clone())
+        let decoder = ApeDecoder::from_parsed(self.map.bytes()?, self.info.clone())
             .map_err(|error| Error::Audio(format!("ape: {error}")))?;
         let frame = self.frame_position;
         self.frame_position += 1;
