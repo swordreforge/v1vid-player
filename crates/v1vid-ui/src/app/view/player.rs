@@ -125,17 +125,44 @@ impl App {
                         ..iced::widget::container::Style::default()
                     };
 
-                    iced::widget::mouse_area(
-                        container(
-                            text(label)
-                                .size(self.px(size))
-                                .color(color)
+                    // The translation sits under the line it belongs to, dimmer
+                    // and smaller so the original stays the one the eye lands
+                    // on. `translation_size` keeps it readable at the back of
+                    // the list instead of fading to a few pixels.
+                    let mut body = column![
+                        text(label)
+                            .size(self.px(size))
+                            .color(color)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center)
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center);
+
+                    if let Some(translation) = line
+                        .translation
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        body = body.push(
+                            text(translation.to_string())
+                                .size(self.px(translation_size(size)))
+                                .color(Color {
+                                    a: color.a * 0.72,
+                                    ..color
+                                })
                                 .width(Length::Fill)
                                 .align_x(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([LYRIC_ROW_PADDING, 0.0])
-                        .style(row_style),
+                        );
+                    }
+
+                    iced::widget::mouse_area(
+                        container(body)
+                            .width(Length::Fill)
+                            .padding([LYRIC_ROW_PADDING, 0.0])
+                            .style(row_style),
                     )
                     .on_press(Message::LyricSeek(index))
                     .on_enter(Message::LyricHover(Some(index)))
@@ -205,6 +232,15 @@ impl App {
     }
 }
 
+/// Size of a translation line, relative to the line it belongs to.
+///
+/// A fixed fraction rather than a fixed size, so a translation never ends up
+/// larger than its original at the far edges of the list, where the active-line
+/// scaling has already shrunk the text to its minimum.
+fn translation_size(size: f32) -> f32 {
+    (size * 0.62).max(9.0)
+}
+
 fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
     let Some(active) = active else {
         return 19.0;
@@ -215,5 +251,23 @@ fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
         1..=2 => 19.0,
         3..=5 => 17.0,
         _ => 15.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_translation_is_smaller_than_its_line_but_still_readable() {
+        for size in [15.0, 17.0, 19.0, 30.0] {
+            let translation = translation_size(size);
+
+            assert!(translation < size, "translation must not outweigh the line");
+            assert!(
+                translation >= 9.0,
+                "translation must stay readable at {size}"
+            );
+        }
     }
 }

@@ -123,12 +123,17 @@ impl Lyrics {
 fn view(state: &Lyrics) -> Element<'_, Message> {
     let position = state.player.position_ms as i64;
 
-    let current = state
-        .lyrics
-        .as_ref()
-        .and_then(|doc| doc.line_at(position))
+    let active = state.lyrics.as_ref().and_then(|doc| doc.line_at(position));
+
+    let current = active
         .map(|(_, line)| line.text.clone())
         .unwrap_or_default();
+
+    let translation = active
+        .and_then(|(_, line)| line.translation.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
 
     let next = state
         .lyrics
@@ -157,8 +162,24 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
         )
     };
 
+    let mut lines = column![text(current).size(current_size).color(Color::WHITE)]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+
+    // The translation belongs with the line it explains, so it goes directly
+    // under the current line and above the upcoming one. It is dimmer than
+    // either: at overlay size it is read at a glance, never studied.
+    if let Some(translation) = translation {
+        lines = lines.push(
+            text(translation)
+                .size(current_size * 0.6)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
+        );
+    }
+
     let content = column![
-        text(current).size(current_size).color(Color::WHITE),
+        lines,
         text(next)
             .size(next_size)
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55)),
