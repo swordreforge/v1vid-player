@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::dst::{DSD_SILENCE, DstDecoder, frame_bytes_per_channel};
 use crate::error::{Error, Result};
 
 const DATA_OFFSET: u64 = 92;
@@ -259,7 +260,25 @@ impl DsfReader {
     }
 }
 
-/// DSDIFF (`.dff`) container, uncompressed DSD only.
+/// How the DSD payload of a DSDIFF file is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DffCompression {
+    /// A raw `DSD ` sound chunk.
+    Dsd,
+    /// A `DST ` chunk: one compressed frame per 1/75 s of DSD.
+    Dst,
+}
+
+/// One compressed frame inside a DSDIFF `DST ` chunk.
+#[derive(Debug, Clone, Copy)]
+pub struct DstFrame {
+    /// Absolute offset of the frame payload.
+    pub offset: u64,
+    /// Compressed frame length in bytes.
+    pub length: u32,
+}
+
+/// DSDIFF (`.dff`) container, either uncompressed DSD or DST-compressed.
 ///
 /// Unlike DSF, the sound data is MSB-first and byte-interleaved (one byte per
 /// channel in turn), and every chunk size is a 64-bit big-endian field.
@@ -267,10 +286,13 @@ impl DsfReader {
 pub struct DffHeader {
     pub channels: usize,
     pub sample_rate: u32,
-    /// Absolute offset of the first sound-data byte.
+    /// Absolute offset of the first raw sound-data byte (0 for DST).
     pub data_offset: u64,
-    /// Sound-data bytes per channel.
+    /// Decoded sound-data bytes per channel.
     pub bytes_per_channel: u64,
+    pub compression: DffCompression,
+    /// Compressed frames, in stream order (empty for uncompressed files).
+    pub dst_frames: Vec<DstFrame>,
     /// Absolute offset of an embedded ID3v2 tag (`ID3 ` chunk), if present.
     pub id3_offset: Option<u64>,
 }
@@ -289,8 +311,9 @@ impl DffHeader {
 
         let form_end = (12 + u64::from_be_bytes(form[4..12].try_into().unwrap())).min(file_len);
 
-        let mut props: Option<(u32, usize)> = None;
+        let mut props: Option<(u32, usize, DffCompression)> = None;
         let mut data: Option<(u64, u64)> = None;
+        let mut dst_frames: Option<Vec<DstFrame>> = None;
         let mut id3_offset = None;
 
         let mut position = 16u64;
@@ -304,6 +327,7 @@ impl DffHeader {
             match &id {
                 b"PROP" => props = Some(read_props(&mut file, body, size)?),
                 b"DSD " => data = Some((body, size)),
+                b"DST " => dst_frames = Some(read_dst_frames(&mut file, body, size)?),
                 b"ID3 " => id3_offset = Some(body),
                 _ => {}
             }
@@ -311,16 +335,8 @@ impl DffHeader {
             position = body + size + (size & 1);
         }
 
-        let (sample_rate, channels) =
+        let (sample_rate, channels, compression) =
             props.ok_or_else(|| Error::Audio("DSDIFF: no PROP chunk".into()))?;
-        let (data_offset, data_len) =
-            data.ok_or_else(|| Error::Audio("DSDIFF: no sound data".into()))?;
-
-        if !(1..=2).contains(&channels) {
-            return Err(Error::Audio(format!(
-                "DSDIFF: unsupported channel count {channels}"
-            )));
-        }
 
         if !matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
             return Err(Error::Audio(format!(
@@ -328,6 +344,40 @@ impl DffHeader {
             )));
         }
 
+        if compression == DffCompression::Dst {
+            if !(1..=6).contains(&channels) {
+                return Err(Error::Audio(format!(
+                    "DSDIFF: unsupported DST channel count {channels}"
+                )));
+            }
+
+            let per_channel = frame_bytes_per_channel(sample_rate)
+                .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?
+                as u64;
+            let dst_frames =
+                dst_frames.ok_or_else(|| Error::Audio("DSDIFF: no DST sound data".into()))?;
+            if dst_frames.is_empty() {
+                return Err(Error::Audio("DSDIFF: empty DST stream".into()));
+            }
+
+            return Ok(Self {
+                channels,
+                sample_rate,
+                data_offset: 0,
+                bytes_per_channel: per_channel * dst_frames.len() as u64,
+                compression,
+                dst_frames,
+                id3_offset,
+            });
+        }
+
+        if !(1..=2).contains(&channels) {
+            return Err(Error::Audio(format!(
+                "DSDIFF: unsupported channel count {channels}"
+            )));
+        }
+        let (data_offset, data_len) =
+            data.ok_or_else(|| Error::Audio("DSDIFF: no sound data".into()))?;
         if data_len == 0 || data_len % channels as u64 != 0 {
             return Err(Error::Audio(
                 "DSDIFF: empty or misaligned sound data".into(),
@@ -339,6 +389,8 @@ impl DffHeader {
             sample_rate,
             data_offset,
             bytes_per_channel: data_len / channels as u64,
+            compression,
+            dst_frames: Vec::new(),
             id3_offset,
         })
     }
@@ -346,6 +398,40 @@ impl DffHeader {
     pub fn duration_ms(&self) -> u64 {
         (self.bytes_per_channel * 8).saturating_mul(1000) / self.sample_rate as u64
     }
+}
+
+/// Reads the sub-chunks of a `DST ` chunk and keeps the `DSTF` payloads.
+///
+/// `FRTE` carries the frame count and the frames-per-second (75); the frames
+/// themselves are what playback needs, in order.
+fn read_dst_frames(file: &mut BufReader<File>, body: u64, size: u64) -> Result<Vec<DstFrame>> {
+    let end = body + size;
+    let mut frames = Vec::new();
+    let mut position = body;
+
+    while position + 12 <= end {
+        let (id, length) = read_chunk_header(file, position)?;
+        let payload = position + 12;
+        if payload + length > end {
+            return Err(Error::Audio("DSDIFF: DST sub-chunk runs past DST".into()));
+        }
+
+        if &id == b"DSTF" {
+            let length = u32::try_from(length)
+                .map_err(|_| Error::Audio("DSDIFF: DST frame is too large".into()))?;
+            if length == 0 {
+                return Err(Error::Audio("DSDIFF: empty DST frame".into()));
+            }
+            frames.push(DstFrame {
+                offset: payload,
+                length,
+            });
+        }
+
+        position = payload + length + (length & 1);
+    }
+
+    Ok(frames)
 }
 
 fn read_chunk_header(file: &mut BufReader<File>, position: u64) -> Result<([u8; 4], u64)> {
@@ -358,12 +444,15 @@ fn read_chunk_header(file: &mut BufReader<File>, position: u64) -> Result<([u8; 
     Ok((id, size))
 }
 
-/// Reads the `PROP` chunk and returns `(sample_rate, channels)`.
+/// Reads the `PROP` chunk and returns `(sample_rate, channels, compression)`.
 ///
-/// Only the `SND ` property set is accepted, with an uncompressed (`DSD `)
-/// `CMPR`. DST-compressed DSDIFF needs a DST decoder this player does not have,
-/// so it is refused rather than played as noise.
-fn read_props(file: &mut BufReader<File>, body: u64, size: u64) -> Result<(u32, usize)> {
+/// Only the `SND ` property set is accepted. `CMPR` names the compression:
+/// `DSD ` for raw sound data, `DST ` for compressed SACD frames.
+fn read_props(
+    file: &mut BufReader<File>,
+    body: u64,
+    size: u64,
+) -> Result<(u32, usize, DffCompression)> {
     if size < 4 {
         return Err(Error::Audio("DSDIFF: short PROP chunk".into()));
     }
@@ -381,6 +470,7 @@ fn read_props(file: &mut BufReader<File>, body: u64, size: u64) -> Result<(u32, 
     let mut position = body + 4;
     let mut sample_rate = None;
     let mut channels = None;
+    let mut compression = DffCompression::Dsd;
 
     while position + 12 <= end {
         let (id, length) = read_chunk_header(file, position)?;
@@ -406,11 +496,13 @@ fn read_props(file: &mut BufReader<File>, body: u64, size: u64) -> Result<(u32, 
                 let mut value = [0u8; 4];
                 file.seek(SeekFrom::Start(inner))?;
                 file.read_exact(&mut value)?;
-                if &value != b"DSD " {
-                    return Err(Error::Audio(
-                        "DSDIFF: DST-compressed DSD is not supported".into(),
-                    ));
-                }
+                compression = match &value {
+                    b"DSD " => DffCompression::Dsd,
+                    b"DST " => DffCompression::Dst,
+                    _ => {
+                        return Err(Error::Audio("DSDIFF: unsupported sound compression".into()));
+                    }
+                };
             }
             _ => {}
         }
@@ -419,7 +511,7 @@ fn read_props(file: &mut BufReader<File>, body: u64, size: u64) -> Result<(u32, 
     }
 
     match (sample_rate, channels) {
-        (Some(rate), Some(count)) => Ok((rate, count)),
+        (Some(rate), Some(count)) => Ok((rate, count, compression)),
         _ => Err(Error::Audio("DSDIFF: PROP lacks FS or CHNL".into())),
     }
 }
@@ -433,6 +525,17 @@ pub struct DffReader {
     bytes_per_channel: u64,
     bytes_read: u64,
     filters: Vec<ChannelFilter>,
+    dst: Option<DstPcmState>,
+}
+
+/// DST playback state for the PCM path.
+struct DstPcmState {
+    decoder: DstDecoder,
+    frames: Vec<DstFrame>,
+    per_channel: usize,
+    next_frame: usize,
+    /// Decoded bytes to drop at the start of the next frame (seek offset).
+    skip: usize,
 }
 
 /// Bytes per channel handed to the filters at a time.
@@ -442,11 +545,25 @@ impl DffReader {
     pub fn open(path: &Path) -> Result<Self> {
         let header = DffHeader::read(path)?;
         let mut file = BufReader::new(File::open(path)?);
-        file.seek(SeekFrom::Start(header.data_offset))?;
-
-        let filters = (0..header.channels)
+        let filters: Vec<ChannelFilter> = (0..header.channels)
             .map(|_| ChannelFilter::new(header.sample_rate))
             .collect();
+
+        let dst = if header.compression == DffCompression::Dst {
+            let per_channel = frame_bytes_per_channel(header.sample_rate)
+                .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?;
+            Some(DstPcmState {
+                decoder: DstDecoder::new(header.channels)
+                    .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST channel count".into()))?,
+                frames: header.dst_frames,
+                per_channel,
+                next_frame: 0,
+                skip: 0,
+            })
+        } else {
+            file.seek(SeekFrom::Start(header.data_offset))?;
+            None
+        };
 
         Ok(Self {
             file,
@@ -456,6 +573,7 @@ impl DffReader {
             bytes_per_channel: header.bytes_per_channel,
             bytes_read: 0,
             filters,
+            dst,
         })
     }
 
@@ -475,9 +593,16 @@ impl DffReader {
         let bits = (position_ms as u128 * self.sample_rate as u128 / 1000) as u64;
         let bytes = (bits / 8).min(self.bytes_per_channel);
 
-        self.file.seek(SeekFrom::Start(
-            self.data_offset + bytes * self.channels as u64,
-        ))?;
+        if let Some(dst) = &mut self.dst {
+            let per_channel = dst.per_channel as u64;
+            dst.next_frame = (bytes / per_channel) as usize;
+            dst.skip = (bytes % per_channel) as usize;
+            dst.next_frame = dst.next_frame.min(dst.frames.len());
+        } else {
+            self.file.seek(SeekFrom::Start(
+                self.data_offset + bytes * self.channels as u64,
+            ))?;
+        }
         self.bytes_read = bytes;
 
         for filter in &mut self.filters {
@@ -490,6 +615,10 @@ impl DffReader {
     pub fn next_pcm(&mut self) -> Result<Option<Vec<f32>>> {
         if self.bytes_read >= self.bytes_per_channel {
             return Ok(None);
+        }
+
+        if self.dst.is_some() {
+            return self.next_dst_pcm();
         }
 
         let take = (self.bytes_per_channel - self.bytes_read).min(DFF_CHUNK_BYTES) as usize;
@@ -510,16 +639,58 @@ impl DffReader {
 
         self.bytes_read += take as u64;
 
-        let frames = channels.iter().map(Vec::len).min().unwrap_or(0);
-        let mut samples = Vec::with_capacity(frames * self.channels);
-        for frame in 0..frames {
-            for channel in &channels {
-                samples.push(channel[frame]);
-            }
+        Ok(Some(interleave(&channels, self.channels)))
+    }
+
+    fn next_dst_pcm(&mut self) -> Result<Option<Vec<f32>>> {
+        let channels = self.channels;
+        let Some(dst) = self.dst.as_mut() else {
+            return Ok(None);
+        };
+        let Some(frame) = dst.frames.get(dst.next_frame).copied() else {
+            return Ok(None);
+        };
+
+        let mut input = vec![0u8; frame.length as usize];
+        self.file.seek(SeekFrom::Start(frame.offset))?;
+        self.file.read_exact(&mut input)?;
+
+        let per_channel = dst.per_channel;
+        let mut decoded = vec![0u8; channels * per_channel];
+        if !dst.decoder.decode_frame(&input, &mut decoded, per_channel) {
+            decoded.fill(DSD_SILENCE);
+        }
+        let skip = dst.skip.min(per_channel);
+        dst.skip = 0;
+        dst.next_frame += 1;
+
+        let valid = per_channel - skip;
+        let mut channel_data: Vec<Vec<f32>> = Vec::with_capacity(channels);
+        for (channel, filter) in self.filters.iter_mut().enumerate() {
+            // Decoded DST frames are byte-interleaved, MSB first; the filter
+            // wants LSB first.
+            let bytes: Vec<u8> = (skip..per_channel)
+                .map(|index| decoded[index * channels + channel].reverse_bits())
+                .collect();
+            channel_data.push(filter.process(&bytes, valid * 8));
         }
 
-        Ok(Some(samples))
+        self.bytes_read += valid as u64;
+
+        Ok(Some(interleave(&channel_data, channels)))
     }
+}
+
+/// Interleaves per-channel sample vectors into one buffer.
+fn interleave(channels: &[Vec<f32>], count: usize) -> Vec<f32> {
+    let frames = channels.iter().map(Vec::len).min().unwrap_or(0);
+    let mut samples = Vec::with_capacity(frames * count);
+    for frame in 0..frames {
+        for channel in channels {
+            samples.push(channel[frame]);
+        }
+    }
+    samples
 }
 
 /// What the native passthrough path needs from a DSD file, whatever container
@@ -597,6 +768,18 @@ pub struct DffRawReader {
     data_offset: u64,
     bytes_per_channel: u64,
     bytes_read: u64,
+    dst: Option<DstRawState>,
+}
+
+/// DST state for native passthrough.
+struct DstRawState {
+    decoder: DstDecoder,
+    frames: Vec<DstFrame>,
+    per_channel: usize,
+    next_frame: usize,
+    /// Decoded bytes to drop at the start of the next frame (seek offset,
+    /// always a multiple of four).
+    skip: usize,
 }
 
 impl DffRawReader {
@@ -609,7 +792,26 @@ impl DffRawReader {
         }
 
         let mut file = BufReader::new(File::open(path)?);
-        file.seek(SeekFrom::Start(header.data_offset))?;
+        let dst = if header.compression == DffCompression::Dst {
+            let per_channel = frame_bytes_per_channel(header.sample_rate)
+                .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?;
+            if !per_channel.is_multiple_of(4) {
+                return Err(Error::Audio(
+                    "DSDIFF: DST frame is not a multiple of 4 bytes".into(),
+                ));
+            }
+            Some(DstRawState {
+                decoder: DstDecoder::new(header.channels)
+                    .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST channel count".into()))?,
+                frames: header.dst_frames,
+                per_channel,
+                next_frame: 0,
+                skip: 0,
+            })
+        } else {
+            file.seek(SeekFrom::Start(header.data_offset))?;
+            None
+        };
 
         Ok(Self {
             file,
@@ -618,6 +820,7 @@ impl DffRawReader {
             data_offset: header.data_offset,
             bytes_per_channel: header.bytes_per_channel,
             bytes_read: 0,
+            dst,
         })
     }
 
@@ -626,9 +829,15 @@ impl DffRawReader {
         // Land on a four-byte group so no channel's run is split.
         let bytes = ((bits / 8) / 4 * 4).min(self.bytes_per_channel);
 
-        self.file.seek(SeekFrom::Start(
-            self.data_offset + bytes * self.channels as u64,
-        ))?;
+        if let Some(dst) = &mut self.dst {
+            let per_channel = dst.per_channel as u64;
+            dst.next_frame = ((bytes / per_channel) as usize).min(dst.frames.len());
+            dst.skip = (bytes % per_channel) as usize;
+        } else {
+            self.file.seek(SeekFrom::Start(
+                self.data_offset + bytes * self.channels as u64,
+            ))?;
+        }
         self.bytes_read = bytes;
         Ok(())
     }
@@ -638,22 +847,59 @@ impl DffRawReader {
             return Ok(None);
         }
 
+        if self.dst.is_some() {
+            return self.next_dst_block();
+        }
+
         let take = (self.bytes_per_channel - self.bytes_read).min(DFF_CHUNK_BYTES) as usize;
         let mut raw = vec![0u8; take * self.channels];
         self.file.read_exact(&mut raw)?;
 
-        let mut output = Vec::with_capacity(take * self.channels);
-        for group in (0..take).step_by(4) {
-            for channel in 0..self.channels {
-                for index in 0..4 {
-                    output.push(raw[(group + index) * self.channels + channel]);
-                }
-            }
-        }
-
+        let output = regroup(&raw, take, self.channels);
         self.bytes_read += take as u64;
         Ok(Some(output))
     }
+
+    fn next_dst_block(&mut self) -> Result<Option<Vec<u8>>> {
+        let channels = self.channels;
+        let Some(dst) = self.dst.as_mut() else {
+            return Ok(None);
+        };
+        let Some(frame) = dst.frames.get(dst.next_frame).copied() else {
+            return Ok(None);
+        };
+
+        let mut input = vec![0u8; frame.length as usize];
+        self.file.seek(SeekFrom::Start(frame.offset))?;
+        self.file.read_exact(&mut input)?;
+
+        let per_channel = dst.per_channel;
+        let mut decoded = vec![0u8; channels * per_channel];
+        if !dst.decoder.decode_frame(&input, &mut decoded, per_channel) {
+            decoded.fill(DSD_SILENCE);
+        }
+        let skip = dst.skip.min(per_channel);
+        dst.skip = 0;
+        dst.next_frame += 1;
+
+        let take = per_channel - skip;
+        let data = &decoded[skip * channels..];
+        self.bytes_read += take as u64;
+        Ok(Some(regroup(data, take, channels)))
+    }
+}
+
+/// Regroups byte-interleaved DSD into four-byte runs per channel.
+fn regroup(raw: &[u8], take: usize, channels: usize) -> Vec<u8> {
+    let mut output = Vec::with_capacity(take * channels);
+    for group in (0..take).step_by(4) {
+        for channel in 0..channels {
+            for index in 0..4 {
+                output.push(raw[(group + index) * channels + channel]);
+            }
+        }
+    }
+    output
 }
 
 struct ChannelFilter {
@@ -1043,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn dsdiff_reads_the_header_and_refuses_dst() {
+    fn dsdiff_reads_the_header_and_refuses_dst_without_frames() {
         let rate = 2_822_400;
         let bits = dsd_bits(2, 4096);
 
@@ -1051,6 +1297,7 @@ mod tests {
         let header = DffHeader::read(&plain).unwrap();
         assert_eq!(header.channels, 2);
         assert_eq!(header.sample_rate, rate);
+        assert_eq!(header.compression, DffCompression::Dsd);
         assert_eq!(header.bytes_per_channel, 4096);
         assert_eq!(header.duration_ms(), 4096 * 8 * 1000 / rate as u64);
 
@@ -1059,5 +1306,188 @@ mod tests {
         assert!(error.to_string().contains("DST"), "{error}");
 
         let _ = std::fs::remove_dir_all(plain.parent().unwrap());
+    }
+
+    /// DST-compressed DSDIFF whose frames are *plain* (processing mode 0), so
+    /// the container can be exercised without a real DST encoder.
+    fn dst_plain_bytes(frames: &[Vec<Vec<u8>>], rate: u32) -> Vec<u8> {
+        fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = id.to_vec();
+            out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+            out.extend_from_slice(payload);
+            if payload.len() % 2 == 1 {
+                out.push(0);
+            }
+            out
+        }
+
+        let channels = frames[0].len();
+        let mut dst = Vec::new();
+        let mut frte = (frames.len() as u32).to_be_bytes().to_vec();
+        frte.extend_from_slice(&75u16.to_be_bytes());
+        dst.extend(chunk(b"FRTE", &frte));
+        for frame in frames {
+            let mut payload = vec![0u8];
+            for index in 0..frame[0].len() {
+                for channel in frame {
+                    payload.push(channel[index]);
+                }
+            }
+            dst.extend(chunk(b"DSTF", &payload));
+        }
+
+        let mut channel_ids = (channels as u16).to_be_bytes().to_vec();
+        for _ in 0..channels {
+            channel_ids.extend_from_slice(b"SLFT");
+        }
+        let name = b"DST encoded";
+        let mut compression = b"DST ".to_vec();
+        compression.push(name.len() as u8);
+        compression.extend_from_slice(name);
+
+        let mut prop = b"SND ".to_vec();
+        prop.extend(chunk(b"FS  ", &rate.to_be_bytes()));
+        prop.extend(chunk(b"CHNL", &channel_ids));
+        prop.extend(chunk(b"CMPR", &compression));
+
+        let mut body = chunk(b"FVER", &0x0105_0000u32.to_be_bytes());
+        body.extend(chunk(b"PROP", &prop));
+        body.extend(chunk(b"DST ", &dst));
+
+        let mut file = b"FRM8".to_vec();
+        file.extend_from_slice(&(body.len() as u64 + 4).to_be_bytes());
+        file.extend_from_slice(b"DSD ");
+        file.extend_from_slice(&body);
+        file
+    }
+
+    #[test]
+    fn dst_plain_frames_keep_their_bytes_through_both_readers() {
+        let rate = 2_822_400;
+        let per_channel = frame_bytes_per_channel(rate).unwrap();
+        let frames: Vec<Vec<Vec<u8>>> = (0..2)
+            .map(|frame| {
+                (0..2)
+                    .map(|channel| {
+                        (0..per_channel)
+                            .map(|index| (index * 37 + channel * 11 + frame * 53) as u8)
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let path = write_temp("plain-dst.dff", &dst_plain_bytes(&frames, rate));
+        let header = DffHeader::read(&path).unwrap();
+        assert_eq!(header.compression, DffCompression::Dst);
+        assert_eq!(header.channels, 2);
+        assert_eq!(
+            header.bytes_per_channel,
+            per_channel as u64 * frames.len() as u64
+        );
+
+        let mut raw = DffRawReader::open(&path).unwrap();
+        let mut stream = Vec::new();
+        while let Some(block) = raw.next_block().unwrap() {
+            stream.extend(block);
+        }
+
+        let mut expected = Vec::new();
+        for frame in &frames {
+            for group in (0..per_channel).step_by(4) {
+                for channel in frame {
+                    expected.extend_from_slice(&channel[group..group + 4]);
+                }
+            }
+        }
+        assert_eq!(stream, expected);
+
+        let mut pcm = DffReader::open(&path).unwrap();
+        let mut samples = 0usize;
+        while let Some(block) = pcm.next_pcm().unwrap() {
+            samples += block.len() / 2;
+        }
+        assert_eq!(samples, frames.len() * per_channel * 8 / 16);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// `testdata/` is gitignored, so the fixture is optional: keep the FATE
+    /// sample there to run these tests, and they skip otherwise.
+    fn dst_sample() -> Option<std::path::PathBuf> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/v1vid-dst.dff");
+        path.exists().then_some(path)
+    }
+
+    /// FATE's `dst-64fs44-2ch.dff`. The expected hash is the decoded DSD bytes
+    /// as produced by the reference decoder (`dsthash`), so this pins the whole
+    /// decoder bit for bit.
+    #[test]
+    fn dst_sample_decodes_to_the_reference_bits() {
+        let Some(path) = dst_sample() else {
+            eprintln!("skipping: put dst-64fs44-2ch.dff at testdata/v1vid-dst.dff");
+            return;
+        };
+        let header = DffHeader::read(&path).unwrap();
+        assert_eq!(header.compression, DffCompression::Dst);
+        assert_eq!(header.channels, 2);
+        assert_eq!(header.sample_rate, 2_822_400);
+        assert_eq!(header.dst_frames.len(), 10);
+        assert_eq!(header.duration_ms(), 133);
+
+        let per_channel = frame_bytes_per_channel(header.sample_rate).unwrap();
+        assert_eq!(per_channel, 4704);
+
+        let mut file = File::open(&path).unwrap();
+        let mut decoder = DstDecoder::new(header.channels).unwrap();
+        let mut decoded = vec![0u8; per_channel * header.channels];
+        let mut fnv = 0xcbf2_9ce4_8422_2325u64;
+
+        for frame in &header.dst_frames {
+            let mut input = vec![0u8; frame.length as usize];
+            file.seek(SeekFrom::Start(frame.offset)).unwrap();
+            file.read_exact(&mut input).unwrap();
+            assert!(decoder.decode_frame(&input, &mut decoded, per_channel));
+            for &byte in &decoded {
+                fnv ^= byte as u64;
+                fnv = fnv.wrapping_mul(1_099_511_628_211);
+            }
+        }
+
+        assert_eq!(fnv, 0x2131_2de5_94ef_8567);
+    }
+
+    #[test]
+    fn dst_sample_plays_through_both_readers() {
+        let Some(path) = dst_sample() else {
+            eprintln!("skipping: put dst-64fs44-2ch.dff at testdata/v1vid-dst.dff");
+            return;
+        };
+        let header = DffHeader::read(&path).unwrap();
+        let per_channel = frame_bytes_per_channel(header.sample_rate).unwrap() as u64;
+        let expected_frames = header.dst_frames.len() as u64 * per_channel * 8 / 16;
+
+        let mut pcm = DffReader::open(&path).unwrap();
+        let mut frames = 0u64;
+        while let Some(samples) = pcm.next_pcm().unwrap() {
+            assert_eq!(samples.len() % 2, 0);
+            frames += (samples.len() / 2) as u64;
+        }
+        assert_eq!(frames, expected_frames);
+
+        let mut raw = DffRawReader::open(&path).unwrap();
+        let mut bytes = 0usize;
+        while let Some(block) = raw.next_block().unwrap() {
+            bytes += block.len();
+        }
+        assert_eq!(
+            bytes as u64,
+            header.dst_frames.len() as u64 * per_channel * header.channels as u64
+        );
+
+        // A seek lands on a frame boundary plus a byte offset and keeps going.
+        pcm.seek(66).unwrap();
+        let samples = pcm.next_pcm().unwrap().unwrap();
+        assert!(!samples.is_empty());
     }
 }

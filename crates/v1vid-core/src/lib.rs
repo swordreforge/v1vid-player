@@ -8,6 +8,7 @@ pub mod cue;
 pub mod dac;
 pub mod db;
 pub mod dsd;
+pub mod dst;
 pub mod engine;
 pub mod eq;
 pub mod error;

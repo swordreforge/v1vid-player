@@ -114,8 +114,10 @@ crates/
 - Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
 - DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256、单/双声道、LSB-first、block size
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
-- DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 声音块、可选 `ID3 ` 块；只接受非压缩（`CMPR` = `DSD `），DST 报错
+- DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 或 `DST ` 声音块、可选 `ID3 ` 块
   - 数据是 MSB-first 且按字节逐声道交错，读取时逐字节 `reverse_bits` 后喂给同一套 FIR，所以输出与同样比特的 DSF 逐样点相同
+  - DST 压缩（`CMPR` = `DST `）：`dst.rs` 是 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders) DST 解码器的 Rust 移植（ISO/IEC 14496-3 Subpart 10）；`DST ` 块里的每个 `DSTF` 解压成 1/75 秒的 DSD（DSD64 每声道 4704 字节），再走同一条 FIR/native 路径。FATE 样本 `testdata/v1vid-dst.dff` 与参考解码器输出逐字节相同（单测）
+  - DST 支持 1–6 声道（SACD 立体声/多声道）；seek 落在帧边界，再丢弃帧内前导字节
   - 元数据、封面、ReplayGain 与 DSF 共用 `dsd_track()`，扫描白名单加 `dff`
   - native 直通：`DffRawReader` 把字节逐声道交错的数据按每声道 4 字节重组成 `DSD_U32_BE`，不做位反转；与同比特 DSF 的 raw 流逐字节相同（单测）。native 模块只依赖 `DsdLayout` 与 `DsdRawSource` trait，DSF/DFF 共用同一条路径
   - `.cue` 分轨不进入 native（`native_candidate()` 要求无 span），保证分轨起止点生效；整文件 DFF 在 `auto` 下与 DSF 一样走 native
