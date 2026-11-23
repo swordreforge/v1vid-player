@@ -131,3 +131,14 @@ cargo clippy --workspace --all-targets
 
 State and cache paths are listed in README.md. When changing the DB schema, add the
 migration to `Db::migrate` and a regression test in `db.rs`.
+
+## Licensing
+
+The project is MIT (`LICENSE`), but not every dependency is. `fdk-aac-rs` (AAC
+decoding) is the Fraunhofer FDK AAC license: it grants no patent rights and puts
+extra obligations on binary distribution. `symphonia` is MPL-2.0 (file-level
+copyleft: do not patch its files into this tree unless you are ready to publish
+them under MPL-2.0). `dst.rs` is a MIT port of `orpheic-decoders` and keeps that
+attribution in its module docs. Every third-party notice lives in
+`THIRD_PARTY_NOTICES.md`; regenerate it from `cargo tree` (not `cargo metadata`,
+which lists unenabled optional dependencies) when the dependency set changes.

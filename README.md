@@ -101,7 +101,12 @@ sudo install -Dm755 target/release/v1vid /usr/local/bin/v1vid
 sudo install -Dm644 assets/v1vid-icon.png /usr/local/share/icons/hicolor/512x512/apps/v1vid.png
 sudo install -Dm644 packaging/v1vid.desktop /usr/local/share/applications/v1vid.desktop
 sudo update-desktop-database /usr/local/share/applications 2>/dev/null || true
+sudo install -Dm644 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/doc/v1vid/
 ```
+
+The last line is not optional if you hand the binary to anyone else: the AAC
+decoder's license requires its text to accompany binary distributions. See
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 For launchers that do see user-level entries, install to `~/.local/bin` and
 `~/.local/share` instead; ensure `~/.local/bin` is on `PATH`.
@@ -426,4 +431,7 @@ State and config:
 
 ## License
 
-MIT.
+MIT; see [`LICENSE`](LICENSE). The AAC decoder is the exception: it is the
+Fraunhofer FDK AAC library under its own license, which grants no patent rights
+and needs its notice carried with binaries. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+has that text, the DST port's attribution, and every other third-party notice.

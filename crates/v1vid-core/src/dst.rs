@@ -2,11 +2,15 @@
 //! bytes out.
 //!
 //! Ported from the reference decoder in `orpheic-decoders`
-//! (`src/dstdecoder.cpp`, MIT, Georgios Kakavelakis), which implements
-//! ISO/IEC 14496-3:2009 Subpart 10, clauses 10.5–10.7. The structure is kept
-//! close to the original: header parsing, the arithmetic decoder and the
-//! 8-bit-at-a-time prediction tables. Output is interleaved DSD, MSB first,
-//! which is what a DSDIFF `DST ` frame holds once decompressed.
+//! (`src/dstdecoder.cpp`), which implements ISO/IEC 14496-3:2009 Subpart 10,
+//! clauses 10.5–10.7. The structure is kept close to the original: header
+//! parsing, the arithmetic decoder and the 8-bit-at-a-time prediction tables.
+//! Output is interleaved DSD, MSB first, which is what a DSDIFF `DST ` frame
+//! holds once decompressed.
+//!
+//! Copyright (c) 2026 Georgios Kakavelakis, author of Orpheic
+//! (<https://orpheic.com>). The original and this port are MIT-licensed; see
+//! `THIRD_PARTY_NOTICES.md` for the full text.
 
 const MAX_CH: usize = 6;
 const MAX_SEG: usize = 8;
