@@ -57,6 +57,7 @@ pub fn is_audio(path: &Path) -> bool {
             | Some("oga")
             | Some("opus")
             | Some("dsf")
+            | Some("dff")
             | Some("wv")
             | Some("ape")
             | Some("wav")
@@ -403,6 +404,14 @@ pub fn read_track(path: &Path) -> Option<Track> {
         return read_dsf_track(path);
     }
 
+    if path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("dff"))
+    {
+        return read_dff_track(path);
+    }
+
     let metadata = std::fs::metadata(path).ok()?;
 
     let tagged = read_tagged(path)?;
@@ -546,8 +555,40 @@ fn read_raw_id3(path: &Path) -> Option<id3::Tag> {
 
 fn read_dsf_track(path: &Path) -> Option<Track> {
     let header = dsd::DsfHeader::read(path).ok()?;
-    let metadata = std::fs::metadata(path).ok()?;
     let tag = read_dsf_tag(path, header.metadata_offset);
+    dsd_track(
+        path,
+        header.channels,
+        header.sample_rate,
+        header.duration_ms(),
+        tag,
+    )
+}
+
+fn read_dff_track(path: &Path) -> Option<Track> {
+    let header = dsd::DffHeader::read(path).ok()?;
+    let tag = header
+        .id3_offset
+        .and_then(|offset| read_dsf_tag(path, offset));
+    dsd_track(
+        path,
+        header.channels,
+        header.sample_rate,
+        header.duration_ms(),
+        tag,
+    )
+}
+
+/// Track row for a DSD file. DSF and DSDIFF differ only in how the header and
+/// tag are found; everything the library shows is built here.
+fn dsd_track(
+    path: &Path,
+    channels: usize,
+    sample_rate: u32,
+    duration_ms: u64,
+    tag: Option<id3::Tag>,
+) -> Option<Track> {
+    let metadata = std::fs::metadata(path).ok()?;
 
     let fallback_title = path
         .file_stem()
@@ -615,10 +656,10 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         disc_no,
         year,
         genre,
-        duration_ms: header.duration_ms(),
-        bitrate: Some(header.sample_rate / 1000 * header.channels as u32),
-        sample_rate: Some(header.sample_rate),
-        channels: Some(header.channels as u32),
+        duration_ms,
+        bitrate: Some(sample_rate / 1000 * channels as u32),
+        sample_rate: Some(sample_rate),
+        channels: Some(channels as u32),
         codec: Some("DSD".to_string()),
         cover_path,
         size: metadata.len(),

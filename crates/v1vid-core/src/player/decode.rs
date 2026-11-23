@@ -14,7 +14,7 @@ use symphonia::core::units::Time;
 
 use crate::aac::AacDecoder;
 use crate::ape::ApeReader;
-use crate::dsd::DsfReader;
+use crate::dsd::{DffReader, DsfReader};
 use crate::error::{Error, Result};
 use crate::loudness::{EbuR128, LoudnessAnalysis};
 use crate::resample::StreamResampler;
@@ -104,6 +104,7 @@ pub(super) enum Reader {
         pipeline: Pipeline,
     },
     Dsf(Box<DsfReader>, Pipeline),
+    Dff(Box<DffReader>, Pipeline),
     Wavpack(Box<WavpackReader>, Pipeline),
     Ape(Box<ApeReader>, Pipeline),
     /// One CUE span of a whole-file album: starts at `start_ms`, ends at
@@ -139,6 +140,9 @@ impl Reader {
         match extension.as_deref() {
             Some("dsf") => {
                 return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), Pipeline::new()));
+            }
+            Some("dff") => {
+                return Ok(Self::Dff(Box::new(DffReader::open(path)?), Pipeline::new()));
             }
             Some("wv") => {
                 return Ok(Self::Wavpack(
@@ -265,6 +269,7 @@ impl Reader {
                 .and_then(|audio| audio.sample_rate)
                 .unwrap_or(SAMPLE_RATE),
             Self::Dsf(reader, _) => reader.output_rate(),
+            Self::Dff(reader, _) => reader.output_rate(),
             Self::Wavpack(reader, _) => reader.sample_rate(),
             Self::Ape(reader, _) => reader.sample_rate(),
             Self::Span { inner, .. } => inner.rate(),
@@ -278,6 +283,7 @@ impl Reader {
         match self {
             Self::Symphonia { pipeline, .. }
             | Self::Dsf(_, pipeline)
+            | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.set_target_rate(rate),
             Self::Span {
@@ -320,6 +326,19 @@ impl Reader {
                 }
             },
             Self::Dsf(reader, pipeline) => {
+                let rate = reader.output_rate();
+                let channels = reader.channels();
+
+                Ok(reader.next_pcm()?.map(|samples| {
+                    pipeline.convert(DecodedAudio {
+                        samples,
+                        rate,
+                        channels,
+                        mono: channels == 1,
+                    })
+                }))
+            }
+            Self::Dff(reader, pipeline) => {
                 let rate = reader.output_rate();
                 let channels = reader.channels();
 
@@ -393,6 +412,7 @@ impl Reader {
         match self {
             Self::Symphonia { pipeline, .. }
             | Self::Dsf(_, pipeline)
+            | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.finish(),
             Self::Span {
@@ -431,6 +451,11 @@ impl Reader {
                 decoder.reset()
             }
             Self::Dsf(reader, pipeline) => {
+                reader.seek(position_ms)?;
+                pipeline.reset();
+                Ok(())
+            }
+            Self::Dff(reader, pipeline) => {
                 reader.seek(position_ms)?;
                 pipeline.reset();
                 Ok(())
