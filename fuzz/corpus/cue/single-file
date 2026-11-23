@@ -1,0 +1,11 @@
+REM GENRE Rock
+REM DATE 1969
+PERFORMER "The Beatles"
+TITLE "Abbey Road"
+FILE "The Beatles - Abbey Road.wv" WAVE
+  TRACK 01 AUDIO
+    TITLE "Come Together"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Something"
+    INDEX 01 04:19:35

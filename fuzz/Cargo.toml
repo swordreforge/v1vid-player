@@ -1,0 +1,81 @@
+[package]
+name = "v1vid-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace: the root manifest enables nightly-only profile options
+# that libFuzzer's build would otherwise inherit.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.v1vid-core]
+path = "../crates/v1vid-core"
+
+[[bin]]
+name = "dst_frame"
+path = "fuzz_targets/dst_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dff"
+path = "fuzz_targets/dff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dsf"
+path = "fuzz_targets/dsf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wavpack"
+path = "fuzz_targets/wavpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ape"
+path = "fuzz_targets/ape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aac"
+path = "fuzz_targets/aac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cue"
+path = "fuzz_targets/cue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lrc"
+path = "fuzz_targets/lrc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline"
+path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false

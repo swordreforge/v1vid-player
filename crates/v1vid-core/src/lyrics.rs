@@ -249,13 +249,19 @@ fn parse_timestamp(value: &str) -> Option<i64> {
             .unwrap_or((seconds_part, ""));
         let seconds: i64 = seconds_text.trim().parse().ok()?;
         let fraction_ms = fraction_to_ms(fraction_text)?;
-        return Some(minutes * 60_000 + seconds * 1000 + fraction_ms);
+        return minutes
+            .checked_mul(60_000)?
+            .checked_add(seconds.checked_mul(1000)?)?
+            .checked_add(fraction_ms);
     }
 
     if parts.len() == 3 {
         let seconds: i64 = parts[1].trim().parse().ok()?;
         let fraction_ms = fraction_to_ms(parts[2])?;
-        return Some(minutes * 60_000 + seconds * 1000 + fraction_ms);
+        return minutes
+            .checked_mul(60_000)?
+            .checked_add(seconds.checked_mul(1000)?)?
+            .checked_add(fraction_ms);
     }
 
     None
@@ -405,5 +411,20 @@ mod tests {
     fn decodes_gbk() {
         let (bytes, _, _) = encoding_rs::GBK.encode("你好");
         assert_eq!(decode_text(&bytes), "你好");
+    }
+
+    /// Regression: `minutes * 60_000` used to overflow, which panics with
+    /// overflow checks on and wraps into a bogus timestamp without them.
+    #[test]
+    fn timestamp_overflow_is_rejected() {
+        assert_eq!(parse_timestamp("9223372036854775807:00.00"), None);
+        assert_eq!(parse_timestamp("153722867280912931:00.00"), None);
+        // 153722867280912 min is the largest minute count that still fits.
+        assert_eq!(
+            parse_timestamp("153722867280912:00.00"),
+            Some(9_223_372_036_854_720_000)
+        );
+        // Seconds can overflow on their own, too.
+        assert_eq!(parse_timestamp("0:9223372036854776.000"), None);
     }
 }

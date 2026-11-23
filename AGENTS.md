@@ -132,6 +132,27 @@ cargo clippy --workspace --all-targets
 State and cache paths are listed in README.md. When changing the DB schema, add the
 migration to `Db::migrate` and a regression test in `db.rs`.
 
+## Robustness testing
+
+Every container parser has a libFuzzer target in `fuzz/` (see `fuzz/README.md`).
+Run them with `./scripts/fuzz.sh [seconds]`; it needs nightly and
+`cargo install cargo-fuzz`. A crash, hang or OOM fails the run and leaves the
+input in `fuzz/artifacts/<target>/`.
+
+Seeds live in `fuzz/corpus/` and are tracked. When fuzzing turns up a bug, fix
+it *and* add a deterministic `#[test]` for that input, so plain `cargo test`
+keeps covering it without a nightly toolchain. The existing regression tests in
+`dsd.rs`, `lyrics.rs` and `cue.rs` came from this loop.
+
+Two rules learned the hard way:
+
+* Parsers must treat every length/count field in the file as hostile. Use
+  `checked_add`/`saturating_add` on offsets (`dsd.rs::checked_end`) and bound
+  allocation sizes (`MAX_DSF_BLOCK_SIZE`) before `vec![0u8; n]`.
+* `cargo metadata` reports optional dependencies that the build never enables.
+  `cargo tree` is the authoritative list — for the fuzz corpus, the notices and
+  anything else that counts packages.
+
 ## Licensing
 
 The project is MIT (`LICENSE`), but not every dependency is. `fdk-aac-rs` (AAC

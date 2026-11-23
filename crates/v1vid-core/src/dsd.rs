@@ -9,6 +9,12 @@ use crate::error::{Error, Result};
 const DATA_OFFSET: u64 = 92;
 const OUTPUT_RATE: u32 = 176_400;
 const MAX_DSD_RATE: u32 = 11_289_600;
+/// Largest per-channel block a DSF header may declare.
+///
+/// Real files use 4096 bytes (some 8192). The field is a `u32` straight from
+/// the file, and the readers allocate one block per channel up front, so a
+/// forged 0xFFFF_FFFC would ask for gigabytes per block.
+const MAX_DSF_BLOCK_SIZE: usize = 1 << 20;
 
 #[derive(Debug, Clone)]
 pub struct DsfHeader {
@@ -53,6 +59,18 @@ impl DsfHeader {
             return Err(Error::Audio("DSF: empty stream".into()));
         }
 
+        if !block_size.is_multiple_of(4) {
+            return Err(Error::Audio(
+                "DSF: block size is not a multiple of 4".into(),
+            ));
+        }
+
+        if block_size > MAX_DSF_BLOCK_SIZE {
+            return Err(Error::Audio(format!(
+                "DSF: block size {block_size} exceeds the supported maximum"
+            )));
+        }
+
         if !matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
             return Err(Error::Audio(format!(
                 "DSF: unsupported DSD rate {sample_rate}"
@@ -95,11 +113,6 @@ pub struct DsfRawReader {
 impl DsfRawReader {
     pub fn open(path: &Path) -> Result<Self> {
         let header = DsfHeader::read(path)?;
-        if !header.block_size.is_multiple_of(4) {
-            return Err(Error::Audio(
-                "DSF: block size is not a multiple of 4".into(),
-            ));
-        }
 
         let mut file = BufReader::new(File::open(path)?);
         file.seek(SeekFrom::Start(DATA_OFFSET))?;
@@ -309,7 +322,8 @@ impl DffHeader {
             return Err(Error::Audio("DSDIFF: unsupported container".into()));
         }
 
-        let form_end = (12 + u64::from_be_bytes(form[4..12].try_into().unwrap())).min(file_len);
+        let form_end = (12u64.saturating_add(u64::from_be_bytes(form[4..12].try_into().unwrap())))
+            .min(file_len);
 
         let mut props: Option<(u32, usize, DffCompression)> = None;
         let mut data: Option<(u64, u64)> = None;
@@ -320,7 +334,7 @@ impl DffHeader {
         while position + 12 <= form_end {
             let (id, size) = read_chunk_header(&mut file, position)?;
             let body = position + 12;
-            if body + size > form_end {
+            if checked_end(body, size)? > form_end {
                 return Err(Error::Audio("DSDIFF: chunk runs past the file".into()));
             }
 
@@ -332,7 +346,7 @@ impl DffHeader {
                 _ => {}
             }
 
-            position = body + size + (size & 1);
+            position = checked_end(body, size)?.saturating_add(size & 1);
         }
 
         let (sample_rate, channels, compression) =
@@ -405,14 +419,14 @@ impl DffHeader {
 /// `FRTE` carries the frame count and the frames-per-second (75); the frames
 /// themselves are what playback needs, in order.
 fn read_dst_frames(file: &mut BufReader<File>, body: u64, size: u64) -> Result<Vec<DstFrame>> {
-    let end = body + size;
+    let end = checked_end(body, size)?;
     let mut frames = Vec::new();
     let mut position = body;
 
     while position + 12 <= end {
         let (id, length) = read_chunk_header(file, position)?;
         let payload = position + 12;
-        if payload + length > end {
+        if checked_end(payload, length)? > end {
             return Err(Error::Audio("DSDIFF: DST sub-chunk runs past DST".into()));
         }
 
@@ -428,10 +442,21 @@ fn read_dst_frames(file: &mut BufReader<File>, body: u64, size: u64) -> Result<V
             });
         }
 
-        position = payload + length + (length & 1);
+        position = checked_end(payload, length)?.saturating_add(length & 1);
     }
 
     Ok(frames)
+}
+
+/// Adds a file-supplied chunk length to an offset.
+///
+/// Both values come straight out of the container, so a forged `size` of
+/// `u64::MAX` must be an error rather than an overflow (which wraps to a small
+/// offset in release builds and can turn the chunk walk into a loop).
+fn checked_end(start: u64, length: u64) -> Result<u64> {
+    start
+        .checked_add(length)
+        .ok_or_else(|| Error::Audio("DSDIFF: chunk length overflows the file".into()))
 }
 
 fn read_chunk_header(file: &mut BufReader<File>, position: u64) -> Result<([u8; 4], u64)> {
@@ -466,7 +491,7 @@ fn read_props(
         ));
     }
 
-    let end = body + size;
+    let end = checked_end(body, size)?;
     let mut position = body + 4;
     let mut sample_rate = None;
     let mut channels = None;
@@ -475,7 +500,7 @@ fn read_props(
     while position + 12 <= end {
         let (id, length) = read_chunk_header(file, position)?;
         let inner = position + 12;
-        if inner + length > end {
+        if checked_end(inner, length)? > end {
             return Err(Error::Audio("DSDIFF: PROP sub-chunk runs past PROP".into()));
         }
 
@@ -507,7 +532,7 @@ fn read_props(
             _ => {}
         }
 
-        position = inner + length + (length & 1);
+        position = checked_end(inner, length)?.saturating_add(length & 1);
     }
 
     match (sample_rate, channels) {
@@ -1489,5 +1514,79 @@ mod tests {
         pcm.seek(66).unwrap();
         let samples = pcm.next_pcm().unwrap().unwrap();
         assert!(!samples.is_empty());
+    }
+
+    /// Regression: the header used to carry `block_size` into `vec![0u8; …]`
+    /// unchecked, so 0xFFFF_FFFC asked for gigabytes per channel.
+    #[test]
+    fn dsf_rejects_an_oversized_block() {
+        let directory = std::env::temp_dir().join(format!("v1vid-dsf-bomb-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("bomb.dsf");
+
+        let mut header = vec![0u8; 92];
+        header[0..4].copy_from_slice(b"DSD ");
+        header[4..12].copy_from_slice(&28u64.to_le_bytes());
+        header[12..20].copy_from_slice(&92u64.to_le_bytes());
+        header[28..32].copy_from_slice(b"fmt ");
+        header[32..40].copy_from_slice(&52u64.to_le_bytes());
+        header[40..44].copy_from_slice(&1u32.to_le_bytes());
+        header[52..56].copy_from_slice(&2u32.to_le_bytes());
+        header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
+        header[60..64].copy_from_slice(&1u32.to_le_bytes());
+        header[64..72].copy_from_slice(&32u64.to_le_bytes());
+        header[72..76].copy_from_slice(&0xFFFF_FFFCu32.to_le_bytes());
+        header[80..84].copy_from_slice(b"data");
+        header[84..92].copy_from_slice(&0u64.to_le_bytes());
+        std::fs::write(&path, header).unwrap();
+
+        assert!(DsfHeader::read(&path).is_err());
+        assert!(DsfRawReader::open(&path).is_err());
+        assert!(DsfReader::open(&path).is_err());
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// Regression: a `DSD ` chunk claiming `u64::MAX` bytes used to overflow
+    /// `body + size`, which is a panic with overflow checks on and a wrapped
+    /// (looping) offset without them.
+    #[test]
+    fn dsdiff_rejects_a_chunk_length_that_overflows() {
+        fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = id.to_vec();
+            out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+            out.extend_from_slice(payload);
+            if payload.len() % 2 == 1 {
+                out.push(0);
+            }
+            out
+        }
+
+        let name = b"not compressed";
+        let mut cmpr = b"DSD ".to_vec();
+        cmpr.push(name.len() as u8);
+        cmpr.extend_from_slice(name);
+
+        let mut prop = b"SND ".to_vec();
+        prop.extend(chunk(b"FS  ", &2_822_400u32.to_be_bytes()));
+        prop.extend(chunk(
+            b"CHNL",
+            &[0, 2, b'S', b'L', b'F', b'T', b'S', b'R', b'G', b'T'],
+        ));
+        prop.extend(chunk(b"CMPR", &cmpr));
+
+        let mut body = chunk(b"FVER", &0x0105_0000u32.to_be_bytes());
+        body.extend(chunk(b"PROP", &prop));
+        body.extend_from_slice(b"DSD ");
+        body.extend_from_slice(&u64::MAX.to_be_bytes());
+
+        let mut file = b"FRM8".to_vec();
+        file.extend_from_slice(&(body.len() as u64 + 4).to_be_bytes());
+        file.extend_from_slice(b"DSD ");
+        file.extend_from_slice(&body);
+
+        let path = write_temp("overflow.dff", &file);
+        assert!(DffHeader::read(&path).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

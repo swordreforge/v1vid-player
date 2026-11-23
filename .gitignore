@@ -2,3 +2,10 @@
 /testdata
 *.log
 .commandcode/
+
+# libFuzzer build output, crash artifacts, generated corpora and coverage
+# reports. Only the curated seeds in fuzz/corpus are tracked.
+/fuzz/target
+/fuzz/artifacts
+/fuzz/work
+/fuzz/coverage

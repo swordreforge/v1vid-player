@@ -189,7 +189,10 @@ pub fn parse_position_ms(value: &str) -> Option<u64> {
         return None;
     }
 
-    Some(minutes * 60_000 + seconds * 1_000 + frames * 1_000 / 75)
+    minutes
+        .checked_mul(60_000)?
+        .checked_add(seconds * 1_000)?
+        .checked_add(frames * 1_000 / 75)
 }
 
 /// `FILE "name" WAVE` — returns the name with the surrounding quotes removed.
@@ -430,5 +433,17 @@ FILE \"a.wv\" WAVE
         )
         .unwrap();
         assert!(spans(sheet.spans().unwrap(), 120_000).is_none());
+    }
+
+    /// Regression: an archive-sized minute count used to overflow `u64`.
+    #[test]
+    fn position_overflow_is_rejected() {
+        assert_eq!(parse_position_ms("18446744073709551615:00:00"), None);
+        assert_eq!(parse_position_ms("307445734561826:00:00"), None);
+        // 307445734561825 min still fits in a u64 milliseconds count.
+        assert_eq!(
+            parse_position_ms("307445734561825:00:00"),
+            Some(18_446_744_073_709_500_000)
+        );
     }
 }

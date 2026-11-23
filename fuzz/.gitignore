@@ -1,0 +1,6 @@
+# libFuzzer build output and generated inputs. `corpus/` is deliberately NOT
+# ignored: it holds the curated seeds, which travel with the repository.
+target
+work
+artifacts
+coverage
