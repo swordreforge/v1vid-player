@@ -201,8 +201,11 @@ State and config:
 - DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
   `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. The
   decoded PCM is sample-identical to the DSF of the same bits. DST-compressed DSDIFF is
-  refused with an error; the native DSD output path is DSF-only for now, so `.dff`
-  always plays through the PCM path, whatever `dsd_mode` says.
+  refused with an error. Native passthrough (`dsd_mode=auto|native`) covers DSDIFF too:
+  the MSB-first, byte-interleaved data is regrouped into four-byte runs per channel
+  and sent as `DSD_U32_BE`, with no bit reversal. Passthrough only applies to whole
+  files; a `.cue` span of a DSDIFF file plays through the PCM path so its start and
+  end are honoured.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in milliseconds), then each audio block is decoded on
   demand, so memory stays flat and seek is sample-accurate. Output is bit-exact

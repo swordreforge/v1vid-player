@@ -31,8 +31,9 @@ The workspace has three crates:
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **Decode routing**: `player/decode.rs` dispatches by extension before Symphonia:
-  `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers + FIR → 176.4 kHz; only DSF
-  has the native passthrough path), `.wv` → `wavpack.rs`
+  `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers + FIR → 176.4 kHz; both also
+  provide raw `DSD_U32_BE` streams through `DsdRawSource` for native passthrough,
+  which is skipped for CUE spans), `.wv` → `wavpack.rs`
   (`oxideav-wavpack` block layer: block headers scanned once at open into a
   sample-accurate index, then per-block decode), `.ape` → `ape.rs` (`oxideav-ape`
   whole-file decode over a `mmap`, frame-at-a-time, seek via frame boundary + skip).

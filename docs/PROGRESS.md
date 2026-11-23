@@ -117,7 +117,9 @@ crates/
 - DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 声音块、可选 `ID3 ` 块；只接受非压缩（`CMPR` = `DSD `），DST 报错
   - 数据是 MSB-first 且按字节逐声道交错，读取时逐字节 `reverse_bits` 后喂给同一套 FIR，所以输出与同样比特的 DSF 逐样点相同
   - 元数据、封面、ReplayGain 与 DSF 共用 `dsd_track()`，扫描白名单加 `dff`
-  - 暂不支持 native 直通：`dsd_mode=native` 下 `.dff` 仍按 PCM 播放
+  - native 直通：`DffRawReader` 把字节逐声道交错的数据按每声道 4 字节重组成 `DSD_U32_BE`，不做位反转；与同比特 DSF 的 raw 流逐字节相同（单测）。native 模块只依赖 `DsdLayout` 与 `DsdRawSource` trait，DSF/DFF 共用同一条路径
+  - `.cue` 分轨不进入 native（`native_candidate()` 要求无 span），保证分轨起止点生效；整文件 DFF 在 `auto` 下与 DSF 一样走 native
+  - 实测（真实 DAC，DSD256）：`.dff` 整文件 `native_dsd=true`，DAC 流 352.8 kHz，seek/暂停/继续/停止正常，停止后 profile 与默认输出恢复；真实 `.dsf` 回归同样正常；分轨 `#cue2` 走 PCM（`native_dsd=false`），位置从分轨起点计时
 - DSD → PCM：多级 FIR（191 taps + 127 taps，Kaiser 窗）低通/抽取到 176.4 kHz，再线性重采样到 48 kHz
 - DSD256 在 release 下单核约 33%；`v1vid-core` 在 dev profile 也开 `opt-level = 3`，避免默认 debug 播放欠载
 - native DSD（可选）：`dsd_mode = auto|pcm|native`，默认 `auto`
@@ -386,7 +388,7 @@ cargo build
 
 当前结果（2026-11-22）：
 
-- `cargo test -p v1vid-core`：99 个测试通过
+- `cargo test -p v1vid-core`：100 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -403,7 +405,7 @@ cargo build
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
-- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 99 / ui 34）、`cargo build`，全部通过
+- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 100 / ui 34）、`cargo build`，全部通过
 
 手工验证：
 
@@ -492,7 +494,7 @@ cargo build
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
 6. 系统集成：MPRIS、媒体键、托盘菜单完善
 7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
-8. 高清格式：DSDIFF 的 native 直通、WavPack 内 DSD、白名单小缺口（caf/mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
+8. 高清格式：WavPack 内 DSD、白名单小缺口（caf/mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
 
 ## 8. 变更记录
 
@@ -503,6 +505,7 @@ cargo build
 | 2026-11-11 | 默认曲库改 `~/音乐`；ID3/FLAC 内嵌封面提取、同目录封面回退、DB 迁移、UI 显示 |
 | 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
 | 2026-11-23 | DSDIFF（`.dff`）PCM 播放：FRM8/PROP/DSD 解析、MSB-first 交错读取、`dsd_track()` 与 DSF 共用元数据；与同比特 DSF 逐样点一致 |
+| 2026-11-23 | DSDIFF native 直通（与 DSF 共用 `DsdRawSource`/`DsdLayout`，整文件生效，分轨走 PCM）；修复守护进程被强制结束后 `clock.force-rate` 残留，启动时清零 |
 | 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
 | 2026-11-11 | 封面取色主题：主色提取、iced 动态主题、强调色标题/歌词、封面色面板 |
 | 2026-11-11 | DSP 基础：PCM 链改 f32、rubato 流式重采样、PipeWire F32LE、crossfade/tail 改 f32 |
