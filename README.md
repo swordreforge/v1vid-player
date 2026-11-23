@@ -27,7 +27,8 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
   decode, `.wvc` correction files ignored, DSD payloads rejected); Monkey's Audio
   via `oxideav-ape` (whole-file mmap + frame decode, bit-exact against the reference);
-  native DSF/DSD64/128/256 via a multi-stage FIR PCM converter. WMA remains later work.
+  native DSF/DSD64/128/256 and DSDIFF (`.dff`, uncompressed) via a multi-stage FIR PCM
+  converter. WMA remains later work.
 - **CUE sheets**: a single-`FILE` sheet with two or more `INDEX 01` offsets turns the
   whole-file album into virtual tracks (one row per span, tags from the sheet). The
   underlying file stops being listed on its own; multi-`FILE` "tracks+.cue" rips are
@@ -36,7 +37,7 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
   switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
   previous profile/default sink afterwards.
-- **Tags**: lofty 0.24; DSF uses its ID3v2 tag.
+- **Tags**: lofty 0.24; DSF and DSDIFF read their ID3v2 tag (DSDIFF from the `ID3 ` chunk).
 - **Lyrics**: local LRC sidecar first, then embedded tags, then an online lookup
   through `api.vkeys.cn` (search + lyric). Encoding detection covers
   UTF-8/UTF-16/GBK/GB18030; online results are cached under `~/.cache/v1vid/lyrics/`.
@@ -197,6 +198,11 @@ State and config:
   playback state also syncs the wall/queue selection.
 - DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
+- DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
+  `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. The
+  decoded PCM is sample-identical to the DSF of the same bits. DST-compressed DSDIFF is
+  refused with an error; the native DSD output path is DSF-only for now, so `.dff`
+  always plays through the PCM path, whatever `dsd_mode` says.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in milliseconds), then each audio block is decoded on
   demand, so memory stays flat and seek is sample-accurate. Output is bit-exact
