@@ -41,6 +41,7 @@ impl ApeReader {
         let mut info =
             FileInfo::parse(bytes).map_err(|error| Error::Audio(format!("ape: {error}")))?;
 
+        validate_header(&info)?;
 
         if info.seek_table.len() > info.total_frames as usize {
             info.seek_table.truncate(info.total_frames as usize);
@@ -127,5 +128,125 @@ impl ApeReader {
 
     fn total_samples(&self) -> u64 {
         self.info.total_blocks()
+    }
+}
+
+/// Reject headers the decoder itself accepts but cannot use safely.
+///
+/// `oxideav-ape` derives `audio_data_end()` as an unchecked `u64` sum of a
+/// header-declared length and the parsed offset. A file is free to declare a
+/// length that overflows it, which panics in a debug build (and, with
+/// `overflow-checks = false`, wraps to a small value that the range check then
+/// rejects). The declared length is also unrelated to the bytes actually in
+/// the file, so a small file can claim gigabytes of frame data. Checking it
+/// here means a malformed header is refused at open, before any frame decode.
+fn validate_header(info: &FileInfo) -> Result<()> {
+    if info.sample_rate == 0 {
+        return Err(Error::Audio("ape: sample rate is zero".into()));
+    }
+
+    if info.channels == 0 {
+        return Err(Error::Audio("ape: channel count is zero".into()));
+    }
+
+    if info.total_frames == 0 {
+        return Err(Error::Audio("ape: header declares no frames".into()));
+    }
+
+    let declared_end = (info.audio_data_offset as u64)
+        .checked_add(info.audio_data_len)
+        .ok_or_else(|| Error::Audio("ape: frame data length overflows the offset".into()))?;
+
+    if declared_end > info.data_len() as u64 {
+        return Err(Error::Audio(format!(
+            "ape: header declares {declared_end} bytes of frame data, file holds {}",
+            info.data_len()
+        )));
+    }
+
+    // `frame_byte_range` indexes `seek_table[i]`, and the last seek entry is
+    // read as the next frame's start, so the table must cover every frame.
+    if info.seek_table.len() < info.total_frames as usize {
+        return Err(Error::Audio(
+            "ape: seek table shorter than the frame count".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Found by the `ape` libFuzzer target: an 89-byte header whose declared
+    /// frame-data length overflows `audio_data_end()`. Before `validate_header`
+    /// this reached `oxideav-ape`'s unchecked `u64` add and panicked with
+    /// "attempt to add with overflow" on the first frame decode.
+    const OVERFLOWING_LENGTH: &[u8] = &[
+        0x62, 0x4d, 0x41, 0x43, 0x20, 0x96, 0x0f, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00, 0x18, 0x00,
+        0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0x07, 0x00, 0x00, 0x00, 0xa5, 0x25, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5,
+        0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xd0, 0x07, 0x00, 0x00, 0x00, 0x41, 0x43,
+        0x20, 0x1e, 0x96, 0x0f, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x1e, 0x96, 0x0f, 0x00, 0x00, 0x38, 0x04, 0x00, 0x00, 0x18, 0x00, 0x41,
+    ];
+
+    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-ape-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("clip.ape");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_frame_length_that_overflows_the_offset_is_refused() {
+        let path = temp_file("overflow", OVERFLOWING_LENGTH);
+        let error = match ApeReader::open(&path) {
+            Ok(_) => panic!("the overflowing header must be refused at open"),
+            Err(error) => error.to_string(),
+        };
+
+        // Either guard is acceptable: what matters is that open fails instead
+        // of reaching the frame decoder.
+        assert!(
+            error.contains("sample rate is zero")
+                || error.contains("frame data length overflows")
+                || error.contains("declares"),
+            "unexpected error: {error}"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A declared length larger than the file must not be trusted either: it
+    /// would let a small file claim gigabytes of frame payload.
+    #[test]
+    fn a_frame_length_past_the_end_of_the_file_is_refused() {
+        let seed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/ape/synth-new-era.ape");
+        let full = std::fs::read(&seed).unwrap();
+
+        // Keep the header (the walk stops once it leaves the buffer, so a
+        // truncation inside the frame payload is what reaches the length
+        // check) but drop most of the payload the header claims.
+        let bytes = &full[..full.len() * 3 / 4];
+
+        let path = temp_file("past-end", bytes);
+        assert!(ApeReader::open(&path).is_err());
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The tracked seed must keep opening, so the guard is not over-eager.
+    #[test]
+    fn the_tracked_seed_still_opens() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/ape/synth-new-era.ape");
+        let reader = ApeReader::open(&path).unwrap();
+        assert!(reader.sample_rate() > 0);
+        assert!(reader.duration_ms() > 0);
     }
 }
