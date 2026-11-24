@@ -169,11 +169,11 @@ impl Shared {
         // same rate. The switch is only observable on the sink, and the sink
         // renegotiates when the graph restarts, so: ask, reconnect, verify.
         self.clock_forced.store(true, Ordering::Relaxed);
-        crate::output::force_clock_rate(Some(target));
+        crate::sink::force_clock_rate(Some(target));
         self.connect_stream_rate(target);
 
-        let actual = crate::output::default_sink_name()
-            .and_then(|sink| crate::output::wait_for_sink_rate(&sink, target))
+        let actual = crate::sink::default_sink_name()
+            .and_then(|sink| crate::sink::wait_for_sink_rate(&sink, target))
             .unwrap_or(target);
 
         if actual != target && actual != 0 {
@@ -211,7 +211,7 @@ impl Shared {
     /// the fixed rate.
     pub(super) fn clear_clock_force(&self) {
         if self.clock_forced.swap(false, Ordering::Relaxed) {
-            crate::output::force_clock_rate(None);
+            crate::sink::force_clock_rate(None);
             self.connect_stream_rate(SAMPLE_RATE);
         }
     }

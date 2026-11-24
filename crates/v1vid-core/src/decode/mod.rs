@@ -1,4 +1,16 @@
 //! Decoder and container reader for PCM sources.
+//!
+//! This is the lowest layer of the crate: the format readers below turn bytes
+//! into interleaved f32, and `Reader` picks one by extension before falling
+//! back to Symphonia. Nothing here knows about playback, the output stream or
+//! the library.
+
+pub mod aac;
+pub mod ape;
+pub mod dsd;
+pub mod dst;
+pub(crate) mod mmap;
+pub mod wavpack;
 
 use std::path::Path;
 
@@ -12,12 +24,12 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::Time;
 
-use crate::aac::AacDecoder;
-use crate::ape::ApeReader;
-use crate::dsd::{DffReader, DsfReader};
+use self::aac::AacDecoder;
+use self::ape::ApeReader;
+use self::dsd::{DffReader, DsfReader};
+use self::wavpack::WavpackReader;
 use crate::error::{Error, Result};
 use crate::resample::StreamResampler;
-use crate::wavpack::WavpackReader;
 
 /// Fixed pipeline rate: the target in `fixed48` mode and the fallback when a
 /// source rate cannot be followed.

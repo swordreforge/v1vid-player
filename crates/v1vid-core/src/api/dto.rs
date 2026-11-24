@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
-use crate::output::OutputPreference;
+use crate::sink::OutputPreference;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlaylistSummary {

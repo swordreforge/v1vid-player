@@ -116,7 +116,7 @@ crates/
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
 - DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 或 `DST ` 声音块、可选 `ID3 ` 块
   - 数据是 MSB-first 且按字节逐声道交错，读取时逐字节 `reverse_bits` 后喂给同一套 FIR，所以输出与同样比特的 DSF 逐样点相同
-  - DST 压缩（`CMPR` = `DST `）：`dst.rs` 是 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders) DST 解码器的 Rust 移植（ISO/IEC 14496-3 Subpart 10）；`DST ` 块里的每个 `DSTF` 解压成 1/75 秒的 DSD（DSD64 每声道 4704 字节），再走同一条 FIR/native 路径。FATE 样本 `testdata/v1vid-dst.dff` 与参考解码器输出逐字节相同（单测）
+  - DST 压缩（`CMPR` = `DST `）：`decode/dst.rs` 是 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders) DST 解码器的 Rust 移植（ISO/IEC 14496-3 Subpart 10）；`DST ` 块里的每个 `DSTF` 解压成 1/75 秒的 DSD（DSD64 每声道 4704 字节），再走同一条 FIR/native 路径。FATE 样本 `testdata/v1vid-dst.dff` 与参考解码器输出逐字节相同（单测）
   - DST 支持 1–6 声道（SACD 立体声/多声道）；seek 落在帧边界，再丢弃帧内前导字节
   - 元数据、封面、ReplayGain 与 DSF 共用 `dsd_track()`，扫描白名单加 `dff`
   - native 直通：`DffRawReader` 把字节逐声道交错的数据按每声道 4 字节重组成 `DSD_U32_BE`，不做位反转；与同比特 DSF 的 raw 流逐字节相同（单测）。native 模块只依赖 `DsdLayout` 与 `DsdRawSource` trait，DSF/DFF 共用同一条路径
@@ -242,7 +242,7 @@ crates/
 
 ### 3.11 输出设备与首选设备
 
-- `core/src/output.rs` 用 `pw-dump` 枚举 PipeWire `Audio/Sink`，返回 `SinkInfo`：`node_name`、描述、是否默认、是否虚拟、是否支持 DSD（检查 `info.params.EnumFormat` 的 `mediaSubtype=dsd`）、`card_name`（`api.alsa.card.name`）与 `is_preferred`
+- `core/src/sink.rs` 用 `pw-dump` 枚举 PipeWire `Audio/Sink`，返回 `SinkInfo`：`node_name`、描述、是否默认、是否虚拟、是否支持 DSD（检查 `info.params.EnumFormat` 的 `mediaSubtype=dsd`）、`card_name`（`api.alsa.card.name`）与 `is_preferred`
 - 虚拟 sink 识别：`node.virtual`、名称含 `auto_null`/`dummy`/`null_sink`；手动选择和首选认领都拒绝虚拟 sink
 - 默认 sink 通过 `pactl get-default-sink` 读取；选择调用 `pactl set-default-sink`
 - `Player::reconnect_output()` 递增 `output_epoch`，音频线程 timer 检测到变化后断开 PCM 流，下一 tick 重新 `connect`，从而跟随新的系统默认 sink

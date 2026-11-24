@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::Db;
-use crate::dsd;
+use crate::decode::dsd;
 use crate::error::Result;
 use crate::model::Track;
 use crate::replaygain::{parse_gain_db, parse_peak};

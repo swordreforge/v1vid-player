@@ -119,6 +119,8 @@ crate 级依赖方向本身是清楚的：`v1vid` → `v1vid-ui` → `v1vid-core
 
 ### 4.1 `v1vid-core`
 
+> 注（2026-11-24）：下面的树是阶段 4 时的目标结构。之后又做了两处调整，以 `AGENTS.md` 为准：解码层从 `player/decode.rs` 提到 crate 根 `decode/`（含 `aac` / `ape` / `dsd` / `dst` / `wavpack` / `mmap`），根级 `output.rs`（sink 发现与系统默认切换）改名为 `sink.rs`，以免与 `player/output.rs`（音频回调）同名。
+
 ```text
 src/
   api/                  # 类型化 IPC 边界

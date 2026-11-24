@@ -9,7 +9,7 @@
 mod common;
 
 use libfuzzer_sys::fuzz_target;
-use v1vid_core::dsd::{DsfHeader, DsfRawReader, DsfReader};
+use v1vid_core::decode::dsd::{DsfHeader, DsfRawReader, DsfReader};
 
 fuzz_target!(|data: &[u8]| {
     let path = common::write_temp("dsf", data);

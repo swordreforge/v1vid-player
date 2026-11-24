@@ -206,7 +206,7 @@ State and config:
 - DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
   `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. The
   decoded PCM is sample-identical to the DSF of the same bits. DST-compressed DSDIFF
-  (`CMPR` = `DST `) is decoded by `dst.rs`, a Rust port of the DST decoder from
+  (`CMPR` = `DST `) is decoded by `decode/dst.rs`, a Rust port of the DST decoder from
   [orpheic-decoders](https://github.com/orpheic/orpheic-decoders): each 1/75 s `DSTF`
   frame is decompressed to DSD and then follows the same path. The FATE sample in
   `testdata/v1vid-dst.dff` decodes bit-identically to the reference decoder. Native

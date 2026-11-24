@@ -21,7 +21,7 @@ use pipewire::spa::utils::Id as SpaId;
 use serde_json::Value as JsonValue;
 use spa::pod::Pod;
 
-use crate::dsd::{DsdLayout, DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{DsdLayout, DsdRawSource, open_raw, read_layout};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{DsdMode, PlayerState, Track};

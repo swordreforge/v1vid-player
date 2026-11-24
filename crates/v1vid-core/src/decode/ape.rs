@@ -20,8 +20,8 @@ use std::path::Path;
 use oxideav_ape::decoder::ApeDecoder;
 use oxideav_ape::file_header::FileInfo;
 
+use super::mmap::MappedFile;
 use crate::error::{Error, Result};
-use crate::mmap::MappedFile;
 
 pub struct ApeReader {
     map: MappedFile,
@@ -40,6 +40,7 @@ impl ApeReader {
         let bytes = map.bytes()?;
         let mut info =
             FileInfo::parse(bytes).map_err(|error| Error::Audio(format!("ape: {error}")))?;
+
 
         if info.seek_table.len() > info.total_frames as usize {
             info.seek_table.truncate(info.total_frames as usize);

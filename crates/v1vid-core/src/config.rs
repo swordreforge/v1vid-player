@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::eq::EqConfig;
 use crate::error::Result;
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
-use crate::output::OutputPreference;
 use crate::paths;
+use crate::sink::OutputPreference;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {

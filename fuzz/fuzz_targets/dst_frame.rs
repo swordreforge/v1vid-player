@@ -7,7 +7,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use v1vid_core::dst::{DstDecoder, frame_bytes_per_channel};
+use v1vid_core::decode::dst::{DstDecoder, frame_bytes_per_channel};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&selector, payload)) = data.split_first() else {

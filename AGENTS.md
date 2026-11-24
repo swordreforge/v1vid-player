@@ -39,24 +39,27 @@ The workspace has three crates:
   truncation under a live mapping is a `SIGBUS` the `panic = "abort"` binary cannot
   catch; a rename over the path stays valid because the mapping holds the old inode.
   `MappedFile::identity()` is the inode the mapping actually holds, and the WavPack
-  scan cache in `wavpack.rs` keys on it (not on a fresh `stat(path)`), so a CUE
+  scan cache in `decode/wavpack.rs` keys on it (not on a fresh `stat(path)`), so a CUE
   album's later spans reuse the first span's index. The cache holds at most 16
   entries and stores only the index, never the mapping.
-- **Decode routing**: `decode.rs` (crate root, below both `player` and `analysis`)
-  dispatches by extension before Symphonia:
-  `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
-  `dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through
-  `DsdRawSource` for native passthrough, which is skipped for CUE spans), `.wv` → `wavpack.rs`
-  (`oxideav-wavpack` block layer: block headers scanned once at open into a
-  sample-accurate index, then per-block decode), `.ape` → `ape.rs` (`oxideav-ape`
-  whole-file decode over a `mmap`, frame-at-a-time, seek via frame boundary + skip).
+- **Decode layer**: `src/decode/` is the lowest layer, below both `player` and
+  `analysis`. `decode/mod.rs` holds `Reader`/`Decoder`/`Pipeline` and dispatches by
+  extension before Symphonia; the format readers sit beside it:
+  `.dsf` / `.dff` → `decode/dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
+  `decode/dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through
+  `DsdRawSource` for native passthrough, which is skipped for CUE spans), `.wv` →
+  `decode/wavpack.rs` (`oxideav-wavpack` block layer: block headers scanned once at
+  open into a sample-accurate index, then per-block decode), `.ape` →
+  `decode/ape.rs` (`oxideav-ape` whole-file decode over a `mmap`, frame-at-a-time,
+  seek via frame boundary + skip), `.m4a` → `decode/aac.rs`.
+  `decode/mmap.rs` is the `MappedFile` guard used by the two whole-file readers.
   Both new readers return interleaved f32 at the file's native rate and are converted
   by the shared `resample_decoded` / `to_stereo` path, so >2 channels keep only FL/FR
   as before. `.wvc` correction files are ignored and DSD-in-WavPack is rejected.
-  `decode.rs` is a leaf: it imports only the format readers, `resample`, `loudness`
-  and `error`, never `player`. Loudness measurement lives in `analysis.rs`, so
-  `analysis` and `player` are siblings that both depend downward on `decode` instead
-  of `analysis` reaching through the `player` facade.
+  The layer is a leaf: it imports only the format readers, `resample` and `error`,
+  never `player`. Loudness measurement lives in `analysis.rs`, so `analysis` and
+  `player` are siblings that both depend downward on `decode` instead of `analysis`
+  reaching through the `player` facade.
 - **CUE virtual tracks**: `cue.rs` parses a sheet; the scanner only expands a single
   `FILE` sheet with ≥2 tracks (multi-`FILE` "tracks+.cue" rips stay individual files).
   Each span is a `tracks` row with `path = "<media>#cueN"` (the unique identity used by
@@ -78,7 +81,7 @@ The workspace has three crates:
   sink's rate. A rate change flushes the ring, so it is not gapless. Stop/finish clears
   the forced rate. `ctl quality [fixed48|follow|bitperfect]` and the settings page
   drive it.
-- **Output routing**: `core/src/output.rs` enumerates PipeWire sinks via `pw-dump` and
+- **Output routing**: `core/src/sink.rs` enumerates PipeWire sinks via `pw-dump` and
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
   falls back from node name to ALSA card name to description so a re-plugged USB DAC
@@ -159,12 +162,12 @@ input in `fuzz/artifacts/<target>/`.
 Seeds live in `fuzz/corpus/` and are tracked. When fuzzing turns up a bug, fix
 it *and* add a deterministic `#[test]` for that input, so plain `cargo test`
 keeps covering it without a nightly toolchain. The existing regression tests in
-`dsd.rs`, `lyrics.rs` and `cue.rs` came from this loop.
+`decode/dsd.rs`, `lyrics.rs` and `cue.rs` came from this loop.
 
 Two rules learned the hard way:
 
 * Parsers must treat every length/count field in the file as hostile. Use
-  `checked_add`/`saturating_add` on offsets (`dsd.rs::checked_end`) and bound
+  `checked_add`/`saturating_add` on offsets (`decode/dsd.rs::checked_end`) and bound
   allocation sizes (`MAX_DSF_BLOCK_SIZE`) before `vec![0u8; n]`.
 * `cargo metadata` reports optional dependencies that the build never enables.
   `cargo tree` is the authoritative list — for the fuzz corpus, the notices and
@@ -176,7 +179,7 @@ The project is MIT (`LICENSE`), but not every dependency is. `fdk-aac-rs` (AAC
 decoding) is the Fraunhofer FDK AAC license: it grants no patent rights and puts
 extra obligations on binary distribution. `symphonia` is MPL-2.0 (file-level
 copyleft: do not patch its files into this tree unless you are ready to publish
-them under MPL-2.0). `dst.rs` is a MIT port of `orpheic-decoders` and keeps that
+them under MPL-2.0). `decode/dst.rs` is a MIT port of `orpheic-decoders` and keeps that
 attribution in its module docs. Every third-party notice lives in
 `THIRD_PARTY_NOTICES.md`; regenerate it from `cargo tree` (not `cargo metadata`,
 which lists unenabled optional dependencies) when the dependency set changes.

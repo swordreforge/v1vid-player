@@ -10,8 +10,8 @@ use crate::lyrics::LyricDoc;
 use crate::model::{
     AudioMode, CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track,
 };
-use crate::output::SinkInfo;
 use crate::scan::ScanStatus;
+use crate::sink::SinkInfo;
 
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
     let value = ipc::request(method, params)?;

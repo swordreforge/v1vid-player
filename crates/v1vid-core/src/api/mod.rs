@@ -6,6 +6,6 @@
 pub mod client;
 pub mod dto;
 
-pub use crate::output::{OutputPreference, SinkInfo};
+pub use crate::sink::{OutputPreference, SinkInfo};
 pub use client::*;
 pub use dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};

@@ -7,7 +7,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use v1vid_core::aac::AacDecoder;
+use v1vid_core::decode::aac::AacDecoder;
 
 fuzz_target!(|data: &[u8]| {
     let Some((&asc_len, rest)) = data.split_first() else {

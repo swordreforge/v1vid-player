@@ -10,8 +10,8 @@ use crate::hardware_volume::HardwareVolume;
 use crate::model::{
     AudioMode, CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
-use crate::output::OutputPreference;
 use crate::replaygain;
+use crate::sink::OutputPreference;
 
 mod cpu;
 mod hotplug;
@@ -91,7 +91,7 @@ impl Player {
         // A previous daemon killed mid-switch can leave the graph forced to a
         // rate, and this process would not know to clear it. Nothing else
         // sets `clock.force-rate`, so every start begins from the default.
-        crate::output::force_clock_rate(None);
+        crate::sink::force_clock_rate(None);
 
         let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let (tx, rx) = unbounded();
@@ -156,7 +156,7 @@ impl Player {
         };
 
         let output_watch = Arc::new(Mutex::new(OutputWatch {
-            watched: crate::output::default_sink_name(),
+            watched: crate::sink::default_sink_name(),
             ..Default::default()
         }));
         let monitor_shutdown = Arc::new(AtomicBool::new(false));
@@ -166,7 +166,7 @@ impl Player {
             .ok()
             .and_then(|watch| watch.watched.clone())
             .as_deref()
-            .is_some_and(crate::output::is_virtual_name)
+            .is_some_and(crate::sink::is_virtual_name)
         {
             shared.output_lost("输出设备不可用（虚拟输出）");
         }
@@ -483,7 +483,7 @@ impl Player {
                 Some(hardware) => Some(hardware),
                 None => {
                     let opened =
-                        crate::output::default_sink_alsa_card().and_then(HardwareVolume::open);
+                        crate::sink::default_sink_alsa_card().and_then(HardwareVolume::open);
                     if let (Some(hardware), Ok(mut slot)) = (opened.as_ref(), self.hardware.lock())
                     {
                         *slot = Some(hardware.clone());
@@ -502,7 +502,7 @@ impl Player {
             // Leaving the following modes: hand the graph rate back now. The
             // next track reconnects the stream at 48 kHz.
             if self.clock_forced.swap(false, Ordering::Relaxed) {
-                crate::output::force_clock_rate(None);
+                crate::sink::force_clock_rate(None);
                 self.requested_rate.store(SAMPLE_RATE, Ordering::Relaxed);
             }
         }
@@ -617,7 +617,7 @@ impl Player {
             match slot.as_ref() {
                 Some(hardware) => hardware.clone(),
                 None => {
-                    let card = crate::output::default_sink_alsa_card().ok_or_else(|| {
+                    let card = crate::sink::default_sink_alsa_card().ok_or_else(|| {
                         Error::Audio(
                             "bit-perfect：当前输出没有可用的硬件音量，请用 DAC 自己的旋钮".into(),
                         )

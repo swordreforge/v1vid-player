@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use pipewire as pw;
 
 use crate::error::{Error, Result};
-use crate::output::{self, OutputPreference};
+use crate::sink::{self, OutputPreference};
 
 use super::state::Shared;
 
@@ -358,7 +358,7 @@ fn run(
         let usable = |name: &str| {
             snapshot
                 .iter()
-                .any(|node| node.name == name && !output::is_virtual_name(&node.name))
+                .any(|node| node.name == name && !sink::is_virtual_name(&node.name))
         };
         let default_usable = default.as_deref().is_some_and(usable);
         let default_changed = default != watch.seen_default;
@@ -376,7 +376,7 @@ fn run(
             let matched = snapshot
                 .iter()
                 .find(|node| {
-                    !output::is_virtual_name(&node.name)
+                    !sink::is_virtual_name(&node.name)
                         && preference.matches(
                             &node.name,
                             node.card_name.as_deref(),
@@ -412,7 +412,7 @@ fn run(
                     );
 
                     if step == ClaimStep::Claim {
-                        match output::select_sink(&node.name) {
+                        match sink::select_sink(&node.name) {
                             Ok(_) => {
                                 tracing::info!("preferred output claimed: {}", node.name);
                                 watch.last_claim_failure = None;

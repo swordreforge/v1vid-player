@@ -8,7 +8,7 @@
 mod common;
 
 use libfuzzer_sys::fuzz_target;
-use v1vid_core::dsd::{DffHeader, DffRawReader, DffReader};
+use v1vid_core::decode::dsd::{DffHeader, DffRawReader, DffReader};
 
 fuzz_target!(|data: &[u8]| {
     let path = common::write_temp("dff", data);
