@@ -10,7 +10,8 @@ use crate::model::{
     AudioMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
 
-use super::{MAX_RATE, SAMPLE_RATE};
+use super::MAX_RATE;
+use crate::decode::SAMPLE_RATE;
 
 #[derive(Clone)]
 pub(super) struct Shared {

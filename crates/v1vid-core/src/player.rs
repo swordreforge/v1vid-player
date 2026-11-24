@@ -14,7 +14,6 @@ use crate::output::OutputPreference;
 use crate::replaygain;
 
 mod cpu;
-mod decode;
 mod hotplug;
 mod mix;
 mod native_dsd;
@@ -23,16 +22,12 @@ mod playback;
 mod queue;
 mod state;
 
+use crate::decode::SAMPLE_RATE;
 use hotplug::OutputWatch;
 use output::{AudioControl, run_audio};
 use playback::run_decoder;
 use state::Shared;
 
-pub use decode::{analyze_loudness, analyze_loudness_blocks};
-
-/// Fixed pipeline rate: the target in `fixed48` mode and the fallback when a
-/// source rate cannot be followed.
-const SAMPLE_RATE: u32 = 48_000;
 /// Fastest rate the ring is sized for; `follow`/`bitperfect` fall back to
 /// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
 const MAX_RATE: u32 = 384_000;

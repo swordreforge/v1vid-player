@@ -42,7 +42,8 @@ The workspace has three crates:
   scan cache in `wavpack.rs` keys on it (not on a fresh `stat(path)`), so a CUE
   album's later spans reuse the first span's index. The cache holds at most 16
   entries and stores only the index, never the mapping.
-- **Decode routing**: `player/decode.rs` dispatches by extension before Symphonia:
+- **Decode routing**: `decode.rs` (crate root, below both `player` and `analysis`)
+  dispatches by extension before Symphonia:
   `.dsf` / `.dff` → `dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
   `dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through
   `DsdRawSource` for native passthrough, which is skipped for CUE spans), `.wv` → `wavpack.rs`
@@ -52,6 +53,10 @@ The workspace has three crates:
   Both new readers return interleaved f32 at the file's native rate and are converted
   by the shared `resample_decoded` / `to_stereo` path, so >2 channels keep only FL/FR
   as before. `.wvc` correction files are ignored and DSD-in-WavPack is rejected.
+  `decode.rs` is a leaf: it imports only the format readers, `resample`, `loudness`
+  and `error`, never `player`. Loudness measurement lives in `analysis.rs`, so
+  `analysis` and `player` are siblings that both depend downward on `decode` instead
+  of `analysis` reaching through the `player` facade.
 - **CUE virtual tracks**: `cue.rs` parses a sheet; the scanner only expands a single
   `FILE` sheet with ≥2 tracks (multi-`FILE` "tracks+.cue" rips stay individual files).
   Each span is a `tracks` row with `path = "<media>#cueN"` (the unique identity used by

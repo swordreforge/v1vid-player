@@ -22,6 +22,6 @@ fuzz_target!(|data: &[u8]| {
     let extension = EXTENSIONS[selector as usize % EXTENSIONS.len()];
 
     let path = common::write_temp(extension, payload);
-    let _ = v1vid_core::player::analyze_loudness(&path);
+    let _ = v1vid_core::analysis::analyze_loudness(&path);
     let _ = std::fs::remove_file(&path);
 });

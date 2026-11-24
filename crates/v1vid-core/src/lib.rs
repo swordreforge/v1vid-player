@@ -7,6 +7,7 @@ pub mod crossfeed;
 pub mod cue;
 pub mod dac;
 pub mod db;
+mod decode;
 pub mod dsd;
 pub mod dst;
 pub mod engine;

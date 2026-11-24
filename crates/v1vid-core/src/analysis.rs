@@ -6,10 +6,48 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::error::Result;
-use crate::loudness::integrated_from_blocks;
+use crate::decode::Reader;
+use crate::error::{Error, Result};
+use crate::loudness::{EbuR128, LoudnessAnalysis, integrated_from_blocks};
 use crate::model::Track;
-use crate::player::analyze_loudness_blocks;
+
+/// Decodes a whole file and measures its EBU R128 loudness.
+///
+/// This sits in `analysis` rather than next to the decoder because it is what
+/// the analysis job does with the decoded signal; the decoder stays a plain
+/// "bytes to PCM" layer with no loudness knowledge.
+pub fn analyze_loudness_blocks(path: &Path) -> Result<LoudnessAnalysis> {
+    let mut reader = Reader::open(path)?;
+    let mut analyzer = EbuR128::new();
+    let mut mono = false;
+
+    while let Some(decoded) = reader.next_audio()? {
+        mono = decoded.mono;
+        if mono {
+            analyzer.add_mono_interleaved(&decoded.samples);
+        } else {
+            analyzer.add_interleaved(&decoded.samples);
+        }
+    }
+
+    let tail = reader.finish_audio();
+    if !tail.is_empty() {
+        if mono {
+            analyzer.add_mono_interleaved(&tail);
+        } else {
+            analyzer.add_interleaved(&tail);
+        }
+    }
+
+    analyzer
+        .finish_with_blocks()
+        .ok_or_else(|| Error::Audio("track too short for EBU R128".into()))
+}
+
+/// Convenience form for callers that only need the numbers.
+pub fn analyze_loudness(path: &Path) -> Result<(f32, f32)> {
+    analyze_loudness_blocks(path).map(|analysis| (analysis.lufs, analysis.peak))
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AnalysisStatus {

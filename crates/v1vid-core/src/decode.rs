@@ -16,21 +16,25 @@ use crate::aac::AacDecoder;
 use crate::ape::ApeReader;
 use crate::dsd::{DffReader, DsfReader};
 use crate::error::{Error, Result};
-use crate::loudness::{EbuR128, LoudnessAnalysis};
 use crate::resample::StreamResampler;
 use crate::wavpack::WavpackReader;
 
-use super::SAMPLE_RATE;
+/// Fixed pipeline rate: the target in `fixed48` mode and the fallback when a
+/// source rate cannot be followed.
+///
+/// It lives here because the decoder is the lowest layer that needs it; the
+/// player and its ring buffer are sized from the same value.
+pub(crate) const SAMPLE_RATE: u32 = 48_000;
 
-pub(super) struct DecodedAudio {
-    pub(super) samples: Vec<f32>,
-    pub(super) rate: u32,
-    pub(super) channels: usize,
-    pub(super) mono: bool,
+pub(crate) struct DecodedAudio {
+    pub(crate) samples: Vec<f32>,
+    pub(crate) rate: u32,
+    pub(crate) channels: usize,
+    pub(crate) mono: bool,
 }
 
 /// Converts decoded audio to the output stream's rate and stereo layout.
-pub(super) struct Pipeline {
+pub(crate) struct Pipeline {
     target_rate: u32,
     resampler: Option<StreamResampler>,
 }
@@ -96,7 +100,7 @@ impl Pipeline {
     }
 }
 
-pub(super) enum Reader {
+pub(crate) enum Reader {
     Symphonia {
         format: Box<dyn FormatReader>,
         decoder: Decoder,
@@ -121,7 +125,7 @@ pub(super) enum Reader {
     },
 }
 
-pub(super) enum Decoder {
+pub(crate) enum Decoder {
     Symphonia(Box<dyn AudioDecoder>),
     Aac(Box<AacDecoder>),
     Opus {
@@ -131,7 +135,7 @@ pub(super) enum Decoder {
 }
 
 impl Reader {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
@@ -233,7 +237,7 @@ impl Reader {
     /// wrapper seeks once at open and counts down the frames still owed.
     /// Everything downstream (crossfade, tail hold, end of file) then sees an
     /// ordinary stream that simply ends early.
-    pub(super) fn open_span(path: &Path, span: Option<(u64, u64)>) -> Result<Self> {
+    pub(crate) fn open_span(path: &Path, span: Option<(u64, u64)>) -> Result<Self> {
         let inner = Self::open(path)?;
         let Some((start_ms, end_ms)) = span.filter(|(start, end)| end > start) else {
             return Ok(inner);
@@ -260,7 +264,7 @@ impl Reader {
     /// This is the container's declared rate: it decides the output stream
     /// rate, and the pipeline treats a differing per-block rate (AAC with SBR,
     /// for example) as something to resample.
-    pub(super) fn rate(&self) -> u32 {
+    pub(crate) fn rate(&self) -> u32 {
         match self {
             Self::Symphonia { format, .. } => format
                 .default_track(TrackType::Audio)
@@ -279,7 +283,7 @@ impl Reader {
     /// Sets the rate this reader converts to. Safe to call before the first
     /// block; later calls drop the resampler (only used right after opening or
     /// seeking).
-    pub(super) fn set_target_rate(&mut self, rate: u32) {
+    pub(crate) fn set_target_rate(&mut self, rate: u32) {
         match self {
             Self::Symphonia { pipeline, .. }
             | Self::Dsf(_, pipeline)
@@ -302,7 +306,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn next_audio(&mut self) -> Result<Option<DecodedAudio>> {
+    pub(crate) fn next_audio(&mut self) -> Result<Option<DecodedAudio>> {
         match self {
             Self::Symphonia {
                 format,
@@ -408,7 +412,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn finish_audio(&mut self) -> Vec<f32> {
+    pub(crate) fn finish_audio(&mut self) -> Vec<f32> {
         match self {
             Self::Symphonia { pipeline, .. }
             | Self::Dsf(_, pipeline)
@@ -429,7 +433,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn seek(&mut self, position_ms: u64) -> Result<()> {
+    pub(crate) fn seek(&mut self, position_ms: u64) -> Result<()> {
         match self {
             Self::Symphonia {
                 format,
@@ -487,38 +491,6 @@ impl Reader {
             }
         }
     }
-}
-
-pub fn analyze_loudness(path: &Path) -> Result<(f32, f32)> {
-    analyze_loudness_blocks(path).map(|analysis| (analysis.lufs, analysis.peak))
-}
-
-pub fn analyze_loudness_blocks(path: &Path) -> Result<LoudnessAnalysis> {
-    let mut reader = Reader::open(path)?;
-    let mut analyzer = EbuR128::new();
-    let mut mono = false;
-
-    while let Some(decoded) = reader.next_audio()? {
-        mono = decoded.mono;
-        if mono {
-            analyzer.add_mono_interleaved(&decoded.samples);
-        } else {
-            analyzer.add_interleaved(&decoded.samples);
-        }
-    }
-
-    let tail = reader.finish_audio();
-    if !tail.is_empty() {
-        if mono {
-            analyzer.add_mono_interleaved(&tail);
-        } else {
-            analyzer.add_interleaved(&tail);
-        }
-    }
-
-    analyzer
-        .finish_with_blocks()
-        .ok_or_else(|| Error::Audio("track too short for EBU R128".into()))
 }
 
 impl Decoder {

@@ -159,7 +159,8 @@ src/
 依赖约束：
 
 - `player::queue`、`player::mix`、`player::state` 不依赖 PipeWire、Symphonia。
-- `player::decode` 不依赖 PipeWire；`player::output` 不依赖解码器。
+- `decode`（crate 根）不依赖 `player`；`player` 和 `analysis` 都向下依赖它。
+- `player::output` 不依赖解码器。
 - `player::native_dsd` 只依赖 `dsd`、`hardware_volume` 和外部命令封装。
 - `db::tracks/playlists/settings` 只依赖 `Db` 的连接和 `model`，互不直接调用。
 - `engine::handlers` 可以依赖服务，服务之间不要循环依赖。
@@ -292,7 +293,7 @@ pub fn dac_status() -> Result<DacStatus>;
 
 延后：
 
-- `analyze_loudness` / `analyze_loudness_blocks`：依赖 `player::Reader`（解码器内部类型），直接移到 `analysis.rs` 会形成反向依赖。等阶段 4 拆出 `player/decode.rs` 后再移。
+- ~~`analyze_loudness` / `analyze_loudness_blocks`~~：已完成。把解码层从 `player/decode.rs` 提到 crate 根 `decode.rs`，两个函数移入 `analysis.rs`，`player` 不再再导出它们。现在 `analysis` 和 `player` 是同级，都向下依赖 `decode`，不再有 `analysis → player` 的反向依赖。
 - `scan/read.rs`：标签和 DSF 读取仍留在 `scan.rs`，留待后续按需拆分。
 
 验收结果：
