@@ -180,6 +180,7 @@ decoding) is the Fraunhofer FDK AAC license: it grants no patent rights and puts
 extra obligations on binary distribution. `symphonia` is MPL-2.0 (file-level
 copyleft: do not patch its files into this tree unless you are ready to publish
 them under MPL-2.0). `decode/dst.rs` is a MIT port of `orpheic-decoders` and keeps that
-attribution in its module docs. Every third-party notice lives in
+attribution in its module docs; MIT covers copyright only, so the code carries no DST
+patent licence either way. Every third-party notice lives in
 `THIRD_PARTY_NOTICES.md`; regenerate it from `cargo tree` (not `cargo metadata`,
 which lists unenabled optional dependencies) when the dependency set changes.

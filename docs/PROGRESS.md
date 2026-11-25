@@ -116,7 +116,7 @@ crates/
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
 - DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 或 `DST ` 声音块、可选 `ID3 ` 块
   - 数据是 MSB-first 且按字节逐声道交错，读取时逐字节 `reverse_bits` 后喂给同一套 FIR，所以输出与同样比特的 DSF 逐样点相同
-  - DST 压缩（`CMPR` = `DST `）：`decode/dst.rs` 是 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders) DST 解码器的 Rust 移植（ISO/IEC 14496-3 Subpart 10）；`DST ` 块里的每个 `DSTF` 解压成 1/75 秒的 DSD（DSD64 每声道 4704 字节），再走同一条 FIR/native 路径。FATE 样本 `testdata/v1vid-dst.dff` 与参考解码器输出逐字节相同（单测）
+  - DST 压缩（`CMPR` = `DST `）：`decode/dst.rs` 是 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders) DST 解码器的 Rust 移植（ISO/IEC 14496-3 Subpart 10）；`DST ` 块里的每个 `DSTF` 解压成 1/75 秒的 DSD（DSD64 每声道 4704 字节），再走同一条 FIR/native 路径。FATE 样本 `testdata/v1vid-dst.dff` 与参考解码器 `dsthash` 的输出逐字节相同（单测；样本不入库，缺失时测试跳过）
   - DST 支持 1–6 声道（SACD 立体声/多声道）；seek 落在帧边界，再丢弃帧内前导字节
   - 元数据、封面、ReplayGain 与 DSF 共用 `dsd_track()`，扫描白名单加 `dff`
   - native 直通：`DffRawReader` 把字节逐声道交错的数据按每声道 4 字节重组成 `DSD_U32_BE`，不做位反转；与同比特 DSF 的 raw 流逐字节相同（单测）。native 模块只依赖 `DsdLayout` 与 `DsdRawSource` trait，DSF/DFF 共用同一条路径
@@ -127,7 +127,7 @@ crates/
 - native DSD（可选）：`dsd_mode = auto|pcm|native`，默认 `auto`
   - auto 检测 PipeWire sink 的 DSD EnumFormat，失败自动回退 FIR→PCM
   - native 播放前断开 PCM stream，切 card 到 Pro Audio，把 sink/stream 两端 adapter 设为 `PortConfig=passthrough`
-  - 创建 `v1vid-dsd` DSD_U32_BE 流并手动 link 到 sink DSD 端口；DSF 块做 LSB→MSB bit-reverse + 4 字节/声道交错
+  - 创建 `v1vid-dsd` DSD_U32_BE 流并手动 link 到 sink DSD 端口；DSF 块做 LSB→MSB bit-reverse + 4 字节/声道交错，DSDIFF 已是 MSB-first，只做 4 字节/声道重排
   - 播完/停止后恢复原 card profile 和默认 sink，PCM stream 自动重连
   - native 是独占模式：无 PCM 混音、无交叉淡化、软件音量不生效
   - native 激活时 UI 额外显示「DSD 硬件音量」滑条，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时显示不可用，改用 DAC 旋钮
@@ -388,14 +388,14 @@ cargo test -p v1vid-ui
 cargo build
 ```
 
-当前结果（2026-11-22）：
+当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：100 个测试通过
+- `cargo test -p v1vid-core`：117 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
   - 默认曲库为 `~/音乐`、同目录封面/通用图片回退、失效记录清理与根目录边界
-  - DSD 低通 DC 增益、DSD64/128/256 抽取、DSF raw bit-reverse/交错
+  - DSD 低通 DC 增益、DSD64/128/256 抽取、DSF raw bit-reverse/交错；DSDIFF 与同比特 DSF 的 PCM 逐样点相等、DST 容器与解码
   - rubato 44.1k→48k、48k 直通
   - EQ biquad/参数解析/preamp/软限幅
   - ReplayGain 标签解析、tag/scanned fallback、peak 限制
@@ -407,7 +407,7 @@ cargo build
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
-- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 100 / ui 34）、`cargo build`，全部通过
+- 本次文档更新重跑了完整检查：`fmt --check`、`clippy --workspace --all-targets`、`cargo test -p v1vid-core -p v1vid-ui`（core 117 / ui 34）、`cargo build`，全部通过
 
 手工验证：
 
@@ -508,6 +508,7 @@ cargo build
 | 2026-11-11 | 原生 Opus（rusty-opus）与 DSF/DSD64/128/256（多级 FIR 转 PCM）、DSF ID3/封面 |
 | 2026-11-23 | DSDIFF（`.dff`）PCM 播放：FRM8/PROP/DSD 解析、MSB-first 交错读取、`dsd_track()` 与 DSF 共用元数据；与同比特 DSF 逐样点一致 |
 | 2026-11-23 | DSDIFF native 直通（与 DSF 共用 `DsdRawSource`/`DsdLayout`，整文件生效，分轨走 PCM）；修复守护进程被强制结束后 `clock.force-rate` 残留，启动时清零 |
+| 2026-11-23 | DST 压缩的 DSDIFF：移植 orpheic-decoders 的 MIT DST 解码器（`decode/dst.rs`），`DSTF` 帧解压成 1/75 秒 DSD 后走 FIR/native；FATE 样本与参考解码器逐字节一致；1–6 声道、seek 按帧对齐 |
 | 2026-11-11 | 可选 native DSD over PipeWire：auto/pcm/native、Pro Audio 切换、PortConfig passthrough、手动 link、profile 恢复 |
 | 2026-11-11 | 封面取色主题：主色提取、iced 动态主题、强调色标题/歌词、封面色面板 |
 | 2026-11-11 | DSP 基础：PCM 链改 f32、rubato 流式重采样、PipeWire F32LE、crossfade/tail 改 f32 |

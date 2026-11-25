@@ -137,13 +137,17 @@ amm-info@iis.fraunhofer.de
 
 ## DST: ported from `orpheic-decoders`
 
-`crates/v1vid-core/src/dst.rs` is a Rust port of the DST decoder in
+`crates/v1vid-core/src/decode/dst.rs` is a Rust port of the DST decoder in
 [orpheic-decoders](https://github.com/orpheic/orpheic-decoders)
 (`src/dstdecoder.cpp`), MIT-licensed.
 
 Copyright (c) 2026 Georgios Kakavelakis, author of Orpheic (https://orpheic.com)
 
-The port is a derivative work, so these MIT terms apply to it:
+The port is a derivative work, so these MIT terms apply to it. Note what MIT
+does and does not cover: it grants copyright permissions only and says nothing
+about patents. DST is part of MPEG-4 Audio (ISO/IEC 14496-3 Subpart 10); no
+patent licence for it is claimed or granted here, and whether one is needed has
+not been assessed.
 
 ```text
 Permission is hereby granted, free of charge, to any

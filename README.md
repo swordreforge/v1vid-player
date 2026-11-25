@@ -208,9 +208,10 @@ State and config:
   decoded PCM is sample-identical to the DSF of the same bits. DST-compressed DSDIFF
   (`CMPR` = `DST `) is decoded by `decode/dst.rs`, a Rust port of the DST decoder from
   [orpheic-decoders](https://github.com/orpheic/orpheic-decoders): each 1/75 s `DSTF`
-  frame is decompressed to DSD and then follows the same path. The FATE sample in
-  `testdata/v1vid-dst.dff` decodes bit-identically to the reference decoder. Native
-  passthrough (`dsd_mode=auto|native`) covers DSDIFF too:
+  frame is decompressed to DSD and then follows the same path. Checked against
+  FATE's `dst-64fs44-2ch.dff` with the reference decoder's hash; that fixture is
+  not tracked, so the test skips unless it is placed at `testdata/v1vid-dst.dff`.
+  Native passthrough (`dsd_mode=auto|native`) covers DSDIFF too:
   the MSB-first, byte-interleaved data is regrouped into four-byte runs per channel
   and sent as `DSD_U32_BE`, with no bit reversal. Passthrough only applies to whole
   files; a `.cue` span of a DSDIFF file plays through the PCM path so its start and
@@ -415,6 +416,9 @@ State and config:
   outputs, HDMI with software volume only) cannot change volume in that mode, and
   crossfade is skipped because mixing would alter the samples. A rate change flushes
   the ring, so consecutive tracks at different rates are not gapless.
+- DST decoding is an MIT-licensed port, but MIT grants copyright permissions only.
+  DST is part of MPEG-4 Audio; no patent licence is claimed, and whether one is
+  needed has not been assessed.
 - AAC decoding uses `fdk-aac-rs`, a pure-Rust port of Fraunhofer FDK-AAC; its upstream
   license/patent terms apply. MP4 AAC channel metadata from the container can be wrong
   (xHE-AAC often reports a placeholder count); the decoder's stream info is authoritative.
@@ -443,5 +447,8 @@ State and config:
 
 MIT; see [`LICENSE`](LICENSE). The AAC decoder is the exception: it is the
 Fraunhofer FDK AAC library under its own license, which grants no patent rights
-and needs its notice carried with binaries. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
-has that text, the DST port's attribution, and every other third-party notice.
+and needs its notice carried with binaries. The DST decoder is an MIT-licensed
+port, so its copyright terms travel with this project, but MIT says nothing
+about patents and DST is part of MPEG-4 Audio; no patent licence is claimed.
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) has that text, the DST port's
+attribution, and every other third-party notice.
