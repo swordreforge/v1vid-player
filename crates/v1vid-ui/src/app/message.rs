@@ -28,7 +28,7 @@ pub enum Message {
     CycleCrossfade,
     CycleDsd,
     CycleEq,
-    CycleLoudness,
+    SetLoudness(bool),
     CycleReplayGain,
     CycleCrossfeed,
     SeekChanged(f32),

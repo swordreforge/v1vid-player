@@ -284,6 +284,41 @@ impl App {
             muted,
         ));
 
+        rows.push(label_row(
+            "响度补偿",
+            "音量降低时按 ISO 226 等响曲线补低频和高频",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "开",
+                    self.player.loudness_enabled,
+                    Message::SetLoudness(true),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "关",
+                    !self.player.loudness_enabled,
+                    Message::SetLoudness(false),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "只提升低/高频，音量 1.0 时不动；用 ctl loudness amount 0..1 调整体强度。bit-perfect 与 native DSD 自动旁路。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(scope("滚动", accent, self.px(typography::TITLE)));
         rows.push(label_row(
             "滚动手势",

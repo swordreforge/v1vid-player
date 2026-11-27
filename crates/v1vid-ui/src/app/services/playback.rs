@@ -98,11 +98,10 @@ impl App {
         self.player.eq_enabled = enabled;
     }
 
-    pub(crate) fn cycle_loudness(&mut self) {
-        let enabled = !self.player.loudness_enabled;
-
+    pub(crate) fn set_loudness(&mut self, enabled: bool) {
         if let Err(error) = api::player_loudness(enabled) {
             self.status = format!("loudness: {error}");
+            return;
         }
 
         self.player.loudness_enabled = enabled;

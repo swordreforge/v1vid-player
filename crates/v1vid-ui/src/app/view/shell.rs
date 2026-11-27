@@ -287,11 +287,6 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             .on_press(Message::CycleEq)
             .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         button(
-            text(loudness_label(state.player.loudness_enabled)).size(state.px(typography::TITLE))
-        )
-        .on_press(Message::CycleLoudness)
-        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(
             text(replaygain_label(state.player.replaygain_mode)).size(state.px(typography::TITLE))
         )
         .on_press(Message::CycleReplayGain)
@@ -647,14 +642,6 @@ fn dsd_label(mode: DsdMode) -> &'static str {
 
 fn eq_label(enabled: bool) -> &'static str {
     if enabled { "EQ: 开" } else { "EQ: 关" }
-}
-
-fn loudness_label(enabled: bool) -> &'static str {
-    if enabled {
-        "响度: 开"
-    } else {
-        "响度: 关"
-    }
 }
 
 fn replaygain_label(mode: ReplayGainMode) -> &'static str {

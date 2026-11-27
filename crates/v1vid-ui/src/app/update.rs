@@ -265,7 +265,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::CycleCrossfade => state.cycle_crossfade(),
         Message::CycleDsd => state.cycle_dsd(),
         Message::CycleEq => state.cycle_eq(),
-        Message::CycleLoudness => state.cycle_loudness(),
+        Message::SetLoudness(enabled) => state.set_loudness(enabled),
         Message::CycleReplayGain => state.cycle_replaygain(),
         Message::CycleCrossfeed => state.cycle_crossfeed(),
         Message::SeekChanged(position) => {
