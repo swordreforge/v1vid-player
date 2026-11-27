@@ -89,7 +89,7 @@ crates/
 - 播放 / 暂停 / 继续 / 停止 / 音量
 - seek（Symphonia `SeekMode::Accurate`）
 - 队列、上一首/下一首、队列计数
-- 循环：off / all / one
+- 循环：off（当前曲目结束即停）/ all（列表循环）/ one（单曲循环）
 - 进度滑块：拖动时本地预览，释放才提交 seek
 - PipeWire process 回调首次运行时读取 `/sys/devices/system/cpu/isolated`，用 `sched_setaffinity` 把音频线程钉到隔离核；没有配置隔离核时保持默认调度
 
@@ -390,7 +390,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：129 个测试通过
+- `cargo test -p v1vid-core`：131 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -419,7 +419,8 @@ cargo build
 - xHE-AAC：实际 `mp4a.40.42` M4A（exhale 编码）通过 Symphonia MP4 demux + `fdk-aac-rs` 解码播放正常；AAC-LC/HE-AAC 走同一 FDK 路径
 - WavPack：实际 1.9 GB / 24-bit / 192 kHz 整轨专辑被扫描入库（`codec=WavPack`、时长 47:22），隔离守护进程播放、`ctl seek 1200000` 即时跳转并继续播放；解码输出与 `ffmpeg` f32le 逐采样一致（前 20 s 与 600 s 处 seek 各 0 差异），块内非对齐 seek（600.001 s）同样 0 差异
 - APE：4 个实际 `.ape`（含 v3.99 seek 表异常的那个）扫描、播放、seek 正常；整曲与 `ffmpeg` f32le 逐采样 0 差异，60 s 处 seek 后 2.6 s 内 0 差异；扫描 1149 个文件 0 错误
-- CUE 分轨：`Abbey Road.cue` 在隔离守护进程里拆成 17 条（`Come Together` 260.5 s … `Her Majesty` 27.8 s），整文件行消失（1151 扫描 / 1165 入库 / 0 错误）；`ctl play 整文件.wv` 入队 17 轨并从第 1 轨开始；seek 到 256 s 后 4.83 s（即 cue 边界 260.533 s）切到第 2 轨且位置从 0 继续；`next`/`prev` 在分轨间正常；删掉 cue 再扫描把 17 条换回一条 47:22 的整轨行，放回 cue 再扫描又换回 17 条
+- CUE 分轨：`Abbey Road.cue` 在隔离守护进程里拆成 17 条（`Come Together` 260.5 s … `Her Majesty` 27.8 s），整文件行消失（1151 扫描 / 1165 入库 / 0 错误）；`ctl play 整文件.wv` 入队 17 轨并从第 1 轨开始；seek 到 256 s 后 4.83 s（即 cue 边界 260.533 s）切到第 2 轨且位置从 0 继续（旧 Off 语义；现 Off 在曲末停止，见下一条）；`next`/`prev` 在分轨间正常；删掉 cue 再扫描把 17 条换回一条 47:22 的整轨行，放回 cue 再扫描又换回 17 条
+- 循环 off 回归：`Abbey Road.wv` 第 1 轨 seek 到 258 s，结束后 `status=stopped`、track 仍是 `Come Together`、位置停在 260.533 s；修复前会进入第 2 轨
 - CUE 单测：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝（core 测试 83 → 90）
 - DSD256：实际 11.2MHz `.dsf` 扫描/封面/播放/seek 正常；release 频谱有正常音乐内容，电平正常
 - native DSD：实际 DSD256 自动切到 Pro Audio，ALSA 进入 `DSD_U32_BE`、352.8kHz；停止后恢复 analog-stereo，PCM 流重新接回；`pcm` 模式强制走 FIR→PCM
@@ -568,3 +569,4 @@ cargo build
 | 2026-11-27 | EQ 系数改按实际 stream rate 设计：`follow` 模式 44.1/96/192 kHz 曲线不再整体偏移；rate 变化重建，AutoEQ preamp 与响应计算同率；core 120 测试 |
 | 2026-11-27 | EQ 完整 RBJ 类型：引入 `biquad 0.6`，新增 `FilterKind`（peaking/shelf/LP/HP/BP/notch/all-pass），AutoEQ 支持 LSC/HSC/LPQ/HPQ，旧配置默认 peaking；core 124 测试 |
 | 2026-11-27 | EQ 数据模型与 IPC：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |
+| 2026-11-27 | 循环 off 语义修正：当前曲目结束即停，不再自动进入下一队列项；修复单文件 CUE 专辑（APE/WV）在 Off 下继续下一分轨；实测 Abbey Road.wv 第 1 轨结束停在同轨；core 131 测试 |

@@ -132,7 +132,7 @@ v1vid ctl stop
 v1vid ctl next
 v1vid ctl prev
 v1vid ctl seek 42000
-v1vid ctl loop all
+v1vid ctl loop all       # off = stop after current; all = loop queue; one = repeat current
 v1vid ctl crossfade 3000
 v1vid ctl dsd auto        # auto / pcm / native
 v1vid ctl quality follow  # fixed48 / follow / bitperfect (no arg: show)
@@ -352,7 +352,8 @@ State and config:
   Speaker moved the sink-input back (62 → 2242); a card removal paused with
   `输出设备已断开`, then the recovery hint appeared without auto-resume.
 - Play / pause / resume / stop, volume, seek, previous/next.
-- Queue playback, loop off/all/one, draggable progress slider.
+- Queue playback, loop off/all/one (off stops after the current track), draggable
+  progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
 - Linear crossfade (0 / 2s / 5s via UI and CLI, arbitrary ms via `ctl crossfade`),
   implemented by holding the outgoing tail and mixing it with the incoming head.
