@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 alsa = "0.9"
+biquad = "0.6"
 chardetng = "1.0.0"
 fdk-aac-rs = { version = "0.1", default-features = false, features = ["decoder"] }
 crossbeam-channel = "0.5.17"

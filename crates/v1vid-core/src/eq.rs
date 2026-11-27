@@ -2,6 +2,7 @@ use std::f32::consts::PI;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Type};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_BANDS: usize = 10;
@@ -9,14 +10,78 @@ pub const MAX_BANDS: usize = 10;
 /// connected stream rate, because `follow` can run at 44.1, 96 or 192 kHz.
 pub const DEFAULT_SAMPLE_RATE: f32 = 48_000.0;
 
+/// Shape of one EQ band. AutoEQ's `PK`/`LSC`/`HSC`/`LPQ`/`HPQ` map onto the
+/// same RBJ designs; `LP`/`HP` are accepted as aliases when importing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterKind {
+    #[default]
+    Peaking,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+    AllPass,
+}
+
+impl FilterKind {
+    fn biquad_type(self, gain_db: f32) -> Type<f32> {
+        match self {
+            Self::Peaking => Type::PeakingEQ(gain_db),
+            Self::LowShelf => Type::LowShelf(gain_db),
+            Self::HighShelf => Type::HighShelf(gain_db),
+            Self::LowPass => Type::LowPass,
+            Self::HighPass => Type::HighPass,
+            Self::BandPass => Type::BandPass,
+            Self::Notch => Type::Notch,
+            Self::AllPass => Type::AllPass,
+        }
+    }
+
+    /// Only these types use `Gain`; a missing gain on a filter or shelf is an
+    /// import error, while LP/HP/BP/notch/all-pass lines are gain-less.
+    fn uses_gain(self) -> bool {
+        matches!(self, Self::Peaking | Self::LowShelf | Self::HighShelf)
+    }
+
+    fn from_autoeq(token: &str) -> Option<Self> {
+        match token.to_ascii_uppercase().as_str() {
+            "PK" | "PEAK" | "PEAKING" => Some(Self::Peaking),
+            "LS" | "LSC" | "LOWSHELF" => Some(Self::LowShelf),
+            "HS" | "HSC" | "HIGHSHELF" => Some(Self::HighShelf),
+            "LP" | "LPQ" | "LOWPASS" => Some(Self::LowPass),
+            "HP" | "HPQ" | "HIGHPASS" => Some(Self::HighPass),
+            "BP" | "BANDPASS" => Some(Self::BandPass),
+            "NO" | "NOTCH" => Some(Self::Notch),
+            "AP" | "ALLPASS" => Some(Self::AllPass),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EqBand {
+    #[serde(default)]
+    pub kind: FilterKind,
     #[serde(default = "default_freq")]
     pub freq: f32,
     #[serde(default)]
     pub gain_db: f32,
     #[serde(default = "default_q")]
     pub q: f32,
+}
+
+impl EqBand {
+    pub fn peaking(freq: f32, gain_db: f32, q: f32) -> Self {
+        Self {
+            kind: FilterKind::Peaking,
+            freq,
+            gain_db,
+            q,
+        }
+    }
 }
 
 fn default_freq() -> f32 {
@@ -50,10 +115,12 @@ impl Default for EqPreset {
 impl EqPreset {
     pub fn flat() -> Self {
         let bands = (0..MAX_BANDS)
-            .map(|index| EqBand {
-                freq: 31.25 * 2f32.powi(index as i32),
-                gain_db: 0.0,
-                q: std::f32::consts::SQRT_2,
+            .map(|index| {
+                EqBand::peaking(
+                    31.25 * 2f32.powi(index as i32),
+                    0.0,
+                    std::f32::consts::SQRT_2,
+                )
             })
             .collect();
 
@@ -69,56 +136,16 @@ impl EqPreset {
             name: "Leteciel MIRA (JM-1)".into(),
             preamp_db: -3.5,
             bands: vec![
-                EqBand {
-                    freq: 488.0,
-                    gain_db: 3.8,
-                    q: 0.60,
-                },
-                EqBand {
-                    freq: 2156.0,
-                    gain_db: -3.9,
-                    q: 1.36,
-                },
-                EqBand {
-                    freq: 4608.0,
-                    gain_db: -6.0,
-                    q: 2.00,
-                },
-                EqBand {
-                    freq: 20.0,
-                    gain_db: -1.9,
-                    q: 1.26,
-                },
-                EqBand {
-                    freq: 35.0,
-                    gain_db: -2.3,
-                    q: 0.86,
-                },
-                EqBand {
-                    freq: 8957.0,
-                    gain_db: -2.5,
-                    q: 2.00,
-                },
-                EqBand {
-                    freq: 3429.0,
-                    gain_db: 4.0,
-                    q: 2.00,
-                },
-                EqBand {
-                    freq: 1038.0,
-                    gain_db: -1.2,
-                    q: 1.58,
-                },
-                EqBand {
-                    freq: 161.0,
-                    gain_db: 0.5,
-                    q: 1.42,
-                },
-                EqBand {
-                    freq: 64.0,
-                    gain_db: -0.9,
-                    q: 1.51,
-                },
+                EqBand::peaking(488.0, 3.8, 0.60),
+                EqBand::peaking(2156.0, -3.9, 1.36),
+                EqBand::peaking(4608.0, -6.0, 2.00),
+                EqBand::peaking(20.0, -1.9, 1.26),
+                EqBand::peaking(35.0, -2.3, 0.86),
+                EqBand::peaking(8957.0, -2.5, 2.00),
+                EqBand::peaking(3429.0, 4.0, 2.00),
+                EqBand::peaking(1038.0, -1.2, 1.58),
+                EqBand::peaking(161.0, 0.5, 1.42),
+                EqBand::peaking(64.0, -0.9, 1.51),
             ],
         }
     }
@@ -147,24 +174,29 @@ impl EqPreset {
             if !line.starts_with("Filter") {
                 continue;
             }
-            if line.split_whitespace().any(|token| token == "OFF") {
+            if line
+                .split_whitespace()
+                .any(|token| token.eq_ignore_ascii_case("OFF"))
+            {
                 continue;
             }
 
             let tokens: Vec<&str> = line.split_whitespace().collect();
-            if !tokens
+            let kind = tokens
                 .iter()
-                .any(|token| *token == "PK" || *token == "PEAKING")
-            {
-                return Err(format!("unsupported filter type: {line}"));
-            }
+                .find_map(|token| FilterKind::from_autoeq(token))
+                .ok_or_else(|| format!("unsupported filter type: {line}"))?;
 
             let freq = token_after(&tokens, "Fc")
                 .and_then(parse_number)
                 .ok_or_else(|| format!("missing Fc: {line}"))?;
-            let gain_db = token_after(&tokens, "Gain")
-                .and_then(parse_number)
-                .ok_or_else(|| format!("missing Gain: {line}"))?;
+            let gain_db = if kind.uses_gain() {
+                token_after(&tokens, "Gain")
+                    .and_then(parse_number)
+                    .ok_or_else(|| format!("missing Gain: {line}"))?
+            } else {
+                0.0
+            };
             let q = token_after(&tokens, "Q")
                 .and_then(parse_number)
                 .ok_or_else(|| format!("missing Q: {line}"))?;
@@ -183,7 +215,12 @@ impl EqPreset {
                 return Err(format!("too many filters (max {MAX_BANDS})"));
             }
 
-            preset.bands.push(EqBand { freq, gain_db, q });
+            preset.bands.push(EqBand {
+                kind,
+                freq,
+                gain_db,
+                q,
+            });
         }
 
         if preset.bands.is_empty() {
@@ -213,7 +250,7 @@ impl EqPreset {
             let freq = 20.0 * (max_freq / 20.0).powf(step as f32 / 300.0);
             let mut gain = 0.0f32;
             for band in &self.bands {
-                gain += Biquad::peaking(sample_rate, band.freq, band.gain_db, band.q)
+                gain += Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
                     .magnitude_db(freq, sample_rate);
             }
             max_gain = max_gain.max(gain);
@@ -321,60 +358,47 @@ impl EqControl {
 
 #[derive(Debug, Clone, Copy)]
 struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
+    coefficients: Coefficients<f32>,
+    state: DirectForm2Transposed<f32>,
+}
+
+fn identity_coefficients() -> Coefficients<f32> {
+    Coefficients {
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: 0.0,
+        a2: 0.0,
+    }
 }
 
 impl Biquad {
     fn identity() -> Self {
+        let coefficients = identity_coefficients();
         Self {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            z1: 0.0,
-            z2: 0.0,
+            coefficients,
+            state: DirectForm2Transposed::new(coefficients),
         }
     }
 
-    fn peaking(sample_rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
+    fn design(kind: FilterKind, sample_rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
         let max_freq = (sample_rate * 0.49).max(10.0);
         let freq = freq.clamp(10.0, max_freq);
         let q = q.clamp(0.1, 10.0);
-        let a = 10f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * PI * freq / sample_rate;
-        let cos_w0 = w0.cos();
-        let alpha = w0.sin() / (2.0 * q);
-
-        let b0 = 1.0 + alpha * a;
-        let b1 = -2.0 * cos_w0;
-        let b2 = 1.0 - alpha * a;
-        let a0 = 1.0 + alpha / a;
-        let a1 = -2.0 * cos_w0;
-        let a2 = 1.0 - alpha / a;
+        let normalized_f0 = (freq / (sample_rate * 0.5)).clamp(1e-4, 0.999);
+        let coefficients =
+            Coefficients::from_normalized_params(kind.biquad_type(gain_db), normalized_f0, q)
+                .unwrap_or_else(|_| identity_coefficients());
 
         Self {
-            b0: b0 / a0,
-            b1: b1 / a0,
-            b2: b2 / a0,
-            a1: a1 / a0,
-            a2: a2 / a0,
-            z1: 0.0,
-            z2: 0.0,
+            coefficients,
+            state: DirectForm2Transposed::new(coefficients),
         }
     }
 
     fn process(&mut self, sample: f32) -> f32 {
-        let output = self.b0 * sample + self.z1;
-        self.z1 = self.b1 * sample - self.a1 * output + self.z2;
-        self.z2 = self.b2 * sample - self.a2 * output;
-        output
+        self.state.run(sample)
     }
 
     fn magnitude_db(&self, freq: f32, sample_rate: f32) -> f32 {
@@ -382,15 +406,15 @@ impl Biquad {
         let (sin1, cos1) = (w.sin(), w.cos());
         let (sin2, cos2) = (2.0 * w).sin_cos();
         let numerator =
-            (self.b0 + self.b1 * cos1 + self.b2 * cos2).hypot(self.b1 * sin1 + self.b2 * sin2);
-        let denominator =
-            (1.0 + self.a1 * cos1 + self.a2 * cos2).hypot(self.a1 * sin1 + self.a2 * sin2);
+            (self.coefficients.b0 + self.coefficients.b1 * cos1 + self.coefficients.b2 * cos2)
+                .hypot(self.coefficients.b1 * sin1 + self.coefficients.b2 * sin2);
+        let denominator = (1.0 + self.coefficients.a1 * cos1 + self.coefficients.a2 * cos2)
+            .hypot(self.coefficients.a1 * sin1 + self.coefficients.a2 * sin2);
         20.0 * (numerator / denominator.max(1e-12)).log10()
     }
 
     fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
+        self.state.reset_state();
     }
 }
 
@@ -425,7 +449,8 @@ impl EqProcessor {
 
         for index in 0..MAX_BANDS {
             if let Some(band) = preset.bands.get(index) {
-                let filter = Biquad::peaking(self.sample_rate, band.freq, band.gain_db, band.q);
+                let filter =
+                    Biquad::design(band.kind, self.sample_rate, band.freq, band.gain_db, band.q);
                 self.left[index] = filter;
                 self.right[index] = filter;
             } else {
@@ -506,11 +531,7 @@ mod tests {
         EqPreset {
             name: "test".into(),
             preamp_db: 0.0,
-            bands: vec![EqBand {
-                freq,
-                gain_db,
-                q: 1.0,
-            }],
+            bands: vec![EqBand::peaking(freq, gain_db, 1.0)],
         }
     }
 
@@ -525,16 +546,55 @@ mod tests {
 
     #[test]
     fn peaking_filter_hits_requested_gain() {
-        let filter = Biquad::peaking(DEFAULT_SAMPLE_RATE, 1000.0, 6.0, 1.0);
+        let filter = Biquad::design(FilterKind::Peaking, DEFAULT_SAMPLE_RATE, 1000.0, 6.0, 1.0);
         assert!((filter.magnitude_db(1000.0, DEFAULT_SAMPLE_RATE) - 6.0).abs() < 0.05);
     }
 
     #[test]
     fn peaking_gain_holds_at_supported_rates() {
         for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            let filter = Biquad::peaking(rate, 1000.0, 6.0, 1.0);
+            let filter = Biquad::design(FilterKind::Peaking, rate, 1000.0, 6.0, 1.0);
             let gain = filter.magnitude_db(1000.0, rate);
             assert!((gain - 6.0).abs() < 0.05, "gain {gain} at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn filter_types_have_expected_response() {
+        let rate = DEFAULT_SAMPLE_RATE;
+
+        let low_shelf = Biquad::design(FilterKind::LowShelf, rate, 200.0, 6.0, 0.707);
+        assert!((low_shelf.magnitude_db(20.0, rate) - 6.0).abs() < 0.5);
+        assert!(low_shelf.magnitude_db(10_000.0, rate).abs() < 0.5);
+
+        let high_shelf = Biquad::design(FilterKind::HighShelf, rate, 5_000.0, 6.0, 0.707);
+        assert!((high_shelf.magnitude_db(15_000.0, rate) - 6.0).abs() < 0.5);
+        assert!(high_shelf.magnitude_db(100.0, rate).abs() < 0.5);
+
+        let low_pass = Biquad::design(FilterKind::LowPass, rate, 1_000.0, 0.0, 0.707);
+        assert!((low_pass.magnitude_db(1_000.0, rate) + 3.0).abs() < 0.3);
+        assert!(low_pass.magnitude_db(10_000.0, rate) < -30.0);
+        assert!(low_pass.magnitude_db(100.0, rate).abs() < 0.3);
+
+        let high_pass = Biquad::design(FilterKind::HighPass, rate, 1_000.0, 0.0, 0.707);
+        assert!((high_pass.magnitude_db(1_000.0, rate) + 3.0).abs() < 0.3);
+        assert!(high_pass.magnitude_db(100.0, rate) < -30.0);
+        assert!(high_pass.magnitude_db(10_000.0, rate).abs() < 0.3);
+
+        let notch = Biquad::design(FilterKind::Notch, rate, 1_000.0, 0.0, 1.0);
+        assert!(notch.magnitude_db(1_000.0, rate) < -40.0);
+        assert!(notch.magnitude_db(100.0, rate).abs() < 0.5);
+
+        // `biquad`'s BandPass is the constant-skirt variant, so its peak gain
+        // is Q; use Q=1 here to test the 0 dB centre.
+        let band_pass = Biquad::design(FilterKind::BandPass, rate, 1_000.0, 0.0, 1.0);
+        let band_peak = band_pass.magnitude_db(1_000.0, rate);
+        assert!(band_peak.abs() < 0.1, "band-pass peak {band_peak}");
+        assert!(band_pass.magnitude_db(100.0, rate) < -19.0);
+
+        let all_pass = Biquad::design(FilterKind::AllPass, rate, 1_000.0, 0.0, 1.0);
+        for freq in [100.0, 1_000.0, 10_000.0] {
+            assert!(all_pass.magnitude_db(freq, rate).abs() < 0.05);
         }
     }
 
@@ -551,6 +611,38 @@ Filter 2: ON PK Fc 2156 Hz Gain -3.9 dB Q 1.36
         assert!((preset.bands[0].freq - 488.0).abs() < 1e-3);
         assert!((preset.bands[0].gain_db - 3.8).abs() < 1e-3);
         assert!(preset.preamp_db <= 0.0);
+    }
+
+    #[test]
+    fn parses_autoeq_filter_types() {
+        let text = "\
+Filter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70
+Filter 2: ON HSC Fc 10000 Hz Gain -4.0 dB Q 0.70
+Filter 3: ON LPQ Fc 20000 Hz Q 0.70
+Filter 4: ON HPQ Fc 30 Hz Q 0.70
+Filter 5: OFF PK Fc 1000 Hz Gain 12.0 dB Q 1.0
+";
+        let preset = EqPreset::from_autoeq(text, "types", DEFAULT_SAMPLE_RATE).unwrap();
+        assert_eq!(preset.bands.len(), 4);
+        assert_eq!(preset.bands[0].kind, FilterKind::LowShelf);
+        assert_eq!(preset.bands[1].kind, FilterKind::HighShelf);
+        assert_eq!(preset.bands[2].kind, FilterKind::LowPass);
+        assert_eq!(preset.bands[2].gain_db, 0.0);
+        assert_eq!(preset.bands[3].kind, FilterKind::HighPass);
+    }
+
+    #[test]
+    fn rejects_unknown_autoeq_filter_type() {
+        let text = "Filter 1: ON XX Fc 1000 Hz Gain 0 dB Q 1.0";
+        assert!(EqPreset::from_autoeq(text, "bad", DEFAULT_SAMPLE_RATE).is_err());
+    }
+
+    #[test]
+    fn old_band_without_kind_defaults_to_peaking() {
+        let json =
+            r#"{"name":"old","preamp_db":0.0,"bands":[{"freq":1000.0,"gain_db":3.0,"q":1.0}]}"#;
+        let preset: EqPreset = serde_json::from_str(json).unwrap();
+        assert_eq!(preset.bands[0].kind, FilterKind::Peaking);
     }
 
     #[test]
