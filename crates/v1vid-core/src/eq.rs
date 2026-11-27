@@ -144,7 +144,7 @@ impl DynamicParams {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EqBand {
     #[serde(default)]
     pub kind: FilterKind,
@@ -204,7 +204,7 @@ fn default_enabled() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EqPreset {
     #[serde(default = "default_name")]
     pub name: String,
