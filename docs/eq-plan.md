@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：进行中（M1 步骤 0–2 已完成；其余未实现）
+- 状态：进行中（M1 步骤 0–3 已完成；其余未实现）
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -30,6 +30,7 @@
 | 2026-11-27 | M1 步骤 0 | EQ 系数按实际 stream rate 设计；rate 变化重建；`auto_preamp`/`magnitude_db` 同率；44.1/48/96/192 kHz 单测 | `29d9d70` |
 | 2026-11-27 | M1 步骤 1 | 引入 `biquad 0.6`；`FilterKind` 八种 RBJ 类型；AutoEQ LSC/HSC/LPQ/HPQ；旧配置默认 peaking；各类型响应测试 | `44d1075` |
 | 2026-11-27 | M1 步骤 2 | `EqBand.dynamic` 占位；`EqConfig.saved/version`；`MAX_BANDS=16`（模型 32）；`player.eq.get/set` 与 preset 增删改查；`ctl eq get/set/band/dyn/preset/flat`；IPC 边界校验 | `0055421` |
+| 2026-11-27 | M1 步骤 3 | 动态 cut + boost：TPT SVF 检测/应用、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 实测 10 段动态 2.87% 单核 | `d8f66bf` |
 
 ## 0. 结论
 
@@ -204,13 +205,19 @@ y = x + (A - 1) * k * v1
 
 `A = 10^(dyn_gain_db/20)`。在 f0 处 `k×bandpass` 峰值为 1，所以中心频率增益正好是 `A`。滤波器系数只由 f0/Q 决定，增益可以逐样本变化，稳定且无 zipper。
 
-每段处理：
+每段处理（已按实现更新）：
 
-1. 检测：从 pre-EQ 的原始输入取一个 SVF bandpass（detect Q 可比 band Q 宽），左右声道取 `max(|L|, |R|)`，保持声像。
-2. 包络：1 ms 一阶低通，转 dB。
-3. 增益计算：soft-knee compressor 曲线；cut 时 `target = -min(reduction, range)`；boost 时用阈值以下的扩展曲线，`target = +min(...)`。
+1. 检测：从 pre-EQ 的原始输入取两个 SVF bandpass（左右各一，detect Q 默认 `min(band.q, 1.0)`），把各自输出按 `1/Q_detect` 归一化后取较大者，作为两声道共用的检测量。先分声道滤波再取大，和先取大再滤波相比，单侧强信号不会污染另一侧的频段选择性。
+2. 包络：对归一化幅度平方做峰值保持，再按一阶低通得到功率包络；时间常数取 `max(1 ms, 1/f0)`，上限 30 ms，避免低频段以 2×f0 泵动。转 dB 后得到 band 的 RMS 电平。
+3. 增益计算：6 dB soft-knee 曲线；cut 传入 `level - threshold`，boost 传入 `threshold - level`，两者共用一个 `slope = 1 - 1/ratio`、上限 `range_db` 的曲线。
 4. attack/release：在 dB 域一阶平滑；cut 时目标更小算 attack，boost 时目标更大算 attack。
 5. 应用：静态 biquad 输出作为动态 bell 的输入，`y = x + (A-1)×k×bp`。
+
+控制率与实现：
+
+- 每段把电平/gain 的 `log10`/`exp2` 降到约 48 kHz 控制率（44.1/48 kHz 每样本，192 kHz 每 4 样本），两次控制点之间对线性增益 `A` 做斜坡，避免 zipper。
+- 检测/应用 SVF 仍逐样本运行，滤波状态连续，换 gain 不重置。
+- 动态段不是 RBJ 系数重算：f0/Q 固定，增益只改 `A`。
 
 设计选择：
 
@@ -219,6 +226,7 @@ y = x + (A - 1) * k * v1
 - **检测器从 pre-EQ 输入取**：所有 band 共用同一个输入样本，band 顺序和静态 EQ 不影响检测。
 - **动态段与静态段分离**：静态增益设 0 就只做动态；设 +3 dB 再叠 −6 dB 动态，中心总增益为 −3 dB。UI 分开显示。
 - **系数只在换频点/Q/类型时重算**；动态增益不重算系数。
+- **回调线程开启 FTZ/DAZ**：流保持 always-process，空闲时滤波器尾巴会衰减到 subnormal；MXCSR 的 flush-to-zero / denormals-are-zero 只作用于音频线程。
 
 ### 5.3 信号顺序
 
@@ -233,19 +241,25 @@ ReplayGain（解码侧）→ ring → 静态 EQ → 动态 bell → crossfeed �
 
 ### 5.4 平滑与切换
 
-- 参数（log 频率、增益、Q）用 20–50 ms 一阶平滑；每 16 个样本重算一次系数，保留滤波器状态。
+- 动态段：电平/gain 在控制率上平滑，线性增益在两个控制点之间斜坡，已经消除动态 gain 的 zipper。
+- 静态段：参数（log 频率、增益、Q）的 20–50 ms 平滑和每 16 样本重算仍未实现；当前换预设/换段时保留滤波器状态，但结构性变化会有轻微 click，M1 步骤 4 之后再做淡出/淡入。
 - 预设切换：结构性变化（增删段/换类型）先做约 5 ms 淡出，替换后淡入；非结构性变化只更新目标参数。
 - 回调内不做 `Vec` 分配；`EqProcessor` 用固定数组保存每段状态。
 - 拖动曲线时通过 IPC 预览，松手/保存时落盘；预览可合并/去抖，避免每次移动都写 `config.json`。
 
-### 5.5 性能预期
+### 5.5 性能实测
 
-目标值，需在目标机器实测：
+本机 release 构建，立体声逐样本，`cargo test --release -p v1vid-core
+dynamic_processor_realtime_budget -- --ignored --nocapture`（5 s 音频）：
 
-- 16 段静态、立体声、192 kHz：< 2% 单核
-- 10 段动态、立体声、192 kHz：< 8% 单核
-- 32 段静态、192 kHz：仍应低于 5%
-- 若 `log10`/`powf` 成为热点，把动态增益计算降到每 8–16 样本一次并线性插值 `A`
+| 配置 | 192 kHz 实时倍率 | 单核占用 |
+|---|---|---|
+| 16 段静态 | 117.9× | 0.85% |
+| 16 段中 10 段动态 | 34.8× | 2.87% |
+
+- 目标 16 段静态 < 2%、10 段动态 < 8%，实测都在预算内。
+- 32 段静态尚未实测；按线性估算约 1.7%。
+- 控制率已经按 48 kHz 做了降频；如果以后增加更多动态段，`log10`/`exp2` 仍是主要成本。
 
 ## 6. 线程与 IPC
 
@@ -337,7 +351,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 0 | **采样率修复（已完成 `29d9d70`）**：`EqProcessor` 记录实际 stream rate；`set_preset`、`auto_preamp`、`magnitude_db` 都按它设计；流率变化时重算并重置状态 | 44.1/48/96/192 kHz 单测；`follow` 模式曲线正确 |
 | 1 | **完整滤波类型（已完成 `44d1075`）**：引入 `biquad`（或补 RBJ 公式）；加 `kind`；AutoEQ 支持 LSC/HSC/LPQ/HPQ；测试各类型响应 | 单元测试；旧配置兼容 |
 | 2 | **数据模型与 IPC/CLI（已完成 `0055421`）**：`EqBand`/`DynamicParams`/`EqConfig.saved`/`version`；`player.eq.get/set`；CLI `get/set/band/dyn/preset`；持久化 | 序列化往返；旧 config 加载；IPC 测试 |
-| 3 | **动态 cut + boost**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
+| 3 | **动态 cut + boost（已完成 `d8f66bf`）**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
 | 4 | **文档与许可证**：README、PROGRESS、AGENTS、THIRD_PARTY_NOTICES；记录目标/非目标/限制 | 文档审阅 |
 
 ### M2：响度补偿
@@ -383,7 +397,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 爆音 | 预设切换/参数拖动无可闻 click | 5 ms 淡入淡出 + 听感 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic | 代码审查 + 长跑 |
 | 稳定性 | 连续 1 小时无 NaN/denormal/漂移 | 长跑测试 |
-| CPU | 16 段静态 @192k < 2%；10 段动态 < 8% | `pw-top` / 计时测试 |
+| CPU | 16 段静态 @192k < 2%；10 段动态 < 8% | 实测 0.85% / 2.87%（release，单核） |
 | 解析健壮性 | 任意 AutoEQ 文本不 panic、band 数有上限 | fuzz 或属性测试 |
 
 ## 12. 验证方法

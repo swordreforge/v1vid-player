@@ -255,8 +255,10 @@ State and config:
   the curve at 44.1/96/192 kHz), preamp, and a -1 dBFS soft limiter. AutoEQ
   `ParametricEQ.txt` files can be imported with `ctl eq import`, including PK/LSC/HSC/
   LPQ/HPQ lines; the built-in preset is `Leteciel MIRA (JM-1)`. Named presets and
-  per-band edits are stored in `config.json` and can be driven from `ctl eq`. Native
-  DSD bypasses software EQ (the hardware filter still applies).
+  per-band edits are stored in `config.json` and can be driven from `ctl eq`. Any band
+  can also be level-dependent: `cut` attenuates the band above its threshold, `boost`
+  lifts it below, with ratio, 6 dB soft knee, attack/release, a `range` ceiling and
+  stereo linking. Native DSD bypasses software EQ (the hardware filter still applies).
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on
   the PCM path before the ring; peak-aware gain prevents positive-gain clipping.
   Modes: `off`, `track`, `album`; native DSD bypasses it.
