@@ -44,7 +44,10 @@ The workspace has three crates:
   channel: a band-pass detector on the pre-EQ sample (per channel, then linked by the
   larger magnitude) and a fixed-coefficient bell `y = x + (A−1)·k·bp` on that band's
   static output. Level/gain maths runs at a ~48 kHz control rate with a linear gain
-  ramp between ticks. `player.eq.get/set` and `player.eq.preset.*` drive
+  ramp between ticks. Live edits keep filter state: numeric changes glide for 30 ms
+  and retune every 32 samples, while band count/type/enable/dynamic toggles fade
+  5 ms out and in; `EqControl::apply` takes the hard rebuild only when the stream
+  rate changes. `player.eq.get/set` and `player.eq.preset.*` drive
   `EqControl`; `player.eq.get` reports the live preset, so a `persist = false`
   preview reads back before it is saved. `ctl eq get/set/band/dyn/preset/flat` is the
   CLI, and presets live in `config.json`. `bitperfect` and native DSD bypass the module.

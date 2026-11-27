@@ -268,7 +268,9 @@ State and config:
   LPQ/HPQ lines; the built-in preset is `Leteciel MIRA (JM-1)`. Named presets and
   per-band edits are stored in `config.json` and can be driven from `ctl eq`. Each
   band has an `enabled` flag (old presets load as enabled), so a band can be bypassed
-  without being removed. Any band
+  without being removed. Parameter edits glide over 30 ms and structural changes
+  (add/remove, type, enable) fade 5 ms out and in, so an edit does not reset the
+  filters or click. Any band
   can also be level-dependent: `cut` attenuates the band above its threshold, `boost`
   lifts it below, with ratio, 6 dB soft knee, attack/release, a `range` ceiling and
   stereo linking. Native DSD bypasses software EQ (the hardware filter still applies).

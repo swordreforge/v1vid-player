@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成，步骤 1（数据模型与响应）已完成
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成，步骤 1–2（数据模型与响应、无爆音实时更新）已完成
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -48,6 +48,7 @@
 | 2026-11-27 | M2 步骤 4 | 设置页增加强度滑条（0–100%，松手提交），`PlayerState.loudness_amount` 回显；拖动时本地预览、poll 保留草稿 | `fe27daf` |
 | 2026-11-27 | M3 步骤 0 | 计划 `View::Eq`：入口与窄窗口兜底、曲线缓存、60 ms 预览去抖、松手/离开持久化、预设/A-B/undo 语义；拆成 M3-1…M3-7；静态平均频谱、ISO 参考与频率缩放纳入 M3；per-track 绑定、曲线拖拽和实时频谱延后 M4 | 本次文档提交 |
 | 2026-11-27 | M3 步骤 1 | 数据模型与响应：`EqBand.enabled`（serde 默认 true，禁用段静态 identity、动态检测关闭）；`EqPreset::response_db` 汇总启用段；`auto_preamp` 复用它；`EqControl::snapshot` + `Player::eq_runtime`；`player.eq.get` 返回运行时预设（`persist=false` 预览可回读） | `504e288` |
+| 2026-11-27 | M3 步骤 2 | 无爆音实时更新：30 ms 参数滑音（log 频率/log Q、dB 增益）、每 32 样本 `retune` 保状态、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率走 `queue_preset`，换采样率仍硬重建；`reset` 先应用 pending target；禁用段不参与插值 | `62b95f0` |
 
 ## 0. 结论
 
@@ -259,9 +260,10 @@ ReplayGain（解码侧）→ ring → 静态 EQ → 动态 bell → crossfeed �
 ### 5.4 平滑与切换
 
 - 动态段：电平/gain 在控制率上平滑，线性增益在两个控制点之间斜坡，已经消除动态 gain 的 zipper。
-- 静态段：参数（log 频率、增益、Q）的 20–50 ms 平滑和每 16 样本重算仍未实现；当前换预设/换段时保留滤波器状态，但结构性变化会有轻微 click，M1 步骤 4 之后再做淡出/淡入。
-- 预设切换：结构性变化（增删段/换类型）先做约 5 ms 淡出，替换后淡入；非结构性变化只更新目标参数。
-- 回调内不做 `Vec` 分配；`EqProcessor` 用固定数组保存每段状态。
+- 静态段（M3-2）：参数在 30 ms 内平滑，频率与 Q 走 log 域、增益走 dB 域；每 32 样本用 `Biquad::retune` 重算系数并保留状态，静止时不再重算。
+- 结构性变化（增删段、换类型、启用/旁路、动态开关）：5 ms 淡出到零，替换链后 5 ms 淡入；`reset()` 会先应用 pending target，避免 flush 丢掉刚到的预设。
+- 预设切换：非结构性变化走参数滑音，结构性变化走淡出/淡入；换采样率仍整链重建。
+- 回调内不做 `Vec` 分配；`EqProcessor` 用固定数组保存每段状态和当前/目标参数。
 - 拖动曲线时通过 IPC 预览，松手/保存时落盘；预览可合并/去抖，避免每次移动都写 `config.json`。
 
 ### 5.5 性能实测
@@ -498,7 +500,7 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q、框选缩放�
 | 频段选择性 | 相邻频段强信号不误触发 | 双音测试 |
 | 立体声联动 | 单侧大信号时两侧等量衰减 | 单测 |
 | 爆音 | 预设切换/参数拖动无可闻 click | 5 ms 淡入淡出 + 听感 |
-| 实时参数更新 | 拖动/切换时最大样本差分 ≤ 1.5× 稳态目标值 | 离线测试（1 kHz 正弦，−24→+24 dB） |
+| 实时参数更新 | 拖动/切换时最大样本差分 ≤ 1.5× 稳态目标值 | 离线测试（1 kHz 正弦，−24→+24 dB）；实测 1.00×，结构性切换 1.24× |
 | 预览节流 | 拖动期间 `player.eq.set` ≤ ~17 次/s | 订阅计数/日志 |
 | 曲线一致性 | 画布采样点与 `response_db` 误差 < 0.01 dB | 单测或快照 |
 | 页面状态 | 离开页面后 `config.eq.preset` 与草稿一致，重启保留 | 隔离 daemon |
@@ -621,3 +623,4 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q、框选缩放�
 | 2026-11-27 | M3 计划：`View::Eq` 独立页 + 顶栏入口（窄窗口回退设置页）、曲线缓存与采样率标注、60 ms 预览去抖 + 松手/离开持久化、草稿即当前预设、命名预设独立快照、A/B 与 undo 只存内存；步骤 M3-1 数据模型/响应、M3-2 无爆音实时更新、M3-3 页面/曲线、M3-4 基础编辑、M3-5 高级编辑、M3-6 文档验收；per-track 绑定与曲线拖拽延后 M4 |
 | 2026-11-27 | M3 曲线显示定稿：灰色区域用当前曲目的静态平均频谱（抽样窗口，最多约 96 s 音频，daemon 后台分析 + 内存缓存），ISO 参考画 60 vs 80 phon 差值 + 当前音量实际补偿；频率轴滚轮缩放 + 拖动平移；不做实时频谱、tilemap、框选；新增 M3-6 频谱步骤，文档验收顺延 M3-7 |
 | 2026-11-27 | M3-1 完成：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（只汇总启用段，不含 preamp/动态）、`auto_preamp` 复用它、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |
+| 2026-11-27 | M3-2 完成：`EqProcessor` 当前/目标参数、30 ms 滑音、每 32 样本 `retune`、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率 `queue_preset`、换率硬重建；`reset` 应用 pending target；1 kHz −24→+24 dB 实测最大差分 1.00× 稳态，结构性切换 1.24×；192 kHz 10 段动态 2.89% 单核；core 168 测试 |
