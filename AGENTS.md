@@ -27,7 +27,9 @@ The workspace has three crates:
   reachable from the CLI.
 - **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ, ReplayGain
   and crossfeed run in the callback before volume; the callback pins itself to isolated
-  CPUs on first run. Native DSD is a separate exclusive path that bypasses software DSP.
+  CPUs on first run. EQ coefficients are designed at the connected stream rate, so
+  `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
+  path that bypasses software DSP.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **Whole-file mapping**: only `.wv` and `.ape` map the file, because

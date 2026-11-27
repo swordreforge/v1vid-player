@@ -245,8 +245,9 @@ State and config:
 - Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
   differs) → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
-- 10-band parametric EQ on the 48 kHz PCM path: RBJ peaking biquads, preamp, and a
-  -1 dBFS soft limiter. AutoEQ `ParametricEQ.txt` files can be imported with
+- 10-band parametric EQ on the PCM path: RBJ peaking biquads designed at the
+  connected stream rate (so `follow` keeps the curve at 44.1/96/192 kHz), preamp,
+  and a -1 dBFS soft limiter. AutoEQ `ParametricEQ.txt` files can be imported with
   `ctl eq import`; the built-in preset is `Leteciel MIRA (JM-1)`. Native DSD bypasses
   software EQ (the hardware filter still applies).
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on
