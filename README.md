@@ -302,7 +302,7 @@ State and config:
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
-  progress, transport, loop/crossfade/DSD/EQ/loudness/ReplayGain/crossfeed toggles and
+  progress, transport, loop/crossfade/DSD/EQ/ReplayGain/crossfeed toggles and
   PCM volume.
 - Queue drawer (fixed 340px, animated slide) with two tabs: the live queue (click to
   jump) and playlists. It can save the current queue as a playlist, create/delete

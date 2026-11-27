@@ -32,9 +32,10 @@
 | 2026-11-27 | M1 步骤 2 | `EqBand.dynamic` 占位；`EqConfig.saved/version`；`MAX_BANDS=16`（模型 32）；`player.eq.get/set` 与 preset 增删改查；`ctl eq get/set/band/dyn/preset/flat`；IPC 边界校验 | `0055421` |
 | 2026-11-27 | M1 步骤 3 | 动态 cut + boost：TPT SVF 检测/应用、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 实测 10 段动态 2.87% 单核 | `d8f66bf` |
 | 2026-11-27 | M1 步骤 4 | 文档与许可证：README 决策/限制、AGENTS EQ 架构与许可证段、PROGRESS 记录、THIRD_PARTY_NOTICES 更新 crate 计数（396 含 workspace / 393 第三方）与 biquad 说明 | 本次文档提交 |
-| 2026-11-27 | M2 步骤 0 | 定稿响度补偿：ISO 226:2003 相对曲线、音量→衰减映射、30 dB 衰减与 12/4 dB 增益上限、130 Hz low shelf + 10 kHz high shelf、40 ms 平滑、开关放 `ctl loudness` 与底部栏 | 本次文档提交 |
+| 2026-11-27 | M2 步骤 0 | 定稿响度补偿：ISO 226:2003 相对曲线、音量→衰减映射、30 dB 衰减与 12/4 dB 增益上限、130 Hz low shelf + 10 kHz high shelf、40 ms 平滑、开关放 `ctl loudness` 与设置页「音质」 | `549c6d9` |
 | 2026-11-27 | M2 步骤 1 | `equal_loudness.rs`：ISO 226 斜率常数、双 shelf DSP、音量相关增益、平滑/淡出/旁路、13 个单测（曲线、斜率、cap、各采样率、极端输入） | `259688f` |
-| 2026-11-27 | M2 步骤 2 | 配置/IPC/CLI/UI 接线：`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness on/off/amount`、底部栏开关、bitperfect/native DSD 旁路 | `259688f` |
+| 2026-11-27 | M2 步骤 2 | 配置/IPC/CLI/UI 接线：`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness on/off/amount`、设置页「音质」开关、bitperfect/native DSD 旁路 | `259688f` |
+| 2026-11-27 | M2 步骤 3 | 开关从底部栏移到设置页「音质」，避免 1100px 下控制栏溢出；`SetLoudness(bool)` 替代循环切换 | `0393b24` |
 
 ## 0. 结论
 
@@ -366,7 +367,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 - 映射：`attenuation = −20·log10(volume)`，限制 0–30 dB；`low = min(12 dB, 0.526 × attenuation × amount)`，`high = min(4 dB, 0.161 × attenuation × amount)`。`amount` 默认 1.0，可整体缩放；音量 1.0 时两条 shelf 都是 0 dB。
 - 平滑：40 ms 一阶平滑，每 32 帧重算一次 shelf 系数并保留滤波器状态；关闭时先淡出再旁路，避免爆音。参数变化不会重置滤波器，只有 flush/换采样率才清状态。
 - 位置：静态 EQ → 动态 EQ → crossfeed → 响度 shelf → 音量 → soft_limit。滤波在音量之前，所以低频提升会被随后的音量衰减，不会额外占用 headroom；bitperfect 与 native DSD 仍完全旁路。
-- 开关：`ctl loudness [on|off|amount <0..1>]`，主窗口底部栏「响度: 开/关」；持久化在 `config.json` 的 `equal_loudness`（`enabled`、`amount`）。
+- 开关：`ctl loudness [on|off|amount <0..1>]`，设置页「音质」的「响度补偿」开关；持久化在 `config.json` 的 `equal_loudness`（`enabled`、`amount`）。
 - 限制：没有校准实际 SPL，只能做相对补偿；ISO 226 是纯音等响曲线，对宽带音乐只是近似；不做 L/R 独立、实时频谱或房间校正；耳机与音箱的差异未区分。
 
 ### M3：实时编辑
@@ -506,4 +507,4 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 2026-11-27 | M1 步骤 1 完成：引入 `biquad 0.6`，`FilterKind` 八类型，AutoEQ LSC/HSC/LPQ/HPQ，旧配置默认 peaking，各类型响应测试；core 124 测试 |
 | 2026-11-27 | M1 步骤 2 完成：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |
 | 2026-11-27 | M1 完成：步骤 3 动态 cut + boost（TPT SVF、软膝、attack/release、range、联动、boost headroom、FTZ/DAZ）；步骤 4 文档与许可证审阅；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
-| 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、底部栏开关；bitperfect/native DSD 旁路；core 156 测试 |
+| 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关；bitperfect/native DSD 旁路；core 156 测试 |
