@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rtrb::{Producer, PushError};
 
-use super::{CHANNELS, RING_SAMPLES};
+use super::{CHANNELS, RING_SAMPLES, RING_SECONDS};
 
 pub(super) fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
     let frames = (outgoing.len() / 2).min(incoming.len() / 2);
@@ -39,16 +39,39 @@ pub(super) fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
 }
 
 pub(super) fn pending_frames(producer: &Producer<f32>) -> u64 {
-    let used = RING_SAMPLES.saturating_sub(producer.slots());
-    (used / CHANNELS) as u64
+    (used_samples(producer) / CHANNELS) as u64
 }
 
-pub(super) fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32]) {
+pub(super) fn used_samples(producer: &Producer<f32>) -> usize {
+    RING_SAMPLES.saturating_sub(producer.slots())
+}
+
+/// Soft fill limit: [`RING_SECONDS`] of audio at the stream's actual rate.
+///
+/// The allocation is sized for `MAX_RATE` so a 384 kHz stream still gets its
+/// three seconds, but the same sample count at 44.1 kHz would buffer about 26
+/// seconds. Keeping the decoder near the real playback position bounds how
+/// much audio a late error can strand and keeps track transitions close to
+/// the audible boundary.
+pub(super) fn ring_limit(rate: u32) -> usize {
+    (rate as usize)
+        .saturating_mul(CHANNELS)
+        .saturating_mul(RING_SECONDS)
+        .min(RING_SAMPLES)
+}
+
+pub(super) fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32], limit: usize) {
     for &sample in pcm {
         let mut sample = sample;
 
-        while let Err(PushError::Full(returned)) = producer.push(sample) {
-            sample = returned;
+        loop {
+            if used_samples(producer) < limit {
+                match producer.push(sample) {
+                    Ok(()) => break,
+                    Err(PushError::Full(returned)) => sample = returned,
+                }
+            }
+
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -78,5 +101,20 @@ mod tests {
 
         assert_eq!(mixed.len(), 200);
         assert_eq!(&mixed[100..], &incoming[100..]);
+    }
+
+    #[test]
+    fn ring_limit_is_three_seconds_at_the_stream_rate() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            assert_eq!(
+                ring_limit(rate),
+                rate as usize * CHANNELS * RING_SECONDS,
+                "limit at {rate} Hz"
+            );
+        }
+
+        // 384 kHz fills the allocation exactly; anything above it is capped.
+        assert_eq!(ring_limit(384_000), RING_SAMPLES);
+        assert_eq!(ring_limit(768_000), RING_SAMPLES);
     }
 }

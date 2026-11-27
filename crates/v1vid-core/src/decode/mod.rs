@@ -326,11 +326,11 @@ impl Reader {
                 track_id,
                 pipeline,
             } => loop {
-                let Some(packet) = format
-                    .next_packet()
-                    .map_err(|error| Error::Audio(format!("packet: {error}")))?
-                else {
-                    return Ok(None);
+                let packet = match format.next_packet() {
+                    Ok(Some(packet)) => packet,
+                    Ok(None) => return Ok(None),
+                    Err(error) if is_clean_end(&error) => return Ok(None),
+                    Err(error) => return Err(Error::Audio(format!("packet: {error}"))),
                 };
 
                 if packet.track_id != *track_id {
@@ -600,6 +600,19 @@ fn frames_for_ms(ms: u64, rate: u32) -> u64 {
     ms.saturating_mul(rate as u64) / 1000
 }
 
+/// `UnexpectedEof` from a Symphonia format reader is a truncated final
+/// packet, not a broken file: some FLAC streams declare slightly more frames
+/// in STREAMINFO than they contain, and Symphonia then warns and returns
+/// `IoError(UnexpectedEof)` instead of `None`. Everything present has already
+/// been decoded, so playback should end normally. Other IO errors (EIO, EACCES)
+/// still fail the track.
+fn is_clean_end(error: &SymphoniaError) -> bool {
+    matches!(
+        error,
+        SymphoniaError::IoError(io) if io.kind() == std::io::ErrorKind::UnexpectedEof
+    )
+}
+
 fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     match channels {
         0 => Vec::new(),
@@ -612,5 +625,20 @@ fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
             .chunks_exact(count)
             .flat_map(|frame| [frame[0], frame[1]])
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unexpected_eof_is_a_clean_end() {
+        let eof = SymphoniaError::IoError(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        assert!(is_clean_end(&eof));
+
+        let denied =
+            SymphoniaError::IoError(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!is_clean_end(&denied));
     }
 }

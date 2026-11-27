@@ -14,7 +14,7 @@ use crate::model::Track;
 use crate::replaygain;
 
 use super::PlayerCommand;
-use super::mix::{crossfade_mix, pending_frames, push_blocking};
+use super::mix::{crossfade_mix, pending_frames, push_blocking, ring_limit, used_samples};
 use super::native_dsd::play_native_dsd;
 use super::queue::QueueState;
 use super::state::Shared;
@@ -35,6 +35,18 @@ struct Pending {
     track: Track,
     tail: Vec<f32>,
     auto: bool,
+}
+
+/// Stops only after the audio already queued has been heard. A plain `stop()`
+/// flushes the ring, and with a multi-second decoder prefetch that cuts the
+/// current track short.
+fn finish_after_buffer(producer: &Producer<f32>, shared: &Shared) {
+    let buffered = pending_frames(producer);
+    if buffered == 0 {
+        shared.stop();
+    } else {
+        shared.schedule_finish(buffered);
+    }
 }
 
 pub(super) fn run_decoder(
@@ -69,7 +81,7 @@ pub(super) fn run_decoder(
                                 auto: true,
                             });
                         } else {
-                            push_blocking(&mut producer, &tail);
+                            push_blocking(&mut producer, &tail, ring_limit(shared.rate()));
                             pending = Some(Pending {
                                 track: next_track,
                                 tail: Vec::new(),
@@ -77,8 +89,8 @@ pub(super) fn run_decoder(
                             });
                         }
                     } else {
-                        push_blocking(&mut producer, &tail);
-                        shared.schedule_finish(pending_frames(&producer));
+                        push_blocking(&mut producer, &tail, ring_limit(shared.rate()));
+                        finish_after_buffer(&producer, &shared);
                     }
                 }
                 Ok(Flow::NextTrack) => {
@@ -134,14 +146,19 @@ pub(super) fn run_decoder(
                 Ok(Flow::Shutdown) => return,
                 Err(error) => {
                     tracing::warn!("play {}: {error}", track.path);
-                    if let Some(next_track) = queue.next(shared.loop_mode()) {
+
+                    // A decode error ends this track, but the PCM decoded so
+                    // far is still in the ring and has not been heard. Treat
+                    // it like EOF so the buffer plays out instead of
+                    // `begin()` flushing it and cutting the track short.
+                    if let Some(next_track) = queue.advance_on_eof(shared.loop_mode()) {
                         pending = Some(Pending {
                             track: next_track,
                             tail: Vec::new(),
-                            auto: false,
+                            auto: true,
                         });
                     } else {
-                        shared.stop();
+                        finish_after_buffer(&producer, &shared);
                     }
                 }
             }
@@ -551,49 +568,51 @@ fn push_pcm(
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<PushOutcome> {
+    let limit = ring_limit(shared.rate());
+
     for &sample in pcm {
         let mut sample = sample;
         loop {
-            match producer.push(sample) {
-                Ok(()) => break,
-                Err(PushError::Full(returned)) => {
-                    sample = returned;
-
-                    match rx.try_recv() {
-                        Ok(PlayerCommand::Stop) => return Ok(PushOutcome::Flow(Flow::Stop)),
-                        Ok(PlayerCommand::Next) => {
-                            return Ok(PushOutcome::Flow(Flow::NextTrack));
-                        }
-                        Ok(PlayerCommand::Previous) => {
-                            return Ok(PushOutcome::Flow(Flow::PreviousTrack));
-                        }
-                        Ok(PlayerCommand::JumpTo(index)) => {
-                            return Ok(PushOutcome::Flow(Flow::JumpTo(index)));
-                        }
-                        Ok(PlayerCommand::Seek(position_ms)) => {
-                            seek_to(reader, position_ms, shared)?;
-                            return Ok(PushOutcome::Seeked);
-                        }
-                        Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
-                        Ok(PlayerCommand::PlayQueue { tracks, index }) => {
-                            return Ok(PushOutcome::Flow(Flow::PlayQueue { tracks, index }));
-                        }
-                        Ok(PlayerCommand::Load { track }) => {
-                            return Ok(PushOutcome::Flow(Flow::Load(track)));
-                        }
-                        Ok(PlayerCommand::Shutdown) => {
-                            return Ok(PushOutcome::Flow(Flow::Shutdown));
-                        }
-                        Ok(PlayerCommand::Pause) => shared.pause(),
-                        Ok(PlayerCommand::Resume) => shared.resume(),
-                        Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
-                        Ok(PlayerCommand::Play) => {}
-                        Err(_) => {}
-                    }
-
-                    thread::sleep(Duration::from_millis(2));
+            if used_samples(producer) < limit {
+                match producer.push(sample) {
+                    Ok(()) => break,
+                    Err(PushError::Full(returned)) => sample = returned,
                 }
             }
+
+            match rx.try_recv() {
+                Ok(PlayerCommand::Stop) => return Ok(PushOutcome::Flow(Flow::Stop)),
+                Ok(PlayerCommand::Next) => {
+                    return Ok(PushOutcome::Flow(Flow::NextTrack));
+                }
+                Ok(PlayerCommand::Previous) => {
+                    return Ok(PushOutcome::Flow(Flow::PreviousTrack));
+                }
+                Ok(PlayerCommand::JumpTo(index)) => {
+                    return Ok(PushOutcome::Flow(Flow::JumpTo(index)));
+                }
+                Ok(PlayerCommand::Seek(position_ms)) => {
+                    seek_to(reader, position_ms, shared)?;
+                    return Ok(PushOutcome::Seeked);
+                }
+                Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
+                Ok(PlayerCommand::PlayQueue { tracks, index }) => {
+                    return Ok(PushOutcome::Flow(Flow::PlayQueue { tracks, index }));
+                }
+                Ok(PlayerCommand::Load { track }) => {
+                    return Ok(PushOutcome::Flow(Flow::Load(track)));
+                }
+                Ok(PlayerCommand::Shutdown) => {
+                    return Ok(PushOutcome::Flow(Flow::Shutdown));
+                }
+                Ok(PlayerCommand::Pause) => shared.pause(),
+                Ok(PlayerCommand::Resume) => shared.resume(),
+                Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
+                Ok(PlayerCommand::Play) => {}
+                Err(_) => {}
+            }
+
+            thread::sleep(Duration::from_millis(2));
         }
     }
 

@@ -32,7 +32,9 @@ use state::Shared;
 /// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
 const MAX_RATE: u32 = 384_000;
 const CHANNELS: usize = 2;
-/// Ring depth in seconds, at [`MAX_RATE`].
+/// Ring depth in seconds. The allocation covers this many seconds at
+/// [`MAX_RATE`]; `mix::ring_limit` also caps the fill at the same duration for
+/// the actual stream rate, so 44.1 kHz does not prefetch 26 seconds.
 const RING_SECONDS: usize = 3;
 const RING_SAMPLES: usize = MAX_RATE as usize * CHANNELS * RING_SECONDS;
 const DEFAULT_VOLUME: f32 = 0.7;
