@@ -1,8 +1,13 @@
-//! EQ page actions: load the live preset, enable/disable, load a preset, flat.
+//! EQ page actions: load, enable, preset load/flat, band edits and history.
+//!
+//! Slider drags update only the local draft and schedule a 60 ms preview via
+//! `player.eq.set(persist = false)`. Releasing the slider or leaving the page
+//! sends `persist = true`, so config.json is written once per gesture, not on
+//! every step.
 
 use iced::Task;
 use v1vid_core::api;
-use v1vid_core::eq::{EqConfig, EqPreset};
+use v1vid_core::eq::{EqBand, EqConfig, EqPreset};
 
 use super::super::{App, Message};
 use crate::background;
@@ -49,31 +54,149 @@ impl App {
         }
     }
 
-    pub(crate) fn load_eq_preset(&mut self, name: String) -> Task<Message> {
-        if self.eq_editor.loading {
-            return Task::none();
+    /// Replaces the draft with a saved preset. The daemon is told on the same
+    /// call, so this is also the point that persists the selection.
+    pub(crate) fn load_eq_preset(&mut self, name: String) {
+        if !self.eq_ready() {
+            return;
         }
-        self.eq_editor.loading = true;
-        background::task(
-            move || api::player_eq_preset_load(&name).map_err(|error| error.to_string()),
-            Message::EqLoaded,
-        )
+        let preset = self
+            .eq_editor
+            .config
+            .as_ref()
+            .and_then(|config| config.saved.iter().find(|preset| preset.name == name))
+            .cloned();
+
+        let Some(preset) = preset else {
+            self.eq_editor.status = Some(format!("均衡: 未找到预设 {name}"));
+            return;
+        };
+
+        let snapshot = self.eq_editor.draft.clone();
+        self.eq_editor.draft = preset;
+        self.eq_editor.clamp_selection();
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
     }
 
-    pub(crate) fn eq_flat(&mut self) -> Task<Message> {
-        if self.eq_editor.loading {
-            return Task::none();
+    pub(crate) fn eq_flat(&mut self) {
+        if !self.eq_ready() {
+            return;
         }
-        self.eq_editor.loading = true;
-        background::task(
-            || {
-                let preset = EqPreset::flat();
-                api::player_eq_set(&preset, true, true)
-                    .and_then(|()| api::player_eq_get())
-                    .map_err(|error| error.to_string())
-            },
-            Message::EqLoaded,
-        )
+        let snapshot = self.eq_editor.draft.clone();
+        self.eq_editor.draft = EqPreset::flat();
+        self.eq_editor.selected = Some(0);
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Applies one slider step. The first change of a gesture records the
+    /// pre-drag draft for undo; the audio preview is debounced separately.
+    pub(crate) fn edit_selected_band(&mut self, edit: impl FnOnce(&mut EqBand)) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        if self.eq_editor.draft.bands.get(index).is_none() {
+            return;
+        }
+        if self.eq_editor.gesture.is_none() {
+            self.eq_editor.gesture = Some(self.eq_editor.draft.clone());
+        }
+        if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
+            edit(band);
+        }
+        self.eq_editor.dirty = true;
+        self.eq_editor.preview_pending = true;
+        self.eq_editor.touch();
+    }
+
+    /// Sends the latest draft when the 60 ms subscription fires.
+    pub(crate) fn preview_eq(&mut self) {
+        if !self.eq_editor.preview_pending {
+            return;
+        }
+        self.eq_editor.preview_pending = false;
+        self.send_eq(false);
+    }
+
+    /// Ends a slider gesture: records undo and writes the draft through to
+    /// config.json once.
+    pub(crate) fn commit_eq(&mut self) {
+        if self.eq_editor.gesture.is_none() && !self.eq_editor.dirty {
+            return;
+        }
+
+        if let Some(snapshot) = self.eq_editor.gesture.take()
+            && snapshot != self.eq_editor.draft
+        {
+            self.eq_editor.push_undo(snapshot);
+        }
+        self.eq_editor.dirty = false;
+        self.eq_editor.preview_pending = false;
+        self.send_eq(true);
+    }
+
+    /// Commits only when a drag or preview is still in flight; used when the
+    /// page is left before the next slider release.
+    pub(crate) fn commit_eq_if_pending(&mut self) {
+        if self.eq_editor.gesture.is_some()
+            || self.eq_editor.dirty
+            || self.eq_editor.preview_pending
+        {
+            self.commit_eq();
+        }
+    }
+
+    /// Bypass/enable is a structural edit, so it commits immediately instead of
+    /// waiting for a slider release.
+    pub(crate) fn toggle_eq_band(&mut self, index: usize) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(enabled) = self
+            .eq_editor
+            .draft
+            .bands
+            .get(index)
+            .map(|band| band.enabled)
+        else {
+            return;
+        };
+        let snapshot = self.eq_editor.draft.clone();
+        if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
+            band.enabled = !enabled;
+        }
+        self.eq_editor.selected = Some(index);
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    pub(crate) fn eq_undo(&mut self) {
+        let Some(previous) = self.eq_editor.undo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.eq_editor.draft, previous);
+        self.eq_editor.push_redo(current);
+        self.eq_editor.clamp_selection();
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    pub(crate) fn eq_redo(&mut self) {
+        let Some(next) = self.eq_editor.redo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.eq_editor.draft, next);
+        self.eq_editor.push_undo_history(current);
+        self.eq_editor.clamp_selection();
+        self.eq_editor.settle();
+        self.send_eq(true);
     }
 
     pub(crate) fn eq_set_view(&mut self, view: (f32, f32)) {
@@ -82,5 +205,28 @@ impl App {
 
     pub(crate) fn eq_reset_view(&mut self) {
         self.eq_editor.reset_view();
+    }
+
+    /// Controls stay inert while the first `player.eq.get` is in flight, so an
+    /// edit cannot be overwritten by the load response.
+    fn eq_ready(&self) -> bool {
+        self.eq_editor.loaded && !self.eq_editor.loading
+    }
+
+    fn send_eq(&mut self, persist: bool) {
+        match api::player_eq_set(&self.eq_editor.draft, self.eq_editor.enabled, persist) {
+            Ok(()) => {
+                self.player.eq_enabled = self.eq_editor.enabled;
+                self.player.eq_preset = self.eq_editor.draft.name.clone();
+                if let Some(config) = self.eq_editor.config.as_mut() {
+                    config.enabled = self.eq_editor.enabled;
+                    config.preset = self.eq_editor.draft.clone();
+                }
+                if persist {
+                    self.eq_editor.status = None;
+                }
+            }
+            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+        }
     }
 }

@@ -6,6 +6,7 @@ use iced::Task;
 
 use v1vid_core::api;
 
+use super::eq::{freq_from_log, q_from_log};
 use super::{App, BarSide, DrawerTab, Message, View, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
@@ -81,14 +82,29 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.eq_editor.touch();
             }
         }
-        Message::EqPresetLoad(name) => return state.load_eq_preset(name),
-        Message::EqFlat => return state.eq_flat(),
+        Message::EqPresetLoad(name) => state.load_eq_preset(name),
+        Message::EqFlat => state.eq_flat(),
         Message::EqRefresh => {
+            state.commit_eq_if_pending();
             state.eq_editor.loaded = false;
             return state.open_eq();
         }
         Message::EqView(x, y) => state.eq_set_view((x, y)),
         Message::EqResetView => state.eq_reset_view(),
+        Message::EqBandGain(value) => {
+            state.edit_selected_band(|band| band.gain_db = value.clamp(-24.0, 24.0));
+        }
+        Message::EqBandFreq(log) => {
+            state.edit_selected_band(|band| band.freq = freq_from_log(log));
+        }
+        Message::EqBandQ(log) => {
+            state.edit_selected_band(|band| band.q = q_from_log(log));
+        }
+        Message::EqBandCommit => state.commit_eq(),
+        Message::EqToggleBand(index) => state.toggle_eq_band(index),
+        Message::EqUndo => state.eq_undo(),
+        Message::EqRedo => state.eq_redo(),
+        Message::EqPreviewTick => state.preview_eq(),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
@@ -96,6 +112,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
         Message::SelectView(view) => {
+            if state.view == View::Eq && view != View::Eq {
+                state.commit_eq_if_pending();
+            }
             let was_disguised = state.wallpaper_disguised();
             state.view = view;
             save_view(view);
@@ -105,6 +124,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             };
             let eq = if view == View::Eq {
+                // Re-selecting the tab reloads; finish any in-flight slider
+                // preview first so the reload cannot lose the latest step.
+                state.commit_eq_if_pending();
                 state.open_eq()
             } else {
                 Task::none()

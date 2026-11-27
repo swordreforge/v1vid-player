@@ -58,6 +58,14 @@ pub enum Message {
     EqRefresh,
     EqView(f32, f32),
     EqResetView,
+    EqBandGain(f32),
+    EqBandFreq(f32),
+    EqBandQ(f32),
+    EqBandCommit,
+    EqToggleBand(usize),
+    EqUndo,
+    EqRedo,
+    EqPreviewTick,
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

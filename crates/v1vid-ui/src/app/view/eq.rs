@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas;
 use iced::widget::canvas::{Frame, Path, Stroke};
-use iced::widget::{button, column, container, pick_list, row, scrollable, text};
+use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Point, Rectangle, Size};
 
 use v1vid_core::eq::{EqBand, EqPreset, EqResponse, FilterKind};
 use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
 
-use super::super::eq::{ZOOM_STEP, frequency_at, pan_view, zoom_view};
+use super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
 use super::super::{App, Message};
 use crate::typography;
 
@@ -123,7 +123,27 @@ impl App {
                     .on_press(Message::EqRefresh)
                     .padding(6)
                     .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(
+                button(text("撤销").size(self.px(typography::LABEL)))
+                    .on_press_maybe((!editor.undo.is_empty()).then_some(Message::EqUndo))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(
+                button(text("重做").size(self.px(typography::LABEL)))
+                    .on_press_maybe((!editor.redo.is_empty()).then_some(Message::EqRedo))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
             );
+
+        if editor.dirty {
+            toolbar = toolbar.push(
+                text("试听中…")
+                    .size(self.px(typography::CAPTION))
+                    .color(ISO_COLOR),
+            );
+        }
 
         if editor.loading {
             toolbar = toolbar.push(
@@ -224,6 +244,8 @@ impl App {
             .into(),
         );
 
+        rows.push(selected_band_editor(self, accent, muted, text_color));
+
         rows.push(
             row![
                 text("频段").size(self.px(typography::TITLE)).color(accent),
@@ -266,7 +288,7 @@ impl App {
         }
 
         rows.push(note(
-            "M3-3 先显示曲线和频段；增益/频率/Q 滑条与实时预览在 M3-4 接入。",
+            "拖动滑条实时试听，松手写入 config.json；快速拖动时预览每 60 ms 合并一次。撤销/重做只在本次 UI 会话内保留。",
             self.px(typography::CAPTION),
             muted,
         ));
@@ -333,6 +355,144 @@ fn swatch<'a>(color: Color) -> Element<'a, Message> {
         .into()
 }
 
+struct SliderStyle {
+    label: f32,
+    value: f32,
+    muted: Color,
+    text: Color,
+}
+
+fn selected_band_editor<'a>(
+    app: &'a App,
+    accent: Color,
+    muted: Color,
+    text_color: Color,
+) -> Element<'a, Message> {
+    let editor = &app.eq_editor;
+    let Some(index) = editor.selected else {
+        return note(
+            "选择一个频段后调整频率、增益和 Q。",
+            app.px(typography::LABEL),
+            muted,
+        );
+    };
+    let Some(band) = editor.draft.bands.get(index) else {
+        return note(
+            "选择一个频段后调整频率、增益和 Q。",
+            app.px(typography::LABEL),
+            muted,
+        );
+    };
+
+    let style = SliderStyle {
+        label: app.px(typography::LABEL),
+        value: app.px(typography::BODY),
+        muted,
+        text: text_color,
+    };
+
+    let header = row![
+        text(format!("#{:02}  {}", index + 1, kind_label(band.kind)))
+            .size(app.px(typography::TITLE))
+            .color(text_color),
+        button(text(if band.enabled { "旁路" } else { "启用" }).size(style.label))
+            .on_press(Message::EqToggleBand(index))
+            .padding(5)
+            .style(crate::glass::glass(accent, muted, 5.0)),
+        text(if band.enabled {
+            "启用中"
+        } else {
+            "已旁路"
+        })
+        .size(app.px(typography::CAPTION))
+        .color(muted),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let rows = column![
+        header,
+        slider_row(
+            "频率",
+            MIN_FREQ.log10()..=MAX_FREQ.log10(),
+            band.freq
+                .max(MIN_FREQ)
+                .log10()
+                .clamp(MIN_FREQ.log10(), MAX_FREQ.log10()),
+            Message::EqBandFreq,
+            0.002,
+            format_freq(band.freq),
+            &style,
+        ),
+        slider_row(
+            "增益",
+            -24.0..=24.0,
+            band.gain_db.clamp(-24.0, 24.0),
+            Message::EqBandGain,
+            0.1,
+            format!("{:+.1} dB", band.gain_db),
+            &style,
+        ),
+        slider_row(
+            "Q",
+            -1.0..=1.0,
+            band.q.max(0.1).log10().clamp(-1.0, 1.0),
+            Message::EqBandQ,
+            0.005,
+            format!("{:.2}", band.q),
+            &style,
+        ),
+        note(
+            "拖动试听，松手保存。类型和动态参数在下一步接入。",
+            app.px(typography::CAPTION),
+            muted,
+        ),
+    ]
+    .spacing(7);
+
+    container(rows)
+        .width(Length::Fill)
+        .padding(10)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+            border: Border {
+                radius: 8.0.into(),
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn slider_row<'a>(
+    label: &'a str,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    message: fn(f32) -> Message,
+    step: f32,
+    display: String,
+    style: &SliderStyle,
+) -> Element<'a, Message> {
+    row![
+        text(label)
+            .size(style.label)
+            .width(Length::Fixed(42.0))
+            .color(style.muted),
+        slider(range, value, message)
+            .on_release(Message::EqBandCommit)
+            .step(step)
+            .width(Length::Fill),
+        text(display)
+            .size(style.value)
+            .width(Length::Fixed(82.0))
+            .color(style.text),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 struct BandRowStyle {
     accent: Color,
     muted: Color,
@@ -386,11 +546,25 @@ fn band_row<'a>(
         cells = cells.push(text("Nyquist").size(size).color(WARNING_COLOR));
     }
 
-    button(cells)
+    let toggle = button(
+        text(if band.enabled { "ON" } else { "OFF" })
+            .size(size)
+            .color(if band.enabled { accent } else { muted }),
+    )
+    .on_press(Message::EqToggleBand(index))
+    .width(Length::Fixed(38.0))
+    .padding([3, 4])
+    .style(crate::glass::glass(accent, muted, 5.0));
+
+    let select = button(cells)
         .on_press(Message::EqSelectBand(index))
         .width(Length::Fill)
         .padding([4, 6])
-        .style(crate::glass::glass_selected(accent, muted, 5.0, selected))
+        .style(crate::glass::glass_selected(accent, muted, 5.0, selected));
+
+    row![toggle, select]
+        .spacing(4)
+        .align_y(Alignment::Center)
         .into()
 }
 
@@ -680,25 +854,34 @@ impl CurveProgram<'_> {
 
         if let Some(index) = self.selected
             && let Some(band) = self.preset.bands.get(index)
-            && band.enabled
         {
-            let single = EqResponse::band(band, self.sample_rate);
+            // Show the selected band even when it is bypassed, in a muted
+            // style: this is the curve the user is editing, while the total
+            // response correctly leaves it out.
+            let mut shown = band.clone();
+            shown.enabled = true;
+            let single = EqResponse::band(&shown, self.sample_rate);
             let points = self.sample(plot, |freq| single.response_db(freq));
+            let color = if band.enabled {
+                Color::from_rgba(
+                    self.text_color.r,
+                    self.text_color.g,
+                    self.text_color.b,
+                    0.45,
+                )
+            } else {
+                Color::from_rgba(self.muted.r, self.muted.g, self.muted.b, 0.35)
+            };
             frame.stroke(
                 &polyline(&points),
-                Stroke::default()
-                    .with_color(Color::from_rgba(
-                        self.text_color.r,
-                        self.text_color.g,
-                        self.text_color.b,
-                        0.45,
-                    ))
-                    .with_width(1.2),
+                Stroke::default().with_color(color).with_width(1.2),
             );
 
             if band.freq >= self.view.0 && band.freq <= self.view.1 {
                 let point = Point::new(self.x_of(plot, band.freq), self.y_of(plot, band.gain_db));
-                let color = if band.freq > self.sample_rate * 0.49 {
+                let color = if !band.enabled {
+                    self.muted
+                } else if band.freq > self.sample_rate * 0.49 {
                     WARNING_COLOR
                 } else {
                     self.accent
@@ -847,6 +1030,9 @@ mod tests {
 
         app.eq_editor.draft = EqPreset::leteciel_mira();
         app.eq_editor.selected = Some(0);
+        app.eq_editor.dirty = true;
+        app.eq_editor.undo.push(EqPreset::flat());
+        app.eq_editor.redo.push(EqPreset::flat());
         let _ = app.eq_page();
     }
 }

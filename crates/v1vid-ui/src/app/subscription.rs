@@ -18,6 +18,14 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
         subscriptions.push(iced::window::frames().map(|_| Message::DrawerFrame));
     }
 
+    // Trailing debounce for EQ slider previews: at most one IPC write per
+    // 60 ms while the draft is dirty. The tick clears the flag, so the
+    // subscription stops as soon as the drag pauses.
+    if state.eq_editor.preview_pending {
+        subscriptions
+            .push(iced::time::every(Duration::from_millis(60)).map(|_| Message::EqPreviewTick));
+    }
+
     // A drag has to follow window-level events until the button is released,
     // otherwise the divider and the wall stop tracking once the cursor leaves
     // their own bounds.

@@ -15,6 +15,8 @@ const MIN_SPAN_OCTAVES: f32 = 1.0 / 6.0;
 const MAX_SPAN_OCTAVES: f32 = 9.965_784; // log2(20_000 / 20)
 /// One wheel notch changes the frequency span by 30%.
 pub(crate) const ZOOM_STEP: f32 = 1.3;
+/// In-memory undo/redo depth; enough for a few minutes of band tuning.
+const MAX_HISTORY: usize = 32;
 
 pub(crate) struct EqEditor {
     /// Latest `player.eq.get`; `saved` is the preset picker source.
@@ -29,6 +31,14 @@ pub(crate) struct EqEditor {
     pub(crate) loaded: bool,
     pub(crate) loading: bool,
     pub(crate) status: Option<String>,
+    /// The draft has changes the daemon has not been told about yet.
+    pub(crate) dirty: bool,
+    /// A 60 ms preview tick is due; the subscription only runs while set.
+    pub(crate) preview_pending: bool,
+    /// Draft before the current slider gesture, pushed to undo on release.
+    pub(crate) gesture: Option<EqPreset>,
+    pub(crate) undo: Vec<EqPreset>,
+    pub(crate) redo: Vec<EqPreset>,
     /// Bumped whenever the cached curve inputs change.
     pub(crate) revision: u64,
     pub(crate) cache: canvas::Cache,
@@ -46,6 +56,11 @@ impl Default for EqEditor {
             loaded: false,
             loading: false,
             status: None,
+            dirty: false,
+            preview_pending: false,
+            gesture: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
             revision: 0,
             cache: canvas::Cache::new(),
         }
@@ -61,18 +76,58 @@ impl EqEditor {
     /// Installs a fresh `player.eq.get` answer. A selected band index that no
     /// longer exists falls back to the first band.
     pub(crate) fn apply_config(&mut self, config: EqConfig) {
-        let count = config.preset.bands.len();
+        self.enabled = config.enabled;
+        self.draft = config.preset.clone();
+        self.clamp_selection();
+        self.config = Some(config);
+        self.loaded = true;
+        self.loading = false;
+        self.status = None;
+        self.dirty = false;
+        self.preview_pending = false;
+        self.gesture = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.touch();
+    }
+
+    /// Keeps `selected` pointing at an existing band after a preset change.
+    pub(crate) fn clamp_selection(&mut self) {
+        let count = self.draft.bands.len();
         self.selected = match self.selected {
             Some(index) if index < count => Some(index),
             _ if count > 0 => Some(0),
             _ => None,
         };
-        self.enabled = config.enabled;
-        self.draft = config.preset.clone();
-        self.config = Some(config);
-        self.loaded = true;
-        self.loading = false;
-        self.status = None;
+    }
+
+    pub(crate) fn push_undo(&mut self, snapshot: EqPreset) {
+        self.push_undo_history(snapshot);
+        self.redo.clear();
+    }
+
+    /// Pushes undo without clearing redo; redo itself needs this when it moves
+    /// the current draft back onto the undo stack.
+    pub(crate) fn push_undo_history(&mut self, snapshot: EqPreset) {
+        if self.undo.len() >= MAX_HISTORY {
+            self.undo.remove(0);
+        }
+        self.undo.push(snapshot);
+    }
+
+    pub(crate) fn push_redo(&mut self, snapshot: EqPreset) {
+        if self.redo.len() >= MAX_HISTORY {
+            self.redo.remove(0);
+        }
+        self.redo.push(snapshot);
+    }
+
+    /// Clears per-gesture state after a discrete change (preset load, band
+    /// toggle, undo) or after a completed slider drag.
+    pub(crate) fn settle(&mut self) {
+        self.dirty = false;
+        self.preview_pending = false;
+        self.gesture = None;
         self.touch();
     }
 
@@ -163,6 +218,16 @@ pub(crate) fn pan_view(view: (f32, f32), dx_pixels: f32, width: f32) -> (f32, f3
 }
 
 /// Frequency at a horizontal fraction of the plot, used for wheel zoom.
+/// Slider positions are log10 Hz, so the low decade gets as much room as the
+/// high one. Clamped to the editor's visible range.
+pub(crate) fn freq_from_log(log: f32) -> f32 {
+    10f32.powf(log).clamp(MIN_FREQ, MAX_FREQ)
+}
+
+pub(crate) fn q_from_log(log: f32) -> f32 {
+    10f32.powf(log).clamp(0.1, 10.0)
+}
+
 pub(crate) fn frequency_at(view: (f32, f32), fraction: f32) -> f32 {
     let log_min = view.0.log2();
     let log_max = view.1.log2();
@@ -217,6 +282,31 @@ mod tests {
         let right = pan_view(view, -10_000.0, 800.0);
         assert_close(right.1, MAX_FREQ);
         assert!((right.1.log2() - right.0.log2() - span).abs() < 1e-2);
+    }
+
+    #[test]
+    fn undo_history_is_capped_and_clears_redo() {
+        let mut editor = EqEditor::default();
+        for index in 0..(MAX_HISTORY + 5) {
+            let mut preset = EqPreset::flat();
+            preset.name = format!("p{index}");
+            editor.push_undo(preset);
+        }
+        assert_eq!(editor.undo.len(), MAX_HISTORY);
+
+        editor.redo.push(EqPreset::flat());
+        editor.push_undo(EqPreset::flat());
+        assert!(editor.redo.is_empty());
+    }
+
+    #[test]
+    fn slider_conversions_clamp_to_the_valid_ranges() {
+        assert_close(freq_from_log(3.0), 1_000.0);
+        assert_close(freq_from_log(-10.0), MIN_FREQ);
+        assert_close(freq_from_log(10.0), MAX_FREQ);
+        assert_close(q_from_log(0.0), 1.0);
+        assert_close(q_from_log(-10.0), 0.1);
+        assert_close(q_from_log(10.0), 10.0);
     }
 
     #[test]
