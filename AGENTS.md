@@ -49,8 +49,11 @@ The workspace has three crates:
   5 ms out and in; `EqControl::apply` takes the hard rebuild only when the stream
   rate changes. `player.eq.get/set` and `player.eq.preset.*` drive
   `EqControl`; `player.eq.get` reports the live preset, so a `persist = false`
-  preview reads back before it is saved. `ctl eq get/set/band/dyn/preset/flat` is the
-  CLI, and presets live in `config.json`. `bitperfect` and native DSD bypass the module.
+  preview reads back before it is saved. The editor keeps a local draft: slider moves
+  preview through a 60 ms subscription, release/page-leave commits with
+  `persist = true`, and preset load/flat replace the draft so undo/redo covers them.
+  `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in `config.json`.
+  `bitperfect` and native DSD bypass the module.
 - **Loudness compensation**: `core/src/equal_loudness.rs` is volume-dependent, not
   track-dependent. It derives two shelf gains from the ISO 226:2003 contour difference
   (1 kHz normalized): a 130 Hz low shelf at 0.526 dB per dB of attenuation and a

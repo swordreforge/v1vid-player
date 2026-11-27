@@ -310,10 +310,11 @@ State and config:
 - `均衡` is a form page for the current preset: enable/disable, preset picker, flat and
   refresh, a response curve with a 1-2-5 frequency grid, the ISO 226 60-vs-80 phon
   reference and the compensation the loudness stage is applying at the current volume,
-  then a read-only 16-band list. The wheel zooms the frequency axis around the cursor,
-  left-drag pans and a double click (or the reset button) returns to 20 Hz–20 kHz. The
-  curve is drawn at the live output rate; band sliders and the local preview draft come
-  in the next step.
+  then a 16-band list with per-band ON/OFF and gain/frequency/Q sliders. The wheel zooms
+  the frequency axis around the cursor, left-drag pans and a double click (or the reset
+  button) returns to 20 Hz–20 kHz. The curve is drawn at the live output rate; slider
+  moves preview the draft every 60 ms, releasing writes `config.json`, and undo/redo
+  keep 32 steps in memory for the UI session.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
@@ -455,10 +456,11 @@ State and config:
   dBFS (they do not follow program loudness yet), detect Q defaults to
   `min(band.q, 1.0)`, and the dynamic stage always uses a bell shape regardless of the
   band's static type. Dynamic boost needs preamp headroom: `auto_preamp` accounts for
-  it on import, but hand-written presets must set `preamp_db` themselves. Static
-  parameters are not smoothed and preset changes can click. The UI still only toggles
-  the preset; per-band editing and a preset picker are CLI-only for now
-  (`ctl eq band/dyn/preset`).
+  it on import, but hand-written presets must set `preamp_db` themselves. Static edits
+  glide for 30 ms and structural changes fade 5 ms out/in, so the editor no longer
+  clicks. The UI now edits gain/frequency/Q and per-band enable; type changes, dynamic
+  parameters, save-as, A/B and import are still CLI-only or the next step
+  (`ctl eq band/dyn/preset`, `ctl eq import`).
 - Loudness compensation is relative to the software volume, not calibrated to an
   absolute SPL, and the ISO 226 pure-tone contours only approximate music. It boosts
   below 1.0, so the default volume already gets a small lift; `ctl loudness amount`

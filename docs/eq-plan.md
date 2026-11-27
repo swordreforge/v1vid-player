@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 步骤 1–3（数据模型/响应、无爆音实时更新、页面与曲线）已完成
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 步骤 1–4（数据模型/响应、无爆音实时更新、页面与曲线、基础编辑）已完成
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -50,6 +50,7 @@
 | 2026-11-27 | M3 步骤 1 | 数据模型与响应：`EqBand.enabled`（serde 默认 true，禁用段静态 identity、动态检测关闭）；`EqPreset::response_db` 汇总启用段；`auto_preamp` 复用它；`EqControl::snapshot` + `Player::eq_runtime`；`player.eq.get` 返回运行时预设（`persist=false` 预览可回读） | `504e288` |
 | 2026-11-27 | M3 步骤 2 | 无爆音实时更新：30 ms 参数滑音（log 频率/log Q、dB 增益）、每 32 样本 `retune` 保状态、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率走 `queue_preset`，换采样率仍硬重建；`reset` 先应用 pending target；禁用段不参与插值 | `62b95f0` |
 | 2026-11-28 | M3 步骤 3 | 页面与曲线：`View::Eq`、顶栏「均衡」（<980 px 隐藏，设置页保留入口）、`eq_editor` 状态、`player.eq.get` 加载、启用/预设加载/平坦、总响应 + ISO 60↔80 phon 虚线 + 当前响度补偿、1-2-5 网格、滚轮缩放/拖动平移/双击复位、只读 band 列表；`EqResponse` 预计算系数、`iso_contour_difference_db`/`EqualLoudness::response_db` 供曲线使用 | `399f745` |
+| 2026-11-28 | M3 步骤 4 | 基础编辑：选中段频率/增益/Q 滑条、每段 ON/OFF、60 ms 尾随预览（`persist=false`）、松手/离开/重开页面 `persist=true`、undo/redo（32 层，内存）、预设加载/平坦改为本地草稿；禁用段保留选中曲线但总响应排除 | `ef29970` |
 
 ## 0. 结论
 
@@ -357,7 +358,8 @@ M3 用滑条 + 数值显示，不做曲线拖拽：
 - `poll()` 不覆盖正在编辑的草稿；页面未修改时只同步 `eq_enabled` / `eq_preset` 显示。
 - 编辑立即更新 `draft`、`revision`，并置 `preview_pending = true`。
 - 订阅：`preview_pending` 为真时挂 60 ms 的 `iced::time::every`，收到 tick 后发送一次 `player_eq_set(&draft, enabled, persist = false)` 并清除标志；连续拖动时最多每 60 ms 一次。
-- 滑条 `on_release`、加载预设、离开页面、关闭窗口时立即提交；离开/关闭用 `persist = true`，让 `config.eq.preset` 与 daemon 运行时一致。
+- 滑条 `on_release`、加载预设、平坦、撤销/重做都立即提交 `persist = true`；60 ms 尾随订阅只发 `persist = false` 预览。
+- 离开页面、重新选中「均衡」tab 或点刷新时，先把 pending 草稿以 `persist = true` 提交，再加载/切换。
 - 启用开关直接走 `player.eq`（daemon 负责写 config），不经过草稿提交。
 - 外部 CLI 修改：页面未修改时下次进入或 `poll()` 刷新；有未提交草稿时不合并，状态栏提示「有未保存的均衡修改」。
 
@@ -626,3 +628,4 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q、框选缩放�
 | 2026-11-27 | M3-1 完成：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（只汇总启用段，不含 preamp/动态）、`auto_preamp` 复用它、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |
 | 2026-11-27 | M3-2 完成：`EqProcessor` 当前/目标参数、30 ms 滑音、每 32 样本 `retune`、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率 `queue_preset`、换率硬重建；`reset` 应用 pending target；1 kHz −24→+24 dB 实测最大差分 1.00× 稳态，结构性切换 1.24×；192 kHz 10 段动态 2.89% 单核；core 168 测试 |
 | 2026-11-28 | M3-3 完成：`View::Eq` 均衡页（tab + 设置页入口）、`eq_editor` 草稿/视图状态、`player.eq.get` 加载、启用/预设加载/平坦、总曲线 + ISO 60↔80 phon 参考 + 当前响度补偿、滚轮缩放/拖动平移/双击复位、只读 band 列表；`EqResponse` 预计算系数（16 段一次设计而不是每采样点重算）、`iso_contour_difference_db` 与 `EqualLoudness::response_db`；core 172 / UI 44 测试 |
+| 2026-11-28 | M3-4 完成：选中段频率/增益/Q 滑条、每段 ON/OFF、60 ms 尾随预览（`persist=false`）、松手/离开/重开页面 `persist=true`、undo/redo（32 层，内存）、预设加载/平坦改为本地草稿；禁用段选中曲线以 muted 显示、总响应排除；core 172 / UI 46 测试 |
