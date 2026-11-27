@@ -314,7 +314,8 @@ State and config:
   the frequency axis around the cursor, left-drag pans and a double click (or the reset
   button) returns to 20 Hz–20 kHz. The curve is drawn at the live output rate; slider
   moves preview the draft every 60 ms, releasing writes `config.json`, and undo/redo
-  keep 32 steps in memory for the UI session.
+  keep 32 steps in memory for the UI session. Loading a preset or Flat turns EQ on,
+  matching `ctl eq`; the page says when the stage is off.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts

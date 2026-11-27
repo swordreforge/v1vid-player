@@ -50,7 +50,7 @@
 | 2026-11-27 | M3 步骤 1 | 数据模型与响应：`EqBand.enabled`（serde 默认 true，禁用段静态 identity、动态检测关闭）；`EqPreset::response_db` 汇总启用段；`auto_preamp` 复用它；`EqControl::snapshot` + `Player::eq_runtime`；`player.eq.get` 返回运行时预设（`persist=false` 预览可回读） | `504e288` |
 | 2026-11-27 | M3 步骤 2 | 无爆音实时更新：30 ms 参数滑音（log 频率/log Q、dB 增益）、每 32 样本 `retune` 保状态、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率走 `queue_preset`，换采样率仍硬重建；`reset` 先应用 pending target；禁用段不参与插值 | `62b95f0` |
 | 2026-11-28 | M3 步骤 3 | 页面与曲线：`View::Eq`、顶栏「均衡」（<980 px 隐藏，设置页保留入口）、`eq_editor` 状态、`player.eq.get` 加载、启用/预设加载/平坦、总响应 + ISO 60↔80 phon 虚线 + 当前响度补偿、1-2-5 网格、滚轮缩放/拖动平移/双击复位、只读 band 列表；`EqResponse` 预计算系数、`iso_contour_difference_db`/`EqualLoudness::response_db` 供曲线使用 | `399f745` |
-| 2026-11-28 | M3 步骤 4 | 基础编辑：选中段频率/增益/Q 滑条、每段 ON/OFF、60 ms 尾随预览（`persist=false`）、松手/离开/重开页面 `persist=true`、undo/redo（32 层，内存）、预设加载/平坦改为本地草稿；禁用段保留选中曲线但总响应排除 | `ef29970` |
+| 2026-11-28 | M3 步骤 4 | 基础编辑：选中段频率/增益/Q 滑条、每段 ON/OFF、60 ms 尾随预览（`persist=false`）、松手/离开/重开页面 `persist=true`、undo/redo（32 层，内存）、预设加载/平坦改为本地草稿并自动开启 EQ；禁用段保留选中曲线但总响应排除 | `ef29970`、`494da5f` |
 
 ## 0. 结论
 
