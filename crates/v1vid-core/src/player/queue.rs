@@ -83,14 +83,10 @@ impl QueueState {
                 self.index = (self.index + 1) % self.tracks.len();
                 self.current().cloned()
             }
-            LoopMode::Off => {
-                if self.index + 1 < self.tracks.len() {
-                    self.index += 1;
-                    self.current().cloned()
-                } else {
-                    None
-                }
-            }
+            // `Off` means "play this track once and stop". Manual next /
+            // previous still walks the queue; only automatic end-of-track
+            // advance is suppressed.
+            LoopMode::Off => None,
         }
     }
 }
@@ -118,6 +114,26 @@ mod tests {
         queue.set(vec![track("a"), track("b")], 1);
         assert_eq!(queue.next(LoopMode::All).unwrap().title, "a");
         assert_eq!(queue.advance_on_eof(LoopMode::One).unwrap().title, "a");
+    }
+
+    #[test]
+    fn loop_off_stops_at_the_end_of_the_current_track() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b")], 0);
+
+        // This is the CUE-span regression: a multi-track single file must not
+        // silently walk into the next span when loop is off.
+        assert!(queue.advance_on_eof(LoopMode::Off).is_none());
+        assert_eq!(queue.info(), (2, 0));
+    }
+
+    #[test]
+    fn loop_all_wraps_at_the_end() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b")], 1);
+
+        assert_eq!(queue.advance_on_eof(LoopMode::All).unwrap().title, "a");
+        assert_eq!(queue.info(), (2, 0));
     }
 
     #[test]
