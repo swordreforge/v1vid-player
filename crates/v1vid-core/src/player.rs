@@ -561,6 +561,13 @@ impl Player {
         self.stream_rate.load(Ordering::Relaxed).max(1)
     }
 
+    /// Runtime EQ state. This can differ from `config.eq` while the editor is
+    /// previewing with `persist = false`; `player.eq.get` uses it so the UI
+    /// reads back what the callback is actually applying.
+    pub fn eq_runtime(&self) -> (bool, EqPreset) {
+        (self.eq.enabled(), self.eq.snapshot())
+    }
+
     pub fn set_eq(&self, enabled: bool, preset: Option<EqPreset>) -> Result<()> {
         let preset_name = preset.as_ref().map(|preset| preset.name.clone());
         self.eq.set(enabled, preset);

@@ -154,6 +154,11 @@ pub struct EqBand {
     pub gain_db: f32,
     #[serde(default = "default_q")]
     pub q: f32,
+    /// Old presets have no such field and stay enabled. Disabled bands are
+    /// identity in the static chain and their dynamic detector is off, so an
+    /// editor can bypass a band without deleting it.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub dynamic: Option<DynamicParams>,
 }
@@ -165,6 +170,7 @@ impl EqBand {
             freq,
             gain_db,
             q,
+            enabled: true,
             dynamic: None,
         }
     }
@@ -176,6 +182,10 @@ fn default_freq() -> f32 {
 
 fn default_q() -> f32 {
     1.0
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,6 +314,7 @@ impl EqPreset {
                 freq,
                 gain_db,
                 q,
+                enabled: true,
                 dynamic: None,
             });
         }
@@ -319,6 +330,22 @@ impl EqPreset {
 
         preset.validate()?;
         Ok(preset)
+    }
+
+    /// Magnitude of the static response at `freq`, in dB, summing every
+    /// enabled band. The preamp is excluded (editors show it separately), and
+    /// so is dynamic gain: it depends on program level, so the editor draws
+    /// its range around the static curve instead.
+    pub fn response_db(&self, freq: f32, sample_rate: f32) -> f32 {
+        let sample_rate = sample_rate.max(1.0);
+        self.bands
+            .iter()
+            .filter(|band| band.enabled)
+            .map(|band| {
+                Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
+                    .magnitude_db(freq, sample_rate)
+            })
+            .sum()
     }
 
     /// Maximum boost across 20 Hz–20 kHz, evaluated with the same sample rate
@@ -338,10 +365,11 @@ impl EqPreset {
         let mut max_gain = 0.0f32;
         for step in 0..=300 {
             let freq = 20.0 * (max_freq / 20.0).powf(step as f32 / 300.0);
-            let mut gain = 0.0f32;
+            let mut gain = self.response_db(freq, sample_rate);
             for band in &self.bands {
-                gain += Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
-                    .magnitude_db(freq, sample_rate);
+                if !band.enabled {
+                    continue;
+                }
                 if let Some(dynamic) = &band.dynamic
                     && dynamic.mode == DynamicMode::Boost
                     && dynamic.range_db > 0.0
@@ -485,6 +513,16 @@ impl EqControl {
             .lock()
             .map(|preset| preset.name.clone())
             .unwrap_or_else(|_| "Flat".into())
+    }
+
+    /// Copy of the preset the callback will apply. The IPC handlers use this
+    /// so `player.eq.get` reports a preview written with `persist = false`
+    /// instead of the last saved config.
+    pub fn snapshot(&self) -> EqPreset {
+        self.preset
+            .lock()
+            .map(|preset| preset.clone())
+            .unwrap_or_default()
     }
 
     /// Applies a new preset, or rebuilds the same preset when the stream rate
@@ -759,6 +797,10 @@ impl Default for DynamicBand {
 
 impl DynamicBand {
     fn configure(&mut self, band: &EqBand, sample_rate: f32) {
+        if !band.enabled {
+            self.disable();
+            return;
+        }
         let Some(params) = band.dynamic else {
             self.disable();
             return;
@@ -909,7 +951,7 @@ impl EqProcessor {
         self.count = preset.bands.len().min(MAX_MODEL_BANDS);
 
         for index in 0..MAX_MODEL_BANDS {
-            if let Some(band) = preset.bands.get(index) {
+            if let Some(band) = preset.bands.get(index).filter(|band| band.enabled) {
                 let filter =
                     Biquad::design(band.kind, self.sample_rate, band.freq, band.gain_db, band.q);
                 self.left[index] = filter;
@@ -1108,6 +1150,91 @@ mod tests {
     }
 
     #[test]
+    fn disabled_band_is_bypassed() {
+        let rate = DEFAULT_SAMPLE_RATE;
+        let mut band = EqBand::peaking(1_000.0, 12.0, 1.0);
+        band.enabled = false;
+        // The detector must be off too, not just the static biquad.
+        band.dynamic = Some(DynamicParams {
+            mode: DynamicMode::Boost,
+            threshold_db: -60.0,
+            range_db: 24.0,
+            ..DynamicParams::default()
+        });
+        let preset = EqPreset {
+            name: "bypass".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        };
+
+        assert!(preset.response_db(1_000.0, rate).abs() < 1e-6);
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&preset, rate);
+        for _ in 0..512 {
+            let (left, right) = processor.process(0.25, -0.5);
+            assert!((left - 0.25).abs() < 1e-6);
+            assert!((right + 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn response_matches_enabled_bands() {
+        let rate = DEFAULT_SAMPLE_RATE;
+        let mut low_shelf = EqBand::peaking(1_000.0, -4.0, 1.2);
+        low_shelf.kind = FilterKind::LowShelf;
+        let mut disabled = EqBand::peaking(10_000.0, 3.0, 0.7);
+        disabled.enabled = false;
+        let preset = EqPreset {
+            name: "response".into(),
+            preamp_db: 0.0,
+            bands: vec![EqBand::peaking(80.0, 5.0, 0.8), low_shelf, disabled],
+        };
+
+        for freq in [20.0, 80.0, 200.0, 1_000.0, 5_000.0, 10_000.0, 20_000.0] {
+            let expected = Biquad::design(FilterKind::Peaking, rate, 80.0, 5.0, 0.8)
+                .magnitude_db(freq, rate)
+                + Biquad::design(FilterKind::LowShelf, rate, 1_000.0, -4.0, 1.2)
+                    .magnitude_db(freq, rate);
+            let measured = preset.response_db(freq, rate);
+            assert!(
+                (measured - expected).abs() < 0.01,
+                "{freq} Hz: {measured} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_preamp_ignores_disabled_bands() {
+        let rate = DEFAULT_SAMPLE_RATE;
+        let mut band = EqBand::peaking(100.0, 12.0, 1.0);
+        band.enabled = false;
+        let mut preset = EqPreset {
+            name: "disabled boost".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        };
+        assert_eq!(preset.auto_preamp(rate), 0.0);
+
+        preset.bands[0].enabled = true;
+        assert!(preset.auto_preamp(rate) < -10.0);
+    }
+
+    #[test]
+    fn eq_control_snapshot_reads_the_live_preset() {
+        let control = EqControl::new(EqPreset::flat());
+        let mut preset = EqPreset::flat();
+        preset.name = "live".into();
+        preset.bands[0].gain_db = 3.0;
+        control.set(true, Some(preset));
+
+        assert!(control.enabled());
+        let snapshot = control.snapshot();
+        assert_eq!(snapshot.name, "live");
+        assert!((snapshot.bands[0].gain_db - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn peaking_filter_hits_requested_gain() {
         let filter = Biquad::design(FilterKind::Peaking, DEFAULT_SAMPLE_RATE, 1000.0, 6.0, 1.0);
         assert!((filter.magnitude_db(1000.0, DEFAULT_SAMPLE_RATE) - 6.0).abs() < 0.05);
@@ -1206,6 +1333,16 @@ Filter 5: OFF PK Fc 1000 Hz Gain 12.0 dB Q 1.0
             r#"{"name":"old","preamp_db":0.0,"bands":[{"freq":1000.0,"gain_db":3.0,"q":1.0}]}"#;
         let preset: EqPreset = serde_json::from_str(json).unwrap();
         assert_eq!(preset.bands[0].kind, FilterKind::Peaking);
+        assert!(preset.bands[0].enabled);
+    }
+
+    #[test]
+    fn band_enabled_roundtrips() {
+        let mut band = EqBand::peaking(1_000.0, 0.0, 1.0);
+        band.enabled = false;
+        let json = serde_json::to_string(&band).unwrap();
+        let back: EqBand = serde_json::from_str(&json).unwrap();
+        assert!(!back.enabled);
     }
 
     #[test]

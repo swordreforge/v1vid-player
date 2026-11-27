@@ -232,8 +232,9 @@ impl Engine {
                     config.eq.saved.push(preset);
                 }
                 config.save()?;
+                drop(config);
 
-                Ok(json!(&config.eq))
+                Ok(json!(self.eq_state()?))
             }
             "player.eq.preset.load" => {
                 let name = params
@@ -266,8 +267,9 @@ impl Engine {
                 config.eq.enabled = true;
                 config.eq.preset = preset;
                 config.save()?;
+                drop(config);
 
-                Ok(json!(&config.eq))
+                Ok(json!(self.eq_state()?))
             }
             "player.eq.preset.delete" => {
                 let name = params
@@ -284,8 +286,9 @@ impl Engine {
                     return Err(Error::Other(format!("unknown preset: {name}")));
                 }
                 config.save()?;
+                drop(config);
 
-                Ok(json!(&config.eq))
+                Ok(json!(self.eq_state()?))
             }
             "player.replaygain.target" => {
                 let lufs = params
@@ -407,11 +410,21 @@ impl Engine {
             .ok_or_else(|| Error::Other(format!("track id {id} disappeared")))
     }
 
+    /// EQ state for the editor: `saved` and `version` come from `config.json`,
+    /// while `enabled` and `preset` come from the live `EqControl`. A preview
+    /// (`player.eq.set` with `persist = false`) only changes the latter, and
+    /// the UI has to read that back instead of the last saved preset.
     fn eq_state(&self) -> Result<EqConfig> {
-        self.config
+        let mut config = self
+            .config
             .lock()
-            .map(|config| config.eq.clone())
-            .map_err(|_| Error::Other("config lock poisoned".into()))
+            .map_err(|_| Error::Other("config lock poisoned".into()))?
+            .eq
+            .clone();
+        let (enabled, preset) = self.player.eq_runtime();
+        config.enabled = enabled;
+        config.preset = preset;
+        Ok(config)
     }
 
     fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {
