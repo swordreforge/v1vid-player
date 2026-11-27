@@ -529,6 +529,10 @@ impl EqControl {
     /// changed. `follow` mode reconnects at the track rate without bumping the
     /// preset version, so the version check alone would leave stale
     /// coefficients designed for the previous rate.
+    ///
+    /// Same-rate edits go through `queue_preset`, which glides numeric
+    /// parameters and fades structural changes instead of resetting the whole
+    /// chain on every UI preview.
     pub fn apply(
         &self,
         processor: &mut EqProcessor,
@@ -544,7 +548,11 @@ impl EqControl {
         }
 
         if let Ok(preset) = self.preset.try_lock() {
-            processor.set_preset(&preset, sample_rate);
+            if rate_changed {
+                processor.set_preset(&preset, sample_rate);
+            } else {
+                processor.queue_preset(&preset, sample_rate);
+            }
             *seen_version = version;
             *seen_rate = sample_rate;
         }
@@ -919,49 +927,204 @@ impl DynamicBand {
     }
 }
 
+/// One band's parameters, copied out of the preset so the audio callback
+/// never holds the mutex guard while it interpolates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BandSpec {
+    kind: FilterKind,
+    freq: f32,
+    gain_db: f32,
+    q: f32,
+    enabled: bool,
+    dynamic: Option<DynamicParams>,
+}
+
+impl Default for BandSpec {
+    fn default() -> Self {
+        Self {
+            kind: FilterKind::Peaking,
+            freq: 1_000.0,
+            gain_db: 0.0,
+            q: 1.0,
+            enabled: false,
+            dynamic: None,
+        }
+    }
+}
+
+impl BandSpec {
+    fn to_band(self) -> EqBand {
+        EqBand {
+            kind: self.kind,
+            freq: self.freq,
+            gain_db: self.gain_db,
+            q: self.q,
+            enabled: self.enabled,
+            dynamic: self.dynamic,
+        }
+    }
+}
+
+fn specs_from_preset(preset: &EqPreset) -> ([BandSpec; MAX_MODEL_BANDS], usize, f32) {
+    let mut specs = [BandSpec::default(); MAX_MODEL_BANDS];
+    let count = preset.bands.len().min(MAX_MODEL_BANDS);
+    for (slot, band) in specs.iter_mut().zip(preset.bands.iter().take(count)) {
+        *slot = BandSpec {
+            kind: band.kind,
+            freq: band.freq,
+            gain_db: band.gain_db,
+            q: band.q,
+            enabled: band.enabled,
+            dynamic: band.dynamic,
+        };
+    }
+    (specs, count, preset.preamp_db)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Frequency and Q glide in the log domain so a sweep sounds even; gain glides
+/// linearly in dB.
+fn lerp_log(a: f32, b: f32, t: f32) -> f32 {
+    if a <= 0.0 || b <= 0.0 {
+        return lerp(a, b, t);
+    }
+    (a.ln() + (b.ln() - a.ln()) * t).exp()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Steady,
+    Ramp,
+    FadeOut,
+    FadeIn,
+}
+
+/// Numeric edits glide for 30 ms; structural changes (a band appears, changes
+/// type, or is enabled/disabled) fade out for 5 ms, swap state, then fade in.
+const EDIT_RAMP_MS: f32 = 30.0;
+const STRUCTURAL_FADE_MS: f32 = 5.0;
+/// Coefficient updates every 32 samples. At 48 kHz that is 0.67 ms, so a
+/// 30 ms glide has about 45 steps; at 192 kHz it has 180.
+const EDIT_CONTROL_INTERVAL: u32 = 32;
+
 pub struct EqProcessor {
     left: [Biquad; MAX_MODEL_BANDS],
     right: [Biquad; MAX_MODEL_BANDS],
     dynamic: [DynamicBand; MAX_MODEL_BANDS],
-    count: usize,
     preamp: f32,
     sample_rate: f32,
+    /// Parameters currently written into the biquads.
+    applied: [BandSpec; MAX_MODEL_BANDS],
+    /// Parameters at the start of the current numeric glide.
+    ramp_start: [BandSpec; MAX_MODEL_BANDS],
+    /// Parameters the current transition is heading for.
+    target: [BandSpec; MAX_MODEL_BANDS],
+    applied_count: usize,
+    target_count: usize,
+    applied_preamp_db: f32,
+    ramp_start_preamp_db: f32,
+    target_preamp_db: f32,
+    stage: Stage,
+    /// Output fade applied after the cascade. Structural changes take the
+    /// chain to zero before replacing filter state.
+    fade: f32,
+    fade_remaining: u32,
+    fade_total: u32,
+    ramp_remaining: u32,
+    ramp_total: u32,
+    tick: u32,
 }
 
 impl Default for EqProcessor {
     fn default() -> Self {
+        let spec = BandSpec::default();
         Self {
             left: [Biquad::identity(); MAX_MODEL_BANDS],
             right: [Biquad::identity(); MAX_MODEL_BANDS],
             dynamic: [DynamicBand::default(); MAX_MODEL_BANDS],
-            count: 0,
             preamp: 1.0,
             sample_rate: DEFAULT_SAMPLE_RATE,
+            applied: [spec; MAX_MODEL_BANDS],
+            ramp_start: [spec; MAX_MODEL_BANDS],
+            target: [spec; MAX_MODEL_BANDS],
+            applied_count: 0,
+            target_count: 0,
+            applied_preamp_db: 0.0,
+            ramp_start_preamp_db: 0.0,
+            target_preamp_db: 0.0,
+            stage: Stage::Steady,
+            fade: 1.0,
+            fade_remaining: 0,
+            fade_total: 0,
+            ramp_remaining: 0,
+            ramp_total: 0,
+            tick: 0,
         }
     }
 }
 
 impl EqProcessor {
-    /// Designs the biquads at `sample_rate`, which must be the rate the
-    /// callback is actually running at. A filter designed for 48 kHz and run
-    /// at 96 kHz puts its centre at twice the requested frequency.
+    /// Designs the biquads at `sample_rate` and starts from zero state. Used at
+    /// startup and after a sample-rate change; ordinary edits go through
+    /// [`Self::queue_preset`] so filter state survives.
     pub fn set_preset(&mut self, preset: &EqPreset, sample_rate: f32) {
         self.sample_rate = sample_rate.max(1.0);
-        self.preamp = 10f32.powf(preset.preamp_db / 20.0);
-        self.count = preset.bands.len().min(MAX_MODEL_BANDS);
+        let (specs, count, preamp_db) = specs_from_preset(preset);
+        self.target = specs;
+        self.target_count = count;
+        self.target_preamp_db = preamp_db;
+        self.apply_target_structurally();
+        self.stage = Stage::Steady;
+        self.fade = 1.0;
+        self.fade_remaining = 0;
+        self.ramp_remaining = 0;
+        self.tick = 0;
+    }
 
-        for index in 0..MAX_MODEL_BANDS {
-            if let Some(band) = preset.bands.get(index).filter(|band| band.enabled) {
-                let filter =
-                    Biquad::design(band.kind, self.sample_rate, band.freq, band.gain_db, band.q);
-                self.left[index] = filter;
-                self.right[index] = filter;
-                self.dynamic[index].configure(band, self.sample_rate);
-            } else {
-                self.left[index] = Biquad::identity();
-                self.right[index] = Biquad::identity();
-                self.dynamic[index].disable();
+    /// Applies an edit without resetting filter state. Numeric changes glide;
+    /// band count, type, enable and dynamic on/off changes fade out, replace
+    /// the chain, then fade in. A rate change still takes the hard path,
+    /// because every coefficient has to be redesigned anyway.
+    pub(crate) fn queue_preset(&mut self, preset: &EqPreset, sample_rate: f32) {
+        let sample_rate = sample_rate.max(1.0);
+        if (sample_rate - self.sample_rate).abs() > 0.5 {
+            self.set_preset(preset, sample_rate);
+            return;
+        }
+
+        let (specs, count, preamp_db) = specs_from_preset(preset);
+        let structural = count != self.applied_count
+            || self.applied[..self.applied_count]
+                .iter()
+                .zip(&specs[..count])
+                .any(|(old, new)| {
+                    old.kind != new.kind
+                        || old.enabled != new.enabled
+                        || old.dynamic.is_some() != new.dynamic.is_some()
+                });
+
+        self.target = specs;
+        self.target_count = count;
+        self.target_preamp_db = preamp_db;
+
+        if structural {
+            if self.stage != Stage::FadeOut {
+                self.start_fade_out();
             }
+            return;
+        }
+
+        match self.stage {
+            // The pending target is replaced; the fade still has to finish
+            // before the new layout can be applied.
+            Stage::FadeOut => {}
+            // A numeric target that arrived during fade-in is picked up by
+            // `advance` when the fade reaches one.
+            Stage::FadeIn => {}
+            Stage::Steady | Stage::Ramp => self.start_ramp(),
         }
     }
 
@@ -971,6 +1134,8 @@ impl EqProcessor {
     }
 
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
+        self.advance();
+
         // Dynamic bands all detect on the same pre-EQ input, exactly as the
         // plan requires, so the order of the static chain cannot retrigger or
         // hide a band.
@@ -979,7 +1144,7 @@ impl EqProcessor {
         let mut left = left * self.preamp;
         let mut right = right * self.preamp;
 
-        for index in 0..self.count {
+        for index in 0..self.applied_count {
             left = self.left[index].process(left);
             right = self.right[index].process(right);
 
@@ -991,10 +1156,17 @@ impl EqProcessor {
             }
         }
 
-        (left, right)
+        (left * self.fade, right * self.fade)
     }
 
     pub fn reset(&mut self) {
+        // A flush can land in the middle of a fade. Apply the pending target
+        // first, otherwise the new preset would be lost: the version check in
+        // `EqControl::apply` has already marked it as seen.
+        if self.stage != Stage::Steady || self.needs_ramp() {
+            self.apply_target_structurally();
+        }
+
         for filter in &mut self.left {
             filter.reset();
         }
@@ -1003,6 +1175,198 @@ impl EqProcessor {
         }
         for band in &mut self.dynamic {
             band.reset();
+        }
+
+        self.stage = Stage::Steady;
+        self.fade = 1.0;
+        self.fade_remaining = 0;
+        self.ramp_remaining = 0;
+        self.tick = 0;
+    }
+
+    fn start_ramp(&mut self) {
+        if !self.needs_ramp() {
+            self.stage = Stage::Steady;
+            return;
+        }
+        self.ramp_start = self.applied;
+        self.ramp_start_preamp_db = self.applied_preamp_db;
+        self.ramp_total = (self.sample_rate * EDIT_RAMP_MS * 0.001).round().max(1.0) as u32;
+        self.ramp_remaining = self.ramp_total;
+        self.tick = 0;
+        self.stage = Stage::Ramp;
+    }
+
+    fn needs_ramp(&self) -> bool {
+        if self.applied_count != self.target_count
+            || (self.applied_preamp_db - self.target_preamp_db).abs() > 1e-4
+        {
+            return true;
+        }
+        self.applied[..self.applied_count]
+            .iter()
+            .zip(&self.target[..self.target_count])
+            .any(|(applied, target)| {
+                applied.freq != target.freq
+                    || applied.gain_db != target.gain_db
+                    || applied.q != target.q
+                    || applied.dynamic != target.dynamic
+            })
+    }
+
+    fn apply_ramp_step(&mut self) {
+        self.ramp_remaining = self.ramp_remaining.saturating_sub(EDIT_CONTROL_INTERVAL);
+        let t = 1.0 - self.ramp_remaining as f32 / self.ramp_total.max(1) as f32;
+
+        for index in 0..self.applied_count {
+            let start = self.ramp_start[index];
+            let target = self.target[index];
+            let moving =
+                start.freq != target.freq || start.gain_db != target.gain_db || start.q != target.q;
+            let dynamic_changed = start.dynamic != target.dynamic;
+            let spec = BandSpec {
+                freq: if start.freq == target.freq {
+                    start.freq
+                } else {
+                    lerp_log(start.freq, target.freq, t)
+                },
+                gain_db: lerp(start.gain_db, target.gain_db, t),
+                q: if start.q == target.q {
+                    start.q
+                } else {
+                    lerp_log(start.q, target.q, t)
+                },
+                dynamic: target.dynamic,
+                ..start
+            };
+
+            // A disabled band is identity; interpolating its parameters must
+            // not install a real filter into the chain.
+            if !spec.enabled {
+                self.applied[index] = spec;
+                continue;
+            }
+
+            if moving {
+                self.left[index].retune(
+                    spec.kind,
+                    self.sample_rate,
+                    spec.freq,
+                    spec.gain_db,
+                    spec.q,
+                );
+                self.right[index].retune(
+                    spec.kind,
+                    self.sample_rate,
+                    spec.freq,
+                    spec.gain_db,
+                    spec.q,
+                );
+            }
+            if spec.dynamic.is_some() && (moving || dynamic_changed) {
+                self.dynamic[index].configure(&spec.to_band(), self.sample_rate);
+            }
+            self.applied[index] = spec;
+        }
+
+        let preamp_db = lerp(self.ramp_start_preamp_db, self.target_preamp_db, t);
+        if (preamp_db - self.applied_preamp_db).abs() > 1e-5 {
+            self.applied_preamp_db = preamp_db;
+            self.preamp = 10f32.powf(preamp_db / 20.0);
+        }
+    }
+
+    fn finish_ramp(&mut self) {
+        // The last step lands exactly on the target, but keep this as a guard
+        // for ramps shorter than one control interval.
+        self.applied = self.target;
+        self.applied_count = self.target_count;
+        self.applied_preamp_db = self.target_preamp_db;
+        self.preamp = 10f32.powf(self.target_preamp_db / 20.0);
+        self.stage = Stage::Steady;
+        self.fade = 1.0;
+    }
+
+    fn start_fade_out(&mut self) {
+        let base = (self.sample_rate * STRUCTURAL_FADE_MS * 0.001)
+            .round()
+            .max(1.0) as u32;
+        let total = ((self.fade.max(0.0) * base as f32).round() as u32).max(1);
+        self.fade_total = total;
+        self.fade_remaining = total;
+        self.stage = Stage::FadeOut;
+    }
+
+    fn start_fade_in(&mut self) {
+        let base = (self.sample_rate * STRUCTURAL_FADE_MS * 0.001)
+            .round()
+            .max(1.0) as u32;
+        self.fade_total = base;
+        self.fade_remaining = base;
+        self.fade = 0.0;
+        self.stage = Stage::FadeIn;
+    }
+
+    /// Replaces the whole chain at zero output. Only called when the fade has
+    /// reached zero, or from `reset` before the state is cleared.
+    fn apply_target_structurally(&mut self) {
+        self.applied_count = self.target_count;
+        self.applied_preamp_db = self.target_preamp_db;
+        self.preamp = 10f32.powf(self.target_preamp_db / 20.0);
+
+        for index in 0..MAX_MODEL_BANDS {
+            let spec = self.target[index];
+            if index < self.target_count && spec.enabled {
+                let filter =
+                    Biquad::design(spec.kind, self.sample_rate, spec.freq, spec.gain_db, spec.q);
+                self.left[index] = filter;
+                self.right[index] = filter;
+                self.dynamic[index].configure(&spec.to_band(), self.sample_rate);
+            } else {
+                self.left[index] = Biquad::identity();
+                self.right[index] = Biquad::identity();
+                self.dynamic[index].disable();
+            }
+            self.applied[index] = spec;
+        }
+
+        self.ramp_start = self.applied;
+        self.ramp_start_preamp_db = self.applied_preamp_db;
+    }
+
+    fn advance(&mut self) {
+        match self.stage {
+            Stage::Steady => {}
+            Stage::FadeOut => {
+                self.fade_remaining = self.fade_remaining.saturating_sub(1);
+                self.fade = self.fade_remaining as f32 / self.fade_total.max(1) as f32;
+                if self.fade_remaining == 0 {
+                    self.apply_target_structurally();
+                    self.fade = 0.0;
+                    self.start_fade_in();
+                }
+            }
+            Stage::FadeIn => {
+                self.fade_remaining = self.fade_remaining.saturating_sub(1);
+                self.fade = 1.0 - self.fade_remaining as f32 / self.fade_total.max(1) as f32;
+                if self.fade_remaining == 0 {
+                    self.fade = 1.0;
+                    self.stage = Stage::Steady;
+                    if self.needs_ramp() {
+                        self.start_ramp();
+                    }
+                }
+            }
+            Stage::Ramp => {
+                if self.tick == 0 {
+                    self.apply_ramp_step();
+                    if self.ramp_remaining == 0 {
+                        self.finish_ramp();
+                        return;
+                    }
+                }
+                self.tick = (self.tick + 1) % EDIT_CONTROL_INTERVAL;
+            }
         }
     }
 }
@@ -1179,6 +1543,28 @@ mod tests {
     }
 
     #[test]
+    fn ramping_a_disabled_band_keeps_it_bypassed() {
+        let rate = 48_000.0;
+        let mut band = EqBand::peaking(1_000.0, 0.0, 1.0);
+        band.enabled = false;
+        let mut preset = EqPreset::flat();
+        preset.bands = vec![band];
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&preset, rate);
+
+        let mut changed = preset.clone();
+        changed.bands[0].gain_db = 24.0;
+        processor.queue_preset(&changed, rate);
+
+        for _ in 0..1_024 {
+            let (left, right) = processor.process(0.25, 0.25);
+            assert!((left - 0.25).abs() < 1e-5);
+            assert!((right - 0.25).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn response_matches_enabled_bands() {
         let rate = DEFAULT_SAMPLE_RATE;
         let mut low_shelf = EqBand::peaking(1_000.0, -4.0, 1.2);
@@ -1232,6 +1618,171 @@ mod tests {
         let snapshot = control.snapshot();
         assert_eq!(snapshot.name, "live");
         assert!((snapshot.bands[0].gain_db - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_gain_ramp_does_not_click() {
+        let rate = 48_000.0;
+        let mut quiet = EqPreset::flat();
+        quiet.bands = vec![EqBand::peaking(1_000.0, -24.0, 1.0)];
+        let mut loud = quiet.clone();
+        loud.bands[0].gain_db = 24.0;
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&quiet, rate);
+
+        let step = 2.0 * PI * 1_000.0 / rate;
+        let amplitude = 0.01f32;
+        let mut phase = 0.0f32;
+        let mut previous = 0.0f32;
+
+        for _ in 0..(rate as usize / 10) {
+            let input = amplitude * phase.sin();
+            phase += step;
+            let (output, _) = processor.process(input, input);
+            previous = output;
+        }
+
+        processor.queue_preset(&loud, rate);
+
+        // The 30 ms glide plus 50 ms of settle: the first 50 ms covers the
+        // transition, the last 30 ms is the reference derivative.
+        let mut transition_max = 0.0f32;
+        let mut steady_max = 0.0f32;
+        for index in 0..(rate as usize * 8 / 100) {
+            let input = amplitude * phase.sin();
+            phase += step;
+            let (output, _) = processor.process(input, input);
+            let delta = (output - previous).abs();
+            if index < (rate as usize * 5 / 100) {
+                transition_max = transition_max.max(delta);
+            } else {
+                steady_max = steady_max.max(delta);
+            }
+            previous = output;
+        }
+
+        assert!(transition_max.is_finite());
+        assert!(
+            transition_max <= steady_max * 1.5 + 1e-5,
+            "transition {transition_max} vs steady {steady_max}"
+        );
+    }
+
+    #[test]
+    fn structural_change_fades_without_click() {
+        let rate = 48_000.0;
+        let mut one = EqPreset::flat();
+        one.bands = vec![EqBand::peaking(1_000.0, 6.0, 1.0)];
+        let mut two = one.clone();
+        two.bands.push(EqBand::peaking(2_000.0, -6.0, 1.0));
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&one, rate);
+
+        let step = 2.0 * PI * 1_000.0 / rate;
+        let amplitude = 0.05f32;
+        let mut phase = 0.0f32;
+        let mut previous = 0.0f32;
+
+        for _ in 0..(rate as usize / 10) {
+            let input = amplitude * phase.sin();
+            phase += step;
+            let (output, _) = processor.process(input, input);
+            previous = output;
+        }
+
+        processor.queue_preset(&two, rate);
+
+        let mut transition_max = 0.0f32;
+        let mut steady_max = 0.0f32;
+        for index in 0..(rate as usize * 6 / 100) {
+            let input = amplitude * phase.sin();
+            phase += step;
+            let (output, _) = processor.process(input, input);
+            let delta = (output - previous).abs();
+            if index < (rate as usize * 2 / 100) {
+                transition_max = transition_max.max(delta);
+            } else {
+                steady_max = steady_max.max(delta);
+            }
+            previous = output;
+        }
+
+        assert!(transition_max.is_finite());
+        assert!(
+            transition_max <= steady_max * 1.5 + 1e-5,
+            "transition {transition_max} vs steady {steady_max}"
+        );
+    }
+
+    #[test]
+    fn live_ramp_reaches_the_target_response() {
+        let rate = 48_000.0;
+        let mut quiet = EqPreset::flat();
+        quiet.bands = vec![EqBand::peaking(1_000.0, 0.0, 1.0)];
+        let mut loud = quiet.clone();
+        loud.bands[0].gain_db = 12.0;
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&quiet, rate);
+        processor.queue_preset(&loud, rate);
+
+        let gain = sine_gain(&mut processor, 1_000.0, rate);
+        assert!((gain - 12.0).abs() < 0.1, "gain {gain}");
+    }
+
+    #[test]
+    fn structural_fade_applies_the_new_bands() {
+        let rate = 48_000.0;
+        let mut one = EqPreset::flat();
+        one.bands = vec![EqBand::peaking(1_000.0, 0.0, 1.0)];
+        let mut two = one.clone();
+        two.bands.push(EqBand::peaking(100.0, 12.0, 1.0));
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&one, rate);
+        processor.queue_preset(&two, rate);
+
+        let gain = sine_gain(&mut processor, 100.0, rate);
+        assert!((gain - 12.0).abs() < 0.5, "gain {gain}");
+    }
+
+    #[test]
+    fn live_preamp_ramp_reaches_the_target_level() {
+        let rate = 48_000.0;
+        let mut preset = EqPreset::flat();
+        preset.bands.clear();
+        let mut quiet = preset.clone();
+        quiet.preamp_db = -6.0;
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&preset, rate);
+        processor.queue_preset(&quiet, rate);
+
+        let gain = sine_gain(&mut processor, 1_000.0, rate);
+        assert!((gain + 6.0).abs() < 0.1, "gain {gain}");
+    }
+
+    #[test]
+    fn reset_during_a_fade_keeps_the_pending_preset() {
+        let rate = 48_000.0;
+        let mut one = EqPreset::flat();
+        one.bands = vec![EqBand::peaking(1_000.0, 0.0, 1.0)];
+        let mut two = one.clone();
+        two.bands.push(EqBand::peaking(100.0, 12.0, 1.0));
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&one, rate);
+        processor.queue_preset(&two, rate);
+        // One millisecond in, the fade has not finished.
+        for _ in 0..(rate as usize / 1_000) {
+            processor.process(0.1, 0.1);
+        }
+        processor.reset();
+
+        let gain = sine_gain(&mut processor, 100.0, rate);
+        assert!((gain - 12.0).abs() < 0.5, "gain {gain}");
     }
 
     #[test]
