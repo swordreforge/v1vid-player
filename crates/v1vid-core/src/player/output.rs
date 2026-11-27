@@ -51,6 +51,39 @@ pub(super) struct AudioControl {
     pub(super) output_epoch: Arc<AtomicU64>,
 }
 
+/// x86 denormals are an order of magnitude slower than normal floats, and
+/// this stream stays connected while idle, so every filter tail eventually
+/// decays into the subnormal range. Flush-to-zero and denormals-are-zero are
+/// the standard audio-thread fix; this only changes the callback thread's
+/// MXCSR, not the rest of the process.
+#[cfg(target_arch = "x86_64")]
+fn enable_flush_to_zero() {
+    // Bit 15: flush-to-zero; bit 6: denormals-are-zero.
+    const FTZ: u32 = 0x8000;
+    const DAZ: u32 = 0x0040;
+    // SAFETY: MXCSR only controls floating-point behaviour on this thread;
+    // the rounding mode and exception masks are left untouched. The
+    // deprecated `_mm_getcsr`/`_mm_setcsr` intrinsics are replaced with the
+    // same two instructions.
+    unsafe {
+        let mut control: u32 = 0;
+        std::arch::asm!(
+            "stmxcsr [{}]",
+            in(reg) &mut control,
+            options(nostack, preserves_flags)
+        );
+        control |= FTZ | DAZ;
+        std::arch::asm!(
+            "ldmxcsr [{}]",
+            in(reg) &control,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn enable_flush_to_zero() {}
+
 pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
     let AudioControl {
         paused,
@@ -116,8 +149,11 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     let _listener = stream
         .add_local_listener_with_user_data(data)
         .process(move |stream, data| {
-            if !pinned.swap(true, Ordering::Relaxed) && pin_current_thread(&pin_cpus) {
-                tracing::info!("audio thread pinned to CPUs {pin_cpus:?}");
+            if !pinned.swap(true, Ordering::Relaxed) {
+                enable_flush_to_zero();
+                if pin_current_thread(&pin_cpus) {
+                    tracing::info!("audio thread pinned to CPUs {pin_cpus:?}");
+                }
             }
 
             let Some(mut buffer) = stream.dequeue_buffer() else {

@@ -71,8 +71,9 @@ impl FilterKind {
     }
 }
 
-/// Dynamic-mode selector for a band. The DSP is implemented in M1 step 3;
-/// the data model is stored now so presets can carry it without a migration.
+/// Dynamic-mode selector for a band. `Cut` attenuates the band when its level
+/// is above the threshold; `Boost` raises it when the band is below the
+/// threshold. Both use the same soft-knee curve, just mirrored around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicMode {
@@ -323,6 +324,10 @@ impl EqPreset {
     /// Maximum boost across 20 Hz–20 kHz, evaluated with the same sample rate
     /// the filters will run at. A 1 kHz band designed for 48 kHz is a 2 kHz
     /// band at 96 kHz, so the preamp compensation has to follow the stream.
+    ///
+    /// Dynamic boost bands add headroom on top of their static curve: the
+    /// dynamic bell can raise the band by up to `range_db`, so the preamp has
+    /// to leave room for that maximum or the limiter does the work instead.
     pub fn auto_preamp(&self, sample_rate: f32) -> f32 {
         let sample_rate = sample_rate.max(1.0);
         let max_freq = 20_000.0f32.min(sample_rate * 0.49);
@@ -337,6 +342,19 @@ impl EqPreset {
             for band in &self.bands {
                 gain += Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
                     .magnitude_db(freq, sample_rate);
+                if let Some(dynamic) = &band.dynamic
+                    && dynamic.mode == DynamicMode::Boost
+                    && dynamic.range_db > 0.0
+                {
+                    gain += Biquad::design(
+                        FilterKind::Peaking,
+                        sample_rate,
+                        band.freq,
+                        dynamic.range_db,
+                        band.q,
+                    )
+                    .magnitude_db(freq, sample_rate);
+                }
             }
             max_gain = max_gain.max(gain);
         }
@@ -557,9 +575,282 @@ impl Biquad {
     }
 }
 
+/// Soft-knee width of the dynamic curve. Six dB is wide enough that a
+/// steady tone crossing the threshold does not click, but narrow enough that
+/// the curve still reaches the requested ratio quickly.
+const DYNAMIC_KNEE_DB: f32 = 6.0;
+
+/// Gain and level maths run at roughly this rate. At 192 kHz the control
+/// interval is four samples, so `log10`/`exp2` stay around 48 k per second per
+/// band instead of 192 k; the linear bell gain is interpolated in between.
+const DYNAMIC_CONTROL_RATE: f32 = 48_000.0;
+
+fn control_interval(sample_rate: f32) -> u32 {
+    (sample_rate.max(1.0) / DYNAMIC_CONTROL_RATE)
+        .round()
+        .clamp(1.0, 16.0) as u32
+}
+
+/// One-pole coefficient for a time constant of `tau_ms`, over `samples`
+/// samples at `sample_rate`. `y += (x - y) * coefficient`.
+fn one_pole_coefficient(tau_ms: f32, samples: f32, sample_rate: f32) -> f32 {
+    let tau_seconds = (tau_ms * 0.001).max(1e-9);
+    let step = samples / (tau_seconds * sample_rate.max(1.0));
+    (1.0 - (-step).exp()).clamp(0.0, 1.0)
+}
+
+/// Magnitude of the soft-knee gain for a detector that is `over_db` past the
+/// threshold in the direction that produces gain. Cut passes
+/// `level - threshold`, boost passes `threshold - level`; the curve itself is
+/// direction-agnostic, so both modes share it.
+fn dynamic_curve_db(over_db: f32, slope: f32, range_db: f32) -> f32 {
+    let half_knee = DYNAMIC_KNEE_DB * 0.5;
+    let shaped = if over_db <= -half_knee {
+        0.0
+    } else if over_db >= half_knee {
+        slope * over_db
+    } else {
+        // Quadratic blend: value and slope are continuous at ±half_knee.
+        slope * (over_db + half_knee).powi(2) / (2.0 * DYNAMIC_KNEE_DB)
+    };
+    shaped.clamp(0.0, range_db)
+}
+
+/// Topology-preserving state-variable filter (Zavalishin's TPT form).
+///
+/// Only the band-pass output is used. `k = 1/Q`, so `k * band` has unity peak
+/// gain at the centre frequency regardless of Q. That is what lets the
+/// dynamic bell use `y = x + (A - 1) * k * v1`: the gain can change every
+/// sample while the coefficients stay fixed, and the centre gain is exactly
+/// `A` without a coefficient redesign.
+#[derive(Debug, Clone, Copy, Default)]
+struct Svf {
+    ic1: f32,
+    ic2: f32,
+    g: f32,
+    k: f32,
+    a1: f32,
+    a2: f32,
+}
+
+impl Svf {
+    fn set(&mut self, sample_rate: f32, freq: f32, q: f32) {
+        let rate = sample_rate.max(1.0);
+        let freq = freq.clamp(10.0, (rate * 0.49).max(10.0));
+        let q = q.clamp(0.1, 10.0);
+        let g = (PI * freq / rate).tan();
+        let k = 1.0 / q;
+        self.g = g;
+        self.k = k;
+        self.a1 = 1.0 / (1.0 + g * (g + k));
+        self.a2 = g * self.a1;
+    }
+
+    #[inline]
+    fn band(&mut self, input: f32) -> f32 {
+        let v3 = input - self.ic2;
+        let v1 = self.a1 * self.ic1 + self.a2 * v3;
+        let v2 = self.ic2 + self.g * v1;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        v1
+    }
+
+    fn reset(&mut self) {
+        self.ic1 = 0.0;
+        self.ic2 = 0.0;
+    }
+}
+
+/// One dynamic band: two detector filters (L/R), two bell filters (L/R) and
+/// the shared envelope/gain state.
+///
+/// The detector runs on the pre-EQ input, so band order and the static curve
+/// do not change what triggers the band. Each channel is filtered before the
+/// link, then the louder side drives the gain for both: a hard-left crash
+/// cymbal ducks the right channel by the same amount instead of shifting the
+/// image.
+#[derive(Debug, Clone, Copy)]
+struct DynamicBand {
+    active: bool,
+    mode: DynamicMode,
+    threshold_db: f32,
+    /// `1 - 1/ratio`; the share of the over-threshold dB that becomes gain.
+    slope: f32,
+    range_db: f32,
+    /// `1 / detect_q`, normalising the band-pass peak to unity at `f0`.
+    detect_scale: f32,
+    attack_coef: f32,
+    release_coef: f32,
+    env_coef: f32,
+    control: u32,
+    tick: u32,
+    /// Peak squared magnitude since the last control tick.
+    peak_power: f32,
+    /// Smoothed band power, linear.
+    envelope: f32,
+    /// Smoothed gain in dB, shared by both channels.
+    gain_db: f32,
+    /// Linear bell gain currently applied, and its per-sample ramp.
+    bell_gain: f32,
+    bell_step: f32,
+    detect_left: Svf,
+    detect_right: Svf,
+    bell_left: Svf,
+    bell_right: Svf,
+}
+
+impl Default for DynamicBand {
+    fn default() -> Self {
+        Self {
+            active: false,
+            mode: DynamicMode::Cut,
+            threshold_db: -24.0,
+            slope: 0.0,
+            range_db: 0.0,
+            detect_scale: 1.0,
+            attack_coef: 0.0,
+            release_coef: 0.0,
+            env_coef: 0.0,
+            control: 1,
+            tick: 0,
+            peak_power: 0.0,
+            envelope: 0.0,
+            gain_db: 0.0,
+            bell_gain: 1.0,
+            bell_step: 0.0,
+            detect_left: Svf::default(),
+            detect_right: Svf::default(),
+            bell_left: Svf::default(),
+            bell_right: Svf::default(),
+        }
+    }
+}
+
+impl DynamicBand {
+    fn configure(&mut self, band: &EqBand, sample_rate: f32) {
+        let Some(params) = band.dynamic else {
+            self.disable();
+            return;
+        };
+
+        let rate = sample_rate.max(1.0);
+        let ratio = params.ratio.clamp(1.0, 20.0);
+        let detect_q = params.detect_q.unwrap_or(band.q.min(1.0)).clamp(0.5, 4.0);
+
+        self.active = true;
+        self.mode = params.mode;
+        self.threshold_db = params.threshold_db.clamp(-60.0, 0.0);
+        self.slope = 1.0 - 1.0 / ratio;
+        self.range_db = params.range_db.clamp(0.0, 24.0);
+        self.detect_scale = 1.0 / detect_q;
+        self.control = control_interval(rate);
+        self.attack_coef = one_pole_coefficient(params.attack_ms, self.control as f32, rate);
+        self.release_coef = one_pole_coefficient(params.release_ms, self.control as f32, rate);
+        // A 1 ms detector on a 40 Hz band sees only part of one cycle. Widen
+        // the smoothing to one period of the band, capped at 30 ms, so low
+        // bands do not pump at twice their centre frequency.
+        let env_tau_ms = (1_000.0 / band.freq.max(1.0)).clamp(1.0, 30.0);
+        self.env_coef = one_pole_coefficient(env_tau_ms, self.control as f32, rate);
+
+        self.detect_left.set(rate, band.freq, detect_q);
+        self.detect_right.set(rate, band.freq, detect_q);
+        self.bell_left.set(rate, band.freq, band.q);
+        self.bell_right.set(rate, band.freq, band.q);
+    }
+
+    fn disable(&mut self) {
+        self.active = false;
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.tick = 0;
+        self.peak_power = 0.0;
+        self.envelope = 0.0;
+        self.gain_db = 0.0;
+        self.bell_gain = 1.0;
+        self.bell_step = 0.0;
+        self.detect_left.reset();
+        self.detect_right.reset();
+        self.bell_left.reset();
+        self.bell_right.reset();
+    }
+
+    fn target_gain_db(&self, level_db: f32) -> f32 {
+        match self.mode {
+            DynamicMode::Cut => {
+                -dynamic_curve_db(level_db - self.threshold_db, self.slope, self.range_db)
+            }
+            DynamicMode::Boost => {
+                dynamic_curve_db(self.threshold_db - level_db, self.slope, self.range_db)
+            }
+        }
+    }
+
+    /// `dry_*` is the pre-EQ input used only for detection; `left`/`right`
+    /// are the signal after this band's static biquad.
+    #[inline]
+    fn process(&mut self, dry_left: f32, dry_right: f32, left: f32, right: f32) -> (f32, f32) {
+        let detect_left = self.detect_scale * self.detect_left.band(dry_left);
+        let detect_right = self.detect_scale * self.detect_right.band(dry_right);
+        let power = detect_left.abs().max(detect_right.abs()).powi(2);
+        if power > self.peak_power {
+            self.peak_power = power;
+        }
+
+        if self.tick == 0 {
+            let peak = self.peak_power;
+            self.peak_power = 0.0;
+            self.envelope += (peak - self.envelope) * self.env_coef;
+            if !self.envelope.is_finite() || self.envelope < 1e-15 {
+                self.envelope = 0.0;
+            }
+
+            let level_db = 10.0 * self.envelope.max(1e-15).log10();
+            let target_db = self.target_gain_db(level_db);
+            let attacking = match self.mode {
+                DynamicMode::Cut => target_db < self.gain_db,
+                DynamicMode::Boost => target_db > self.gain_db,
+            };
+            let coefficient = if attacking {
+                self.attack_coef
+            } else {
+                self.release_coef
+            };
+            self.gain_db += (target_db - self.gain_db) * coefficient;
+            if !self.gain_db.is_finite() {
+                self.gain_db = 0.0;
+            }
+            self.gain_db = self.gain_db.clamp(-self.range_db, self.range_db);
+
+            // 20 dB is a factor of 10; exp2 is cheaper than powf here.
+            let target_bell = (self.gain_db * (1.0 / 6.020_600_2)).exp2();
+            self.bell_step = (target_bell - self.bell_gain) / self.control as f32;
+        }
+
+        self.bell_gain += self.bell_step;
+        self.tick += 1;
+        if self.tick >= self.control {
+            self.tick = 0;
+        }
+
+        let band_left = self.bell_left.band(left);
+        let band_right = self.bell_right.band(right);
+        let delta_left = (self.bell_gain - 1.0) * self.bell_left.k;
+        let delta_right = (self.bell_gain - 1.0) * self.bell_right.k;
+
+        (
+            left + delta_left * band_left,
+            right + delta_right * band_right,
+        )
+    }
+}
+
 pub struct EqProcessor {
     left: [Biquad; MAX_MODEL_BANDS],
     right: [Biquad; MAX_MODEL_BANDS],
+    dynamic: [DynamicBand; MAX_MODEL_BANDS],
     count: usize,
     preamp: f32,
     sample_rate: f32,
@@ -570,6 +861,7 @@ impl Default for EqProcessor {
         Self {
             left: [Biquad::identity(); MAX_MODEL_BANDS],
             right: [Biquad::identity(); MAX_MODEL_BANDS],
+            dynamic: [DynamicBand::default(); MAX_MODEL_BANDS],
             count: 0,
             preamp: 1.0,
             sample_rate: DEFAULT_SAMPLE_RATE,
@@ -592,9 +884,11 @@ impl EqProcessor {
                     Biquad::design(band.kind, self.sample_rate, band.freq, band.gain_db, band.q);
                 self.left[index] = filter;
                 self.right[index] = filter;
+                self.dynamic[index].configure(band, self.sample_rate);
             } else {
                 self.left[index] = Biquad::identity();
                 self.right[index] = Biquad::identity();
+                self.dynamic[index].disable();
             }
         }
     }
@@ -605,12 +899,24 @@ impl EqProcessor {
     }
 
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
+        // Dynamic bands all detect on the same pre-EQ input, exactly as the
+        // plan requires, so the order of the static chain cannot retrigger or
+        // hide a band.
+        let dry_left = left;
+        let dry_right = right;
         let mut left = left * self.preamp;
         let mut right = right * self.preamp;
 
         for index in 0..self.count {
             left = self.left[index].process(left);
             right = self.right[index].process(right);
+
+            if self.dynamic[index].active {
+                let (next_left, next_right) =
+                    self.dynamic[index].process(dry_left, dry_right, left, right);
+                left = next_left;
+                right = next_right;
+            }
         }
 
         (left, right)
@@ -622,6 +928,9 @@ impl EqProcessor {
         }
         for filter in &mut self.right {
             filter.reset();
+        }
+        for band in &mut self.dynamic {
+            band.reset();
         }
     }
 }
@@ -672,6 +981,91 @@ mod tests {
             preamp_db: 0.0,
             bands: vec![EqBand::peaking(freq, gain_db, 1.0)],
         }
+    }
+
+    fn dynamic_preset(
+        mode: DynamicMode,
+        threshold_db: f32,
+        ratio: f32,
+        range_db: f32,
+        attack_ms: f32,
+        release_ms: f32,
+    ) -> EqPreset {
+        let mut band = EqBand::peaking(1_000.0, 0.0, 1.0);
+        band.dynamic = Some(DynamicParams {
+            mode,
+            threshold_db,
+            ratio,
+            attack_ms,
+            release_ms,
+            range_db,
+            detect_q: Some(1.0),
+        });
+        EqPreset {
+            name: "dynamic".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        }
+    }
+
+    /// Steady tone through both channels; returns the measured L/R gain in dB
+    /// over the last quarter of the run, after the envelope has settled.
+    fn steady_tone_gain(
+        processor: &mut EqProcessor,
+        frequency: f32,
+        left_amplitude: f32,
+        right_amplitude: f32,
+        sample_rate: f32,
+        seconds: f32,
+    ) -> (f32, f32) {
+        let total = (sample_rate * seconds) as usize;
+        let window = total / 4;
+        let step = 2.0 * PI * frequency / sample_rate;
+        let mut left_phase = 0.0f32;
+        let mut right_phase = 0.0f32;
+        let mut left_in = 0.0f64;
+        let mut right_in = 0.0f64;
+        let mut left_out = 0.0f64;
+        let mut right_out = 0.0f64;
+
+        for index in 0..total {
+            let left = left_phase.sin() * left_amplitude;
+            let right = right_phase.sin() * right_amplitude;
+            left_phase += step;
+            right_phase += step;
+            if left_phase > 2.0 * PI {
+                left_phase -= 2.0 * PI;
+            }
+            if right_phase > 2.0 * PI {
+                right_phase -= 2.0 * PI;
+            }
+
+            let (out_left, out_right) = processor.process(left, right);
+            if index >= total - window {
+                left_in += f64::from(left * left);
+                right_in += f64::from(right * right);
+                left_out += f64::from(out_left * out_left);
+                right_out += f64::from(out_right * out_right);
+            }
+        }
+
+        let db = |input: f64, output: f64| 10.0 * (output / input.max(1e-30)).log10() as f32;
+        (db(left_in, left_out), db(right_in, right_out))
+    }
+
+    /// Level the detector sees for a sine of `amplitude` at the band centre:
+    /// the band-pass is normalised to unity peak, and the envelope tracks
+    /// mean power, so a sine reads `amplitude / sqrt(2)` in dBFS.
+    fn tone_level_db(amplitude: f32) -> f32 {
+        10.0 * (amplitude * amplitude / 2.0).log10()
+    }
+
+    fn cut_gain_db(amplitude: f32, threshold_db: f32, ratio: f32, range_db: f32) -> f32 {
+        -dynamic_curve_db(
+            tone_level_db(amplitude) - threshold_db,
+            1.0 - 1.0 / ratio,
+            range_db,
+        )
     }
 
     #[test]
@@ -899,5 +1293,278 @@ Filter 5: OFF PK Fc 1000 Hz Gain 12.0 dB Q 1.0
     fn soft_limiter_leaves_normal_signal_untouched() {
         assert_eq!(soft_limit(0.5), 0.5);
         assert!(soft_limit(2.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn dynamic_curve_is_continuous_and_capped() {
+        // Above the knee the curve is the plain ratio slope.
+        assert!((dynamic_curve_db(10.0, 0.75, 12.0) - 7.5).abs() < 1e-4);
+        // Below the knee it is flat.
+        assert_eq!(dynamic_curve_db(-10.0, 0.75, 12.0), 0.0);
+        // `range_db` is a hard ceiling.
+        assert!((dynamic_curve_db(40.0, 0.75, 12.0) - 12.0).abs() < 1e-4);
+        // The knee itself is smooth: the value at 0 dB is small and positive.
+        let at_threshold = dynamic_curve_db(0.0, 0.75, 12.0);
+        assert!(at_threshold > 0.0);
+        assert!(at_threshold < dynamic_curve_db(3.0, 0.75, 12.0));
+    }
+
+    #[test]
+    fn dynamic_cut_reduces_a_tone_above_threshold() {
+        let (threshold, ratio, range) = (-20.0, 4.0, 12.0);
+        let mut processor = EqProcessor::default();
+        processor.set_preset(
+            &dynamic_preset(DynamicMode::Cut, threshold, ratio, range, 5.0, 100.0),
+            DEFAULT_SAMPLE_RATE,
+        );
+
+        let (left_gain, right_gain) =
+            steady_tone_gain(&mut processor, 1_000.0, 0.5, 0.5, DEFAULT_SAMPLE_RATE, 0.5);
+        let expected = cut_gain_db(0.5, threshold, ratio, range);
+
+        assert!(
+            (left_gain - expected).abs() < 1.0,
+            "left gain {left_gain} dB, expected {expected} dB"
+        );
+        assert!((right_gain - left_gain).abs() < 0.2);
+    }
+
+    #[test]
+    fn dynamic_cut_holds_at_supported_rates() {
+        let (threshold, ratio, range) = (-20.0, 4.0, 12.0);
+        let expected = cut_gain_db(0.5, threshold, ratio, range);
+
+        // The detector and bell are designed at the stream rate, so the same
+        // preset has to reach the same reduction at 44.1/96/192 kHz.
+        for rate in [44_100.0, 96_000.0, 192_000.0] {
+            let mut processor = EqProcessor::default();
+            processor.set_preset(
+                &dynamic_preset(DynamicMode::Cut, threshold, ratio, range, 5.0, 100.0),
+                rate,
+            );
+            let (gain, _) = steady_tone_gain(&mut processor, 1_000.0, 0.5, 0.5, rate, 0.4);
+            assert!(
+                (gain - expected).abs() < 1.0,
+                "gain {gain} dB at {rate} Hz, expected {expected} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_cut_ignores_a_tone_outside_the_band() {
+        let mut processor = EqProcessor::default();
+        processor.set_preset(
+            &dynamic_preset(DynamicMode::Cut, -20.0, 8.0, 12.0, 5.0, 100.0),
+            DEFAULT_SAMPLE_RATE,
+        );
+
+        // Same amplitude, but an octave and a half below the 1 kHz band: the
+        // detector band-pass rejects it and the static/bell response is flat.
+        let (gain, _) = steady_tone_gain(&mut processor, 100.0, 0.5, 0.5, DEFAULT_SAMPLE_RATE, 0.5);
+        assert!(gain.abs() < 0.3, "gain {gain} dB at 100 Hz");
+    }
+
+    #[test]
+    fn dynamic_bands_are_stereo_linked() {
+        let (threshold, ratio, range) = (-20.0, 4.0, 12.0);
+        let mut processor = EqProcessor::default();
+        processor.set_preset(
+            &dynamic_preset(DynamicMode::Cut, threshold, ratio, range, 5.0, 100.0),
+            DEFAULT_SAMPLE_RATE,
+        );
+
+        // The loud left channel sets the gain; the quiet right channel has to
+        // receive the same reduction instead of keeping its level.
+        let (left_gain, right_gain) =
+            steady_tone_gain(&mut processor, 1_000.0, 0.5, 0.05, DEFAULT_SAMPLE_RATE, 0.5);
+        let expected = cut_gain_db(0.5, threshold, ratio, range);
+        assert!((left_gain - expected).abs() < 1.0, "left {left_gain}");
+        assert!(
+            (right_gain - left_gain).abs() < 0.3,
+            "left {left_gain} dB, right {right_gain} dB"
+        );
+    }
+
+    #[test]
+    fn dynamic_boost_lifts_a_tone_below_threshold() {
+        let (threshold, ratio, range) = (-20.0, 2.0, 6.0);
+        let mut processor = EqProcessor::default();
+        processor.set_preset(
+            &dynamic_preset(DynamicMode::Boost, threshold, ratio, range, 5.0, 100.0),
+            DEFAULT_SAMPLE_RATE,
+        );
+
+        let (gain, _) = steady_tone_gain(
+            &mut processor,
+            1_000.0,
+            0.05,
+            0.05,
+            DEFAULT_SAMPLE_RATE,
+            1.0,
+        );
+        let under = threshold - tone_level_db(0.05);
+        let expected = dynamic_curve_db(under, 0.5, range);
+        assert!(
+            (gain - expected).abs() < 1.0,
+            "boost {gain} dB, expected {expected} dB"
+        );
+    }
+
+    #[test]
+    fn auto_preamp_reserves_dynamic_boost_headroom() {
+        let static_preamp = peak_preset(1_000.0, 0.0).auto_preamp(DEFAULT_SAMPLE_RATE);
+        assert_eq!(static_preamp, 0.0);
+
+        let mut band = EqBand::peaking(1_000.0, 0.0, 1.0);
+        band.dynamic = Some(DynamicParams {
+            mode: DynamicMode::Boost,
+            range_db: 9.0,
+            ..DynamicParams::default()
+        });
+        let preset = EqPreset {
+            name: "boost".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        };
+        let preamp = preset.auto_preamp(DEFAULT_SAMPLE_RATE);
+        assert!(preamp < -9.0, "preamp {preamp} dB");
+    }
+
+    #[test]
+    fn dynamic_attack_and_release_follow_the_time_constants() {
+        let rate = DEFAULT_SAMPLE_RATE;
+        let preset = dynamic_preset(DynamicMode::Cut, -20.0, 4.0, 12.0, 20.0, 100.0);
+        let mut dynamic = DynamicBand::default();
+        dynamic.configure(&preset.bands[0], rate);
+
+        let final_gain = dynamic.target_gain_db(tone_level_db(0.5));
+        assert!(final_gain < -6.0, "final gain {final_gain}");
+
+        let step = 2.0 * PI * 1_000.0 / rate;
+        let mut phase = 0.0f32;
+        for _ in 0..(rate * 0.020) as usize {
+            let input = phase.sin() * 0.5;
+            phase += step;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            dynamic.process(input, input, input, input);
+        }
+
+        // One attack time constant is ~63% of the way. The detector envelope
+        // adds about 1 ms, so allow a wide band around that.
+        let attack_fraction = dynamic.gain_db / final_gain;
+        assert!(
+            (0.45..=0.80).contains(&attack_fraction),
+            "attack reached {attack_fraction:.2} after 20 ms"
+        );
+
+        // One release time constant leaves ~37% of the reduction.
+        for _ in 0..(rate * 0.100) as usize {
+            dynamic.process(0.0, 0.0, 0.0, 0.0);
+        }
+        let release_fraction = dynamic.gain_db / final_gain;
+        assert!(
+            (0.20..=0.55).contains(&release_fraction),
+            "release left {release_fraction:.2} after 100 ms"
+        );
+    }
+
+    #[test]
+    fn dynamic_bands_stay_finite_on_extreme_input() {
+        let mut preset = EqPreset {
+            name: "stress".into(),
+            preamp_db: 0.0,
+            bands: Vec::new(),
+        };
+        for index in 0..MAX_BANDS {
+            let position = index as f32 / (MAX_BANDS - 1) as f32;
+            let freq = 20.0 * (20_000.0f32 / 20.0).powf(position);
+            let mut band = EqBand::peaking(freq, if index % 2 == 0 { 6.0 } else { -6.0 }, 2.0);
+            band.dynamic = Some(DynamicParams {
+                mode: if index % 3 == 0 {
+                    DynamicMode::Boost
+                } else {
+                    DynamicMode::Cut
+                },
+                threshold_db: -30.0,
+                ratio: 8.0,
+                attack_ms: 0.5,
+                release_ms: 5.0,
+                range_db: 18.0,
+                detect_q: Some(0.7),
+            });
+            preset.bands.push(band);
+        }
+
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&preset, 192_000.0);
+        let mut state = 0x1234_5678u32;
+
+        for index in 0..(192_000 * 2) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let input = if index % 97 == 0 { 4.0 * noise } else { noise };
+            let (left, right) = processor.process(input, -input);
+            assert!(
+                left.is_finite() && right.is_finite(),
+                "non-finite output at sample {index}"
+            );
+        }
+    }
+
+    /// Timing benchmark, not a correctness gate: run it explicitly with
+    /// `cargo test --release -p v1vid-core dynamic_processor_realtime_budget
+    /// -- --ignored --nocapture`. The plan's targets are 16 static bands at
+    /// 192 kHz under 2% of one core and 10 dynamic bands under 8%.
+    #[test]
+    #[ignore = "timing benchmark"]
+    fn dynamic_processor_realtime_budget() {
+        let rate = 192_000.0;
+        let seconds = 5.0;
+        let total = (rate * seconds) as usize;
+
+        let mut static_preset = EqPreset {
+            name: "static".into(),
+            preamp_db: -6.0,
+            bands: Vec::new(),
+        };
+        let mut with_dynamic = static_preset.clone();
+        with_dynamic.name = "dynamic".into();
+        for index in 0..MAX_BANDS {
+            let position = index as f32 / (MAX_BANDS - 1) as f32;
+            let freq = 20.0 * (20_000.0f32 / 20.0).powf(position);
+            let band = EqBand::peaking(freq, 0.0, 1.0);
+            static_preset.bands.push(band);
+            let mut band = EqBand::peaking(freq, 0.0, 1.0);
+            if index < 10 {
+                band.dynamic = Some(DynamicParams {
+                    threshold_db: -24.0,
+                    ..DynamicParams::default()
+                });
+            }
+            with_dynamic.bands.push(band);
+        }
+
+        for preset in [&static_preset, &with_dynamic] {
+            let mut processor = EqProcessor::default();
+            processor.set_preset(preset, rate);
+
+            let started = std::time::Instant::now();
+            for index in 0..total {
+                let input = ((index as f32) * 0.01).sin() * 0.5;
+                let (left, right) = processor.process(input, input * 0.9);
+                assert!(left.is_finite() && right.is_finite());
+            }
+            let elapsed = started.elapsed().as_secs_f64();
+            let realtime = f64::from(seconds) / elapsed;
+            let core_percent = 100.0 / realtime;
+
+            println!(
+                "{:?} @192 kHz: {elapsed:.3}s for {seconds:.1}s audio, \
+                 {realtime:.1}x realtime, {core_percent:.2}% of one core",
+                preset.name
+            );
+        }
     }
 }
