@@ -74,6 +74,9 @@ impl App {
 
         let snapshot = self.eq_editor.draft.clone();
         self.eq_editor.draft = preset;
+        // The CLI's `preset load` and `eq flat` enable the stage; loading a
+        // preset from the page should be audible without a second click.
+        self.eq_editor.enabled = true;
         self.eq_editor.clamp_selection();
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
@@ -86,6 +89,7 @@ impl App {
         }
         let snapshot = self.eq_editor.draft.clone();
         self.eq_editor.draft = EqPreset::flat();
+        self.eq_editor.enabled = true;
         self.eq_editor.selected = Some(0);
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();

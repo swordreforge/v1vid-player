@@ -169,6 +169,12 @@ impl App {
                 self.px(typography::CAPTION),
                 muted,
             ));
+        } else if !editor.enabled {
+            rows.push(note(
+                "EQ 当前关闭；打开「开」后滑条预览才有声音。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
         }
 
         let loudness_label = if loudness.enabled {
