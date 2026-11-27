@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：计划（未实现）
+- 状态：进行中（M1 步骤 0 已完成；其余未实现）
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -19,9 +19,15 @@
 | L/R 独立 EQ | 首版只做立体声联动；L/R 独立放到 M3 之后 |
 | EasyEffects 导入 | 放到 M3 之后；首版只做 AutoEQ / APO 文本 |
 | 独立 crate | 暂不拆，保持 crate-ready module（见第 15 节） |
-| 本轮范围 | 只更新计划文档，不改代码 |
+| 计划阶段 | 先记录决策，不改代码；实现从 M1 步骤 0 开始（见执行进展） |
 
 `View::Eq` 的「与歌曲对应」按当前播放歌曲上下文呈现；per-track / per-album 绑定是**可选功能**，默认关闭，不强制存储。未绑定回退全局预设；绑定数据放 `config.json`，查找顺序 track → album → global，只有显式绑定才存储。
+
+## 执行进展
+
+| 日期 | 里程碑 | 内容 | 提交 |
+|---|---|---|---|
+| 2026-11-27 | M1 步骤 0 | EQ 系数按实际 stream rate 设计；rate 变化重建；`auto_preamp`/`magnitude_db` 同率；44.1/48/96/192 kHz 单测 | `29d9d70` |
 
 ## 0. 结论
 
@@ -326,7 +332,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| 0 | **采样率修复**：`EqProcessor` 记录实际 stream rate；`set_preset`、`auto_preamp`、`magnitude_db` 都按它设计；流率变化时重算并重置状态 | 44.1/48/96/192 kHz 单测；`follow` 模式曲线正确 |
+| 0 | **采样率修复（已完成 `29d9d70`）**：`EqProcessor` 记录实际 stream rate；`set_preset`、`auto_preamp`、`magnitude_db` 都按它设计；流率变化时重算并重置状态 | 44.1/48/96/192 kHz 单测；`follow` 模式曲线正确 |
 | 1 | **完整滤波类型**：引入 `biquad`（或补 RBJ 公式）；加 `kind`；AutoEQ 支持 LSC/HSC/LPQ/HPQ；测试各类型响应 | 单元测试；旧配置兼容 |
 | 2 | **数据模型与 IPC/CLI**：`EqBand`/`DynamicParams`/`EqConfig.saved`/`version`；`player.eq.get/set`；CLI `get/set/band/dyn/preset`；持久化 | 序列化往返；旧 config 加载；IPC 测试 |
 | 3 | **动态 cut + boost**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
@@ -469,3 +475,4 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 2026-11-27 | 创建计划：高级模式、动态 EQ、数据模型、DSP 方案、分阶段与质量门禁；确认 M1 电平相关动态 EQ（cut + boost）、M2 响度补偿、M3 实时编辑/`View::Eq`；先 16 段（模型 32）；per-track/per-album 绑定可选、默认关闭；暂不拆独立 crate；未写代码 |
 | 2026-11-27 | 确认静态滤波器引入 `biquad 0.6`、L/R 独立放 M3 之后、EasyEffects 导入放 M3 之后；M1 范围确定；未写代码 |
 | 2026-11-27 | per-track / per-album 绑定存储定为 `config.json`（track → album → global）；仅 M2 响度补偿设计待定；提交计划文档 |
+| 2026-11-27 | M1 步骤 0 完成：EQ 按实际 stream rate 设计，rate 变化重建；`auto_preamp`/`magnitude_db` 同率；44.1/48/96/192 kHz 单测；core 120 测试 |
