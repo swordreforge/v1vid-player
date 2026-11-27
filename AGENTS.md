@@ -35,13 +35,19 @@ The workspace has three crates:
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
-  `biquad`'s RBJ coefficients + TDF2. A band with `dynamic` gets two extra TPT SVFs per
+  `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
+  disabled band identity in the static chain and turns its dynamic detector off, so
+  the editor can bypass a band without deleting it. `EqPreset::response_db` sums the
+  enabled static bands for the editor curve (no preamp, no dynamic gain), and
+  `auto_preamp` reuses it before adding the dynamic boost ceiling. A band with
+  `dynamic` gets two extra TPT SVFs per
   channel: a band-pass detector on the pre-EQ sample (per channel, then linked by the
   larger magnitude) and a fixed-coefficient bell `y = x + (A−1)·k·bp` on that band's
   static output. Level/gain maths runs at a ~48 kHz control rate with a linear gain
   ramp between ticks. `player.eq.get/set` and `player.eq.preset.*` drive
-  `EqControl`; `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in
-  `config.json`. `bitperfect` and native DSD bypass the module.
+  `EqControl`; `player.eq.get` reports the live preset, so a `persist = false`
+  preview reads back before it is saved. `ctl eq get/set/band/dyn/preset/flat` is the
+  CLI, and presets live in `config.json`. `bitperfect` and native DSD bypass the module.
 - **Loudness compensation**: `core/src/equal_loudness.rs` is volume-dependent, not
   track-dependent. It derives two shelf gains from the ISO 226:2003 contour difference
   (1 kHz normalized): a 130 Hz low shelf at 0.526 dB per dB of attenuation and a

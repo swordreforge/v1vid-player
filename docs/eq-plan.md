@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成（含静态平均频谱、ISO 参考与频率缩放），待实现
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成，步骤 1（数据模型与响应）已完成
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -47,6 +47,7 @@
 | 2026-11-27 | M2 步骤 3 | 开关从底部栏移到设置页「音质」，避免 1100px 下控制栏溢出；`SetLoudness(bool)` 替代循环切换 | `0393b24` |
 | 2026-11-27 | M2 步骤 4 | 设置页增加强度滑条（0–100%，松手提交），`PlayerState.loudness_amount` 回显；拖动时本地预览、poll 保留草稿 | `fe27daf` |
 | 2026-11-27 | M3 步骤 0 | 计划 `View::Eq`：入口与窄窗口兜底、曲线缓存、60 ms 预览去抖、松手/离开持久化、预设/A-B/undo 语义；拆成 M3-1…M3-7；静态平均频谱、ISO 参考与频率缩放纳入 M3；per-track 绑定、曲线拖拽和实时频谱延后 M4 | 本次文档提交 |
+| 2026-11-27 | M3 步骤 1 | 数据模型与响应：`EqBand.enabled`（serde 默认 true，禁用段静态 identity、动态检测关闭）；`EqPreset::response_db` 汇总启用段；`auto_preamp` 复用它；`EqControl::snapshot` + `Player::eq_runtime`；`player.eq.get` 返回运行时预设（`persist=false` 预览可回读） | `504e288` |
 
 ## 0. 结论
 
@@ -619,3 +620,4 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q、框选缩放�
 | 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
 | 2026-11-27 | M3 计划：`View::Eq` 独立页 + 顶栏入口（窄窗口回退设置页）、曲线缓存与采样率标注、60 ms 预览去抖 + 松手/离开持久化、草稿即当前预设、命名预设独立快照、A/B 与 undo 只存内存；步骤 M3-1 数据模型/响应、M3-2 无爆音实时更新、M3-3 页面/曲线、M3-4 基础编辑、M3-5 高级编辑、M3-6 文档验收；per-track 绑定与曲线拖拽延后 M4 |
 | 2026-11-27 | M3 曲线显示定稿：灰色区域用当前曲目的静态平均频谱（抽样窗口，最多约 96 s 音频，daemon 后台分析 + 内存缓存），ISO 参考画 60 vs 80 phon 差值 + 当前音量实际补偿；频率轴滚轮缩放 + 拖动平移；不做实时频谱、tilemap、框选；新增 M3-6 频谱步骤，文档验收顺延 M3-7 |
+| 2026-11-27 | M3-1 完成：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（只汇总启用段，不含 preamp/动态）、`auto_preamp` 复用它、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |

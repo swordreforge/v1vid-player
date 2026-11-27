@@ -193,7 +193,7 @@ crates/
 
 - ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
-- EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp
+- EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭；每段有 `enabled`（默认 true），禁用时静态链为 identity、动态检测关闭；`EqPreset::response_db` 只汇总启用段，供编辑器曲线使用（不含 preamp 与动态增益）。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp
 - Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
 - 响度补偿：音量相关的 ISO 226:2003 相对等响曲线，130 Hz low shelf（0.4 Q）+ 10 kHz high shelf（0.7 Q）；按 `−20·log10(volume)` 的衰减线性缩放，30 dB 衰减上限、12/4 dB 增益上限，`amount` 可整体缩放；40 ms 平滑、每 32 帧重调系数并保留状态，关闭时淡出后旁路；`config.json` 的 `equal_loudness` 持久化，`ctl loudness on/off/amount`、设置页「音质」开关与 0–100% 强度滑条（松手提交，拖动不写盘）；滤波位于 crossfeed 之后、音量之前，bitperfect/native DSD 旁路
 - 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed/响度补偿（硬件滤波仍有效）
@@ -392,7 +392,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：156 个测试通过（另有 2 个 `#[ignore]`：192 kHz CPU 基准、手动响度文件测量）
+- `cargo test -p v1vid-core`：161 个测试通过（另有 2 个 `#[ignore]`：192 kHz CPU 基准、手动响度文件测量）
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -585,3 +585,4 @@ cargo build
 | 2026-11-27 | 提前切歌修复：FLAC STREAMINFO 多报帧数时 Symphonia 的 `UnexpectedEof` 按正常结束处理；解码错误不再用 `begin()` 清空缓冲，而是走 `advance_on_eof` / 播完缓冲再停；环形缓冲按实际采样率限制为 3 s（44.1 kHz 不再预读 26 s）；实测 `告白气球` 播到 215.0 s；core 142 测试 |
 | 2026-11-27 | M2 响度补偿：ISO 226:2003 相对等响曲线，130 Hz low shelf + 10 kHz high shelf，按音量衰减线性缩放（30 dB 衰减上限、12/4 dB cap、`amount` 缩放）；40 ms 平滑、淡出后旁路；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
 | 2026-11-27 | 响度强度滑条：设置页 0–100%，拖动只改 `PlayerState.loudness_amount`，`on_release` 才提交 `player.loudness` 并落盘；`poll()` 在拖动期间保留草稿；`PlayerState.loudness_amount` serde 默认 1.0 |
+| 2026-11-27 | M3-1 数据模型与响应：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（启用段静态和，不含 preamp/动态）、`auto_preamp` 复用、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |
