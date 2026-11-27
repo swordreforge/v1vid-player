@@ -1,0 +1,471 @@
+# v1vid EQ 高级模式与动态 EQ 方案
+
+- 状态：计划（未实现）
+- 日期：2026-11-27
+- 基线：`24b7bbf`
+- 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
+- 目标：在不破坏 bit-perfect / native DSD 语义的前提下，把 EQ 从「10 段固定 peaking + 开关」扩展到「可手动编辑的高级参数 EQ + 每段动态处理」，达到 prosumer / 房间校正级，而不是母带级。
+
+## 决策记录（2026-11-27）
+
+| 项目 | 决定 |
+|---|---|
+| 动态 EQ 语义 | 先做电平相关；响度补偿放 M2；实时编辑放 M3 |
+| 动态模式 | M1 直接做 cut + boost，不只做 cut |
+| 高级模式页面 | M3 新建 `View::Eq` 页，与当前歌曲上下文对应 |
+| per-track / per-album 绑定 | 可选功能，默认关闭；只有用户显式开启并绑定时才存储；未绑定回退全局预设；存储放 `config.json` |
+| 段数 | 先 16 段；数据模型上限 32 段 |
+| 静态滤波器 | 引入 `biquad 0.6`（MIT/Apache）；动态段仍用自研 TPT SVF |
+| L/R 独立 EQ | 首版只做立体声联动；L/R 独立放到 M3 之后 |
+| EasyEffects 导入 | 放到 M3 之后；首版只做 AutoEQ / APO 文本 |
+| 独立 crate | 暂不拆，保持 crate-ready module（见第 15 节） |
+| 本轮范围 | 只更新计划文档，不改代码 |
+
+`View::Eq` 的「与歌曲对应」按当前播放歌曲上下文呈现；per-track / per-album 绑定是**可选功能**，默认关闭，不强制存储。未绑定回退全局预设；绑定数据放 `config.json`，查找顺序 track → album → global，只有显式绑定才存储。
+
+## 0. 结论
+
+- **可以支持高级模式手动调节 EQ**：16–32 段、全部常用 RBJ 类型、数值输入、曲线、预设、导入导出。
+- **可以支持每段动态 EQ**：电平相关，按段独立 threshold/ratio/attack/release/range；M1 直接支持 cut + boost。
+- **专业程度**：参数 EQ 接近 Equalizer APO / Roon 的 IIR 引擎；动态 EQ 接近基础版 TDR Nova；整体属于 prosumer / 房间校正级。不是母带级，也不做 VST/CLAP 插件宿主、M/S、多声道、自动化。
+- **里程碑**：M1 电平相关动态 EQ（cut + boost）→ M2 响度补偿 → M3 实时编辑（`View::Eq`）。
+- **先修一个现有 bug**：EQ 系数固定按 48 kHz 设计，`audio_mode=follow` 时曲线会整体偏移。
+
+## 1. 现状
+
+`crates/v1vid-core/src/eq.rs` 目前提供：
+
+- 10 段固定 RBJ peaking，TDF2 实现，f32 处理
+- `preamp_db` + `soft_limit()`（−1 dBFS 软限幅）
+- AutoEQ `ParametricEQ.txt` 导入，但只接受 `PK` / `PEAKING`
+- 内置 `Leteciel MIRA (JM-1)` preset，默认关闭
+- 预设存在 `~/.local/share/v1vid/config.json` 的 `eq` 字段
+- `ctl eq on|off|import <file>`；UI 只有底部栏开关
+
+音频路径：
+
+```text
+解码线程 → ReplayGain（PCM 进 ring 之前）→ rtrb ring
+  → PipeWire 回调：EQ → crossfeed → 音量 → soft_limit → sink
+```
+
+约束：
+
+- EQ 在 PipeWire 实时回调里逐样本执行；**不能分配、不能阻塞锁**
+- `bitperfect` 模式完全旁路 EQ/crossfeed/软件音量
+- native DSD 是独立路径，软件 EQ 不生效
+- UI 与 daemon 是两个进程，通过 IPC + `config.json` 同步
+
+已知问题：
+
+- `SAMPLE_RATE = 48_000` 写死。`fixed48` 默认模式没问题；`follow` 模式下 44.1/96/192 kHz 的流会让曲线整体偏移（例如 1 kHz band 在 96 kHz 流上实际约 2 kHz）。
+- 只有 peaking，AutoEQ 常见的 `LSC` / `HSC` / `LPQ` / `HPQ` 无法导入。
+- 预设切换会重建 biquad、清空状态，可能有轻微 click；拖动参数时也没有平滑。
+
+## 2. 定位与非目标
+
+### 2.1 「动态 EQ」的语义
+
+本方案 M1 中的动态 EQ 指**电平相关**的处理：某个频段超过阈值时自动衰减，低于阈值时（可选）提升。类似 TDR Nova、Pro-Q 的 Dynamic EQ。
+
+另外两项单独排期，不要和动态 band 混在一起：
+
+- **M2：响度补偿**——音量相关的等响曲线，放在音量链路，单独开关。
+- **M3：实时编辑**——高级模式 UI、曲线、拖动参数；这是交互层，不是动态处理本身。
+
+如果最终要做的是等响度补偿，不应该占用 M1 的动态 band 实现。
+
+### 2.2 专业层级
+
+| 层级 | 代表 | 本方案 |
+|---|---|---|
+| 消费级播放器 EQ | 固定 10 段、无 Q、无动态 | 超出 |
+| 进阶参数 EQ | Equalizer APO、Roon IIR、EasyEffects | **目标** |
+| 动态 EQ | TDR Nova、Pro-Q Dynamic | **基础功能目标**，无 look-ahead / 外部侧链 / 过采样 |
+| 母带级 | Pro-Q 4、Crave、Weiss | **不做** |
+
+「母带级」需要的能力：VST3/CLAP/AU 宿主、线性相位、M/S、多声道、过采样、look-ahead true-peak、自动化、工程文件。这些不在播放器范围内。
+
+## 3. 功能范围
+
+### 3.1 简单模式
+
+保留现有用法：
+
+- 底部栏 EQ 开关
+- 内置 preset + AutoEQ 导入
+- 10 段预设的快速选择
+- 不强迫普通用户接触 Q、动态参数
+
+### 3.2 高级模式
+
+高级模式放在 M3 新增的「均衡」页（`View::Eq`），与当前播放歌曲上下文对应；不放进设置页。M1/M2 通过配置文件和 `ctl` 使用，不依赖交互 UI。
+
+功能：
+
+- 16 段起步，数据模型上限 32 段
+- 每段可选类型：Peaking、LowShelf、HighShelf、LowPass、HighPass、BandPass、Notch、AllPass
+- 每段：频率、增益、Q、启用/旁路、solo
+- 每段可选动态参数：模式（cut/boost）、threshold、ratio、attack、release、range、detect Q
+- 实时总响应曲线 + 单段曲线；动态段显示 ±range 阴影（M3）
+- 数值输入 + 滑条优先；曲线拖动作为后续增强（M3）
+- 预设：新建、保存、重命名、删除、加载、A/B、undo、reset（M3）
+- 可选：把预设绑定到当前歌曲/专辑（默认关闭；未绑定回退全局；绑定数据放 `config.json`；M3）
+- AutoEQ / Equalizer APO 文本导入；APO 文本导出（M1 先做 CLI）
+- auto preamp：根据总响应自动留 headroom
+- 可选 L/R 独立 EQ（后期）
+- 参数平滑：拖动/切换预设不爆音
+
+### 3.3 明确不做
+
+- VST3 / CLAP / AU / LV2 插件宿主
+- M/S 处理、多声道、多轨侧链
+- 自动化包络、工程文件、离线渲染
+- look-ahead true-peak limiter、过采样动态处理
+- 线性相位 / FIR / 卷积房间校正（可作为后续独立项目）
+- 频谱分析仪、麦克风测量、EQ matching（可作为后续增强）
+- 母带级认证或「专业」营销声明
+
+## 4. 数据模型
+
+### 4.1 类型
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `kind` | 枚举 | `Peaking` | 8 种 RBJ 类型 |
+| `freq` | f32 | 1000 | Hz；设计时 clamp 到 10 Hz–0.49×fs |
+| `gain_db` | f32 | 0 | −24…+24 dB；LP/HP 忽略 |
+| `q` | f32 | 1.0 | 0.1…10；shelf/LP/HP 也使用 Q |
+| `enabled` | bool | true | 旧配置没有该字段时保持启用 |
+| `dynamic` | Option | None | 动态参数；None 表示静态段 |
+
+### 4.2 动态参数
+
+| 字段 | 类型 | 默认 | 范围 |
+|---|---|---|---|
+| `mode` | 枚举 | `Cut` | `Cut` / `Boost`（Boost 第二步） |
+| `threshold_db` | f32 | −24 | −60…0 dBFS |
+| `ratio` | f32 | 2.0 | 1…20 |
+| `attack_ms` | f32 | 5.0 | 0.5…200 ms |
+| `release_ms` | f32 | 100 | 5…2000 ms |
+| `range_db` | f32 | 12 | 0…24 dB，最大动态变化量 |
+| `detect_q` | Option<f32> | None | None 时用 `min(q, 1.0)` 或固定 1.0 |
+
+### 4.3 预设与配置
+
+| 结构 | 字段 | 说明 |
+|---|---|---|
+| `EqPreset` | `name`、`preamp_db`、`bands` | 现有结构，保持 |
+| `EqConfig` | `enabled`、`preset`、`saved`、`version` | 新增 `saved` 用户预设列表和 schema 版本 |
+| `EqProcessor` | 固定数组 `[BandState; MAX_BANDS]` | 回调内不分配 |
+
+兼容性：
+
+- 所有新字段用 serde default；旧 `config.json` 直接加载，旧 band 仍按 peaking、启用、无动态处理。
+- `MAX_BANDS` 从 10 提到 16（数据模型上限 32）。预设超过上限时导入报错，不静默截断。
+- `EqConfig.version` 用于未来迁移；当前写 1。
+
+## 5. DSP 设计
+
+### 5.1 静态段
+
+- 使用 RBJ cookbook 系数，采用 `biquad 0.6`（MIT/Apache）的 `Coefficients` + `DirectForm2Transposed`，删除 `eq.rs` 里手写的系数代码。
+- 系数用 f64 设计；状态默认 f32，高级模式可切换 f64（CPU 仍很低）。
+- 设计频率按**实际 stream rate**，不再用常量 48 kHz。
+- 频率 clamp 到 `10 Hz…0.49×fs`；44.1 kHz 下 20 kHz 的 shelf 会接近 Nyquist，UI 给出提示。
+- `magnitude_db` 保留，改为接收实际采样率；曲线和 auto preamp 共用。
+
+### 5.2 动态段
+
+动态部分不复用 RBJ 系数逐样本重算，而使用固定 TPT SVF + 可变增益的 bell：
+
+```text
+g  = tan(pi * f0 / fs)
+k  = 1 / Q
+a1 = 1 / (1 + g * (g + k))
+a2 = g * a1
+
+v3 = x - ic2
+v1 = a1 * ic1 + a2 * v3          // bandpass
+v2 = ic2 + g * v1
+ic1 = 2 * v1 - ic1
+ic2 = 2 * v2 - ic2
+
+y = x + (A - 1) * k * v1
+```
+
+`A = 10^(dyn_gain_db/20)`。在 f0 处 `k×bandpass` 峰值为 1，所以中心频率增益正好是 `A`。滤波器系数只由 f0/Q 决定，增益可以逐样本变化，稳定且无 zipper。
+
+每段处理：
+
+1. 检测：从 pre-EQ 的原始输入取一个 SVF bandpass（detect Q 可比 band Q 宽），左右声道取 `max(|L|, |R|)`，保持声像。
+2. 包络：1 ms 一阶低通，转 dB。
+3. 增益计算：soft-knee compressor 曲线；cut 时 `target = -min(reduction, range)`；boost 时用阈值以下的扩展曲线，`target = +min(...)`。
+4. attack/release：在 dB 域一阶平滑；cut 时目标更小算 attack，boost 时目标更大算 attack。
+5. 应用：静态 biquad 输出作为动态 bell 的输入，`y = x + (A-1)×k×bp`。
+
+设计选择：
+
+- **不做 look-ahead**：音乐回放不需要齿音级零攻击；避免延迟和整条链的延迟补偿。
+- **不做外部侧链**：播放器没有第二路输入。
+- **检测器从 pre-EQ 输入取**：所有 band 共用同一个输入样本，band 顺序和静态 EQ 不影响检测。
+- **动态段与静态段分离**：静态增益设 0 就只做动态；设 +3 dB 再叠 −6 dB 动态，中心总增益为 −3 dB。UI 分开显示。
+- **系数只在换频点/Q/类型时重算**；动态增益不重算系数。
+
+### 5.3 信号顺序
+
+```text
+ReplayGain（解码侧）→ ring → 静态 EQ → 动态 bell → crossfeed → 音量 → soft_limit
+```
+
+- `bitperfect` 仍完全旁路 EQ。
+- native DSD 仍旁路软件 EQ。
+- 动态检测器取 pre-EQ、post-ReplayGain 的信号，阈值在不同曲目间更一致。
+- 自动 preamp 计算总静态响应最大值；允许 boost 时把最大 boost 也算进去，再加 0.2–0.5 dB 余量；limiter 只作安全网。
+
+### 5.4 平滑与切换
+
+- 参数（log 频率、增益、Q）用 20–50 ms 一阶平滑；每 16 个样本重算一次系数，保留滤波器状态。
+- 预设切换：结构性变化（增删段/换类型）先做约 5 ms 淡出，替换后淡入；非结构性变化只更新目标参数。
+- 回调内不做 `Vec` 分配；`EqProcessor` 用固定数组保存每段状态。
+- 拖动曲线时通过 IPC 预览，松手/保存时落盘；预览可合并/去抖，避免每次移动都写 `config.json`。
+
+### 5.5 性能预期
+
+目标值，需在目标机器实测：
+
+- 16 段静态、立体声、192 kHz：< 2% 单核
+- 10 段动态、立体声、192 kHz：< 8% 单核
+- 32 段静态、192 kHz：仍应低于 5%
+- 若 `log10`/`powf` 成为热点，把动态增益计算降到每 8–16 样本一次并线性插值 `A`
+
+## 6. 线程与 IPC
+
+- `EqControl` 继续用 `AtomicBool` + `AtomicU64` 版本号 + `Mutex<EqPreset>`；音频回调只 `try_lock` + 拷贝标量，不分配。
+- 新增 `player.eq.get`：返回当前预设和已保存预设列表，供 UI 编辑。
+- 新增 `player.eq.set`：接收完整预设，`persist` 标志控制是否写 `config.json`；UI 预览用 `persist=false`，保存时 `persist=true`。
+- 保留 `player.eq`（开关）和 `player.eq.import`；旧 CLI 不变。
+- `Engine` 侧负责 serde 解析和写配置；音频线程只接收已经构造好的 `EqPreset`。
+- 写入失败（磁盘/权限）向 UI 返回错误，不静默丢参数。
+
+## 7. UI 设计
+
+本节属于 M3；M1/M2 只用配置文件和 CLI，不依赖此页面。
+
+### 7.1 页面
+
+建议新增 `View::Eq`（「均衡」）而不是继续堆在设置页：
+
+- 顶部：启用开关、预设选择、A/B、undo、reset、导入/导出
+- 中部：响应曲线画布
+- 下部：band 列表；每段可展开动态参数
+- 简单/高级切换：简单模式只显示预设和 10 段增益；高级模式显示类型、Q、动态
+
+如果不想增加顶栏 tab，也可以放在设置页的独立区块；但曲线编辑器需要较多垂直空间，独立页更合适。
+
+### 7.2 曲线
+
+- 横轴 log 20 Hz–20 kHz，纵轴 ±24 dB
+- 总曲线 + 每段曲线；动态段画 ±range 阴影
+- 曲线只在预设变化时重算，用 iced canvas cache；不要每帧对 32 段做三角函数
+- 44.1 kHz 下高于约 20 kHz 的段显示「接近 Nyquist」提示
+
+### 7.3 交互
+
+- 第一版：数值输入 + 滑条 + 添加/删除/启用/solo
+- 第二版：曲线拖动 band 手柄、滚轮调 Q、双击输入
+- 预设：保存为、重命名、删除、加载；A/B 快照；undo/redo 只存在 UI 内存
+- 导入：路径文本输入 + 导入按钮（不引入 GTK 文件选择器依赖）；CLI 仍可用 `ctl eq import`
+- 字体/尺寸走现有 `px()` 和 `typography.rs`；颜色走主题强调色
+
+### 7.4 状态同步
+
+- 打开均衡页时 `player.eq.get` 拉取一次
+- 预览修改调用 `player.eq.set(persist=false)`，本地保留草稿
+- 保存/离开页面时 `persist=true`
+- 外部 CLI 修改后，UI 下次轮询 `player_state` 或重新进入页面时刷新
+
+## 8. CLI
+
+CLI 是 M1 的配置入口，先于 UI。
+
+保留：
+
+- `ctl eq on|off`
+- `ctl eq import <file>`
+
+新增（建议）：
+
+- `ctl eq get`：输出当前预设 JSON
+- `ctl eq set <file>`：从 JSON 文件加载预设
+- `ctl eq band <n> <type> <freq> <gain> <q>`
+- `ctl eq dyn <n> <threshold> <ratio> <attack> <release> <range>`
+- `ctl eq preset list|save <name>|load <name>|delete <name>`
+- `ctl eq flat`
+- `ctl eq export <file>`：导出 APO 文本
+
+## 9. 预设与互操作
+
+- 预设 JSON 带 `version`；未来字段变化时迁移，不直接破坏旧配置。
+- AutoEQ / Equalizer APO 文本导入：
+  - 支持 `PK` / `PEAKING` / `LSC` / `HSC` / `LPQ` / `HPQ`
+  - `OFF` 跳过
+  - 未知类型报错并指出行号
+  - `Preamp:` 保留；auto preamp 取更保守的值
+- APO 文本导出：每段一行 `Filter n: ON <TYPE> Fc ... Hz Gain ... dB Q ...`
+- EasyEffects 预设 JSON 导入作为可选后续（本机已安装 EasyEffects，可做兼容测试）
+- 不支持 Roon 私有格式、VST preset
+
+## 10. 里程碑与分阶段实施
+
+每一步单独提交，代码与文档分开；每步都保持可编译、可测试、可回滚。
+
+### M1：电平相关动态 EQ（核心）
+
+M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与数据模型稳定。
+
+| 步骤 | 内容 | 验收 |
+|---|---|---|
+| 0 | **采样率修复**：`EqProcessor` 记录实际 stream rate；`set_preset`、`auto_preamp`、`magnitude_db` 都按它设计；流率变化时重算并重置状态 | 44.1/48/96/192 kHz 单测；`follow` 模式曲线正确 |
+| 1 | **完整滤波类型**：引入 `biquad`（或补 RBJ 公式）；加 `kind`；AutoEQ 支持 LSC/HSC/LPQ/HPQ；测试各类型响应 | 单元测试；旧配置兼容 |
+| 2 | **数据模型与 IPC/CLI**：`EqBand`/`DynamicParams`/`EqConfig.saved`/`version`；`player.eq.get/set`；CLI `get/set/band/dyn/preset`；持久化 | 序列化往返；旧 config 加载；IPC 测试 |
+| 3 | **动态 cut + boost**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
+| 4 | **文档与许可证**：README、PROGRESS、AGENTS、THIRD_PARTY_NOTICES；记录目标/非目标/限制 | 文档审阅 |
+
+### M2：响度补偿
+
+- 音量相关的等响曲线补偿，放在音量链路，单独开关。
+- 与 M1 的动态 band 解耦，不改变动态 EQ 的语义。
+- 具体曲线、目标、是否按音量档位平滑，在 M2 开始时单独定稿。
+
+### M3：实时编辑
+
+- 新建 `View::Eq` 页，与当前播放歌曲上下文对应。
+- 曲线、band 列表、数值/拖动、预设保存/加载、A/B、undo。
+- per-track / per-album 绑定是可选功能：默认关闭，未绑定回退全局；绑定数据放 `config.json`，查找顺序 track → album → global，只有显式绑定才存储。
+- 首版只做立体声联动；L/R 独立不在 M3 首版，放到后续。
+
+### 后续
+
+- relative 检测、L/R 独立、EasyEffects 导入、线性相位/卷积房间校正等。
+
+建议提交信息（示例，不要求逐字）：
+
+- `eq: design filters at the stream sample rate`
+- `eq: add the full RBJ filter set`
+- `eq: expose preset editing over IPC`
+- `eq: add level-dependent dynamic bands`
+- `eq: add dynamic boost and range`
+- `ui: add the EQ page`（M3）
+- `docs: document the EQ plan and its limits`
+
+## 11. 质量门禁
+
+| 指标 | 目标 | 验证 |
+|---|---|---|
+| 关闭 EQ / 旁路 | bit-exact | null test |
+| 平坦预设残余 | < −120 dBFS | 离线渲染 + 差值 |
+| 幅频响应误差 | 设计 < 0.01 dB；实测 ≤ 0.1 dB | 解析计算 + SoX 扫频/FFT |
+| 类型正确性 | Peaking 中心增益、shelf 平台、LP/HP −3 dB 点、Notch 深度 | 单测 |
+| 采样率 | 44.1/48/88.2/96/176.4/192 kHz 均按实际流率设计 | 单测 |
+| 动态增益量 | 与设定 ratio/range 一致，误差 ≤ 0.5 dB | 单音突发 |
+| attack/release | 时间常数与设定一致，误差 ≤ 20% | 包络测量 |
+| 频段选择性 | 相邻频段强信号不误触发 | 双音测试 |
+| 立体声联动 | 单侧大信号时两侧等量衰减 | 单测 |
+| 爆音 | 预设切换/参数拖动无可闻 click | 5 ms 淡入淡出 + 听感 |
+| 实时安全 | 回调内无分配、无阻塞锁、无 panic | 代码审查 + 长跑 |
+| 稳定性 | 连续 1 小时无 NaN/denormal/漂移 | 长跑测试 |
+| CPU | 16 段静态 @192k < 2%；10 段动态 < 8% | `pw-top` / 计时测试 |
+| 解析健壮性 | 任意 AutoEQ 文本不 panic、band 数有上限 | fuzz 或属性测试 |
+
+## 12. 验证方法
+
+- **单元测试**：每种滤波器在多个采样率下的解析响应；AutoEQ 解析；动态包络阶跃响应；限幅/NaN。
+- **离线端到端**：测试里用 EQ 处理一段 WAV（仅测试用途），SoX 生成 log sweep 或白噪声，`ffmpeg astats` / SoX `stats` / 自写 FFT 对比目标曲线；误差超出 ±0.1 dB 失败。
+- **Null test**：关闭 EQ 与平坦预设分别与原始信号比较；关闭应逐位相同，平坦应低于 −120 dBFS。
+- **互操作**：用真实 AutoEQ 文件（本机 `Leteciel_MIRA_*.txt`，不提交）做导入回归；EasyEffects 预设等后续支持时再测。
+- **实机**：隔离 daemon + 真实 DAC，检查播放、seek、切预设、拖动参数、CPU、无爆音；用户做听感确认。
+- **长跑**：至少 1 小时连续播放，观察 CPU/内存/NaN。
+
+## 13. 风险与边界
+
+- **UI 工作量大于 DSP**：曲线编辑、band 列表、预设管理、A/B/undo 是主要成本；不要低估 iced canvas 的交互实现。
+- **系数平滑**：直接每样本改 RBJ 系数会不稳定；必须用参数平滑 + 控制率重算，或对动态段用固定 SVF。
+- **预设切换 click**：结构性变化需要淡出/淡入；非结构性变化保留状态。
+- **44.1 kHz 的 Nyquist**：20 kHz shelf 接近边界；clamp + UI 提示，不承诺 20 kHz 以上精度。
+- **动态阈值依赖节目电平**：绝对 dBFS 阈值在不同曲目间不一致；先做绝对模式，必要时再加 relative。
+- **动态 boost 的 headroom**：boost 会推高电平；auto preamp 必须把最大 boost 计入，limiter 只作安全网。
+- **CPU**：动态段的 `log10`/`powf` 在 192 kHz 可能成为热点；必要时降控制率。
+- **延迟**：IIR 无算法延迟，但有最小相位群延迟；不做 look-ahead，动态 attack 下限约 0.5–1 ms。
+- **许可证**：`biquad` / `deesser` 是 MIT/Apache；`autoeq-iir`、`autoeq-core`、`surge-biquad`、`eqtui`、`rockbox-dsp` 是 GPL，不引入。移植 `deesser` 代码时保留版权并写入 `THIRD_PARTY_NOTICES.md`。
+- **不要过度承诺「专业」**：用可测量的门禁说话，避免「母带级」表述。
+
+## 14. 依赖与许可证
+
+| 依赖 | 许可证 | 用途 | 决策 |
+|---|---|---|---|
+| `biquad 0.6` | MIT/Apache-2.0 | 静态 RBJ 系数 + TDF2 | 引入；只新增 `num-traits`（已在树里） |
+| `deesser 0.1` | MIT/Apache-2.0 | 动态 EQ 算法参考（单段 cut） | 参考/移植，不作为运行时依赖 |
+| `math-iir-fir 0.5` | ISC | 响应计算/格式导出的测试 oracle | 可选 dev-dependency，不进入二进制 |
+| `rust-motion-audio-dsp 1.1` | MIT/Apache-2.0 | 完整 PEQ/动态参考 | 太新，仅参考 |
+| `autoeq-iir` / `autoeq-core` | GPL-3.0-or-later | AutoEQ 解析/优化 | **排除** |
+| `surge-biquad` / `eqtui` / `rockbox-dsp` | GPL | — | **排除** |
+| `fundsp` | MIT/Apache-2.0 | 图式 DSP | 不引入 |
+
+引入 `biquad` 或移植 `deesser` 代码后，更新 `THIRD_PARTY_NOTICES.md` 和 `AGENTS.md` 的许可证段落。
+
+## 15. 模块边界：是否拆成独立 crate
+
+**当前决定：不拆独立 crate，但把 EQ 做成「crate-ready module」。**
+
+理由：
+
+- 目前只有播放器回调一个消费者；本地自用优先，先不为假想的复用付版本、文档和 API 冻结成本。
+- 动态 EQ、UI、预设格式都还在演进；过早定义公共 crate API 会限制后续调整。
+- 独立 crate 的收益（独立版本、独立测试、被别的项目依赖）只有在第二个消费者出现时才兑现。
+- 不拆 crate 也能复用和测试：`decode/` 已经是模块级复用，`fuzz/` 也能直接覆盖 core 里的解析器。
+
+但模块边界要提前守住，避免以后拆的时候大改：
+
+- `eq/` 不依赖 `player`、`engine`、`config`、PipeWire 或 UI；只依赖标准库、`serde` 和已引入的 `biquad`。
+- 对外 API 保持小：`EqPreset` / `EqBand` / `FilterKind` / `DynamicParams` + `EqProcessor`（`set_preset`、`set_sample_rate`、`process`、`reset`）。
+- `EqConfig` 留在 core，包住 `EqPreset`；`EqControl` 这种原子量/锁适配也留在 core（或 `eq/control.rs`），不进入纯 DSP 模块。
+- 离线渲染/块处理接口只用于测试和将来的复用，不进入实时回调路径。
+
+满足以下任一条件时再拆成 `crates/v1vid-eq`：
+
+1. 出现第二个消费者：独立 EQ CLI、PipeWire filter、另一个项目或测量工具。
+2. DSP 规模明显增长（约 1500 行以上），或加入 FIR/卷积/可选后端，继续放在 core 会拖慢编译和测试。
+3. 需要独立版本节奏或发布到 crates.io。
+
+拆的时候只做机械移动：`crates/v1vid-core/src/eq/` → `crates/v1vid-eq/src/`，core 依赖并 re-export；播放器 API 不变，许可证仍是 MIT，`deesser` 的归属声明跟着模块走。
+
+## 16. 开放问题
+
+已确认：动态 EQ 先做电平相关；M1 直接 cut + boost；M3 新建 `View::Eq` 页；先 16 段（模型上限 32）；暂不拆独立 crate；per-track / per-album 绑定是可选功能，默认关闭、不强制存储，绑定数据放 `config.json`；L/R 独立放 M3 之后；静态滤波器引入 `biquad 0.6`；EasyEffects 导入放 M3 之后。
+
+仍待定：
+
+1. M2 响度补偿的等响曲线、目标音量映射和开关位置：M2 开始时单独定稿，不影响 M1。
+
+## 17. Definition of Done
+
+- 旧 `config.json` 无损加载；旧 preset/AutoEQ 文件仍可用。
+- 高级模式可编辑 16 段（模型上限 32），支持全部 RBJ 类型。
+- per-track / per-album 绑定是可选功能：默认关闭、不写绑定数据；开启后绑定数据存 `config.json`，未绑定回退全局。
+- 每段可启用/旁路/solo；动态 cut + boost 可用，参数范围受校验。
+- 曲线与实际响应一致；预设保存/加载/删除/A-B/undo 可用。
+- `follow` 模式在任何支持的采样率下曲线正确。
+- 关闭 EQ bit-exact；平坦预设残余 < −120 dBFS。
+- 回调内无分配、无阻塞锁；1 小时长跑稳定。
+- 16 段静态 @192k CPU < 2%；10 段动态 < 8%（目标值，实测记录）。
+- 文档更新：README、PROGRESS、AGENTS、THIRD_PARTY_NOTICES（如有新依赖/移植代码）。
+- 用户完成实机听感确认。
+
+## 18. 变更记录
+
+| 日期 | 内容 |
+|---|---|
+| 2026-11-27 | 创建计划：高级模式、动态 EQ、数据模型、DSP 方案、分阶段与质量门禁；确认 M1 电平相关动态 EQ（cut + boost）、M2 响度补偿、M3 实时编辑/`View::Eq`；先 16 段（模型 32）；per-track/per-album 绑定可选、默认关闭；暂不拆独立 crate；未写代码 |
+| 2026-11-27 | 确认静态滤波器引入 `biquad 0.6`、L/R 独立放 M3 之后、EasyEffects 导入放 M3 之后；M1 范围确定；未写代码 |
+| 2026-11-27 | per-track / per-album 绑定存储定为 `config.json`（track → album → global）；仅 M2 响度补偿设计待定；提交计划文档 |

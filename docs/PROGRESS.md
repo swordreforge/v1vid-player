@@ -490,7 +490,7 @@ cargo build
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：R128 LRA/True Peak；EQ 逐段编辑/preset 选择器；DSD→PCM 最终重采样可换 rubato
+2. 音质：R128 LRA/True Peak；EQ 高级模式/动态 EQ（方案见 `docs/eq-plan.md`）；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：歌单重命名/拖动排序、FTS5/拼音搜索、增量扫描；AAC seek/gapless 回归
 4. 输出：per-app pinned、断线自动续播策略（当前只切回设备）、native DSD 输出切换
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
