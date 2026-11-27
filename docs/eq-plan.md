@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：进行中（M1 步骤 0–1 已完成；其余未实现）
+- 状态：进行中（M1 步骤 0–2 已完成；其余未实现）
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -29,6 +29,7 @@
 |---|---|---|---|
 | 2026-11-27 | M1 步骤 0 | EQ 系数按实际 stream rate 设计；rate 变化重建；`auto_preamp`/`magnitude_db` 同率；44.1/48/96/192 kHz 单测 | `29d9d70` |
 | 2026-11-27 | M1 步骤 1 | 引入 `biquad 0.6`；`FilterKind` 八种 RBJ 类型；AutoEQ LSC/HSC/LPQ/HPQ；旧配置默认 peaking；各类型响应测试 | `44d1075` |
+| 2026-11-27 | M1 步骤 2 | `EqBand.dynamic` 占位；`EqConfig.saved/version`；`MAX_BANDS=16`（模型 32）；`player.eq.get/set` 与 preset 增删改查；`ctl eq get/set/band/dyn/preset/flat`；IPC 边界校验 | `0055421` |
 
 ## 0. 结论
 
@@ -335,7 +336,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 |---|---|---|
 | 0 | **采样率修复（已完成 `29d9d70`）**：`EqProcessor` 记录实际 stream rate；`set_preset`、`auto_preamp`、`magnitude_db` 都按它设计；流率变化时重算并重置状态 | 44.1/48/96/192 kHz 单测；`follow` 模式曲线正确 |
 | 1 | **完整滤波类型（已完成 `44d1075`）**：引入 `biquad`（或补 RBJ 公式）；加 `kind`；AutoEQ 支持 LSC/HSC/LPQ/HPQ；测试各类型响应 | 单元测试；旧配置兼容 |
-| 2 | **数据模型与 IPC/CLI**：`EqBand`/`DynamicParams`/`EqConfig.saved`/`version`；`player.eq.get/set`；CLI `get/set/band/dyn/preset`；持久化 | 序列化往返；旧 config 加载；IPC 测试 |
+| 2 | **数据模型与 IPC/CLI（已完成 `0055421`）**：`EqBand`/`DynamicParams`/`EqConfig.saved`/`version`；`player.eq.get/set`；CLI `get/set/band/dyn/preset`；持久化 | 序列化往返；旧 config 加载；IPC 测试 |
 | 3 | **动态 cut + boost**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
 | 4 | **文档与许可证**：README、PROGRESS、AGENTS、THIRD_PARTY_NOTICES；记录目标/非目标/限制 | 文档审阅 |
 
@@ -478,3 +479,4 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 2026-11-27 | per-track / per-album 绑定存储定为 `config.json`（track → album → global）；仅 M2 响度补偿设计待定；提交计划文档 |
 | 2026-11-27 | M1 步骤 0 完成：EQ 按实际 stream rate 设计，rate 变化重建；`auto_preamp`/`magnitude_db` 同率；44.1/48/96/192 kHz 单测；core 120 测试 |
 | 2026-11-27 | M1 步骤 1 完成：引入 `biquad 0.6`，`FilterKind` 八类型，AutoEQ LSC/HSC/LPQ/HPQ，旧配置默认 peaking，各类型响应测试；core 124 测试 |
+| 2026-11-27 | M1 步骤 2 完成：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |

@@ -137,7 +137,12 @@ v1vid ctl crossfade 3000
 v1vid ctl dsd auto        # auto / pcm / native
 v1vid ctl quality follow  # fixed48 / follow / bitperfect (no arg: show)
 v1vid ctl eq on           # on / off
+v1vid ctl eq get          # current preset + saved presets
 v1vid ctl eq import /path/to/ParametricEQ.txt
+v1vid ctl eq band 1 low_shelf 120 3.5 0.7
+v1vid ctl eq dyn 1 -30 3 5 120 8 cut   # band, threshold, ratio, attack, release, range, cut/boost
+v1vid ctl eq preset save my-room
+v1vid ctl eq preset list   # load <name> / delete <name>
 v1vid ctl crossfeed off|weak|strong
 v1vid ctl replaygain track # off / track / album
 v1vid ctl replaygain target -18
@@ -245,12 +250,13 @@ State and config:
 - Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
   differs) → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
-- 10-band parametric EQ on the PCM path: RBJ biquads (peaking, low/high shelf,
+- 16-band parametric EQ on the PCM path: RBJ biquads (peaking, low/high shelf,
   LP/HP/BP/notch/all-pass) designed at the connected stream rate (so `follow` keeps
   the curve at 44.1/96/192 kHz), preamp, and a -1 dBFS soft limiter. AutoEQ
   `ParametricEQ.txt` files can be imported with `ctl eq import`, including PK/LSC/HSC/
-  LPQ/HPQ lines; the built-in preset is `Leteciel MIRA (JM-1)`. Native DSD bypasses
-  software EQ (the hardware filter still applies).
+  LPQ/HPQ lines; the built-in preset is `Leteciel MIRA (JM-1)`. Named presets and
+  per-band edits are stored in `config.json` and can be driven from `ctl eq`. Native
+  DSD bypasses software EQ (the hardware filter still applies).
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on
   the PCM path before the ring; peak-aware gain prevents positive-gain clipping.
   Modes: `off`, `track`, `album`; native DSD bypasses it.
@@ -403,8 +409,9 @@ State and config:
   Album LUFS merges per-track 400ms blocks, so windows crossing track boundaries are
   approximated. Native DSD bypasses ReplayGain. Analysis is CPU-heavy and currently
   scans one file at a time.
-- EQ is PCM-only: native DSD bypasses it. The UI only toggles the preset; per-band
-  editing and a preset picker are not implemented yet, so use `ctl eq import` for now.
+- EQ is PCM-only: native DSD bypasses it. The UI still only toggles the preset;
+  per-band editing and a preset picker are CLI-only for now
+  (`ctl eq band/dyn/preset`).
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
   exclusive: no PCM mixing, no crossfade, and software volume is not applied. The UI
   exposes a separate DSD hardware-volume slider backed by the card's ALSA `PCM`/`Master`
