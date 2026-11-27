@@ -392,7 +392,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：156 个测试通过（另有 1 个 `#[ignore]` 的 192 kHz CPU 基准）
+- `cargo test -p v1vid-core`：156 个测试通过（另有 2 个 `#[ignore]`：192 kHz CPU 基准、手动响度文件测量）
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -445,6 +445,7 @@ cargo build
 - 动态 EQ 实测：隔离守护进程里 `eq flat` + 第 1 段 `dyn -24 3 10 150 10 boost` + `eq on` 连续播放 5 s 无 panic/NaN/断流，位置正常前进；release 基准 16 段静态 192 kHz 0.85% 单核、16 段中 10 段动态 2.87% 单核（34.8× 实时）
 - 提前切歌修复：`告白气球`（FLAC，STREAMINFO 多报 1632 帧）在旧逻辑下解码到文件尾时 Symphonia 返回 `UnexpectedEof`，错误分支 `queue.next` + `begin()` 清空约 26 s 已解码缓冲，3:08 就切到下一轨。现在 `UnexpectedEof` 视为正常结束，buffer 按实际采样率限制为 3 s；seek 到 212 s 后 loop all 在 215.0 s 切到 `床边故事`，loop off 在 215.146 s 停止，日志不再出现 `play ...: packet: unexpected end of file`
 - 响度补偿实测：隔离守护进程里 `ctl loudness on`、`amount 0.5`、音量 0.1 播放 3 s，位置正常前进、无 panic/NaN；`config.json` 写入 `equal_loudness`，重启后保留 `amount`；`bitperfect` 下状态显示 `bitperfect: true`，响度链路旁路；`ctl loudness amount 1.5` 被拒绝
+- 响度补偿量化（`Punishing Gray Raven Vol.1/1-11 Final Creation.flac` 前 60 s，48 kHz，实际 `EqualLoudness`）：音量 0.4 → 宽带 +2.11 dB，31.5 Hz +3.06、63 Hz +2.73、125 Hz +2.35、1 kHz +0.35、12 kHz +0.69；音量 0.2 → 宽带 +3.84 dB、31.5 Hz +5.40；音量 0.1 → 宽带 +5.66 dB、31.5 Hz +7.78。手动复现：`V1VID_LOUDNESS_SAMPLE=<file> V1VID_LOUDNESS_VOLUME=0.4 cargo test --release -p v1vid-core loudness_compensation_on_file -- --ignored --nocapture`
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
