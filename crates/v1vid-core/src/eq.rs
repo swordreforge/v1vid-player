@@ -174,6 +174,22 @@ impl EqBand {
             dynamic: None,
         }
     }
+
+    /// Magnitude of this band alone, in dB. Disabled bands return 0 so the
+    /// editor can draw a selected band without special-casing bypass.
+    pub fn response_db(&self, freq: f32, sample_rate: f32) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
+        Biquad::design(
+            self.kind,
+            sample_rate.max(1.0),
+            self.freq,
+            self.gain_db,
+            self.q,
+        )
+        .magnitude_db(freq, sample_rate.max(1.0))
+    }
 }
 
 fn default_freq() -> f32 {
@@ -337,15 +353,7 @@ impl EqPreset {
     /// so is dynamic gain: it depends on program level, so the editor draws
     /// its range around the static curve instead.
     pub fn response_db(&self, freq: f32, sample_rate: f32) -> f32 {
-        let sample_rate = sample_rate.max(1.0);
-        self.bands
-            .iter()
-            .filter(|band| band.enabled)
-            .map(|band| {
-                Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
-                    .magnitude_db(freq, sample_rate)
-            })
-            .sum()
+        EqResponse::new(self, sample_rate).response_db(freq)
     }
 
     /// Maximum boost across 20 Hz–20 kHz, evaluated with the same sample rate
@@ -362,10 +370,11 @@ impl EqPreset {
             return 0.0;
         }
 
+        let response = EqResponse::new(self, sample_rate);
         let mut max_gain = 0.0f32;
         for step in 0..=300 {
             let freq = 20.0 * (max_freq / 20.0).powf(step as f32 / 300.0);
-            let mut gain = self.response_db(freq, sample_rate);
+            let mut gain = response.response_db(freq);
             for band in &self.bands {
                 if !band.enabled {
                     continue;
@@ -433,6 +442,61 @@ impl EqPreset {
         }
 
         Ok(())
+    }
+}
+
+/// Precomputed static response of a preset.
+///
+/// Coefficients depend only on the band parameters, not on the evaluation
+/// frequency. The editor draws a few hundred points per redraw, so designing
+/// each band once and only evaluating the magnitude avoids thousands of
+/// trigonometric calls while zooming or dragging.
+pub struct EqResponse {
+    filters: [Biquad; MAX_MODEL_BANDS],
+    count: usize,
+    sample_rate: f32,
+}
+
+impl EqResponse {
+    /// Designs every enabled band once. Disabled bands become identity.
+    pub fn new(preset: &EqPreset, sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let mut filters = [Biquad::identity(); MAX_MODEL_BANDS];
+        let count = preset.bands.len().min(MAX_MODEL_BANDS);
+        for (index, band) in preset.bands.iter().take(count).enumerate() {
+            filters[index] = if band.enabled {
+                Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q)
+            } else {
+                Biquad::identity()
+            };
+        }
+        Self {
+            filters,
+            count,
+            sample_rate,
+        }
+    }
+
+    /// One band's response, for the editor's selected-band curve.
+    pub fn band(band: &EqBand, sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let mut filters = [Biquad::identity(); MAX_MODEL_BANDS];
+        if band.enabled {
+            filters[0] = Biquad::design(band.kind, sample_rate, band.freq, band.gain_db, band.q);
+        }
+        Self {
+            filters,
+            count: 1,
+            sample_rate,
+        }
+    }
+
+    /// Magnitude of the precomputed chain at `freq`, in dB.
+    pub fn response_db(&self, freq: f32) -> f32 {
+        self.filters[..self.count]
+            .iter()
+            .map(|filter| filter.magnitude_db(freq, self.sample_rate))
+            .sum()
     }
 }
 
@@ -634,7 +698,7 @@ impl Biquad {
         self.state.run(sample)
     }
 
-    fn magnitude_db(&self, freq: f32, sample_rate: f32) -> f32 {
+    pub(crate) fn magnitude_db(&self, freq: f32, sample_rate: f32) -> f32 {
         let w = 2.0 * PI * freq / sample_rate.max(1.0);
         let (sin1, cos1) = (w.sin(), w.cos());
         let (sin2, cos2) = (2.0 * w).sin_cos();
@@ -1588,6 +1652,37 @@ mod tests {
                 "{freq} Hz: {measured} vs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn response_snapshot_matches_the_preset() {
+        let rate = 48_000.0;
+        let mut preset = EqPreset::flat();
+        preset.bands = vec![
+            EqBand::peaking(80.0, 5.0, 0.8),
+            EqBand::peaking(1_000.0, -4.0, 1.2),
+        ];
+        let response = EqResponse::new(&preset, rate);
+        for freq in [20.0, 80.0, 500.0, 1_000.0, 10_000.0] {
+            assert!((response.response_db(freq) - preset.response_db(freq, rate)).abs() < 0.01);
+        }
+
+        let band = EqResponse::band(&preset.bands[0], rate);
+        for freq in [50.0, 80.0, 200.0] {
+            assert!(
+                (band.response_db(freq) - preset.bands[0].response_db(freq, rate)).abs() < 0.01
+            );
+        }
+    }
+
+    #[test]
+    fn band_response_is_zero_when_disabled() {
+        let rate = DEFAULT_SAMPLE_RATE;
+        let mut band = EqBand::peaking(1_000.0, 6.0, 1.0);
+        assert!((band.response_db(1_000.0, rate) - 6.0).abs() < 0.05);
+
+        band.enabled = false;
+        assert_eq!(band.response_db(1_000.0, rate), 0.0);
     }
 
     #[test]

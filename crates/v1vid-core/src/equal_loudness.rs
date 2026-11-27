@@ -199,6 +199,38 @@ impl EqualLoudness {
         (low.max(0.0), high.max(0.0))
     }
 
+    /// Magnitude of the two shelves at `freq` for the given settings, in dB.
+    /// The editor draws this as the compensation the player is applying;
+    /// `enabled = false` or unity volume returns 0.
+    pub fn response_db(
+        config: EqualLoudnessConfig,
+        volume: f32,
+        freq: f32,
+        sample_rate: f32,
+    ) -> f32 {
+        let config = config.sanitized();
+        let (low, high) = Self::targets(config.enabled, config.amount, volume);
+        if low.abs() < 1e-4 && high.abs() < 1e-4 {
+            return 0.0;
+        }
+
+        let rate = if sample_rate.is_finite() {
+            sample_rate.clamp(1_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        Biquad::design(FilterKind::LowShelf, rate, LOW_SHELF_HZ, low, LOW_SHELF_Q)
+            .magnitude_db(freq, rate)
+            + Biquad::design(
+                FilterKind::HighShelf,
+                rate,
+                HIGH_SHELF_HZ,
+                high,
+                HIGH_SHELF_Q,
+            )
+            .magnitude_db(freq, rate)
+    }
+
     /// Updates the target from the current settings. Safe to call every
     /// callback: coefficient work only happens when the smoothed gain moves.
     pub fn configure(&mut self, enabled: bool, amount: f32, sample_rate: f32, volume: f32) {
@@ -308,46 +340,72 @@ impl EqualLoudness {
     }
 }
 
+// ISO 226:2003, Table 1. The table and contour evaluator live outside the
+// audio callback; the editor uses the normalized 60-vs-80 phon difference as a
+// reference line, and the tests use the table to check the shelf slopes.
+const ISO_FREQ: [f32; 29] = [
+    20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0,
+    500.0, 630.0, 800.0, 1_000.0, 1_250.0, 1_600.0, 2_000.0, 2_500.0, 3_150.0, 4_000.0, 5_000.0,
+    6_300.0, 8_000.0, 10_000.0, 12_500.0,
+];
+const ISO_ALPHA: [f32; 29] = [
+    0.532, 0.506, 0.480, 0.455, 0.432, 0.409, 0.387, 0.367, 0.349, 0.330, 0.315, 0.301, 0.288,
+    0.276, 0.267, 0.259, 0.253, 0.250, 0.246, 0.244, 0.243, 0.243, 0.243, 0.242, 0.242, 0.245,
+    0.254, 0.271, 0.301,
+];
+const ISO_LU: [f32; 29] = [
+    -31.6, -27.2, -23.0, -19.1, -15.9, -13.0, -10.3, -8.1, -6.2, -4.5, -3.1, -2.0, -1.1, -0.4, 0.0,
+    0.3, 0.5, 0.0, -2.7, -4.1, -1.0, 1.7, 2.5, 1.2, -2.1, -7.1, -11.2, -10.7, -3.1,
+];
+const ISO_TF: [f32; 29] = [
+    78.5, 68.7, 59.5, 51.1, 44.0, 37.5, 31.5, 26.5, 22.1, 17.9, 14.4, 11.4, 8.6, 6.2, 4.4, 3.0,
+    2.2, 2.4, 3.5, 1.7, -1.3, -4.2, -6.0, -5.4, -1.5, 6.0, 12.6, 13.9, 12.3,
+];
+
+fn iso_spl(index: usize, phon: f32) -> f32 {
+    let alpha = ISO_ALPHA[index];
+    let lu = ISO_LU[index];
+    let tf = ISO_TF[index];
+    let a = 4.47e-3 * (10f32.powf(0.025 * phon) - 1.15)
+        + (0.4 * 10f32.powf((tf + lu) / 10.0 - 9.0)).powf(alpha);
+    (10.0 / alpha) * a.log10() - lu + 94.0
+}
+
+/// Contour relative to 1 kHz, which by definition has SPL == phon.
+fn iso_relative(index: usize, phon: f32) -> f32 {
+    iso_spl(index, phon) - phon
+}
+/// ISO 226:2003 contour difference between 60 and 80 phon, normalized at
+/// 1 kHz. This is the shape the loudness compensation targets: about +10.5 dB
+/// at 20 Hz, 0 dB at 1 kHz and +3.2 dB at 12.5 kHz. It is a reference shape,
+/// not an EQ target; frequencies outside the table clamp to its endpoints.
+pub fn iso_contour_difference_db(freq: f32) -> f32 {
+    let freq = if freq.is_finite() {
+        freq.clamp(ISO_FREQ[0], ISO_FREQ[ISO_FREQ.len() - 1])
+    } else {
+        1_000.0
+    };
+
+    let mut index = 0;
+    while index + 1 < ISO_FREQ.len() && ISO_FREQ[index + 1] < freq {
+        index += 1;
+    }
+    if index + 1 >= ISO_FREQ.len() {
+        return iso_relative(index, 60.0) - iso_relative(index, 80.0);
+    }
+
+    let low_freq = ISO_FREQ[index];
+    let high_freq = ISO_FREQ[index + 1];
+    let low = iso_relative(index, 60.0) - iso_relative(index, 80.0);
+    let high = iso_relative(index + 1, 60.0) - iso_relative(index + 1, 80.0);
+    let t = ((freq / low_freq).ln() / (high_freq / low_freq).ln()).clamp(0.0, 1.0);
+    low + (high - low) * t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f32::consts::PI;
-
-    // ISO 226:2003, Table 1. Kept here (rather than in the production path)
-    // so the constants above can be checked against the standard without
-    // carrying a contour evaluator into the audio callback.
-    const ISO_FREQ: [f32; 29] = [
-        20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0,
-        500.0, 630.0, 800.0, 1_000.0, 1_250.0, 1_600.0, 2_000.0, 2_500.0, 3_150.0, 4_000.0,
-        5_000.0, 6_300.0, 8_000.0, 10_000.0, 12_500.0,
-    ];
-    const ISO_ALPHA: [f32; 29] = [
-        0.532, 0.506, 0.480, 0.455, 0.432, 0.409, 0.387, 0.367, 0.349, 0.330, 0.315, 0.301, 0.288,
-        0.276, 0.267, 0.259, 0.253, 0.250, 0.246, 0.244, 0.243, 0.243, 0.243, 0.242, 0.242, 0.245,
-        0.254, 0.271, 0.301,
-    ];
-    const ISO_LU: [f32; 29] = [
-        -31.6, -27.2, -23.0, -19.1, -15.9, -13.0, -10.3, -8.1, -6.2, -4.5, -3.1, -2.0, -1.1, -0.4,
-        0.0, 0.3, 0.5, 0.0, -2.7, -4.1, -1.0, 1.7, 2.5, 1.2, -2.1, -7.1, -11.2, -10.7, -3.1,
-    ];
-    const ISO_TF: [f32; 29] = [
-        78.5, 68.7, 59.5, 51.1, 44.0, 37.5, 31.5, 26.5, 22.1, 17.9, 14.4, 11.4, 8.6, 6.2, 4.4, 3.0,
-        2.2, 2.4, 3.5, 1.7, -1.3, -4.2, -6.0, -5.4, -1.5, 6.0, 12.6, 13.9, 12.3,
-    ];
-
-    fn iso_spl(index: usize, phon: f32) -> f32 {
-        let alpha = ISO_ALPHA[index];
-        let lu = ISO_LU[index];
-        let tf = ISO_TF[index];
-        let a = 4.47e-3 * (10f32.powf(0.025 * phon) - 1.15)
-            + (0.4 * 10f32.powf((tf + lu) / 10.0 - 9.0)).powf(alpha);
-        (10.0 / alpha) * a.log10() - lu + 94.0
-    }
-
-    /// Contour relative to 1 kHz, which by definition has SPL == phon.
-    fn iso_relative(index: usize, phon: f32) -> f32 {
-        iso_spl(index, phon) - phon
-    }
 
     fn measured_gain_db(freq: f32, volume: f32, rate: f32) -> f32 {
         let mut processor = EqualLoudness::default();
@@ -382,6 +440,40 @@ mod tests {
                 "1 kHz at {phon} phon"
             );
         }
+    }
+
+    #[test]
+    fn iso_contour_difference_matches_the_reference_shape() {
+        assert!(iso_contour_difference_db(1_000.0).abs() < 0.01);
+        let low = iso_contour_difference_db(20.0);
+        let high = iso_contour_difference_db(12_500.0);
+        assert!((low - 10.52).abs() < 0.05, "20 Hz {low}");
+        assert!((high - 3.22).abs() < 0.05, "12.5 kHz {high}");
+        assert!((iso_contour_difference_db(5.0) - low).abs() < 0.01);
+        assert!((iso_contour_difference_db(30_000.0) - high).abs() < 0.01);
+        assert!(iso_contour_difference_db(25.0) < low);
+    }
+
+    #[test]
+    fn compensation_response_matches_the_shelves() {
+        let config = EqualLoudnessConfig {
+            enabled: true,
+            amount: 1.0,
+        };
+        assert!(EqualLoudness::response_db(config, 1.0, 1_000.0, 48_000.0).abs() < 1e-4);
+
+        let low = EqualLoudness::response_db(config, 0.4, 20.0, 48_000.0);
+        let mid = EqualLoudness::response_db(config, 0.4, 1_000.0, 48_000.0);
+        let high = EqualLoudness::response_db(config, 0.4, 12_000.0, 48_000.0);
+        assert!((low - 3.99).abs() < 0.5, "20 Hz {low}");
+        assert!(mid.abs() < 0.5, "1 kHz {mid}");
+        assert!((high - 0.69).abs() < 0.5, "12 kHz {high}");
+
+        let off = EqualLoudnessConfig {
+            enabled: false,
+            ..config
+        };
+        assert_eq!(EqualLoudness::response_db(off, 0.1, 20.0, 48_000.0), 0.0);
     }
 
     #[test]
