@@ -273,7 +273,9 @@ State and config:
 - Volume-dependent loudness compensation: below volume 1.0 the low shelf (130 Hz,
   Q 0.4) and high shelf (10 kHz, Q 0.7) follow the ISO 226:2003 contour difference,
   up to +12 dB bass and +4 dB treble at very low volume. It is a relative curve, not
-  an absolute SPL calibration; `ctl loudness amount 0.5` halves it. The 40 ms gain
+  an absolute SPL calibration; the settings page has a 0-100% strength slider (or
+  `ctl loudness amount 0.5`), which applies on release rather than on every drag
+  step. The 40 ms gain
   smoothing keeps volume drags free of zipper noise, and turning it off fades the
   shelves out before bypassing them. `bitperfect` and native DSD bypass it.
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on

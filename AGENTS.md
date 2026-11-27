@@ -49,7 +49,9 @@ The workspace has three crates:
   gain follows `-20·log10(volume)` with 40 ms smoothing, coefficients are retuned every
   32 frames without resetting state, and the module fades out before bypassing.
   `player.loudness[.get]` and `ctl loudness on|off|amount` drive
-  `EqualLoudnessControl`; `config.json` stores `equal_loudness`. The filters sit after
+  `EqualLoudnessControl`; the settings page exposes the switch and a 0–100%
+  strength slider, which commits on release instead of writing `config.json` on
+  every drag step. `config.json` stores `equal_loudness`. The filters sit after
   crossfeed and before the volume multiply, so a low-volume bass lift is scaled down
   by the volume and cannot clip at the limiter on its own. `bitperfect` and native DSD
   bypass it.
