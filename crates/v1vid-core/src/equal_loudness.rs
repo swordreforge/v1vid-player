@@ -572,4 +572,105 @@ mod tests {
         let _ = processor.process(f32::NAN, f32::NAN);
         let _ = processor.process(f32::INFINITY, f32::INFINITY);
     }
+
+    /// Manual measurement on a real file. Run with:
+    ///
+    /// ```text
+    /// V1VID_LOUDNESS_SAMPLE=/path/track.flac \
+    /// V1VID_LOUDNESS_VOLUME=0.4 \
+    /// cargo test --release -p v1vid-core loudness_compensation_on_file \
+    ///     -- --ignored --nocapture
+    /// ```
+    ///
+    /// It reports broadband and octave-band changes, so a "can I hear it at
+    /// volume 0.4?" question has numbers instead of a guess.
+    #[test]
+    #[ignore = "manual file measurement; set V1VID_LOUDNESS_SAMPLE"]
+    fn loudness_compensation_on_file() {
+        let Ok(path) = std::env::var("V1VID_LOUDNESS_SAMPLE") else {
+            return;
+        };
+        let volume = std::env::var("V1VID_LOUDNESS_VOLUME")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(0.4);
+        let seconds = std::env::var("V1VID_LOUDNESS_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(60.0);
+
+        let rate = 48_000.0;
+        let mut reader =
+            crate::decode::Reader::open(std::path::Path::new(&path)).expect("open sample");
+        reader.set_target_rate(rate as u32);
+
+        let limit = (seconds * rate) as usize * 2;
+        let mut dry = Vec::with_capacity(limit);
+        while dry.len() < limit {
+            let Some(block) = reader.next_audio().expect("decode sample") else {
+                break;
+            };
+            let take = (limit - dry.len()).min(block.samples.len());
+            dry.extend_from_slice(&block.samples[..take]);
+        }
+
+        let mut processor = EqualLoudness::default();
+        processor.configure(true, 1.0, rate, volume);
+        let (low_target, high_target) = EqualLoudness::targets(true, 1.0, volume);
+        let attenuation = -20.0 * volume.max(1e-6).log10();
+
+        let mut wet = Vec::with_capacity(dry.len());
+        let (dry_frames, _) = dry.as_chunks::<2>();
+        for frame in dry_frames {
+            let (left, right) = processor.process(frame[0], frame[1]);
+            wet.push(left);
+            wet.push(right);
+        }
+
+        let (wet_frames, _) = wet.as_chunks::<2>();
+        let mut dry_energy = 0.0f64;
+        let mut wet_energy = 0.0f64;
+        for (d, w) in dry_frames.iter().zip(wet_frames) {
+            let dry_mono = (d[0] + d[1]) * 0.5;
+            let wet_mono = (w[0] + w[1]) * 0.5;
+            dry_energy += (dry_mono as f64).powi(2);
+            wet_energy += (wet_mono as f64).powi(2);
+        }
+
+        println!(
+            "file: {path}\nvolume: {volume:.3}  attenuation: {attenuation:.2} dB  \
+             low shelf target: {low_target:.2} dB  high shelf target: {high_target:.2} dB\n\
+             broadband gain: {:.2} dB",
+            10.0 * (wet_energy / dry_energy.max(1e-30)).log10()
+        );
+        println!("band Hz  dry dBFS  wet dBFS  delta dB");
+
+        for center in [
+            31.5f32, 63.0, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 12_000.0,
+        ] {
+            let filter = Biquad::design(FilterKind::BandPass, rate, center, 0.0, 1.4);
+            let mut dry_filter = filter;
+            let mut wet_filter = filter;
+            let mut dry_band = 0.0f64;
+            let mut wet_band = 0.0f64;
+            let mut frames = 0usize;
+
+            for (d, w) in dry_frames.iter().zip(wet_frames) {
+                let dry_mono = (d[0] + d[1]) * 0.5;
+                let wet_mono = (w[0] + w[1]) * 0.5;
+                let dry_out = dry_filter.process(dry_mono);
+                let wet_out = wet_filter.process(wet_mono);
+                dry_band += (dry_out as f64).powi(2);
+                wet_band += (wet_out as f64).powi(2);
+                frames += 1;
+            }
+
+            let dry_db = 10.0 * (dry_band / frames.max(1) as f64).max(1e-30).log10();
+            let wet_db = 10.0 * (wet_band / frames.max(1) as f64).max(1e-30).log10();
+            println!(
+                "{center:7.1}  {dry_db:8.2}  {wet_db:8.2}  {:8.2}",
+                wet_db - dry_db
+            );
+        }
+    }
 }
