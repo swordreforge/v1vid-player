@@ -26,12 +26,12 @@ The workspace has three crates:
   method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
   reachable from the CLI.
 - **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ (static and
-  dynamic bands), ReplayGain and crossfeed run in the callback before volume; the
-  callback pins itself to isolated CPUs and enables x86 FTZ/DAZ on first run. EQ
-  coefficients are designed at the connected stream rate, so `follow` mode rebuilds
-  them when the rate changes. Native DSD is a separate exclusive path that bypasses
-  software DSP. The ring is filled to three seconds at the connected rate
-  (`mix::ring_limit`), not three seconds at `MAX_RATE`.
+  dynamic bands), crossfeed and volume-dependent loudness compensation run in the
+  callback before volume; the callback pins itself to isolated CPUs and enables x86
+  FTZ/DAZ on first run. EQ coefficients are designed at the connected stream rate, so
+  `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
+  path that bypasses software DSP. The ring is filled to three seconds at the connected
+  rate (`mix::ring_limit`), not three seconds at `MAX_RATE`.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
@@ -42,6 +42,17 @@ The workspace has three crates:
   ramp between ticks. `player.eq.get/set` and `player.eq.preset.*` drive
   `EqControl`; `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in
   `config.json`. `bitperfect` and native DSD bypass the module.
+- **Loudness compensation**: `core/src/equal_loudness.rs` is volume-dependent, not
+  track-dependent. It derives two shelf gains from the ISO 226:2003 contour difference
+  (1 kHz normalized): a 130 Hz low shelf at 0.526 dB per dB of attenuation and a
+  10 kHz high shelf at 0.161 dB/dB, with 12/4 dB caps and a 30 dB attenuation cap. The
+  gain follows `-20·log10(volume)` with 40 ms smoothing, coefficients are retuned every
+  32 frames without resetting state, and the module fades out before bypassing.
+  `player.loudness[.get]` and `ctl loudness on|off|amount` drive
+  `EqualLoudnessControl`; `config.json` stores `equal_loudness`. The filters sit after
+  crossfeed and before the volume multiply, so a low-volume bass lift is scaled down
+  by the volume and cannot clip at the limiter on its own. `bitperfect` and native DSD
+  bypass it.
 - **Whole-file mapping**: only `.wv` and `.ape` map the file, because
   `oxideav-wavpack` and `oxideav-ape` take a whole-file `&[u8]`; `.dsf`/`.dff` walk
   chunks with `BufReader`+`SeekFrom` and Symphonia pulls packets, so neither needs it.
@@ -86,8 +97,9 @@ The workspace has three crates:
   lyrics are looked up on the media path.
 - **Sample rate / bit-perfect**: `Config.audio_mode` is `fixed48` (default, 48 kHz
   pipeline), `follow` (decode and stream at the track rate) or `bitperfect` (`follow`
-  with software volume, EQ, crossfeed, ReplayGain and crossfade bypassed; volume goes
-  to the DAC mixer). `Reader::rate()`/`set_target_rate()` make the pipeline resample
+  with software volume, EQ, loudness compensation, crossfeed, ReplayGain and crossfade
+  bypassed; volume goes to the DAC mixer). `Reader::rate()`/`set_target_rate()` make
+  the pipeline resample
   only when source and target differ. `Shared::sync_output_rate` forces
   `clock.force-rate` through `pw-metadata`, reconnects the stream at the new rate, then
   verifies against the sink with `pactl` (`wait_for_sink_rate`) because this PipeWire

@@ -195,7 +195,8 @@ crates/
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
 - EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp
 - Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
-- 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed（硬件滤波仍有效）
+- 响度补偿：音量相关的 ISO 226:2003 相对等响曲线，130 Hz low shelf（0.4 Q）+ 10 kHz high shelf（0.7 Q）；按 `−20·log10(volume)` 的衰减线性缩放，30 dB 衰减上限、12/4 dB 增益上限，`amount` 可整体缩放；40 ms 平滑、每 32 帧重调系数并保留状态，关闭时淡出后旁路；`config.json` 的 `equal_loudness` 持久化，`ctl loudness on/off/amount` 与底部栏开关；滤波位于 crossfeed 之后、音量之前，bitperfect/native DSD 旁路
+- 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed/响度补偿（硬件滤波仍有效）
 
 ### 3.9 主窗口壳层与封面墙
 
@@ -390,7 +391,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：142 个测试通过（另有 1 个 `#[ignore]` 的 192 kHz CPU 基准）
+- `cargo test -p v1vid-core`：156 个测试通过（另有 1 个 `#[ignore]` 的 192 kHz CPU 基准）
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -399,6 +400,7 @@ cargo build
   - rubato 44.1k→48k、48k 直通
   - EQ biquad/参数解析/preamp/软限幅
   - 动态 EQ：soft-knee 曲线、cut/boost 增益量、44.1/96/192 kHz 一致性、频段选择性、立体声联动、attack/release 时间常数、boost headroom、极端输入有限性
+  - 响度补偿：ISO 226 1 kHz 归一化、20 Hz/12.5 kHz 斜率与标准表一致、50–70 phon 线性近似、音量 1.0 bit-exact、低频/高频提升量、amount 缩放、30 dB 衰减与 12/4 dB cap、40 ms 平滑、关闭淡出、44.1/96/192 kHz 一致性、极端输入有限性
   - 播放边界：`UnexpectedEof` 视为正常结束；环形缓冲按实际采样率限制为 3 s
   - ReplayGain 标签解析、tag/scanned fallback、peak 限制
   - R128 K-weighting/gating、单声道/立体声、专辑分组
@@ -441,6 +443,7 @@ cargo build
 - EQ IPC：隔离守护进程里 `ctl eq get/band/dyn/preset save|list|load|delete/flat` 全流程通过，`config.json` 的 active/saved/version 持久化；`ctl eq dyn` 现在会真正驱动 DSP
 - 动态 EQ 实测：隔离守护进程里 `eq flat` + 第 1 段 `dyn -24 3 10 150 10 boost` + `eq on` 连续播放 5 s 无 panic/NaN/断流，位置正常前进；release 基准 16 段静态 192 kHz 0.85% 单核、16 段中 10 段动态 2.87% 单核（34.8× 实时）
 - 提前切歌修复：`告白气球`（FLAC，STREAMINFO 多报 1632 帧）在旧逻辑下解码到文件尾时 Symphonia 返回 `UnexpectedEof`，错误分支 `queue.next` + `begin()` 清空约 26 s 已解码缓冲，3:08 就切到下一轨。现在 `UnexpectedEof` 视为正常结束，buffer 按实际采样率限制为 3 s；seek 到 212 s 后 loop all 在 215.0 s 切到 `床边故事`，loop off 在 215.146 s 停止，日志不再出现 `play ...: packet: unexpected end of file`
+- 响度补偿实测：隔离守护进程里 `ctl loudness on`、`amount 0.5`、音量 0.1 播放 3 s，位置正常前进、无 panic/NaN；`config.json` 写入 `equal_loudness`，重启后保留 `amount`；`bitperfect` 下状态显示 `bitperfect: true`，响度链路旁路；`ctl loudness amount 1.5` 被拒绝
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
@@ -489,6 +492,7 @@ cargo build
 - MPRIS、媒体键未做
 - Crossfeed 是简化延迟/低通设计，不是完整 bs2b；native DSD 旁路
 - EQ 仅作用于 PCM 路径；native DSD 自动旁路。UI 目前只有开关，逐段编辑和 preset 选择器未做，导入用 `ctl eq import`
+- 响度补偿是相对音量曲线的相对补偿，没有实际 SPL 校准；ISO 226 纯音曲线对音乐只是近似，2–4 kHz 的小凹陷未建模；只提升不衰减，音量 1.0 时完全旁路；bitperfect/native DSD 旁路
 - ReplayGain 优先标签；无标签时需先跑 `ctl analyze`。album LUFS 用每轨 400ms block 合并，跨轨边界的窗口是近似值；分析仍逐文件串行
 - AAC 的 MP4 容器声道元数据可能不准（xHE-AAC 常见），播放以 FDK `stream_info` 为准；AAC seek/gapless 尚未做专门回归
 - 墙瓦片点击即打开专辑，专辑内点击曲目即播放；没有单独的“仅选中”手势，也没有多选/批量加入歌单
@@ -496,7 +500,7 @@ cargo build
 ## 7. 下一步候选
 
 1. 歌词格式：TTML/QRC 逐字、翻译、内嵌歌词
-2. 音质：R128 LRA/True Peak；EQ 高级模式/动态 EQ（方案见 `docs/eq-plan.md`）；DSD→PCM 最终重采样可换 rubato
+2. 音质：R128 LRA/True Peak；EQ 高级模式 `View::Eq`（M3，方案见 `docs/eq-plan.md`）；DSD→PCM 最终重采样可换 rubato
 3. 曲库体验：歌单重命名/拖动排序、FTS5/拼音搜索、增量扫描；AAC seek/gapless 回归
 4. 输出：per-app pinned、断线自动续播策略（当前只切回设备）、native DSD 输出切换
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
@@ -577,3 +581,4 @@ cargo build
 | 2026-11-27 | 动态 EQ：每段可选 cut/boost，TPT SVF 检测 + 固定 SVF bell、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
 | 2026-11-27 | EQ M1 文档收尾：README 写明动态 EQ 的语义和限制，AGENTS 增加 EQ 架构与许可证说明，THIRD_PARTY_NOTICES 更新为 396 个包（393 个第三方）并注明动态 SVF 为自研 |
 | 2026-11-27 | 提前切歌修复：FLAC STREAMINFO 多报帧数时 Symphonia 的 `UnexpectedEof` 按正常结束处理；解码错误不再用 `begin()` 清空缓冲，而是走 `advance_on_eof` / 播完缓冲再停；环形缓冲按实际采样率限制为 3 s（44.1 kHz 不再预读 26 s）；实测 `告白气球` 播到 215.0 s；core 142 测试 |
+| 2026-11-27 | M2 响度补偿：ISO 226:2003 相对等响曲线，130 Hz low shelf + 10 kHz high shelf，按音量衰减线性缩放（30 dB 衰减上限、12/4 dB cap、`amount` 缩放）；40 ms 平滑、淡出后旁路；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、底部栏开关；bitperfect/native DSD 旁路；core 156 测试 |

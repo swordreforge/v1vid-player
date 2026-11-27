@@ -20,13 +20,18 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Audio output**: `pipewire` 0.10 directly, f32 stereo. Three quality modes:
   `fixed48` (everything resampled to 48 kHz), `follow` (the stream and the PipeWire
   graph follow the track's own rate so nothing is resampled) and `bitperfect`
-  (`follow` plus bypassing software volume, EQ, crossfeed, ReplayGain and crossfade;
-  volume moves to the DAC's hardware mixer).
+  (`follow` plus bypassing software volume, EQ, loudness compensation, crossfeed,
+  ReplayGain and crossfade; volume moves to the DAC's hardware mixer).
 - **EQ**: 16 bands of RBJ biquads from the `biquad` crate, designed at the connected
   stream rate, plus an optional level-dependent stage per band. Dynamic cut/boost
   uses an original TPT SVF detector/apply pair, so a band ducks above its threshold
   or lifts below it without redesigning coefficients. No look-ahead, no L/R-independent
   EQ, no EasyEffects import yet, and PCM only: native DSD bypasses it.
+- **Loudness compensation**: an optional volume-dependent bass/treble lift derived
+  from the ISO 226:2003 equal-loudness contours. It only boosts as the software
+  volume goes down (1.0 is neutral), uses a 130 Hz low shelf and a 10 kHz high
+  shelf, and bypasses itself in `bitperfect` and native DSD. It is relative, not
+  an SPL-calibrated loudness control: `ctl loudness amount` scales the whole curve.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); AAC-LC/HE-AAC/xHE-AAC via `fdk-aac-rs` (MP4 demux by
   Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
@@ -148,6 +153,7 @@ v1vid ctl eq band 1 low_shelf 120 3.5 0.7
 v1vid ctl eq dyn 1 -30 3 5 120 8 cut   # band, threshold, ratio, attack, release, range, cut/boost
 v1vid ctl eq preset save my-room
 v1vid ctl eq preset list   # load <name> / delete <name>
+v1vid ctl loudness on      # on / off / amount <0..1>
 v1vid ctl crossfeed off|weak|strong
 v1vid ctl replaygain track # off / track / album
 v1vid ctl replaygain target -18
@@ -176,7 +182,7 @@ crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
-- `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/ReplayGain modes,
+- `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/loudness/ReplayGain modes,
   preferred output sink (node name, ALSA card name, description)
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
@@ -264,6 +270,12 @@ State and config:
   can also be level-dependent: `cut` attenuates the band above its threshold, `boost`
   lifts it below, with ratio, 6 dB soft knee, attack/release, a `range` ceiling and
   stereo linking. Native DSD bypasses software EQ (the hardware filter still applies).
+- Volume-dependent loudness compensation: below volume 1.0 the low shelf (130 Hz,
+  Q 0.4) and high shelf (10 kHz, Q 0.7) follow the ISO 226:2003 contour difference,
+  up to +12 dB bass and +4 dB treble at very low volume. It is a relative curve, not
+  an absolute SPL calibration; `ctl loudness amount 0.5` halves it. The 40 ms gain
+  smoothing keeps volume drags free of zipper noise, and turning it off fades the
+  shelves out before bypassing them. `bitperfect` and native DSD bypass it.
 - ReplayGain from existing tags (`REPLAYGAIN_TRACK/ALBUM_GAIN` and peak), applied on
   the PCM path before the ring; peak-aware gain prevents positive-gain clipping.
   Modes: `off`, `track`, `album`; native DSD bypasses it.
@@ -290,7 +302,8 @@ State and config:
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
-  progress, transport, loop/crossfade/DSD/EQ/ReplayGain/crossfeed toggles and PCM volume.
+  progress, transport, loop/crossfade/DSD/EQ/loudness/ReplayGain/crossfeed toggles and
+  PCM volume.
 - Queue drawer (fixed 340px, animated slide) with two tabs: the live queue (click to
   jump) and playlists. It can save the current queue as a playlist, create/delete
   playlists, open one, play from a row and remove items.
@@ -431,6 +444,10 @@ State and config:
   parameters are not smoothed and preset changes can click. The UI still only toggles
   the preset; per-band editing and a preset picker are CLI-only for now
   (`ctl eq band/dyn/preset`).
+- Loudness compensation is relative to the software volume, not calibrated to an
+  absolute SPL, and the ISO 226 pure-tone contours only approximate music. It boosts
+  below 1.0, so the default volume already gets a small lift; `ctl loudness amount`
+  scales it. It is bypassed in `bitperfect` and native DSD.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
   exclusive: no PCM mixing, no crossfade, and software volume is not applied. The UI
   exposes a separate DSD hardware-volume slider backed by the card's ALSA `PCM`/`Master`

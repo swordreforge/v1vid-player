@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4），待实机听感确认；M2/M3 未实现
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 未实现
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -32,6 +32,9 @@
 | 2026-11-27 | M1 步骤 2 | `EqBand.dynamic` 占位；`EqConfig.saved/version`；`MAX_BANDS=16`（模型 32）；`player.eq.get/set` 与 preset 增删改查；`ctl eq get/set/band/dyn/preset/flat`；IPC 边界校验 | `0055421` |
 | 2026-11-27 | M1 步骤 3 | 动态 cut + boost：TPT SVF 检测/应用、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 实测 10 段动态 2.87% 单核 | `d8f66bf` |
 | 2026-11-27 | M1 步骤 4 | 文档与许可证：README 决策/限制、AGENTS EQ 架构与许可证段、PROGRESS 记录、THIRD_PARTY_NOTICES 更新 crate 计数（396 含 workspace / 393 第三方）与 biquad 说明 | 本次文档提交 |
+| 2026-11-27 | M2 步骤 0 | 定稿响度补偿：ISO 226:2003 相对曲线、音量→衰减映射、30 dB 衰减与 12/4 dB 增益上限、130 Hz low shelf + 10 kHz high shelf、40 ms 平滑、开关放 `ctl loudness` 与底部栏 | 本次文档提交 |
+| 2026-11-27 | M2 步骤 1 | `equal_loudness.rs`：ISO 226 斜率常数、双 shelf DSP、音量相关增益、平滑/淡出/旁路、13 个单测（曲线、斜率、cap、各采样率、极端输入） | `259688f` |
+| 2026-11-27 | M2 步骤 2 | 配置/IPC/CLI/UI 接线：`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness on/off/amount`、底部栏开关、bitperfect/native DSD 旁路 | `259688f` |
 
 ## 0. 结论
 
@@ -355,11 +358,16 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 3 | **动态 cut + boost（已完成 `d8f66bf`）**：TPT SVF 检测/应用、包络、soft-knee、attack/release/range；cut 与 boost 同一套增益计算 | 单音突发/频段选择性/立体声联动/boost headroom/无 NaN；CPU 实测 |
 | 4 | **文档与许可证（已完成，本次文档提交）**：README、PROGRESS、AGENTS、THIRD_PARTY_NOTICES；记录目标/非目标/限制 | 文档审阅 |
 
-### M2：响度补偿
+### M2：响度补偿（已实现，待听感确认）
 
-- 音量相关的等响曲线补偿，放在音量链路，单独开关。
-- 与 M1 的动态 band 解耦，不改变动态 EQ 的语义。
-- 具体曲线、目标、是否按音量档位平滑，在 M2 开始时单独定稿。
+- 语义：音量相关的**相对**等响补偿，不是绝对 SPL 校准。以音量 1.0 为 0 dB 衰减，按 ISO 226:2003 等响曲线在低频和高频做提升；1 kHz 保持 0 dB，中频不变。
+- 曲线：取 80 phon 与 60 phon 轮廓差并归一化到 1 kHz，20 Hz 为 +10.52 dB、12.5 kHz 为 +3.22 dB。该差值在 20–40 dB 衰减范围内近似线性，所以按 dB 衰减缩放，而不是每个控制周期重算整条等响曲线。
+- 实现：RBJ low shelf 130 Hz、Q 0.4 + high shelf 10 kHz、Q 0.7；对 20 Hz–12.5 kHz 的 ISO 目标 RMS 误差约 0.4 dB，最大约 0.7 dB（2–4 kHz 的小凹陷未建模）。12.5 kHz 以上按 shelf 平台处理。
+- 映射：`attenuation = −20·log10(volume)`，限制 0–30 dB；`low = min(12 dB, 0.526 × attenuation × amount)`，`high = min(4 dB, 0.161 × attenuation × amount)`。`amount` 默认 1.0，可整体缩放；音量 1.0 时两条 shelf 都是 0 dB。
+- 平滑：40 ms 一阶平滑，每 32 帧重算一次 shelf 系数并保留滤波器状态；关闭时先淡出再旁路，避免爆音。参数变化不会重置滤波器，只有 flush/换采样率才清状态。
+- 位置：静态 EQ → 动态 EQ → crossfeed → 响度 shelf → 音量 → soft_limit。滤波在音量之前，所以低频提升会被随后的音量衰减，不会额外占用 headroom；bitperfect 与 native DSD 仍完全旁路。
+- 开关：`ctl loudness [on|off|amount <0..1>]`，主窗口底部栏「响度: 开/关」；持久化在 `config.json` 的 `equal_loudness`（`enabled`、`amount`）。
+- 限制：没有校准实际 SPL，只能做相对补偿；ISO 226 是纯音等响曲线，对宽带音乐只是近似；不做 L/R 独立、实时频谱或房间校正；耳机与音箱的差异未区分。
 
 ### M3：实时编辑
 
@@ -391,6 +399,7 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 幅频响应误差 | 设计 < 0.01 dB；实测 ≤ 0.1 dB | 解析计算 + SoX 扫频/FFT |
 | 类型正确性 | Peaking 中心增益、shelf 平台、LP/HP −3 dB 点、Notch 深度 | 单测 |
 | 采样率 | 44.1/48/88.2/96/176.4/192 kHz 均按实际流率设计 | 单测 |
+| 响度补偿 | 与 ISO 226 相对轮廓的 RMS 误差 < 0.5 dB（20 Hz–12.5 kHz，60 phon）；音量 1.0 时 bit-exact | 单测 + 拟合 |
 | 动态增益量 | 与设定 ratio/range 一致，误差 ≤ 0.5 dB | 单音突发 |
 | attack/release | 时间常数与设定一致，误差 ≤ 20% | 包络测量 |
 | 频段选择性 | 相邻频段强信号不误触发 | 双音测试 |
@@ -465,11 +474,12 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 
 ## 16. 开放问题
 
-已确认：动态 EQ 先做电平相关；M1 直接 cut + boost；M3 新建 `View::Eq` 页；先 16 段（模型上限 32）；暂不拆独立 crate；per-track / per-album 绑定是可选功能，默认关闭、不强制存储，绑定数据放 `config.json`；L/R 独立放 M3 之后；静态滤波器引入 `biquad 0.6`；EasyEffects 导入放 M3 之后。
+已确认：动态 EQ 先做电平相关；M1 直接 cut + boost；M3 新建 `View::Eq` 页；先 16 段（模型上限 32）；暂不拆独立 crate；per-track / per-album 绑定是可选功能，默认关闭、不强制存储，绑定数据放 `config.json`；L/R 独立放 M3 之后；静态滤波器引入 `biquad 0.6`；EasyEffects 导入放 M3 之后；M2 响度补偿采用 ISO 226:2003 相对曲线、按音量衰减线性缩放。
 
 仍待定：
 
-1. M2 响度补偿的等响曲线、目标音量映射和开关位置：M2 开始时单独定稿，不影响 M1。
+1. M2 的实机听感确认：低频/高频提升量是否适合用户的音量习惯；`amount` 默认 1.0 是否合适。
+2. M3 的 `View::Eq` 页面布局与曲线拖动交互。
 
 ## 17. Definition of Done
 
@@ -496,3 +506,4 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 2026-11-27 | M1 步骤 1 完成：引入 `biquad 0.6`，`FilterKind` 八类型，AutoEQ LSC/HSC/LPQ/HPQ，旧配置默认 peaking，各类型响应测试；core 124 测试 |
 | 2026-11-27 | M1 步骤 2 完成：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |
 | 2026-11-27 | M1 完成：步骤 3 动态 cut + boost（TPT SVF、软膝、attack/release、range、联动、boost headroom、FTZ/DAZ）；步骤 4 文档与许可证审阅；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
+| 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、底部栏开关；bitperfect/native DSD 旁路；core 156 测试 |
