@@ -351,6 +351,20 @@ impl App {
             self.px(typography::CAPTION),
             muted,
         ));
+        rows.push(label_row(
+            "均衡编辑",
+            "响应曲线、ISO 226 参考与 16 段列表",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            button(text("打开均衡编辑").size(self.px(typography::TITLE)))
+                .on_press(Message::SelectView(View::Eq))
+                .padding([6, 12])
+                .style(crate::glass::glass(accent, muted, 6.0))
+                .into(),
+        );
 
         rows.push(scope("滚动", accent, self.px(typography::TITLE)));
         rows.push(label_row(

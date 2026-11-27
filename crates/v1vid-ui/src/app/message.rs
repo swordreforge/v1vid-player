@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
+use v1vid_core::eq::EqConfig;
 use v1vid_core::model::Track;
 
 use crate::art::ArtResult;
@@ -49,6 +50,14 @@ pub enum Message {
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
     SetAudioMode(v1vid_core::model::AudioMode),
+    EqLoaded(Result<EqConfig, String>),
+    EqEnable(bool),
+    EqSelectBand(usize),
+    EqPresetLoad(String),
+    EqFlat,
+    EqRefresh,
+    EqView(f32, f32),
+    EqResetView,
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

@@ -57,7 +57,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
-            return Task::batch([device, scan, thumbs]);
+            let eq = if state.view == View::Eq && !state.eq_editor.loaded {
+                state.open_eq()
+            } else {
+                Task::none()
+            };
+            return Task::batch([device, scan, thumbs, eq]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => state.apply_library(result),
@@ -68,6 +73,22 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
         Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
+        Message::EqLoaded(result) => state.apply_eq_loaded(result),
+        Message::EqEnable(enabled) => state.set_eq_enabled(enabled),
+        Message::EqSelectBand(index) => {
+            if index < state.eq_editor.draft.bands.len() {
+                state.eq_editor.selected = Some(index);
+                state.eq_editor.touch();
+            }
+        }
+        Message::EqPresetLoad(name) => return state.load_eq_preset(name),
+        Message::EqFlat => return state.eq_flat(),
+        Message::EqRefresh => {
+            state.eq_editor.loaded = false;
+            return state.open_eq();
+        }
+        Message::EqView(x, y) => state.eq_set_view((x, y)),
+        Message::EqResetView => state.eq_reset_view(),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
@@ -80,6 +101,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             save_view(view);
             let device = if view == View::Device {
                 state.refresh_device()
+            } else {
+                Task::none()
+            };
+            let eq = if view == View::Eq {
+                state.open_eq()
             } else {
                 Task::none()
             };
@@ -103,9 +129,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
                 state.bar_hover = None;
-                return Task::batch([input, fonts, device, state.request_thumbs()]);
+                return Task::batch([input, fonts, device, eq, state.request_thumbs()]);
             }
-            return Task::batch([input, fonts, device]);
+            return Task::batch([input, fonts, device, eq]);
         }
         Message::OpenAlbum(key) => {
             state.wall_album = Some(key);

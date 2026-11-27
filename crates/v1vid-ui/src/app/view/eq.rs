@@ -1,0 +1,852 @@
+//! Equalizer page: preset toolbar, response curve and band list.
+//!
+//! M3 renders the curve and band list read-only; band sliders and the local
+//! preview draft arrive in M3-4. The toolbar actions (enable, preset load,
+//! flat) go straight through the existing IPC so the page is useful on its
+//! own.
+
+use std::time::{Duration, Instant};
+
+use iced::widget::canvas;
+use iced::widget::canvas::{Frame, Path, Stroke};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text};
+use iced::{Alignment, Background, Border, Color, Element, Event, Length, Point, Rectangle, Size};
+
+use v1vid_core::eq::{EqBand, EqPreset, EqResponse, FilterKind};
+use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
+
+use super::super::eq::{ZOOM_STEP, frequency_at, pan_view, zoom_view};
+use super::super::{App, Message};
+use crate::typography;
+
+const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);
+const LOUDNESS_COLOR: Color = Color::from_rgb(0.34, 0.78, 0.64);
+const WARNING_COLOR: Color = Color::from_rgb(0.95, 0.55, 0.45);
+
+const MIN_DB: f32 = -24.0;
+const MAX_DB: f32 = 24.0;
+const PLOT_LEFT: f32 = 42.0;
+const PLOT_RIGHT: f32 = 10.0;
+const PLOT_TOP: f32 = 8.0;
+const PLOT_BOTTOM: f32 = 22.0;
+const CURVE_HEIGHT: f32 = 240.0;
+
+impl App {
+    pub(crate) fn eq_page(&self) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+        let editor = &self.eq_editor;
+        let rate = if self.player.output_rate == 0 {
+            48_000
+        } else {
+            self.player.output_rate
+        };
+        let bypassed = self.player.bitperfect || self.player.native_dsd;
+        let loudness = LoudnessCurve {
+            enabled: self.player.loudness_enabled && !bypassed,
+            amount: self.player.loudness_amount,
+            volume: self.player.volume,
+        };
+
+        let mut rows: Vec<Element<'_, Message>> = vec![
+            row![
+                text("均衡")
+                    .size(self.px(typography::HEADING))
+                    .color(accent),
+                text(track_context(self))
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        let mut toolbar = row![
+            text("EQ").size(self.px(typography::BODY)).color(muted),
+            choice(
+                "开",
+                editor.enabled,
+                Message::EqEnable(true),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ),
+            choice(
+                "关",
+                !editor.enabled,
+                Message::EqEnable(false),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ),
+            text(format!("预设：{}", editor.draft.name))
+                .size(self.px(typography::LABEL))
+                .color(text_color),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let saved: Vec<String> = editor
+            .config
+            .as_ref()
+            .map(|config| {
+                config
+                    .saved
+                    .iter()
+                    .map(|preset| preset.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !saved.is_empty() {
+            let selected = saved
+                .iter()
+                .find(|name| name.as_str() == editor.draft.name)
+                .cloned();
+            toolbar = toolbar.push(
+                pick_list(saved, selected, Message::EqPresetLoad)
+                    .placeholder("加载预设")
+                    .width(Length::Fixed(220.0)),
+            );
+        }
+
+        toolbar = toolbar
+            .push(
+                button(text("平坦").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqFlat)
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(
+                button(text("刷新").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqRefresh)
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            );
+
+        if editor.loading {
+            toolbar = toolbar.push(
+                text("读取中…")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            );
+        }
+
+        rows.push(toolbar.into());
+
+        if let Some(status) = &editor.status {
+            rows.push(
+                text(status.as_str())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING_COLOR)
+                    .into(),
+            );
+        }
+        if bypassed {
+            rows.push(note(
+                "bit-perfect / native DSD 旁路软件 EQ 与响度补偿，曲线只作参考。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+
+        let loudness_label = if loudness.enabled {
+            format!("响度补偿 @{:.0}%", self.player.volume * 100.0)
+        } else {
+            "响度补偿（关）".to_string()
+        };
+        rows.push(
+            row![
+                legend(accent, "EQ 响应", self.px(typography::CAPTION), text_color),
+                legend(
+                    ISO_COLOR,
+                    "ISO 226 60↔80 phon 参考",
+                    self.px(typography::CAPTION),
+                    muted
+                ),
+                legend(
+                    LOUDNESS_COLOR,
+                    loudness_label,
+                    self.px(typography::CAPTION),
+                    muted
+                ),
+            ]
+            .spacing(18)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let curve = canvas(CurveProgram {
+            cache: &editor.cache,
+            preset: &editor.draft,
+            sample_rate: rate as f32,
+            view: editor.freq_view,
+            selected: editor.selected,
+            loudness,
+            accent,
+            muted,
+            text_color,
+            label_size: self.px(typography::CAPTION),
+            font: self.default_font,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(CURVE_HEIGHT));
+
+        rows.push(
+            container(curve)
+                .width(Length::Fill)
+                .padding(6)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.02, 0.03, 0.05, 0.55))),
+                    border: Border {
+                        radius: 10.0.into(),
+                        width: 1.0,
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    },
+                    ..container::Style::default()
+                })
+                .into(),
+        );
+
+        rows.push(
+            row![
+                text("滚轮缩放频率轴，按住左键拖动平移。")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                button(text("重置视图").size(self.px(typography::CAPTION)))
+                    .on_press(Message::EqResetView)
+                    .padding(4)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        rows.push(
+            row![
+                text("频段").size(self.px(typography::TITLE)).color(accent),
+                text(format!(
+                    "{} 段 · {} Hz 设计 · preamp {:+.1} dB",
+                    editor.draft.bands.len(),
+                    rate,
+                    editor.draft.preamp_db
+                ))
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        if editor.draft.bands.is_empty() {
+            rows.push(note(
+                "这个预设没有频段。",
+                self.px(typography::LABEL),
+                muted,
+            ));
+        } else {
+            let band_style = BandRowStyle {
+                accent,
+                muted,
+                text: text_color,
+                sample_rate: rate as f32,
+                size: self.px(typography::BODY),
+            };
+            for (index, band) in editor.draft.bands.iter().enumerate() {
+                rows.push(band_row(
+                    index,
+                    band,
+                    editor.selected == Some(index),
+                    &band_style,
+                ));
+            }
+        }
+
+        rows.push(note(
+            "M3-3 先显示曲线和频段；增益/频率/Q 滑条与实时预览在 M3-4 接入。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        scrollable(column(rows).spacing(10)).into()
+    }
+}
+
+fn track_context(app: &App) -> String {
+    match &app.player.track {
+        Some(track) if !track.album.is_empty() => format!("{} · {}", track.title, track.album),
+        Some(track) => track.title.clone(),
+        None => "未播放".into(),
+    }
+}
+
+fn note<'a>(message: impl Into<String>, size: f32, color: Color) -> Element<'a, Message> {
+    text(message.into()).size(size).color(color).into()
+}
+
+fn choice<'a>(
+    label: &'a str,
+    selected: bool,
+    message: Message,
+    accent: Color,
+    muted: Color,
+    size: f32,
+) -> Element<'a, Message> {
+    button(text(label).size(size))
+        .on_press(message)
+        .width(Length::Fixed(52.0))
+        .padding(6)
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+        .into()
+}
+
+fn legend<'a>(
+    color: Color,
+    label: impl Into<String>,
+    size: f32,
+    text_color: Color,
+) -> Element<'a, Message> {
+    row![
+        swatch(color),
+        text(label.into()).size(size).color(text_color)
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn swatch<'a>(color: Color) -> Element<'a, Message> {
+    container("")
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(3.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                radius: 1.5.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+struct BandRowStyle {
+    accent: Color,
+    muted: Color,
+    text: Color,
+    sample_rate: f32,
+    size: f32,
+}
+
+fn band_row<'a>(
+    index: usize,
+    band: &EqBand,
+    selected: bool,
+    style: &BandRowStyle,
+) -> Element<'a, Message> {
+    let accent = style.accent;
+    let muted = style.muted;
+    let size = style.size;
+    let color = if band.enabled { style.text } else { muted };
+    let mut cells = row![
+        text(format!("#{:02}", index + 1))
+            .size(size)
+            .width(Length::Fixed(34.0))
+            .color(color),
+        text(kind_label(band.kind))
+            .size(size)
+            .width(Length::Fixed(64.0))
+            .color(color),
+        text(format_freq(band.freq))
+            .size(size)
+            .width(Length::Fixed(86.0))
+            .color(color),
+        text(format!("{:+.1} dB", band.gain_db))
+            .size(size)
+            .width(Length::Fixed(74.0))
+            .color(color),
+        text(format!("Q {:.2}", band.q))
+            .size(size)
+            .width(Length::Fixed(74.0))
+            .color(color),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if band.dynamic.is_some() {
+        cells = cells.push(text("DYN").size(size).color(accent));
+    }
+    if !band.enabled {
+        cells = cells.push(text("旁路").size(size).color(muted));
+    }
+    if band.freq > style.sample_rate * 0.49 {
+        cells = cells.push(text("Nyquist").size(size).color(WARNING_COLOR));
+    }
+
+    button(cells)
+        .on_press(Message::EqSelectBand(index))
+        .width(Length::Fill)
+        .padding([4, 6])
+        .style(crate::glass::glass_selected(accent, muted, 5.0, selected))
+        .into()
+}
+
+fn kind_label(kind: FilterKind) -> &'static str {
+    match kind {
+        FilterKind::Peaking => "Peak",
+        FilterKind::LowShelf => "L.Shelf",
+        FilterKind::HighShelf => "H.Shelf",
+        FilterKind::LowPass => "LP",
+        FilterKind::HighPass => "HP",
+        FilterKind::BandPass => "BP",
+        FilterKind::Notch => "Notch",
+        FilterKind::AllPass => "AllPass",
+    }
+}
+
+fn format_freq(freq: f32) -> String {
+    if freq >= 1_000.0 {
+        format!("{:.1} kHz", freq / 1_000.0)
+    } else {
+        format!("{freq:.0} Hz")
+    }
+}
+
+fn format_axis_freq(freq: f32) -> String {
+    if freq >= 1_000.0 {
+        let value = freq / 1_000.0;
+        if value.fract().abs() < 0.01 {
+            format!("{value:.0}k")
+        } else {
+            format!("{value:.1}k")
+        }
+    } else {
+        format!("{freq:.0}")
+    }
+}
+
+/// 1-2-5 grid inside the visible range.
+fn grid_frequencies(view: (f32, f32)) -> Vec<f32> {
+    let mut frequencies = Vec::new();
+    let mut decade = 1.0f32;
+    while decade <= 100_000.0 {
+        for multiple in [1.0f32, 2.0, 5.0] {
+            let frequency = decade * multiple;
+            if frequency >= view.0 && frequency <= view.1 {
+                frequencies.push(frequency);
+            }
+        }
+        decade *= 10.0;
+    }
+    frequencies
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LoudnessCurve {
+    enabled: bool,
+    amount: f32,
+    volume: f32,
+}
+
+struct CurveProgram<'a> {
+    cache: &'a canvas::Cache,
+    preset: &'a EqPreset,
+    sample_rate: f32,
+    view: (f32, f32),
+    selected: Option<usize>,
+    loudness: LoudnessCurve,
+    accent: Color,
+    muted: Color,
+    text_color: Color,
+    label_size: f32,
+    font: iced::Font,
+}
+
+#[derive(Default)]
+struct CurveState {
+    drag: Option<Drag>,
+    last_click: Option<Instant>,
+}
+
+struct Drag {
+    start_x: f32,
+    view: (f32, f32),
+}
+
+impl canvas::Program<Message> for CurveProgram<'_> {
+    type State = CurveState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        match event {
+            Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                let position = cursor.position_in(bounds)?;
+                let now = Instant::now();
+                let double_click = state
+                    .last_click
+                    .is_some_and(|last| now.duration_since(last) < Duration::from_millis(300));
+                state.last_click = Some(now);
+
+                if double_click {
+                    state.drag = None;
+                    return Some(canvas::Action::publish(Message::EqResetView).and_capture());
+                }
+
+                state.drag = Some(Drag {
+                    start_x: position.x,
+                    view: self.view,
+                });
+                Some(canvas::Action::capture())
+            }
+            Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                let drag = state.drag.as_ref()?;
+                // `position` is window-relative while `start_x` came from
+                // `position_in`, so subtract the canvas origin first.
+                let local_x = position.x - bounds.x;
+                let view = pan_view(drag.view, local_x - drag.start_x, bounds.width);
+                Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+            }
+            Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                state.drag.take()?;
+                Some(canvas::Action::capture())
+            }
+            Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
+                let position = cursor.position_in(bounds)?;
+                let (_, scroll_y) = match delta {
+                    iced::mouse::ScrollDelta::Lines { x, y } => (*x, *y),
+                    iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
+                };
+                let factor = if scroll_y > 0.0 {
+                    1.0 / ZOOM_STEP
+                } else if scroll_y < 0.0 {
+                    ZOOM_STEP
+                } else {
+                    return None;
+                };
+                let plot = plot_rect(bounds);
+                let fraction = ((position.x - plot.x) / plot.width.max(1.0)).clamp(0.0, 1.0);
+                let at = frequency_at(self.view, fraction);
+                let view = zoom_view(self.view, at, factor);
+                Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let cached = self.cache.draw(renderer, bounds.size(), |frame| {
+            self.draw_static(frame, bounds);
+        });
+
+        let mut live = Frame::new(renderer, bounds.size());
+        self.draw_loudness(&mut live, bounds);
+
+        vec![cached, live.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        _bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> iced::mouse::Interaction {
+        if state.drag.is_some() {
+            iced::mouse::Interaction::Grabbing
+        } else if cursor.is_over(_bounds) {
+            iced::mouse::Interaction::Grab
+        } else {
+            iced::mouse::Interaction::default()
+        }
+    }
+}
+
+impl CurveProgram<'_> {
+    fn x_of(&self, plot: Rectangle, freq: f32) -> f32 {
+        let log_min = self.view.0.log2();
+        let log_max = self.view.1.log2();
+        let span = (log_max - log_min).max(1e-6);
+        let fraction = ((freq.log2() - log_min) / span).clamp(0.0, 1.0);
+        plot.x + fraction * plot.width
+    }
+
+    fn y_of(&self, plot: Rectangle, db: f32) -> f32 {
+        let db = db.clamp(MIN_DB, MAX_DB);
+        let fraction = (MAX_DB - db) / (MAX_DB - MIN_DB);
+        plot.y + fraction * plot.height
+    }
+
+    fn sample(&self, plot: Rectangle, response: impl Fn(f32) -> f32) -> Vec<Point> {
+        let count = (plot.width / 2.0).clamp(120.0, 600.0) as usize;
+        self.sample_n(plot, count, response)
+    }
+
+    fn sample_n(&self, plot: Rectangle, count: usize, response: impl Fn(f32) -> f32) -> Vec<Point> {
+        let log_min = self.view.0.log2();
+        let log_max = self.view.1.log2();
+        (0..=count)
+            .map(|index| {
+                let fraction = index as f32 / count as f32;
+                let freq = 2f32.powf(log_min + (log_max - log_min) * fraction);
+                Point::new(
+                    plot.x + fraction * plot.width,
+                    self.y_of(plot, response(freq)),
+                )
+            })
+            .collect()
+    }
+
+    fn draw_static(&self, frame: &mut Frame, bounds: Rectangle) {
+        let plot = plot_rect(bounds);
+        if plot.width <= 1.0 || plot.height <= 1.0 {
+            return;
+        }
+
+        for db in [-24.0, -18.0, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0, 24.0] {
+            let y = self.y_of(plot, db);
+            frame.stroke(
+                &Path::line(Point::new(plot.x, y), Point::new(plot.x + plot.width, y)),
+                Stroke::default()
+                    .with_color(if db == 0.0 {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.28)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.09)
+                    })
+                    .with_width(if db == 0.0 { 1.1 } else { 0.6 }),
+            );
+        }
+
+        for db in [-24.0, -12.0, 0.0, 12.0, 24.0] {
+            frame.fill_text(canvas::Text {
+                content: format!("{db:+.0}"),
+                position: Point::new(plot.x - 6.0, self.y_of(plot, db)),
+                max_width: f32::INFINITY,
+                color: self.muted,
+                size: self.label_size.into(),
+                line_height: text::LineHeight::default(),
+                font: self.font,
+                align_x: text::Alignment::Right,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: text::Shaping::Basic,
+            });
+        }
+
+        for freq in grid_frequencies(self.view) {
+            let x = self.x_of(plot, freq);
+            frame.stroke(
+                &Path::line(Point::new(x, plot.y), Point::new(x, plot.y + plot.height)),
+                Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))
+                    .with_width(0.6),
+            );
+            frame.fill_text(canvas::Text {
+                content: format_axis_freq(freq),
+                position: Point::new(x, plot.y + plot.height + 4.0),
+                max_width: f32::INFINITY,
+                color: self.muted,
+                size: self.label_size.into(),
+                line_height: text::LineHeight::default(),
+                font: self.font,
+                align_x: text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Top,
+                shaping: text::Shaping::Basic,
+            });
+        }
+
+        // ISO reference: the shape the loudness stage targets, not an EQ
+        // target. Dashed so it never reads as the active response.
+        let iso_points = self.sample(plot, iso_contour_difference_db);
+        let dash = [7.0, 5.0];
+        let mut iso_stroke = Stroke::default().with_color(ISO_COLOR).with_width(1.5);
+        iso_stroke.line_dash = canvas::LineDash {
+            segments: &dash,
+            offset: 0,
+        };
+        frame.stroke(&polyline(&iso_points), iso_stroke);
+
+        if let Some(index) = self.selected
+            && let Some(band) = self.preset.bands.get(index)
+            && band.enabled
+        {
+            let single = EqResponse::band(band, self.sample_rate);
+            let points = self.sample(plot, |freq| single.response_db(freq));
+            frame.stroke(
+                &polyline(&points),
+                Stroke::default()
+                    .with_color(Color::from_rgba(
+                        self.text_color.r,
+                        self.text_color.g,
+                        self.text_color.b,
+                        0.45,
+                    ))
+                    .with_width(1.2),
+            );
+
+            if band.freq >= self.view.0 && band.freq <= self.view.1 {
+                let point = Point::new(self.x_of(plot, band.freq), self.y_of(plot, band.gain_db));
+                let color = if band.freq > self.sample_rate * 0.49 {
+                    WARNING_COLOR
+                } else {
+                    self.accent
+                };
+                frame.fill(&Path::circle(point, 4.0), color);
+            }
+        }
+
+        let total_response = EqResponse::new(self.preset, self.sample_rate);
+        let total = self.sample(plot, |freq| total_response.response_db(freq));
+        frame.stroke(
+            &polyline(&total),
+            Stroke::default().with_color(self.accent).with_width(2.2),
+        );
+
+        frame.stroke(
+            &Path::rectangle(
+                Point::new(plot.x, plot.y),
+                Size::new(plot.width, plot.height),
+            ),
+            Stroke::default()
+                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
+                .with_width(0.8),
+        );
+    }
+
+    fn draw_loudness(&self, frame: &mut Frame, bounds: Rectangle) {
+        if !self.loudness.enabled {
+            return;
+        }
+
+        let plot = plot_rect(bounds);
+        if plot.width <= 1.0 || plot.height <= 1.0 {
+            return;
+        }
+
+        let config = EqualLoudnessConfig {
+            enabled: true,
+            amount: self.loudness.amount,
+        };
+        let points = self.sample_n(plot, 160, |freq| {
+            EqualLoudness::response_db(config, self.loudness.volume, freq, self.sample_rate)
+        });
+        if points
+            .iter()
+            .all(|point| (point.y - self.y_of(plot, 0.0)).abs() < 0.5)
+        {
+            return;
+        }
+
+        frame.stroke(
+            &polyline(&points),
+            Stroke::default().with_color(LOUDNESS_COLOR).with_width(1.8),
+        );
+    }
+}
+
+fn plot_rect(bounds: Rectangle) -> Rectangle {
+    // Canvas geometry uses local coordinates (`Frame::new` starts at 0,0);
+    // only the size comes from the layout bounds.
+    Rectangle {
+        x: PLOT_LEFT,
+        y: PLOT_TOP,
+        width: (bounds.width - PLOT_LEFT - PLOT_RIGHT).max(1.0),
+        height: (bounds.height - PLOT_TOP - PLOT_BOTTOM).max(1.0),
+    }
+}
+
+fn polyline(points: &[Point]) -> Path {
+    Path::new(|builder| {
+        if let Some((first, rest)) = points.split_first() {
+            builder.move_to(*first);
+            for point in rest {
+                builder.line_to(*point);
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::eq::{EqEditor, MAX_FREQ, MIN_FREQ};
+
+    #[test]
+    fn grid_covers_one_two_five_per_decade() {
+        let frequencies = grid_frequencies((20.0, 20_000.0));
+        for expected in [
+            20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
+        ] {
+            assert!(
+                frequencies
+                    .iter()
+                    .any(|freq| (freq - expected).abs() < 0.01),
+                "missing {expected}"
+            );
+        }
+        assert!(
+            grid_frequencies((20.0, 100.0))
+                .iter()
+                .all(|freq| *freq <= 100.0)
+        );
+    }
+
+    #[test]
+    fn axis_labels_stay_compact() {
+        assert_eq!(format_axis_freq(20.0), "20");
+        assert_eq!(format_axis_freq(1_000.0), "1k");
+        assert_eq!(format_axis_freq(2_500.0), "2.5k");
+        assert_eq!(format_freq(440.0), "440 Hz");
+        assert_eq!(format_freq(1_000.0), "1.0 kHz");
+    }
+
+    #[test]
+    fn band_rows_label_every_kind() {
+        for kind in [
+            FilterKind::Peaking,
+            FilterKind::LowShelf,
+            FilterKind::HighShelf,
+            FilterKind::LowPass,
+            FilterKind::HighPass,
+            FilterKind::BandPass,
+            FilterKind::Notch,
+            FilterKind::AllPass,
+        ] {
+            assert!(!kind_label(kind).is_empty());
+        }
+    }
+
+    // Keep the viewport constants linked to the helpers in `app::eq`.
+    #[test]
+    fn viewport_constants_match_the_helper_range() {
+        assert_eq!(MIN_FREQ, 20.0);
+        assert_eq!(MAX_FREQ, 20_000.0);
+        assert!(EqEditor::default().freq_view.0 >= 20.0);
+    }
+
+    #[test]
+    fn empty_and_flat_editors_build_a_page() {
+        let mut app = App::default();
+
+        // No bands, no selection: the empty branch must not panic.
+        app.eq_editor.draft.bands.clear();
+        app.eq_editor.selected = None;
+        let _ = app.eq_page();
+
+        app.eq_editor.draft = EqPreset::leteciel_mira();
+        app.eq_editor.selected = Some(0);
+        let _ = app.eq_page();
+    }
+}

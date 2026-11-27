@@ -8,6 +8,8 @@ pub enum View {
     #[default]
     Player,
     Library,
+    /// Equalizer editor: preset, response curve and band list.
+    Eq,
     Device,
     /// Disguise page: only the toolbar is drawn, so the wallpaper below shows
     /// through. Wallpaper mode only; selecting another page leaves it.
@@ -20,6 +22,7 @@ impl View {
         match self {
             View::Player => "播放",
             View::Library => "曲库",
+            View::Eq => "均衡",
             View::Device => "设备",
             View::Wallpaper => "壁纸",
             View::Settings => "设置",

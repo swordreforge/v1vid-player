@@ -77,17 +77,32 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             muted,
             state.text_scale,
         ),
-        tab(
-            "设备",
-            View::Device,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    // The header already has the wordmark, four tabs and the scan/search
+    // controls at the 1100 px default. A fifth tab would push the status text
+    // out, so narrow windows use the settings-page entry instead.
+    if state.window_width >= 980.0 {
+        header = header.push(tab(
+            "均衡",
+            View::Eq,
             state.view,
             accent,
             muted,
             state.text_scale,
-        ),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
+        ));
+    }
+
+    header = header.push(tab(
+        "设备",
+        View::Device,
+        state.view,
+        accent,
+        muted,
+        state.text_scale,
+    ));
 
     if state.window_mode == WindowMode::Wallpaper {
         header = header.push(tab(
@@ -482,14 +497,15 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         return with_drawer(state, page);
     }
 
-    if matches!(state.view, View::Device | View::Settings) {
+    if matches!(state.view, View::Device | View::Settings | View::Eq) {
         // These pages are forms rather than full-bleed artwork, so only the top
         // bar floats. The body keeps a top inset equal to the expanded bar,
         // otherwise the labels would slide underneath it on hover.
-        let body = if state.view == View::Device {
-            state.device_page()
-        } else {
-            state.settings_page()
+        let body = match state.view {
+            View::Device => state.device_page(),
+            View::Eq => state.eq_page(),
+            View::Settings => state.settings_page(),
+            _ => unreachable!(),
         };
 
         let top = floating_bar(

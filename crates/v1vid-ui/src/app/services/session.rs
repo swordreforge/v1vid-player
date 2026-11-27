@@ -2,7 +2,7 @@
 
 use v1vid_core::api;
 
-use super::super::App;
+use super::super::{App, View};
 
 impl App {
     pub(crate) fn poll(&mut self) {
@@ -22,6 +22,11 @@ impl App {
                     self.player.loudness_amount = amount;
                 }
 
+                if self.view == View::Eq {
+                    self.eq_editor.sync_rate(self.player.output_rate);
+                    self.eq_editor.enabled = self.player.eq_enabled;
+                }
+
                 if let Some(track) = self.player.track.as_ref()
                     && let Some(index) = self
                         .tracks
@@ -39,6 +44,11 @@ impl App {
                     self.lyrics_browse = 0.0;
                     self.lyrics_browse_at = None;
                     self.lyric_hover = None;
+                    if self.view == View::Eq {
+                        // The accent comes from the cover, and the cached
+                        // curve geometry bakes that colour in.
+                        self.eq_editor.touch();
+                    }
                 }
 
                 let track_changed = path != self.lyrics_for;

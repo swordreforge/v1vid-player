@@ -1,0 +1,248 @@
+//! EQ editor state and frequency-viewport maths.
+//!
+//! The page lives in `view/eq.rs`; this module keeps the draft, the canvas
+//! cache and the pure zoom/pan helpers so they can be tested without a window.
+
+use iced::widget::canvas;
+use v1vid_core::eq::{EqConfig, EqPreset};
+
+pub(crate) const MIN_FREQ: f32 = 20.0;
+pub(crate) const MAX_FREQ: f32 = 20_000.0;
+
+/// A sixth of an octave is the tightest zoom. Narrower than that mostly shows
+/// interpolation artefacts in a response sampled a few hundred times.
+const MIN_SPAN_OCTAVES: f32 = 1.0 / 6.0;
+const MAX_SPAN_OCTAVES: f32 = 9.965_784; // log2(20_000 / 20)
+/// One wheel notch changes the frequency span by 30%.
+pub(crate) const ZOOM_STEP: f32 = 1.3;
+
+pub(crate) struct EqEditor {
+    /// Latest `player.eq.get`; `saved` is the preset picker source.
+    pub(crate) config: Option<EqConfig>,
+    pub(crate) draft: EqPreset,
+    pub(crate) enabled: bool,
+    pub(crate) selected: Option<usize>,
+    /// Visible frequency range in Hz.
+    pub(crate) freq_view: (f32, f32),
+    /// Rate the curve is drawn for; follows `output_rate` while a stream runs.
+    pub(crate) rate: f32,
+    pub(crate) loaded: bool,
+    pub(crate) loading: bool,
+    pub(crate) status: Option<String>,
+    /// Bumped whenever the cached curve inputs change.
+    pub(crate) revision: u64,
+    pub(crate) cache: canvas::Cache,
+}
+
+impl Default for EqEditor {
+    fn default() -> Self {
+        Self {
+            config: None,
+            draft: EqPreset::flat(),
+            enabled: false,
+            selected: Some(0),
+            freq_view: (MIN_FREQ, MAX_FREQ),
+            rate: 48_000.0,
+            loaded: false,
+            loading: false,
+            status: None,
+            revision: 0,
+            cache: canvas::Cache::new(),
+        }
+    }
+}
+
+impl EqEditor {
+    pub(crate) fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.cache.clear();
+    }
+
+    /// Installs a fresh `player.eq.get` answer. A selected band index that no
+    /// longer exists falls back to the first band.
+    pub(crate) fn apply_config(&mut self, config: EqConfig) {
+        let count = config.preset.bands.len();
+        self.selected = match self.selected {
+            Some(index) if index < count => Some(index),
+            _ if count > 0 => Some(0),
+            _ => None,
+        };
+        self.enabled = config.enabled;
+        self.draft = config.preset.clone();
+        self.config = Some(config);
+        self.loaded = true;
+        self.loading = false;
+        self.status = None;
+        self.touch();
+    }
+
+    pub(crate) fn set_view(&mut self, view: (f32, f32)) {
+        let view = normalize_view(view);
+        if (view.0 - self.freq_view.0).abs() > 0.01 || (view.1 - self.freq_view.1).abs() > 0.01 {
+            self.freq_view = view;
+            self.touch();
+        }
+    }
+
+    pub(crate) fn reset_view(&mut self) {
+        self.set_view((MIN_FREQ, MAX_FREQ));
+    }
+
+    pub(crate) fn sync_rate(&mut self, rate: u32) {
+        let rate = if rate == 0 { 48_000.0 } else { rate as f32 };
+        if (rate - self.rate).abs() > 0.5 {
+            self.rate = rate;
+            self.touch();
+        }
+    }
+}
+
+/// Clamps a frequency range to 20 Hz–20 kHz and to the allowed octave span.
+/// Endpoints are fixed at the edges; an inverted or non-finite range falls
+/// back to the full audible range.
+fn clamp_log_view(min: f32, max: f32) -> (f32, f32) {
+    let full_min = MIN_FREQ.log2();
+    let full_max = MAX_FREQ.log2();
+    let mut log_min = min.log2();
+    let mut log_max = max.log2();
+
+    if !log_min.is_finite() || !log_max.is_finite() || log_max <= log_min {
+        return (MIN_FREQ, MAX_FREQ);
+    }
+
+    let span = (log_max - log_min).clamp(MIN_SPAN_OCTAVES, MAX_SPAN_OCTAVES);
+    let center = (log_min + log_max) * 0.5;
+    log_min = center - span * 0.5;
+    log_max = center + span * 0.5;
+
+    if log_min < full_min {
+        log_min = full_min;
+        log_max = log_min + span;
+    }
+    if log_max > full_max {
+        log_max = full_max;
+        log_min = log_max - span;
+    }
+
+    (2f32.powf(log_min), 2f32.powf(log_max))
+}
+
+pub(crate) fn normalize_view(view: (f32, f32)) -> (f32, f32) {
+    clamp_log_view(view.0, view.1)
+}
+
+/// Zooms around `at`, keeping the frequency under the cursor at the same
+/// horizontal position. `factor` below one zooms in.
+pub(crate) fn zoom_view(view: (f32, f32), at: f32, factor: f32) -> (f32, f32) {
+    let view = normalize_view(view);
+    let log_min = view.0.log2();
+    let log_max = view.1.log2();
+    let span = log_max - log_min;
+    let at = at.clamp(view.0, view.1).log2();
+    let fraction = ((at - log_min) / span).clamp(0.0, 1.0);
+    let new_span = (span * factor).clamp(MIN_SPAN_OCTAVES, MAX_SPAN_OCTAVES);
+    let new_min = at - fraction * new_span;
+
+    clamp_log_view(2f32.powf(new_min), 2f32.powf(new_min + new_span))
+}
+
+/// Pans by a horizontal drag. The range keeps its span and stops at the
+/// audible edges; dragging right reveals lower frequencies.
+pub(crate) fn pan_view(view: (f32, f32), dx_pixels: f32, width: f32) -> (f32, f32) {
+    let view = normalize_view(view);
+    if width <= 0.0 {
+        return view;
+    }
+
+    let log_min = view.0.log2();
+    let log_max = view.1.log2();
+    let span = log_max - log_min;
+    let shift = -(dx_pixels / width) * span;
+
+    clamp_log_view(2f32.powf(log_min + shift), 2f32.powf(log_max + shift))
+}
+
+/// Frequency at a horizontal fraction of the plot, used for wheel zoom.
+pub(crate) fn frequency_at(view: (f32, f32), fraction: f32) -> f32 {
+    let log_min = view.0.log2();
+    let log_max = view.1.log2();
+    2f32.powf(log_min + (log_max - log_min) * fraction.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use v1vid_core::eq::EqBand;
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-2, "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn zoom_keeps_the_frequency_under_the_cursor() {
+        let view = (MIN_FREQ, MAX_FREQ);
+        let at: f32 = 1_000.0;
+        let fraction = (at.log2() - view.0.log2()) / (view.1.log2() - view.0.log2());
+
+        let zoomed = zoom_view(view, at, 1.0 / ZOOM_STEP);
+        assert_close(frequency_at(zoomed, fraction), at);
+        assert!(zoomed.1.log2() - zoomed.0.log2() < view.1.log2() - view.0.log2());
+    }
+
+    #[test]
+    fn zoom_stops_at_the_minimum_span_and_the_audible_edges() {
+        let mut view = (MIN_FREQ, MAX_FREQ);
+        for _ in 0..20 {
+            view = zoom_view(view, 1_000.0, 1.0 / ZOOM_STEP);
+        }
+        assert!((view.1.log2() - view.0.log2() - MIN_SPAN_OCTAVES).abs() < 1e-3);
+        assert!(view.0 >= MIN_FREQ - 1e-3 && view.1 <= MAX_FREQ + 1e-3);
+
+        for _ in 0..20 {
+            view = zoom_view(view, 1_000.0, ZOOM_STEP);
+        }
+        assert_close(view.0, MIN_FREQ);
+        assert_close(view.1, MAX_FREQ);
+    }
+
+    #[test]
+    fn pan_keeps_the_span_and_clamps_at_the_edges() {
+        let view: (f32, f32) = (100.0, 1_000.0);
+        let span = view.1.log2() - view.0.log2();
+
+        let left = pan_view(view, 10_000.0, 800.0);
+        assert_close(left.0, MIN_FREQ);
+        assert!((left.1.log2() - left.0.log2() - span).abs() < 1e-2);
+
+        let right = pan_view(view, -10_000.0, 800.0);
+        assert_close(right.1, MAX_FREQ);
+        assert!((right.1.log2() - right.0.log2() - span).abs() < 1e-2);
+    }
+
+    #[test]
+    fn installs_a_config_and_clamps_the_selection() {
+        let mut editor = EqEditor::default();
+        let mut config = EqConfig::default();
+
+        config.preset.bands.clear();
+        editor.apply_config(config.clone());
+        assert_eq!(editor.selected, None);
+        assert!(editor.loaded);
+        assert!(!editor.loading);
+
+        config.preset.bands = vec![EqBand::peaking(100.0, 0.0, 1.0); 2];
+        editor.apply_config(config.clone());
+        assert_eq!(editor.selected, Some(0));
+
+        editor.selected = Some(1);
+        editor.apply_config(config);
+        assert_eq!(editor.selected, Some(1));
+    }
+
+    #[test]
+    fn inverted_or_degenerate_views_fall_back_to_full_range() {
+        assert_eq!(normalize_view((20_000.0, 20.0)), (MIN_FREQ, MAX_FREQ));
+        assert_eq!(normalize_view((f32::NAN, 1_000.0)), (MIN_FREQ, MAX_FREQ));
+        assert_eq!(normalize_view((1_000.0, 1_000.0)), (MIN_FREQ, MAX_FREQ));
+    }
+}

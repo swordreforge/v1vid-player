@@ -14,6 +14,7 @@ use crate::typography;
 
 pub(crate) use crate::typography::{FontEntry, TextScale};
 
+mod eq;
 mod format;
 mod message;
 mod prefs;
@@ -24,6 +25,7 @@ mod types;
 mod update;
 mod view;
 
+pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
 pub(crate) use message::Message;
 pub(crate) use prefs::{
@@ -165,6 +167,7 @@ impl Default for App {
         // Read once: the idle palette is consulted on every frame and the
         // themed sources live in files.
         let (idle, idle_source) = theme::resolve_idle_palette();
+        let font_family = load_font_family();
 
         Self {
             tracks: Vec::new(),
@@ -190,13 +193,15 @@ impl Default for App {
             frost: None,
             theme: None,
             view: startup_view(),
+            eq_editor: EqEditor::default(),
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
             frost_enabled: prefs::load_frost(),
             safe_inset: prefs::load_safe_inset(),
             bar_hint: prefs::load_bar_hint(),
             text_scale: load_text_scale(),
-            font_family: load_font_family(),
+            default_font: typography::font(font_family.as_deref()),
+            font_family,
             font_query: String::new(),
             font_families: Vec::new(),
             fonts_requested: false,
@@ -270,6 +275,8 @@ pub struct App {
     frost: Option<ImageHandle>,
     theme: Option<Theme>,
     view: View,
+    /// Equalizer editor draft, curve cache and frequency viewport.
+    eq_editor: EqEditor,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.
@@ -285,6 +292,9 @@ pub struct App {
     /// Chosen UI font family; `None` follows the system default. Requires a
     /// UI restart because iced only takes a default font at startup.
     font_family: Option<String>,
+    /// The font handle for `font_family`, built once. `typography::font` leaks
+    /// the family name for `Font::with_name`, so it must not run per frame.
+    default_font: iced::Font,
     font_query: String,
     font_families: Vec<FontEntry>,
     /// Set once the enumeration has been started; it runs at most once.

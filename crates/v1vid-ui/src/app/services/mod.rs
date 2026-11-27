@@ -1,4 +1,5 @@
 mod device;
+mod eq;
 mod library;
 mod playback;
 mod playlists;

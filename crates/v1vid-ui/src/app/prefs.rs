@@ -32,6 +32,7 @@ fn view_key(view: View) -> &'static str {
     match view {
         View::Player => "player",
         View::Library => "library",
+        View::Eq => "eq",
         View::Device => "device",
         View::Wallpaper => "wallpaper",
         View::Settings => "settings",
@@ -42,6 +43,7 @@ fn view_from_key(key: &str) -> Option<View> {
     match key {
         "player" => Some(View::Player),
         "library" => Some(View::Library),
+        "eq" => Some(View::Eq),
         "device" => Some(View::Device),
         "wallpaper" => Some(View::Wallpaper),
         "settings" => Some(View::Settings),
