@@ -573,3 +573,4 @@ cargo build
 | 2026-11-27 | EQ 数据模型与 IPC：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |
 | 2026-11-27 | 循环 off 语义修正：当前曲目结束即停，不再自动进入下一队列项；修复单文件 CUE 专辑（APE/WV）在 Off 下继续下一分轨；实测 Abbey Road.wv 第 1 轨结束停在同轨；core 131 测试 |
 | 2026-11-27 | 动态 EQ：每段可选 cut/boost，TPT SVF 检测 + 固定 SVF bell、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
+| 2026-11-27 | EQ M1 文档收尾：README 写明动态 EQ 的语义和限制，AGENTS 增加 EQ 架构与许可证说明，THIRD_PARTY_NOTICES 更新为 396 个包（393 个第三方）并注明动态 SVF 为自研 |

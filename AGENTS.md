@@ -25,13 +25,22 @@ The workspace has three crates:
   `crates/v1vid/src/daemon.rs` because it mutates supervisor state. When adding a
   method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
   reachable from the CLI.
-- **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ, ReplayGain
-  and crossfeed run in the callback before volume; the callback pins itself to isolated
-  CPUs on first run. EQ coefficients are designed at the connected stream rate, so
-  `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
-  path that bypasses software DSP.
+- **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ (static and
+  dynamic bands), ReplayGain and crossfeed run in the callback before volume; the
+  callback pins itself to isolated CPUs and enables x86 FTZ/DAZ on first run. EQ
+  coefficients are designed at the connected stream rate, so `follow` mode rebuilds
+  them when the rate changes. Native DSD is a separate exclusive path that bypasses
+  software DSP.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
+- **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
+  `biquad`'s RBJ coefficients + TDF2. A band with `dynamic` gets two extra TPT SVFs per
+  channel: a band-pass detector on the pre-EQ sample (per channel, then linked by the
+  larger magnitude) and a fixed-coefficient bell `y = x + (A−1)·k·bp` on that band's
+  static output. Level/gain maths runs at a ~48 kHz control rate with a linear gain
+  ramp between ticks. `player.eq.get/set` and `player.eq.preset.*` drive
+  `EqControl`; `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in
+  `config.json`. `bitperfect` and native DSD bypass the module.
 - **Whole-file mapping**: only `.wv` and `.ape` map the file, because
   `oxideav-wavpack` and `oxideav-ape` take a whole-file `&[u8]`; `.dsf`/`.dff` walk
   chunks with `BufReader`+`SeekFrom` and Symphonia pulls packets, so neither needs it.
@@ -186,3 +195,5 @@ attribution in its module docs; MIT covers copyright only, so the code carries n
 patent licence either way. Every third-party notice lives in
 `THIRD_PARTY_NOTICES.md`; regenerate it from `cargo tree` (not `cargo metadata`,
 which lists unenabled optional dependencies) when the dependency set changes.
+`biquad` (MIT OR Apache-2.0) supplies the static EQ coefficients; the dynamic
+SVF, soft-knee and envelope code in `eq.rs` is original and adds no dependency.

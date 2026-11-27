@@ -2,8 +2,10 @@
 
 v1vid is distributed under the MIT License; see [LICENSE](LICENSE).
 
-It links 395 third-party Rust crates. Each one stays under its own license;
-this file lists them by license and reproduces the notice texts they require.
+It links 393 third-party Rust crates: 396 packages in the normal dependency
+graph, including the three `v1vid` workspace crates. Each one stays under its
+own license; this file lists them by license and reproduces the notice texts
+they require.
 
 The list is the dependency graph for `x86_64-unknown-linux-gnu`. Crates used
 only on other targets, or behind features this build does not enable, are not
@@ -876,7 +878,9 @@ The bulk of the tree, including `serde`, `pipewire`, `alsa`, `iced`, `image`,
 (Symphonia is MPL-2.0, not Apache-2.0; it has its own section above.)
 
 `biquad` (MIT OR Apache-2.0) supplies the RBJ biquad coefficients and the
-transposed direct form 2 state used by the static EQ.
+transposed direct form 2 state used by the static EQ. The dynamic stage in
+`eq.rs` (TPT SVF detector/bell, envelope and soft-knee curve) is original code
+and adds no dependency.
 
 The two texts below are the license terms themselves. Each crate's own
 copyright line is in its `LICENSE`/`LICENSE-MIT`/`LICENSE-APACHE` file, fetched
@@ -1246,6 +1250,11 @@ Packages:
 ```bash
 cargo tree --target x86_64-unknown-linux-gnu -e normal --prefix none
 cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu
+
+# Package count in this file (396 including the workspace crates, 393
+# third-party): drop the three `v1vid*` lines.
+cargo tree --target x86_64-unknown-linux-gnu -e normal --prefix none \
+  | sed '/^$/d; s/ (\*)$//' | sort -u | grep -vc '^v1vid'
 ```
 
 `cargo metadata` also reports optional dependencies this build does not enable

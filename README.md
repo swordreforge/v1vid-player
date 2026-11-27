@@ -22,6 +22,11 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   graph follow the track's own rate so nothing is resampled) and `bitperfect`
   (`follow` plus bypassing software volume, EQ, crossfeed, ReplayGain and crossfade;
   volume moves to the DAC's hardware mixer).
+- **EQ**: 16 bands of RBJ biquads from the `biquad` crate, designed at the connected
+  stream rate, plus an optional level-dependent stage per band. Dynamic cut/boost
+  uses an original TPT SVF detector/apply pair, so a band ducks above its threshold
+  or lifts below it without redesigning coefficients. No look-ahead, no L/R-independent
+  EQ, no EasyEffects import yet, and PCM only: native DSD bypasses it.
 - **Decode**: Symphonia 0.6 for common containers; native Opus via `rusty-opus`
   (Ogg demux by Symphonia); AAC-LC/HE-AAC/xHE-AAC via `fdk-aac-rs` (MP4 demux by
   Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
@@ -412,8 +417,13 @@ State and config:
   Album LUFS merges per-track 400ms blocks, so windows crossing track boundaries are
   approximated. Native DSD bypasses ReplayGain. Analysis is CPU-heavy and currently
   scans one file at a time.
-- EQ is PCM-only: native DSD bypasses it. The UI still only toggles the preset;
-  per-band editing and a preset picker are CLI-only for now
+- EQ is PCM-only: native DSD bypasses it. Dynamic thresholds are absolute band-RMS
+  dBFS (they do not follow program loudness yet), detect Q defaults to
+  `min(band.q, 1.0)`, and the dynamic stage always uses a bell shape regardless of the
+  band's static type. Dynamic boost needs preamp headroom: `auto_preamp` accounts for
+  it on import, but hand-written presets must set `preamp_db` themselves. Static
+  parameters are not smoothed and preset changes can click. The UI still only toggles
+  the preset; per-band editing and a preset picker are CLI-only for now
   (`ctl eq band/dyn/preset`).
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
   exclusive: no PCM mixing, no crossfade, and software volume is not applied. The UI
