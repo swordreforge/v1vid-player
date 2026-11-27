@@ -193,7 +193,7 @@ crates/
 
 - ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
-- EQ：10 段 RBJ peaking、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 导入；内置 Leteciel MIRA (JM-1) preset，默认关闭
+- EQ：10 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；内置 Leteciel MIRA (JM-1) preset，默认关闭
 - Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
 - 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed（硬件滤波仍有效）
 
@@ -390,7 +390,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：120 个测试通过
+- `cargo test -p v1vid-core`：124 个测试通过
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -565,3 +565,4 @@ cargo build
 | 2026-11-23 | 首选输出认领不再每秒重抢：metadata 只接受 `subject == 0` 的事件（客户端注销的 `key=None` 曾把默认清空），认领结果下一拍确认，被别的策略按住时记下来并停手，直到该默认变化或用户重选/设备重现 |
 | 2026-11-23 | 采样率跟随 + bit-perfect：`audio_mode` 三档、`Reader::rate/set_target_rate`、按需重建 stream、`clock.force-rate` + sink 回读校验、bitperfect 旁路软件音量/EQ/crossfeed/ReplayGain/淡化并改用 DAC 硬件音量；`ctl quality` 与设置页入口 |
 | 2026-11-27 | EQ 系数改按实际 stream rate 设计：`follow` 模式 44.1/96/192 kHz 曲线不再整体偏移；rate 变化重建，AutoEQ preamp 与响应计算同率；core 120 测试 |
+| 2026-11-27 | EQ 完整 RBJ 类型：引入 `biquad 0.6`，新增 `FilterKind`（peaking/shelf/LP/HP/BP/notch/all-pass），AutoEQ 支持 LSC/HSC/LPQ/HPQ，旧配置默认 peaking；core 124 测试 |
