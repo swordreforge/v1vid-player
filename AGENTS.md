@@ -137,11 +137,16 @@ The workspace has three crates:
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in
-  `app/view/*` with actions in `app/services/*`; `View` covers player/library/device/
+  `app/view/*` with actions in `app/services/*`; `View` covers player/library/eq/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
   `ui.json.text_scale`, main-window mode `ui.json.window_mode`) is a form page like the
-  device page. `window_mode = wallpaper` runs the same `App`/`update`/`view` through
+  device page. `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
+  entry) is a form page with a cached canvas response curve: total static response, a
+  dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
+  wheel zooms the frequency axis around the cursor, left-drag pans, and `EqResponse`
+  designs each band once per redraw instead of once per sample.
+  `window_mode = wallpaper` runs the same `App`/`update`/`view` through
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a
   top inset via `App::safe_top_inset()` (`ui.json.safe_inset`, default 48px) on

@@ -1,6 +1,6 @@
 # v1vid 进度追踪
 
-最后更新：2026-11-27
+最后更新：2026-11-28
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
@@ -200,8 +200,9 @@ crates/
 
 ### 3.9 主窗口壳层与封面墙
 
-- 主窗口：1100×720，透明 + `application_id=v1vid`；最后停留的页写入 `~/.local/share/v1vid/ui.json`（`player`/`library`/`device`）
-- 三页：`播放`（正在播放 + 歌词）、`曲库`（封面墙 + 专辑页）、`设备`（LETECIEL）
+- 主窗口：1100×720，透明 + `application_id=v1vid`；最后停留的页写入 `~/.local/share/v1vid/ui.json`（`player`/`library`/`eq`/`device`/`settings`）
+- 页面：`播放`（正在播放 + 歌词）、`曲库`（封面墙 + 专辑页）、`均衡`（响应曲线 + 频段）、`设备`（LETECIEL）、`设置`
+- 均衡页（M3-3）：顶栏「均衡」（<980 px 隐藏，设置页保留入口）；启用/预设加载/平坦走现有 IPC；曲线画总静态响应、ISO 226 60↔80 phon 虚线参考和当前音量下的响度补偿，1-2-5 频率网格；滚轮以光标为中心缩放、左键拖动平移、双击或按钮复位；band 列表只读，M3-4 接入滑条与本地预览。`EqResponse` 每次重绘只设计一次系数，避免缩放/拖动时每采样点重算
 - 封面准备：`app/art.rs` 在 `v1vid-art` 线程上从 480px 缩略图派生三样产物（缩略图、调色板、毛玻璃底图），结果以 `Message::ArtReady` 回到 UI；`App::art_requested` 只接受最新请求，过期结果丢弃。`App::update` 每条消息后调用一次 `ensure_palette`，所以切歌不需要各调用点各自触发，`poll()` 不再解码
   - 原做法在 `poll()` 里同步解码两次原图（调色板、毛玻璃各一次），本机 3000×3000 封面约 90ms×2 加 48ms，阻塞 UI 线程
   - 播放页与专辑页改用缩略图：播放页读 `App::now_art`，专辑页读 `wall_thumbs[album_key]`，不再解码原图（首次绘制时在渲染线程解码，原图约 90ms）
@@ -392,7 +393,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：168 个测试通过（另有 2 个 `#[ignore]`：192 kHz CPU 基准、手动响度文件测量）
+- `cargo test -p v1vid-core`：172 个测试通过（另有 2 个 `#[ignore]`：192 kHz CPU 基准、手动响度文件测量）
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -408,7 +409,7 @@ cargo build
   - crossfeed off/weak/strong 与低通混合
   - 歌单：同曲只存一次（append / set_items）、缺文件保持位置、删除歌单只删自身条目、`我的喜欢` 只播种一次且删除后不复活、旧表重建、append 返回值
   - 专辑分组与单曲专辑保留
-- `cargo test -p v1vid-ui`：34 个测试通过
+- `cargo test -p v1vid-ui`：44 个测试通过
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
@@ -586,4 +587,5 @@ cargo build
 | 2026-11-27 | M2 响度补偿：ISO 226:2003 相对等响曲线，130 Hz low shelf + 10 kHz high shelf，按音量衰减线性缩放（30 dB 衰减上限、12/4 dB cap、`amount` 缩放）；40 ms 平滑、淡出后旁路；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
 | 2026-11-27 | 响度强度滑条：设置页 0–100%，拖动只改 `PlayerState.loudness_amount`，`on_release` 才提交 `player.loudness` 并落盘；`poll()` 在拖动期间保留草稿；`PlayerState.loudness_amount` serde 默认 1.0 |
 | 2026-11-27 | M3-1 数据模型与响应：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（启用段静态和，不含 preamp/动态）、`auto_preamp` 复用、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |
+| 2026-11-28 | M3-3 均衡页：`View::Eq`（tab + 设置页入口）、`eq_editor` 状态、`player.eq.get` 加载、启用/预设加载/平坦、总响应 + ISO 60↔80 phon 参考 + 当前响度补偿、滚轮缩放/拖动平移/双击复位、只读 band 列表；`EqResponse` 预计算系数、`iso_contour_difference_db`/`EqualLoudness::response_db`；core 172 / UI 44 测试 |
 | 2026-11-27 | M3-2 无爆音实时更新：`EqProcessor` 保存当前/目标参数，30 ms 滑音（log 频率/log Q、dB 增益）、每 32 样本 `retune` 保状态、5 ms 结构性淡出/淡入、preamp ramp；`EqControl::apply` 同率 `queue_preset`、换率硬重建；`reset` 应用 pending target；禁用段不参与插值；1 kHz −24→+24 dB 实测最大差分 1.00× 稳态、结构性切换 1.24×；192 kHz 10 段动态 2.89% 单核；core 168 测试 |

@@ -4,8 +4,9 @@ A local, lyrics-first music player for Wayland, written in Rust.
 
 Current state: **Phase 0 vertical slice, with a UI pass on top**. It scans a local
 library, reads tags and sidecar LRC, plays through PipeWire, and shows a frosted,
-cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), a
-LETECIEL device page (`设备`), a settings page (`设置`), a queue/playlist drawer,
+cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), an
+equalizer editor (`均衡`), a LETECIEL device page (`设备`), a settings page (`设置`), a
+queue/playlist drawer,
 output-sink selection with hotplug pause/notice, and a transparent layer-shell lyrics
 overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` children.
 
@@ -293,7 +294,8 @@ State and config:
 - Headphone crossfeed (`off`/`weak`/`strong`): delayed, low-passed opposite-channel
   bleed with slight direct-gain compensation, applied after EQ and before volume.
   Native DSD bypasses it; the default is off.
-- Three tabs, `播放` / `曲库` / `设备`. The `播放` page shows a 150px cover,
+- Tabs are `播放` / `曲库` / `均衡` / `设备`, plus `设置`; `均衡` hides below 980 px and
+  the settings page keeps an entry to it. The `播放` page shows a 150px cover,
   title/artist/album, an **add to playlist** button and a scrolling lyric panel; the
   active line is pinned to the middle without measuring row heights, and the wheel
   browses ahead for 3s before the panel follows playback again.
@@ -305,6 +307,13 @@ State and config:
   button per row. Thumbnails keep the cover's aspect ratio, fit in 480px and are
   stored as JPEGs under `~/.cache/v1vid/thumbs-v2/`; the playing album gets an accent
   border. The player and album pages show these thumbnails instead of the full cover.
+- `均衡` is a form page for the current preset: enable/disable, preset picker, flat and
+  refresh, a response curve with a 1-2-5 frequency grid, the ISO 226 60-vs-80 phon
+  reference and the compensation the loudness stage is applying at the current volume,
+  then a read-only 16-band list. The wheel zooms the frequency axis around the cursor,
+  left-drag pans and a double click (or the reset button) returns to 20 Hz–20 kHz. The
+  curve is drawn at the live output rate; band sliders and the local preview draft come
+  in the next step.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
@@ -320,7 +329,7 @@ State and config:
 - The last active tab is persisted in `~/.local/share/v1vid/ui.json` (`view`). The
   `设置` page holds the general options:
   - cold-start page (`default_view`: follow the last tab, or a fixed `播放` / `曲库` /
-    `设备` / `设置`);
+    `均衡` / `设备` / `设置`);
   - wheel direction (`natural_scroll`: traditional or natural/reversed for the cover
     wall and lyric browsing; list scrolling keeps following the system setting);
   - UI font family (`font_family`): the system default or any family reported by
