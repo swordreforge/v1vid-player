@@ -14,7 +14,13 @@ impl App {
                 self.daemon_online = true;
 
                 let previous_path = self.player.track.as_ref().map(|track| track.path.clone());
+                let pending_amount = self.loudness_amount_pending;
                 self.player = player;
+                if let Some(amount) = pending_amount {
+                    // Keep the slider under the pointer while the daemon still
+                    // reports the committed value.
+                    self.player.loudness_amount = amount;
+                }
 
                 if let Some(track) = self.player.track.as_ref()
                     && let Some(index) = self

@@ -169,7 +169,10 @@ impl Default for App {
         Self {
             tracks: Vec::new(),
             selected: None,
-            player: PlayerState::default(),
+            player: PlayerState {
+                loudness_amount: 1.0,
+                ..Default::default()
+            },
             lyrics: None,
             lyrics_for: None,
             status: String::new(),
@@ -177,6 +180,7 @@ impl Default for App {
             loaded: false,
             seeking: false,
             seek_position: 0.0,
+            loudness_amount_pending: None,
             palette: None,
             palette_for: None,
             idle: Some(idle),
@@ -250,6 +254,9 @@ pub struct App {
     loaded: bool,
     seeking: bool,
     seek_position: f32,
+    /// Loudness amount being dragged; the value is committed on release so a
+    /// drag does not write `config.json` on every frame.
+    loudness_amount_pending: Option<f32>,
     palette: Option<CoverPalette>,
     palette_for: Option<(String, u64)>,
     /// Palette for a window with nothing playing, resolved at startup.

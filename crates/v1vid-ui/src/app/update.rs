@@ -266,6 +266,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::CycleDsd => state.cycle_dsd(),
         Message::CycleEq => state.cycle_eq(),
         Message::SetLoudness(enabled) => state.set_loudness(enabled),
+        Message::LoudnessAmount(amount) => {
+            state.player.loudness_amount = amount;
+            state.loudness_amount_pending = Some(amount);
+        }
+        Message::LoudnessAmountCommit => state.commit_loudness_amount(),
         Message::CycleReplayGain => state.cycle_replaygain(),
         Message::CycleCrossfeed => state.cycle_crossfeed(),
         Message::SeekChanged(position) => {

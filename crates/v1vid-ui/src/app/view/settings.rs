@@ -314,7 +314,40 @@ impl App {
             .into(),
         );
         rows.push(note(
-            "只提升低/高频，音量 1.0 时不动；用 ctl loudness amount 0..1 调整体强度。bit-perfect 与 native DSD 自动旁路。",
+            "只提升低/高频，音量 1.0 时不动；bit-perfect 与 native DSD 自动旁路。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(label_row(
+            "强度",
+            format!(
+                "{:.0}% · 松开滑条后应用",
+                self.player.loudness_amount * 100.0
+            ),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                slider(
+                    0.0..=1.0,
+                    self.player.loudness_amount,
+                    Message::LoudnessAmount,
+                )
+                .on_release(Message::LoudnessAmountCommit)
+                .step(0.01_f32)
+                .width(Length::Fill),
+                text(format!("{:.0}%", self.player.loudness_amount * 100.0))
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "40% 音量时低频最多约 +4 dB，听感较弱；0.2 以下才接近完整的等响补偿。拖动时只更新界面，松手后才改 DSP，避免连续写 config.json。",
             self.px(typography::CAPTION),
             muted,
         ));

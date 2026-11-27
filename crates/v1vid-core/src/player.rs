@@ -102,6 +102,7 @@ impl Player {
 
         let state = Arc::new(Mutex::new(PlayerState {
             volume: DEFAULT_VOLUME,
+            loudness_amount: 1.0,
             ..Default::default()
         }));
         let queue_tracks = Arc::new(Mutex::new(Vec::new()));
@@ -580,6 +581,7 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.loudness_enabled = config.enabled;
+            state.loudness_amount = config.amount;
         }
 
         Ok(())

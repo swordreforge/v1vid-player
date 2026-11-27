@@ -288,6 +288,10 @@ impl LoopMode {
     }
 }
 
+fn default_loudness_amount() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PlayerState {
     #[serde(default)]
@@ -331,6 +335,9 @@ pub struct PlayerState {
     /// Volume-dependent equal-loudness compensation.
     #[serde(default)]
     pub loudness_enabled: bool,
+    /// Strength of the loudness compensation, 0..=1.
+    #[serde(default = "default_loudness_amount")]
+    pub loudness_amount: f32,
     #[serde(default)]
     pub replaygain_mode: ReplayGainMode,
     #[serde(default)]

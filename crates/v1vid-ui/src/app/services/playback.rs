@@ -107,6 +107,19 @@ impl App {
         self.player.loudness_enabled = enabled;
     }
 
+    pub(crate) fn commit_loudness_amount(&mut self) {
+        let Some(amount) = self.loudness_amount_pending.take() else {
+            return;
+        };
+
+        if let Err(error) = api::player_loudness_amount(amount) {
+            self.status = format!("loudness amount: {error}");
+            return;
+        }
+
+        self.player.loudness_amount = amount;
+    }
+
     pub(crate) fn cycle_replaygain(&mut self) {
         let mode = match self.player.replaygain_mode {
             ReplayGainMode::Off => ReplayGainMode::Track,
