@@ -328,6 +328,9 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_preset: String,
+    /// Volume-dependent equal-loudness compensation.
+    #[serde(default)]
+    pub loudness_enabled: bool,
     #[serde(default)]
     pub replaygain_mode: ReplayGainMode,
     #[serde(default)]

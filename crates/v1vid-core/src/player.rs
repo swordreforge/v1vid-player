@@ -5,6 +5,7 @@ use crossbeam_channel::{Sender, unbounded};
 use rtrb::RingBuffer;
 
 use crate::eq::{EqControl, EqPreset};
+use crate::equal_loudness::{EqualLoudnessConfig, EqualLoudnessControl};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
@@ -81,6 +82,7 @@ pub struct Player {
     /// This process forced `clock.force-rate` and must undo it.
     clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
+    equal_loudness: Arc<EqualLoudnessControl>,
     native_active: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     output_epoch: Arc<AtomicU64>,
@@ -129,6 +131,7 @@ impl Player {
         let output_epoch = Arc::new(AtomicU64::new(0));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
+        let equal_loudness = Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default()));
 
         let shared = Shared {
             state: state.clone(),
@@ -188,6 +191,7 @@ impl Player {
         let audio_native_active = native_active.clone();
         let audio_pcm_connected = pcm_connected.clone();
         let audio_eq = eq.clone();
+        let audio_equal_loudness = equal_loudness.clone();
         let audio_crossfeed = crossfeed.clone();
         let audio_output_epoch = output_epoch.clone();
         let audio_mode = audio_mode.clone();
@@ -209,6 +213,7 @@ impl Player {
                         native_active: audio_native_active,
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
+                        equal_loudness: audio_equal_loudness,
                         crossfeed: audio_crossfeed,
                         audio_mode,
                         requested_rate: audio_requested_rate,
@@ -246,6 +251,7 @@ impl Player {
             stream_rate,
             clock_forced,
             eq,
+            equal_loudness,
             native_active,
             hardware,
             output_epoch,
@@ -563,6 +569,17 @@ impl Player {
             if let Some(name) = preset_name {
                 state.eq_preset = name;
             }
+        }
+
+        Ok(())
+    }
+
+    pub fn set_equal_loudness(&self, config: EqualLoudnessConfig) -> Result<()> {
+        let config = config.sanitized();
+        self.equal_loudness.set(config);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.loudness_enabled = config.enabled;
         }
 
         Ok(())

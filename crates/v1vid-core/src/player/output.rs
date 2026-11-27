@@ -12,6 +12,7 @@ use pipewire::spa::pod::Pod;
 
 use crate::crossfeed::Crossfeed;
 use crate::eq::{EqControl, EqProcessor, soft_limit};
+use crate::equal_loudness::{EqualLoudness, EqualLoudnessControl};
 use crate::error::{Error, Result};
 use crate::model::CrossfeedMode;
 
@@ -30,6 +31,8 @@ struct OutputData {
     eq_control: Arc<EqControl>,
     seen_eq_version: u64,
     seen_eq_rate: f32,
+    equal_loudness: EqualLoudness,
+    equal_loudness_control: Arc<EqualLoudnessControl>,
     stream_rate: Arc<AtomicU32>,
     crossfeed: Crossfeed,
     crossfeed_mode: Arc<AtomicU8>,
@@ -44,6 +47,7 @@ pub(super) struct AudioControl {
     pub(super) native_active: Arc<AtomicBool>,
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) eq: Arc<EqControl>,
+    pub(super) equal_loudness: Arc<EqualLoudnessControl>,
     pub(super) crossfeed: Arc<AtomicU8>,
     pub(super) audio_mode: Arc<AtomicU8>,
     pub(super) requested_rate: Arc<AtomicU32>,
@@ -94,6 +98,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         native_active,
         pcm_connected,
         eq,
+        equal_loudness,
         crossfeed,
         audio_mode,
         requested_rate,
@@ -137,6 +142,8 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         eq_control: eq,
         seen_eq_version: 0,
         seen_eq_rate: 0.0,
+        equal_loudness: EqualLoudness::default(),
+        equal_loudness_control: equal_loudness,
         stream_rate: stream_rate.clone(),
         crossfeed: Crossfeed::new(),
         crossfeed_mode: crossfeed,
@@ -179,6 +186,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 *chunk.size_mut() = length as _;
                 data.eq.reset();
                 data.crossfeed.reset();
+                data.equal_loudness.reset();
                 return;
             }
 
@@ -187,6 +195,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 while data.consumer.pop().is_ok() {}
                 data.eq.reset();
                 data.crossfeed.reset();
+                data.equal_loudness.reset();
                 data.seen_epoch = epoch;
                 data.flush_ack.store(epoch, Ordering::Release);
             }
@@ -207,7 +216,6 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 CrossfeedMode::from_u8(data.crossfeed_mode.load(Ordering::Relaxed))
             };
             data.crossfeed.set_mode(crossfeed_mode);
-            let effects_enabled = eq_enabled || crossfeed_mode != CrossfeedMode::Off;
             // `follow` reconnects at the track rate without bumping the preset
             // version, so pass the connected rate and let `apply` rebuild.
             let sample_rate = data.stream_rate.load(Ordering::Relaxed).max(1) as f32;
@@ -217,6 +225,19 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 sample_rate,
                 &mut data.seen_eq_rate,
             );
+            if bitperfect {
+                // Bit-perfect must not touch the samples, including the
+                // loudness shelves' state.
+                data.equal_loudness.reset();
+            } else {
+                data.equal_loudness_control
+                    .apply(&mut data.equal_loudness, sample_rate, gain);
+            }
+            // The processor stays active while it fades out after the switch
+            // is turned off; `process` becomes a passthrough once it settles.
+            let loudness_enabled = !bitperfect && data.equal_loudness.active();
+            let effects_enabled =
+                eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
 
             let mut frames = 0usize;
 
@@ -239,6 +260,11 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                     };
                     let (left, right) = if crossfeed_mode != CrossfeedMode::Off {
                         data.crossfeed.process(left, right)
+                    } else {
+                        (left, right)
+                    };
+                    let (left, right) = if loudness_enabled {
+                        data.equal_loudness.process(left, right)
                     } else {
                         (left, right)
                     };

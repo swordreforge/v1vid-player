@@ -123,6 +123,36 @@ impl Engine {
 
                 Ok(json!({ "ok": true, "enabled": enabled }))
             }
+            "player.loudness" => {
+                let config = {
+                    let mut config = self
+                        .config
+                        .lock()
+                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
+
+                    if let Some(enabled) = params.get("enabled").and_then(|value| value.as_bool()) {
+                        config.equal_loudness.enabled = enabled;
+                    }
+                    if let Some(amount) = params.get("amount").and_then(|value| value.as_f64()) {
+                        config.equal_loudness.amount = amount as f32;
+                    }
+
+                    config.equal_loudness = config.equal_loudness.sanitized();
+                    config.save()?;
+                    config.equal_loudness
+                };
+
+                self.player.set_equal_loudness(config)?;
+                Ok(json!(config))
+            }
+            "player.loudness.get" => {
+                let config = self
+                    .config
+                    .lock()
+                    .map_err(|_| Error::Other("config lock poisoned".into()))?
+                    .equal_loudness;
+                Ok(json!(config))
+            }
             "player.eq.import" => {
                 let path = params
                     .get("path")

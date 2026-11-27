@@ -5,6 +5,7 @@ use super::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, Playlis
 use crate::analysis::AnalysisStatus;
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
+use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::{Error, Result};
 use crate::ipc;
 use crate::lyrics::LyricDoc;
@@ -150,6 +151,18 @@ pub fn player_dsd(mode: DsdMode) -> Result<()> {
 
 pub fn player_eq(enabled: bool) -> Result<()> {
     send("player.eq", json!({ "enabled": enabled }))
+}
+
+pub fn player_loudness(enabled: bool) -> Result<()> {
+    send("player.loudness", json!({ "enabled": enabled }))
+}
+
+pub fn player_loudness_amount(amount: f32) -> Result<()> {
+    send("player.loudness", json!({ "amount": amount }))
+}
+
+pub fn player_loudness_get() -> Result<EqualLoudnessConfig> {
+    get("player.loudness.get", json!({}))
 }
 
 pub fn player_eq_get() -> Result<EqConfig> {

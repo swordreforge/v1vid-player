@@ -98,6 +98,16 @@ impl App {
         self.player.eq_enabled = enabled;
     }
 
+    pub(crate) fn cycle_loudness(&mut self) {
+        let enabled = !self.player.loudness_enabled;
+
+        if let Err(error) = api::player_loudness(enabled) {
+            self.status = format!("loudness: {error}");
+        }
+
+        self.player.loudness_enabled = enabled;
+    }
+
     pub(crate) fn cycle_replaygain(&mut self) {
         let mode = match self.player.replaygain_mode {
             ReplayGainMode::Off => ReplayGainMode::Track,

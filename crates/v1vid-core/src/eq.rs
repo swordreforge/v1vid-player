@@ -514,7 +514,7 @@ impl EqControl {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Biquad {
+pub(crate) struct Biquad {
     coefficients: Coefficients<f32>,
     state: DirectForm2Transposed<f32>,
 }
@@ -538,23 +538,53 @@ impl Biquad {
         }
     }
 
-    fn design(kind: FilterKind, sample_rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
+    fn coefficients(
+        kind: FilterKind,
+        sample_rate: f32,
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+    ) -> Coefficients<f32> {
         let sample_rate = sample_rate.max(1.0);
         let max_freq = (sample_rate * 0.49).max(10.0);
         let freq = freq.clamp(10.0, max_freq);
         let q = q.clamp(0.1, 10.0);
         let normalized_f0 = (freq / (sample_rate * 0.5)).clamp(1e-4, 0.999);
-        let coefficients =
-            Coefficients::from_normalized_params(kind.biquad_type(gain_db), normalized_f0, q)
-                .unwrap_or_else(|_| identity_coefficients());
+        Coefficients::from_normalized_params(kind.biquad_type(gain_db), normalized_f0, q)
+            .unwrap_or_else(|_| identity_coefficients())
+    }
 
+    pub(crate) fn design(
+        kind: FilterKind,
+        sample_rate: f32,
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+    ) -> Self {
+        let coefficients = Self::coefficients(kind, sample_rate, freq, gain_db, q);
         Self {
             coefficients,
             state: DirectForm2Transposed::new(coefficients),
         }
     }
 
-    fn process(&mut self, sample: f32) -> f32 {
+    /// Changes a filter's coefficients while keeping its state. Used by the
+    /// volume-dependent loudness shelves, whose gain follows the volume in
+    /// small steps; rebuilding the state would click on every update.
+    pub(crate) fn retune(
+        &mut self,
+        kind: FilterKind,
+        sample_rate: f32,
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+    ) {
+        let coefficients = Self::coefficients(kind, sample_rate, freq, gain_db, q);
+        self.coefficients = coefficients;
+        self.state.update_coefficients(coefficients);
+    }
+
+    pub(crate) fn process(&mut self, sample: f32) -> f32 {
         self.state.run(sample)
     }
 
@@ -570,7 +600,7 @@ impl Biquad {
         20.0 * (numerator / denominator.max(1e-12)).log10()
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.state.reset_state();
     }
 }

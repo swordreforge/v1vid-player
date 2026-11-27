@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::eq::EqConfig;
+use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::Result;
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
 use crate::paths;
@@ -21,6 +22,9 @@ pub struct Config {
     pub audio_mode: AudioMode,
     #[serde(default)]
     pub eq: EqConfig,
+    /// Volume-dependent equal-loudness compensation.
+    #[serde(default)]
+    pub equal_loudness: EqualLoudnessConfig,
     #[serde(default)]
     pub replaygain_mode: ReplayGainMode,
     #[serde(default = "default_replaygain_target")]
@@ -69,6 +73,7 @@ impl Default for Config {
             dsd_mode: DsdMode::Auto,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
+            equal_loudness: EqualLoudnessConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
             replaygain_target_lufs: default_replaygain_target(),
             crossfeed: CrossfeedMode::Off,
@@ -113,5 +118,13 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.music_roots.len(), 1);
         assert!(config.music_roots[0].ends_with("音乐"));
+    }
+
+    #[test]
+    fn old_config_without_loudness_loads_disabled() {
+        let config: Config = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
+        assert_eq!(config.volume, 0.5);
+        assert!(!config.equal_loudness.enabled);
+        assert_eq!(config.equal_loudness.amount, 1.0);
     }
 }

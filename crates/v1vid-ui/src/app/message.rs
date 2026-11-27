@@ -28,6 +28,7 @@ pub enum Message {
     CycleCrossfade,
     CycleDsd,
     CycleEq,
+    CycleLoudness,
     CycleReplayGain,
     CycleCrossfeed,
     SeekChanged(f32),

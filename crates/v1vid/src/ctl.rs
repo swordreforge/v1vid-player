@@ -108,6 +108,32 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "loudness" {
+        match second {
+            Some("on") => {
+                api::player_loudness(true).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": true }));
+            }
+            Some("off") => {
+                api::player_loudness(false).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": false }));
+            }
+            Some("amount") => {
+                let amount = parse_f32_arg(args.get(2), "amount")?;
+                if !(0.0..=1.0).contains(&amount) {
+                    return Err(anyhow::anyhow!("amount must be 0..=1"));
+                }
+                api::player_loudness_amount(amount).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "amount": amount }));
+            }
+            _ => {
+                let config = api::player_loudness_get().map_err(ctl_err)?;
+                show!(config);
+            }
+        }
+        return Ok(());
+    }
+
     if command == "eq" {
         match second {
             Some("on") => {
@@ -464,7 +490,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|quality fixed48|follow|bitperfect|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }
