@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成，待实现
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成（含静态平均频谱、ISO 参考与频率缩放），待实现
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -19,6 +19,9 @@
 | M3 预设语义 | 草稿就是当前预设；命名预设是独立快照，「保存为」才写入 `saved` |
 | M3 solo | UI 临时状态，只影响预览，不写入 `config.json` |
 | M3 采样率 | 曲线按 `PlayerState.output_rate` 设计；停止且无流时回退 48 kHz |
+| 灰色频谱 | 当前曲目静态平均频谱，抽样窗口（上限约 96 s 音频），daemon 后台分析并缓存；不做实时频谱，不做 tilemap |
+| ISO 参考 | 60 vs 80 phon 差值虚线 + 当前音量实际补偿实线；绝对 ISO 等响曲线不进 ±24 dB 图 |
+| 曲线缩放 | 滚轮以光标为中心缩放频率轴、拖动平移、双击/按钮复位；框选缩放不做 |
 | per-track / per-album 绑定 | 由 M3 延后到 M4：可选功能，默认关闭，未绑定回退全局，绑定数据放 `config.json` |
 | 段数 | 先 16 段；数据模型上限 32 段 |
 | 静态滤波器 | 引入 `biquad 0.6`（MIT/Apache）；动态段仍用自研 TPT SVF |
@@ -43,7 +46,7 @@
 | 2026-11-27 | M2 步骤 2 | 配置/IPC/CLI/UI 接线：`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness on/off/amount`、设置页「音质」开关、bitperfect/native DSD 旁路 | `259688f` |
 | 2026-11-27 | M2 步骤 3 | 开关从底部栏移到设置页「音质」，避免 1100px 下控制栏溢出；`SetLoudness(bool)` 替代循环切换 | `0393b24` |
 | 2026-11-27 | M2 步骤 4 | 设置页增加强度滑条（0–100%，松手提交），`PlayerState.loudness_amount` 回显；拖动时本地预览、poll 保留草稿 | `fe27daf` |
-| 2026-11-27 | M3 步骤 0 | 计划 `View::Eq`：入口与窄窗口兜底、曲线缓存、60 ms 预览去抖、松手/离开持久化、预设/A-B/undo 语义；拆成 M3-1…M3-6；per-track 绑定与曲线拖拽延后 M4 | 本次文档提交 |
+| 2026-11-27 | M3 步骤 0 | 计划 `View::Eq`：入口与窄窗口兜底、曲线缓存、60 ms 预览去抖、松手/离开持久化、预设/A-B/undo 语义；拆成 M3-1…M3-7；静态平均频谱、ISO 参考与频率缩放纳入 M3；per-track 绑定、曲线拖拽和实时频谱延后 M4 | 本次文档提交 |
 
 ## 0. 结论
 
@@ -145,7 +148,7 @@
 - 自动化包络、工程文件、离线渲染
 - look-ahead true-peak limiter、过采样动态处理
 - 线性相位 / FIR / 卷积房间校正（可作为后续独立项目）
-- 频谱分析仪、麦克风测量、EQ matching（可作为后续增强）
+- 实时频谱分析仪、麦克风测量、EQ matching（可作为后续增强；M3 的静态平均频谱是只读参考，不是实时分析仪）
 - 母带级认证或「专业」营销声明
 
 ## 4. 数据模型
@@ -298,12 +301,35 @@ dynamic_processor_realtime_budget -- --ignored --nocapture`（5 s 音频）：
 
 ### 7.2 曲线
 
-- `canvas::Program` + `canvas::Cache`；缓存由 `revision` 和 `output_rate` 共同决定，二者变化时 `Cache::clear()`。
-- 横轴 log 20 Hz–20 kHz，纵轴 ±24 dB，0 dB 基线；网格按 20/50/100/200/500/1k/2k/5k/10k/20k 和 ±6/±12/±18 dB 绘制。
+图层从下到上：网格 → 频谱灰色区域 → ISO 参考 → 总 EQ 曲线 → 选中段曲线/阴影 → 选中点。
+
+- `canvas::Program` + `canvas::Cache`；缓存由 `revision`、`output_rate`、`freq_view` 和 `spectrum_revision` 共同决定，变化时 `Cache::clear()`。
+- 横轴默认 log 20 Hz–20 kHz，纵轴固定 ±24 dB；网格按 20/50/100/200/500/1k/2k/5k/10k/20k 和 ±6/±12/±18 dB 绘制。
 - 总曲线 = 所有启用段的 `EqPreset::response_db`；动态段在总曲线上叠加 ±`range_db` 的半透明阴影（boost 向上、cut 向下）。
 - 只画选中段的单段曲线和手柄点，避免 16 条线重叠；M3 的手柄只显示，不响应拖动。
 - 频点超过 `0.49 × output_rate` 时手柄改为警告色，并提示「该段在当前采样率下会被 clamp」。
-- 曲线每倍频程约 24 点（20 Hz–20 kHz 约 240 点），在 `draw` 里算一次，缓存后不随重绘重算。
+- 曲线每倍频程约 24 点（20 Hz–20 kHz 约 240 点）；缩放后按可见范围重采样，仍然每像素 2–4 点，成本可以忽略。
+
+**频谱灰色区域**
+
+- 数据来自 M3-6 的 `player.spectrum`：当前曲目的长期平均频谱，约 240 个 1/24 倍频程点，已归一化到最大值为 0 dB。
+- 频谱用独立纵向刻度铺满曲线区（顶部留 8% 内边距），不跟左侧 ±24 dB 轴一一对应；图例写「归一化平均频谱（独立刻度）」，避免把灰色高度误读成 EQ 增益。
+- 灰色填充透明度约 0.25，画在网格之上、所有曲线之下；提供「显示频谱」开关，默认开；数据未就绪时只显示「分析中…」。
+- 分析中/失败时不阻塞页面，也不影响 EQ 曲线；换曲目时清空旧的灰色区域，避免张冠李戴。
+
+**ISO 与响度补偿**
+
+- 橙色虚线：ISO 226 的 60 vs 80 phon 差值，1 kHz 归一化；20 Hz 约 +10.5 dB、12.5 kHz 约 +3.2 dB、1 kHz 0 dB。它对应 20 dB 衰减，是 M2 的目标形状，不是 EQ 目标，图例要写清楚。
+- 绿色实线：当前音量下的实际补偿，由 `EqualLoudness` 的双 shelf 响应计算；音量 0.4 时约 +4.2/+1.3 dB，约为参考线的 40%，音量 0.1 时两者基本重合。
+- 绝对 ISO 等响曲线（20 Hz 可到 +45 dB）不画进 ±24 dB 图，避免压扁 EQ 曲线。
+- 响度补偿关闭时绿色线不画；bitperfect/native DSD 旁路时加一行「当前旁路」提示。
+
+**缩放**
+
+- `freq_view: (f32, f32)` 保存当前频率范围，默认 `(20, 20_000)`；纵轴固定 ±24 dB，不做纵向缩放。
+- 滚轮以光标所在频率为中心缩放，每次约 1.3×；范围限制在 20 Hz–20 kHz，最小跨度 1/6 倍频程。
+- 按住左键在曲线空白处拖动平移；双击或「重置视图」按钮回到 20 Hz–20 kHz。
+- 不做框选缩放：它会引入额外模式并与后续 band 手柄拖动冲突；也不做 tilemap，一维曲线按可见范围重采样即可。
 
 ### 7.3 交互
 
@@ -348,10 +374,24 @@ M3 用滑条 + 数值显示，不做曲线拖拽：
 | `undo` / `redo: Vec<EqPreset>` | 内存历史，各上限 32 |
 | `slot_b: Option<EqPreset>` / `on_b: bool` | A/B |
 | `preset_name` / `import_path: String` | 保存名与导入路径 |
+| `spectrum: Option<Spectrum>` / `spectrum_status` | 灰色频谱数据与 `none/running/ready/error` 状态 |
+| `spectrum_for: Option<String>` | 频谱对应的曲目键；换曲时清空旧图 |
+| `freq_view: (f32, f32)` / `panning: bool` | 当前频率范围与拖动状态 |
 | `curve_cache: canvas::Cache` | 响应曲线缓存 |
 | `revision: u64` | 曲线/预览版本号 |
 
-消息按现有 `Message` 枚举风格增加：`EqLoaded`、`EqEnable`、`EqSelectBand`、`EqToggleBand`、`EqBandGain/Freq/Q`、`EqBandCommit`、`EqKind`、`EqDynamic…`、`EqAddBand`、`EqRemoveBand`、`EqSolo`、`EqPresetLoad/Save/Delete`、`EqNameChanged`、`EqImportPath/Import`、`EqUndo/Redo`、`EqCopyB/EqToggleAB`、`EqPreviewTick`。
+消息按现有 `Message` 枚举风格增加：`EqLoaded`、`EqEnable`、`EqSelectBand`、`EqToggleBand`、`EqBandGain/Freq/Q`、`EqBandCommit`、`EqKind`、`EqDynamic…`、`EqAddBand`、`EqRemoveBand`、`EqSolo`、`EqPresetLoad/Save/Delete`、`EqNameChanged`、`EqImportPath/Import`、`EqUndo/Redo`、`EqCopyB/EqToggleAB`、`EqPreviewTick`、`EqToggleSpectrum`、`EqSpectrumLoaded`、`EqZoom`、`EqPan`、`EqResetView`。
+
+### 7.6 静态频谱分析（M3-6）
+
+- daemon 新增 `spectrum` 模块，复用 `decode::Reader`；不进入音频回调，也不干扰解码线程的实时路径。
+- 取样：在 `[5%, 95%]` 内均匀取 `N = clamp(duration_s / 10, 8, 24)` 个窗口，每窗 4 秒；总解码量上限约 96 秒，和曲目长度无关。短曲目直接整首。
+- 每窗用 16384 点 Hann 窗、50% 重叠做 FFT，平均功率后插值到 1/24 倍频程（20 Hz–20 kHz，约 240 点），归一化到最大 0 dB。
+- 静音窗口（RMS < −60 dBFS）跳过；全部静音则返回空频谱，UI 不画灰色区域。
+- 缓存键：`media path + mtime + size + cue_start_ms + cue_end_ms`；先做 daemon 内存缓存，重启后按需重算。磁盘缓存留到 M4。
+- IPC：`player.spectrum` 返回 `{ status: "ready" | "running" | "none" | "error", bands: [f32], coverage_ms }`；按需在后台线程启动分析，UI 在 500 ms Tick 里轮询，只有均衡页可见且曲目匹配时才发请求。
+- DSD/CUE 走 `Reader::open_span` 的 PCM 输出；bitperfect 与 native DSD 旁路不影响频谱，因为频谱是源文件内容，不是输出信号。
+- 性能目标：2 小时 PCM 曲目首次分析 ≤ 3 秒，DSD 按解码速度放宽到 ≤ 10 秒（release，后台）；缓存命中 < 20 ms；解码总量与曲目时长无关。
 
 ## 8. CLI
 
@@ -420,12 +460,13 @@ M3 的 DSP 前提是「改参数不重置滤波器状态」。现有 `EqProcesso
 | 0 | **计划（本次）**：页面、曲线、预览/提交、预设语义、步骤拆分 | 文档审阅 |
 | 1 | **数据模型与响应**：`EqBand.enabled`（serde 默认 true）；`EqPreset::response_db(freq, rate)`；`EqControl::snapshot()`；`player.eq.get` 返回运行时预设而不是只读 config | 旧配置兼容；禁用段贡献 0 dB；响应与解析式误差 < 0.01 dB；IPC 往返测试 |
 | 2 | **无爆音实时更新**：`EqProcessor` 保存当前/目标参数（log 频率、dB 增益、log Q），控制率 30 ms 线性过渡并 `Biquad::retune` 保持状态；preamp 同步 ramp；类型/段数变化先 5 ms 淡出、替换后淡入；`EqControl::apply` 走平滑路径，换采样率仍硬重建 | 1 kHz 正弦、−24→+24 dB 阶跃：过渡段最大样本差分 ≤ 1.5× 稳态目标值；结构性切换无尖峰；无 NaN；CPU 仍在门禁内 |
-| 3 | **页面骨架与曲线**：`View::Eq`、顶栏 tab（窄窗口隐藏）、设置页入口、`EqEditor`、进入页面加载、启用/平坦/预设加载、只读总曲线 + band 列表 | 页面可开；曲线与 `response_db` 一致；缓存只在 `revision`/`output_rate` 变化时重算 |
+| 3 | **页面骨架与曲线**：`View::Eq`、顶栏 tab（窄窗口隐藏）、设置页入口、`EqEditor`、进入页面加载、启用/平坦/预设加载、只读总曲线 + ISO 参考 + 当前补偿 + 滚轮缩放/拖动平移 + band 列表 | 页面可开；曲线与 `response_db` 一致；缩放范围正确；缓存只在输入变化时重算 |
 | 4 | **基础编辑**：增益/频率/Q 滑条、段启用、60 ms 预览去抖、松手提交、离开页面 `persist=true`、undo/redo | 拖动无爆音；离开页面后重启保留；拖动期间 IPC ≤ ~17 次/s |
 | 5 | **高级编辑**：8 种类型、动态参数、solo、增删段、保存/重命名/删除、A/B、导入、Nyquist 提示、数值输入 | 参数范围与 `validate` 一致；solo 不落盘；导入错误含行号；UI 测试 |
-| 6 | **文档与验收**：README、PROGRESS、AGENTS、本文件；手动听感、长跑、CPU 记录 | 第 11 节门禁；core/UI 测试；fmt/clippy |
+| 6 | **静态平均频谱**：`spectrum` 模块、抽样窗口 + FFT + 1/24 倍频程、daemon 内存缓存、`player.spectrum` IPC、灰色区域 + 「显示频谱」开关 | 2 小时 PCM 曲目首次 ≤ 3 s（DSD ≤ 10 s）；总量与时长无关；换曲不串图；空/静音曲目不画 |
+| 7 | **文档与验收**：README、PROGRESS、AGENTS、本文件；手动听感、长跑、CPU 记录 | 第 11 节门禁；core/UI 测试；fmt/clippy |
 
-per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑定需要独立的查找/存储与冲突规则，拖拽需要命中测试和吸附，二者都放到 M4。M3 只做立体声联动；L/R 独立仍在更后面。
+per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q、框选缩放、实时频谱和 tilemap 不在 M3：绑定需要独立的查找/存储与冲突规则，拖拽/框选需要命中测试和额外手势模式，实时频谱需要解码 tap + 独立 FFT 线程 + 20–30 Hz IPC；这些都放到 M4。M3 只做立体声联动；L/R 独立仍在更后面。
 
 ### 后续
 
@@ -461,6 +502,11 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑�
 | 曲线一致性 | 画布采样点与 `response_db` 误差 < 0.01 dB | 单测或快照 |
 | 页面状态 | 离开页面后 `config.eq.preset` 与草稿一致，重启保留 | 隔离 daemon |
 | 页面响应 | 16 段页面打开到可交互 < 200 ms | 手测 |
+| 频谱分析 | 2 小时 PCM 曲目首次 ≤ 3 s，DSD ≤ 10 s；缓存命中 < 20 ms；解码总量与时长无关 | ignored 测试/手测 |
+| 频谱正确性 | 1 kHz 单音落在对应 band；与离线 FFT 参考误差 ≤ 3 dB | 单测 + 真实文件 |
+| 频谱状态 | 换曲不串图；静音/空曲目不出灰色区域 | UI 测试 |
+| 曲线缩放 | 范围始终在 20 Hz–20 kHz，最小跨度 1/6 倍频程，光标频率不漂 | 纯函数测试 |
+| 曲线重绘 | 16 段 + 240 点频谱缩放/拖动 < 16 ms | 手测/计时 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic | 代码审查 + 长跑 |
 | 稳定性 | 连续 1 小时无 NaN/denormal/漂移 | 长跑测试 |
 | CPU | 16 段静态 @192k < 2%；10 段动态 < 8% | 实测 0.85% / 2.87%（release，单核） |
@@ -469,6 +515,8 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑�
 ## 12. 验证方法
 
 - **单元测试**：每种滤波器在多个采样率下的解析响应；AutoEQ 解析；动态包络阶跃响应；限幅/NaN。
+- **频谱参考**：用 ffmpeg/sox 解码同一段音频，独立 FFT 算 1/24 倍频程平均谱，与 `spectrum` 模块对比；窗长和归一化不同，允许 ±3 dB。M3 已用 `1-11 Final Creation.flac` 前 60 s 做过一次（峰值约 80 Hz，1 kHz 约 −22 dB，12.5 kHz 约 −38 dB，相对峰值）。
+- **长曲目**：对 2 小时文件或拼接的长噪声记录首次分析耗时、解码样本数与缓存命中时间，确认总量不随曲目长度增长。
 - **离线端到端**：测试里用 EQ 处理一段 WAV（仅测试用途），SoX 生成 log sweep 或白噪声，`ffmpeg astats` / SoX `stats` / 自写 FFT 对比目标曲线；误差超出 ±0.1 dB 失败。
 - **Null test**：关闭 EQ 与平坦预设分别与原始信号比较；关闭应逐位相同，平坦应低于 −120 dBFS。
 - **互操作**：用真实 AutoEQ 文件（本机 `Leteciel_MIRA_*.txt`，不提交）做导入回归；EasyEffects 预设等后续支持时再测。
@@ -538,8 +586,10 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑�
 
 1. M2 的实机听感确认：低频/高频提升量是否适合用户的音量习惯；`amount` 默认 1.0 是否合适。
 2. M3 页面按第 7 节的「基础 + 高级开关」实现，不再单独做简单/高级两套页面；如果实际使用中仍嫌拥挤，再拆模式。
-3. per-track / per-album 绑定延后到 M4：M3 只显示当前曲目上下文，不写绑定数据。
-4. 曲线拖拽手柄、滚轮调 Q 延后到 M4；M3 只用滑条和数值显示。
+3. per-track / per-album 绑定延后到 M4；曲线拖拽手柄、滚轮调 Q、框选缩放、实时频谱和 tilemap 也延后到 M4。
+4. 频谱灰色区域默认开；如果和 EQ 曲线叠加后太乱，再改成默认关或降低透明度。
+5. 首次分析 3 秒的上限是否可接受；如果不可接受，把磁盘缓存提前到 M3-6，而不是等 M4。
+6. 滚轮缩放/左键拖动需要 canvas 捕获事件，是否和页面 `scrollable` 冲突要实机确认；冲突时改成按住 Shift 才缩放。
 
 ## 17. Definition of Done
 
@@ -568,3 +618,4 @@ per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑�
 | 2026-11-27 | M1 完成：步骤 3 动态 cut + boost（TPT SVF、软膝、attack/release、range、联动、boost headroom、FTZ/DAZ）；步骤 4 文档与许可证审阅；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
 | 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
 | 2026-11-27 | M3 计划：`View::Eq` 独立页 + 顶栏入口（窄窗口回退设置页）、曲线缓存与采样率标注、60 ms 预览去抖 + 松手/离开持久化、草稿即当前预设、命名预设独立快照、A/B 与 undo 只存内存；步骤 M3-1 数据模型/响应、M3-2 无爆音实时更新、M3-3 页面/曲线、M3-4 基础编辑、M3-5 高级编辑、M3-6 文档验收；per-track 绑定与曲线拖拽延后 M4 |
+| 2026-11-27 | M3 曲线显示定稿：灰色区域用当前曲目的静态平均频谱（抽样窗口，最多约 96 s 音频，daemon 后台分析 + 内存缓存），ISO 参考画 60 vs 80 phon 差值 + 当前音量实际补偿；频率轴滚轮缩放 + 拖动平移；不做实时频谱、tilemap、框选；新增 M3-6 频谱步骤，文档验收顺延 M3-7 |
