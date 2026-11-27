@@ -30,7 +30,8 @@ The workspace has three crates:
   callback pins itself to isolated CPUs and enables x86 FTZ/DAZ on first run. EQ
   coefficients are designed at the connected stream rate, so `follow` mode rebuilds
   them when the rate changes. Native DSD is a separate exclusive path that bypasses
-  software DSP.
+  software DSP. The ring is filled to three seconds at the connected rate
+  (`mix::ring_limit`), not three seconds at `MAX_RATE`.
   `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
   `queue`, `mix` and `cpu`.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
@@ -70,7 +71,9 @@ The workspace has three crates:
   The layer is a leaf: it imports only the format readers, `resample` and `error`,
   never `player`. Loudness measurement lives in `analysis.rs`, so `analysis` and
   `player` are siblings that both depend downward on `decode` instead of `analysis`
-  reaching through the `player` facade.
+  reaching through the `player` facade. A packet-level `UnexpectedEof` counts as
+  end-of-stream: some FLAC STREAMINFO lengths overstate the frame count, and the
+  audio that is present is complete.
 - **CUE virtual tracks**: `cue.rs` parses a sheet; the scanner only expands a single
   `FILE` sheet with ≥2 tracks (multi-`FILE` "tracks+.cue" rips stay individual files).
   Each span is a `tracks` row with `path = "<media>#cueN"` (the unique identity used by

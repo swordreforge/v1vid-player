@@ -390,7 +390,7 @@ cargo build
 
 当前结果（2026-11-25）：
 
-- `cargo test -p v1vid-core`：140 个测试通过（另有 1 个 `#[ignore]` 的 192 kHz CPU 基准）
+- `cargo test -p v1vid-core`：142 个测试通过（另有 1 个 `#[ignore]` 的 192 kHz CPU 基准）
   - LRC 基础/增强解析、GBK 编码识别
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
@@ -399,6 +399,7 @@ cargo build
   - rubato 44.1k→48k、48k 直通
   - EQ biquad/参数解析/preamp/软限幅
   - 动态 EQ：soft-knee 曲线、cut/boost 增益量、44.1/96/192 kHz 一致性、频段选择性、立体声联动、attack/release 时间常数、boost headroom、极端输入有限性
+  - 播放边界：`UnexpectedEof` 视为正常结束；环形缓冲按实际采样率限制为 3 s
   - ReplayGain 标签解析、tag/scanned fallback、peak 限制
   - R128 K-weighting/gating、单声道/立体声、专辑分组
   - crossfeed off/weak/strong 与低通混合
@@ -439,6 +440,7 @@ cargo build
 - EQ：当时 10 段 RBJ peaking + preamp + −1 dBFS 软限幅；`ctl eq on/off/import`、config 持久化、native DSD 旁路；用 Leteciel MIRA L/R 平均 + JM-1 target 生成内置 preset
 - EQ IPC：隔离守护进程里 `ctl eq get/band/dyn/preset save|list|load|delete/flat` 全流程通过，`config.json` 的 active/saved/version 持久化；`ctl eq dyn` 现在会真正驱动 DSP
 - 动态 EQ 实测：隔离守护进程里 `eq flat` + 第 1 段 `dyn -24 3 10 150 10 boost` + `eq on` 连续播放 5 s 无 panic/NaN/断流，位置正常前进；release 基准 16 段静态 192 kHz 0.85% 单核、16 段中 10 段动态 2.87% 单核（34.8× 实时）
+- 提前切歌修复：`告白气球`（FLAC，STREAMINFO 多报 1632 帧）在旧逻辑下解码到文件尾时 Symphonia 返回 `UnexpectedEof`，错误分支 `queue.next` + `begin()` 清空约 26 s 已解码缓冲，3:08 就切到下一轨。现在 `UnexpectedEof` 视为正常结束，buffer 按实际采样率限制为 3 s；seek 到 212 s 后 loop all 在 215.0 s 切到 `床边故事`，loop off 在 215.146 s 停止，日志不再出现 `play ...: packet: unexpected end of file`
 - ReplayGain：读取 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签，写入 DB，`ctl replaygain off/track/album`，播放前应用并做 peak 限制；metaflac 标签测试通过
 - EBU R128：后台 `ctl analyze [force|status]` 用 BS.1770 K-weighting + 400ms/100ms 门限扫描，写入 `lufs/lufs_peak`；按专辑 tag 合并 block 得到 `album_lufs`；单声道/双声道分别与 ffmpeg −21.6/−21.8 LUFS 对齐
 - Crossfeed：简化延迟 + 低通 + 对侧衰减，off/weak/strong，UI/CLI/config，native DSD 旁路
@@ -574,3 +576,4 @@ cargo build
 | 2026-11-27 | 循环 off 语义修正：当前曲目结束即停，不再自动进入下一队列项；修复单文件 CUE 专辑（APE/WV）在 Off 下继续下一分轨；实测 Abbey Road.wv 第 1 轨结束停在同轨；core 131 测试 |
 | 2026-11-27 | 动态 EQ：每段可选 cut/boost，TPT SVF 检测 + 固定 SVF bell、功率包络、6 dB soft-knee、attack/release/range、左右联动、boost headroom、FTZ/DAZ；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
 | 2026-11-27 | EQ M1 文档收尾：README 写明动态 EQ 的语义和限制，AGENTS 增加 EQ 架构与许可证说明，THIRD_PARTY_NOTICES 更新为 396 个包（393 个第三方）并注明动态 SVF 为自研 |
+| 2026-11-27 | 提前切歌修复：FLAC STREAMINFO 多报帧数时 Symphonia 的 `UnexpectedEof` 按正常结束处理；解码错误不再用 `begin()` 清空缓冲，而是走 `advance_on_eof` / 播完缓冲再停；环形缓冲按实际采样率限制为 3 s（44.1 kHz 不再预读 26 s）；实测 `告白气球` 播到 215.0 s；core 142 测试 |

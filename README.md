@@ -362,6 +362,12 @@ State and config:
 - Queue playback, loop off/all/one (off stops after the current track), draggable
   progress slider.
 - Gapless playback: the next track is appended to the same ring without flushing.
+  The ring is filled to 3 s at the actual stream rate, so a decoder that reaches
+  end-of-file early cannot strand tens of seconds of unplayed audio.
+- FLAC files whose STREAMINFO declares a few frames more than the file contains
+  (`symphonia` logs "expected N frames but only read M") now end cleanly instead of
+  skipping to the next track. Verified with `告白气球` (3:35): before the fix it cut
+  at about 3:08, now it plays to 215.0 s; loop `all` advances and loop `off` stops.
 - Linear crossfade (0 / 2s / 5s via UI and CLI, arbitrary ms via `ctl crossfade`),
   implemented by holding the outgoing tail and mixing it with the incoming head.
 - LRC sidecar parsing, encoding detection, `ctl lyric`.
