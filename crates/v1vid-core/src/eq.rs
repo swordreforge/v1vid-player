@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_BANDS: usize = 10;
-pub const SAMPLE_RATE: f32 = 48_000.0;
+/// Fallback rate for configs and tests. Playback always designs at the
+/// connected stream rate, because `follow` can run at 44.1, 96 or 192 kHz.
+pub const DEFAULT_SAMPLE_RATE: f32 = 48_000.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EqBand {
@@ -121,7 +123,11 @@ impl EqPreset {
         }
     }
 
-    pub fn from_autoeq(text: &str, name: impl Into<String>) -> Result<Self, String> {
+    pub fn from_autoeq(
+        text: &str,
+        name: impl Into<String>,
+        sample_rate: f32,
+    ) -> Result<Self, String> {
         let mut preset = Self {
             name: name.into(),
             preamp_db: 0.0,
@@ -184,7 +190,7 @@ impl EqPreset {
             return Err("no parametric filters found".into());
         }
 
-        let auto_preamp = preset.auto_preamp();
+        let auto_preamp = preset.auto_preamp(sample_rate);
         if !preamp_seen || auto_preamp < preset.preamp_db {
             preset.preamp_db = auto_preamp;
         }
@@ -192,14 +198,23 @@ impl EqPreset {
         Ok(preset)
     }
 
-    pub fn auto_preamp(&self) -> f32 {
+    /// Maximum boost across 20 Hz–20 kHz, evaluated with the same sample rate
+    /// the filters will run at. A 1 kHz band designed for 48 kHz is a 2 kHz
+    /// band at 96 kHz, so the preamp compensation has to follow the stream.
+    pub fn auto_preamp(&self, sample_rate: f32) -> f32 {
+        let sample_rate = sample_rate.max(1.0);
+        let max_freq = 20_000.0f32.min(sample_rate * 0.49);
+        if max_freq <= 20.0 {
+            return 0.0;
+        }
+
         let mut max_gain = 0.0f32;
         for step in 0..=300 {
-            let freq = 20.0 * (20_000.0f32 / 20.0).powf(step as f32 / 300.0);
+            let freq = 20.0 * (max_freq / 20.0).powf(step as f32 / 300.0);
             let mut gain = 0.0f32;
             for band in &self.bands {
-                gain += Biquad::peaking(SAMPLE_RATE, band.freq, band.gain_db, band.q)
-                    .magnitude_db(freq);
+                gain += Biquad::peaking(sample_rate, band.freq, band.gain_db, band.q)
+                    .magnitude_db(freq, sample_rate);
             }
             max_gain = max_gain.max(gain);
         }
@@ -278,15 +293,28 @@ impl EqControl {
             .unwrap_or_else(|_| "Flat".into())
     }
 
-    pub fn apply(&self, processor: &mut EqProcessor, seen_version: &mut u64) {
+    /// Applies a new preset, or rebuilds the same preset when the stream rate
+    /// changed. `follow` mode reconnects at the track rate without bumping the
+    /// preset version, so the version check alone would leave stale
+    /// coefficients designed for the previous rate.
+    pub fn apply(
+        &self,
+        processor: &mut EqProcessor,
+        seen_version: &mut u64,
+        sample_rate: f32,
+        seen_rate: &mut f32,
+    ) {
         let version = self.version.load(Ordering::Acquire);
-        if version == *seen_version {
+        let sample_rate = sample_rate.max(1.0);
+        let rate_changed = (sample_rate - *seen_rate).abs() > 0.5;
+        if version == *seen_version && !rate_changed {
             return;
         }
 
         if let Ok(preset) = self.preset.try_lock() {
-            processor.set_preset(&preset);
+            processor.set_preset(&preset, sample_rate);
             *seen_version = version;
+            *seen_rate = sample_rate;
         }
     }
 }
@@ -316,7 +344,8 @@ impl Biquad {
     }
 
     fn peaking(sample_rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
-        let freq = freq.clamp(10.0, sample_rate * 0.49);
+        let max_freq = (sample_rate * 0.49).max(10.0);
+        let freq = freq.clamp(10.0, max_freq);
         let q = q.clamp(0.1, 10.0);
         let a = 10f32.powf(gain_db / 40.0);
         let w0 = 2.0 * PI * freq / sample_rate;
@@ -348,8 +377,8 @@ impl Biquad {
         output
     }
 
-    fn magnitude_db(&self, freq: f32) -> f32 {
-        let w = 2.0 * PI * freq / SAMPLE_RATE;
+    fn magnitude_db(&self, freq: f32, sample_rate: f32) -> f32 {
+        let w = 2.0 * PI * freq / sample_rate.max(1.0);
         let (sin1, cos1) = (w.sin(), w.cos());
         let (sin2, cos2) = (2.0 * w).sin_cos();
         let numerator =
@@ -370,6 +399,7 @@ pub struct EqProcessor {
     right: [Biquad; MAX_BANDS],
     count: usize,
     preamp: f32,
+    sample_rate: f32,
 }
 
 impl Default for EqProcessor {
@@ -379,24 +409,35 @@ impl Default for EqProcessor {
             right: [Biquad::identity(); MAX_BANDS],
             count: 0,
             preamp: 1.0,
+            sample_rate: DEFAULT_SAMPLE_RATE,
         }
     }
 }
 
 impl EqProcessor {
-    pub fn set_preset(&mut self, preset: &EqPreset) {
+    /// Designs the biquads at `sample_rate`, which must be the rate the
+    /// callback is actually running at. A filter designed for 48 kHz and run
+    /// at 96 kHz puts its centre at twice the requested frequency.
+    pub fn set_preset(&mut self, preset: &EqPreset, sample_rate: f32) {
+        self.sample_rate = sample_rate.max(1.0);
         self.preamp = 10f32.powf(preset.preamp_db / 20.0);
         self.count = preset.bands.len().min(MAX_BANDS);
 
         for index in 0..MAX_BANDS {
             if let Some(band) = preset.bands.get(index) {
-                self.left[index] = Biquad::peaking(SAMPLE_RATE, band.freq, band.gain_db, band.q);
-                self.right[index] = Biquad::peaking(SAMPLE_RATE, band.freq, band.gain_db, band.q);
+                let filter = Biquad::peaking(self.sample_rate, band.freq, band.gain_db, band.q);
+                self.left[index] = filter;
+                self.right[index] = filter;
             } else {
                 self.left[index] = Biquad::identity();
                 self.right[index] = Biquad::identity();
             }
         }
+    }
+
+    /// The sample rate the current coefficients were designed for.
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
     }
 
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
@@ -438,10 +479,45 @@ pub fn soft_limit(sample: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn sine_gain(processor: &mut EqProcessor, freq: f32, sample_rate: f32) -> f32 {
+        let total = (sample_rate * 0.5) as usize;
+        let step = 2.0 * PI * freq / sample_rate;
+        let mut phase = 0.0f32;
+        let mut input_energy = 0.0f64;
+        let mut output_energy = 0.0f64;
+
+        for index in 0..total {
+            let input = phase.sin() * 0.1;
+            phase += step;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            let (left, _) = processor.process(input, input);
+            if index >= total / 2 {
+                input_energy += f64::from(input * input);
+                output_energy += f64::from(left * left);
+            }
+        }
+
+        (10.0 * (output_energy / input_energy).log10()) as f32
+    }
+
+    fn peak_preset(freq: f32, gain_db: f32) -> EqPreset {
+        EqPreset {
+            name: "test".into(),
+            preamp_db: 0.0,
+            bands: vec![EqBand {
+                freq,
+                gain_db,
+                q: 1.0,
+            }],
+        }
+    }
+
     #[test]
     fn flat_preset_is_unity() {
         let mut processor = EqProcessor::default();
-        processor.set_preset(&EqPreset::flat());
+        processor.set_preset(&EqPreset::flat(), DEFAULT_SAMPLE_RATE);
         let (left, right) = processor.process(0.25, -0.5);
         assert!((left - 0.25).abs() < 1e-6);
         assert!((right + 0.5).abs() < 1e-6);
@@ -449,8 +525,17 @@ mod tests {
 
     #[test]
     fn peaking_filter_hits_requested_gain() {
-        let filter = Biquad::peaking(SAMPLE_RATE, 1000.0, 6.0, 1.0);
-        assert!((filter.magnitude_db(1000.0) - 6.0).abs() < 0.05);
+        let filter = Biquad::peaking(DEFAULT_SAMPLE_RATE, 1000.0, 6.0, 1.0);
+        assert!((filter.magnitude_db(1000.0, DEFAULT_SAMPLE_RATE) - 6.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn peaking_gain_holds_at_supported_rates() {
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let filter = Biquad::peaking(rate, 1000.0, 6.0, 1.0);
+            let gain = filter.magnitude_db(1000.0, rate);
+            assert!((gain - 6.0).abs() < 0.05, "gain {gain} at {rate} Hz");
+        }
     }
 
     #[test]
@@ -460,7 +545,7 @@ Preamp: -3.5 dB
 Filter 1: ON PK Fc 488 Hz Gain 3.8 dB Q 0.60
 Filter 2: ON PK Fc 2156 Hz Gain -3.9 dB Q 1.36
 ";
-        let preset = EqPreset::from_autoeq(text, "test").unwrap();
+        let preset = EqPreset::from_autoeq(text, "test", DEFAULT_SAMPLE_RATE).unwrap();
         assert_eq!(preset.name, "test");
         assert_eq!(preset.bands.len(), 2);
         assert!((preset.bands[0].freq - 488.0).abs() < 1e-3);
@@ -470,16 +555,41 @@ Filter 2: ON PK Fc 2156 Hz Gain -3.9 dB Q 1.36
 
     #[test]
     fn auto_preamp_compensates_boost() {
-        let preset = EqPreset {
-            name: "boost".into(),
-            preamp_db: 0.0,
-            bands: vec![EqBand {
-                freq: 1000.0,
-                gain_db: 6.0,
-                q: 1.0,
-            }],
-        };
-        assert!(preset.auto_preamp() < -6.0);
+        let preset = peak_preset(1000.0, 6.0);
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let preamp = preset.auto_preamp(rate);
+            assert!(preamp < -6.0, "preamp {preamp} at {rate} Hz");
+        }
+    }
+
+    /// This is the regression for the old fixed-48k bug: designing at 96 kHz
+    /// and processing at 96 kHz must still hit the requested 1 kHz gain.
+    #[test]
+    fn processor_designs_at_stream_rate() {
+        let mut processor = EqProcessor::default();
+        processor.set_preset(&peak_preset(1000.0, 6.0), 96_000.0);
+        assert!((processor.sample_rate() - 96_000.0).abs() < 1.0);
+
+        let gain = sine_gain(&mut processor, 1000.0, 96_000.0);
+        assert!((gain - 6.0).abs() < 0.2, "gain {gain} at 96 kHz");
+    }
+
+    #[test]
+    fn eq_control_rebuilds_on_rate_change() {
+        let control = EqControl::new(peak_preset(1000.0, 6.0));
+        let mut processor = EqProcessor::default();
+        let mut seen_version = 0;
+        let mut seen_rate = 0.0;
+
+        control.apply(&mut processor, &mut seen_version, 48_000.0, &mut seen_rate);
+        assert!((processor.sample_rate() - 48_000.0).abs() < 1.0);
+
+        // Same preset version, new stream rate: `apply` must still rebuild.
+        control.apply(&mut processor, &mut seen_version, 96_000.0, &mut seen_rate);
+        assert!((processor.sample_rate() - 96_000.0).abs() < 1.0);
+
+        let gain = sine_gain(&mut processor, 1000.0, 96_000.0);
+        assert!((gain - 6.0).abs() < 0.2, "gain {gain} at 96 kHz");
     }
 
     #[test]

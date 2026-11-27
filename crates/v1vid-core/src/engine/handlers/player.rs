@@ -140,8 +140,9 @@ impl Engine {
                             .unwrap_or("Imported EQ")
                             .to_string()
                     });
-                let preset = EqPreset::from_autoeq(&text, name.clone())
-                    .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
+                let preset =
+                    EqPreset::from_autoeq(&text, name.clone(), self.player.output_rate() as f32)
+                        .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
 
                 self.player.set_eq(true, Some(preset.clone()))?;
 

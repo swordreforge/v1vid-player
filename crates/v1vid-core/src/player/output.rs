@@ -29,6 +29,8 @@ struct OutputData {
     eq: EqProcessor,
     eq_control: Arc<EqControl>,
     seen_eq_version: u64,
+    seen_eq_rate: f32,
+    stream_rate: Arc<AtomicU32>,
     crossfeed: Crossfeed,
     crossfeed_mode: Arc<AtomicU8>,
 }
@@ -101,6 +103,8 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         eq: EqProcessor::default(),
         eq_control: eq,
         seen_eq_version: 0,
+        seen_eq_rate: 0.0,
+        stream_rate: stream_rate.clone(),
         crossfeed: Crossfeed::new(),
         crossfeed_mode: crossfeed,
     };
@@ -168,8 +172,15 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             };
             data.crossfeed.set_mode(crossfeed_mode);
             let effects_enabled = eq_enabled || crossfeed_mode != CrossfeedMode::Off;
-            data.eq_control
-                .apply(&mut data.eq, &mut data.seen_eq_version);
+            // `follow` reconnects at the track rate without bumping the preset
+            // version, so pass the connected rate and let `apply` rebuild.
+            let sample_rate = data.stream_rate.load(Ordering::Relaxed).max(1) as f32;
+            data.eq_control.apply(
+                &mut data.eq,
+                &mut data.seen_eq_version,
+                sample_rate,
+                &mut data.seen_eq_rate,
+            );
 
             let mut frames = 0usize;
 

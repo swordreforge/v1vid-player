@@ -546,6 +546,12 @@ impl Player {
         Ok(())
     }
 
+    /// Rate the PCM stream is actually running at. EQ coefficients must be
+    /// designed for this, not for the 48 kHz fallback.
+    pub(crate) fn output_rate(&self) -> u32 {
+        self.stream_rate.load(Ordering::Relaxed).max(1)
+    }
+
     pub fn set_eq(&self, enabled: bool, preset: Option<EqPreset>) -> Result<()> {
         let preset_name = preset.as_ref().map(|preset| preset.name.clone());
         self.eq.set(enabled, preset);
