@@ -5,7 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Type};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_BANDS: usize = 10;
+pub const MAX_BANDS: usize = 16;
+/// Upper bound for the fixed processor arrays. The editor and importers stop
+/// at `MAX_BANDS` for now; keeping the model at 32 avoids reworking the
+/// allocation-free callback when the UI grows.
+pub const MAX_MODEL_BANDS: usize = 32;
 /// Fallback rate for configs and tests. Playback always designs at the
 /// connected stream rate, because `follow` can run at 44.1, 96 or 192 kHz.
 pub const DEFAULT_SAMPLE_RATE: f32 = 48_000.0;
@@ -46,18 +50,96 @@ impl FilterKind {
         matches!(self, Self::Peaking | Self::LowShelf | Self::HighShelf)
     }
 
-    fn from_autoeq(token: &str) -> Option<Self> {
-        match token.to_ascii_uppercase().as_str() {
-            "PK" | "PEAK" | "PEAKING" => Some(Self::Peaking),
-            "LS" | "LSC" | "LOWSHELF" => Some(Self::LowShelf),
-            "HS" | "HSC" | "HIGHSHELF" => Some(Self::HighShelf),
-            "LP" | "LPQ" | "LOWPASS" => Some(Self::LowPass),
-            "HP" | "HPQ" | "HIGHPASS" => Some(Self::HighPass),
-            "BP" | "BANDPASS" => Some(Self::BandPass),
-            "NO" | "NOTCH" => Some(Self::Notch),
-            "AP" | "ALLPASS" => Some(Self::AllPass),
+    /// Accepts both CLI names (`peaking`, `low_shelf`, …) and AutoEQ tokens
+    /// (`PK`, `LSC`, `HPQ`, …). Used by the importer and `ctl eq band`.
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "pk" | "peak" | "peaking" => Some(Self::Peaking),
+            "ls" | "lsc" | "lowshelf" | "low_shelf" => Some(Self::LowShelf),
+            "hs" | "hsc" | "highshelf" | "high_shelf" => Some(Self::HighShelf),
+            "lp" | "lpq" | "lowpass" | "low_pass" => Some(Self::LowPass),
+            "hp" | "hpq" | "highpass" | "high_pass" => Some(Self::HighPass),
+            "bp" | "bandpass" | "band_pass" => Some(Self::BandPass),
+            "no" | "notch" => Some(Self::Notch),
+            "ap" | "allpass" | "all_pass" => Some(Self::AllPass),
             _ => None,
         }
+    }
+
+    fn from_autoeq(token: &str) -> Option<Self> {
+        Self::parse_name(token)
+    }
+}
+
+/// Dynamic-mode selector for a band. The DSP is implemented in M1 step 3;
+/// the data model is stored now so presets can carry it without a migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DynamicMode {
+    #[default]
+    Cut,
+    Boost,
+}
+
+impl DynamicMode {
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "cut" | "down" => Some(Self::Cut),
+            "boost" | "up" => Some(Self::Boost),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DynamicParams {
+    pub mode: DynamicMode,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub range_db: f32,
+    pub detect_q: Option<f32>,
+}
+
+impl Default for DynamicParams {
+    fn default() -> Self {
+        Self {
+            mode: DynamicMode::Cut,
+            threshold_db: -24.0,
+            ratio: 2.0,
+            attack_ms: 5.0,
+            release_ms: 100.0,
+            range_db: 12.0,
+            detect_q: None,
+        }
+    }
+}
+
+impl DynamicParams {
+    fn validate(&self) -> Result<(), String> {
+        if !self.threshold_db.is_finite() || !(-60.0..=0.0).contains(&self.threshold_db) {
+            return Err(format!("threshold out of range: {}", self.threshold_db));
+        }
+        if !self.ratio.is_finite() || !(1.0..=20.0).contains(&self.ratio) {
+            return Err(format!("ratio out of range: {}", self.ratio));
+        }
+        if !self.attack_ms.is_finite() || !(0.5..=200.0).contains(&self.attack_ms) {
+            return Err(format!("attack out of range: {}", self.attack_ms));
+        }
+        if !self.release_ms.is_finite() || !(5.0..=2_000.0).contains(&self.release_ms) {
+            return Err(format!("release out of range: {}", self.release_ms));
+        }
+        if !self.range_db.is_finite() || !(0.0..=24.0).contains(&self.range_db) {
+            return Err(format!("range out of range: {}", self.range_db));
+        }
+        if let Some(q) = self.detect_q
+            && (!q.is_finite() || !(0.5..=4.0).contains(&q))
+        {
+            return Err(format!("detect Q out of range: {q}"));
+        }
+        Ok(())
     }
 }
 
@@ -71,6 +153,8 @@ pub struct EqBand {
     pub gain_db: f32,
     #[serde(default = "default_q")]
     pub q: f32,
+    #[serde(default)]
+    pub dynamic: Option<DynamicParams>,
 }
 
 impl EqBand {
@@ -80,6 +164,7 @@ impl EqBand {
             freq,
             gain_db,
             q,
+            dynamic: None,
         }
     }
 }
@@ -116,11 +201,9 @@ impl EqPreset {
     pub fn flat() -> Self {
         let bands = (0..MAX_BANDS)
             .map(|index| {
-                EqBand::peaking(
-                    31.25 * 2f32.powi(index as i32),
-                    0.0,
-                    std::f32::consts::SQRT_2,
-                )
+                let position = index as f32 / (MAX_BANDS - 1) as f32;
+                let freq = 20.0 * (20_000.0f32 / 20.0).powf(position);
+                EqBand::peaking(freq, 0.0, std::f32::consts::SQRT_2)
             })
             .collect();
 
@@ -211,7 +294,7 @@ impl EqPreset {
                 return Err(format!("Q out of range: {line}"));
             }
 
-            if preset.bands.len() == MAX_BANDS {
+            if preset.bands.len() >= MAX_BANDS {
                 return Err(format!("too many filters (max {MAX_BANDS})"));
             }
 
@@ -220,6 +303,7 @@ impl EqPreset {
                 freq,
                 gain_db,
                 q,
+                dynamic: None,
             });
         }
 
@@ -232,6 +316,7 @@ impl EqPreset {
             preset.preamp_db = auto_preamp;
         }
 
+        preset.validate()?;
         Ok(preset)
     }
 
@@ -262,6 +347,47 @@ impl EqPreset {
             0.0
         }
     }
+
+    /// Validates the preset at the IPC/import boundary. The audio callback
+    /// still clamps, but a bad saved preset should fail before it reaches the
+    /// realtime path.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("preset name is empty".into());
+        }
+        if !self.preamp_db.is_finite() || !(-60.0..=24.0).contains(&self.preamp_db) {
+            return Err(format!("preamp out of range: {}", self.preamp_db));
+        }
+        if self.bands.len() > MAX_BANDS {
+            return Err(format!(
+                "too many bands ({} > {MAX_BANDS})",
+                self.bands.len()
+            ));
+        }
+
+        for (index, band) in self.bands.iter().enumerate() {
+            let number = index + 1;
+            if !band.freq.is_finite() || !(10.0..=24_000.0).contains(&band.freq) {
+                return Err(format!("band {number}: freq out of range: {}", band.freq));
+            }
+            if !band.gain_db.is_finite() || !(-24.0..=24.0).contains(&band.gain_db) {
+                return Err(format!(
+                    "band {number}: gain out of range: {}",
+                    band.gain_db
+                ));
+            }
+            if !band.q.is_finite() || !(0.1..=10.0).contains(&band.q) {
+                return Err(format!("band {number}: Q out of range: {}", band.q));
+            }
+            if let Some(dynamic) = &band.dynamic {
+                dynamic
+                    .validate()
+                    .map_err(|error| format!("band {number}: {error}"))?;
+            }
+        }
+
+        Ok(())
+    }
 }
 
 fn token_after<'a>(tokens: &'a [&str], key: &str) -> Option<&'a str> {
@@ -283,6 +409,17 @@ pub struct EqConfig {
     pub enabled: bool,
     #[serde(default)]
     pub preset: EqPreset,
+    /// Named user presets. Kept next to the active preset so `config.json`
+    /// stays the single source of truth for the CLI and the daemon.
+    #[serde(default)]
+    pub saved: Vec<EqPreset>,
+    /// Schema version for future migrations. Old configs load as version 1.
+    #[serde(default = "eq_config_version")]
+    pub version: u32,
+}
+
+fn eq_config_version() -> u32 {
+    1
 }
 
 impl Default for EqConfig {
@@ -290,6 +427,8 @@ impl Default for EqConfig {
         Self {
             enabled: false,
             preset: EqPreset::leteciel_mira(),
+            saved: Vec::new(),
+            version: eq_config_version(),
         }
     }
 }
@@ -419,8 +558,8 @@ impl Biquad {
 }
 
 pub struct EqProcessor {
-    left: [Biquad; MAX_BANDS],
-    right: [Biquad; MAX_BANDS],
+    left: [Biquad; MAX_MODEL_BANDS],
+    right: [Biquad; MAX_MODEL_BANDS],
     count: usize,
     preamp: f32,
     sample_rate: f32,
@@ -429,8 +568,8 @@ pub struct EqProcessor {
 impl Default for EqProcessor {
     fn default() -> Self {
         Self {
-            left: [Biquad::identity(); MAX_BANDS],
-            right: [Biquad::identity(); MAX_BANDS],
+            left: [Biquad::identity(); MAX_MODEL_BANDS],
+            right: [Biquad::identity(); MAX_MODEL_BANDS],
             count: 0,
             preamp: 1.0,
             sample_rate: DEFAULT_SAMPLE_RATE,
@@ -445,9 +584,9 @@ impl EqProcessor {
     pub fn set_preset(&mut self, preset: &EqPreset, sample_rate: f32) {
         self.sample_rate = sample_rate.max(1.0);
         self.preamp = 10f32.powf(preset.preamp_db / 20.0);
-        self.count = preset.bands.len().min(MAX_BANDS);
+        self.count = preset.bands.len().min(MAX_MODEL_BANDS);
 
-        for index in 0..MAX_BANDS {
+        for index in 0..MAX_MODEL_BANDS {
             if let Some(band) = preset.bands.get(index) {
                 let filter =
                     Biquad::design(band.kind, self.sample_rate, band.freq, band.gain_db, band.q);
@@ -643,6 +782,78 @@ Filter 5: OFF PK Fc 1000 Hz Gain 12.0 dB Q 1.0
             r#"{"name":"old","preamp_db":0.0,"bands":[{"freq":1000.0,"gain_db":3.0,"q":1.0}]}"#;
         let preset: EqPreset = serde_json::from_str(json).unwrap();
         assert_eq!(preset.bands[0].kind, FilterKind::Peaking);
+    }
+
+    #[test]
+    fn flat_preset_tracks_the_current_band_limit() {
+        let preset = EqPreset::flat();
+        assert_eq!(preset.bands.len(), MAX_BANDS);
+        preset.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_too_many_bands() {
+        let bands = (0..=MAX_BANDS)
+            .map(|index| EqBand::peaking(100.0 + index as f32, 0.0, 1.0))
+            .collect();
+        let preset = EqPreset {
+            name: "too many".into(),
+            preamp_db: 0.0,
+            bands,
+        };
+        assert!(preset.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_dynamic_params() {
+        let mut band = EqBand::peaking(1000.0, -3.0, 1.0);
+        band.dynamic = Some(DynamicParams {
+            threshold_db: 10.0,
+            ..DynamicParams::default()
+        });
+        let preset = EqPreset {
+            name: "dynamic".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        };
+        assert!(preset.validate().is_err());
+    }
+
+    #[test]
+    fn old_eq_config_gets_saved_and_version_defaults() {
+        let json = r#"{"enabled":true,"preset":{"name":"old","preamp_db":0.0,"bands":[{"freq":1000.0,"gain_db":3.0,"q":1.0}]}}"#;
+        let config: EqConfig = serde_json::from_str(json).unwrap();
+        assert!(config.enabled);
+        assert!(config.saved.is_empty());
+        assert_eq!(config.version, 1);
+        assert_eq!(config.preset.bands[0].kind, FilterKind::Peaking);
+        assert!(config.preset.bands[0].dynamic.is_none());
+    }
+
+    #[test]
+    fn dynamic_params_roundtrip() {
+        let mut band = EqBand::peaking(1000.0, 0.0, 1.0);
+        band.dynamic = Some(DynamicParams {
+            mode: DynamicMode::Boost,
+            threshold_db: -30.0,
+            ratio: 3.0,
+            attack_ms: 8.0,
+            release_ms: 120.0,
+            range_db: 6.0,
+            detect_q: Some(1.0),
+        });
+        let preset = EqPreset {
+            name: "dynamic".into(),
+            preamp_db: 0.0,
+            bands: vec![band],
+        };
+        preset.validate().unwrap();
+
+        let text = serde_json::to_string(&preset).unwrap();
+        let back: EqPreset = serde_json::from_str(&text).unwrap();
+        let dynamic = back.bands[0].dynamic.unwrap();
+        assert_eq!(dynamic.mode, DynamicMode::Boost);
+        assert!((dynamic.threshold_db + 30.0).abs() < 1e-6);
     }
 
     #[test]

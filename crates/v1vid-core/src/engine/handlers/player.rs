@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::eq::EqPreset;
+use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
@@ -158,6 +158,105 @@ impl Engine {
                     "preset": name,
                 }))
             }
+            "player.eq.get" => Ok(json!(self.eq_state()?)),
+            "player.eq.set" => {
+                let preset = eq_preset_from_params(&params)?;
+                let enabled = params
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let persist = params
+                    .get("persist")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
+                self.player.set_eq(enabled, Some(preset.clone()))?;
+
+                if persist {
+                    let mut config = self
+                        .config
+                        .lock()
+                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
+                    config.eq.enabled = enabled;
+                    config.eq.preset = preset;
+                    config.save()?;
+                }
+
+                Ok(json!({ "ok": true, "enabled": enabled }))
+            }
+            "player.eq.preset.list" => Ok(json!(self.eq_state()?)),
+            "player.eq.preset.save" => {
+                let preset = eq_preset_from_params(&params)?;
+                let name = preset.name.trim().to_string();
+                if name.is_empty() {
+                    return Err(Error::Other("preset name is empty".into()));
+                }
+
+                let mut config = self
+                    .config
+                    .lock()
+                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
+                if let Some(slot) = config.eq.saved.iter_mut().find(|saved| saved.name == name) {
+                    *slot = preset;
+                } else {
+                    config.eq.saved.push(preset);
+                }
+                config.save()?;
+
+                Ok(json!(&config.eq))
+            }
+            "player.eq.preset.load" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Other("missing preset name".into()))?;
+                let preset = {
+                    let config = self
+                        .config
+                        .lock()
+                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
+                    config
+                        .eq
+                        .saved
+                        .iter()
+                        .find(|saved| saved.name == name)
+                        .cloned()
+                }
+                .ok_or_else(|| Error::Other(format!("unknown preset: {name}")))?;
+
+                preset
+                    .validate()
+                    .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
+                self.player.set_eq(true, Some(preset.clone()))?;
+
+                let mut config = self
+                    .config
+                    .lock()
+                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
+                config.eq.enabled = true;
+                config.eq.preset = preset;
+                config.save()?;
+
+                Ok(json!(&config.eq))
+            }
+            "player.eq.preset.delete" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Other("missing preset name".into()))?;
+                let mut config = self
+                    .config
+                    .lock()
+                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
+                let before = config.eq.saved.len();
+                config.eq.saved.retain(|saved| saved.name != name);
+                if config.eq.saved.len() == before {
+                    return Err(Error::Other(format!("unknown preset: {name}")));
+                }
+                config.save()?;
+
+                Ok(json!(&config.eq))
+            }
             "player.replaygain.target" => {
                 let lufs = params
                     .get("lufs")
@@ -278,6 +377,13 @@ impl Engine {
             .ok_or_else(|| Error::Other(format!("track id {id} disappeared")))
     }
 
+    fn eq_state(&self) -> Result<EqConfig> {
+        self.config
+            .lock()
+            .map(|config| config.eq.clone())
+            .map_err(|_| Error::Other("config lock poisoned".into()))
+    }
+
     fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {
         let mut tracks = Vec::with_capacity(paths.len());
 
@@ -310,4 +416,17 @@ impl Engine {
 
         Ok(tracks)
     }
+}
+
+fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
+    let value = params
+        .get("preset")
+        .cloned()
+        .ok_or_else(|| Error::Other("missing preset".into()))?;
+    let preset: EqPreset = serde_json::from_value(value)
+        .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
+    preset
+        .validate()
+        .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
+    Ok(preset)
 }

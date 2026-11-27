@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use super::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
 use crate::analysis::AnalysisStatus;
 use crate::dac::DacStatus;
+use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::ipc;
 use crate::lyrics::LyricDoc;
@@ -149,6 +150,35 @@ pub fn player_dsd(mode: DsdMode) -> Result<()> {
 
 pub fn player_eq(enabled: bool) -> Result<()> {
     send("player.eq", json!({ "enabled": enabled }))
+}
+
+pub fn player_eq_get() -> Result<EqConfig> {
+    get("player.eq.get", json!({}))
+}
+
+/// Stores a preset at runtime. `persist=false` is for the UI's live preview;
+/// callers must send `true` when the edit should survive a restart.
+pub fn player_eq_set(preset: &EqPreset, enabled: bool, persist: bool) -> Result<()> {
+    send(
+        "player.eq.set",
+        json!({ "preset": preset, "enabled": enabled, "persist": persist }),
+    )
+}
+
+pub fn player_eq_preset_list() -> Result<EqConfig> {
+    get("player.eq.preset.list", json!({}))
+}
+
+pub fn player_eq_preset_save(preset: &EqPreset) -> Result<EqConfig> {
+    get("player.eq.preset.save", json!({ "preset": preset }))
+}
+
+pub fn player_eq_preset_load(name: &str) -> Result<EqConfig> {
+    get("player.eq.preset.load", json!({ "name": name }))
+}
+
+pub fn player_eq_preset_delete(name: &str) -> Result<EqConfig> {
+    get("player.eq.preset.delete", json!({ "name": name }))
 }
 
 pub fn player_eq_import(path: &str) -> Result<()> {
