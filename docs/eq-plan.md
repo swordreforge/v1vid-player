@@ -1,6 +1,6 @@
 # v1vid EQ 高级模式与动态 EQ 方案
 
-- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 未实现
+- 状态：M1 实现完成（步骤 0–4）；M2 响度补偿实现完成，待实机听感确认；M3 计划完成，待实现
 - 日期：2026-11-27
 - 基线：`24b7bbf`
 - 适用范围：`crates/v1vid-core/src/eq.rs`、`crates/v1vid-core/src/player/output.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-ui`、`crates/v1vid/src/ctl.rs`
@@ -13,7 +13,13 @@
 | 动态 EQ 语义 | 先做电平相关；响度补偿放 M2；实时编辑放 M3 |
 | 动态模式 | M1 直接做 cut + boost，不只做 cut |
 | 高级模式页面 | M3 新建 `View::Eq` 页，与当前歌曲上下文对应 |
-| per-track / per-album 绑定 | 可选功能，默认关闭；只有用户显式开启并绑定时才存储；未绑定回退全局预设；存储放 `config.json` |
+| M3 页面入口 | 顶栏加「均衡」tab；`window_width < 980` 时隐藏，设置页「音质」保留入口 |
+| M3 首版交互 | 滑条 + 数值显示 + 类型/动态表单；曲线拖拽手柄、滚轮调 Q 放 M4 |
+| M3 预览提交 | 拖动只改本地草稿，音频预览 60 ms 尾随去抖；松手/离开页面立即 `persist=true` |
+| M3 预设语义 | 草稿就是当前预设；命名预设是独立快照，「保存为」才写入 `saved` |
+| M3 solo | UI 临时状态，只影响预览，不写入 `config.json` |
+| M3 采样率 | 曲线按 `PlayerState.output_rate` 设计；停止且无流时回退 48 kHz |
+| per-track / per-album 绑定 | 由 M3 延后到 M4：可选功能，默认关闭，未绑定回退全局，绑定数据放 `config.json` |
 | 段数 | 先 16 段；数据模型上限 32 段 |
 | 静态滤波器 | 引入 `biquad 0.6`（MIT/Apache）；动态段仍用自研 TPT SVF |
 | L/R 独立 EQ | 首版只做立体声联动；L/R 独立放到 M3 之后 |
@@ -37,6 +43,7 @@
 | 2026-11-27 | M2 步骤 2 | 配置/IPC/CLI/UI 接线：`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness on/off/amount`、设置页「音质」开关、bitperfect/native DSD 旁路 | `259688f` |
 | 2026-11-27 | M2 步骤 3 | 开关从底部栏移到设置页「音质」，避免 1100px 下控制栏溢出；`SetLoudness(bool)` 替代循环切换 | `0393b24` |
 | 2026-11-27 | M2 步骤 4 | 设置页增加强度滑条（0–100%，松手提交），`PlayerState.loudness_amount` 回显；拖动时本地预览、poll 保留草稿 | `fe27daf` |
+| 2026-11-27 | M3 步骤 0 | 计划 `View::Eq`：入口与窄窗口兜底、曲线缓存、60 ms 预览去抖、松手/离开持久化、预设/A-B/undo 语义；拆成 M3-1…M3-6；per-track 绑定与曲线拖拽延后 M4 | 本次文档提交 |
 
 ## 0. 结论
 
@@ -276,42 +283,75 @@ dynamic_processor_realtime_budget -- --ignored --nocapture`（5 s 音频）：
 - `Engine` 侧负责 serde 解析和写配置；音频线程只接收已经构造好的 `EqPreset`。
 - 写入失败（磁盘/权限）向 UI 返回错误，不静默丢参数。
 
-## 7. UI 设计
+## 7. UI 设计（M3）
 
-本节属于 M3；M1/M2 只用配置文件和 CLI，不依赖此页面。
+本节是 M3 的实现规格；M1/M2 只用配置文件和 CLI，不依赖这个页面。
 
-### 7.1 页面
+### 7.1 页面与入口
 
-建议新增 `View::Eq`（「均衡」）而不是继续堆在设置页：
-
-- 顶部：启用开关、预设选择、A/B、undo、reset、导入/导出
-- 中部：响应曲线画布
-- 下部：band 列表；每段可展开动态参数
-- 简单/高级切换：简单模式只显示预设和 10 段增益；高级模式显示类型、Q、动态
-
-如果不想增加顶栏 tab，也可以放在设置页的独立区块；但曲线编辑器需要较多垂直空间，独立页更合适。
+- 新增 `View::Eq`（「均衡」），顶栏顺序为 播放 / 曲库 / 均衡 / 设备 / 设置；`prefs.rs` 增加 `"eq"` 键，旧 `ui.json` 没有该键时照常回退。
+- `window_width < 980` 时隐藏「均衡」tab，避免窄窗口挤掉状态文字；设置页「音质」区块保留「打开均衡编辑」按钮，入口不会消失。
+- 页面归入 `shell.rs` 已有的表单分支（`View::Device | View::Settings` 那一条），沿用 `FORM_TOP_INSET`；body 是 `scrollable`，顶部工具行不滚动。
+- 页面顶部显示当前曲目上下文（标题 / 专辑；没有播放时显示「未播放」）。M3 只显示上下文，不做 per-track 绑定。
+- 工具行：启用开关、当前预设名、加载预设、平坦、保存为、删除、导入、A/B、撤销/重做。
+- 曲线区高 220 px；下面是 band 列表。默认只显示「启用 + 增益」，打开「高级」后显示类型、频率、Q 和动态参数。
 
 ### 7.2 曲线
 
-- 横轴 log 20 Hz–20 kHz，纵轴 ±24 dB
-- 总曲线 + 每段曲线；动态段画 ±range 阴影
-- 曲线只在预设变化时重算，用 iced canvas cache；不要每帧对 32 段做三角函数
-- 44.1 kHz 下高于约 20 kHz 的段显示「接近 Nyquist」提示
+- `canvas::Program` + `canvas::Cache`；缓存由 `revision` 和 `output_rate` 共同决定，二者变化时 `Cache::clear()`。
+- 横轴 log 20 Hz–20 kHz，纵轴 ±24 dB，0 dB 基线；网格按 20/50/100/200/500/1k/2k/5k/10k/20k 和 ±6/±12/±18 dB 绘制。
+- 总曲线 = 所有启用段的 `EqPreset::response_db`；动态段在总曲线上叠加 ±`range_db` 的半透明阴影（boost 向上、cut 向下）。
+- 只画选中段的单段曲线和手柄点，避免 16 条线重叠；M3 的手柄只显示，不响应拖动。
+- 频点超过 `0.49 × output_rate` 时手柄改为警告色，并提示「该段在当前采样率下会被 clamp」。
+- 曲线每倍频程约 24 点（20 Hz–20 kHz 约 240 点），在 `draw` 里算一次，缓存后不随重绘重算。
 
 ### 7.3 交互
 
-- 第一版：数值输入 + 滑条 + 添加/删除/启用/solo
-- 第二版：曲线拖动 band 手柄、滚轮调 Q、双击输入
-- 预设：保存为、重命名、删除、加载；A/B 快照；undo/redo 只存在 UI 内存
-- 导入：路径文本输入 + 导入按钮（不引入 GTK 文件选择器依赖）；CLI 仍可用 `ctl eq import`
-- 字体/尺寸走现有 `px()` 和 `typography.rs`；颜色走主题强调色
+M3 用滑条 + 数值显示，不做曲线拖拽：
 
-### 7.4 状态同步
+- 频率滑条映射 `log10(freq)`（20 Hz–20 kHz）；增益 −24…+24 dB；Q 用 `log10(q)`（0.1–10）。
+- 滑条旁显示格式化数值；拖动只更新草稿，音频预览走 60 ms 尾随去抖；`on_release` 立即提交。
+- 类型：选中段的 8 个类型按钮（Peaking / LowShelf / HighShelf / LowPass / HighPass / BandPass / Notch / AllPass）；LP/HP 不显示增益滑条。
+- 动态参数：模式 Cut/Boost、threshold −60…0 dB、ratio 1–20、attack 0.5–200 ms、release 5–2000 ms、range 0–24 dB、detect Q（空 = `min(q, 1.0)`）。
+- 每段可启用/旁路；solo 是 UI 临时状态，预览时只保留该段，不写入 `config.json`。
+- 「增加段」在 1 kHz 插入 peaking（0 dB、Q 1.4），上限 `MAX_BANDS = 16`；「删除段」至少保留一段。
+- 预设：加载替换草稿；「保存为」按名字 upsert 到 `config.eq.saved`；重命名 = 用新名字保存后删除旧名字；删除只允许命名预设。
+- A/B：两个内存快照；「复制到 B」保存当前，之后切换只影响预览，不落盘。
+- undo/redo：内存保留 32 个草稿快照，在滑条松手、加载预设、增删段时入栈；不持久化。
+- 导入：路径文本框 + 按钮，成功后重新 `player.eq.get`；失败把错误写到状态栏，不破坏当前草稿。
+- 字体/尺寸走现有 `px()` 和 `typography.rs`；颜色走主题强调色。
 
-- 打开均衡页时 `player.eq.get` 拉取一次
-- 预览修改调用 `player.eq.set(persist=false)`，本地保留草稿
-- 保存/离开页面时 `persist=true`
-- 外部 CLI 修改后，UI 下次轮询 `player_state` 或重新进入页面时刷新
+### 7.4 状态同步与提交
+
+- 进入页面时 `api::player_eq_get()` 一次，得到运行时预设（见 M3-1）和 `saved` 列表；失败时页面显示错误，保留上次草稿。
+- `poll()` 不覆盖正在编辑的草稿；页面未修改时只同步 `eq_enabled` / `eq_preset` 显示。
+- 编辑立即更新 `draft`、`revision`，并置 `preview_pending = true`。
+- 订阅：`preview_pending` 为真时挂 60 ms 的 `iced::time::every`，收到 tick 后发送一次 `player_eq_set(&draft, enabled, persist = false)` 并清除标志；连续拖动时最多每 60 ms 一次。
+- 滑条 `on_release`、加载预设、离开页面、关闭窗口时立即提交；离开/关闭用 `persist = true`，让 `config.eq.preset` 与 daemon 运行时一致。
+- 启用开关直接走 `player.eq`（daemon 负责写 config），不经过草稿提交。
+- 外部 CLI 修改：页面未修改时下次进入或 `poll()` 刷新；有未提交草稿时不合并，状态栏提示「有未保存的均衡修改」。
+
+### 7.5 UI 状态
+
+`EqEditor` 放在 `crates/v1vid-ui/src/app/eq.rs`，字段不进入 `PlayerState`：
+
+| 字段 | 作用 |
+|---|---|
+| `config: Option<EqConfig>` | 最近一次 `player.eq.get` 的结果（`saved` 列表） |
+| `draft: EqPreset` | 当前编辑的预设，编辑只改它 |
+| `selected: Option<usize>` | 选中段 |
+| `advanced: bool` | 是否展开类型/Q/动态 |
+| `enabled: bool` | 页面启用开关的回显 |
+| `dirty: bool` | 草稿与已提交值不同 |
+| `preview_pending: bool` | 等待 60 ms 去抖预览 |
+| `gesture: Option<EqPreset>` | 本次拖动开始前的快照，用于 undo |
+| `undo` / `redo: Vec<EqPreset>` | 内存历史，各上限 32 |
+| `slot_b: Option<EqPreset>` / `on_b: bool` | A/B |
+| `preset_name` / `import_path: String` | 保存名与导入路径 |
+| `curve_cache: canvas::Cache` | 响应曲线缓存 |
+| `revision: u64` | 曲线/预览版本号 |
+
+消息按现有 `Message` 枚举风格增加：`EqLoaded`、`EqEnable`、`EqSelectBand`、`EqToggleBand`、`EqBandGain/Freq/Q`、`EqBandCommit`、`EqKind`、`EqDynamic…`、`EqAddBand`、`EqRemoveBand`、`EqSolo`、`EqPresetLoad/Save/Delete`、`EqNameChanged`、`EqImportPath/Import`、`EqUndo/Redo`、`EqCopyB/EqToggleAB`、`EqPreviewTick`。
 
 ## 8. CLI
 
@@ -373,10 +413,19 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 
 ### M3：实时编辑
 
-- 新建 `View::Eq` 页，与当前播放歌曲上下文对应。
-- 曲线、band 列表、数值/拖动、预设保存/加载、A/B、undo。
-- per-track / per-album 绑定是可选功能：默认关闭，未绑定回退全局；绑定数据放 `config.json`，查找顺序 track → album → global，只有显式绑定才存储。
-- 首版只做立体声联动；L/R 独立不在 M3 首版，放到后续。
+M3 的 DSP 前提是「改参数不重置滤波器状态」。现有 `EqProcessor::set_preset` 每次都会新建 `Biquad`（状态清零），直接给实时编辑用会每拖一下爆一次音，所以先做 M3-1/M3-2，再做页面。
+
+| 步骤 | 内容 | 验收 |
+|---|---|---|
+| 0 | **计划（本次）**：页面、曲线、预览/提交、预设语义、步骤拆分 | 文档审阅 |
+| 1 | **数据模型与响应**：`EqBand.enabled`（serde 默认 true）；`EqPreset::response_db(freq, rate)`；`EqControl::snapshot()`；`player.eq.get` 返回运行时预设而不是只读 config | 旧配置兼容；禁用段贡献 0 dB；响应与解析式误差 < 0.01 dB；IPC 往返测试 |
+| 2 | **无爆音实时更新**：`EqProcessor` 保存当前/目标参数（log 频率、dB 增益、log Q），控制率 30 ms 线性过渡并 `Biquad::retune` 保持状态；preamp 同步 ramp；类型/段数变化先 5 ms 淡出、替换后淡入；`EqControl::apply` 走平滑路径，换采样率仍硬重建 | 1 kHz 正弦、−24→+24 dB 阶跃：过渡段最大样本差分 ≤ 1.5× 稳态目标值；结构性切换无尖峰；无 NaN；CPU 仍在门禁内 |
+| 3 | **页面骨架与曲线**：`View::Eq`、顶栏 tab（窄窗口隐藏）、设置页入口、`EqEditor`、进入页面加载、启用/平坦/预设加载、只读总曲线 + band 列表 | 页面可开；曲线与 `response_db` 一致；缓存只在 `revision`/`output_rate` 变化时重算 |
+| 4 | **基础编辑**：增益/频率/Q 滑条、段启用、60 ms 预览去抖、松手提交、离开页面 `persist=true`、undo/redo | 拖动无爆音；离开页面后重启保留；拖动期间 IPC ≤ ~17 次/s |
+| 5 | **高级编辑**：8 种类型、动态参数、solo、增删段、保存/重命名/删除、A/B、导入、Nyquist 提示、数值输入 | 参数范围与 `validate` 一致；solo 不落盘；导入错误含行号；UI 测试 |
+| 6 | **文档与验收**：README、PROGRESS、AGENTS、本文件；手动听感、长跑、CPU 记录 | 第 11 节门禁；core/UI 测试；fmt/clippy |
+
+per-track / per-album 绑定、曲线拖拽手柄、滚轮调 Q 不在 M3：绑定需要独立的查找/存储与冲突规则，拖拽需要命中测试和吸附，二者都放到 M4。M3 只做立体声联动；L/R 独立仍在更后面。
 
 ### 后续
 
@@ -407,6 +456,11 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 频段选择性 | 相邻频段强信号不误触发 | 双音测试 |
 | 立体声联动 | 单侧大信号时两侧等量衰减 | 单测 |
 | 爆音 | 预设切换/参数拖动无可闻 click | 5 ms 淡入淡出 + 听感 |
+| 实时参数更新 | 拖动/切换时最大样本差分 ≤ 1.5× 稳态目标值 | 离线测试（1 kHz 正弦，−24→+24 dB） |
+| 预览节流 | 拖动期间 `player.eq.set` ≤ ~17 次/s | 订阅计数/日志 |
+| 曲线一致性 | 画布采样点与 `response_db` 误差 < 0.01 dB | 单测或快照 |
+| 页面状态 | 离开页面后 `config.eq.preset` 与草稿一致，重启保留 | 隔离 daemon |
+| 页面响应 | 16 段页面打开到可交互 < 200 ms | 手测 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic | 代码审查 + 长跑 |
 | 稳定性 | 连续 1 小时无 NaN/denormal/漂移 | 长跑测试 |
 | CPU | 16 段静态 @192k < 2%；10 段动态 < 8% | 实测 0.85% / 2.87%（release，单核） |
@@ -426,6 +480,8 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 - **UI 工作量大于 DSP**：曲线编辑、band 列表、预设管理、A/B/undo 是主要成本；不要低估 iced canvas 的交互实现。
 - **系数平滑**：直接每样本改 RBJ 系数会不稳定；必须用参数平滑 + 控制率重算，或对动态段用固定 SVF。
 - **预设切换 click**：结构性变化需要淡出/淡入；非结构性变化保留状态。
+- **实时编辑的 IPC 频率**：滑条每次移动都会发消息，直接每步调用 `player.eq.set` 会让 daemon 序列化整份预设；用 60 ms 尾随去抖，且预览一律 `persist=false`，不写盘。
+- **顶栏空间**：1100 px 下多一个 88 px tab，最先被挤的是状态文字；窄窗口隐藏「均衡」tab，用设置页入口兜底。
 - **44.1 kHz 的 Nyquist**：20 kHz shelf 接近边界；clamp + UI 提示，不承诺 20 kHz 以上精度。
 - **动态阈值依赖节目电平**：绝对 dBFS 阈值在不同曲目间不一致；先做绝对模式，必要时再加 relative。
 - **动态 boost 的 headroom**：boost 会推高电平；auto preamp 必须把最大 boost 计入，limiter 只作安全网。
@@ -476,18 +532,20 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 
 ## 16. 开放问题
 
-已确认：动态 EQ 先做电平相关；M1 直接 cut + boost；M3 新建 `View::Eq` 页；先 16 段（模型上限 32）；暂不拆独立 crate；per-track / per-album 绑定是可选功能，默认关闭、不强制存储，绑定数据放 `config.json`；L/R 独立放 M3 之后；静态滤波器引入 `biquad 0.6`；EasyEffects 导入放 M3 之后；M2 响度补偿采用 ISO 226:2003 相对曲线、按音量衰减线性缩放。
+已确认：动态 EQ 先做电平相关；M1 直接 cut + boost；M3 新建 `View::Eq` 页；先 16 段（模型上限 32）；暂不拆独立 crate；per-track / per-album 绑定是可选功能、延后到 M4，默认关闭、不强制存储，绑定数据放 `config.json`；L/R 独立放 M3 之后；静态滤波器引入 `biquad 0.6`；EasyEffects 导入放 M3 之后；M2 响度补偿采用 ISO 226:2003 相对曲线、按音量衰减线性缩放。
 
 仍待定：
 
 1. M2 的实机听感确认：低频/高频提升量是否适合用户的音量习惯；`amount` 默认 1.0 是否合适。
-2. M3 的 `View::Eq` 页面布局与曲线拖动交互。
+2. M3 页面按第 7 节的「基础 + 高级开关」实现，不再单独做简单/高级两套页面；如果实际使用中仍嫌拥挤，再拆模式。
+3. per-track / per-album 绑定延后到 M4：M3 只显示当前曲目上下文，不写绑定数据。
+4. 曲线拖拽手柄、滚轮调 Q 延后到 M4；M3 只用滑条和数值显示。
 
 ## 17. Definition of Done
 
 - 旧 `config.json` 无损加载；旧 preset/AutoEQ 文件仍可用。
 - 高级模式可编辑 16 段（模型上限 32），支持全部 RBJ 类型。
-- per-track / per-album 绑定是可选功能：默认关闭、不写绑定数据；开启后绑定数据存 `config.json`，未绑定回退全局。
+- per-track / per-album 绑定是可选功能（M4）：默认关闭、不写绑定数据；开启后绑定数据存 `config.json`，未绑定回退全局。
 - 每段可启用/旁路/solo；动态 cut + boost 可用，参数范围受校验。
 - 曲线与实际响应一致；预设保存/加载/删除/A-B/undo 可用。
 - `follow` 模式在任何支持的采样率下曲线正确。
@@ -509,3 +567,4 @@ M1 不依赖交互 UI；通过配置文件和 `ctl` 配置，先保证 DSP 与�
 | 2026-11-27 | M1 步骤 2 完成：`DynamicParams` 占位、`EqConfig.saved/version`、16 段（模型 32）、`player.eq.get/set` 与 preset CRUD、`ctl eq get/set/band/dyn/preset/flat`；core 129 测试 |
 | 2026-11-27 | M1 完成：步骤 3 动态 cut + boost（TPT SVF、软膝、attack/release、range、联动、boost headroom、FTZ/DAZ）；步骤 4 文档与许可证审阅；192 kHz 10 段动态 2.87% 单核；core 140 测试 |
 | 2026-11-27 | M2 完成：ISO 226:2003 相对响度补偿（130 Hz low shelf + 10 kHz high shelf，30 dB 衰减上限，12/4 dB 增益 cap，40 ms 平滑、淡出后旁路）；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
+| 2026-11-27 | M3 计划：`View::Eq` 独立页 + 顶栏入口（窄窗口回退设置页）、曲线缓存与采样率标注、60 ms 预览去抖 + 松手/离开持久化、草稿即当前预设、命名预设独立快照、A/B 与 undo 只存内存；步骤 M3-1 数据模型/响应、M3-2 无爆音实时更新、M3-3 页面/曲线、M3-4 基础编辑、M3-5 高级编辑、M3-6 文档验收；per-track 绑定与曲线拖拽延后 M4 |
