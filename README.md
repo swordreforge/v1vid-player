@@ -314,10 +314,14 @@ State and config:
   a dot on the curve: drag it horizontally for frequency and vertically for gain; drag
   empty space to pan, and the readout under the curve shows the visible range. The wheel
   zooms around the cursor and a double click (or the reset button) returns to
-  20 Hz–20 kHz. The curve is drawn at the live output rate; slider
-  moves preview the draft every 60 ms, releasing writes `config.json`, and undo/redo
-  keep 32 steps in memory for the UI session. Loading a preset or Flat turns EQ on,
-  matching `ctl eq`; the page says when the stage is off.
+  20 Hz–20 kHz. A grey area behind the curves is the track's static average spectrum
+  (sampled 8–24 four-second windows, at most 96 s decoded, reduced to 1/24-octave bands
+  and normalized to its loudest band); it uses its own vertical scale, is cached in
+  daemon memory, and has a `频谱` toggle by the refresh button. While it analyses, the
+  page says so; a silent or very short track shows no grey area. The curve is drawn at
+  the live output rate; slider moves preview the draft every 60 ms, releasing writes
+  `config.json`, and undo/redo keep 32 steps in memory for the UI session. Loading a
+  preset or Flat turns EQ on, matching `ctl eq`; the page says when the stage is off.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
   the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
   album/artist/title, then “在曲库中查看”) and the queue button; the bottom bar hosts
@@ -463,7 +467,10 @@ State and config:
   glide for 30 ms and structural changes fade 5 ms out/in, so the editor no longer
   clicks. The UI now edits gain/frequency/Q and per-band enable; type changes, dynamic
   parameters, save-as, A/B and import are still CLI-only or the next step
-  (`ctl eq band/dyn/preset`, `ctl eq import`).
+  (`ctl eq band/dyn/preset`, `ctl eq import`). The grey spectrum is a sampled static
+  average, not a real-time analyser: it takes 8–24 four-second windows (at most 96 s of
+  audio), is cached in daemon memory only, and is recomputed after a restart. Silent
+  windows are skipped, so a quiet track may have a shorter coverage than its duration.
 - Loudness compensation is relative to the software volume, not calibrated to an
   absolute SPL, and the ISO 226 pure-tone contours only approximate music. It boosts
   below 1.0, so the default volume already gets a small lift; `ctl loudness amount`

@@ -53,7 +53,11 @@ The workspace has three crates:
   preview through a 60 ms subscription, release/page-leave commits with
   `persist = true`, and preset load/flat replace the draft so undo/redo covers them.
   `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in `config.json`.
-  `bitperfect` and native DSD bypass the module.
+  The grey backdrop is `spectrum.rs`: a daemon-side sampled 1/24-octave average (8–24
+  four-second windows, at most 96 s decoded, in-memory cache keyed by media path +
+  mtime + size + CUE span) served by `player.spectrum`. It is not a real-time analyser
+  and does not touch the audio callback. `bitperfect` and native DSD bypass the EQ
+  module, but the spectrum still describes the source file.
 - **Loudness compensation**: `core/src/equal_loudness.rs` is volume-dependent, not
   track-dependent. It derives two shelf gains from the ISO 226:2003 contour difference
   (1 kHz normalized): a 130 Hz low shelf at 0.526 dB per dB of attenuation and a
