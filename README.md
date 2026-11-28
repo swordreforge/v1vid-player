@@ -310,9 +310,11 @@ State and config:
 - `均衡` is a form page for the current preset: enable/disable, preset picker, flat and
   refresh, a response curve with a 1-2-5 frequency grid, the ISO 226 60-vs-80 phon
   reference and the compensation the loudness stage is applying at the current volume,
-  then a 16-band list with per-band ON/OFF and gain/frequency/Q sliders. The wheel zooms
-  the frequency axis around the cursor, left-drag pans and a double click (or the reset
-  button) returns to 20 Hz–20 kHz. The curve is drawn at the live output rate; slider
+  then a 16-band list with per-band ON/OFF and gain/frequency/Q sliders. Every band has
+  a dot on the curve: drag it horizontally for frequency and vertically for gain; drag
+  empty space to pan, and the readout under the curve shows the visible range. The wheel
+  zooms around the cursor and a double click (or the reset button) returns to
+  20 Hz–20 kHz. The curve is drawn at the live output rate; slider
   moves preview the draft every 60 ms, releasing writes `config.json`, and undo/redo
   keep 32 steps in memory for the UI session. Loading a preset or Flat turns EQ on,
   matching `ctl eq`; the page says when the stage is off.

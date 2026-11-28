@@ -147,8 +147,9 @@ The workspace has three crates:
   device page. `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
   entry) is a form page with a cached canvas response curve: total static response, a
   dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
-  wheel zooms the frequency axis around the cursor, left-drag pans, and `EqResponse`
-  designs each band once per redraw instead of once per sample.
+  wheel zooms the frequency axis around the cursor, dragging a band dot changes its
+  frequency/gain, empty-space drag pans, and a range readout shows the visible span.
+  `EqResponse` designs each band once per redraw instead of once per sample.
   `window_mode = wallpaper` runs the same `App`/`update`/`view` through
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a
