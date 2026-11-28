@@ -52,6 +52,11 @@ The workspace has three crates:
   preview reads back before it is saved. The editor keeps a local draft: slider moves
   preview through a 60 ms subscription, release/page-leave commits with
   `persist = true`, and preset load/flat replace the draft so undo/redo covers them.
+  The advanced form edits all eight filter types and per-band dynamic parameters;
+  type/dynamic toggles take the structural fade path. Solo sends a one-band preset with
+  `persist = false` (full-draft edits still commit, and leaving the page restores the
+  full chain). A/B and undo are UI-only snapshots, save-as/rename/delete call
+  `player.eq.preset.*`, and import calls `player.eq.import` then reloads `player.eq.get`.
   `ctl eq get/set/band/dyn/preset/flat` is the CLI, and presets live in `config.json`.
   The grey backdrop is `spectrum.rs`: a daemon-side sampled 1/24-octave average (8–24
   four-second windows, at most 96 s decoded, in-memory cache keyed by media path +

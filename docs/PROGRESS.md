@@ -193,7 +193,7 @@ crates/
 
 - ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
-- EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭；每段有 `enabled`（默认 true），禁用时静态链为 identity、动态检测关闭；`EqPreset::response_db` 只汇总启用段，供编辑器曲线使用（不含 preamp 与动态增益）；参数编辑 30 ms 滑音、每 32 样本 `retune` 保状态，增删段/换类型/启用/动态开关 5 ms 淡出/淡入，`EqControl::apply` 同率走 `queue_preset`、换采样率才整链重建。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp。均衡页的灰色背景来自 `spectrum` 模块：在曲目 5–95% 范围抽样 8–24 个 4 秒窗口（总解码 ≤96 秒，短曲目整首），16384 点 Hann/50% 重叠 FFT 平均到 1/24 倍频程 240 点并归一化到峰值 0 dB；静音窗口跳过，daemon 单任务后台分析与内存缓存，`player.spectrum` 返回 none/running/ready/error 和曲目 key
+- EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭；每段有 `enabled`（默认 true），禁用时静态链为 identity、动态检测关闭；编辑器支持 8 种类型、逐段动态参数（Cut/Boost、阈值、比率、范围、attack/release、检测 Q 自动/手动）、solo（只发运行时预览，不写盘）、增删段（上限 16）、保存为/重命名/删除、A/B 内存快照与 AutoEQ 路径导入（错误带行号）；`EqPreset::response_db` 只汇总启用段，供编辑器曲线使用（不含 preamp 与动态增益）；参数编辑 30 ms 滑音、每 32 样本 `retune` 保状态，增删段/换类型/启用/动态开关 5 ms 淡出/淡入，`EqControl::apply` 同率走 `queue_preset`、换采样率才整链重建。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp。均衡页的灰色背景来自 `spectrum` 模块：在曲目 5–95% 范围抽样 8–24 个 4 秒窗口（总解码 ≤96 秒，短曲目整首），16384 点 Hann/50% 重叠 FFT 平均到 1/24 倍频程 240 点并归一化到峰值 0 dB；静音窗口跳过，daemon 单任务后台分析与内存缓存，`player.spectrum` 返回 none/running/ready/error 和曲目 key
 - Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
 - 响度补偿：音量相关的 ISO 226:2003 相对等响曲线，130 Hz low shelf（0.4 Q）+ 10 kHz high shelf（0.7 Q）；按 `−20·log10(volume)` 的衰减线性缩放，30 dB 衰减上限、12/4 dB 增益上限，`amount` 可整体缩放；40 ms 平滑、每 32 帧重调系数并保留状态，关闭时淡出后旁路；`config.json` 的 `equal_loudness` 持久化，`ctl loudness on/off/amount`、设置页「音质」开关与 0–100% 强度滑条（松手提交，拖动不写盘）；滤波位于 crossfeed 之后、音量之前，bitperfect/native DSD 旁路
 - 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed/响度补偿（硬件滤波仍有效）
@@ -202,7 +202,7 @@ crates/
 
 - 主窗口：1100×720，透明 + `application_id=v1vid`；最后停留的页写入 `~/.local/share/v1vid/ui.json`（`player`/`library`/`eq`/`device`/`settings`）
 - 页面：`播放`（正在播放 + 歌词）、`曲库`（封面墙 + 专辑页）、`均衡`（响应曲线 + 频段）、`设备`（LETECIEL）、`设置`
-- 均衡页（M3-3/M3-4）：顶栏「均衡」（<980 px 隐藏，设置页保留入口）；启用开关走 `player.eq`；曲线画总静态响应、ISO 226 60↔80 phon 虚线参考和当前音量下的响度补偿，1-2-5 频率网格；滚轮以光标为中心缩放、左键拖动平移、双击或按钮复位；16 段列表带 ON/OFF，选中段有频率/增益/Q 滑条；曲线上每段有圆点，拖动圆点改频率/增益，空白拖动平移，曲线下方显示视口起止频率和倍频程数；拖动立即更新曲线并每 60 ms 发一次 `persist=false` 预览，松手/离开/重开页面 `persist=true`；撤销/重做 32 层只存内存；加载预设/平坦自动开启 EQ；灰色区域显示当前曲目的静态平均频谱（独立纵向刻度），可用「频谱」按钮关闭，分析中/不可用会显示提示；换曲立即清掉旧图。`EqResponse` 每次重绘只设计一次系数，避免缩放/拖动时每采样点重算
+- 均衡页（M3-3/M3-4）：顶栏「均衡」（<980 px 隐藏，设置页保留入口）；启用开关走 `player.eq`；曲线画总静态响应、ISO 226 60↔80 phon 虚线参考和当前音量下的响度补偿，1-2-5 频率网格；滚轮以光标为中心缩放、左键拖动平移、双击或按钮复位；16 段列表带 ON/OFF，选中段有 8 种类型按钮、频率/增益/Q 滑条和动态参数（Cut/Boost、阈值、比率、范围、attack/release、检测 Q），还有 SOLO、增删段、保存为/重命名/删除预设、A/B 与导入路径；曲线上每段有圆点，拖动圆点改频率/增益，空白拖动平移，曲线下方显示视口起止频率和倍频程数；拖动立即更新曲线并每 60 ms 发一次 `persist=false` 预览，松手/离开/重开页面 `persist=true`；撤销/重做 32 层只存内存；加载预设/平坦自动开启 EQ；灰色区域显示当前曲目的静态平均频谱（独立纵向刻度），可用「频谱」按钮关闭，分析中/不可用会显示提示；换曲立即清掉旧图。`EqResponse` 每次重绘只设计一次系数，避免缩放/拖动时每采样点重算
 - 封面准备：`app/art.rs` 在 `v1vid-art` 线程上从 480px 缩略图派生三样产物（缩略图、调色板、毛玻璃底图），结果以 `Message::ArtReady` 回到 UI；`App::art_requested` 只接受最新请求，过期结果丢弃。`App::update` 每条消息后调用一次 `ensure_palette`，所以切歌不需要各调用点各自触发，`poll()` 不再解码
   - 原做法在 `poll()` 里同步解码两次原图（调色板、毛玻璃各一次），本机 3000×3000 封面约 90ms×2 加 48ms，阻塞 UI 线程
   - 播放页与专辑页改用缩略图：播放页读 `App::now_art`，专辑页读 `wall_thumbs[album_key]`，不再解码原图（首次绘制时在渲染线程解码，原图约 90ms）
@@ -402,6 +402,7 @@ cargo build
   - rubato 44.1k→48k、48k 直通
   - EQ biquad/参数解析/preamp/软限幅
   - 动态 EQ：soft-knee 曲线、cut/boost 增益量、44.1/96/192 kHz 一致性、频段选择性、立体声联动、attack/release 时间常数、boost headroom、极端输入有限性
+  - EQ 高级编辑：增删段时 solo/选中索引保持有效、A/B 两份快照往返、非增益类型隐藏增益、导入错误带行号
   - 静态频谱：FFT 单音落在对应 1/24 倍频程、静音/过短窗口跳过、窗口位置不越界、峰值归一化、WAV 端到端 1 kHz 峰值、空/静音曲目无频谱、缓存 key 区分 CUE span 与文件版本
   - 响度补偿：ISO 226 1 kHz 归一化、20 Hz/12.5 kHz 斜率与标准表一致、50–70 phon 线性近似、音量 1.0 bit-exact、低频/高频提升量、amount 缩放、30 dB 衰减与 12/4 dB cap、40 ms 平滑、关闭淡出、44.1/96/192 kHz 一致性、极端输入有限性
   - 播放边界：`UnexpectedEof` 视为正常结束；环形缓冲按实际采样率限制为 3 s
@@ -410,7 +411,7 @@ cargo build
   - crossfeed off/weak/strong 与低通混合
   - 歌单：同曲只存一次（append / set_items）、缺文件保持位置、删除歌单只删自身条目、`我的喜欢` 只播种一次且删除后不复活、旧表重建、append 返回值
   - 专辑分组与单曲专辑保留
-- `cargo test -p v1vid-ui`：49 个测试通过
+- `cargo test -p v1vid-ui`：51 个测试通过
   - 封面墙 pack：无缝覆盖、不重叠、同输入稳定、窗口变宽不放大瓦片、大专辑面积更大
   - 取色：纯色封面主色、低饱和回退、HSL 往返
   - 毛玻璃：底图尺寸与模糊几何
@@ -588,6 +589,7 @@ cargo build
 | 2026-11-27 | M2 响度补偿：ISO 226:2003 相对等响曲线，130 Hz low shelf + 10 kHz high shelf，按音量衰减线性缩放（30 dB 衰减上限、12/4 dB cap、`amount` 缩放）；40 ms 平滑、淡出后旁路；`config.equal_loudness`、`player.loudness[.get]`、`ctl loudness`、设置页「音质」开关与强度滑条；bitperfect/native DSD 旁路；core 156 测试 |
 | 2026-11-27 | 响度强度滑条：设置页 0–100%，拖动只改 `PlayerState.loudness_amount`，`on_release` 才提交 `player.loudness` 并落盘；`poll()` 在拖动期间保留草稿；`PlayerState.loudness_amount` serde 默认 1.0 |
 | 2026-11-27 | M3-1 数据模型与响应：`EqBand.enabled`（serde 默认 true；禁用段静态 identity、动态检测关闭）、`EqPreset::response_db`（启用段静态和，不含 preamp/动态）、`auto_preamp` 复用、`EqControl::snapshot` + `Player::eq_runtime`、`player.eq.get` 返回运行时预设；隔离 daemon 验证 `persist=false` 不写盘、`persist=true` 写入 `enabled`；core 161 测试 |
+| 2026-11-28 | M3-5 EQ 高级编辑：8 种类型、动态 Cut/Boost + 阈值/比率/范围/attack/release/检测 Q、solo（运行时单段预览，不落盘）、增删段、保存为/重命名/删除、A/B 内存快照、AutoEQ 导入（错误带行号）；core 179 / UI 51 测试 |
 | 2026-11-28 | M3-6 静态平均频谱：daemon `spectrum` 模块（8–24 个 4 s 窗口、自研 16384 点 FFT、1/24 倍频程 240 点、静音跳过、单任务后台线程与内存缓存）、`player.spectrum`、均衡页灰色区域与「频谱」开关、换曲清图；release 实测 257.6 s FLAC 首次 0.60 s、缓存 0.1 ms；core 179 / UI 49 测试 |
 | 2026-11-28 | M3-4 EQ 基础编辑：选中段频率/增益/Q 滑条、每段 ON/OFF、60 ms 尾随预览（`persist=false`）、松手/离开/重开页面 `persist=true`、undo/redo（32 层，内存）、预设加载/平坦改为本地草稿并自动开启 EQ；曲线圆点拖动改频率/增益、视口范围读数、窄范围 3 刻度；禁用段选中曲线 muted、总响应排除；core 172 / UI 48 测试 |
 | 2026-11-28 | M3-3 均衡页：`View::Eq`（tab + 设置页入口）、`eq_editor` 状态、`player.eq.get` 加载、启用/预设加载/平坦、总响应 + ISO 60↔80 phon 参考 + 当前响度补偿、滚轮缩放/拖动平移/双击复位、只读 band 列表；`EqResponse` 预计算系数、`iso_contour_difference_db`/`EqualLoudness::response_db`；core 172 / UI 44 测试 |

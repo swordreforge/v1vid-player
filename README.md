@@ -310,11 +310,16 @@ State and config:
 - `均衡` is a form page for the current preset: enable/disable, preset picker, flat and
   refresh, a response curve with a 1-2-5 frequency grid, the ISO 226 60-vs-80 phon
   reference and the compensation the loudness stage is applying at the current volume,
-  then a 16-band list with per-band ON/OFF and gain/frequency/Q sliders. Every band has
-  a dot on the curve: drag it horizontally for frequency and vertically for gain; drag
-  empty space to pan, and the readout under the curve shows the visible range. The wheel
-  zooms around the cursor and a double click (or the reset button) returns to
-  20 Hz–20 kHz. A grey area behind the curves is the track's static average spectrum
+  then a 16-band list with per-band ON/OFF. The selected band has buttons for the eight
+  RBJ types (gain hides for LP/HP/BP/notch/all-pass), frequency/gain/Q sliders and an
+  optional dynamic stage (Cut/Boost, threshold, ratio, range, attack, release and
+  auto/manual detect Q). SOLO auditions one band without saving it, bands can be added
+  at 1 kHz or removed (one must remain), and the toolbar saves/renames/deletes named
+  presets and imports AutoEQ text. A/B keeps two drafts in memory; switching only
+  previews the target. Every band has a dot on the curve: drag it horizontally for
+  frequency and vertically for gain; drag empty space to pan, and the readout under the
+  curve shows the visible range. The wheel zooms around the cursor and a double click
+  (or the reset button) returns to 20 Hz–20 kHz. A grey area behind the curves is the track's static average spectrum
   (sampled 8–24 four-second windows, at most 96 s decoded, reduced to 1/24-octave bands
   and normalized to its loudest band); it uses its own vertical scale, is cached in
   daemon memory, and has a `频谱` toggle by the refresh button. While it analyses, the
@@ -465,9 +470,12 @@ State and config:
   band's static type. Dynamic boost needs preamp headroom: `auto_preamp` accounts for
   it on import, but hand-written presets must set `preamp_db` themselves. Static edits
   glide for 30 ms and structural changes fade 5 ms out/in, so the editor no longer
-  clicks. The UI now edits gain/frequency/Q and per-band enable; type changes, dynamic
-  parameters, save-as, A/B and import are still CLI-only or the next step
-  (`ctl eq band/dyn/preset`, `ctl eq import`). The grey spectrum is a sampled static
+  clicks. The UI edits types, gain/frequency/Q, per-band enable, dynamic parameters,
+  presets (save-as/rename/delete), solo and A/B; parameter values are still set with
+  sliders (the exact value is shown next to each one), and the CLI remains available
+  (`ctl eq band/dyn/preset`, `ctl eq import`). Solo is a runtime preview only and is
+  released when the page is left; A/B switches are also not written to `config.json`
+  until an edit is committed. The grey spectrum is a sampled static
   average, not a real-time analyser: it takes 8–24 four-second windows (at most 96 s of
   audio), is cached in daemon memory only, and is recomputed after a restart. Silent
   windows are skipped, so a quiet track may have a shorter coverage than its duration.
