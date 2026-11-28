@@ -363,6 +363,19 @@ impl Engine {
                 Ok(json!({ "ok": true }))
             }
             "player.state" => Ok(serde_json::to_value(self.player.state())?),
+            "player.spectrum" => {
+                let response = match self.player.state().track {
+                    Some(track) => self.spectrum.request(&track),
+                    None => crate::spectrum::SpectrumResponse {
+                        status: crate::spectrum::SpectrumStatus::Unavailable,
+                        key: None,
+                        bands: Vec::new(),
+                        coverage_ms: 0,
+                        message: None,
+                    },
+                };
+                Ok(serde_json::to_value(response)?)
+            }
             "player.volume" => {
                 let volume = params
                     .get("volume")

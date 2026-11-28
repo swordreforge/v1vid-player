@@ -48,6 +48,9 @@ impl App {
                         // The accent comes from the cover, and the cached
                         // curve geometry bakes that colour in.
                         self.eq_editor.touch();
+                        // Drop the previous track's grey area immediately
+                        // instead of waiting for the next spectrum poll.
+                        self.restart_spectrum();
                     }
                 }
 

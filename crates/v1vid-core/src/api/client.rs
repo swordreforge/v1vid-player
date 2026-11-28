@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
+use crate::spectrum::SpectrumResponse;
 
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
     let value = ipc::request(method, params)?;
@@ -196,6 +197,12 @@ pub fn player_eq_preset_delete(name: &str) -> Result<EqConfig> {
 
 pub fn player_eq_import(path: &str) -> Result<()> {
     send("player.eq.import", json!({ "path": path }))
+}
+
+/// Cached average spectrum of the current track; starts a background analysis
+/// on the first call and reports `running` until it finishes.
+pub fn player_spectrum() -> Result<SpectrumResponse> {
+    get("player.spectrum", json!({}))
 }
 
 pub fn player_replaygain(mode: ReplayGainMode) -> Result<()> {

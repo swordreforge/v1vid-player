@@ -24,6 +24,7 @@ pub mod replaygain;
 pub mod resample;
 pub mod scan;
 pub mod sink;
+pub mod spectrum;
 pub mod supervisor;
 
 pub use error::{Error, Result};

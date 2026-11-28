@@ -5,6 +5,7 @@
 
 use iced::widget::canvas;
 use v1vid_core::eq::{EqConfig, EqPreset};
+use v1vid_core::spectrum::{Spectrum, SpectrumStatus};
 
 pub(crate) const MIN_FREQ: f32 = 20.0;
 pub(crate) const MAX_FREQ: f32 = 20_000.0;
@@ -42,6 +43,18 @@ pub(crate) struct EqEditor {
     /// Bumped whenever the cached curve inputs change.
     pub(crate) revision: u64,
     pub(crate) cache: canvas::Cache,
+    /// Static average spectrum of the track the page is showing.
+    pub(crate) spectrum: Option<Spectrum>,
+    pub(crate) spectrum_status: SpectrumStatus,
+    /// Track key the cached bands belong to; a different current track means
+    /// the old grey area must not be reused.
+    pub(crate) spectrum_key: Option<String>,
+    /// Key with a `player.spectrum` request in flight, so the 500 ms tick does
+    /// not stack requests while the daemon is analysing.
+    pub(crate) spectrum_requested_for: Option<String>,
+    pub(crate) spectrum_message: Option<String>,
+    /// User-facing switch for the grey area; the analysis is still cached.
+    pub(crate) show_spectrum: bool,
 }
 
 impl Default for EqEditor {
@@ -63,6 +76,12 @@ impl Default for EqEditor {
             redo: Vec::new(),
             revision: 0,
             cache: canvas::Cache::new(),
+            spectrum: None,
+            spectrum_status: SpectrumStatus::Unavailable,
+            spectrum_key: None,
+            spectrum_requested_for: None,
+            spectrum_message: None,
+            show_spectrum: true,
         }
     }
 }

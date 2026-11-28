@@ -68,6 +68,9 @@ pub enum Message {
     EqUndo,
     EqRedo,
     EqPreviewTick,
+    /// Grey static average spectrum: show/hide or a fresh daemon answer.
+    EqToggleSpectrum,
+    EqSpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

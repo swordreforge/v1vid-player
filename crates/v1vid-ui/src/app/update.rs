@@ -63,7 +63,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
-            return Task::batch([device, scan, thumbs, eq]);
+            let spectrum = if state.view == View::Eq {
+                state.request_spectrum()
+            } else {
+                Task::none()
+            };
+            return Task::batch([device, scan, thumbs, eq, spectrum]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => state.apply_library(result),
@@ -87,6 +92,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqRefresh => {
             state.commit_eq_if_pending();
             state.eq_editor.loaded = false;
+            state.restart_spectrum();
             return state.open_eq();
         }
         Message::EqView(x, y) => state.eq_set_view((x, y)),
@@ -114,6 +120,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqUndo => state.eq_undo(),
         Message::EqRedo => state.eq_redo(),
         Message::EqPreviewTick => state.preview_eq(),
+        Message::EqToggleSpectrum => state.toggle_spectrum(),
+        Message::EqSpectrumLoaded(result) => state.apply_spectrum(result),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,

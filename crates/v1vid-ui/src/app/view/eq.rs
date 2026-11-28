@@ -14,6 +14,7 @@ use iced::{Alignment, Background, Border, Color, Element, Event, Length, Point, 
 
 use v1vid_core::eq::{EqBand, EqPreset, EqResponse, FilterKind};
 use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
+use v1vid_core::spectrum::{BANDS_PER_OCTAVE, SpectrumStatus};
 
 use super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
 use super::super::{App, Message};
@@ -22,6 +23,11 @@ use crate::typography;
 const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);
 const LOUDNESS_COLOR: Color = Color::from_rgb(0.34, 0.78, 0.64);
 const WARNING_COLOR: Color = Color::from_rgb(0.95, 0.55, 0.45);
+const SPECTRUM_COLOR: Color = Color::from_rgb(0.72, 0.76, 0.82);
+/// The grey area uses its own vertical scale (the left axis is EQ gain).
+const SPECTRUM_FLOOR_DB: f32 = -60.0;
+/// Fraction of the plot kept clear above the loudest band.
+const SPECTRUM_TOP_INSET: f32 = 0.08;
 
 const MIN_DB: f32 = -24.0;
 const MAX_DB: f32 = 24.0;
@@ -126,6 +132,14 @@ impl App {
                     .padding(6)
                     .style(crate::glass::glass(accent, muted, 6.0)),
             )
+            .push(choice(
+                "频谱",
+                editor.show_spectrum,
+                Message::EqToggleSpectrum,
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ))
             .push(
                 button(text("撤销").size(self.px(typography::LABEL)))
                     .on_press_maybe((!editor.undo.is_empty()).then_some(Message::EqUndo))
@@ -184,26 +198,41 @@ impl App {
         } else {
             "响度补偿（关）".to_string()
         };
-        rows.push(
-            row![
-                legend(accent, "EQ 响应", self.px(typography::CAPTION), text_color),
-                legend(
-                    ISO_COLOR,
-                    "ISO 226 60↔80 phon 参考",
-                    self.px(typography::CAPTION),
-                    muted
-                ),
-                legend(
-                    LOUDNESS_COLOR,
-                    loudness_label,
-                    self.px(typography::CAPTION),
-                    muted
-                ),
-            ]
-            .spacing(18)
-            .align_y(Alignment::Center)
-            .into(),
-        );
+        let spectrum_label = match (&editor.spectrum, editor.spectrum_status) {
+            (Some(spectrum), SpectrumStatus::Ready) => format!(
+                "平均频谱（抽样 {:.0} s · 独立刻度）",
+                spectrum.coverage_ms as f32 / 1_000.0
+            ),
+            (_, SpectrumStatus::Running) => "平均频谱（分析中…）".to_string(),
+            (_, SpectrumStatus::Error) => "平均频谱（不可用）".to_string(),
+            _ => "平均频谱（独立刻度）".to_string(),
+        };
+        let mut legends = row![
+            legend(accent, "EQ 响应", self.px(typography::CAPTION), text_color),
+            legend(
+                ISO_COLOR,
+                "ISO 226 60↔80 phon 参考",
+                self.px(typography::CAPTION),
+                muted
+            ),
+            legend(
+                LOUDNESS_COLOR,
+                loudness_label,
+                self.px(typography::CAPTION),
+                muted
+            ),
+        ]
+        .spacing(18)
+        .align_y(Alignment::Center);
+        if editor.show_spectrum {
+            legends = legends.push(legend(
+                SPECTRUM_COLOR,
+                spectrum_label,
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+        rows.push(legends.into());
 
         let curve = canvas(CurveProgram {
             cache: &editor.cache,
@@ -212,6 +241,14 @@ impl App {
             view: editor.freq_view,
             selected: editor.selected,
             loudness,
+            spectrum: if editor.show_spectrum {
+                editor
+                    .spectrum
+                    .as_ref()
+                    .map(|spectrum| spectrum.bands.as_slice())
+            } else {
+                None
+            },
             accent,
             muted,
             text_color,
@@ -254,6 +291,23 @@ impl App {
             .align_y(Alignment::Center)
             .into(),
         );
+
+        if editor.show_spectrum {
+            let spectrum_note = match editor.spectrum_status {
+                SpectrumStatus::Running => Some("频谱分析中…（后台抽样，不影响播放）".to_string()),
+                SpectrumStatus::Error => Some(format!(
+                    "频谱分析失败：{}",
+                    editor.spectrum_message.as_deref().unwrap_or("未知错误")
+                )),
+                SpectrumStatus::Unavailable if self.player.track.is_some() => {
+                    Some("该曲目没有可用的平均频谱（静音或过短）。".to_string())
+                }
+                _ => None,
+            };
+            if let Some(message) = spectrum_note {
+                rows.push(note(message, self.px(typography::CAPTION), muted));
+            }
+        }
 
         rows.push(selected_band_editor(self, accent, muted, text_color));
 
@@ -624,6 +678,21 @@ fn format_range(view: (f32, f32)) -> String {
     )
 }
 
+/// Linear interpolation of a 1/24-octave band array at `freq`, in log
+/// frequency. The plot samples a few hundred pixels, while there are only 240
+/// bands, so a narrow zoom needs this to stay smooth.
+fn spectrum_db_at(bands: &[f32], freq: f32) -> f32 {
+    if bands.is_empty() {
+        return SPECTRUM_FLOOR_DB;
+    }
+    let last = (bands.len() - 1) as f32;
+    let position = ((freq / MIN_FREQ).log2() * BANDS_PER_OCTAVE).clamp(0.0, last);
+    let lower = position.floor() as usize;
+    let upper = (lower + 1).min(bands.len() - 1);
+    let fraction = position - lower as f32;
+    bands[lower] * (1.0 - fraction) + bands[upper] * fraction
+}
+
 /// 1-2-5 grid inside the visible range.
 fn grid_frequencies(view: (f32, f32)) -> Vec<f32> {
     let mut frequencies = Vec::new();
@@ -654,6 +723,8 @@ struct CurveProgram<'a> {
     view: (f32, f32),
     selected: Option<usize>,
     loudness: LoudnessCurve,
+    /// Normalized 1/24-octave bands, when the grey area is visible and ready.
+    spectrum: Option<&'a [f32]>,
     accent: Color,
     muted: Color,
     text_color: Color,
@@ -853,6 +924,71 @@ impl CurveProgram<'_> {
         plot.y + fraction * plot.height
     }
 
+    /// Vertical position of a spectrum level. Independent of the EQ gain axis:
+    /// 0 dB sits just under the top edge and [`SPECTRUM_FLOOR_DB`] at the
+    /// bottom.
+    fn spectrum_y(&self, plot: Rectangle, db: f32) -> f32 {
+        let fraction = ((db - SPECTRUM_FLOOR_DB) / -SPECTRUM_FLOOR_DB).clamp(0.0, 1.0);
+        let top = plot.y + plot.height * SPECTRUM_TOP_INSET;
+        let bottom = plot.y + plot.height;
+        bottom - fraction * (bottom - top)
+    }
+
+    fn spectrum_points(&self, plot: Rectangle, bands: &[f32]) -> Vec<Point> {
+        let count = (plot.width / 2.0).clamp(120.0, 600.0) as usize;
+        let log_min = self.view.0.log2();
+        let log_max = self.view.1.log2();
+        (0..=count)
+            .map(|index| {
+                let fraction = index as f32 / count as f32;
+                let freq = 2f32.powf(log_min + (log_max - log_min) * fraction);
+                Point::new(
+                    plot.x + fraction * plot.width,
+                    self.spectrum_y(plot, spectrum_db_at(bands, freq)),
+                )
+            })
+            .collect()
+    }
+
+    fn draw_spectrum(&self, frame: &mut Frame, plot: Rectangle, bands: &[f32]) {
+        if bands.len() < 2 {
+            return;
+        }
+        let points = self.spectrum_points(plot, bands);
+        let bottom = plot.y + plot.height;
+        let Some(first) = points.first().copied() else {
+            return;
+        };
+        let Some(last) = points.last().copied() else {
+            return;
+        };
+
+        let fill = Path::new(|builder| {
+            builder.move_to(Point::new(first.x, bottom));
+            for point in &points {
+                builder.line_to(*point);
+            }
+            builder.line_to(Point::new(last.x, bottom));
+            builder.close();
+        });
+        frame.fill(
+            &fill,
+            Color {
+                a: 0.20,
+                ..SPECTRUM_COLOR
+            },
+        );
+        frame.stroke(
+            &polyline(&points),
+            Stroke::default()
+                .with_color(Color {
+                    a: 0.45,
+                    ..SPECTRUM_COLOR
+                })
+                .with_width(1.0),
+        );
+    }
+
     fn sample(&self, plot: Rectangle, response: impl Fn(f32) -> f32) -> Vec<Point> {
         let count = (plot.width / 2.0).clamp(120.0, 600.0) as usize;
         self.sample_n(plot, count, response)
@@ -940,6 +1076,13 @@ impl CurveProgram<'_> {
                 align_y: iced::alignment::Vertical::Top,
                 shaping: text::Shaping::Basic,
             });
+        }
+
+        // The grey area sits above the grid and below every response line. It
+        // uses its own vertical scale, so its height is a relative level, not
+        // an EQ gain.
+        if let Some(spectrum) = self.spectrum {
+            self.draw_spectrum(frame, plot, spectrum);
         }
 
         // ISO reference: the shape the loudness stage targets, not an EQ
@@ -1092,6 +1235,7 @@ fn polyline(points: &[Point]) -> Path {
 mod tests {
     use super::*;
     use crate::app::eq::{EqEditor, MAX_FREQ, MIN_FREQ};
+    use v1vid_core::spectrum::BAND_COUNT;
 
     #[test]
     fn grid_covers_one_two_five_per_decade() {
@@ -1132,6 +1276,18 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_interpolates_in_log_frequency() {
+        let mut bands = vec![SPECTRUM_FLOOR_DB; BAND_COUNT];
+        bands[0] = 0.0;
+        bands[1] = -12.0;
+
+        assert!((spectrum_db_at(&bands, 20.0) - 0.0).abs() < 0.01);
+        let midpoint = 20.0 * 2f32.powf(0.5 / BANDS_PER_OCTAVE);
+        assert!((spectrum_db_at(&bands, midpoint) + 6.0).abs() < 0.5);
+        assert_eq!(spectrum_db_at(&[], 1_000.0), SPECTRUM_FLOOR_DB);
+    }
+
+    #[test]
     fn band_dots_are_hit_tested_near_their_centre() {
         let cache = canvas::Cache::new();
         let preset = EqPreset::leteciel_mira();
@@ -1146,6 +1302,7 @@ mod tests {
                 amount: 1.0,
                 volume: 0.4,
             },
+            spectrum: None,
             accent: Color::WHITE,
             muted: Color::from_rgb(0.5, 0.5, 0.5),
             text_color: Color::WHITE,

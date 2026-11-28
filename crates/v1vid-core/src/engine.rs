@@ -10,6 +10,7 @@ use crate::lyrics_lookup::LyricsLookup;
 use crate::paths;
 use crate::player::Player;
 use crate::scan::ScanJob;
+use crate::spectrum::SpectrumCache;
 
 mod handlers;
 
@@ -19,6 +20,7 @@ pub struct Engine {
     pub player: Player,
     analysis: Arc<AnalysisJob>,
     scan_job: Arc<ScanJob>,
+    spectrum: Arc<SpectrumCache>,
     lyrics_lookup: LyricsLookup,
 }
 
@@ -46,6 +48,7 @@ impl Engine {
             player,
             analysis: AnalysisJob::new(),
             scan_job: ScanJob::new(),
+            spectrum: Arc::new(SpectrumCache::new()),
         })
     }
 
