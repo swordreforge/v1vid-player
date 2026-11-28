@@ -45,8 +45,9 @@ impl FilterKind {
     }
 
     /// Only these types use `Gain`; a missing gain on a filter or shelf is an
-    /// import error, while LP/HP/BP/notch/all-pass lines are gain-less.
-    fn uses_gain(self) -> bool {
+    /// import error, while LP/HP/BP/notch/all-pass lines are gain-less. The
+    /// editor uses this to hide a gain slider that does nothing.
+    pub fn uses_gain(self) -> bool {
         matches!(self, Self::Peaking | Self::LowShelf | Self::HighShelf)
     }
 
@@ -272,11 +273,12 @@ impl EqPreset {
         };
         let mut preamp_seen = false;
 
-        for line in text.lines() {
-            let line = line.trim();
+        for (index, raw_line) in text.lines().enumerate() {
+            let number = index + 1;
+            let line = raw_line.trim();
             if let Some(rest) = line.strip_prefix("Preamp:") {
                 preset.preamp_db = parse_first_number(rest)
-                    .ok_or_else(|| format!("invalid preamp line: {line}"))?;
+                    .ok_or_else(|| format!("line {number}: invalid preamp line: {line}"))?;
                 preamp_seen = true;
                 continue;
             }
@@ -295,30 +297,30 @@ impl EqPreset {
             let kind = tokens
                 .iter()
                 .find_map(|token| FilterKind::from_autoeq(token))
-                .ok_or_else(|| format!("unsupported filter type: {line}"))?;
+                .ok_or_else(|| format!("line {number}: unsupported filter type: {line}"))?;
 
             let freq = token_after(&tokens, "Fc")
                 .and_then(parse_number)
-                .ok_or_else(|| format!("missing Fc: {line}"))?;
+                .ok_or_else(|| format!("line {number}: missing Fc: {line}"))?;
             let gain_db = if kind.uses_gain() {
                 token_after(&tokens, "Gain")
                     .and_then(parse_number)
-                    .ok_or_else(|| format!("missing Gain: {line}"))?
+                    .ok_or_else(|| format!("line {number}: missing Gain: {line}"))?
             } else {
                 0.0
             };
             let q = token_after(&tokens, "Q")
                 .and_then(parse_number)
-                .ok_or_else(|| format!("missing Q: {line}"))?;
+                .ok_or_else(|| format!("line {number}: missing Q: {line}"))?;
 
             if !freq.is_finite() || !(10.0..=24_000.0).contains(&freq) {
-                return Err(format!("freq out of range: {line}"));
+                return Err(format!("line {number}: freq out of range: {line}"));
             }
             if !gain_db.is_finite() || !(-24.0..=24.0).contains(&gain_db) {
-                return Err(format!("gain out of range: {line}"));
+                return Err(format!("line {number}: gain out of range: {line}"));
             }
             if !q.is_finite() || !(0.1..=10.0).contains(&q) {
-                return Err(format!("Q out of range: {line}"));
+                return Err(format!("line {number}: Q out of range: {line}"));
             }
 
             if preset.bands.len() >= MAX_BANDS {
@@ -1970,7 +1972,8 @@ Filter 5: OFF PK Fc 1000 Hz Gain 12.0 dB Q 1.0
     #[test]
     fn rejects_unknown_autoeq_filter_type() {
         let text = "Filter 1: ON XX Fc 1000 Hz Gain 0 dB Q 1.0";
-        assert!(EqPreset::from_autoeq(text, "bad", DEFAULT_SAMPLE_RATE).is_err());
+        let error = EqPreset::from_autoeq(text, "bad", DEFAULT_SAMPLE_RATE).unwrap_err();
+        assert!(error.contains("line 1"), "{error}");
     }
 
     #[test]
