@@ -205,6 +205,13 @@ impl App {
             ),
             (_, SpectrumStatus::Running) => "平均频谱（分析中…）".to_string(),
             (_, SpectrumStatus::Error) => "平均频谱（不可用）".to_string(),
+            (_, SpectrumStatus::Unavailable) => {
+                if self.player.track.is_some() {
+                    "平均频谱（不可用）".to_string()
+                } else {
+                    "平均频谱（待播放）".to_string()
+                }
+            }
             _ => "平均频谱（独立刻度）".to_string(),
         };
         let mut legends = row![
