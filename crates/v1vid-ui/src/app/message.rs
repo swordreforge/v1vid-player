@@ -61,6 +61,8 @@ pub enum Message {
     EqBandGain(f32),
     EqBandFreq(f32),
     EqBandQ(f32),
+    /// Direct manipulation on the curve: index, frequency, gain.
+    EqBandPoint(usize, f32, f32),
     EqBandCommit,
     EqToggleBand(usize),
     EqUndo,

@@ -30,6 +30,8 @@ const PLOT_RIGHT: f32 = 10.0;
 const PLOT_TOP: f32 = 8.0;
 const PLOT_BOTTOM: f32 = 22.0;
 const CURVE_HEIGHT: f32 = 240.0;
+/// How close the pointer has to be to a band dot to grab it, in pixels.
+const HANDLE_HIT_RADIUS: f32 = 12.0;
 
 impl App {
     pub(crate) fn eq_page(&self) -> Element<'_, Message> {
@@ -237,7 +239,10 @@ impl App {
 
         rows.push(
             row![
-                text("滚轮缩放频率轴，按住左键拖动平移。")
+                text(format!("视图 {}", format_range(editor.freq_view)))
+                    .size(self.px(typography::LABEL))
+                    .color(text_color),
+                text("滚轮缩放 · 拖动空白平移 · 拖动圆点改频率/增益 · Q 用滑条")
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 button(text("重置视图").size(self.px(typography::CAPTION)))
@@ -245,7 +250,7 @@ impl App {
                     .padding(4)
                     .style(crate::glass::glass(accent, muted, 5.0)),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center)
             .into(),
         );
@@ -603,9 +608,20 @@ fn format_axis_freq(freq: f32) -> String {
         } else {
             format!("{value:.1}k")
         }
-    } else {
+    } else if (freq - freq.round()).abs() < 0.05 {
         format!("{freq:.0}")
+    } else {
+        format!("{freq:.1}")
     }
+}
+
+fn format_range(view: (f32, f32)) -> String {
+    let octaves = (view.1 / view.0).log2();
+    format!(
+        "{} – {} · {octaves:.1} oct",
+        format_freq(view.0),
+        format_freq(view.1)
+    )
 }
 
 /// 1-2-5 grid inside the visible range.
@@ -651,9 +667,9 @@ struct CurveState {
     last_click: Option<Instant>,
 }
 
-struct Drag {
-    start_x: f32,
-    view: (f32, f32),
+enum Drag {
+    Pan { start_x: f32, view: (f32, f32) },
+    Band { index: usize },
 }
 
 impl canvas::Program<Message> for CurveProgram<'_> {
@@ -669,6 +685,19 @@ impl canvas::Program<Message> for CurveProgram<'_> {
         match event {
             Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
+
+                // A band dot wins over pan and double-click: dragging it is the
+                // in-place edit, and a click without movement just selects it.
+                if let Some(index) = self.handle_at(bounds, position) {
+                    state.drag = Some(Drag::Band { index });
+                    // A band click must not count towards the double-click
+                    // reset, otherwise select-then-click-empty would reset.
+                    state.last_click = None;
+                    return Some(
+                        canvas::Action::publish(Message::EqSelectBand(index)).and_capture(),
+                    );
+                }
+
                 let now = Instant::now();
                 let double_click = state
                     .last_click
@@ -680,7 +709,7 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                     return Some(canvas::Action::publish(Message::EqResetView).and_capture());
                 }
 
-                state.drag = Some(Drag {
+                state.drag = Some(Drag::Pan {
                     start_x: position.x,
                     view: self.view,
                 });
@@ -688,15 +717,39 @@ impl canvas::Program<Message> for CurveProgram<'_> {
             }
             Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 let drag = state.drag.as_ref()?;
-                // `position` is window-relative while `start_x` came from
-                // `position_in`, so subtract the canvas origin first.
+                // `position` is window-relative while the drag origin came from
+                // `position_in`, so convert to canvas-local coordinates.
                 let local_x = position.x - bounds.x;
-                let view = pan_view(drag.view, local_x - drag.start_x, bounds.width);
-                Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+                let local_y = position.y - bounds.y;
+
+                match drag {
+                    Drag::Pan { start_x, view } => {
+                        let view = pan_view(*view, local_x - start_x, bounds.width);
+                        Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+                    }
+                    Drag::Band { index } => {
+                        let plot = plot_rect(bounds);
+                        if plot.width <= 1.0 || plot.height <= 1.0 {
+                            return Some(canvas::Action::capture());
+                        }
+                        let fraction_x = ((local_x - plot.x) / plot.width).clamp(0.0, 1.0);
+                        let fraction_y = ((local_y - plot.y) / plot.height).clamp(0.0, 1.0);
+                        let freq = frequency_at(self.view, fraction_x);
+                        let gain = MAX_DB - fraction_y * (MAX_DB - MIN_DB);
+                        Some(
+                            canvas::Action::publish(Message::EqBandPoint(*index, freq, gain))
+                                .and_capture(),
+                        )
+                    }
+                }
             }
             Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                state.drag.take()?;
-                Some(canvas::Action::capture())
+                match state.drag.take()? {
+                    Drag::Band { .. } => {
+                        Some(canvas::Action::publish(Message::EqBandCommit).and_capture())
+                    }
+                    Drag::Pan { .. } => Some(canvas::Action::capture()),
+                }
             }
             Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
                 let position = cursor.position_in(bounds)?;
@@ -742,12 +795,19 @@ impl canvas::Program<Message> for CurveProgram<'_> {
     fn mouse_interaction(
         &self,
         state: &Self::State,
-        _bounds: Rectangle,
+        bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> iced::mouse::Interaction {
         if state.drag.is_some() {
-            iced::mouse::Interaction::Grabbing
-        } else if cursor.is_over(_bounds) {
+            return iced::mouse::Interaction::Grabbing;
+        }
+        if cursor
+            .position_in(bounds)
+            .is_some_and(|position| self.handle_at(bounds, position).is_some())
+        {
+            return iced::mouse::Interaction::Pointer;
+        }
+        if cursor.is_over(bounds) {
             iced::mouse::Interaction::Grab
         } else {
             iced::mouse::Interaction::default()
@@ -756,6 +816,29 @@ impl canvas::Program<Message> for CurveProgram<'_> {
 }
 
 impl CurveProgram<'_> {
+    /// Nearest band dot within the grab radius, in canvas-local coordinates.
+    fn handle_at(&self, bounds: Rectangle, position: Point) -> Option<usize> {
+        let plot = plot_rect(bounds);
+        let mut best: Option<(usize, f32)> = None;
+
+        for (index, band) in self.preset.bands.iter().enumerate() {
+            if !band.freq.is_finite() || band.freq < self.view.0 || band.freq > self.view.1 {
+                continue;
+            }
+            let point = Point::new(self.x_of(plot, band.freq), self.y_of(plot, band.gain_db));
+            let dx = point.x - position.x;
+            let dy = point.y - position.y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            if distance <= HANDLE_HIT_RADIUS
+                && best.is_none_or(|(_, best_distance)| distance < best_distance)
+            {
+                best = Some((index, distance));
+            }
+        }
+
+        best.map(|(index, _)| index)
+    }
+
     fn x_of(&self, plot: Rectangle, freq: f32) -> f32 {
         let log_min = self.view.0.log2();
         let log_max = self.view.1.log2();
@@ -825,7 +908,19 @@ impl CurveProgram<'_> {
             });
         }
 
-        for freq in grid_frequencies(self.view) {
+        let mut labels = grid_frequencies(self.view);
+        if labels.len() < 2 {
+            // A very narrow zoom can miss every 1-2-5 value; put three
+            // reference labels inside the visible span instead of leaving the
+            // axis blank. The range readout above the plot has the exact ends.
+            labels = vec![
+                frequency_at(self.view, 0.02),
+                frequency_at(self.view, 0.5),
+                frequency_at(self.view, 0.98),
+            ];
+        }
+
+        for freq in labels {
             let x = self.x_of(plot, freq);
             frame.stroke(
                 &Path::line(Point::new(x, plot.y), Point::new(x, plot.y + plot.height)),
@@ -882,18 +977,6 @@ impl CurveProgram<'_> {
                 &polyline(&points),
                 Stroke::default().with_color(color).with_width(1.2),
             );
-
-            if band.freq >= self.view.0 && band.freq <= self.view.1 {
-                let point = Point::new(self.x_of(plot, band.freq), self.y_of(plot, band.gain_db));
-                let color = if !band.enabled {
-                    self.muted
-                } else if band.freq > self.sample_rate * 0.49 {
-                    WARNING_COLOR
-                } else {
-                    self.accent
-                };
-                frame.fill(&Path::circle(point, 4.0), color);
-            }
         }
 
         let total_response = EqResponse::new(self.preset, self.sample_rate);
@@ -902,6 +985,44 @@ impl CurveProgram<'_> {
             &polyline(&total),
             Stroke::default().with_color(self.accent).with_width(2.2),
         );
+
+        // All band dots stay visible; the selected one gets a ring. Disabled
+        // bands are hollow, so a bypassed band can still be dragged.
+        for (index, band) in self.preset.bands.iter().enumerate() {
+            if !band.freq.is_finite() || band.freq < self.view.0 || band.freq > self.view.1 {
+                continue;
+            }
+            let point = Point::new(self.x_of(plot, band.freq), self.y_of(plot, band.gain_db));
+            let selected = self.selected == Some(index);
+            let radius = if selected { 4.5 } else { 3.0 };
+            let color = if !band.enabled {
+                self.muted
+            } else if band.freq > self.sample_rate * 0.49 {
+                WARNING_COLOR
+            } else if selected {
+                self.accent
+            } else {
+                Color {
+                    a: 0.65,
+                    ..self.accent
+                }
+            };
+
+            if band.enabled {
+                frame.fill(&Path::circle(point, radius), color);
+            } else {
+                frame.stroke(
+                    &Path::circle(point, radius),
+                    Stroke::default().with_color(color).with_width(1.2),
+                );
+            }
+            if selected {
+                frame.stroke(
+                    &Path::circle(point, radius + 2.5),
+                    Stroke::default().with_color(color).with_width(1.0),
+                );
+            }
+        }
 
         frame.stroke(
             &Path::rectangle(
@@ -999,6 +1120,51 @@ mod tests {
         assert_eq!(format_axis_freq(2_500.0), "2.5k");
         assert_eq!(format_freq(440.0), "440 Hz");
         assert_eq!(format_freq(1_000.0), "1.0 kHz");
+        assert!(!format_axis_freq(30.25).ends_with(".0"));
+    }
+
+    #[test]
+    fn range_readout_mentions_both_ends_and_octaves() {
+        let range = format_range((20.0, 200.0));
+        assert!(range.contains("20 Hz"));
+        assert!(range.contains("200 Hz"));
+        assert!(range.contains("3.3 oct"));
+    }
+
+    #[test]
+    fn band_dots_are_hit_tested_near_their_centre() {
+        let cache = canvas::Cache::new();
+        let preset = EqPreset::leteciel_mira();
+        let program = CurveProgram {
+            cache: &cache,
+            preset: &preset,
+            sample_rate: 48_000.0,
+            view: (MIN_FREQ, MAX_FREQ),
+            selected: Some(0),
+            loudness: LoudnessCurve {
+                enabled: false,
+                amount: 1.0,
+                volume: 0.4,
+            },
+            accent: Color::WHITE,
+            muted: Color::from_rgb(0.5, 0.5, 0.5),
+            text_color: Color::WHITE,
+            label_size: 12.0,
+            font: iced::Font::DEFAULT,
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(900.0, CURVE_HEIGHT));
+        let plot = plot_rect(bounds);
+        let band = &preset.bands[0];
+        let point = Point::new(
+            program.x_of(plot, band.freq),
+            program.y_of(plot, band.gain_db),
+        );
+
+        assert_eq!(program.handle_at(bounds, point), Some(0));
+        assert_eq!(
+            program.handle_at(bounds, Point::new(plot.x + 1.0, plot.y + 1.0)),
+            None
+        );
     }
 
     #[test]
