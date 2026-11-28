@@ -212,8 +212,9 @@ impl SpectrumCache {
         if inner.running.as_deref() == Some(key.as_str()) {
             inner.running = None;
         }
-        inner.entries.insert(key.clone(), entry);
-        inner.order.push_back(key);
+        if inner.entries.insert(key.clone(), entry).is_none() {
+            inner.order.push_back(key);
+        }
 
         while inner.entries.len() > MAX_CACHE_ENTRIES {
             let Some(oldest) = inner.order.pop_front() else {
