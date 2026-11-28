@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas;
 use iced::widget::canvas::{Frame, Path, Stroke};
-use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text};
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, slider, text, text_input,
+};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Point, Rectangle, Size};
 
-use v1vid_core::eq::{EqBand, EqPreset, EqResponse, FilterKind};
+use v1vid_core::eq::{DynamicMode, EqBand, EqPreset, EqResponse, FilterKind, MAX_BANDS};
 use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
 use v1vid_core::spectrum::{BANDS_PER_OCTAVE, SpectrumStatus};
 
@@ -170,6 +172,90 @@ impl App {
         }
 
         rows.push(toolbar.into());
+
+        let band_count = editor.draft.bands.len();
+        rows.push(
+            row![
+                text("频段").size(self.px(typography::CAPTION)).color(muted),
+                button(text("增加段").size(self.px(typography::LABEL)))
+                    .on_press_maybe((band_count < MAX_BANDS).then_some(Message::EqAddBand))
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("删除段").size(self.px(typography::LABEL)))
+                    .on_press_maybe((band_count > 1).then_some(Message::EqRemoveBand))
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                text(format!("{} 段 / 上限 {MAX_BANDS}", band_count))
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                iced::widget::space::horizontal(),
+                text(format!("A/B 当前：{}", if editor.on_b { "B" } else { "A" }))
+                    .size(self.px(typography::CAPTION))
+                    .color(text_color),
+                button(text("A/B").size(self.px(typography::LABEL)))
+                    .on_press_maybe(
+                        (editor.on_b || editor.slot_b.is_some()).then_some(Message::EqToggleAB),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("复制到 B").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqCopyToB)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        rows.push(
+            row![
+                text("预设名")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                text_input("预设名称", &editor.preset_name)
+                    .on_input(Message::EqPresetNameChanged)
+                    .padding(6)
+                    .width(Length::Fixed(220.0)),
+                button(text("保存").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqSavePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("重命名").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqRenamePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("删除预设").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqDeletePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        rows.push(
+            row![
+                text("导入").size(self.px(typography::CAPTION)).color(muted),
+                text_input("AutoEQ / Equalizer APO 文本路径", &editor.import_path)
+                    .on_input(Message::EqImportPathChanged)
+                    .on_submit(Message::EqImport)
+                    .padding(6)
+                    .width(Length::Fill),
+                button(text("导入").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqImport)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        if let Some(notice) = &editor.notice {
+            rows.push(note(notice.as_str(), self.px(typography::CAPTION), muted));
+        }
 
         if let Some(status) = &editor.status {
             rows.push(
@@ -443,17 +529,22 @@ fn selected_band_editor<'a>(
     let editor = &app.eq_editor;
     let Some(index) = editor.selected else {
         return note(
-            "选择一个频段后调整频率、增益和 Q。",
+            "选择一个频段后调整类型、频率、增益和 Q。",
             app.px(typography::LABEL),
             muted,
         );
     };
     let Some(band) = editor.draft.bands.get(index) else {
         return note(
-            "选择一个频段后调整频率、增益和 Q。",
+            "选择一个频段后调整类型、频率、增益和 Q。",
             app.px(typography::LABEL),
             muted,
         );
+    };
+    let rate = if app.player.output_rate == 0 {
+        48_000
+    } else {
+        app.player.output_rate
     };
 
     let style = SliderStyle {
@@ -463,7 +554,8 @@ fn selected_band_editor<'a>(
         text: text_color,
     };
 
-    let header = row![
+    let solo = editor.solo == Some(index);
+    let mut header = row![
         text(format!("#{:02}  {}", index + 1, kind_label(band.kind)))
             .size(app.px(typography::TITLE))
             .color(text_color),
@@ -471,6 +563,10 @@ fn selected_band_editor<'a>(
             .on_press(Message::EqToggleBand(index))
             .padding(5)
             .style(crate::glass::glass(accent, muted, 5.0)),
+        button(text(if solo { "取消 SOLO" } else { "SOLO" }).size(style.label))
+            .on_press(Message::EqSolo(index))
+            .padding(5)
+            .style(crate::glass::glass_selected(accent, muted, 5.0, solo)),
         text(if band.enabled {
             "启用中"
         } else {
@@ -481,22 +577,36 @@ fn selected_band_editor<'a>(
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    if band.dynamic.is_some() {
+        header = header.push(
+            text("动态")
+                .size(app.px(typography::CAPTION))
+                .color(ISO_COLOR),
+        );
+    }
+    if solo {
+        header = header.push(
+            text("SOLO 只影响试听，不写入 config.json")
+                .size(app.px(typography::CAPTION))
+                .color(ISO_COLOR),
+        );
+    }
 
-    let rows = column![
-        header,
-        slider_row(
-            "频率",
-            MIN_FREQ.log10()..=MAX_FREQ.log10(),
-            band.freq
-                .max(MIN_FREQ)
-                .log10()
-                .clamp(MIN_FREQ.log10(), MAX_FREQ.log10()),
-            Message::EqBandFreq,
-            0.002,
-            format_freq(band.freq),
-            &style,
-        ),
-        slider_row(
+    let mut rows = column![header, kind_row(app, index, band, accent, muted)].spacing(7);
+    rows = rows.push(slider_row(
+        "频率",
+        MIN_FREQ.log10()..=MAX_FREQ.log10(),
+        band.freq
+            .max(MIN_FREQ)
+            .log10()
+            .clamp(MIN_FREQ.log10(), MAX_FREQ.log10()),
+        Message::EqBandFreq,
+        0.002,
+        format_freq(band.freq),
+        &style,
+    ));
+    if band.kind.uses_gain() {
+        rows = rows.push(slider_row(
             "增益",
             -24.0..=24.0,
             band.gain_db.clamp(-24.0, 24.0),
@@ -504,23 +614,35 @@ fn selected_band_editor<'a>(
             0.1,
             format!("{:+.1} dB", band.gain_db),
             &style,
-        ),
-        slider_row(
-            "Q",
-            -1.0..=1.0,
-            band.q.max(0.1).log10().clamp(-1.0, 1.0),
-            Message::EqBandQ,
-            0.005,
-            format!("{:.2}", band.q),
-            &style,
-        ),
-        note(
-            "拖动试听，松手保存。类型和动态参数在下一步接入。",
+        ));
+    }
+    rows = rows.push(slider_row(
+        "Q",
+        -1.0..=1.0,
+        band.q.max(0.1).log10().clamp(-1.0, 1.0),
+        Message::EqBandQ,
+        0.005,
+        format!("{:.2}", band.q),
+        &style,
+    ));
+
+    if band.freq > rate as f32 * 0.49 {
+        rows = rows.push(note(
+            format!(
+                "该段 {:+.0} Hz 超过当前输出采样率 {} Hz 的 Nyquist，会被 clamp。",
+                band.freq, rate
+            ),
             app.px(typography::CAPTION),
-            muted,
-        ),
-    ]
-    .spacing(7);
+            WARNING_COLOR,
+        ));
+    }
+
+    rows = rows.push(dynamic_editor(app, index, band, accent, muted, text_color));
+    rows = rows.push(note(
+        "拖动滑条试听，松手保存；类型和动态开关是结构性修改，立即提交。",
+        app.px(typography::CAPTION),
+        muted,
+    ));
 
     container(rows)
         .width(Length::Fill)
@@ -535,6 +657,209 @@ fn selected_band_editor<'a>(
             ..container::Style::default()
         })
         .into()
+}
+
+fn kind_row<'a>(
+    app: &'a App,
+    _index: usize,
+    band: &'a EqBand,
+    accent: Color,
+    muted: Color,
+) -> Element<'a, Message> {
+    let size = app.px(typography::LABEL);
+    let mut kinds = row![
+        text("类型")
+            .size(app.px(typography::CAPTION))
+            .width(Length::Fixed(42.0))
+            .color(muted)
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    for kind in [
+        FilterKind::Peaking,
+        FilterKind::LowShelf,
+        FilterKind::HighShelf,
+        FilterKind::LowPass,
+        FilterKind::HighPass,
+        FilterKind::BandPass,
+        FilterKind::Notch,
+        FilterKind::AllPass,
+    ] {
+        kinds = kinds.push(
+            button(text(kind_label(kind)).size(size))
+                .on_press(Message::EqKind(kind))
+                .padding([3, 6])
+                .style(crate::glass::glass_selected(
+                    accent,
+                    muted,
+                    5.0,
+                    band.kind == kind,
+                )),
+        );
+    }
+
+    kinds.into()
+}
+
+fn dynamic_editor<'a>(
+    app: &'a App,
+    _index: usize,
+    band: &'a EqBand,
+    accent: Color,
+    muted: Color,
+    text_color: Color,
+) -> Element<'a, Message> {
+    let size = app.px(typography::LABEL);
+    let Some(dynamic) = band.dynamic.as_ref() else {
+        return row![
+            text("动态")
+                .size(app.px(typography::CAPTION))
+                .width(Length::Fixed(42.0))
+                .color(muted),
+            button(text("添加动态").size(size))
+                .on_press(Message::EqToggleDynamic)
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
+            text("cut/boost，阈值按频段 RMS dBFS")
+                .size(app.px(typography::CAPTION))
+                .color(muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into();
+    };
+
+    let style = SliderStyle {
+        label: app.px(typography::LABEL),
+        value: app.px(typography::BODY),
+        muted,
+        text: text_color,
+    };
+
+    let mut header = row![
+        text("动态")
+            .size(app.px(typography::CAPTION))
+            .width(Length::Fixed(42.0))
+            .color(muted),
+        choice(
+            "Cut",
+            dynamic.mode == DynamicMode::Cut,
+            Message::EqDynamicMode(DynamicMode::Cut),
+            accent,
+            muted,
+            size,
+        ),
+        choice(
+            "Boost",
+            dynamic.mode == DynamicMode::Boost,
+            Message::EqDynamicMode(DynamicMode::Boost),
+            accent,
+            muted,
+            size,
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    header = header.push(
+        button(text("关闭动态").size(size))
+            .on_press(Message::EqToggleDynamic)
+            .padding(5)
+            .style(crate::glass::glass(accent, muted, 5.0)),
+    );
+
+    let mut rows = column![header].spacing(7);
+    rows = rows.push(slider_row(
+        "阈值",
+        -60.0..=0.0,
+        dynamic.threshold_db.clamp(-60.0, 0.0),
+        Message::EqDynamicThreshold,
+        0.5,
+        format!("{:.1} dB", dynamic.threshold_db),
+        &style,
+    ));
+    rows = rows.push(slider_row(
+        "比率",
+        1.0..=20.0,
+        dynamic.ratio.clamp(1.0, 20.0),
+        Message::EqDynamicRatio,
+        0.1,
+        format!("{:.1}:1", dynamic.ratio),
+        &style,
+    ));
+    rows = rows.push(slider_row(
+        "范围",
+        0.0..=24.0,
+        dynamic.range_db.clamp(0.0, 24.0),
+        Message::EqDynamicRange,
+        0.5,
+        format!("{:.1} dB", dynamic.range_db),
+        &style,
+    ));
+    rows = rows.push(slider_row(
+        "攻击",
+        0.5..=200.0,
+        dynamic.attack_ms.clamp(0.5, 200.0),
+        Message::EqDynamicAttack,
+        0.5,
+        format!("{:.1} ms", dynamic.attack_ms),
+        &style,
+    ));
+    rows = rows.push(slider_row(
+        "释放",
+        5.0..=2_000.0,
+        dynamic.release_ms.clamp(5.0, 2_000.0),
+        Message::EqDynamicRelease,
+        5.0,
+        format!("{:.0} ms", dynamic.release_ms),
+        &style,
+    ));
+
+    let detect = row![
+        text("检测 Q")
+            .size(app.px(typography::CAPTION))
+            .width(Length::Fixed(42.0))
+            .color(muted),
+        choice(
+            "自动",
+            dynamic.detect_q.is_none(),
+            Message::EqDynamicDetectAuto(true),
+            accent,
+            muted,
+            size,
+        ),
+        choice(
+            "手动",
+            dynamic.detect_q.is_some(),
+            Message::EqDynamicDetectAuto(false),
+            accent,
+            muted,
+            size,
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    rows = rows.push(detect);
+
+    if let Some(q) = dynamic.detect_q {
+        rows = rows.push(slider_row(
+            "Q",
+            0.5..=4.0,
+            q.clamp(0.5, 4.0),
+            Message::EqDynamicDetectQ,
+            0.01,
+            format!("{q:.2}"),
+            &style,
+        ));
+    } else {
+        rows = rows.push(note(
+            "自动：检测 Q 跟随频段 Q，最高 1.0。",
+            app.px(typography::CAPTION),
+            muted,
+        ));
+    }
+
+    rows.into()
 }
 
 fn slider_row<'a>(
@@ -1365,7 +1690,9 @@ mod tests {
         let _ = app.eq_page();
 
         app.eq_editor.draft = EqPreset::leteciel_mira();
+        app.eq_editor.draft.bands[0].dynamic = Some(v1vid_core::eq::DynamicParams::default());
         app.eq_editor.selected = Some(0);
+        app.eq_editor.slot_b = Some(EqPreset::flat());
         app.eq_editor.dirty = true;
         app.eq_editor.undo.push(EqPreset::flat());
         app.eq_editor.redo.push(EqPreset::flat());

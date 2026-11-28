@@ -7,7 +7,9 @@
 
 use iced::Task;
 use v1vid_core::api;
-use v1vid_core::eq::{EqBand, EqConfig, EqPreset};
+use v1vid_core::eq::{
+    DynamicMode, DynamicParams, EqBand, EqConfig, EqPreset, FilterKind, MAX_BANDS,
+};
 use v1vid_core::spectrum::{self, Spectrum, SpectrumResponse, SpectrumStatus};
 
 use super::super::{App, Message};
@@ -78,6 +80,11 @@ impl App {
         // The CLI's `preset load` and `eq flat` enable the stage; loading a
         // preset from the page should be audible without a second click.
         self.eq_editor.enabled = true;
+        self.eq_editor.preset_name = self.eq_editor.draft.name.clone();
+        self.eq_editor.solo = None;
+        self.eq_editor.slot_a = None;
+        self.eq_editor.slot_b = None;
+        self.eq_editor.on_b = false;
         self.eq_editor.clamp_selection();
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
@@ -92,6 +99,11 @@ impl App {
         self.eq_editor.draft = EqPreset::flat();
         self.eq_editor.enabled = true;
         self.eq_editor.selected = Some(0);
+        self.eq_editor.preset_name = self.eq_editor.draft.name.clone();
+        self.eq_editor.solo = None;
+        self.eq_editor.slot_a = None;
+        self.eq_editor.slot_b = None;
+        self.eq_editor.on_b = false;
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
         self.send_eq(true);
@@ -177,6 +189,9 @@ impl App {
             band.enabled = !enabled;
         }
         self.eq_editor.selected = Some(index);
+        if self.eq_editor.solo.is_some() {
+            self.eq_editor.solo = Some(index);
+        }
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
         self.send_eq(true);
@@ -188,6 +203,8 @@ impl App {
         };
         let current = std::mem::replace(&mut self.eq_editor.draft, previous);
         self.eq_editor.push_redo(current);
+        self.eq_editor.preset_name = self.eq_editor.draft.name.clone();
+        self.eq_editor.solo = None;
         self.eq_editor.clamp_selection();
         self.eq_editor.settle();
         self.send_eq(true);
@@ -199,6 +216,8 @@ impl App {
         };
         let current = std::mem::replace(&mut self.eq_editor.draft, next);
         self.eq_editor.push_undo_history(current);
+        self.eq_editor.preset_name = self.eq_editor.draft.name.clone();
+        self.eq_editor.solo = None;
         self.eq_editor.clamp_selection();
         self.eq_editor.settle();
         self.send_eq(true);
@@ -325,6 +344,353 @@ impl App {
         }
     }
 
+    /// Selecting another band while solo is active auditions that band too,
+    /// so the sliders and what the user hears stay aligned.
+    pub(crate) fn select_eq_band(&mut self, index: usize) {
+        if index >= self.eq_editor.draft.bands.len() {
+            return;
+        }
+        self.eq_editor.selected = Some(index);
+        if self.eq_editor.solo.is_some() && self.eq_editor.solo != Some(index) {
+            self.eq_editor.solo = Some(index);
+            self.send_eq(false);
+        }
+        self.eq_editor.touch();
+    }
+
+    /// Switches one band's type. Types that ignore gain keep the stored value,
+    /// so switching back restores the previous curve.
+    pub(crate) fn set_eq_kind(&mut self, kind: FilterKind) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        let Some(band) = self.eq_editor.draft.bands.get(index) else {
+            return;
+        };
+        if band.kind == kind {
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
+            band.kind = kind;
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Adds or removes the selected band's dynamic stage. This is structural
+    /// (two extra filters per channel), so it commits immediately.
+    pub(crate) fn toggle_eq_dynamic(&mut self) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        let Some(band) = self.eq_editor.draft.bands.get(index) else {
+            return;
+        };
+        let snapshot = self.eq_editor.draft.clone();
+        let removing = band.dynamic.is_some();
+        if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
+            band.dynamic = if removing {
+                None
+            } else {
+                Some(DynamicParams::default())
+            };
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    pub(crate) fn set_eq_dynamic_mode(&mut self, mode: DynamicMode) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        let Some(band) = self.eq_editor.draft.bands.get(index) else {
+            return;
+        };
+        if band
+            .dynamic
+            .as_ref()
+            .is_none_or(|dynamic| dynamic.mode == mode)
+        {
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        if let Some(dynamic) = self.eq_editor.draft.bands[index].dynamic.as_mut() {
+            dynamic.mode = mode;
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Applies a dynamic parameter step. Uses the same 60 ms preview and
+    /// save-on-release path as the static sliders.
+    pub(crate) fn edit_selected_dynamic(&mut self, edit: impl FnOnce(&mut DynamicParams)) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        if self
+            .eq_editor
+            .draft
+            .bands
+            .get(index)
+            .is_none_or(|band| band.dynamic.is_none())
+        {
+            return;
+        }
+        if self.eq_editor.gesture.is_none() {
+            self.eq_editor.gesture = Some(self.eq_editor.draft.clone());
+        }
+        let Some(dynamic) = self.eq_editor.draft.bands[index].dynamic.as_mut() else {
+            return;
+        };
+        edit(dynamic);
+        self.eq_editor.dirty = true;
+        self.eq_editor.preview_pending = true;
+        self.eq_editor.touch();
+    }
+
+    /// Auto detect Q means "follow the band's Q (capped at 1)"; manual stores
+    /// an explicit value. The daemon validates 0.5–4.
+    pub(crate) fn set_eq_dynamic_detect_auto(&mut self, auto: bool) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(index) = self.eq_editor.selected else {
+            return;
+        };
+        let Some(band) = self.eq_editor.draft.bands.get(index) else {
+            return;
+        };
+        let Some(dynamic) = band.dynamic.as_ref() else {
+            return;
+        };
+        if auto == dynamic.detect_q.is_none() {
+            return;
+        }
+        let fallback = band.q.clamp(0.5, 4.0);
+        let snapshot = self.eq_editor.draft.clone();
+        if let Some(dynamic) = self.eq_editor.draft.bands[index].dynamic.as_mut() {
+            dynamic.detect_q = if auto { None } else { Some(fallback) };
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Soloing sends a one-band preset as a runtime preview only. The full
+    /// draft stays the source of truth for config.json and undo.
+    pub(crate) fn toggle_eq_solo(&mut self, index: usize) {
+        if !self.eq_ready() || index >= self.eq_editor.draft.bands.len() {
+            return;
+        }
+        self.eq_editor.selected = Some(index);
+        self.eq_editor.solo = if self.eq_editor.solo == Some(index) {
+            None
+        } else {
+            Some(index)
+        };
+        self.send_eq(false);
+    }
+
+    pub(crate) fn add_eq_band(&mut self) {
+        if !self.eq_ready() || self.eq_editor.draft.bands.len() >= MAX_BANDS {
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        let len = self.eq_editor.draft.bands.len();
+        let index = self
+            .eq_editor
+            .selected
+            .map(|selected| (selected + 1).min(len))
+            .unwrap_or(len);
+        let index = self
+            .eq_editor
+            .insert_band(index, EqBand::peaking(1_000.0, 0.0, 1.4));
+        if self.eq_editor.solo.is_some() {
+            self.eq_editor.solo = Some(index);
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+        self.eq_editor.notice = Some(format!("已增加第 {} 段", index + 1));
+    }
+
+    pub(crate) fn remove_eq_band(&mut self) {
+        if !self.eq_ready() || self.eq_editor.draft.bands.len() <= 1 {
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        let len = self.eq_editor.draft.bands.len();
+        let index = self.eq_editor.selected.unwrap_or(len - 1).min(len - 1);
+        if !self.eq_editor.remove_band(index) {
+            return;
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+        self.eq_editor.notice = Some(format!("已删除第 {} 段", index + 1));
+    }
+
+    pub(crate) fn set_eq_preset_name(&mut self, name: String) {
+        self.eq_editor.preset_name = name;
+    }
+
+    pub(crate) fn set_eq_import_path(&mut self, path: String) {
+        self.eq_editor.import_path = path;
+    }
+
+    /// Upsert the draft under the name field. `rename` also removes the old
+    /// name after the new one is stored, which is what a rename means for the
+    /// saved list.
+    pub(crate) fn save_eq_preset(&mut self, rename: bool) {
+        if !self.eq_ready() {
+            return;
+        }
+        let new_name = self.eq_editor.preset_name.trim().to_string();
+        if new_name.is_empty() {
+            self.eq_editor.status = Some("均衡: 预设名称不能为空".into());
+            return;
+        }
+        let old_name = self.eq_editor.draft.name.trim().to_string();
+        let old_was_saved = self
+            .eq_editor
+            .config
+            .as_ref()
+            .is_some_and(|config| config.saved.iter().any(|preset| preset.name == old_name));
+
+        let mut preset = self.eq_editor.draft.clone();
+        preset.name = new_name.clone();
+        let config = match api::player_eq_preset_save(&preset) {
+            Ok(config) => config,
+            Err(error) => {
+                self.eq_editor.status = Some(format!("均衡: {error}"));
+                return;
+            }
+        };
+        self.merge_saved(config);
+
+        if rename && old_name != new_name && old_was_saved {
+            match api::player_eq_preset_delete(&old_name) {
+                Ok(config) => self.merge_saved(config),
+                Err(error) => {
+                    self.eq_editor.status = Some(format!("均衡: 旧名称删除失败: {error}"));
+                }
+            }
+        }
+
+        self.eq_editor.draft.name = new_name.clone();
+        self.eq_editor.preset_name = new_name;
+        self.eq_editor.settle();
+        self.send_eq(true);
+        self.eq_editor.notice = Some(if rename {
+            "已重命名".into()
+        } else {
+            "已保存预设".into()
+        });
+    }
+
+    pub(crate) fn delete_eq_preset(&mut self) {
+        if !self.eq_ready() {
+            return;
+        }
+        let name = self.eq_editor.draft.name.trim().to_string();
+        let saved = self
+            .eq_editor
+            .config
+            .as_ref()
+            .is_some_and(|config| config.saved.iter().any(|preset| preset.name == name));
+        if name.is_empty() || !saved {
+            self.eq_editor.status = Some("均衡: 当前预设不是已保存的命名预设".into());
+            return;
+        }
+
+        match api::player_eq_preset_delete(&name) {
+            Ok(config) => {
+                self.merge_saved(config);
+                self.eq_editor.notice = Some(format!("已删除预设「{name}」"));
+            }
+            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+        }
+    }
+
+    /// Imports an AutoEQ/APO file. The daemon stores it as the active preset,
+    /// so reload the config instead of guessing the result here.
+    pub(crate) fn import_eq(&mut self) {
+        if !self.eq_ready() {
+            return;
+        }
+        let path = self.eq_editor.import_path.trim().to_string();
+        if path.is_empty() {
+            self.eq_editor.status = Some("均衡: 请填写导入文件路径".into());
+            return;
+        }
+
+        match api::player_eq_import(&path) {
+            Ok(()) => match api::player_eq_get() {
+                Ok(config) => {
+                    self.apply_eq_loaded(Ok(config));
+                    self.eq_editor.notice = Some("已导入预设".into());
+                }
+                Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            },
+            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+        }
+    }
+
+    pub(crate) fn copy_eq_to_b(&mut self) {
+        self.eq_editor.slot_b = Some(self.eq_editor.draft.clone());
+        self.eq_editor.notice = Some("已复制到 B".into());
+    }
+
+    /// A/B switches drafts in memory and previews the target without writing
+    /// config.json. Edits after switching still use the normal commit path.
+    pub(crate) fn toggle_eq_ab(&mut self) {
+        self.commit_eq_if_pending();
+        if self.eq_editor.swap_ab() {
+            self.send_eq(false);
+        }
+    }
+
+    /// Leaving the page must not leave the daemon playing a solo preview.
+    pub(crate) fn leave_eq(&mut self) {
+        if self.eq_editor.solo.take().is_some() {
+            self.send_eq(false);
+        }
+    }
+
+    fn merge_saved(&mut self, config: EqConfig) {
+        let saved = config.saved;
+        let version = config.version;
+        match self.eq_editor.config.as_mut() {
+            Some(current) => {
+                current.saved = saved;
+                current.version = version;
+            }
+            None => {
+                self.eq_editor.config = Some(EqConfig {
+                    saved,
+                    version,
+                    ..EqConfig::default()
+                });
+            }
+        }
+    }
+
     /// Controls stay inert while the first `player.eq.get` is in flight, so an
     /// edit cannot be overwritten by the load response.
     fn eq_ready(&self) -> bool {
@@ -332,19 +698,56 @@ impl App {
     }
 
     fn send_eq(&mut self, persist: bool) {
-        match api::player_eq_set(&self.eq_editor.draft, self.eq_editor.enabled, persist) {
-            Ok(()) => {
-                self.player.eq_enabled = self.eq_editor.enabled;
-                self.player.eq_preset = self.eq_editor.draft.name.clone();
-                if let Some(config) = self.eq_editor.config.as_mut() {
-                    config.enabled = self.eq_editor.enabled;
-                    config.preset = self.eq_editor.draft.clone();
-                }
-                if persist {
-                    self.eq_editor.status = None;
+        let full = self.eq_editor.draft.clone();
+        let enabled = self.eq_editor.enabled;
+
+        if persist {
+            match api::player_eq_set(&full, enabled, true) {
+                Ok(()) => self.record_eq_sent(&full),
+                Err(error) => {
+                    self.eq_editor.status = Some(format!("均衡: {error}"));
+                    return;
                 }
             }
-            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            self.eq_editor.status = None;
+            if self.eq_editor.solo.is_some() {
+                // The full draft is what config.json stores; the runtime goes
+                // back to the one-band preview so solo stays a UI-only state.
+                let solo = self.solo_preset(&full);
+                if let Err(error) = api::player_eq_set(&solo, enabled, false) {
+                    self.eq_editor.status = Some(format!("均衡: {error}"));
+                }
+            }
+        } else {
+            let preset = self.solo_preset(&full);
+            match api::player_eq_set(&preset, enabled, false) {
+                Ok(()) => self.record_eq_sent(&full),
+                Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            }
+        }
+    }
+
+    /// The runtime preset used for preview: the full draft, or only the soloed
+    /// band while solo is active. Preamp is kept so solo does not jump level.
+    fn solo_preset(&self, full: &EqPreset) -> EqPreset {
+        let Some(index) = self
+            .eq_editor
+            .solo
+            .filter(|index| *index < full.bands.len())
+        else {
+            return full.clone();
+        };
+        let mut preset = full.clone();
+        preset.bands = vec![full.bands[index].clone()];
+        preset
+    }
+
+    fn record_eq_sent(&mut self, full: &EqPreset) {
+        self.player.eq_enabled = self.eq_editor.enabled;
+        self.player.eq_preset = full.name.clone();
+        if let Some(config) = self.eq_editor.config.as_mut() {
+            config.enabled = self.eq_editor.enabled;
+            config.preset = full.clone();
         }
     }
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
-use v1vid_core::eq::EqConfig;
+use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::model::Track;
 
 use crate::art::ArtResult;
@@ -68,6 +68,28 @@ pub enum Message {
     EqUndo,
     EqRedo,
     EqPreviewTick,
+    /// M3-5 advanced editing.
+    EqKind(FilterKind),
+    EqToggleDynamic,
+    EqDynamicMode(DynamicMode),
+    EqDynamicThreshold(f32),
+    EqDynamicRatio(f32),
+    EqDynamicAttack(f32),
+    EqDynamicRelease(f32),
+    EqDynamicRange(f32),
+    EqDynamicDetectAuto(bool),
+    EqDynamicDetectQ(f32),
+    EqSolo(usize),
+    EqAddBand,
+    EqRemoveBand,
+    EqPresetNameChanged(String),
+    EqSavePreset,
+    EqRenamePreset,
+    EqDeletePreset,
+    EqImportPathChanged(String),
+    EqImport,
+    EqCopyToB,
+    EqToggleAB,
     /// Grey static average spectrum: show/hide or a fresh daemon answer.
     EqToggleSpectrum,
     EqSpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),

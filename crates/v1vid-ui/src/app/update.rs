@@ -81,12 +81,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
         Message::EqLoaded(result) => state.apply_eq_loaded(result),
         Message::EqEnable(enabled) => state.set_eq_enabled(enabled),
-        Message::EqSelectBand(index) => {
-            if index < state.eq_editor.draft.bands.len() {
-                state.eq_editor.selected = Some(index);
-                state.eq_editor.touch();
-            }
-        }
+        Message::EqSelectBand(index) => state.select_eq_band(index),
         Message::EqPresetLoad(name) => state.load_eq_preset(name),
         Message::EqFlat => state.eq_flat(),
         Message::EqRefresh => {
@@ -109,6 +104,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqBandPoint(index, freq, gain) => {
             if index < state.eq_editor.draft.bands.len() {
                 state.eq_editor.selected = Some(index);
+                if state.eq_editor.solo.is_some() {
+                    state.eq_editor.solo = Some(index);
+                }
                 state.edit_selected_band(|band| {
                     band.freq = freq.clamp(20.0, 20_000.0);
                     band.gain_db = gain.clamp(-24.0, 24.0);
@@ -117,6 +115,51 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::EqBandCommit => state.commit_eq(),
         Message::EqToggleBand(index) => state.toggle_eq_band(index),
+        Message::EqKind(kind) => state.set_eq_kind(kind),
+        Message::EqToggleDynamic => state.toggle_eq_dynamic(),
+        Message::EqDynamicMode(mode) => state.set_eq_dynamic_mode(mode),
+        Message::EqDynamicThreshold(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.threshold_db = value.clamp(-60.0, 0.0);
+            });
+        }
+        Message::EqDynamicRatio(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.ratio = value.clamp(1.0, 20.0);
+            });
+        }
+        Message::EqDynamicAttack(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.attack_ms = value.clamp(0.5, 200.0);
+            });
+        }
+        Message::EqDynamicRelease(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.release_ms = value.clamp(5.0, 2_000.0);
+            });
+        }
+        Message::EqDynamicRange(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.range_db = value.clamp(0.0, 24.0);
+            });
+        }
+        Message::EqDynamicDetectAuto(auto) => state.set_eq_dynamic_detect_auto(auto),
+        Message::EqDynamicDetectQ(value) => {
+            state.edit_selected_dynamic(|dynamic| {
+                dynamic.detect_q = Some(value.clamp(0.5, 4.0));
+            });
+        }
+        Message::EqSolo(index) => state.toggle_eq_solo(index),
+        Message::EqAddBand => state.add_eq_band(),
+        Message::EqRemoveBand => state.remove_eq_band(),
+        Message::EqPresetNameChanged(name) => state.set_eq_preset_name(name),
+        Message::EqSavePreset => state.save_eq_preset(false),
+        Message::EqRenamePreset => state.save_eq_preset(true),
+        Message::EqDeletePreset => state.delete_eq_preset(),
+        Message::EqImportPathChanged(path) => state.set_eq_import_path(path),
+        Message::EqImport => state.import_eq(),
+        Message::EqCopyToB => state.copy_eq_to_b(),
+        Message::EqToggleAB => state.toggle_eq_ab(),
         Message::EqUndo => state.eq_undo(),
         Message::EqRedo => state.eq_redo(),
         Message::EqPreviewTick => state.preview_eq(),
@@ -131,6 +174,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectView(view) => {
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();
+                state.leave_eq();
             }
             let was_disguised = state.wallpaper_disguised();
             state.view = view;

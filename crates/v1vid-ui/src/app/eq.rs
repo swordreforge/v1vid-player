@@ -4,7 +4,7 @@
 //! cache and the pure zoom/pan helpers so they can be tested without a window.
 
 use iced::widget::canvas;
-use v1vid_core::eq::{EqConfig, EqPreset};
+use v1vid_core::eq::{EqBand, EqConfig, EqPreset};
 use v1vid_core::spectrum::{Spectrum, SpectrumStatus};
 
 pub(crate) const MIN_FREQ: f32 = 20.0;
@@ -55,6 +55,18 @@ pub(crate) struct EqEditor {
     pub(crate) spectrum_message: Option<String>,
     /// User-facing switch for the grey area; the analysis is still cached.
     pub(crate) show_spectrum: bool,
+    /// Temporary preview of one band; never written to config.json.
+    pub(crate) solo: Option<usize>,
+    /// A/B memory snapshots. `slot_a` is filled when switching away from A,
+    /// `slot_b` by "copy to B" or when switching away from B.
+    pub(crate) slot_a: Option<EqPreset>,
+    pub(crate) slot_b: Option<EqPreset>,
+    pub(crate) on_b: bool,
+    /// Name field for save-as/rename.
+    pub(crate) preset_name: String,
+    pub(crate) import_path: String,
+    /// Non-error feedback (saved, copied to B, …).
+    pub(crate) notice: Option<String>,
 }
 
 impl Default for EqEditor {
@@ -82,6 +94,13 @@ impl Default for EqEditor {
             spectrum_requested_for: None,
             spectrum_message: None,
             show_spectrum: true,
+            solo: None,
+            slot_a: None,
+            slot_b: None,
+            on_b: false,
+            preset_name: "Flat".into(),
+            import_path: String::new(),
+            notice: None,
         }
     }
 }
@@ -97,14 +116,20 @@ impl EqEditor {
     pub(crate) fn apply_config(&mut self, config: EqConfig) {
         self.enabled = config.enabled;
         self.draft = config.preset.clone();
+        self.preset_name = config.preset.name.clone();
         self.clamp_selection();
         self.config = Some(config);
         self.loaded = true;
         self.loading = false;
         self.status = None;
+        self.notice = None;
         self.dirty = false;
         self.preview_pending = false;
         self.gesture = None;
+        self.solo = None;
+        self.slot_a = None;
+        self.slot_b = None;
+        self.on_b = false;
         self.undo.clear();
         self.redo.clear();
         self.touch();
@@ -118,6 +143,7 @@ impl EqEditor {
             _ if count > 0 => Some(0),
             _ => None,
         };
+        self.solo = self.solo.filter(|index| *index < count);
     }
 
     pub(crate) fn push_undo(&mut self, snapshot: EqPreset) {
@@ -156,6 +182,64 @@ impl EqEditor {
             self.freq_view = view;
             self.touch();
         }
+    }
+
+    /// Inserts a band and keeps selection/solo pointing at the same musical
+    /// band. Returns the new index.
+    pub(crate) fn insert_band(&mut self, index: usize, band: EqBand) -> usize {
+        let index = index.min(self.draft.bands.len());
+        self.draft.bands.insert(index, band);
+        self.solo = self
+            .solo
+            .map(|solo| if solo >= index { solo + 1 } else { solo });
+        self.selected = Some(index);
+        index
+    }
+
+    /// Removes a band, refusing to empty the preset. Returns whether it ran.
+    pub(crate) fn remove_band(&mut self, index: usize) -> bool {
+        let len = self.draft.bands.len();
+        if len <= 1 || index >= len {
+            return false;
+        }
+        self.draft.bands.remove(index);
+        self.solo = match self.solo {
+            Some(solo) if solo == index => None,
+            Some(solo) if solo > index => Some(solo - 1),
+            solo => solo,
+        };
+        self.selected = Some(index.min(self.draft.bands.len() - 1));
+        true
+    }
+
+    /// Swaps the draft with the other A/B slot. Returns false when the target
+    /// slot has not been filled yet.
+    pub(crate) fn swap_ab(&mut self) -> bool {
+        if !self.on_b {
+            let Some(target) = self.slot_b.clone() else {
+                return false;
+            };
+            let snapshot = self.draft.clone();
+            self.slot_a = Some(snapshot.clone());
+            self.draft = target;
+            self.on_b = true;
+            self.push_undo(snapshot);
+        } else {
+            self.slot_b = Some(self.draft.clone());
+            let Some(target) = self.slot_a.clone() else {
+                return false;
+            };
+            let snapshot = self.draft.clone();
+            self.draft = target;
+            self.on_b = false;
+            self.push_undo(snapshot);
+        }
+
+        self.preset_name = self.draft.name.clone();
+        self.solo = None;
+        self.clamp_selection();
+        self.settle();
+        true
     }
 
     pub(crate) fn reset_view(&mut self) {
@@ -301,6 +385,57 @@ mod tests {
         let right = pan_view(view, -10_000.0, 800.0);
         assert_close(right.1, MAX_FREQ);
         assert!((right.1.log2() - right.0.log2() - span).abs() < 1e-2);
+    }
+
+    #[test]
+    fn inserting_and_removing_bands_keeps_solo_and_selection_valid() {
+        let mut editor = EqEditor {
+            draft: EqPreset::leteciel_mira(),
+            selected: Some(2),
+            solo: Some(3),
+            ..EqEditor::default()
+        };
+
+        let index = editor.insert_band(3, EqBand::peaking(1_000.0, 0.0, 1.4));
+        assert_eq!(index, 3);
+        assert_eq!(editor.selected, Some(3));
+        assert_eq!(editor.solo, Some(4));
+        assert_eq!(editor.draft.bands.len(), 11);
+
+        assert!(editor.remove_band(0));
+        assert_eq!(editor.selected, Some(0));
+        assert_eq!(editor.solo, Some(3));
+        assert_eq!(editor.draft.bands.len(), 10);
+
+        editor.draft.bands.truncate(1);
+        assert!(!editor.remove_band(0));
+    }
+
+    #[test]
+    fn ab_swaps_keep_both_drafts() {
+        let mut editor = EqEditor::default();
+        let mut a = EqPreset::leteciel_mira();
+        a.name = "A".into();
+        editor.draft = a;
+        let mut b = EqPreset::flat();
+        b.name = "B".into();
+        editor.slot_b = Some(b);
+
+        assert!(editor.swap_ab());
+        assert!(editor.on_b);
+        assert_eq!(editor.draft.name, "B");
+        assert_eq!(
+            editor.slot_a.as_ref().map(|preset| preset.name.as_str()),
+            Some("A")
+        );
+
+        assert!(editor.swap_ab());
+        assert!(!editor.on_b);
+        assert_eq!(editor.draft.name, "A");
+        assert_eq!(
+            editor.slot_b.as_ref().map(|preset| preset.name.as_str()),
+            Some("B")
+        );
     }
 
     #[test]
