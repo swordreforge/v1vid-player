@@ -1114,7 +1114,12 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                 Some(canvas::Action::capture())
             }
             Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                let drag = state.drag.as_ref()?;
+                // Not a drag: only the hover readout needs to follow the pointer.
+                // Requested on every move, including the one that leaves the
+                // plot, so the readout clears.
+                let Some(drag) = state.drag.as_ref() else {
+                    return Some(canvas::Action::request_redraw());
+                };
                 // `position` is window-relative while the drag origin came from
                 // `position_in`, so convert to canvas-local coordinates.
                 let local = Point::new(position.x - bounds.x, position.y - bounds.y);
@@ -1198,7 +1203,7 @@ impl canvas::Program<Message> for CurveProgram<'_> {
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
+        cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let cached = self.cache.draw(renderer, bounds.size(), |frame| {
             self.draw_static(frame, bounds);
@@ -1206,6 +1211,7 @@ impl canvas::Program<Message> for CurveProgram<'_> {
 
         let mut live = Frame::new(renderer, bounds.size());
         self.draw_loudness(&mut live, bounds);
+        self.draw_readout(&mut live, bounds, cursor);
 
         vec![cached, live.into_geometry()]
     }
@@ -1524,6 +1530,31 @@ impl CurveProgram<'_> {
                 .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
                 .with_width(0.8),
         );
+    }
+
+    /// Frequency and gain under the pointer, in the plot's top-left corner.
+    /// Drawn every frame instead of cached, since it follows the pointer.
+    fn draw_readout(&self, frame: &mut Frame, bounds: Rectangle, cursor: iced::mouse::Cursor) {
+        let plot = plot_rect(bounds);
+        let Some(position) = cursor.position_in(bounds) else {
+            return;
+        };
+        if plot.width <= 1.0 || plot.height <= 1.0 || !plot_contains(plot, position) {
+            return;
+        }
+        let (freq, gain) = value_at(self.view, plot, position);
+        frame.fill_text(canvas::Text {
+            content: format!("{}  {gain:+.1} dB", format_freq(freq)),
+            position: Point::new(plot.x + 6.0, plot.y + 4.0),
+            max_width: f32::INFINITY,
+            color: self.text_color,
+            size: self.label_size.into(),
+            line_height: text::LineHeight::default(),
+            font: self.font,
+            align_x: text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Basic,
+        });
     }
 
     fn draw_loudness(&self, frame: &mut Frame, bounds: Rectangle) {
