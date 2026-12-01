@@ -623,9 +623,15 @@ impl App {
     }
 
     /// Arrow keys move the selected band: left/right by a twelfth of an octave,
-    /// up/down by one gain notch.
+    /// up/down by one gain notch. The key stays one gesture until release, so a
+    /// held key is one undo step and one config write, like a slider drag.
     pub(crate) fn nudge_selected_eq(&mut self, key: Named) {
-        let Some(index) = self.eq_editor.selected else {
+        let Some(previous) = self
+            .eq_editor
+            .selected
+            .and_then(|index| self.eq_editor.draft.bands.get(index))
+            .map(|band| band.freq)
+        else {
             return;
         };
         let (octaves, gain_steps) = match key {
@@ -635,10 +641,18 @@ impl App {
             Named::ArrowDown => (0.0, -1.0),
             _ => return,
         };
-        self.step_eq_band(index, |band| {
+        self.edit_selected_band(|band| {
             band.freq = (band.freq * 2f32.powf(octaves)).clamp(MIN_FREQ, MAX_FREQ);
             band.gain_db = (band.gain_db + GAIN_NOTCH * gain_steps).clamp(-24.0, 24.0);
         });
+        self.eq_editor.settle_selected(previous);
+    }
+
+    /// Arrow key released. A curve press that is still held owns its own release.
+    pub(crate) fn end_nudge(&mut self) {
+        if self.eq_editor.curve_press.is_none() {
+            self.commit_eq();
+        }
     }
 
     /// One discrete band edit from the wheel or the keys. Each call is one undo

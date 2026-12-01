@@ -16,7 +16,10 @@ use v1vid_core::eq::{DynamicMode, EqBand, EqPreset, EqResponse, FilterKind, MAX_
 use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
 use v1vid_core::spectrum::{BANDS_PER_OCTAVE, SpectrumStatus};
 
-use super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
+use super::super::eq::{
+    IMPORT_PATH_INPUT, MAX_FREQ, MIN_FREQ, PRESET_NAME_INPUT, ZOOM_STEP, frequency_at, pan_view,
+    zoom_view,
+};
 use super::super::{App, Message};
 use crate::typography;
 
@@ -212,6 +215,7 @@ impl App {
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 text_input("预设名称", &editor.preset_name)
+                    .id(iced::widget::Id::new(PRESET_NAME_INPUT))
                     .on_input(Message::EqPresetNameChanged)
                     .padding(6)
                     .width(Length::Fixed(220.0)),
@@ -237,6 +241,7 @@ impl App {
             row![
                 text("导入").size(self.px(typography::CAPTION)).color(muted),
                 text_input("AutoEQ / Equalizer APO 文本路径", &editor.import_path)
+                    .id(iced::widget::Id::new(IMPORT_PATH_INPUT))
                     .on_input(Message::EqImportPathChanged)
                     .on_submit(Message::EqImport)
                     .padding(6)

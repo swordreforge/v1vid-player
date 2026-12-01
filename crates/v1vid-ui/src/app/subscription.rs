@@ -46,6 +46,19 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
                 | iced::keyboard::key::Named::ArrowDown => Some(Message::EqNudgeKey(named)),
                 _ => None,
             },
+            iced::Event::Keyboard(iced::keyboard::Event::KeyReleased {
+                key:
+                    iced::keyboard::Key::Named(
+                        iced::keyboard::key::Named::ArrowLeft
+                        | iced::keyboard::key::Named::ArrowRight
+                        | iced::keyboard::key::Named::ArrowUp
+                        | iced::keyboard::key::Named::ArrowDown,
+                    ),
+                ..
+            }) => Some(Message::EqNudgeRelease),
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                Some(Message::EqPointerPressed)
+            }
             _ => None,
         },
     ));

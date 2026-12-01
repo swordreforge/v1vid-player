@@ -19,6 +19,10 @@ pub(crate) const ZOOM_STEP: f32 = 1.3;
 /// In-memory undo/redo depth; enough for a few minutes of band tuning.
 const MAX_HISTORY: usize = 32;
 
+/// Ids of the EQ page's text fields, so arrow keys can tell when one is focused.
+pub(crate) const PRESET_NAME_INPUT: &str = "eq-preset-name";
+pub(crate) const IMPORT_PATH_INPUT: &str = "eq-import-path";
+
 /// Selection at the moment a curve press started.
 #[derive(Clone, Copy)]
 pub(crate) struct CurvePress {
@@ -48,6 +52,8 @@ pub(crate) struct EqEditor {
     /// Set while a left press on the curve is held: its selection before the
     /// press, which Esc restores together with `gesture`.
     pub(crate) curve_press: Option<CurvePress>,
+    /// Either text field on the page has keyboard focus, so arrows belong to it.
+    pub(crate) text_focused: bool,
     pub(crate) undo: Vec<EqPreset>,
     pub(crate) redo: Vec<EqPreset>,
     /// Bumped whenever the cached curve inputs change.
@@ -95,6 +101,7 @@ impl Default for EqEditor {
             preview_pending: false,
             gesture: None,
             curve_press: None,
+            text_focused: false,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,

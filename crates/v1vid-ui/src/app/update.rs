@@ -107,10 +107,21 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqWheelGain(index, steps) => state.nudge_eq_gain(index, steps),
         Message::ShiftHeld(held) => state.shift_held = held,
         Message::EqNudgeKey(key) => {
-            if state.view == View::Eq {
+            if state.view == View::Eq && !state.eq_editor.text_focused {
                 state.nudge_selected_eq(key);
             }
         }
+        Message::EqNudgeRelease => state.end_nudge(),
+        Message::EqPointerPressed => {
+            if state.view == View::Eq {
+                use super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
+                return iced::widget::operation::is_focused(PRESET_NAME_INPUT).then(|name| {
+                    iced::widget::operation::is_focused(IMPORT_PATH_INPUT)
+                        .map(move |import| Message::EqFocusChecked(name, import))
+                });
+            }
+        }
+        Message::EqFocusChecked(name, import) => state.eq_editor.text_focused = name || import,
         Message::EqCancelPress => state.cancel_curve_press(),
         Message::EqBandCommit => state.commit_eq(),
         Message::EqToggleBand(index) => state.toggle_eq_band(index),
