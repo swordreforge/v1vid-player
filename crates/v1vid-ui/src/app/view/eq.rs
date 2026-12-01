@@ -5,8 +5,6 @@
 //! flat) go straight through the existing IPC so the page is useful on its
 //! own.
 
-use std::time::{Duration, Instant};
-
 use iced::widget::canvas;
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{
@@ -372,7 +370,7 @@ impl App {
                 text(format!("视图 {}", format_range(editor.freq_view)))
                     .size(self.px(typography::LABEL))
                     .color(text_color),
-                text("滚轮缩放 · 拖动空白平移 · 拖动圆点改频率/增益 · Q 用滑条")
+                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · 中键拖动平移 · 滚轮缩放")
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 button(text("重置视图").size(self.px(typography::CAPTION)))
@@ -1067,12 +1065,14 @@ struct CurveProgram<'a> {
 #[derive(Default)]
 struct CurveState {
     drag: Option<Drag>,
-    last_click: Option<Instant>,
 }
 
 enum Drag {
+    /// Middle-button pan; the left button is reserved for editing the curve.
     Pan { start_x: f32, view: (f32, f32) },
-    Band { index: usize },
+    /// Left button held after a press on the curve: the selected band follows
+    /// the pointer.
+    Point,
 }
 
 impl canvas::Program<Message> for CurveProgram<'_> {
@@ -1088,30 +1088,23 @@ impl canvas::Program<Message> for CurveProgram<'_> {
         match event {
             Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
-
-                // A band dot wins over pan and double-click: dragging it is the
-                // in-place edit, and a click without movement just selects it.
-                if let Some(index) = self.handle_at(bounds, position) {
-                    state.drag = Some(Drag::Band { index });
-                    // A band click must not count towards the double-click
-                    // reset, otherwise select-then-click-empty would reset.
-                    state.last_click = None;
-                    return Some(
-                        canvas::Action::publish(Message::EqSelectBand(index)).and_capture(),
-                    );
+                let plot = plot_rect(bounds);
+                if !plot_contains(plot, position) {
+                    return None;
                 }
-
-                let now = Instant::now();
-                let double_click = state
-                    .last_click
-                    .is_some_and(|last| now.duration_since(last) < Duration::from_millis(300));
-                state.last_click = Some(now);
-
-                if double_click {
-                    state.drag = None;
-                    return Some(canvas::Action::publish(Message::EqResetView).and_capture());
-                }
-
+                let (freq, gain) = value_at(self.view, plot, position);
+                state.drag = Some(Drag::Point);
+                Some(
+                    canvas::Action::publish(Message::EqCurvePress(
+                        self.handle_at(bounds, position),
+                        freq,
+                        gain,
+                    ))
+                    .and_capture(),
+                )
+            }
+            Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle)) => {
+                let position = cursor.position_in(bounds)?;
                 state.drag = Some(Drag::Pan {
                     start_x: position.x,
                     view: self.view,
@@ -1122,37 +1115,38 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                 let drag = state.drag.as_ref()?;
                 // `position` is window-relative while the drag origin came from
                 // `position_in`, so convert to canvas-local coordinates.
-                let local_x = position.x - bounds.x;
-                let local_y = position.y - bounds.y;
+                let local = Point::new(position.x - bounds.x, position.y - bounds.y);
 
                 match drag {
                     Drag::Pan { start_x, view } => {
-                        let view = pan_view(*view, local_x - start_x, bounds.width);
+                        let view = pan_view(*view, local.x - start_x, bounds.width);
                         Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
                     }
-                    Drag::Band { index } => {
+                    Drag::Point => {
                         let plot = plot_rect(bounds);
                         if plot.width <= 1.0 || plot.height <= 1.0 {
                             return Some(canvas::Action::capture());
                         }
-                        let fraction_x = ((local_x - plot.x) / plot.width).clamp(0.0, 1.0);
-                        let fraction_y = ((local_y - plot.y) / plot.height).clamp(0.0, 1.0);
-                        let freq = frequency_at(self.view, fraction_x);
-                        let gain = MAX_DB - fraction_y * (MAX_DB - MIN_DB);
+                        let (freq, gain) = value_at(self.view, plot, local);
                         Some(
-                            canvas::Action::publish(Message::EqBandPoint(*index, freq, gain))
-                                .and_capture(),
+                            canvas::Action::publish(Message::EqCurveDrag(freq, gain)).and_capture(),
                         )
                     }
                 }
             }
             Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                match state.drag.take()? {
-                    Drag::Band { .. } => {
-                        Some(canvas::Action::publish(Message::EqBandCommit).and_capture())
-                    }
-                    Drag::Pan { .. } => Some(canvas::Action::capture()),
+                if !matches!(state.drag, Some(Drag::Point)) {
+                    return None;
                 }
+                state.drag = None;
+                Some(canvas::Action::publish(Message::EqBandCommit).and_capture())
+            }
+            Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Middle)) => {
+                if !matches!(state.drag, Some(Drag::Pan { .. })) {
+                    return None;
+                }
+                state.drag = None;
+                Some(canvas::Action::capture())
             }
             Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
                 let position = cursor.position_in(bounds)?;
@@ -1160,6 +1154,15 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                     iced::mouse::ScrollDelta::Lines { x, y } => (*x, *y),
                     iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
                 };
+                if let Some(index) = self.handle_at(bounds, position) {
+                    if scroll_y == 0.0 {
+                        return None;
+                    }
+                    let steps = scroll_y.signum();
+                    return Some(
+                        canvas::Action::publish(Message::EqWheelQ(index, steps)).and_capture(),
+                    );
+                }
                 let factor = if scroll_y > 0.0 {
                     1.0 / ZOOM_STEP
                 } else if scroll_y < 0.0 {
@@ -1201,17 +1204,18 @@ impl canvas::Program<Message> for CurveProgram<'_> {
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> iced::mouse::Interaction {
-        if state.drag.is_some() {
-            return iced::mouse::Interaction::Grabbing;
+        match state.drag {
+            Some(Drag::Point) => return iced::mouse::Interaction::Crosshair,
+            Some(Drag::Pan { .. }) => return iced::mouse::Interaction::Grabbing,
+            None => {}
         }
-        if cursor
-            .position_in(bounds)
-            .is_some_and(|position| self.handle_at(bounds, position).is_some())
-        {
-            return iced::mouse::Interaction::Pointer;
-        }
-        if cursor.is_over(bounds) {
-            iced::mouse::Interaction::Grab
+        let Some(position) = cursor.position_in(bounds) else {
+            return iced::mouse::Interaction::default();
+        };
+        if self.handle_at(bounds, position).is_some() {
+            iced::mouse::Interaction::Pointer
+        } else if plot_contains(plot_rect(bounds), position) {
+            iced::mouse::Interaction::Crosshair
         } else {
             iced::mouse::Interaction::default()
         }
@@ -1541,6 +1545,23 @@ impl CurveProgram<'_> {
     }
 }
 
+fn plot_contains(plot: Rectangle, position: Point) -> bool {
+    position.x >= plot.x
+        && position.x <= plot.x + plot.width
+        && position.y >= plot.y
+        && position.y <= plot.y + plot.height
+}
+
+/// Frequency and gain under a canvas-local point. Points outside the plot are
+/// clamped to its edge, so a drag that leaves the plot pins the band there.
+fn value_at(view: (f32, f32), plot: Rectangle, position: Point) -> (f32, f32) {
+    let fraction_x = ((position.x - plot.x) / plot.width.max(1.0)).clamp(0.0, 1.0);
+    let fraction_y = ((position.y - plot.y) / plot.height.max(1.0)).clamp(0.0, 1.0);
+    let freq = frequency_at(view, fraction_x).clamp(MIN_FREQ, MAX_FREQ);
+    let gain = (MAX_DB - fraction_y * (MAX_DB - MIN_DB)).clamp(MIN_DB, MAX_DB);
+    (freq, gain)
+}
+
 fn plot_rect(bounds: Rectangle) -> Rectangle {
     // Canvas geometry uses local coordinates (`Frame::new` starts at 0,0);
     // only the size comes from the layout bounds.
@@ -1654,6 +1675,45 @@ mod tests {
             program.handle_at(bounds, Point::new(plot.x + 1.0, plot.y + 1.0)),
             None
         );
+    }
+
+    #[test]
+    fn pointer_maps_to_frequency_and_gain_exactly() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(900.0, CURVE_HEIGHT));
+        let plot = plot_rect(bounds);
+        let view = (MIN_FREQ, MAX_FREQ);
+
+        let (freq, gain) = value_at(view, plot, Point::new(plot.x, plot.y));
+        assert!((freq - MIN_FREQ).abs() < 1e-3);
+        assert!((gain - MAX_DB).abs() < 1e-4);
+
+        let (freq, gain) = value_at(
+            view,
+            plot,
+            Point::new(plot.x + plot.width, plot.y + plot.height),
+        );
+        assert!((freq - MAX_FREQ).abs() < 1.0);
+        assert!((gain - MIN_DB).abs() < 1e-4);
+
+        let centre = Point::new(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5);
+        let (freq, gain) = value_at(view, plot, centre);
+        assert!((freq - 632.5).abs() < 1.0, "{freq}");
+        assert!(gain.abs() < 1e-3, "{gain}");
+
+        let (freq, _) = value_at(view, plot, Point::new(plot.x - 50.0, plot.y));
+        assert_eq!(freq, MIN_FREQ);
+    }
+
+    #[test]
+    fn plot_contains_excludes_the_axis_margins() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(900.0, CURVE_HEIGHT));
+        let plot = plot_rect(bounds);
+        assert!(plot_contains(plot, Point::new(plot.x + 1.0, plot.y + 1.0)));
+        assert!(!plot_contains(plot, Point::new(plot.x - 1.0, plot.y + 1.0)));
+        assert!(!plot_contains(
+            plot,
+            Point::new(plot.x + 1.0, bounds.height - 1.0)
+        ));
     }
 
     #[test]

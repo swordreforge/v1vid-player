@@ -61,8 +61,13 @@ pub enum Message {
     EqBandGain(f32),
     EqBandFreq(f32),
     EqBandQ(f32),
-    /// Direct manipulation on the curve: index, frequency, gain.
-    EqBandPoint(usize, f32, f32),
+    /// Left press on the curve: the band under the pointer (if any), then the
+    /// frequency and gain under the pointer.
+    EqCurvePress(Option<usize>, f32, f32),
+    /// Pointer position while the left button is held after a press.
+    EqCurveDrag(f32, f32),
+    /// Wheel over a band dot: band index and signed notch count.
+    EqWheelQ(usize, f32),
     EqBandCommit,
     EqToggleBand(usize),
     EqUndo,

@@ -12,8 +12,14 @@ use v1vid_core::eq::{
 };
 use v1vid_core::spectrum::{self, Spectrum, SpectrumResponse, SpectrumStatus};
 
+use super::super::eq::{MAX_FREQ, MIN_FREQ};
 use super::super::{App, Message};
 use crate::background;
+
+/// Each wheel notch scales Q by this factor.
+const Q_NOTCH: f32 = 1.1;
+const Q_MIN: f32 = 0.1;
+const Q_MAX: f32 = 10.0;
 
 impl App {
     /// Loads the live preset and saved list on a worker. `loading` keeps the
@@ -512,22 +518,135 @@ impl App {
             return;
         }
         let snapshot = self.eq_editor.draft.clone();
-        let len = self.eq_editor.draft.bands.len();
-        let index = self
-            .eq_editor
-            .selected
-            .map(|selected| (selected + 1).min(len))
-            .unwrap_or(len);
-        let index = self
-            .eq_editor
-            .insert_band(index, EqBand::peaking(1_000.0, 0.0, 1.4));
-        if self.eq_editor.solo.is_some() {
-            self.eq_editor.solo = Some(index);
-        }
+        let index = self.insert_new_band(1_000.0, 0.0);
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
         self.send_eq(true);
         self.eq_editor.notice = Some(format!("已增加第 {} 段", index + 1));
+    }
+
+    /// Left press on the curve. A press on a band dot selects that band; a
+    /// press on empty plot creates one at the pointer, or replaces the nearest
+    /// band when the preset is full. The drag that follows moves the band.
+    pub(crate) fn curve_press(&mut self, hit: Option<usize>, freq: f32, gain: f32) {
+        if !self.eq_ready() {
+            return;
+        }
+        if let Some(index) = hit {
+            self.select_eq_band(index);
+            self.move_selected_band(freq, gain);
+            return;
+        }
+        if self.eq_editor.draft.bands.len() >= MAX_BANDS {
+            self.replace_nearest_band(freq, gain);
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        self.insert_new_band(freq, gain);
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Drag step for the selected band: the band goes exactly where the
+    /// pointer is, then moves within the list if its frequency crossed a
+    /// neighbour.
+    pub(crate) fn move_selected_band(&mut self, freq: f32, gain: f32) {
+        if !self.eq_ready() {
+            return;
+        }
+        let Some(previous) = self
+            .eq_editor
+            .selected
+            .and_then(|index| self.eq_editor.draft.bands.get(index))
+            .map(|band| band.freq)
+        else {
+            return;
+        };
+        self.edit_selected_band(|band| {
+            band.freq = freq.clamp(MIN_FREQ, MAX_FREQ);
+            band.gain_db = gain.clamp(-24.0, 24.0);
+        });
+        self.eq_editor.settle_selected(previous);
+    }
+
+    /// Wheel over a band dot. Each notch is one undo step and writes through:
+    /// the wheel has no release to commit on, so it follows the structural path.
+    pub(crate) fn nudge_eq_q(&mut self, index: usize, steps: f32) {
+        if !self.eq_ready() || index >= self.eq_editor.draft.bands.len() || steps == 0.0 {
+            return;
+        }
+        self.select_eq_band(index);
+        let snapshot = self.eq_editor.draft.clone();
+        if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
+            band.q = (band.q * Q_NOTCH.powf(steps)).clamp(Q_MIN, Q_MAX);
+        }
+        if self.eq_editor.draft == snapshot {
+            return;
+        }
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+    }
+
+    /// Replaces the band nearest in frequency with a fresh band at the pointer.
+    fn replace_nearest_band(&mut self, freq: f32, gain: f32) {
+        let distance = |band: &EqBand| (band.freq.log2() - freq.log2()).abs();
+        let Some(nearest) = self
+            .eq_editor
+            .draft
+            .bands
+            .iter()
+            .enumerate()
+            .min_by(|(_, left), (_, right)| distance(left).total_cmp(&distance(right)))
+            .map(|(index, _)| index)
+        else {
+            return;
+        };
+        let snapshot = self.eq_editor.draft.clone();
+        let previous = self.eq_editor.draft.bands[nearest].freq;
+        let band = self.new_band_at(freq, gain);
+        self.eq_editor.draft.bands[nearest] = band;
+        self.eq_editor.selected = Some(nearest);
+        self.eq_editor.settle_selected(previous);
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+        let shown = self.eq_editor.selected.unwrap_or(nearest) + 1;
+        self.eq_editor.notice = Some(format!("已替换第 {shown} 段"));
+    }
+
+    /// A new band takes type and Q from the selected band, so it matches the
+    /// filter the user was working on; with no selection it is a 1.4 peaking.
+    fn new_band_at(&self, freq: f32, gain: f32) -> EqBand {
+        match self
+            .eq_editor
+            .selected
+            .and_then(|index| self.eq_editor.draft.bands.get(index))
+        {
+            Some(template) => EqBand {
+                kind: template.kind,
+                freq,
+                gain_db: gain,
+                q: template.q,
+                enabled: true,
+                dynamic: None,
+            },
+            None => EqBand::peaking(freq, gain, 1.4),
+        }
+    }
+
+    /// Appends and then settles the band into its frequency position. Returns
+    /// the final index.
+    fn insert_new_band(&mut self, freq: f32, gain: f32) -> usize {
+        let band = self.new_band_at(freq, gain);
+        let appended = self.eq_editor.draft.bands.len();
+        self.eq_editor.insert_band(appended, band);
+        if self.eq_editor.solo.is_some() {
+            self.eq_editor.solo = Some(appended);
+        }
+        self.eq_editor.settle_selected(f32::INFINITY);
+        self.eq_editor.selected.unwrap_or(appended)
     }
 
     pub(crate) fn remove_eq_band(&mut self) {

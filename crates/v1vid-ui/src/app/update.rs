@@ -101,18 +101,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqBandQ(log) => {
             state.edit_selected_band(|band| band.q = q_from_log(log));
         }
-        Message::EqBandPoint(index, freq, gain) => {
-            if index < state.eq_editor.draft.bands.len() {
-                state.eq_editor.selected = Some(index);
-                if state.eq_editor.solo.is_some() {
-                    state.eq_editor.solo = Some(index);
-                }
-                state.edit_selected_band(|band| {
-                    band.freq = freq.clamp(20.0, 20_000.0);
-                    band.gain_db = gain.clamp(-24.0, 24.0);
-                });
-            }
-        }
+        Message::EqCurvePress(hit, freq, gain) => state.curve_press(hit, freq, gain),
+        Message::EqCurveDrag(freq, gain) => state.move_selected_band(freq, gain),
+        Message::EqWheelQ(index, steps) => state.nudge_eq_q(index, steps),
         Message::EqBandCommit => state.commit_eq(),
         Message::EqToggleBand(index) => state.toggle_eq_band(index),
         Message::EqKind(kind) => state.set_eq_kind(kind),

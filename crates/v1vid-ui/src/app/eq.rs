@@ -196,6 +196,36 @@ impl EqEditor {
         index
     }
 
+    /// Moves the selected band past the neighbours its frequency crossed, from
+    /// `previous` to its current value. A neighbour that was already out of
+    /// order is not crossed, so a preset loaded unsorted keeps its order
+    /// everywhere the band did not travel. `f32::INFINITY` as `previous` places
+    /// a freshly inserted band among the bands above it.
+    pub(crate) fn settle_selected(&mut self, previous: f32) {
+        let Some(from) = self.selected else {
+            return;
+        };
+        let bands = &mut self.draft.bands;
+        if from >= bands.len() {
+            return;
+        }
+        let freq = bands[from].freq;
+        let mut to = from;
+        while to > 0 && bands[to - 1].freq > freq && bands[to - 1].freq <= previous {
+            bands.swap(to - 1, to);
+            to -= 1;
+        }
+        while to + 1 < bands.len() && bands[to + 1].freq < freq && bands[to + 1].freq >= previous {
+            bands.swap(to, to + 1);
+            to += 1;
+        }
+        self.selected = Some(to);
+        self.solo = self.solo.map(|solo| moved_index(solo, from, to));
+        if to != from {
+            self.touch();
+        }
+    }
+
     /// Removes a band, refusing to empty the preset. Returns whether it ran.
     pub(crate) fn remove_band(&mut self, index: usize) -> bool {
         let len = self.draft.bands.len();
@@ -331,6 +361,19 @@ pub(crate) fn q_from_log(log: f32) -> f32 {
     10f32.powf(log).clamp(0.1, 10.0)
 }
 
+/// Where an index ends up after the band at `from` is moved to `to`.
+pub(crate) fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < to && index > from && index <= to {
+        index - 1
+    } else if from > to && index >= to && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 pub(crate) fn frequency_at(view: (f32, f32), fraction: f32) -> f32 {
     let log_min = view.0.log2();
     let log_max = view.1.log2();
@@ -409,6 +452,86 @@ mod tests {
 
         editor.draft.bands.truncate(1);
         assert!(!editor.remove_band(0));
+    }
+
+    fn freqs_of(editor: &EqEditor) -> Vec<f32> {
+        editor.draft.bands.iter().map(|band| band.freq).collect()
+    }
+
+    fn editor_with_freqs(freqs: &[f32], selected: usize) -> EqEditor {
+        let bands = freqs
+            .iter()
+            .map(|&freq| EqBand::peaking(freq, 0.0, 1.0))
+            .collect();
+        EqEditor {
+            draft: EqPreset {
+                bands,
+                ..EqPreset::flat()
+            },
+            selected: Some(selected),
+            ..EqEditor::default()
+        }
+    }
+
+    #[test]
+    fn dragging_a_band_across_sorted_neighbours_moves_it_and_its_selection() {
+        let mut editor = editor_with_freqs(&[100.0, 200.0, 400.0, 800.0, 1_600.0], 1);
+        editor.solo = Some(1);
+        let previous = 200.0;
+        editor.draft.bands[1].freq = 1_000.0;
+        editor.settle_selected(previous);
+
+        assert_eq!(
+            freqs_of(&editor),
+            vec![100.0, 400.0, 800.0, 1_000.0, 1_600.0]
+        );
+        assert_eq!(editor.selected, Some(3));
+        assert_eq!(editor.solo, Some(3));
+    }
+
+    #[test]
+    fn unsorted_preset_only_moves_the_bands_that_actually_cross() {
+        let original = vec![488.0, 2_156.0, 4_608.0, 20.0, 35.0, 8_957.0];
+
+        let mut stays = editor_with_freqs(&original, 3);
+        stays.draft.bands[3].freq = 30.0;
+        stays.settle_selected(20.0);
+        assert_eq!(
+            freqs_of(&stays),
+            vec![488.0, 2_156.0, 4_608.0, 30.0, 35.0, 8_957.0]
+        );
+        assert_eq!(stays.selected, Some(3));
+
+        let mut crosses = editor_with_freqs(&original, 3);
+        crosses.draft.bands[3].freq = 40.0;
+        crosses.settle_selected(20.0);
+        assert_eq!(
+            freqs_of(&crosses),
+            vec![488.0, 2_156.0, 4_608.0, 35.0, 40.0, 8_957.0]
+        );
+        assert_eq!(crosses.selected, Some(4));
+    }
+
+    #[test]
+    fn appended_band_settles_into_its_frequency_position() {
+        let mut editor = editor_with_freqs(&[100.0, 200.0, 400.0], 0);
+        editor.insert_band(3, EqBand::peaking(300.0, 0.0, 1.0));
+        editor.settle_selected(f32::INFINITY);
+
+        assert_eq!(freqs_of(&editor), vec![100.0, 200.0, 300.0, 400.0]);
+        assert_eq!(editor.selected, Some(2));
+    }
+
+    #[test]
+    fn moved_index_follows_the_band_in_both_directions() {
+        assert_eq!(moved_index(2, 2, 5), 5);
+        assert_eq!(moved_index(4, 2, 5), 3);
+        assert_eq!(moved_index(5, 2, 5), 4);
+        assert_eq!(moved_index(6, 2, 5), 6);
+        assert_eq!(moved_index(5, 5, 2), 2);
+        assert_eq!(moved_index(2, 5, 2), 3);
+        assert_eq!(moved_index(1, 5, 2), 1);
+        assert_eq!(moved_index(6, 5, 2), 6);
     }
 
     #[test]
