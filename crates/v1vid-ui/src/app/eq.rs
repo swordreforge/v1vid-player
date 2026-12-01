@@ -19,6 +19,13 @@ pub(crate) const ZOOM_STEP: f32 = 1.3;
 /// In-memory undo/redo depth; enough for a few minutes of band tuning.
 const MAX_HISTORY: usize = 32;
 
+/// Selection at the moment a curve press started.
+#[derive(Clone, Copy)]
+pub(crate) struct CurvePress {
+    pub(crate) selected: Option<usize>,
+    pub(crate) solo: Option<usize>,
+}
+
 pub(crate) struct EqEditor {
     /// Latest `player.eq.get`; `saved` is the preset picker source.
     pub(crate) config: Option<EqConfig>,
@@ -38,6 +45,9 @@ pub(crate) struct EqEditor {
     pub(crate) preview_pending: bool,
     /// Draft before the current slider gesture, pushed to undo on release.
     pub(crate) gesture: Option<EqPreset>,
+    /// Set while a left press on the curve is held: its selection before the
+    /// press, which Esc restores together with `gesture`.
+    pub(crate) curve_press: Option<CurvePress>,
     pub(crate) undo: Vec<EqPreset>,
     pub(crate) redo: Vec<EqPreset>,
     /// Bumped whenever the cached curve inputs change.
@@ -84,6 +94,7 @@ impl Default for EqEditor {
             dirty: false,
             preview_pending: false,
             gesture: None,
+            curve_press: None,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -126,6 +137,7 @@ impl EqEditor {
         self.dirty = false;
         self.preview_pending = false;
         self.gesture = None;
+        self.curve_press = None;
         self.solo = None;
         self.slot_a = None;
         self.slot_b = None;
@@ -173,6 +185,7 @@ impl EqEditor {
         self.dirty = false;
         self.preview_pending = false;
         self.gesture = None;
+        self.curve_press = None;
         self.touch();
     }
 

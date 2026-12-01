@@ -106,6 +106,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqWheelQ(index, steps) => state.nudge_eq_q(index, steps),
         Message::EqWheelGain(index, steps) => state.nudge_eq_gain(index, steps),
         Message::ShiftHeld(held) => state.shift_held = held,
+        Message::EqNudgeKey(key) => {
+            if state.view == View::Eq {
+                state.nudge_selected_eq(key);
+            }
+        }
+        Message::EqCancelPress => state.cancel_curve_press(),
         Message::EqBandCommit => state.commit_eq(),
         Message::EqToggleBand(index) => state.toggle_eq_band(index),
         Message::EqKind(kind) => state.set_eq_kind(kind),

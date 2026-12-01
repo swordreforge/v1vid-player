@@ -26,13 +26,26 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
             .push(iced::time::every(Duration::from_millis(60)).map(|_| Message::EqPreviewTick));
     }
 
-    // Modifier changes are not part of canvas events, so the curve learns about
-    // Shift from the window instead.
+    // Modifier changes and keys are not part of canvas events, so the curve
+    // learns about Shift, arrows and Esc from the window instead. Keys only
+    // count when no widget captured them, so a focused text field keeps its
+    // arrows.
     subscriptions.push(iced::event::listen_with(
-        |event, _status, _window| match event {
+        |event, status, _window| match event {
             iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
                 Some(Message::ShiftHeld(modifiers.shift()))
             }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(named),
+                ..
+            }) if status == iced::event::Status::Ignored => match named {
+                iced::keyboard::key::Named::Escape => Some(Message::EqCancelPress),
+                iced::keyboard::key::Named::ArrowLeft
+                | iced::keyboard::key::Named::ArrowRight
+                | iced::keyboard::key::Named::ArrowUp
+                | iced::keyboard::key::Named::ArrowDown => Some(Message::EqNudgeKey(named)),
+                _ => None,
+            },
             _ => None,
         },
     ));

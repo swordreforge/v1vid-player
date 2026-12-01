@@ -71,6 +71,10 @@ pub enum Message {
     /// Shift+wheel over a band dot: band index and signed notch count.
     EqWheelGain(usize, f32),
     ShiftHeld(bool),
+    /// Arrow key while the EQ page is open and no text field has focus.
+    EqNudgeKey(iced::keyboard::key::Named),
+    /// Esc: cancels a curve press that is still held.
+    EqCancelPress,
     EqBandCommit,
     EqToggleBand(usize),
     EqUndo,
