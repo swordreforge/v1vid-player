@@ -1,7 +1,7 @@
 //! Now-playing page: cover, track identity and the lyric panel.
 
 use iced::widget::{button, column, container, image, text};
-use iced::{Alignment, Color, ContentFit, Element, Length};
+use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 
 use super::super::{App, Message};
 use crate::typography;
@@ -10,6 +10,20 @@ use crate::typography;
 const LYRIC_ROW_PADDING: f32 = 6.0;
 /// How many lines stay visible on each side of the active line.
 const LYRIC_VISIBLE_ROWS: usize = 6;
+/// Page padding, before the layer-shell safe inset is added to the top edge.
+const PAGE_PADDING: f32 = 24.0;
+
+/// Page padding. The top edge also clears the safe inset: in wallpaper mode the
+/// surface fills the output under the compositor's bar and clock, so a fixed
+/// value would leave the track title hidden underneath them.
+fn page_padding(safe_top: f32) -> Padding {
+    Padding {
+        top: PAGE_PADDING + safe_top,
+        right: 32.0,
+        bottom: PAGE_PADDING,
+        left: 32.0,
+    }
+}
 
 impl App {
     pub(crate) fn now_playing(&self) -> Element<'_, Message> {
@@ -227,7 +241,7 @@ impl App {
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding([24, 32])
+        .padding(page_padding(self.safe_top_inset()))
         .into()
     }
 }
@@ -257,6 +271,13 @@ fn lyric_font_size(index: usize, active: Option<usize>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_padding_clears_the_layer_shell_safe_area() {
+        assert_eq!(page_padding(0.0).top, PAGE_PADDING);
+        assert_eq!(page_padding(48.0).top, PAGE_PADDING + 48.0);
+        assert_eq!(page_padding(48.0).left, page_padding(0.0).left);
+    }
 
     #[test]
     fn a_translation_is_smaller_than_its_line_but_still_readable() {
