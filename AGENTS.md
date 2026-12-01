@@ -156,9 +156,15 @@ The workspace has three crates:
   device page. `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
   entry) is a form page with a cached canvas response curve: total static response, a
   dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
-  wheel zooms the frequency axis around the cursor, dragging a band dot changes its
-  frequency/gain, empty-space drag pans, and a range readout shows the visible span.
-  `EqResponse` designs each band once per redraw instead of once per sample.
+  wheel zooms the frequency axis around the cursor. A left press on empty plot creates a
+  band at the pointer and drags it; a press on a dot selects and drags it (strict pointer
+  mapping). `curve_press` and `gesture` let Esc restore the pre-press draft. Wheel over a
+  dot scales Q, Shift+wheel gain, and arrow keys nudge the selected band; a held key is one
+  `gesture` committed on release. `text_focused` (from `is_focused` on the name/import
+  inputs) keeps arrows out of text fields. Middle-button drag pans. The pointer readout is
+  drawn in the uncached live frame. Bands settle by neighbour crossing (`settle_selected`),
+  so unsorted presets keep their order. `EqResponse` designs each band once per redraw
+  instead of once per sample.
   `window_mode = wallpaper` runs the same `App`/`update`/`view` through
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a

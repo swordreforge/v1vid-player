@@ -314,12 +314,18 @@ State and config:
   RBJ types (gain hides for LP/HP/BP/notch/all-pass), frequency/gain/Q sliders and an
   optional dynamic stage (Cut/Boost, threshold, ratio, range, attack, release and
   auto/manual detect Q). SOLO auditions one band without saving it, bands can be added
-  at 1 kHz or removed (one must remain), and the toolbar saves/renames/deletes named
+  (in frequency order, taking the selected band's type and Q) or removed (one must
+  remain), and the toolbar saves/renames/deletes named
   presets and imports AutoEQ text. A/B keeps two drafts in memory; switching only
-  previews the target. Every band has a dot on the curve: drag it horizontally for
-  frequency and vertically for gain; drag empty space to pan, and the readout under the
-  curve shows the visible range. The wheel zooms around the cursor and a double click
-  (or the reset button) returns to 20 Hz–20 kHz. A grey area behind the curves is the track's static average spectrum
+  previews the target. Every band has a dot on the curve. A left press on empty plot
+  adds a band at the pointer and drags it; a press on a dot selects it and drags it, so
+  the band follows the pointer exactly. The wheel over a dot adjusts Q, Shift+wheel
+  adjusts gain, and the arrow keys nudge the selected band (left/right by a twelfth of an
+  octave, up/down by 0.5 dB; a held key is one undo step). Esc cancels a press that is
+  still held. The wheel zooms around the cursor, middle-button drag pans, and the toolbar
+  reset button returns to 20 Hz–20 kHz. The range above the plot shows the visible span,
+  and the readout in the plot corner shows the frequency and gain under the pointer. A
+  grey area behind the curves is the track's static average spectrum
   (sampled 8–24 four-second windows, at most 96 s decoded, reduced to 1/24-octave bands
   and normalized to its loudest band); it uses its own vertical scale, is cached in
   daemon memory, and has a `频谱` toggle by the refresh button. While it analyses, the
