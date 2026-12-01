@@ -68,6 +68,9 @@ pub enum Message {
     EqCurveDrag(f32, f32),
     /// Wheel over a band dot: band index and signed notch count.
     EqWheelQ(usize, f32),
+    /// Shift+wheel over a band dot: band index and signed notch count.
+    EqWheelGain(usize, f32),
+    ShiftHeld(bool),
     EqBandCommit,
     EqToggleBand(usize),
     EqUndo,

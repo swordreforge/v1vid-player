@@ -26,6 +26,17 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
             .push(iced::time::every(Duration::from_millis(60)).map(|_| Message::EqPreviewTick));
     }
 
+    // Modifier changes are not part of canvas events, so the curve learns about
+    // Shift from the window instead.
+    subscriptions.push(iced::event::listen_with(
+        |event, _status, _window| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                Some(Message::ShiftHeld(modifiers.shift()))
+            }
+            _ => None,
+        },
+    ));
+
     // A drag has to follow window-level events until the button is released,
     // otherwise the divider and the wall stop tracking once the cursor leaves
     // their own bounds.

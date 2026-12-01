@@ -331,6 +331,7 @@ impl App {
             sample_rate: rate as f32,
             view: editor.freq_view,
             selected: editor.selected,
+            shift: self.shift_held,
             loudness,
             spectrum: if editor.show_spectrum {
                 editor
@@ -370,7 +371,7 @@ impl App {
                 text(format!("视图 {}", format_range(editor.freq_view)))
                     .size(self.px(typography::LABEL))
                     .color(text_color),
-                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · 中键拖动平移 · 滚轮缩放")
+                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · Shift+滚轮调增益 · 中键拖动平移 · 滚轮缩放")
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 button(text("重置视图").size(self.px(typography::CAPTION)))
@@ -1052,6 +1053,7 @@ struct CurveProgram<'a> {
     sample_rate: f32,
     view: (f32, f32),
     selected: Option<usize>,
+    shift: bool,
     loudness: LoudnessCurve,
     /// Normalized 1/24-octave bands, when the grey area is visible and ready.
     spectrum: Option<&'a [f32]>,
@@ -1150,18 +1152,28 @@ impl canvas::Program<Message> for CurveProgram<'_> {
             }
             Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
                 let position = cursor.position_in(bounds)?;
-                let (_, scroll_y) = match delta {
+                let (scroll_x, scroll_y) = match delta {
                     iced::mouse::ScrollDelta::Lines { x, y } => (*x, *y),
                     iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
                 };
                 if let Some(index) = self.handle_at(bounds, position) {
-                    if scroll_y == 0.0 {
+                    // Some setups send Shift+wheel as a horizontal scroll, so the
+                    // dominant axis decides when Shift is held.
+                    let amount = if self.shift && scroll_x.abs() > scroll_y.abs() {
+                        scroll_x
+                    } else {
+                        scroll_y
+                    };
+                    if amount == 0.0 {
                         return None;
                     }
-                    let steps = scroll_y.signum();
-                    return Some(
-                        canvas::Action::publish(Message::EqWheelQ(index, steps)).and_capture(),
-                    );
+                    let steps = amount.signum();
+                    let message = if self.shift {
+                        Message::EqWheelGain(index, steps)
+                    } else {
+                        Message::EqWheelQ(index, steps)
+                    };
+                    return Some(canvas::Action::publish(message).and_capture());
                 }
                 let factor = if scroll_y > 0.0 {
                     1.0 / ZOOM_STEP
@@ -1650,6 +1662,7 @@ mod tests {
             sample_rate: 48_000.0,
             view: (MIN_FREQ, MAX_FREQ),
             selected: Some(0),
+            shift: false,
             loudness: LoudnessCurve {
                 enabled: false,
                 amount: 1.0,

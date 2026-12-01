@@ -104,6 +104,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::EqCurvePress(hit, freq, gain) => state.curve_press(hit, freq, gain),
         Message::EqCurveDrag(freq, gain) => state.move_selected_band(freq, gain),
         Message::EqWheelQ(index, steps) => state.nudge_eq_q(index, steps),
+        Message::EqWheelGain(index, steps) => state.nudge_eq_gain(index, steps),
+        Message::ShiftHeld(held) => state.shift_held = held,
         Message::EqBandCommit => state.commit_eq(),
         Message::EqToggleBand(index) => state.toggle_eq_band(index),
         Message::EqKind(kind) => state.set_eq_kind(kind),

@@ -18,6 +18,8 @@ use crate::background;
 
 /// Each wheel notch scales Q by this factor.
 const Q_NOTCH: f32 = 1.1;
+/// Each Shift+wheel notch moves gain by this many dB.
+const GAIN_NOTCH: f32 = 0.5;
 const Q_MIN: f32 = 0.1;
 const Q_MAX: f32 = 10.0;
 
@@ -570,16 +572,30 @@ impl App {
         self.eq_editor.settle_selected(previous);
     }
 
-    /// Wheel over a band dot. Each notch is one undo step and writes through:
-    /// the wheel has no release to commit on, so it follows the structural path.
+    /// Wheel over a band dot adjusts Q.
     pub(crate) fn nudge_eq_q(&mut self, index: usize, steps: f32) {
+        self.wheel_eq_band(index, steps, |band, steps| {
+            band.q = (band.q * Q_NOTCH.powf(steps)).clamp(Q_MIN, Q_MAX);
+        });
+    }
+
+    /// Shift+wheel over a band dot adjusts gain.
+    pub(crate) fn nudge_eq_gain(&mut self, index: usize, steps: f32) {
+        self.wheel_eq_band(index, steps, |band, steps| {
+            band.gain_db = (band.gain_db + GAIN_NOTCH * steps).clamp(-24.0, 24.0);
+        });
+    }
+
+    /// Each notch is one undo step and writes through: the wheel has no
+    /// release to commit on, so it follows the structural path.
+    fn wheel_eq_band(&mut self, index: usize, steps: f32, change: impl FnOnce(&mut EqBand, f32)) {
         if !self.eq_ready() || index >= self.eq_editor.draft.bands.len() || steps == 0.0 {
             return;
         }
         self.select_eq_band(index);
         let snapshot = self.eq_editor.draft.clone();
         if let Some(band) = self.eq_editor.draft.bands.get_mut(index) {
-            band.q = (band.q * Q_NOTCH.powf(steps)).clamp(Q_MIN, Q_MAX);
+            change(band, steps);
         }
         if self.eq_editor.draft == snapshot {
             return;
