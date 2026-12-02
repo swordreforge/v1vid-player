@@ -10,6 +10,11 @@
 //! then let naga turn the result into WGSL. Naga cannot parse combined
 //! `sampler2D` uniforms, so each channel is a macro over a separate texture
 //! and sampler; that is transparent to the shader source.
+//!
+//! Multi-pass shaders follow Shadertoy's model: buffers A → B → C → D render
+//! to offscreen textures first, then the image pass draws to the screen. A
+//! pass reads an earlier buffer through a channel. Feedback (a pass sampling
+//! itself) is rejected at load time.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -74,7 +79,7 @@ fn v1vid_vs(@builtin(vertex_index) index: u32) -> V1vidVertexOut {
 }
 "#;
 
-/// Uniforms handed to the shader each frame.
+/// Uniforms handed to one pass each frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Globals {
     pub resolution: [f32; 2],
@@ -116,6 +121,8 @@ pub enum ChannelKey {
     File(PathBuf),
     /// The built-in deterministic noise texture.
     Noise,
+    /// The output of an earlier buffer pass.
+    Buffer(usize),
 }
 
 /// One channel and how it is sampled.
@@ -143,6 +150,14 @@ impl ChannelSpec {
         }
     }
 
+    pub fn buffer(slot: usize) -> Self {
+        Self {
+            key: ChannelKey::Buffer(slot),
+            repeat: false,
+            linear: true,
+        }
+    }
+
     pub fn with_sampling(mut self, repeat: bool, linear: bool) -> Self {
         self.repeat = repeat;
         self.linear = linear;
@@ -162,12 +177,68 @@ pub fn empty_channels() -> Channels {
     ]
 }
 
+/// A compiled offscreen pass.
+#[derive(Debug, Clone)]
+pub struct BufferPass {
+    pub wgsl: String,
+    pub channels: Channels,
+}
+
+/// One compiled pass: its WGSL, a cache key and its channels.
+#[derive(Debug, Clone)]
+struct PassSpec {
+    wgsl: Arc<String>,
+    key: u64,
+    channels: Channels,
+}
+
+impl PassSpec {
+    fn new(wgsl: String, channels: Channels) -> Self {
+        let key = fnv1a(wgsl.as_bytes());
+        Self {
+            wgsl: Arc::new(wgsl),
+            key,
+            channels,
+        }
+    }
+
+    fn with_channels(&self, channels: Channels) -> Self {
+        Self {
+            wgsl: self.wgsl.clone(),
+            key: self.key,
+            channels,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ShaderSpec {
+    key: u64,
+    image: PassSpec,
+    /// A → D; `None` skips the pass.
+    buffers: [Option<PassSpec>; 4],
+}
+
 /// Reads and compiles a Shadertoy-style GLSL file.
 pub fn load(source: &Path) -> Result<BackgroundShader, String> {
     let text = std::fs::read_to_string(source)
         .map_err(|error| format!("{}: {error}", source.display()))?;
     let wgsl = compile(&text).map_err(|error| format!("{}: {error}", source.display()))?;
     Ok(BackgroundShader::new(wgsl))
+}
+
+/// Drops directives that only make sense in a standalone GLSL file. Shadertoy
+/// sources have no `#version`, but files copied from elsewhere often do, and a
+/// second one cannot follow ours. `precision` lines are GLSL ES only.
+fn sanitize_source(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("#version") && !trimmed.starts_with("precision ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Wraps a Shadertoy source and transpiles it to WGSL.
@@ -200,47 +271,87 @@ pub fn compile(source: &str) -> Result<String, String> {
     Ok(format!("{VERTEX_WGSL}\n{fragment}"))
 }
 
-/// Drops directives that only make sense in a standalone GLSL file. Shadertoy
-/// sources have no `#version`, but files copied from elsewhere often do, and a
-/// second one cannot follow ours. `precision` lines are GLSL ES only.
-fn sanitize_source(source: &str) -> String {
-    source
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            !trimmed.starts_with("#version") && !trimmed.starts_with("precision ")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// A compiled background shader, ready to be used as an iced shader program.
 #[derive(Debug, Clone)]
 pub struct BackgroundShader {
-    wgsl: Arc<String>,
-    key: u64,
-    channels: Channels,
+    spec: Arc<ShaderSpec>,
+    /// Playback seconds and loudness, frozen while paused.
+    time: f32,
+    level: f32,
 }
 
 impl BackgroundShader {
     pub fn new(wgsl: String) -> Self {
-        let key = fnv1a(wgsl.as_bytes());
+        let image = PassSpec::new(wgsl, empty_channels());
         Self {
-            wgsl: Arc::new(wgsl),
-            key,
-            channels: empty_channels(),
+            spec: Arc::new(ShaderSpec {
+                key: image.key,
+                image,
+                buffers: [None, None, None, None],
+            }),
+            time: 0.0,
+            level: 0.0,
         }
     }
 
     pub fn wgsl(&self) -> &str {
-        &self.wgsl
+        &self.spec.image.wgsl
     }
 
-    /// Sets the four channels; unused slots are `ChannelSpec::none()`.
-    pub fn with_channels(mut self, channels: Channels) -> Self {
-        self.channels = channels;
+    /// Sets the image pass's channels; unused slots are `ChannelSpec::none()`.
+    pub fn with_channels(self, channels: Channels) -> Self {
+        let mut spec = (*self.spec).clone();
+        spec.image = PassSpec::new(spec.image.wgsl.as_ref().clone(), channels);
+        spec.key = combine_key(&spec);
+        Self {
+            spec: Arc::new(spec),
+            ..self
+        }
+    }
+
+    /// Adds the offscreen passes. `None` skips that slot.
+    pub fn with_buffers(self, buffers: [Option<BufferPass>; 4]) -> Self {
+        let mut spec = (*self.spec).clone();
+        spec.buffers = buffers.map(|pass| pass.map(|pass| PassSpec::new(pass.wgsl, pass.channels)));
+        spec.key = combine_key(&spec);
+        Self {
+            spec: Arc::new(spec),
+            ..self
+        }
+    }
+
+    /// Sets the playback time and loudness handed to every pass.
+    pub fn with_clock(mut self, time: f32, level: f32) -> Self {
+        self.time = time;
+        self.level = level;
         self
     }
+
+    /// Replaces the channels of every pass without recompiling. The scene's
+    /// channel declarations are fixed, but the cover they may point at changes
+    /// with the track.
+    pub fn with_pass_channels(self, image: Channels, buffers: [Option<Channels>; 4]) -> Self {
+        let mut spec = (*self.spec).clone();
+        spec.image = spec.image.with_channels(image);
+        for (slot, channels) in buffers.iter().enumerate() {
+            if let (Some(pass), Some(channels)) = (&mut spec.buffers[slot], channels) {
+                *pass = pass.with_channels(channels.clone());
+            }
+        }
+        spec.key = combine_key(&spec);
+        Self {
+            spec: Arc::new(spec),
+            ..self
+        }
+    }
+}
+
+fn combine_key(spec: &ShaderSpec) -> u64 {
+    let mut key = spec.image.key;
+    for pass in spec.buffers.iter().flatten() {
+        key = key.rotate_left(13) ^ pass.key;
+    }
+    key
 }
 
 impl<Message> shader::Program<Message> for BackgroundShader {
@@ -254,10 +365,12 @@ impl<Message> shader::Program<Message> for BackgroundShader {
         _bounds: Rectangle,
     ) -> Self::Primitive {
         BackgroundPrimitive {
-            wgsl: self.wgsl.clone(),
-            key: self.key,
-            globals: Globals::default(),
-            channels: self.channels.clone(),
+            spec: self.spec.clone(),
+            globals: Globals {
+                time: self.time,
+                level: self.level,
+                ..Globals::default()
+            },
         }
     }
 }
@@ -265,10 +378,8 @@ impl<Message> shader::Program<Message> for BackgroundShader {
 /// One recorded draw of the background shader.
 #[derive(Debug, Clone)]
 pub struct BackgroundPrimitive {
-    wgsl: Arc<String>,
-    key: u64,
+    spec: Arc<ShaderSpec>,
     globals: Globals,
-    channels: Channels,
 }
 
 impl Primitive for BackgroundPrimitive {
@@ -283,32 +394,104 @@ impl Primitive for BackgroundPrimitive {
         viewport: &shader::Viewport,
     ) {
         let scale = viewport.scale_factor();
-        let mut globals = self.globals;
-        globals.resolution = [bounds.width * scale, bounds.height * scale];
+        let size = (
+            (bounds.width * scale).round().max(1.0) as u32,
+            (bounds.height * scale).round().max(1.0) as u32,
+        );
 
         let entry = pipeline
             .entries
-            .entry(self.key)
-            .or_insert_with(|| Entry::new(device, pipeline.format, &self.wgsl));
+            .entry(self.spec.key)
+            .or_insert_with(|| Entry::new(device, pipeline.format, &self.spec));
 
-        entry.set_channels(device, queue, &self.channels);
-        globals.channels = entry.channel_resolutions();
-        queue.write_buffer(&entry.uniforms, 0, &globals.bytes());
+        if entry.size != size {
+            entry.resize(device, size);
+        }
+
+        let mut globals = self.globals;
+        entry.prepare_passes(device, queue, &self.spec, &mut globals);
     }
 
-    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
-        let Some(entry) = pipeline.entries.get(&self.key) else {
-            return true;
+    fn draw(&self, _pipeline: &Self::Pipeline, _render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        // The passes need their own render passes, so iced calls `render`.
+        false
+    }
+
+    fn render(
+        &self,
+        pipeline: &Self::Pipeline,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        let Some(entry) = pipeline.entries.get(&self.spec.key) else {
+            return;
         };
 
-        render_pass.set_pipeline(&entry.pipeline);
-        render_pass.set_bind_group(0, &entry.bind_group, &[]);
+        for slot in 0..4 {
+            let Some(pass) = &entry.buffers[slot] else {
+                continue;
+            };
+            let Some(view) = &entry.views[slot] else {
+                continue;
+            };
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("v1vid stage shader buffer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            render_pass.set_pipeline(&pass.pipeline);
+            render_pass.set_bind_group(0, &pass.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("v1vid stage shader image"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        render_pass.set_viewport(
+            clip_bounds.x as f32,
+            clip_bounds.y as f32,
+            clip_bounds.width as f32,
+            clip_bounds.height as f32,
+            0.0,
+            1.0,
+        );
+        render_pass.set_scissor_rect(
+            clip_bounds.x,
+            clip_bounds.y,
+            clip_bounds.width,
+            clip_bounds.height,
+        );
+        render_pass.set_pipeline(&entry.image.pipeline);
+        render_pass.set_bind_group(0, &entry.image.bind_group, &[]);
         render_pass.draw(0..3, 0..1);
-        true
     }
 }
 
-/// Shared per-renderer state, keyed by the shader source.
+/// Shared per-renderer state, keyed by the whole shader.
 pub struct BackgroundPipeline {
     format: wgpu::TextureFormat,
     entries: HashMap<u64, Entry>,
@@ -332,41 +515,146 @@ struct ChannelTexture {
     size: [f32; 4],
 }
 
-struct Entry {
+struct PassRuntime {
     pipeline: wgpu::RenderPipeline,
-    uniforms: wgpu::Buffer,
-    layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
     channels: Vec<ChannelTexture>,
+    bind_group: wgpu::BindGroup,
+}
+
+struct Entry {
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    buffers: [Option<PassRuntime>; 4],
+    image: PassRuntime,
+    targets: [Option<wgpu::Texture>; 4],
+    views: [Option<wgpu::TextureView>; 4],
+    layout: wgpu::BindGroupLayout,
 }
 
 impl Entry {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, wgsl: &str) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("v1vid stage shader"),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, spec: &ShaderSpec) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("v1vid stage shader bindings"),
+            entries: &bind_group_entries(),
         });
 
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+        let mut buffers: [Option<PassRuntime>; 4] = [None, None, None, None];
+        for (slot, pass) in spec.buffers.iter().enumerate() {
+            if let Some(pass) = pass {
+                buffers[slot] = Some(PassRuntime::new(device, format, &layout, pass));
+            }
+        }
+        let image = PassRuntime::new(device, format, &layout, &spec.image);
+
+        let mut entry = Self {
+            format,
+            size: (0, 0),
+            buffers,
+            image,
+            targets: [None, None, None, None],
+            views: [None, None, None, None],
+            layout,
+        };
+        entry.resize(device, (1, 1));
+        entry
+    }
+
+    /// Recreates the offscreen textures; bind groups are rebuilt in
+    /// `prepare_passes`.
+    fn resize(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        for slot in 0..4 {
+            if self.buffers[slot].is_none() {
+                continue;
+            }
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("v1vid stage shader buffer target"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.targets[slot] = Some(texture);
+            self.views[slot] = Some(view);
+        }
+    }
+
+    fn prepare_passes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        spec: &ShaderSpec,
+        globals: &mut Globals,
+    ) {
+        globals.resolution = [self.size.0 as f32, self.size.1 as f32];
+        globals.frame = globals.time * 60.0;
+
+        let buffer_size = [self.size.0 as f32, self.size.1 as f32, 1.0, 0.0];
+
+        for slot in 0..4 {
+            let (Some(runtime), Some(pass)) = (&mut self.buffers[slot], &spec.buffers[slot]) else {
+                continue;
+            };
+            let mut pass_globals = *globals;
+            runtime.prepare(
+                device,
+                queue,
+                &self.layout,
+                pass,
+                &mut pass_globals,
+                &self.views,
+                buffer_size,
+            );
+        }
+
+        let mut image_globals = *globals;
+        self.image.prepare(
+            device,
+            queue,
+            &self.layout,
+            &spec.image,
+            &mut image_globals,
+            &self.views,
+            buffer_size,
+        );
+    }
+}
+
+impl PassRuntime {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        layout: &wgpu::BindGroupLayout,
+        pass: &PassSpec,
+    ) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("v1vid stage shader pass"),
+            source: wgpu::ShaderSource::Wgsl(pass.wgsl.as_str().into()),
+        });
+
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("v1vid stage shader uniforms"),
             size: GLOBALS_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("v1vid stage shader bindings"),
-            entries: &bind_group_entries(),
-        });
-
-        let channels: Vec<ChannelTexture> = (0..4)
-            .map(|_| ChannelTexture::placeholder(device))
-            .collect();
-        let bind_group = make_bind_group(device, &layout, &uniforms, &channels);
-
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("v1vid stage shader layout"),
-            bind_group_layouts: &[&layout],
+            bind_group_layouts: &[layout],
             push_constant_ranges: &[],
         });
 
@@ -399,48 +687,97 @@ impl Entry {
             cache: None,
         });
 
+        let channels = pass
+            .channels
+            .iter()
+            .map(|spec| ChannelTexture::from_spec(device, None, spec))
+            .collect::<Vec<_>>();
+        let bind_group = make_bind_group(
+            device,
+            layout,
+            &uniform,
+            &channels,
+            &[None, None, None, None],
+        );
+
         Self {
             pipeline,
-            uniforms,
-            layout,
-            bind_group,
+            uniform,
             channels,
+            bind_group,
         }
     }
 
-    /// Uploads any channel whose source or sampling changed.
-    fn set_channels(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, specs: &Channels) {
-        let mut changed = false;
-        for (index, spec) in specs.iter().enumerate() {
-            if self.channels[index].spec == *spec {
-                continue;
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        pass: &PassSpec,
+        globals: &mut Globals,
+        buffer_views: &[Option<wgpu::TextureView>; 4],
+        buffer_size: [f32; 4],
+    ) {
+        for (index, spec) in pass.channels.iter().enumerate() {
+            if self.channels[index].spec != *spec {
+                self.channels[index] = ChannelTexture::from_spec(device, Some(queue), spec);
             }
-            self.channels[index] = ChannelTexture::from_spec(device, Some(queue), spec);
-            changed = true;
         }
 
-        if changed {
-            self.bind_group = make_bind_group(device, &self.layout, &self.uniforms, &self.channels);
+        for (index, spec) in pass.channels.iter().enumerate() {
+            globals.channels[index] = match spec.key {
+                ChannelKey::Buffer(_) => buffer_size,
+                _ => self.channels[index].size,
+            };
         }
-    }
+        queue.write_buffer(&self.uniform, 0, &globals.bytes());
 
-    fn channel_resolutions(&self) -> [[f32; 4]; 4] {
-        let mut sizes = [[0.0; 4]; 4];
-        for (index, channel) in self.channels.iter().enumerate() {
-            sizes[index] = channel.size;
-        }
-        sizes
+        // Buffer views can change when the target is resized, so the bind group
+        // is rebuilt every frame. It is cheap next to the passes themselves.
+        self.bind_group =
+            make_bind_group(device, layout, &self.uniform, &self.channels, buffer_views);
     }
 }
 
-impl ChannelTexture {
-    fn placeholder(device: &wgpu::Device) -> Self {
-        Self::from_spec(device, None, &ChannelSpec::none())
+fn make_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    channels: &[ChannelTexture],
+    buffer_views: &[Option<wgpu::TextureView>; 4],
+) -> wgpu::BindGroup {
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    }];
+
+    for (index, channel) in channels.iter().enumerate() {
+        let base = 1 + index as u32 * 2;
+        let view = match channel.spec.key {
+            ChannelKey::Buffer(slot) => buffer_views[slot].as_ref().unwrap_or(&channel.view),
+            _ => &channel.view,
+        };
+        entries.push(wgpu::BindGroupEntry {
+            binding: base,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: base + 1,
+            resource: wgpu::BindingResource::Sampler(&channel.sampler),
+        });
     }
 
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("v1vid stage shader group"),
+        layout,
+        entries: &entries,
+    })
+}
+
+impl ChannelTexture {
     fn from_spec(device: &wgpu::Device, queue: Option<&wgpu::Queue>, spec: &ChannelSpec) -> Self {
         let (texture, data) = match &spec.key {
-            ChannelKey::None => (texture_of(device, 1, 1), None),
             ChannelKey::File(path) => match read_image(path) {
                 Some((size, data)) => (
                     texture_of(device, size.width, size.height),
@@ -455,6 +792,9 @@ impl ChannelTexture {
                     Some((*size, data.clone())),
                 )
             }
+            // Buffer channels bind the buffer target; the placeholder keeps
+            // the slot's texture valid if the target is missing.
+            ChannelKey::None | ChannelKey::Buffer(_) => (texture_of(device, 1, 1), None),
         };
 
         if let (Some(queue), Some((size, data))) = (queue, data) {
@@ -548,35 +888,6 @@ fn bind_group_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     }
 
     entries
-}
-
-fn make_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    channels: &[ChannelTexture],
-) -> wgpu::BindGroup {
-    let mut entries = vec![wgpu::BindGroupEntry {
-        binding: 0,
-        resource: uniforms.as_entire_binding(),
-    }];
-    for (index, channel) in channels.iter().enumerate() {
-        let base = 1 + index as u32 * 2;
-        entries.push(wgpu::BindGroupEntry {
-            binding: base,
-            resource: wgpu::BindingResource::TextureView(&channel.view),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: base + 1,
-            resource: wgpu::BindingResource::Sampler(&channel.sampler),
-        });
-    }
-
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("v1vid stage shader group"),
-        layout,
-        entries: &entries,
-    })
 }
 
 fn texture_of(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {

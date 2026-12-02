@@ -399,6 +399,72 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn a_buffer_pass_feeds_the_image() {
+    use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
+
+    let buffer = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the buffer compiles");
+    let image = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+}
+"#,
+    )
+    .expect("the image compiles");
+
+    let mut image_channels = empty_channels();
+    image_channels[0] = ChannelSpec::buffer(0);
+
+    let program = BackgroundShader::new(image)
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: buffer,
+                channels: empty_channels(),
+            }),
+            None,
+            None,
+            None,
+        ])
+        .with_pass_channels(image_channels, [None, None, None, None]);
+
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join("shader-buffer.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("shader-buffer"))
+        })
+        .expect("iced_test writes the snapshot");
+    let image = image::open(written).unwrap().to_rgba8();
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+
+    assert!(
+        centre.0[0] > 200 && centre.0[1] < 60,
+        "the image should sample the red buffer, got {centre:?}"
+    );
+}
+
+#[test]
 fn the_wallpaper_shows_through_the_stage_backdrop() {
     // The window paints its own 0.72 tint over the wallpaper. If the backdrop
     // fills with that same tint again the two stack to 0.92 and the wallpaper

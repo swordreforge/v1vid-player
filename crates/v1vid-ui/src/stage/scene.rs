@@ -94,21 +94,45 @@ impl Scene {
     /// Rejects combinations the renderer cannot honour. Anything accepted here
     /// is drawn; nothing legal is silently ignored.
     pub fn validate(&self) -> Result<(), String> {
-        if let Background::Shader { source, channels } = &self.background {
+        if let Background::Shader {
+            source,
+            channels,
+            buffers,
+        } = &self.background
+        {
             if source.trim().is_empty() {
                 return Err("a shader background needs a source".into());
             }
-            if channels.len() > 4 {
-                return Err(format!(
-                    "a shader background has at most 4 channels, got {}",
-                    channels.len()
-                ));
+
+            let slots = buffers.iter();
+            validate_channels("image", channels)?;
+
+            for (slot, buffer) in slots.iter().enumerate() {
+                let Some(buffer) = buffer else { continue };
+                let pass = buffer.pass();
+                let name = ["buffer a", "buffer b", "buffer c", "buffer d"][slot];
+                validate_channels(name, &pass.channels)?;
+
+                for channel in &pass.channels {
+                    let Some(referenced) = buffer_slot(channel.builtin) else {
+                        continue;
+                    };
+                    if referenced == slot {
+                        return Err(format!(
+                            "{name} samples itself; feedback is not supported yet"
+                        ));
+                    }
+                    if slots[referenced].is_none() {
+                        return Err(format!("{name} samples a buffer that is not defined"));
+                    }
+                }
             }
-            for (index, channel) in channels.iter().enumerate() {
-                if channel.source.is_some() && channel.builtin.is_some() {
-                    return Err(format!(
-                        "shader channel {index} sets both source and builtin"
-                    ));
+
+            for channel in channels {
+                if let Some(referenced) = buffer_slot(channel.builtin)
+                    && slots[referenced].is_none()
+                {
+                    return Err("the image samples a buffer that is not defined".into());
                 }
             }
         }
@@ -166,6 +190,7 @@ impl Scene {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Background {
     Frost {
         #[serde(default = "default_dim")]
@@ -189,7 +214,48 @@ pub enum Background {
         /// is the album cover.
         #[serde(default)]
         channels: Vec<ShaderChannel>,
+        /// Optional render passes. Each runs before the image pass, in
+        /// A → B → C → D order, and can be sampled as `buffer_a` etc.
+        #[serde(default)]
+        buffers: ShaderBuffers,
     },
+}
+
+/// The optional offscreen passes of a multi-pass shader.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShaderBuffers {
+    pub a: Option<ShaderBuffer>,
+    pub b: Option<ShaderBuffer>,
+    pub c: Option<ShaderBuffer>,
+    pub d: Option<ShaderBuffer>,
+}
+
+impl ShaderBuffers {
+    pub fn iter(&self) -> [Option<&ShaderBuffer>; 4] {
+        [
+            self.a.as_ref(),
+            self.b.as_ref(),
+            self.c.as_ref(),
+            self.d.as_ref(),
+        ]
+    }
+}
+
+/// A buffer may be written as just its source, or as a pass with channels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ShaderBuffer {
+    Source(String),
+    Pass(ShaderPass),
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShaderPass {
+    pub source: String,
+    #[serde(default)]
+    pub channels: Vec<ShaderChannel>,
 }
 
 /// One `iChannel` of a background shader. `source` is a file relative to the
@@ -201,6 +267,25 @@ pub struct ShaderChannel {
     pub builtin: Option<ChannelBuiltin>,
     pub wrap: ChannelWrap,
     pub filter: ChannelFilter,
+}
+
+impl ShaderBuffer {
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Source(source) => source,
+            Self::Pass(pass) => &pass.source,
+        }
+    }
+
+    pub fn pass(&self) -> ShaderPass {
+        match self {
+            Self::Source(source) => ShaderPass {
+                source: source.clone(),
+                channels: Vec::new(),
+            },
+            Self::Pass(pass) => pass.clone(),
+        }
+    }
 }
 
 impl Default for ShaderChannel {
@@ -221,6 +306,11 @@ pub enum ChannelBuiltin {
     Noise,
     /// The current track's cover.
     Cover,
+    /// The output of an earlier render pass.
+    BufferA,
+    BufferB,
+    BufferC,
+    BufferD,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -739,6 +829,35 @@ pub enum Bind {
     Accent,
 }
 
+/// The buffer a channel references, if any.
+fn buffer_slot(builtin: Option<ChannelBuiltin>) -> Option<usize> {
+    match builtin {
+        Some(ChannelBuiltin::BufferA) => Some(0),
+        Some(ChannelBuiltin::BufferB) => Some(1),
+        Some(ChannelBuiltin::BufferC) => Some(2),
+        Some(ChannelBuiltin::BufferD) => Some(3),
+        _ => None,
+    }
+}
+
+/// A channel has exactly one source and at most four channels per pass.
+fn validate_channels(name: &str, channels: &[ShaderChannel]) -> Result<(), String> {
+    if channels.len() > 4 {
+        return Err(format!(
+            "{name} has at most 4 channels, got {}",
+            channels.len()
+        ));
+    }
+    for (index, channel) in channels.iter().enumerate() {
+        if channel.source.is_some() && channel.builtin.is_some() {
+            return Err(format!(
+                "{name} channel {index} sets both source and builtin"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn clamp(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
     if value.is_finite() {
         value.clamp(min, max)
@@ -892,6 +1011,7 @@ mod tests {
             background: Background::Shader {
                 source: "s.glsl".into(),
                 channels: Vec::new(),
+                buffers: ShaderBuffers::default(),
             },
             ..Scene::default()
         };
@@ -901,6 +1021,7 @@ mod tests {
             background: Background::Shader {
                 source: "s.glsl".into(),
                 channels: vec![ShaderChannel::default(); 5],
+                buffers: ShaderBuffers::default(),
             },
             ..Scene::default()
         };
@@ -914,10 +1035,52 @@ mod tests {
                     builtin: Some(ChannelBuiltin::Noise),
                     ..ShaderChannel::default()
                 }],
+                buffers: ShaderBuffers::default(),
             },
             ..Scene::default()
         };
         assert!(both.validate().is_err());
+    }
+
+    #[test]
+    fn a_buffer_cannot_sample_itself() {
+        let scene = Scene {
+            background: Background::Shader {
+                source: "image.glsl".into(),
+                channels: Vec::new(),
+                buffers: ShaderBuffers {
+                    a: Some(ShaderBuffer::Pass(ShaderPass {
+                        source: "a.glsl".into(),
+                        channels: vec![ShaderChannel {
+                            builtin: Some(ChannelBuiltin::BufferA),
+                            ..ShaderChannel::default()
+                        }],
+                    })),
+                    ..ShaderBuffers::default()
+                },
+            },
+            ..Scene::default()
+        };
+
+        let error = scene.validate().unwrap_err();
+        assert!(error.contains("feedback"), "{error}");
+    }
+
+    #[test]
+    fn sampling_an_undefined_buffer_is_an_error() {
+        let scene = Scene {
+            background: Background::Shader {
+                source: "image.glsl".into(),
+                channels: vec![ShaderChannel {
+                    builtin: Some(ChannelBuiltin::BufferB),
+                    ..ShaderChannel::default()
+                }],
+                buffers: ShaderBuffers::default(),
+            },
+            ..Scene::default()
+        };
+
+        assert!(scene.validate().is_err());
     }
 
     #[test]

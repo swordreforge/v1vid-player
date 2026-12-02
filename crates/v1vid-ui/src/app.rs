@@ -174,15 +174,57 @@ impl Default for App {
         let scene_path = prefs::load_stage_scene();
         let (stage, mut stage_notice) = crate::stage::load_scene(scene_path.as_deref());
         let shader = match &stage.scene().background {
-            crate::stage::scene::Background::Shader { source, .. } => {
-                let path = crate::stage::scene::Scene::resolve_path(std::path::Path::new(source));
-                match crate::stage::shader::load(&path) {
-                    Ok(shader) => Some(shader),
+            crate::stage::scene::Background::Shader {
+                source, buffers, ..
+            } => {
+                let compile = |source: &str| -> Result<String, String> {
+                    let path =
+                        crate::stage::scene::Scene::resolve_path(std::path::Path::new(source));
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    crate::stage::shader::compile(&text)
+                        .map_err(|error| format!("{}: {error}", path.display()))
+                };
+
+                let mut compiled: [Option<crate::stage::shader::BufferPass>; 4] =
+                    [None, None, None, None];
+                let mut failure = None;
+
+                let image = match compile(source) {
+                    Ok(image) => Some(image),
                     Err(error) => {
+                        failure = Some(error);
+                        None
+                    }
+                };
+                if failure.is_none() {
+                    for (slot, buffer) in buffers.iter().iter().enumerate() {
+                        let Some(buffer) = buffer else { continue };
+                        match compile(buffer.source()) {
+                            Ok(wgsl) => {
+                                compiled[slot] = Some(crate::stage::shader::BufferPass {
+                                    wgsl,
+                                    channels: crate::stage::shader::empty_channels(),
+                                });
+                            }
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                match (image, failure) {
+                    (Some(image), None) => Some(
+                        crate::stage::shader::BackgroundShader::new(image).with_buffers(compiled),
+                    ),
+                    (_, Some(error)) => {
                         eprintln!("v1vid: stage shader: {error}");
                         stage_notice = Some(format!("着色器加载失败：{error}"));
                         None
                     }
+                    _ => None,
                 }
             }
             _ => None,
