@@ -429,21 +429,52 @@ impl Primitive for BackgroundPrimitive {
         };
 
         for slot in 0..4 {
-            let Some(pass) = &entry.buffers[slot] else {
+            let (Some(pass), Some(target)) = (&entry.buffers[slot], &entry.targets[slot]) else {
                 continue;
             };
-            let Some(view) = &entry.views[slot] else {
-                continue;
+
+            // Feedback: keep the previous frame in the scratch texture so the
+            // pass can sample it while overwriting the target. Rendering with
+            // `Load` lets alpha blending accumulate into trails.
+            let feedback = if let Some((scratch, _)) = &target.scratch {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: scratch,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: entry.size.0,
+                        height: entry.size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                true
+            } else {
+                false
+            };
+
+            let load = if feedback {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             };
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("v1vid stage shader buffer"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: &target.view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -520,6 +551,15 @@ struct PassRuntime {
     uniform: wgpu::Buffer,
     channels: Vec<ChannelTexture>,
     bind_group: wgpu::BindGroup,
+    /// Buffer slot this pass renders to, if it is a buffer.
+    slot: Option<usize>,
+}
+
+/// A buffer's render target, plus a scratch copy when it samples itself.
+struct BufferTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    scratch: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 struct Entry {
@@ -527,8 +567,9 @@ struct Entry {
     size: (u32, u32),
     buffers: [Option<PassRuntime>; 4],
     image: PassRuntime,
-    targets: [Option<wgpu::Texture>; 4],
-    views: [Option<wgpu::TextureView>; 4],
+    targets: [Option<BufferTarget>; 4],
+    /// A buffer that samples itself keeps the previous frame and blends.
+    feedback: [bool; 4],
     layout: wgpu::BindGroupLayout,
 }
 
@@ -540,12 +581,16 @@ impl Entry {
         });
 
         let mut buffers: [Option<PassRuntime>; 4] = [None, None, None, None];
+        let mut feedback = [false; 4];
         for (slot, pass) in spec.buffers.iter().enumerate() {
             if let Some(pass) = pass {
-                buffers[slot] = Some(PassRuntime::new(device, format, &layout, pass));
+                feedback[slot] = pass.channels.iter().any(
+                    |channel| matches!(channel.key, ChannelKey::Buffer(sampled) if sampled == slot),
+                );
+                buffers[slot] = Some(PassRuntime::new(device, format, &layout, pass, Some(slot)));
             }
         }
-        let image = PassRuntime::new(device, format, &layout, &spec.image);
+        let image = PassRuntime::new(device, format, &layout, &spec.image, None);
 
         let mut entry = Self {
             format,
@@ -553,7 +598,7 @@ impl Entry {
             buffers,
             image,
             targets: [None, None, None, None],
-            views: [None, None, None, None],
+            feedback,
             layout,
         };
         entry.resize(device, (1, 1));
@@ -571,24 +616,30 @@ impl Entry {
             if self.buffers[slot].is_none() {
                 continue;
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("v1vid stage shader buffer target"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            let texture = buffer_texture(
+                device,
+                self.format,
+                size,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.targets[slot] = Some(texture);
-            self.views[slot] = Some(view);
+            let scratch = self.feedback[slot].then(|| {
+                let texture = buffer_texture(
+                    device,
+                    self.format,
+                    size,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            });
+            self.targets[slot] = Some(BufferTarget {
+                texture,
+                view,
+                scratch,
+            });
         }
     }
 
@@ -615,7 +666,7 @@ impl Entry {
                 &self.layout,
                 pass,
                 &mut pass_globals,
-                &self.views,
+                &self.targets,
                 buffer_size,
             );
         }
@@ -627,7 +678,7 @@ impl Entry {
             &self.layout,
             &spec.image,
             &mut image_globals,
-            &self.views,
+            &self.targets,
             buffer_size,
         );
     }
@@ -639,6 +690,7 @@ impl PassRuntime {
         format: wgpu::TextureFormat,
         layout: &wgpu::BindGroupLayout,
         pass: &PassSpec,
+        slot: Option<usize>,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("v1vid stage shader pass"),
@@ -698,6 +750,7 @@ impl PassRuntime {
             &uniform,
             &channels,
             &[None, None, None, None],
+            slot,
         );
 
         Self {
@@ -705,6 +758,7 @@ impl PassRuntime {
             uniform,
             channels,
             bind_group,
+            slot,
         }
     }
 
@@ -716,7 +770,7 @@ impl PassRuntime {
         layout: &wgpu::BindGroupLayout,
         pass: &PassSpec,
         globals: &mut Globals,
-        buffer_views: &[Option<wgpu::TextureView>; 4],
+        targets: &[Option<BufferTarget>; 4],
         buffer_size: [f32; 4],
     ) {
         for (index, spec) in pass.channels.iter().enumerate() {
@@ -735,8 +789,14 @@ impl PassRuntime {
 
         // Buffer views can change when the target is resized, so the bind group
         // is rebuilt every frame. It is cheap next to the passes themselves.
-        self.bind_group =
-            make_bind_group(device, layout, &self.uniform, &self.channels, buffer_views);
+        self.bind_group = make_bind_group(
+            device,
+            layout,
+            &self.uniform,
+            &self.channels,
+            targets,
+            self.slot,
+        );
     }
 }
 
@@ -745,7 +805,8 @@ fn make_bind_group(
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     channels: &[ChannelTexture],
-    buffer_views: &[Option<wgpu::TextureView>; 4],
+    targets: &[Option<BufferTarget>; 4],
+    pass_slot: Option<usize>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![wgpu::BindGroupEntry {
         binding: 0,
@@ -755,7 +816,16 @@ fn make_bind_group(
     for (index, channel) in channels.iter().enumerate() {
         let base = 1 + index as u32 * 2;
         let view = match channel.spec.key {
-            ChannelKey::Buffer(slot) => buffer_views[slot].as_ref().unwrap_or(&channel.view),
+            ChannelKey::Buffer(slot) => match targets[slot].as_ref() {
+                // A pass reading itself sees the previous frame, which lives
+                // in the scratch copy; the target is being overwritten.
+                Some(target) if pass_slot == Some(slot) => target
+                    .scratch
+                    .as_ref()
+                    .map_or(&target.view, |(_, view)| view),
+                Some(target) => &target.view,
+                None => &channel.view,
+            },
             _ => &channel.view,
         };
         entries.push(wgpu::BindGroupEntry {
@@ -888,6 +958,28 @@ fn bind_group_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     }
 
     entries
+}
+
+fn buffer_texture(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("v1vid stage shader buffer target"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
 }
 
 fn texture_of(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {

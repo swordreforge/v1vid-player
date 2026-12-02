@@ -117,11 +117,6 @@ impl Scene {
                     let Some(referenced) = buffer_slot(channel.builtin) else {
                         continue;
                     };
-                    if referenced == slot {
-                        return Err(format!(
-                            "{name} samples itself; feedback is not supported yet"
-                        ));
-                    }
                     if slots[referenced].is_none() {
                         return Err(format!("{name} samples a buffer that is not defined"));
                     }
@@ -1043,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_cannot_sample_itself() {
+    fn a_buffer_can_sample_itself_for_feedback() {
         let scene = Scene {
             background: Background::Shader {
                 source: "image.glsl".into(),
@@ -1062,8 +1057,7 @@ mod tests {
             ..Scene::default()
         };
 
-        let error = scene.validate().unwrap_err();
-        assert!(error.contains("feedback"), "{error}");
+        assert!(scene.validate().is_ok());
     }
 
     #[test]
