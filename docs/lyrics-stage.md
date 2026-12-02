@@ -374,6 +374,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   因为行号对应的是改写后的文本）。naga 的校验错误本身只显示最外层（例如
   `Function [9] 'mainImage' is invalid`），实现会把 `source` 链一起展开，否则看不到真正的原因；
   赋值类型不匹配会额外给出 `(assigning float to int)`，并且用左值表达式的 span 定位到那一行。
+  内建函数参数类型不对时 naga 报的是 `Unknown function 'textureLod'`，现在会补一句
+  `(a builtin called with the wrong argument types is reported this way)`，免得看起来像函数缺失。
 - 场景面板里的「校验着色器」逐 pass 编译 Image 和 A–D，列出每个失败的文件与位置，缺失文件也单独
   列出；全部通过时显示 pass 数。校验只编译，不应用场景，改完文件再按「重新加载」。
 - 校验还做通道引用检查：源码用了 `iChannelN` 而场景没有声明它（不写 `channels` 时只有
@@ -631,7 +633,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-02）：core 199 通过 + 2 ignored；UI 155 通过；无头集成测试 18。
+当前（2026-12-03）：core 199 通过 + 2 ignored；UI 156 通过；无头集成测试 18。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -658,6 +660,7 @@ if state.view == View::Stage
 | 效果时钟不被歌词重同步清零 | `bf0e92e` | UI 155 |
 | 内建函数兼容层（`modf`/`frexp`/`matrixCompMult` 等） | 本轮 | 29 / 29 语料 |
 | `textureLod` 经 `sampler2D` 参数（含实机渲染） | 本轮 | 30 / 30 语料，无头 18 |
+| 内建函数参数错误的提示 | 本轮 | UI 156 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 
