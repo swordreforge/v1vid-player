@@ -432,63 +432,70 @@ impl Primitive for BackgroundPrimitive {
             return;
         };
 
-        for slot in 0..4 {
-            let (Some(pass), Some(target)) = (&entry.buffers[slot], &entry.targets[slot]) else {
-                continue;
-            };
+        // A–D are skipped only when `prepare_passes` decided their inputs did
+        // not change; the targets are then already holding this frame's
+        // pixels. The image pass is never skipped: iced clears the surface
+        // before drawing, so it has to be composited every time.
+        if !entry.skip_buffers {
+            for slot in 0..4 {
+                let (Some(pass), Some(target)) = (&entry.buffers[slot], &entry.targets[slot])
+                else {
+                    continue;
+                };
 
-            // Feedback: keep the previous frame in the scratch texture so the
-            // pass can sample it while overwriting the target. Rendering with
-            // `Load` lets alpha blending accumulate into trails.
-            let feedback = if let Some((scratch, _)) = &target.scratch {
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &target.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: scratch,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: entry.size.0,
-                        height: entry.size.1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                true
-            } else {
-                false
-            };
+                // Feedback: keep the previous frame in the scratch texture so the
+                // pass can sample it while overwriting the target. Rendering with
+                // `Load` lets alpha blending accumulate into trails.
+                let feedback = if let Some((scratch, _)) = &target.scratch {
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &target.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: scratch,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: entry.size.0,
+                            height: entry.size.1,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    true
+                } else {
+                    false
+                };
 
-            let load = if feedback {
-                wgpu::LoadOp::Load
-            } else {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            };
+                let load = if feedback {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                };
 
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("v1vid stage shader buffer"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            render_pass.set_pipeline(&pass.pipeline);
-            render_pass.set_bind_group(0, &pass.bind_group, &[]);
-            render_pass.draw(0..3, 0..1);
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("v1vid stage shader buffer"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                render_pass.set_pipeline(&pass.pipeline);
+                render_pass.set_bind_group(0, &pass.bind_group, &[]);
+                render_pass.draw(0..3, 0..1);
+            }
         }
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -575,6 +582,14 @@ struct Entry {
     /// A buffer that samples itself keeps the previous frame and blends.
     feedback: [bool; 4],
     layout: wgpu::BindGroupLayout,
+    /// `(iTime, iLevel)` the buffer chain last ran with. Within one entry the
+    /// channels and the size are fixed until a resize, so equal values mean
+    /// A–D would produce the same pixels again.
+    last_buffer_inputs: Option<(f32, f32)>,
+    /// Set by `prepare_passes` and read by `render`: A–D can be left as they
+    /// are this frame. The image pass always runs, because the surface it
+    /// blends into is cleared every frame.
+    skip_buffers: bool,
 }
 
 impl Entry {
@@ -604,6 +619,8 @@ impl Entry {
             targets: [None, None, None, None],
             feedback,
             layout,
+            last_buffer_inputs: None,
+            skip_buffers: false,
         };
         entry.resize(device, (1, 1));
         entry
@@ -645,6 +662,10 @@ impl Entry {
                 scratch,
             });
         }
+
+        // Fresh textures are empty, so the chain has to run once more even if
+        // the clock has not moved.
+        self.last_buffer_inputs = None;
     }
 
     fn prepare_passes(
@@ -659,20 +680,32 @@ impl Entry {
 
         let buffer_size = [self.size.0 as f32, self.size.1 as f32, 1.0, 0.0];
 
-        for slot in 0..4 {
-            let (Some(runtime), Some(pass)) = (&mut self.buffers[slot], &spec.buffers[slot]) else {
-                continue;
-            };
-            let mut pass_globals = *globals;
-            runtime.prepare(
-                device,
-                queue,
-                &self.layout,
-                pass,
-                &mut pass_globals,
-                &self.targets,
-                buffer_size,
-            );
+        // A redraw caused by unrelated UI (hover, the 500 ms poll) hands the
+        // same clock and level to the same compiled spec. Re-running A–D would
+        // reproduce the previous frame pixel for pixel, and for a feedback
+        // buffer it would advance the trail by one step at a frozen time. Keep
+        // the result instead; the image pass below still composites it.
+        let inputs = (globals.time, globals.level);
+        self.skip_buffers = self.last_buffer_inputs == Some(inputs);
+
+        if !self.skip_buffers {
+            for slot in 0..4 {
+                let (Some(runtime), Some(pass)) = (&mut self.buffers[slot], &spec.buffers[slot])
+                else {
+                    continue;
+                };
+                let mut pass_globals = *globals;
+                runtime.prepare(
+                    device,
+                    queue,
+                    &self.layout,
+                    pass,
+                    &mut pass_globals,
+                    &self.targets,
+                    buffer_size,
+                );
+            }
+            self.last_buffer_inputs = Some(inputs);
         }
 
         let mut image_globals = *globals;
