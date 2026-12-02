@@ -117,6 +117,6 @@ cargo test -p v1vid-core -p v1vid-ui
 | 2026-12-02 | `core/eq.rs` 拆为 model / response / dsp / tests（2386 → 684 + 53 + 745 + 931） | `ee670c8` |
 | 2026-12-02 | `services/eq.rs` 拆为 mod / band / curve / dynamic / preset / spectrum（954 → 264 + 139 + 228 + 117 + 127 + 124） | `11f3aeb` |
 | 2026-12-02 | `view/eq.rs` 拆为 mod / editor / format / curve / tests（1810 → 537 + 463 + 68 + 602 + 182） | `b782733` |
-| 2026-12-02 | `Message::Eq*`（48 个）收拢为 `Message::Eq(EqMessage)`，`update.rs` 的 49 个分支移入 `services/eq/mod.rs::update_eq` | 待填 |
+| 2026-12-02 | `Message::Eq*`（48 个）收拢为 `Message::Eq(EqMessage)`，`update.rs` 的 49 个分支移入 `services/eq/mod.rs::update_eq` | `4bb3358` |
 
 每一步之后 `cargo clippy --workspace --all-targets` 无警告，core 179 + 2 忽略、UI 58 全部通过。
