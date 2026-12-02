@@ -1,0 +1,537 @@
+//! Equalizer page: preset toolbar, response curve and band list.
+//!
+//! M3 renders the curve and band list read-only; band sliders and the local
+//! preview draft arrive in M3-4. The toolbar actions (enable, preset load,
+//! flat) go straight through the existing IPC so the page is useful on its
+//! own.
+
+use iced::widget::canvas;
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, slider, text, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length};
+
+use v1vid_core::eq::{FilterKind, MAX_BANDS};
+use v1vid_core::spectrum::SpectrumStatus;
+
+use super::super::eq::{IMPORT_PATH_INPUT, MAX_FREQ, MIN_FREQ, PRESET_NAME_INPUT};
+use super::super::{App, Message};
+use crate::typography;
+
+const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);
+const LOUDNESS_COLOR: Color = Color::from_rgb(0.34, 0.78, 0.64);
+const WARNING_COLOR: Color = Color::from_rgb(0.95, 0.55, 0.45);
+const SPECTRUM_COLOR: Color = Color::from_rgb(0.72, 0.76, 0.82);
+/// The grey area uses its own vertical scale (the left axis is EQ gain).
+const SPECTRUM_FLOOR_DB: f32 = -60.0;
+/// Fraction of the plot kept clear above the loudest band.
+const SPECTRUM_TOP_INSET: f32 = 0.08;
+
+const MIN_DB: f32 = -24.0;
+const MAX_DB: f32 = 24.0;
+const PLOT_LEFT: f32 = 42.0;
+const PLOT_RIGHT: f32 = 10.0;
+const PLOT_TOP: f32 = 8.0;
+const PLOT_BOTTOM: f32 = 22.0;
+const CURVE_HEIGHT: f32 = 240.0;
+/// How close the pointer has to be to a band dot to grab it, in pixels.
+const HANDLE_HIT_RADIUS: f32 = 12.0;
+
+mod curve;
+mod editor;
+mod format;
+
+#[cfg(test)]
+mod tests;
+
+use curve::{CurveProgram, LoudnessCurve};
+use editor::{BandRowStyle, band_row, selected_band_editor};
+use format::format_range;
+
+impl App {
+    pub(crate) fn eq_page(&self) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+        let editor = &self.eq_editor;
+        let rate = if self.player.output_rate == 0 {
+            48_000
+        } else {
+            self.player.output_rate
+        };
+        let bypassed = self.player.bitperfect || self.player.native_dsd;
+        let loudness = LoudnessCurve {
+            enabled: self.player.loudness_enabled && !bypassed,
+            amount: self.player.loudness_amount,
+            volume: self.player.volume,
+        };
+
+        let mut rows: Vec<Element<'_, Message>> = vec![
+            row![
+                text("均衡")
+                    .size(self.px(typography::HEADING))
+                    .color(accent),
+                text(track_context(self))
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        let mut toolbar = row![
+            text("EQ").size(self.px(typography::BODY)).color(muted),
+            choice(
+                "开",
+                editor.enabled,
+                Message::EqEnable(true),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ),
+            choice(
+                "关",
+                !editor.enabled,
+                Message::EqEnable(false),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ),
+            text(format!("预设：{}", editor.draft.name))
+                .size(self.px(typography::LABEL))
+                .color(text_color),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let saved: Vec<String> = editor
+            .config
+            .as_ref()
+            .map(|config| {
+                config
+                    .saved
+                    .iter()
+                    .map(|preset| preset.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !saved.is_empty() {
+            let selected = saved
+                .iter()
+                .find(|name| name.as_str() == editor.draft.name)
+                .cloned();
+            toolbar = toolbar.push(
+                pick_list(saved, selected, Message::EqPresetLoad)
+                    .placeholder("加载预设")
+                    .width(Length::Fixed(220.0)),
+            );
+        }
+
+        toolbar = toolbar
+            .push(
+                button(text("平坦").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqFlat)
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(
+                button(text("刷新").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqRefresh)
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(choice(
+                "频谱",
+                editor.show_spectrum,
+                Message::EqToggleSpectrum,
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ))
+            .push(
+                button(text("撤销").size(self.px(typography::LABEL)))
+                    .on_press_maybe((!editor.undo.is_empty()).then_some(Message::EqUndo))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            )
+            .push(
+                button(text("重做").size(self.px(typography::LABEL)))
+                    .on_press_maybe((!editor.redo.is_empty()).then_some(Message::EqRedo))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+            );
+
+        if editor.dirty {
+            toolbar = toolbar.push(
+                text("试听中…")
+                    .size(self.px(typography::CAPTION))
+                    .color(ISO_COLOR),
+            );
+        }
+
+        if editor.loading {
+            toolbar = toolbar.push(
+                text("读取中…")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            );
+        }
+
+        rows.push(toolbar.into());
+
+        let band_count = editor.draft.bands.len();
+        rows.push(
+            row![
+                text("频段").size(self.px(typography::CAPTION)).color(muted),
+                button(text("增加段").size(self.px(typography::LABEL)))
+                    .on_press_maybe((band_count < MAX_BANDS).then_some(Message::EqAddBand))
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("删除段").size(self.px(typography::LABEL)))
+                    .on_press_maybe((band_count > 1).then_some(Message::EqRemoveBand))
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                text(format!("{} 段 / 上限 {MAX_BANDS}", band_count))
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                iced::widget::space::horizontal(),
+                text(format!("A/B 当前：{}", if editor.on_b { "B" } else { "A" }))
+                    .size(self.px(typography::CAPTION))
+                    .color(text_color),
+                button(text("A/B").size(self.px(typography::LABEL)))
+                    .on_press_maybe(
+                        (editor.on_b || editor.slot_b.is_some()).then_some(Message::EqToggleAB),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("复制到 B").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqCopyToB)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        rows.push(
+            row![
+                text("预设名")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                text_input("预设名称", &editor.preset_name)
+                    .id(iced::widget::Id::new(PRESET_NAME_INPUT))
+                    .on_input(Message::EqPresetNameChanged)
+                    .padding(6)
+                    .width(Length::Fixed(220.0)),
+                button(text("保存").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqSavePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("重命名").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqRenamePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("删除预设").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqDeletePreset)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        rows.push(
+            row![
+                text("导入").size(self.px(typography::CAPTION)).color(muted),
+                text_input("AutoEQ / Equalizer APO 文本路径", &editor.import_path)
+                    .id(iced::widget::Id::new(IMPORT_PATH_INPUT))
+                    .on_input(Message::EqImportPathChanged)
+                    .on_submit(Message::EqImport)
+                    .padding(6)
+                    .width(Length::Fill),
+                button(text("导入").size(self.px(typography::LABEL)))
+                    .on_press(Message::EqImport)
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        if let Some(notice) = &editor.notice {
+            rows.push(note(notice.as_str(), self.px(typography::CAPTION), muted));
+        }
+
+        if let Some(status) = &editor.status {
+            rows.push(
+                text(status.as_str())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING_COLOR)
+                    .into(),
+            );
+        }
+        if bypassed {
+            rows.push(note(
+                "bit-perfect / native DSD 旁路软件 EQ 与响度补偿，曲线只作参考。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        } else if !editor.enabled {
+            rows.push(note(
+                "EQ 当前关闭；打开「开」后滑条预览才有声音。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+
+        let loudness_label = if loudness.enabled {
+            format!("响度补偿 @{:.0}%", self.player.volume * 100.0)
+        } else {
+            "响度补偿（关）".to_string()
+        };
+        let spectrum_label = match (&editor.spectrum, editor.spectrum_status) {
+            (Some(spectrum), SpectrumStatus::Ready) => format!(
+                "平均频谱（抽样 {:.0} s · 独立刻度）",
+                spectrum.coverage_ms as f32 / 1_000.0
+            ),
+            (_, SpectrumStatus::Running) => "平均频谱（分析中…）".to_string(),
+            (_, SpectrumStatus::Error) => "平均频谱（不可用）".to_string(),
+            (_, SpectrumStatus::Unavailable) => {
+                if self.player.track.is_some() {
+                    "平均频谱（不可用）".to_string()
+                } else {
+                    "平均频谱（待播放）".to_string()
+                }
+            }
+            _ => "平均频谱（独立刻度）".to_string(),
+        };
+        let mut legends = row![
+            legend(accent, "EQ 响应", self.px(typography::CAPTION), text_color),
+            legend(
+                ISO_COLOR,
+                "ISO 226 60↔80 phon 参考",
+                self.px(typography::CAPTION),
+                muted
+            ),
+            legend(
+                LOUDNESS_COLOR,
+                loudness_label,
+                self.px(typography::CAPTION),
+                muted
+            ),
+        ]
+        .spacing(18)
+        .align_y(Alignment::Center);
+        if editor.show_spectrum {
+            legends = legends.push(legend(
+                SPECTRUM_COLOR,
+                spectrum_label,
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+        rows.push(legends.into());
+
+        let curve = canvas(CurveProgram {
+            cache: &editor.cache,
+            preset: &editor.draft,
+            sample_rate: rate as f32,
+            view: editor.freq_view,
+            selected: editor.selected,
+            shift: self.shift_held,
+            loudness,
+            spectrum: if editor.show_spectrum {
+                editor
+                    .spectrum
+                    .as_ref()
+                    .map(|spectrum| spectrum.bands.as_slice())
+            } else {
+                None
+            },
+            accent,
+            muted,
+            text_color,
+            label_size: self.px(typography::CAPTION),
+            font: self.default_font,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(CURVE_HEIGHT));
+
+        rows.push(
+            container(curve)
+                .width(Length::Fill)
+                .padding(6)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.02, 0.03, 0.05, 0.55))),
+                    border: Border {
+                        radius: 10.0.into(),
+                        width: 1.0,
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    },
+                    ..container::Style::default()
+                })
+                .into(),
+        );
+
+        rows.push(
+            row![
+                text(format!("视图 {}", format_range(editor.freq_view)))
+                    .size(self.px(typography::LABEL))
+                    .color(text_color),
+                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · Shift+滚轮调增益 · 中键拖动平移 · 滚轮缩放")
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                button(text("重置视图").size(self.px(typography::CAPTION)))
+                    .on_press(Message::EqResetView)
+                    .padding(4)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        if editor.show_spectrum {
+            let spectrum_note = match editor.spectrum_status {
+                SpectrumStatus::Running => Some("频谱分析中…（后台抽样，不影响播放）".to_string()),
+                SpectrumStatus::Error => Some(format!(
+                    "频谱分析失败：{}",
+                    editor.spectrum_message.as_deref().unwrap_or("未知错误")
+                )),
+                SpectrumStatus::Unavailable if self.player.track.is_some() => {
+                    Some("该曲目没有可用的平均频谱（静音或过短）。".to_string())
+                }
+                _ => None,
+            };
+            if let Some(message) = spectrum_note {
+                rows.push(note(message, self.px(typography::CAPTION), muted));
+            }
+        }
+
+        rows.push(selected_band_editor(self, accent, muted, text_color));
+
+        rows.push(
+            row![
+                text("频段").size(self.px(typography::TITLE)).color(accent),
+                text(format!(
+                    "{} 段 · {} Hz 设计 · preamp {:+.1} dB",
+                    editor.draft.bands.len(),
+                    rate,
+                    editor.draft.preamp_db
+                ))
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        if editor.draft.bands.is_empty() {
+            rows.push(note(
+                "这个预设没有频段。",
+                self.px(typography::LABEL),
+                muted,
+            ));
+        } else {
+            let band_style = BandRowStyle {
+                accent,
+                muted,
+                text: text_color,
+                sample_rate: rate as f32,
+                size: self.px(typography::BODY),
+            };
+            for (index, band) in editor.draft.bands.iter().enumerate() {
+                rows.push(band_row(
+                    index,
+                    band,
+                    editor.selected == Some(index),
+                    &band_style,
+                ));
+            }
+        }
+
+        rows.push(note(
+            "拖动滑条实时试听，松手写入 config.json；快速拖动时预览每 60 ms 合并一次。撤销/重做只在本次 UI 会话内保留。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        scrollable(column(rows).spacing(10)).into()
+    }
+}
+
+fn track_context(app: &App) -> String {
+    match &app.player.track {
+        Some(track) if !track.album.is_empty() => format!("{} · {}", track.title, track.album),
+        Some(track) => track.title.clone(),
+        None => "未播放".into(),
+    }
+}
+
+fn note<'a>(message: impl Into<String>, size: f32, color: Color) -> Element<'a, Message> {
+    text(message.into()).size(size).color(color).into()
+}
+
+fn choice<'a>(
+    label: &'a str,
+    selected: bool,
+    message: Message,
+    accent: Color,
+    muted: Color,
+    size: f32,
+) -> Element<'a, Message> {
+    button(text(label).size(size))
+        .on_press(message)
+        .width(Length::Fixed(52.0))
+        .padding(6)
+        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+        .into()
+}
+
+fn legend<'a>(
+    color: Color,
+    label: impl Into<String>,
+    size: f32,
+    text_color: Color,
+) -> Element<'a, Message> {
+    row![
+        swatch(color),
+        text(label.into()).size(size).color(text_color)
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn swatch<'a>(color: Color) -> Element<'a, Message> {
+    container("")
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(3.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                radius: 1.5.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn kind_label(kind: FilterKind) -> &'static str {
+    match kind {
+        FilterKind::Peaking => "Peak",
+        FilterKind::LowShelf => "L.Shelf",
+        FilterKind::HighShelf => "H.Shelf",
+        FilterKind::LowPass => "LP",
+        FilterKind::HighPass => "HP",
+        FilterKind::BandPass => "BP",
+        FilterKind::Notch => "Notch",
+        FilterKind::AllPass => "AllPass",
+    }
+}
