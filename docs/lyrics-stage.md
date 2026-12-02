@@ -365,7 +365,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 - 编译失败：stderr 记录路径与 naga 错误，演出页顶部显示「着色器加载失败：…」，背景退回封面/纯色，
   场景其他元素照常绘制。错误信息会带文件内的 `line:column`（源码经过 sampler 改写时只剩原因，
   因为行号对应的是改写后的文本）。naga 的校验错误本身只显示最外层（例如
-  `Function [9] 'mainImage' is invalid`），实现会把 `source` 链一起展开，否则看不到真正的原因。
+  `Function [9] 'mainImage' is invalid`），实现会把 `source` 链一起展开，否则看不到真正的原因；
+  赋值类型不匹配会额外给出 `(assigning float to int)`，并且用左值表达式的 span 定位到那一行。
 - 场景面板里的「校验着色器」逐 pass 编译 Image 和 A–D，列出每个失败的文件与位置，缺失文件也单独
   列出；全部通过时显示 pass 数。校验只编译，不应用场景，改完文件再按「重新加载」。
 - 校验还做通道引用检查：源码用了 `iChannelN` 而场景没有声明它（不写 `channels` 时只有
@@ -381,10 +382,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 #### 兼容性实测
 
-`crates/v1vid-ui/tests/shaders/` 有 26 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
+`crates/v1vid-ui/tests/shaders/` 有 28 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
 或 `expect: fail`；`tests/shadertoy_compat.rs` 逐个跑真实的包装层，结果不符合标注就失败。
 
-- 当前 **27 / 27 通过**，包括链式特化的用例；额外的真实样本（一个 40 次循环的景深 shader）也通过。
+- 当前 **28 / 28 通过**，包括链式特化的用例；额外的真实样本（一个 40 次循环的景深 shader）也通过。
 - 之前失败的两类写法由 `stage/glsl_fix.rs` 处理，不再依赖 naga：
   - `sampler2D` 局部变量：解析后把初始化表达式复制传播到使用点。
   - `sampler2D` 函数参数：按调用点特化成独立函数（参数被实参替换，特化体放在原函数的位置，
@@ -393,6 +394,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     嵌套副本先创建、排在被调用者之前。深度上限 16，只作为异常输入的保险。
   - 源码解析失败、或遇到无法安全改写的写法时，原样返回，仍由 naga 报错；重写不会让原本能用的
     shader 变坏。
+  - `mat2(vec4)`：合法的 GLSL，但 naga 的前端把它降成「一个 vec4 作为矩阵列」的 compose，校验器
+    随后拒绝。编译器从模块里找出这个 compose 的源码区间，把调用改成
+    `mat2((expr).xy, (expr).zw)` 再解析一次；`mat2(mat2)`、`mat2(scalar)` 走别的路径，不受影响。
+    参数会被求值两次，只对无副作用的表达式安全，这也是这类写法在 Shadertoy 里的常规用法。
 - 代价：新增 `glsl-lang` 依赖（BSD-3-Clause，见 `THIRD_PARTY_NOTICES.md`），每个 shader 多一次
   解析和打印。
 - 检查自己的 shader：
@@ -607,7 +612,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-02）：core 199 通过 + 2 ignored；UI 151 通过；无头集成测试 17。
+当前（2026-12-02）：core 199 通过 + 2 ignored；UI 152 通过；无头集成测试 17。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -628,6 +633,7 @@ if state.view == View::Stage
 | buffer 输入复用 | 本轮 | 无 GPU 测试，实机确认 |
 | 着色器校验（逐 pass + 行号 + 通道/封面警告） | 本轮 | UI 146 + 17 个集成测试 |
 | 着色器工作台（pass 标签 + 编辑 + 编译/应用） | 本轮 | UI 151 + 17 个集成测试 |
+| `mat2(vec4)` 改写 + 校验错误定位 | 本轮 | 28 / 28 语料，UI 152 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-1 完成，其余未开始 |
 
