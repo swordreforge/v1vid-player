@@ -8,6 +8,8 @@ pub enum View {
     #[default]
     Player,
     Library,
+    /// Lyrics performance stage: a scene, not a form.
+    Stage,
     /// Equalizer editor: preset, response curve and band list.
     Eq,
     Device,
@@ -22,6 +24,7 @@ impl View {
         match self {
             View::Player => "播放",
             View::Library => "曲库",
+            View::Stage => "演出",
             View::Eq => "均衡",
             View::Device => "设备",
             View::Wallpaper => "壁纸",

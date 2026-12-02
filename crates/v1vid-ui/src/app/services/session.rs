@@ -77,6 +77,7 @@ impl App {
                         None => None,
                     };
                     self.lyrics_for = path;
+                    self.stage.sync(self.lyrics.as_ref());
                 }
             }
             Err(error) => {

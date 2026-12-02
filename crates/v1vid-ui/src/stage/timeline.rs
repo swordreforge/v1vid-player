@@ -11,6 +11,7 @@ pub struct LineTimeline {
     pub tokens: Vec<LyricToken>,
 }
 
+#[derive(Default)]
 pub struct Timeline {
     lines: Vec<LineTimeline>,
 }

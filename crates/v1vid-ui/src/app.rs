@@ -11,6 +11,7 @@ use v1vid_core::model::{PlayerState, Track};
 
 use crate::library::AlbumGroup;
 use crate::palette::CoverPalette;
+use crate::stage::StageState;
 use crate::typography;
 
 pub(crate) use crate::typography::{FontEntry, TextScale};
@@ -195,6 +196,7 @@ impl Default for App {
             theme: None,
             view: startup_view(),
             eq_editor: EqEditor::default(),
+            stage: StageState::default(),
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
             frost_enabled: prefs::load_frost(),
@@ -280,6 +282,8 @@ pub struct App {
     view: View,
     /// Equalizer editor draft, curve cache and frequency viewport.
     eq_editor: EqEditor,
+    /// Lyrics stage scene and token timeline.
+    stage: StageState,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.

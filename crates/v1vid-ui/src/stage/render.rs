@@ -1,0 +1,399 @@
+//! The lyric canvas: token layout, sweep colour and the scrim.
+//!
+//! One canvas per layer. This one draws the token layer only; the frost image
+//! is a widget behind it, which is what lets the text sit above the cover on
+//! every backend.
+
+use iced::advanced::text::{self, Paragraph as _};
+use iced::widget::canvas;
+use iced::{Color, Font, Point, Rectangle, Size};
+
+use super::scene::{Anchor, Horizontal, Scene, TokenStyle, Vertical};
+use super::timeline::{Cursor, LineTimeline};
+
+/// Space between the text block and the stage edge for anchored layouts.
+const MARGIN: f32 = 48.0;
+
+/// Extra space the text gets for descenders when a row is positioned by its
+/// top edge.
+const LINE_HEIGHT_FACTOR: f32 = 1.45;
+
+pub struct StageProgram<'a> {
+    pub line: Option<&'a LineTimeline>,
+    pub cursor: Option<Cursor>,
+    pub scene: &'a Scene,
+    pub font: Font,
+    pub accent: Color,
+    pub muted: Color,
+    pub background: Color,
+    pub scale: f32,
+}
+
+#[derive(Default)]
+pub struct StageCanvasState {
+    key: Option<LayoutKey>,
+    widths: Vec<f32>,
+    rows: Vec<Vec<usize>>,
+}
+
+/// What the measured layout depends on. Floats are compared by bits so a
+/// value that did not change cannot look changed after a round trip.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    start: i64,
+    end: i64,
+    count: usize,
+    size: u32,
+    width: u32,
+    max_width: u32,
+    gap: u32,
+}
+
+impl<Message> canvas::Program<Message> for StageProgram<'_> {
+    type State = std::cell::RefCell<StageCanvasState>;
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut state = state.borrow_mut();
+        let state = &mut *state;
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+
+        match &self.scene.background {
+            super::scene::Background::Color { rgba } => {
+                frame.fill_rectangle(
+                    Point::ORIGIN,
+                    bounds.size(),
+                    Color {
+                        r: rgba[0],
+                        g: rgba[1],
+                        b: rgba[2],
+                        a: rgba[3],
+                    },
+                );
+            }
+            background => {
+                frame.fill_rectangle(
+                    Point::ORIGIN,
+                    bounds.size(),
+                    Color {
+                        a: background.dim(),
+                        ..self.background
+                    },
+                );
+            }
+        }
+
+        let Some(element) = self.scene.tokens_element() else {
+            return vec![frame.into_geometry()];
+        };
+        let Some(line) = self.line else {
+            draw_hint(
+                &mut frame,
+                bounds,
+                "暂无歌词",
+                self.muted,
+                self.font,
+                self.scale,
+            );
+            return vec![frame.into_geometry()];
+        };
+        if line.tokens.is_empty() {
+            draw_hint(
+                &mut frame, bounds, "· · ·", self.muted, self.font, self.scale,
+            );
+            return vec![frame.into_geometry()];
+        }
+
+        let size = element.font.size * self.scale;
+        let font = Font {
+            weight: weight(element.font.weight),
+            ..self.font
+        };
+        let gap = element.layout.gap * self.scale;
+        let max_width = (element.layout.max_width * bounds.width).max(1.0);
+
+        let key = LayoutKey {
+            start: line.start_ms,
+            end: line.end_ms,
+            count: line.tokens.len(),
+            size: size.to_bits(),
+            width: bounds.width.to_bits(),
+            max_width: max_width.to_bits(),
+            gap: gap.to_bits(),
+        };
+
+        if state.key != Some(key) {
+            state.widths = line
+                .tokens
+                .iter()
+                .map(|token| measure(&token.text, size, font))
+                .collect();
+            state.rows = if element.layout.wrap {
+                wrap(&state.widths, gap, max_width)
+            } else {
+                vec![(0..line.tokens.len()).collect()]
+            };
+            state.key = Some(key);
+        }
+
+        let line_height = size * LINE_HEIGHT_FACTOR;
+        let row_widths: Vec<f32> = state
+            .rows
+            .iter()
+            .map(|row| {
+                let text: f32 = row.iter().map(|index| state.widths[*index]).sum();
+                text + gap * row.len().saturating_sub(1) as f32
+            })
+            .collect();
+        let block_width = row_widths.iter().copied().fold(0.0, f32::max);
+        let block_height = state.rows.len() as f32 * line_height;
+
+        let (block_x, block_y) = block_origin(bounds, element.anchor, block_width, block_height);
+
+        for (row_index, (row, row_width)) in state.rows.iter().zip(&row_widths).enumerate() {
+            let x = match element.anchor.h {
+                Horizontal::Left => block_x,
+                Horizontal::Center => block_x + (block_width - row_width) / 2.0,
+                Horizontal::Right => block_x + block_width - row_width,
+            };
+            let mut x = x;
+            let y = block_y + row_index as f32 * line_height;
+
+            for index in row {
+                let token = &line.tokens[*index];
+                let color =
+                    token_color(*index, self.cursor, &element.style, self.accent, self.muted);
+
+                frame.fill_text(canvas::Text {
+                    content: token.text.clone(),
+                    position: Point::new(x, y),
+                    max_width: bounds.width,
+                    color,
+                    size: size.into(),
+                    line_height: text::LineHeight::default(),
+                    font,
+                    align_x: text::Alignment::Left,
+                    align_y: iced::alignment::Vertical::Top,
+                    shaping: text::Shaping::Basic,
+                });
+
+                x += state.widths[*index] + gap;
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn block_origin(bounds: Rectangle, anchor: Anchor, width: f32, height: f32) -> (f32, f32) {
+    let x = match anchor.h {
+        Horizontal::Left => MARGIN,
+        Horizontal::Center => (bounds.width - width) / 2.0,
+        Horizontal::Right => bounds.width - MARGIN - width,
+    };
+    let y = match anchor.v {
+        Vertical::Top => MARGIN,
+        Vertical::Center => (bounds.height - height) / 2.0,
+        Vertical::Bottom => bounds.height - MARGIN - height,
+    };
+
+    (x + anchor.dx, y + anchor.dy)
+}
+
+/// Wraps token indices into rows no wider than `max_width`.
+fn wrap(widths: &[f32], gap: f32, max_width: f32) -> Vec<Vec<usize>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut used = 0.0;
+
+    for (index, width) in widths.iter().enumerate() {
+        let next = if row.is_empty() {
+            *width
+        } else {
+            used + gap + width
+        };
+
+        if !row.is_empty() && next > max_width {
+            rows.push(std::mem::take(&mut row));
+            used = *width;
+        } else {
+            used = next;
+        }
+        row.push(index);
+    }
+
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+fn token_color(
+    index: usize,
+    cursor: Option<Cursor>,
+    style: &TokenStyle,
+    accent: Color,
+    muted: Color,
+) -> Color {
+    let Some(cursor) = cursor else {
+        return Color {
+            a: style.future,
+            ..muted
+        };
+    };
+
+    if index < cursor.token_index {
+        Color {
+            a: style.past,
+            ..accent
+        }
+    } else if index > cursor.token_index {
+        Color {
+            a: style.future,
+            ..muted
+        }
+    } else {
+        Color {
+            a: style.active,
+            ..mix(muted, accent, cursor.token_progress)
+        }
+    }
+}
+
+fn mix(from: Color, to: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: from.r + (to.r - from.r) * t,
+        g: from.g + (to.g - from.g) * t,
+        b: from.b + (to.b - from.b) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
+}
+
+fn draw_hint(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    content: &str,
+    muted: Color,
+    font: Font,
+    scale: f32,
+) {
+    frame.fill_text(canvas::Text {
+        content: content.to_string(),
+        position: Point::new(bounds.width / 2.0, bounds.height / 2.0),
+        max_width: bounds.width,
+        color: Color { a: 0.45, ..muted },
+        size: (18.0 * scale).into(),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Center,
+        align_y: iced::alignment::Vertical::Center,
+        shaping: text::Shaping::Basic,
+    });
+}
+
+/// Width of `content` at `size`.
+///
+/// `canvas::Text` has no measuring method, so this builds the same paragraph
+/// the renderer would and asks for its minimum width. Results are cached per
+/// line in [`StageCanvasState`]; this must not run per token per frame.
+fn measure(content: &str, size: f32, font: Font) -> f32 {
+    let paragraph = <iced::Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+        content,
+        bounds: Size::new(f32::INFINITY, f32::INFINITY),
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Left,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Basic,
+        wrapping: text::Wrapping::None,
+    });
+
+    paragraph.min_width()
+}
+
+/// CSS font weight to the closest iced weight.
+fn weight(css: u16) -> iced::font::Weight {
+    use iced::font::Weight;
+
+    match css {
+        0..=149 => Weight::Thin,
+        150..=249 => Weight::ExtraLight,
+        250..=349 => Weight::Light,
+        350..=449 => Weight::Normal,
+        450..=549 => Weight::Medium,
+        550..=649 => Weight::Semibold,
+        650..=749 => Weight::Bold,
+        750..=849 => Weight::ExtraBold,
+        _ => Weight::Black,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_never_exceed_the_maximum_width() {
+        let widths = [50.0, 50.0, 50.0, 120.0];
+        let rows = wrap(&widths, 2.0, 110.0);
+
+        assert_eq!(rows, vec![vec![0, 1], vec![2], vec![3]]);
+
+        for row in &rows {
+            let text: f32 = row.iter().map(|index| widths[*index]).sum();
+            let width = text + 2.0 * row.len().saturating_sub(1) as f32;
+            // A single token wider than the row still gets its own row.
+            assert!(row.len() == 1 || width <= 110.0, "{width}");
+        }
+    }
+
+    #[test]
+    fn a_single_wide_token_still_gets_a_row() {
+        let rows = wrap(&[500.0], 2.0, 100.0);
+
+        assert_eq!(rows, vec![vec![0]]);
+    }
+
+    #[test]
+    fn empty_input_has_no_rows() {
+        assert!(wrap(&[], 2.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn the_sweep_moves_from_muted_to_accent() {
+        let accent = Color::from_rgb(1.0, 0.0, 0.0);
+        let muted = Color::from_rgb(0.0, 0.0, 1.0);
+        let style = TokenStyle::default();
+        let cursor = Cursor {
+            line_index: 0,
+            token_index: 1,
+            line_progress: 0.5,
+            token_progress: 0.5,
+        };
+
+        let past = token_color(0, Some(cursor), &style, accent, muted);
+        let active = token_color(1, Some(cursor), &style, accent, muted);
+        let future = token_color(2, Some(cursor), &style, accent, muted);
+
+        assert_eq!(past, accent);
+        assert_eq!(active.r, 0.5);
+        assert_eq!(active.b, 0.5);
+        assert_eq!(future.a, style.future);
+        assert_eq!(future.b, 1.0);
+    }
+
+    #[test]
+    fn weights_map_to_the_nearest_step() {
+        assert_eq!(weight(400), iced::font::Weight::Normal);
+        assert_eq!(weight(600), iced::font::Weight::Semibold);
+        assert_eq!(weight(900), iced::font::Weight::Black);
+    }
+}

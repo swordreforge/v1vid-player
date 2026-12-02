@@ -73,6 +73,14 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             muted,
             state.text_scale,
         ),
+        tab(
+            "演出",
+            View::Stage,
+            state.view,
+            accent,
+            muted,
+            state.text_scale,
+        ),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -419,6 +427,86 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
+        return with_drawer(state, page);
+    }
+
+    if state.view == View::Stage {
+        // A full-bleed performance page: the stage canvas over the same frost
+        // the player uses, with only the bars floating on top.
+        let top = floating_bar(
+            header,
+            state.bar_hover == Some(BarSide::Top),
+            BarSide::Top,
+            true,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+            state.bar_hint,
+        );
+        let transport = row![
+            button(
+                text(if state.player.status == PlaybackStatus::Playing {
+                    "暂停"
+                } else {
+                    "播放"
+                })
+                .size(state.px(typography::TITLE)),
+            )
+            .on_press(Message::TogglePause)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+            button(text("下一首").size(state.px(typography::TITLE)))
+                .on_press(Message::Next)
+                .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let bottom = floating_bar(
+            container(column![progress, transport].spacing(8).padding(16)),
+            state.bar_hover == Some(BarSide::Bottom),
+            BarSide::Bottom,
+            false,
+            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            accent,
+            state.bar_hint,
+        );
+
+        let top_slot = container(top)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: state.safe_top_inset(),
+                ..Padding::default()
+            });
+        let bottom_slot = container(bottom)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::End);
+
+        let background = state.background();
+        let base: Element<'_, Message> = match state.frost_layer() {
+            Some(frost) => frost,
+            None => container("")
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(background)),
+                    ..container::Style::default()
+                })
+                .into(),
+        };
+
+        let page = stack([
+            base,
+            state.stage_page(),
+            top_slot.into(),
+            bottom_slot.into(),
+            search,
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
         return with_drawer(state, page);
     }
 

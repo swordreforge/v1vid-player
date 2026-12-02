@@ -162,7 +162,7 @@ impl App {
             self.px(typography::LABEL),
         )];
 
-        let mut views = vec![View::Player, View::Library, View::Device];
+        let mut views = vec![View::Player, View::Library, View::Stage, View::Device];
         if self.window_mode == WindowMode::Wallpaper {
             views.push(View::Wallpaper);
         }
