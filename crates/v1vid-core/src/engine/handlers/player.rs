@@ -363,6 +363,7 @@ impl Engine {
                 Ok(json!({ "ok": true }))
             }
             "player.state" => Ok(serde_json::to_value(self.player.state())?),
+            "player.level" => Ok(serde_json::json!({ "level": self.player.level() })),
             "player.spectrum" => {
                 let response = match self.player.state().track {
                     Some(track) => self.spectrum.request(&track),

@@ -87,6 +87,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
         Message::Stage(StageMessage::Frame) => state.stage_frame(),
+        Message::Stage(StageMessage::Level) => state.stage_level(),
         Message::SelectView(view) => {
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();

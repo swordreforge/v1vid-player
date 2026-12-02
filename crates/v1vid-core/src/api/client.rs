@@ -66,6 +66,17 @@ pub fn player_state() -> Result<PlayerState> {
     get("player.state", json!({}))
 }
 
+/// Peak amplitude of the last audio block, 0..1. Meant for fast polling while
+/// a visualisation is on screen.
+pub fn player_level() -> Result<f32> {
+    let value = call("player.level", json!({}))?;
+    value
+        .get("level")
+        .and_then(Value::as_f64)
+        .map(|level| level as f32)
+        .ok_or_else(|| Error::Ipc("player.level: missing level".into()))
+}
+
 pub fn player_queue() -> Result<Vec<Track>> {
     get("player.queue", json!({}))
 }

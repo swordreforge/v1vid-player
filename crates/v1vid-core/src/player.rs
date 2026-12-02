@@ -84,6 +84,8 @@ pub struct Player {
     eq: Arc<EqControl>,
     equal_loudness: Arc<EqualLoudnessControl>,
     native_active: Arc<AtomicBool>,
+    /// Peak of the last audio block, 0..1.
+    level: Arc<AtomicU32>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     output_epoch: Arc<AtomicU64>,
     output_watch: Arc<Mutex<OutputWatch>>,
@@ -131,6 +133,9 @@ impl Player {
         let hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
         let pcm_connected = Arc::new(AtomicBool::new(true));
+        // Post-DSP peak of the last callback block, as f32 bits. Read by
+        // `player.level` for visualisations; never written by anything else.
+        let level = Arc::new(AtomicU32::new(0));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
         let equal_loudness = Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default()));
 
@@ -190,6 +195,7 @@ impl Player {
         let audio_flush_epoch = flush_epoch.clone();
         let audio_flush_ack = flush_ack.clone();
         let audio_native_active = native_active.clone();
+        let audio_level = level.clone();
         let audio_pcm_connected = pcm_connected.clone();
         let audio_eq = eq.clone();
         let audio_equal_loudness = equal_loudness.clone();
@@ -212,6 +218,7 @@ impl Player {
                         flush_epoch: audio_flush_epoch,
                         flush_ack: audio_flush_ack,
                         native_active: audio_native_active,
+                        level: audio_level,
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
                         equal_loudness: audio_equal_loudness,
@@ -254,6 +261,7 @@ impl Player {
             eq,
             equal_loudness,
             native_active,
+            level,
             hardware,
             output_epoch,
             output_watch,
@@ -298,6 +306,12 @@ impl Player {
         if let Ok(mut state) = self.state.lock() {
             state.output_notice = None;
         }
+    }
+
+    /// Peak amplitude of the last audio block, 0..1. Zero while paused or
+    /// stopped. Cheap enough to poll a few dozen times a second.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
     pub fn state(&self) -> PlayerState {

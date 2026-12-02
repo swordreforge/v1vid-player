@@ -45,6 +45,7 @@ pub(super) struct AudioControl {
     pub(super) flush_epoch: Arc<AtomicU64>,
     pub(super) flush_ack: Arc<AtomicU64>,
     pub(super) native_active: Arc<AtomicBool>,
+    pub(super) level: Arc<AtomicU32>,
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) eq: Arc<EqControl>,
     pub(super) equal_loudness: Arc<EqualLoudnessControl>,
@@ -96,6 +97,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         flush_epoch,
         flush_ack,
         native_active,
+        level,
         pcm_connected,
         eq,
         equal_loudness,
@@ -176,6 +178,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             let stride = std::mem::size_of::<f32>() * CHANNELS;
 
             if process_native.load(Ordering::Relaxed) {
+                level.store(0.0f32.to_bits(), Ordering::Relaxed);
                 let length = output.data().map(|data| data.len()).unwrap_or(0);
                 if let Some(slice) = output.data() {
                     slice.fill(0);
@@ -240,6 +243,7 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
 
             let mut frames = 0usize;
+            let mut peak = 0.0f32;
 
             if let Some(slice) = output.data() {
                 frames = slice.len() / stride;
@@ -280,11 +284,18 @@ pub(super) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                         (right * gain).clamp(-1.0, 1.0)
                     };
 
+                    peak = peak.max(left.abs()).max(right.abs());
+
                     let offset = frame * stride;
                     slice[offset..offset + 4].copy_from_slice(&left.to_le_bytes());
                     slice[offset + 4..offset + 8].copy_from_slice(&right.to_le_bytes());
                 }
             }
+
+            level.store(
+                if paused { 0.0f32 } else { peak }.to_bits(),
+                Ordering::Relaxed,
+            );
 
             if !paused {
                 data.position.fetch_add(frames as u64, Ordering::Relaxed);

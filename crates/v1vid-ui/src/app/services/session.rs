@@ -1,6 +1,7 @@
 //! Periodic session refresh: player state, lyrics and cover theme.
 
 use v1vid_core::api;
+use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, View};
 
@@ -17,6 +18,12 @@ impl App {
     }
 
     pub(crate) fn poll(&mut self) {
+        // The level subscription stops with playback; do not leave the orb
+        // frozen at the last peak.
+        if self.player.status != PlaybackStatus::Playing {
+            self.loudness = 0.0;
+        }
+
         match api::player_state() {
             Ok(player) => {
                 if !self.daemon_online {

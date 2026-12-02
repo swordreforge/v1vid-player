@@ -82,6 +82,8 @@ pub enum EqMessage {
 pub enum StageMessage {
     /// One display frame while the stage is visible.
     Frame,
+    /// A loudness sample for the effect elements.
+    Level,
 }
 
 #[derive(Debug, Clone)]

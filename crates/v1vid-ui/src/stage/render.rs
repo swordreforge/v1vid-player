@@ -376,6 +376,8 @@ pub struct EffectProgram<'a> {
     pub element: &'a EffectElement,
     /// Playback seconds; paused stages hold it.
     pub clock: f32,
+    /// Smoothed output peak, 0..1.
+    pub level: f32,
     pub parallax: f32,
     pub camera: f32,
     pub accent: Color,
@@ -414,51 +416,28 @@ impl<Message> canvas::Program<Message> for EffectProgram<'_> {
             frame.rotate(angle);
             frame.scale(pulse);
 
-            let silhouette = orb_path(radius, element.petals, element.petal_depth);
+            // The hard circle is exact; only the halo around it wobbles.
+            let circle = canvas::Path::circle(Point::ORIGIN, radius);
             frame.fill(
-                &silhouette,
+                &circle,
                 Color {
-                    a: 0.30 * opacity,
-                    ..color
-                },
-            );
-
-            // Layered strokes: widest and faintest first, so the edge reads as
-            // a glow without an offscreen blur.
-            let layers = 6;
-            for layer in 0..layers {
-                let t = layer as f32 / (layers - 1) as f32;
-                let width = 2.0 + 26.0 * (1.0 - t);
-                let alpha = opacity * element.glow * 0.10 * (1.0 - t * 0.7);
-                frame.stroke(
-                    &silhouette,
-                    canvas::Stroke::default()
-                        .with_color(Color { a: alpha, ..color })
-                        .with_width(width),
-                );
-            }
-
-            let disc = radius * 0.40;
-            frame.fill(
-                &canvas::Path::circle(Point::ORIGIN, disc),
-                Color {
-                    a: 0.35 * opacity,
+                    a: 0.10 * opacity,
                     ..color
                 },
             );
             frame.stroke(
-                &canvas::Path::circle(Point::ORIGIN, disc),
+                &circle,
                 canvas::Stroke::default()
                     .with_color(Color {
-                        a: 0.55 * opacity,
+                        a: 0.45 * opacity,
                         ..color
                     })
                     .with_width(2.0),
             );
 
             if element.ticks > 0 {
-                let inner = radius * 0.44;
-                let outer = inner + element.tick_length;
+                let inner = radius * 0.66;
+                let outer = radius * 0.82 + element.tick_length * 0.1;
                 let step = std::f32::consts::TAU / element.ticks as f32;
                 let ticks = canvas::Path::new(|builder| {
                     for index in 0..element.ticks {
@@ -471,10 +450,38 @@ impl<Message> canvas::Program<Message> for EffectProgram<'_> {
                     &ticks,
                     canvas::Stroke::default()
                         .with_color(Color {
-                            a: 0.6 * opacity,
+                            a: 0.55 * opacity,
                             ..color
                         })
                         .with_width(1.5),
+                );
+            }
+
+            // The halo leans on the loudness: louder opens it and brightens
+            // the layered outline.
+            let level = self.level.clamp(0.0, 1.0);
+            let halo_radius =
+                radius * (1.05 + element.wobble * 0.5 + element.response * level * 0.35);
+            let halo = halo_path(halo_radius, element.wobble, self.clock, level);
+            frame.fill(
+                &halo,
+                Color {
+                    a: (0.04 + 0.08 * level) * opacity,
+                    ..color
+                },
+            );
+
+            let glow = element.glow * (0.35 + 0.65 * level);
+            let layers = 6;
+            for layer in 0..layers {
+                let t = layer as f32 / (layers - 1) as f32;
+                let width = 2.0 + 24.0 * (1.0 - t);
+                let alpha = opacity * glow * 0.10 * (1.0 - t * 0.7);
+                frame.stroke(
+                    &halo,
+                    canvas::Stroke::default()
+                        .with_color(Color { a: alpha, ..color })
+                        .with_width(width),
                 );
             }
         });
@@ -483,16 +490,19 @@ impl<Message> canvas::Program<Message> for EffectProgram<'_> {
     }
 }
 
-/// The petalled silhouette: a circle whose radius dips between petals, with a
-/// second harmonic so it does not look mechanically symmetric.
-fn orb_path(radius: f32, petals: u32, depth: f32) -> canvas::Path {
+/// The soft halo: a circle whose edge drifts with a few slow harmonics. It is
+/// where the loudness response shows; the inner circle stays exact.
+fn halo_path(radius: f32, wobble: f32, clock: f32, level: f32) -> canvas::Path {
     canvas::Path::new(|builder| {
         const STEPS: usize = 240;
-        let petals = petals.max(3) as f32;
+        let drift = clock * 0.5;
+        let amplitude = wobble * (0.6 + 0.4 * level);
         for index in 0..STEPS {
             let angle = index as f32 / STEPS as f32 * std::f32::consts::TAU;
-            let ripple = depth * (petals * angle).cos() + depth * 0.25 * (2.3 * angle + 1.7).cos();
-            let r = radius * (1.0 + ripple);
+            let lobes = 0.6 * (3.0 * angle + drift).sin()
+                + 0.3 * (5.0 * angle - drift * 0.8 + 1.3).sin()
+                + 0.1 * (7.0 * angle + 2.1).sin();
+            let r = radius * (1.0 + amplitude * lobes);
             let point = Point::new(r * angle.cos(), r * angle.sin());
             if index == 0 {
                 builder.move_to(point);

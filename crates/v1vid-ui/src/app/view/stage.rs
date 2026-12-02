@@ -96,6 +96,7 @@ impl App {
                             canvas(crate::stage::render::EffectProgram {
                                 element: effect_element,
                                 clock: self.stage.clock(),
+                                level: self.loudness,
                                 parallax: layer.parallax,
                                 camera,
                                 accent: self.accent(),

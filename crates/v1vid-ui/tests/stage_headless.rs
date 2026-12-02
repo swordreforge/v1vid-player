@@ -38,6 +38,7 @@ fn stage_element<'a>(
     scene: &'a Scene,
     timeline: &'a Timeline,
     position_ms: i64,
+    level: f32,
 ) -> Element<'a, ()> {
     let cursor = timeline.at(position_ms);
     let line = cursor.and_then(|cursor| timeline.line(cursor.line_index));
@@ -95,6 +96,7 @@ fn stage_element<'a>(
                         element: effect,
                         // Playback seconds, like the running stage uses.
                         clock: position_ms as f32 / 1_000.0,
+                        level,
                         parallax: layer.parallax,
                         camera: 0.0,
                         accent: ACCENT,
@@ -125,7 +127,17 @@ fn snapshot_dir() -> PathBuf {
 /// Writes the snapshot through `matches_image` (which creates the file when it
 /// is missing) and returns the decoded pixels.
 fn render(scene: &Scene, timeline: &Timeline, position_ms: i64, name: &str) -> image::RgbaImage {
-    let mut ui = simulator(stage_element(scene, timeline, position_ms));
+    render_at(scene, timeline, position_ms, 0.0, name)
+}
+
+fn render_at(
+    scene: &Scene,
+    timeline: &Timeline,
+    position_ms: i64,
+    level: f32,
+    name: &str,
+) -> image::RgbaImage {
+    let mut ui = simulator(stage_element(scene, timeline, position_ms, level));
     let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
 
     let dir = snapshot_dir();
@@ -226,6 +238,33 @@ fn an_effect_element_draws_and_turns_with_the_clock() {
         start.as_raw(),
         later.as_raw(),
         "the orb turns with playback time"
+    );
+}
+
+#[test]
+fn the_orb_opens_up_with_loudness() {
+    use v1vid_ui::stage::scene::EffectElement;
+
+    let doc = parse_lrc("[00:01.00]Hello\n[00:09.00]Next\n", "test");
+    let timeline = Timeline::new(&doc);
+    let scene = Scene {
+        layers: vec![Layer {
+            parallax: 0.0,
+            elements: vec![SceneElement::Effect(EffectElement {
+                spin: 0.0,
+                ..EffectElement::default()
+            })],
+        }],
+        ..Scene::default()
+    };
+
+    let quiet = render_at(&scene, &timeline, 1_000, 0.0, "orb-quiet");
+    let loud = render_at(&scene, &timeline, 1_000, 1.0, "orb-loud");
+
+    assert!(
+        different_pixels(&quiet, &loud) > 500,
+        "the halo should react: {}",
+        different_pixels(&quiet, &loud)
     );
 }
 

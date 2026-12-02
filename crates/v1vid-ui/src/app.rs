@@ -201,6 +201,7 @@ impl Default for App {
             eq_editor: EqEditor::default(),
             stage,
             stage_notice,
+            loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
             frost_enabled: prefs::load_frost(),
@@ -289,6 +290,8 @@ pub struct App {
     stage: StageState,
     /// Why the configured scene was not used, shown on the stage page.
     stage_notice: Option<String>,
+    /// Smoothed output peak, 0..1, for the stage's effect elements.
+    loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.

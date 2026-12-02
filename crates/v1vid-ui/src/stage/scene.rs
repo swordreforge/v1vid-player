@@ -330,10 +330,10 @@ pub struct EffectElement {
     pub radius: f32,
     pub opacity: f32,
     pub color: ColorSpec,
-    /// Number of petals on the silhouette.
-    pub petals: u32,
-    /// How far the petals reach, as a fraction of the radius.
-    pub petal_depth: f32,
+    /// Irregularity of the soft outer halo, 0..0.3. The hard circle is exact.
+    pub wobble: f32,
+    /// How much the current loudness expands the halo and brightens the glow.
+    pub response: f32,
     /// Ticks in the inner ring; zero hides it.
     pub ticks: u32,
     /// Tick length in pixels.
@@ -358,8 +358,8 @@ impl Default for EffectElement {
             radius: 220.0,
             opacity: 0.8,
             color: ColorSpec::Accent,
-            petals: 7,
-            petal_depth: 0.32,
+            wobble: 0.12,
+            response: 0.6,
             ticks: 48,
             tick_length: 26.0,
             spin: 0.12,
@@ -376,8 +376,8 @@ impl EffectElement {
         self.anchor.sanitize();
         self.radius = clamp(self.radius, 8.0, 2_000.0, 220.0);
         self.opacity = clamp(self.opacity, 0.0, 1.0, 0.8);
-        self.petals = self.petals.clamp(3, 24);
-        self.petal_depth = clamp(self.petal_depth, 0.0, 0.6, 0.32);
+        self.wobble = clamp(self.wobble, 0.0, 0.3, 0.12);
+        self.response = clamp(self.response, 0.0, 1.0, 0.6);
         self.ticks = self.ticks.min(180);
         self.tick_length = clamp(self.tick_length, 0.0, 200.0, 26.0);
         self.spin = clamp(self.spin, -2.0, 2.0, 0.12);
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn an_effect_element_has_defaults_and_clamps() {
         let parsed: Scene = serde_json::from_str(
-            r#"{"layers":[{"elements":[{"kind":"effect","radius":99999,"petals":1,"ticks":9999}]}]}"#,
+            r#"{"layers":[{"elements":[{"kind":"effect","radius":99999,"wobble":9,"ticks":9999}]}]}"#,
         )
         .unwrap();
         let scene = parsed.sanitized();
@@ -801,7 +801,7 @@ mod tests {
         match &scene.layers[0].elements[0] {
             Element::Effect(effect) => {
                 assert_eq!(effect.radius, 2_000.0);
-                assert_eq!(effect.petals, 3);
+                assert_eq!(effect.wobble, 0.3);
                 assert_eq!(effect.ticks, 180);
                 assert_eq!(effect.preset, EffectPreset::Orb);
             }

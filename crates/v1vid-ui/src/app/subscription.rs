@@ -16,10 +16,21 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
 
     // The sweep moves with the position, so playback needs a frame per redraw.
     // Pausing stops the subscription; a seek is a message of its own.
+    let stage_playing = state.view == View::Stage && state.player.status == PlaybackStatus::Playing;
+
     if state.view == View::Stage
         && (state.player.status == PlaybackStatus::Playing || !state.stage.has_position())
     {
         subscriptions.push(iced::window::frames().map(|_| Message::Stage(StageMessage::Frame)));
+    }
+
+    // A level sample every 40 ms is enough for the orb and cheap on the
+    // socket; it stops when the stage is not playing.
+    if stage_playing {
+        subscriptions.push(
+            iced::time::every(Duration::from_millis(40))
+                .map(|_| Message::Stage(StageMessage::Level)),
+        );
     }
 
     // The drawer slide only needs frame ticks while it is moving, so the
