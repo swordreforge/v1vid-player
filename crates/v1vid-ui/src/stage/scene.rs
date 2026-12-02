@@ -1,0 +1,569 @@
+//! The scene file: what the stage draws and how it moves.
+//!
+//! The Rust types are the schema. Every field has a default so an older file
+//! still loads, and `sanitized` clamps the values that would otherwise reach a
+//! filter or an integrator unbounded. Rendering never interprets raw numbers.
+
+use serde::{Deserialize, Serialize};
+
+use super::spring::{Ease, Property};
+
+/// Vertical offset per line, and the parallax factor of each layer.
+const MAX_LINE_ADVANCE: f32 = 400.0;
+const MAX_PARALLAX: f32 = 2.0;
+const MAX_FONT_SIZE: f32 = 200.0;
+const MIN_FONT_SIZE: f32 = 8.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scene {
+    pub background: Background,
+    /// Pixels the camera advances per line; `camera_dy = -line × this`.
+    pub line_advance: f32,
+    /// Bottom to top.
+    pub layers: Vec<Layer>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            background: Background::Frost { dim: 0.45 },
+            line_advance: 120.0,
+            layers: vec![
+                Layer {
+                    parallax: 0.15,
+                    elements: Vec::new(),
+                },
+                Layer {
+                    parallax: 0.35,
+                    elements: Vec::new(),
+                },
+                Layer {
+                    parallax: 1.0,
+                    elements: vec![Element::Tokens(TokensElement::default())],
+                },
+                Layer {
+                    parallax: 0.0,
+                    elements: Vec::new(),
+                },
+            ],
+        }
+    }
+}
+
+impl Scene {
+    /// The first token element, which is what the static page draws.
+    pub fn tokens_element(&self) -> Option<&TokensElement> {
+        self.layers.iter().find_map(|layer| {
+            layer.elements.iter().find_map(|element| match element {
+                Element::Tokens(tokens) => Some(tokens),
+                _ => None,
+            })
+        })
+    }
+
+    /// Clamps everything a scene file could get wrong.
+    pub fn sanitized(mut self) -> Self {
+        self.line_advance = clamp(self.line_advance, 0.0, MAX_LINE_ADVANCE, 120.0);
+
+        for layer in &mut self.layers {
+            layer.parallax = clamp(layer.parallax, -MAX_PARALLAX, MAX_PARALLAX, 0.0);
+
+            for element in &mut layer.elements {
+                match element {
+                    Element::Text(text) => text.sanitize(),
+                    Element::Tokens(tokens) => tokens.sanitize(),
+                    Element::Image(image) => {
+                        image.opacity = clamp(image.opacity, 0.0, 1.0, 1.0);
+                    }
+                }
+            }
+        }
+
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Background {
+    Frost {
+        #[serde(default = "default_dim")]
+        dim: f32,
+    },
+    Cover {
+        #[serde(default = "default_zoom")]
+        zoom: f32,
+        #[serde(default = "default_dim")]
+        dim: f32,
+    },
+    Color {
+        #[serde(default = "default_rgba")]
+        rgba: [f32; 4],
+    },
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self::Frost { dim: 0.45 }
+    }
+}
+
+impl Background {
+    pub fn dim(&self) -> f32 {
+        match self {
+            Self::Frost { dim } | Self::Cover { dim, .. } => *dim,
+            Self::Color { .. } => 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layer {
+    /// How much of the camera offset this layer follows: 0 static, 1 with the
+    /// lyrics, negative opposite.
+    pub parallax: f32,
+    pub elements: Vec<Element>,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            parallax: 0.0,
+            elements: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Element {
+    Text(TextElement),
+    Tokens(TokensElement),
+    Image(ImageElement),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextElement {
+    pub bind: Bind,
+    pub anchor: Anchor,
+    pub font: FontSpec,
+    pub enter: Motion,
+    pub exit: Motion,
+}
+
+impl Default for TextElement {
+    fn default() -> Self {
+        Self {
+            bind: Bind::Line,
+            anchor: Anchor::default(),
+            font: FontSpec::default(),
+            enter: Motion::None,
+            exit: Motion::None,
+        }
+    }
+}
+
+impl TextElement {
+    fn sanitize(&mut self) {
+        self.anchor.sanitize();
+        self.font.sanitize();
+        self.enter.sanitize();
+        self.exit.sanitize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokensElement {
+    pub bind: Bind,
+    pub anchor: Anchor,
+    pub font: FontSpec,
+    pub layout: TokenLayout,
+    pub style: TokenStyle,
+    pub rise: Motion,
+}
+
+impl Default for TokensElement {
+    fn default() -> Self {
+        Self {
+            bind: Bind::LineTokens,
+            anchor: Anchor::default(),
+            font: FontSpec {
+                size: 34.0,
+                weight: 500,
+                color: ColorSpec::Accent,
+            },
+            layout: TokenLayout::default(),
+            style: TokenStyle::default(),
+            rise: Motion::None,
+        }
+    }
+}
+
+impl TokensElement {
+    fn sanitize(&mut self) {
+        self.anchor.sanitize();
+        self.font.sanitize();
+        self.style.past = clamp(self.style.past, 0.0, 1.0, 1.0);
+        self.style.active = clamp(self.style.active, 0.0, 1.0, 1.0);
+        self.style.future = clamp(self.style.future, 0.0, 1.0, 0.35);
+        self.layout.gap = clamp(self.layout.gap, 0.0, 40.0, 2.0);
+        self.layout.max_width = clamp(self.layout.max_width, 0.1, 1.0, 0.78);
+        self.rise.sanitize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageElement {
+    pub source: String,
+    pub anchor: Anchor,
+    pub opacity: f32,
+}
+
+impl Default for ImageElement {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            anchor: Anchor::default(),
+            opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Anchor {
+    pub h: Horizontal,
+    pub v: Vertical,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Default for Anchor {
+    fn default() -> Self {
+        Self {
+            h: Horizontal::Center,
+            v: Vertical::Center,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
+}
+
+impl Anchor {
+    fn sanitize(&mut self) {
+        self.dx = clamp(self.dx, -4_000.0, 4_000.0, 0.0);
+        self.dy = clamp(self.dy, -4_000.0, 4_000.0, 0.0);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Horizontal {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vertical {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontSpec {
+    pub size: f32,
+    /// CSS-style weight: 100 to 900.
+    pub weight: u16,
+    pub color: ColorSpec,
+}
+
+impl Default for FontSpec {
+    fn default() -> Self {
+        Self {
+            size: 34.0,
+            weight: 500,
+            color: ColorSpec::Text,
+        }
+    }
+}
+
+impl FontSpec {
+    fn sanitize(&mut self) {
+        self.size = clamp(self.size, MIN_FONT_SIZE, MAX_FONT_SIZE, 34.0);
+        self.weight = self.weight.clamp(100, 900);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSpec {
+    Accent,
+    #[default]
+    Text,
+    Muted,
+    Rgba([f32; 4]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenLayout {
+    pub gap: f32,
+    /// Fraction of the stage width a row may use before wrapping.
+    pub max_width: f32,
+    pub wrap: bool,
+}
+
+impl Default for TokenLayout {
+    fn default() -> Self {
+        Self {
+            gap: 2.0,
+            max_width: 0.78,
+            wrap: true,
+        }
+    }
+}
+
+/// Alpha applied to tokens before, during and after the sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenStyle {
+    pub past: f32,
+    pub active: f32,
+    pub future: f32,
+}
+
+impl Default for TokenStyle {
+    fn default() -> Self {
+        Self {
+            past: 1.0,
+            active: 1.0,
+            future: 0.35,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    None,
+    Spring {
+        #[serde(default = "default_stiffness")]
+        stiffness: f32,
+        #[serde(default = "default_damping")]
+        damping: f32,
+        #[serde(default = "default_mass")]
+        mass: f32,
+        #[serde(default)]
+        from: Property,
+    },
+    Tween {
+        #[serde(default)]
+        ms: u32,
+        #[serde(default)]
+        ease: Ease,
+        #[serde(default)]
+        to: Property,
+    },
+}
+
+impl Motion {
+    pub fn spring_config(&self) -> Option<super::spring::Spring> {
+        match self {
+            Self::Spring {
+                stiffness,
+                damping,
+                mass,
+                ..
+            } => Some(super::spring::Spring::new(*stiffness, *damping, *mass)),
+            _ => None,
+        }
+    }
+
+    pub fn tween_config(&self) -> Option<super::spring::Tween> {
+        match self {
+            Self::Tween { ms, ease, .. } => Some(super::spring::Tween::new(
+                std::time::Duration::from_millis(u64::from(*ms)),
+                *ease,
+            )),
+            _ => None,
+        }
+    }
+
+    fn sanitize(&mut self) {
+        match self {
+            Self::Spring {
+                stiffness,
+                damping,
+                mass,
+                from,
+            } => {
+                *stiffness = clamp(*stiffness, 0.1, 2_000.0, 180.0);
+                *damping = clamp(*damping, 0.0, 400.0, 18.0);
+                *mass = clamp(*mass, 0.05, 20.0, 1.0);
+                from.opacity = clamp(from.opacity, 0.0, 1.0, 1.0);
+            }
+            Self::Tween { ms, to, .. } => {
+                *ms = (*ms).min(10_000);
+                to.opacity = clamp(to.opacity, 0.0, 1.0, 1.0);
+            }
+            Self::None => {}
+        }
+    }
+}
+
+const fn default_dim() -> f32 {
+    0.45
+}
+
+const fn default_zoom() -> f32 {
+    1.0
+}
+
+const fn default_rgba() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+const fn default_stiffness() -> f32 {
+    180.0
+}
+
+const fn default_damping() -> f32 {
+    18.0
+}
+
+const fn default_mass() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bind {
+    #[default]
+    Line,
+    Translation,
+    LineTokens,
+    Token {
+        index: usize,
+    },
+    LineProgress,
+    TokenProgress,
+    TokenIndex,
+    Accent,
+}
+
+fn clamp(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_scene_round_trips_through_json() {
+        let scene = Scene::default();
+        let json = serde_json::to_string(&scene).unwrap();
+        let parsed: Scene = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed, scene);
+        assert_eq!(parsed.layers.len(), 4);
+        assert!(parsed.tokens_element().is_some());
+    }
+
+    #[test]
+    fn an_empty_object_is_the_default_scene() {
+        let parsed: Scene = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(parsed, Scene::default());
+    }
+
+    #[test]
+    fn unknown_kinds_are_rejected_instead_of_silently_ignored() {
+        let result =
+            serde_json::from_str::<Scene>(r#"{"layers":[{"elements":[{"kind":"particles"}]}]}"#);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        let scene = Scene {
+            line_advance: 9_000.0,
+            layers: vec![Layer {
+                parallax: -9.0,
+                elements: vec![Element::Tokens(TokensElement {
+                    font: FontSpec {
+                        size: 900.0,
+                        weight: 4_000,
+                        ..FontSpec::default()
+                    },
+                    style: TokenStyle {
+                        future: -1.0,
+                        ..TokenStyle::default()
+                    },
+                    ..TokensElement::default()
+                })],
+            }],
+            ..Scene::default()
+        }
+        .sanitized();
+
+        assert_eq!(scene.line_advance, MAX_LINE_ADVANCE);
+        assert_eq!(scene.layers[0].parallax, -MAX_PARALLAX);
+
+        let Element::Tokens(tokens) = &scene.layers[0].elements[0] else {
+            panic!("expected tokens");
+        };
+        assert_eq!(tokens.font.size, MAX_FONT_SIZE);
+        assert_eq!(tokens.font.weight, 900);
+        assert_eq!(tokens.style.future, 0.0);
+    }
+
+    #[test]
+    fn a_non_finite_value_takes_the_default() {
+        let scene = Scene {
+            line_advance: f32::NAN,
+            ..Scene::default()
+        }
+        .sanitized();
+
+        assert_eq!(scene.line_advance, 120.0);
+    }
+
+    #[test]
+    fn motion_exposes_its_runtime_configuration() {
+        let spring = Motion::Spring {
+            stiffness: 200.0,
+            damping: 20.0,
+            mass: 1.0,
+            from: Property::REST,
+        };
+        assert_eq!(spring.spring_config().unwrap().stiffness, 200.0);
+
+        let tween = Motion::Tween {
+            ms: 250,
+            ease: Ease::Linear,
+            to: Property::REST,
+        };
+        assert_eq!(
+            tween.tween_config().unwrap().duration,
+            std::time::Duration::from_millis(250)
+        );
+    }
+}

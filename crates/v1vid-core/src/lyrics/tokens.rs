@@ -35,10 +35,7 @@ impl LyricLine {
     /// display width.
     pub fn tokens(&self) -> Vec<LyricToken> {
         let start = self.start_ms;
-        let end = self
-            .end_ms
-            .unwrap_or(start.saturating_add(LAST_LINE_TAIL_MS))
-            .max(start);
+        let end = self.effective_end(None);
 
         if self.words.is_empty() {
             return distribute(split_pieces(&self.text), start, end);
@@ -85,6 +82,17 @@ impl LyricLine {
 
         normalize(&mut tokens, start, end);
         tokens
+    }
+}
+
+impl LyricLine {
+    /// The line's end, using the next line's start or a fixed tail when the
+    /// file gives none. The last line of a file still gets a visible window.
+    pub fn effective_end(&self, next_start: Option<i64>) -> i64 {
+        self.end_ms
+            .or(next_start)
+            .unwrap_or_else(|| self.start_ms.saturating_add(LAST_LINE_TAIL_MS))
+            .max(self.start_ms)
     }
 }
 

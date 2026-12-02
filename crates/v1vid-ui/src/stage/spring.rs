@@ -8,6 +8,8 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 /// Integration step. A fixed step keeps a spring's trajectory independent of
 /// the display rate, which the tests pin down.
 const SUBSTEP: Duration = Duration::from_nanos(4_166_667);
@@ -26,7 +28,8 @@ const SETTLE_FRAMES: u8 = 3;
 ///
 /// Font size is deliberately absent: it is part of the text cache key, so
 /// changing it re-shapes the paragraph. Fades and offsets do not.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Property {
     pub dy: f32,
     pub opacity: f32,
@@ -169,9 +172,11 @@ impl Default for SpringState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum Ease {
     Linear,
+    #[default]
     OutCubic,
     InOutCubic,
 }
