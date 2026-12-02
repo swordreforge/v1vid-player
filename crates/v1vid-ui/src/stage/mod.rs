@@ -61,7 +61,10 @@ pub struct StageState {
     anchor: Option<(i64, Instant)>,
     position_ms: i64,
     last_frame: Option<Instant>,
-    /// Playback time the effect elements animate with. Paused stages hold it.
+    /// Playback time the effect elements animate with. Paused stages hold it,
+    /// and a lyrics re-sync does not restart it: the UI asks again every poll
+    /// while a track has no lyrics, which would turn a shader into a short
+    /// loop.
     clock: Duration,
 }
 
@@ -465,7 +468,6 @@ impl StageState {
         self.anchor = None;
         self.position_ms = 0;
         self.last_frame = None;
-        self.clock = Duration::ZERO;
         self.last_position = None;
         self.current_line = None;
         self.current_token = None;
@@ -742,5 +744,21 @@ mod tests {
         play(&mut stage, start + Duration::from_millis(100), 1_100, 2_200);
 
         assert_eq!(stage.current_token, Some(1));
+    }
+
+    #[test]
+    fn a_lyrics_resync_does_not_restart_the_effect_clock() {
+        let mut stage = state();
+        let start = Instant::now();
+        stage.advance(start, 0, true);
+        stage.advance(start + Duration::from_millis(300), 300, true);
+
+        let elapsed = stage.clock();
+        assert!(elapsed >= 0.25, "{elapsed}");
+
+        // A track without lyrics is asked again on every poll, and each answer
+        // re-syncs the stage; the shader clock has to survive that.
+        stage.sync(None);
+        assert_eq!(stage.clock(), elapsed);
     }
 }
