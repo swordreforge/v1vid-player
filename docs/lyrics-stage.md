@@ -358,10 +358,15 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 `crates/v1vid-ui/tests/shaders/` 有 26 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
 或 `expect: fail`；`tests/shadertoy_compat.rs` 逐个跑真实的包装层，结果不符合标注就失败。
 
-- 当前 **24 / 26 通过**。额外的真实样本（一个 40 次循环的景深 shader）也通过，合计 25 / 27（93%）。
-- 已知失败只有两类，都是 naga 的 GLSL 前端限制：
-  - `sampler2D` 作为函数参数：`vec4 f(sampler2D t, vec2 uv)`。
-  - `sampler2D` 作为局部变量：`sampler2D s = iChannel0;`。
+- 当前 **26 / 26 通过**；额外的真实样本（一个 40 次循环的景深 shader）也通过。
+- 之前失败的两类写法由 `stage/glsl_fix.rs` 处理，不再依赖 naga：
+  - `sampler2D` 局部变量：解析后把初始化表达式复制传播到使用点。
+  - `sampler2D` 函数参数：按调用点特化成独立函数（参数被实参替换，特化体放在原函数的位置，
+    因为 naga 要求先声明后调用），原函数在没有未处理调用时移除。
+  - 源码解析失败、或遇到无法安全改写的写法时，原样返回，仍由 naga 报错；重写不会让原本能用的
+    shader 变坏。
+- 代价：新增 `glsl-lang` 依赖（BSD-3-Clause，见 `THIRD_PARTY_NOTICES.md`），每个 shader 多一次
+  解析和打印。
 - 检查自己的 shader：
 
   ```bash
@@ -566,6 +571,7 @@ if state.view == View::Stage
 | 补齐 `text` / `image` / 逐行颜色 | `865325e` | UI 125 + 3 个集成测试 |
 | 内置 `effect` / `orb` | `3494f96` | UI 126 + 4 个集成测试 |
 | Shadertoy 背景 + 通道 + 兼容性语料 | `83246e7`、`101721c` | 24 / 26 语料通过 |
+| sampler AST 重写 | 本轮 | 26 / 26 语料通过 |
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
