@@ -25,7 +25,7 @@ impl App {
         let background_parallax = scene.layers.first().map_or(0.15, |layer| layer.parallax);
 
         let backdrop = canvas(crate::stage::render::BackdropProgram {
-            handle: self.frost.clone(),
+            handle: self.frost_handle(),
             offset: camera * background_parallax,
             background: self.background(),
             dim: scene.background.dim(),

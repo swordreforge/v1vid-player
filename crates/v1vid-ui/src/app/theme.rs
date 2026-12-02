@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use iced::theme::Palette;
+use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{container, stack};
 use iced::{Background, Color, Element, Length, Task, Theme};
 
@@ -91,17 +92,25 @@ impl App {
         self.palette.unwrap_or_else(|| self.idle_palette())
     }
 
+    /// The frost image every page draws, or `None` when the frost is off.
+    ///
+    /// Every page reads the cover through here, so the settings toggle cannot
+    /// disagree with what is on screen.
+    pub(super) fn frost_handle(&self) -> Option<ImageHandle> {
+        if self.frost_enabled {
+            self.frost.clone()
+        } else {
+            None
+        }
+    }
+
     /// The softened current cover, stretched over the window.
     ///
     /// Returns `None` while nothing plays or when the frost is switched off, in
     /// which case the page keeps the plain tinted background and the wallpaper
     /// shows through it.
     pub(super) fn frost_layer(&self) -> Option<Element<'_, Message>> {
-        if !self.frost_enabled {
-            return None;
-        }
-
-        let handle = self.frost.clone()?;
+        let handle = self.frost_handle()?;
 
         // The artwork has to read as texture, not as a picture: a cover that is
         // too present makes the lyric text unreadable, so it sits under a scrim
