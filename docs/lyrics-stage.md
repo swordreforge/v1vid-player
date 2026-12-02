@@ -423,6 +423,7 @@ if state.view == View::Stage
 | M3 静态页面 | `0ff770c` | UI 88 通过 |
 | M4 演出动画 | `bd734df`、`82a480c` | UI 98 通过 |
 | M5 场景文件 | `04dfb8b` | UI 106 通过 |
+| 无头快照测试 | `d9891ba` | UI 106 + 1 个集成测试 |
 | M6 | — | 未开始（不排期） |
 
 M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
@@ -452,7 +453,22 @@ M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显�
 - 工具栏在 980 px 以上现在最多有 6 个 tab（加了「演出」），窄窗口是否会挤掉状态文字，
   需要在实际窗口里确认。
 
-## 14. 决策记录
+## 14. 无头测试
+
+`crates/v1vid-ui/tests/stage_headless.rs` 用 `iced_test`（仅 dev-dependency）跑无头
+widget 模拟，不需要 Wayland、X11 或合成器：
+
+- 测试构建和页面相同的 canvas 树（`BackdropProgram` + `StageProgram`），给定歌词与
+  位置，调用 `Simulator::snapshot`，由软件渲染出 RGBA。
+- 快照写到 `/tmp/v1vid-stage-<pid>/`，测试会打印路径，随时可以打开检查。
+- 断言保持粗粒度：两个位置生成的像素必须不同，且进入歌词后强调色像素显著增加。
+  不做逐像素黄金图——canvas 文字不在 widget 树里，字体 shaping 也随机器变化。
+
+覆盖不到的部分：整窗布局（tab 是否挤掉状态文字）、exwlshell 的 layer surface、
+真实帧率。这些仍需要在有合成器的环境里跑一次，或用 headless sway/weston + grim
+做手动烟测。
+
+## 15. 决策记录
 
 - **场景 DSL，而非通用 UI DSL**：`Element<'a, Message>` 绑定单一消息类型，widget
   不可序列化；通用布局 DSL 会退化成第二套 UI 框架。v1 场景只需要三类节点。
