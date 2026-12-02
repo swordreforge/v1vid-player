@@ -219,6 +219,7 @@ impl Default for App {
             stage_editor_error: None,
             stage_scene: scene_path,
             stage_scenes: Vec::new(),
+            stage_shader_issues: None,
             loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
@@ -319,6 +320,9 @@ pub struct App {
     stage_scene: Option<std::path::PathBuf>,
     /// `.json` files under `scenes/`, refreshed when the picker opens.
     stage_scenes: Vec<std::path::PathBuf>,
+    /// Result of the last shader check on the current scene. `None` before the
+    /// button is pressed, `Some([])` when every pass compiles.
+    stage_shader_issues: Option<Vec<crate::stage::ShaderIssue>>,
     /// Smoothed output peak, 0..1, for the stage's effect elements.
     loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.

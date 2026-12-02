@@ -230,15 +230,64 @@ pub fn load(source: &Path) -> Result<BackgroundShader, String> {
 /// Drops directives that only make sense in a standalone GLSL file. Shadertoy
 /// sources have no `#version`, but files copied from elsewhere often do, and a
 /// second one cannot follow ours. `precision` lines are GLSL ES only.
+///
+/// The lines are emptied rather than removed: naga reports positions against
+/// the wrapped source, and keeping the line count is what lets those positions
+/// be translated back to the user's file.
 fn sanitize_source(source: &str) -> String {
-    source
-        .lines()
-        .filter(|line| {
+    let mut cleaned = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let directive = {
             let trimmed = line.trim_start();
-            !trimmed.starts_with("#version") && !trimmed.starts_with("precision ")
+            trimmed.starts_with("#version") || trimmed.starts_with("precision ")
+        };
+        if !directive {
+            cleaned.push_str(line);
+        } else if line.ends_with('\n') {
+            // Preserve CRLF without keeping the directive itself.
+            if line.ends_with("\r\n") {
+                cleaned.push('\r');
+            }
+            cleaned.push('\n');
+        }
+    }
+    cleaned
+}
+
+/// Turns naga's byte spans into `line:column` positions in the user's file.
+///
+/// Only spans inside the user's source are translated: a span in the wrapper
+/// (a missing `mainImage`, for instance) has no line in the file to point at.
+/// After a sampler rewrite the text naga sees is printed from the AST, so its
+/// lines have drifted; those errors keep their description but lose the
+/// position rather than pointing at the wrong line.
+fn describe_parse_errors(
+    errors: &naga::front::glsl::ParseErrors,
+    wrapped: &str,
+    rewritten: bool,
+) -> String {
+    let header_lines = HEADER.matches('\n').count() as u32;
+    let source_start = HEADER.len();
+    let source_end = wrapped.len() - FOOTER.len();
+
+    errors
+        .errors
+        .iter()
+        .map(|error| {
+            let kind = error.kind.to_string();
+            let location = error.meta.location(wrapped);
+            if rewritten || !(source_start..source_end).contains(&(location.offset as usize)) {
+                return kind;
+            }
+
+            format!(
+                "line {}:{}: {kind}",
+                location.line_number - header_lines,
+                location.line_position
+            )
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("; ")
 }
 
 /// Wraps a Shadertoy source and transpiles it to WGSL.
@@ -246,8 +295,13 @@ pub fn compile(source: &str) -> Result<String, String> {
     let source = sanitize_source(source);
     // Naga cannot parse sampler2D parameters or locals; rewrite those away
     // first. A source the rewriter does not understand is passed through
-    // unchanged, so the error still comes from naga.
-    let source = super::glsl_fix::rewrite(&source).unwrap_or(source);
+    // unchanged, so the error still comes from naga. A rewritten source is
+    // printed afresh, so its line numbers no longer match the file and errors
+    // from it are reported without a position.
+    let (source, rewritten) = match super::glsl_fix::rewrite(&source) {
+        Some(rewritten) => (rewritten, true),
+        None => (source, false),
+    };
     let wrapped = format!("{HEADER}{source}{FOOTER}");
 
     let mut frontend = naga::front::glsl::Frontend::default();
@@ -259,14 +313,19 @@ pub fn compile(source: &str) -> Result<String, String> {
             },
             &wrapped,
         )
-        .map_err(|error| format!("GLSL: {error:?}"))?;
+        .map_err(|errors| {
+            format!(
+                "GLSL: {}",
+                describe_parse_errors(&errors, &wrapped, rewritten)
+            )
+        })?;
 
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
-    .map_err(|error| format!("GLSL: {error:?}"))?;
+    .map_err(|error| format!("GLSL: {error}"))?;
 
     let fragment =
         naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
@@ -1118,6 +1177,34 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let error = compile("void mainImage(out vec4 c, in vec2 p) { c = ; }").unwrap_err();
 
         assert!(error.contains("GLSL"), "{error}");
+    }
+
+    #[test]
+    fn a_parse_error_reports_a_line_in_the_file() {
+        let error =
+            compile("void mainImage(out vec4 o, vec2 F) {\n    o = vec4(nope);\n}\n").unwrap_err();
+
+        assert!(error.contains("line 2:"), "{error}");
+        assert!(error.contains("nope"), "{error}");
+    }
+
+    #[test]
+    fn a_stripped_version_line_does_not_shift_the_line() {
+        // The directive is blanked, not removed, so the error stays on line 3.
+        let error = compile(
+            "#version 300 es\nvoid mainImage(out vec4 o, vec2 F) {\n    o = vec4(nope);\n}\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 3:"), "{error}");
+    }
+
+    #[test]
+    fn a_span_in_the_wrapper_has_no_line() {
+        // `mainImage` is missing, so the error points at the generated footer.
+        let error = compile("float unused = 1.0;\n").unwrap_err();
+
+        assert!(!error.contains("line "), "{error}");
     }
 
     #[test]

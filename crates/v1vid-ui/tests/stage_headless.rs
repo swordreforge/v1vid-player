@@ -654,3 +654,80 @@ fn a_scene_shader_is_compiled_from_its_file() {
     );
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn the_shader_check_lists_every_broken_pass() {
+    let directory = std::env::temp_dir().join(format!("v1vid-check-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let image = directory.join("image.glsl");
+    let buffer = directory.join("buffer.glsl");
+    std::fs::write(
+        &image,
+        "void mainImage(out vec4 o, vec2 F) { o = vec4(F, 0.0, 1.0); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &buffer,
+        "void mainImage(out vec4 o, vec2 F) {\n    o = vec4(nope);\n}\n",
+    )
+    .unwrap();
+
+    let scene = Scene {
+        background: Background::Shader {
+            source: image.to_string_lossy().into_owned(),
+            channels: Vec::new(),
+            buffers: v1vid_ui::stage::scene::ShaderBuffers {
+                a: Some(v1vid_ui::stage::scene::ShaderBuffer::Source(
+                    buffer.to_string_lossy().into_owned(),
+                )),
+                b: Some(v1vid_ui::stage::scene::ShaderBuffer::Source(
+                    directory
+                        .join("missing.glsl")
+                        .to_string_lossy()
+                        .into_owned(),
+                )),
+                ..Default::default()
+            },
+        },
+        ..Scene::default()
+    };
+
+    let issues = v1vid_ui::stage::check_background(&scene);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[0].pass, "buffer a");
+    assert!(issues[0].message.contains("line 2"), "{:?}", issues[0]);
+    assert_eq!(issues[1].pass, "buffer b");
+    assert_eq!(
+        issues[1].path.file_name().unwrap(),
+        std::ffi::OsStr::new("missing.glsl")
+    );
+    assert!(
+        issues[1].message.contains("No such file"),
+        "{:?}",
+        issues[1]
+    );
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn the_shader_check_is_empty_when_every_pass_compiles() {
+    let path = std::env::temp_dir().join(format!("v1vid-check-ok-{}.glsl", std::process::id()));
+    std::fs::write(
+        &path,
+        "void mainImage(out vec4 o, vec2 F) { o = vec4(F / iResolution.xy, 0.0, 1.0); }\n",
+    )
+    .unwrap();
+
+    let scene = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: Vec::new(),
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    assert!(v1vid_ui::stage::check_background(&scene).is_empty());
+    std::fs::remove_file(&path).unwrap();
+}

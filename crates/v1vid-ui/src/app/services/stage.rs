@@ -44,7 +44,12 @@ impl App {
                 }
             }
             StageMessage::ScenesRefresh => self.refresh_stage_scenes(),
+            StageMessage::CheckShaders => self.check_stage_shaders(),
         }
+    }
+
+    fn check_stage_shaders(&mut self) {
+        self.stage_shader_issues = Some(crate::stage::check_background(self.stage.scene()));
     }
 
     fn toggle_stage_editor(&mut self) {
@@ -80,6 +85,9 @@ impl App {
     /// layers and backdrop are still usable without it.
     fn apply_stage_scene(&mut self, path: &Path) {
         let path = Scene::resolve_path(path);
+        // The report describes the scene that was checked, not the one about
+        // to be loaded.
+        self.stage_shader_issues = None;
         let scene = match Scene::load(&path) {
             Ok(scene) => scene,
             Err(error) => {

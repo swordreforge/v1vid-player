@@ -297,6 +297,13 @@ impl App {
         let accent = self.accent();
         let muted = self.muted();
 
+        // Only a shader background has passes to check; a colour or cover
+        // scene would make the button a no-op.
+        let shader_passes = match &self.stage.scene().background {
+            Background::Shader { buffers, .. } => Some(1 + buffers.iter().iter().flatten().count()),
+            _ => None,
+        };
+
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
                 text("演出场景")
@@ -391,6 +398,14 @@ impl App {
                 .padding(6)
                 .style(crate::glass::glass(accent, muted, 6.0)),
                 button(
+                    text("校验着色器")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                )
+                .on_press(Message::Stage(StageMessage::CheckShaders))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
                     text("关闭")
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
@@ -402,6 +417,32 @@ impl App {
             .spacing(6)
             .into(),
         );
+
+        if let (Some(passes), Some(issues)) = (shader_passes, &self.stage_shader_issues) {
+            if issues.is_empty() {
+                rows.push(
+                    text(format!("{passes} 个 pass 全部通过"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(Color::from_rgb(0.55, 0.82, 0.55))
+                        .into(),
+                );
+            } else {
+                for issue in issues {
+                    let file = issue.path.file_name().map_or_else(
+                        || issue.path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    rows.push(
+                        text(format!("{} · {file}: {}", issue.pass, issue.message))
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(Color::from_rgb(0.95, 0.55, 0.45))
+                            .into(),
+                    );
+                }
+            }
+        }
 
         rows.push(
             text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。场景放在 ~/.local/share/v1vid/scenes/。")

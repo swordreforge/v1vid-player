@@ -92,6 +92,8 @@ pub enum StageMessage {
     SceneReload,
     /// Re-read `scenes/` for the picker.
     ScenesRefresh,
+    /// Compile every pass of the current scene and report what failed.
+    CheckShaders,
 }
 
 #[derive(Debug, Clone)]

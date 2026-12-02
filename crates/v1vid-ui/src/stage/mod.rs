@@ -118,6 +118,56 @@ pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, Str
     Ok(Some(BackgroundShader::new(image).with_buffers(compiled)))
 }
 
+/// One reason a scene's shader background will not draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderIssue {
+    /// `image` or `buffer a` … `buffer d`.
+    pub pass: &'static str,
+    /// Resolved file, so the picker can say which one to edit.
+    pub path: std::path::PathBuf,
+    pub message: String,
+}
+
+const BUFFER_NAMES: [&str; 4] = ["buffer a", "buffer b", "buffer c", "buffer d"];
+
+/// Compiles every pass of a scene and reports all failures, not just the
+/// first one. `compile_background` stops at the first error because it only
+/// needs to know whether the background can draw; this is for the check
+/// button, where seeing every broken file at once is the point.
+pub fn check_background(scene: &Scene) -> Vec<ShaderIssue> {
+    let Background::Shader {
+        source, buffers, ..
+    } = &scene.background
+    else {
+        return Vec::new();
+    };
+
+    let mut issues = Vec::new();
+    check_pass("image", source, &mut issues);
+    for (slot, buffer) in buffers.iter().iter().enumerate() {
+        let Some(buffer) = buffer else { continue };
+        check_pass(BUFFER_NAMES[slot], buffer.source(), &mut issues);
+    }
+    issues
+}
+
+fn check_pass(pass: &'static str, source: &str, issues: &mut Vec<ShaderIssue>) {
+    let path = Scene::resolve_path(Path::new(source));
+    let message = match std::fs::read_to_string(&path) {
+        Ok(text) => match shader::compile(&text) {
+            Ok(_) => return,
+            Err(error) => error,
+        },
+        Err(error) => error.to_string(),
+    };
+
+    issues.push(ShaderIssue {
+        pass,
+        path,
+        message,
+    });
+}
+
 impl Default for StageState {
     fn default() -> Self {
         Self::with_scene(Scene::default())
