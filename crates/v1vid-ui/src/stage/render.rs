@@ -11,8 +11,8 @@ use iced::{Color, Font, Point, Rectangle, Size};
 use v1vid_core::lyrics::LyricToken;
 
 use super::scene::{
-    Anchor, Background, Bind, ColorSpec, Horizontal, TextElement, TokenStyle, TokensElement,
-    Vertical,
+    Anchor, Background, Bind, ColorSpec, EffectElement, Horizontal, TextElement, TokenStyle,
+    TokensElement, Vertical,
 };
 use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
@@ -366,6 +366,142 @@ impl<Message> canvas::Program<Message> for ImageProgram<'_> {
 
         vec![frame.into_geometry()]
     }
+}
+
+/// A generated `effect` element. v1 draws the `orb` preset: a petalled
+/// silhouette, a layered outline that reads as a glow, an inner disc and a
+/// tick ring, all rotated and pulsed by the playback clock. Pure vector
+/// drawing, so it needs no shader and no asset.
+pub struct EffectProgram<'a> {
+    pub element: &'a EffectElement,
+    /// Playback seconds; paused stages hold it.
+    pub clock: f32,
+    pub parallax: f32,
+    pub camera: f32,
+    pub accent: Color,
+    pub muted: Color,
+    pub text: Color,
+}
+
+impl<Message> canvas::Program<Message> for EffectProgram<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let element = self.element;
+        let radius = element.radius;
+        let size = radius * 2.0;
+        let (x, y) = block_origin(bounds, element.anchor, size, size);
+        let color = resolve(&element.color, self.accent, self.muted, self.text);
+        let opacity = element.opacity;
+
+        let turn = std::f32::consts::TAU;
+        let angle = self.clock * turn * element.spin + element.phase;
+        let pulse = 1.0 + element.pulse * (self.clock * turn * element.pulse_hz).sin();
+
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(
+                x + radius,
+                y + radius + self.camera * self.parallax,
+            ));
+            frame.rotate(angle);
+            frame.scale(pulse);
+
+            let silhouette = orb_path(radius, element.petals, element.petal_depth);
+            frame.fill(
+                &silhouette,
+                Color {
+                    a: 0.30 * opacity,
+                    ..color
+                },
+            );
+
+            // Layered strokes: widest and faintest first, so the edge reads as
+            // a glow without an offscreen blur.
+            let layers = 6;
+            for layer in 0..layers {
+                let t = layer as f32 / (layers - 1) as f32;
+                let width = 2.0 + 26.0 * (1.0 - t);
+                let alpha = opacity * element.glow * 0.10 * (1.0 - t * 0.7);
+                frame.stroke(
+                    &silhouette,
+                    canvas::Stroke::default()
+                        .with_color(Color { a: alpha, ..color })
+                        .with_width(width),
+                );
+            }
+
+            let disc = radius * 0.40;
+            frame.fill(
+                &canvas::Path::circle(Point::ORIGIN, disc),
+                Color {
+                    a: 0.35 * opacity,
+                    ..color
+                },
+            );
+            frame.stroke(
+                &canvas::Path::circle(Point::ORIGIN, disc),
+                canvas::Stroke::default()
+                    .with_color(Color {
+                        a: 0.55 * opacity,
+                        ..color
+                    })
+                    .with_width(2.0),
+            );
+
+            if element.ticks > 0 {
+                let inner = radius * 0.44;
+                let outer = inner + element.tick_length;
+                let step = std::f32::consts::TAU / element.ticks as f32;
+                let ticks = canvas::Path::new(|builder| {
+                    for index in 0..element.ticks {
+                        let (sin, cos) = (index as f32 * step).sin_cos();
+                        builder.move_to(Point::new(inner * cos, inner * sin));
+                        builder.line_to(Point::new(outer * cos, outer * sin));
+                    }
+                });
+                frame.stroke(
+                    &ticks,
+                    canvas::Stroke::default()
+                        .with_color(Color {
+                            a: 0.6 * opacity,
+                            ..color
+                        })
+                        .with_width(1.5),
+                );
+            }
+        });
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The petalled silhouette: a circle whose radius dips between petals, with a
+/// second harmonic so it does not look mechanically symmetric.
+fn orb_path(radius: f32, petals: u32, depth: f32) -> canvas::Path {
+    canvas::Path::new(|builder| {
+        const STEPS: usize = 240;
+        let petals = petals.max(3) as f32;
+        for index in 0..STEPS {
+            let angle = index as f32 / STEPS as f32 * std::f32::consts::TAU;
+            let ripple = depth * (petals * angle).cos() + depth * 0.25 * (2.3 * angle + 1.7).cos();
+            let r = radius * (1.0 + ripple);
+            let point = Point::new(r * angle.cos(), r * angle.sin());
+            if index == 0 {
+                builder.move_to(point);
+            } else {
+                builder.line_to(point);
+            }
+        }
+        builder.close();
+    })
 }
 
 /// The text a `Text` element shows. Loading rejects every other binding.

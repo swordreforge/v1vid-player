@@ -136,6 +136,7 @@ impl Scene {
                     Element::Image(image) => {
                         image.opacity = clamp(image.opacity, 0.0, 1.0, 1.0);
                     }
+                    Element::Effect(effect) => effect.sanitize(),
                 }
             }
         }
@@ -217,6 +218,7 @@ pub enum Element {
     Text(TextElement),
     Tokens(TokensElement),
     Image(ImageElement),
+    Effect(EffectElement),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -314,6 +316,88 @@ impl TokensElement {
         self.exit.sanitize();
         self.rise.sanitize();
     }
+}
+
+/// A generated shape drawn by the runtime. v1 has one preset, `orb`: a
+/// petalled silhouette with a tick ring that spins and pulses. Everything is
+/// vector drawing, so it needs no shader and no image asset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EffectElement {
+    pub preset: EffectPreset,
+    pub anchor: Anchor,
+    /// Base radius in pixels.
+    pub radius: f32,
+    pub opacity: f32,
+    pub color: ColorSpec,
+    /// Number of petals on the silhouette.
+    pub petals: u32,
+    /// How far the petals reach, as a fraction of the radius.
+    pub petal_depth: f32,
+    /// Ticks in the inner ring; zero hides it.
+    pub ticks: u32,
+    /// Tick length in pixels.
+    pub tick_length: f32,
+    /// Turns per second; negative spins the other way.
+    pub spin: f32,
+    /// Pulsing scale, as a fraction of the radius.
+    pub pulse: f32,
+    /// Pulses per second.
+    pub pulse_hz: f32,
+    /// Strength of the layered outline used as a glow.
+    pub glow: f32,
+    /// Initial rotation in radians.
+    pub phase: f32,
+}
+
+impl Default for EffectElement {
+    fn default() -> Self {
+        Self {
+            preset: EffectPreset::Orb,
+            anchor: Anchor::default(),
+            radius: 220.0,
+            opacity: 0.8,
+            color: ColorSpec::Accent,
+            petals: 7,
+            petal_depth: 0.32,
+            ticks: 48,
+            tick_length: 26.0,
+            spin: 0.12,
+            pulse: 0.04,
+            pulse_hz: 0.25,
+            glow: 0.8,
+            phase: 0.0,
+        }
+    }
+}
+
+impl EffectElement {
+    fn sanitize(&mut self) {
+        self.anchor.sanitize();
+        self.radius = clamp(self.radius, 8.0, 2_000.0, 220.0);
+        self.opacity = clamp(self.opacity, 0.0, 1.0, 0.8);
+        self.petals = self.petals.clamp(3, 24);
+        self.petal_depth = clamp(self.petal_depth, 0.0, 0.6, 0.32);
+        self.ticks = self.ticks.min(180);
+        self.tick_length = clamp(self.tick_length, 0.0, 200.0, 26.0);
+        self.spin = clamp(self.spin, -2.0, 2.0, 0.12);
+        self.pulse = clamp(self.pulse, 0.0, 0.3, 0.04);
+        self.pulse_hz = clamp(self.pulse_hz, 0.0, 2.0, 0.25);
+        self.glow = clamp(self.glow, 0.0, 1.0, 0.8);
+        self.phase = clamp(
+            self.phase,
+            -std::f32::consts::TAU,
+            std::f32::consts::TAU,
+            0.0,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectPreset {
+    #[default]
+    Orb,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -704,6 +788,26 @@ mod tests {
 
             assert!(scene.validate().is_ok(), "{bind:?} should be accepted");
         }
+    }
+
+    #[test]
+    fn an_effect_element_has_defaults_and_clamps() {
+        let parsed: Scene = serde_json::from_str(
+            r#"{"layers":[{"elements":[{"kind":"effect","radius":99999,"petals":1,"ticks":9999}]}]}"#,
+        )
+        .unwrap();
+        let scene = parsed.sanitized();
+
+        match &scene.layers[0].elements[0] {
+            Element::Effect(effect) => {
+                assert_eq!(effect.radius, 2_000.0);
+                assert_eq!(effect.petals, 3);
+                assert_eq!(effect.ticks, 180);
+                assert_eq!(effect.preset, EffectPreset::Orb);
+            }
+            other => panic!("expected an effect, got {other:?}"),
+        }
+        assert!(scene.validate().is_ok());
     }
 
     #[test]

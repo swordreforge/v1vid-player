@@ -11,7 +11,7 @@ pub mod spring;
 pub mod timeline;
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::Size;
 use iced::widget::image::Handle;
@@ -58,6 +58,8 @@ pub struct StageState {
     anchor: Option<(i64, Instant)>,
     position_ms: i64,
     last_frame: Option<Instant>,
+    /// Playback time the effect elements animate with. Paused stages hold it.
+    clock: Duration,
 }
 
 /// Loads the configured scene, falling back to the built-in one with a
@@ -103,6 +105,7 @@ impl StageState {
             anchor: None,
             position_ms: 0,
             last_frame: None,
+            clock: Duration::ZERO,
         };
         state.rebuild_scene();
         state
@@ -170,6 +173,9 @@ impl StageState {
         }
 
         self.playing = playing;
+        if playing {
+            self.clock += dt;
+        }
 
         let Some((anchor_ms, anchor_at)) = self.anchor else {
             return;
@@ -230,6 +236,11 @@ impl StageState {
             || self.text_motions.iter().any(Animator::is_animating)
     }
 
+    /// Seconds of playback, for time-driven effects.
+    pub fn clock(&self) -> f32 {
+        self.clock.as_secs_f32()
+    }
+
     pub fn camera(&self) -> f32 {
         self.camera.value.dy
     }
@@ -260,6 +271,7 @@ impl StageState {
         self.anchor = None;
         self.position_ms = 0;
         self.last_frame = None;
+        self.clock = Duration::ZERO;
         self.last_position = None;
         self.current_line = None;
         self.current_token = None;

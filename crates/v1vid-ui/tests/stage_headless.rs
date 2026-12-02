@@ -12,7 +12,9 @@ use iced::{Color, Element, Length};
 use iced_test::simulator;
 
 use v1vid_core::lyrics::parse_lrc;
-use v1vid_ui::stage::render::{BackdropProgram, StageProgram, TextProgram, backdrop_paint};
+use v1vid_ui::stage::render::{
+    BackdropProgram, EffectProgram, StageProgram, TextProgram, backdrop_paint,
+};
 use v1vid_ui::stage::scene::{
     Background, Bind, Element as SceneElement, Layer, Scene, TextElement,
 };
@@ -88,6 +90,21 @@ fn stage_element<'a>(
                     .height(Length::Fill)
                     .into(),
                 ),
+                SceneElement::Effect(effect) => layers.push(
+                    canvas(EffectProgram {
+                        element: effect,
+                        // Playback seconds, like the running stage uses.
+                        clock: position_ms as f32 / 1_000.0,
+                        parallax: layer.parallax,
+                        camera: 0.0,
+                        accent: ACCENT,
+                        muted: Color::from_rgb(0.8, 0.8, 0.8),
+                        text: Color::from_rgb(0.9, 0.9, 0.9),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                ),
                 SceneElement::Image(_) => {}
             }
         }
@@ -153,10 +170,12 @@ fn solid(color: Color) -> Element<'static, ()> {
         .into()
 }
 
-fn lit_pixels(image: &image::RgbaImage) -> usize {
-    image
-        .pixels()
-        .filter(|pixel| pixel.0[0] > 120 && pixel.0[1] > 120)
+/// Pixels that differ from another render, which is how the tests detect a
+/// drawn element without depending on the simulator's own background colour.
+fn different_pixels(left: &image::RgbaImage, right: &image::RgbaImage) -> usize {
+    left.pixels()
+        .zip(right.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
         .count()
 }
 
@@ -168,6 +187,46 @@ fn accent_pixels(image: &image::RgbaImage) -> usize {
             r > 120 && i32::from(r) > i32::from(g) + 40 && i32::from(r) > i32::from(b) + 40
         })
         .count()
+}
+
+#[test]
+fn an_effect_element_draws_and_turns_with_the_clock() {
+    use v1vid_ui::stage::scene::EffectElement;
+
+    let doc = parse_lrc("[00:01.00]Hello\n[00:09.00]Next\n", "test");
+    let timeline = Timeline::new(&doc);
+    let scene = Scene {
+        layers: vec![Layer {
+            parallax: 0.0,
+            elements: vec![SceneElement::Effect(EffectElement {
+                spin: 0.5,
+                ..EffectElement::default()
+            })],
+        }],
+        ..Scene::default()
+    };
+
+    let empty = Scene {
+        layers: vec![Layer {
+            parallax: 0.0,
+            elements: Vec::new(),
+        }],
+        ..Scene::default()
+    };
+    let none = render(&empty, &timeline, 1_000, "effect-none");
+    let start = render(&scene, &timeline, 1_000, "effect-start");
+    let later = render(&scene, &timeline, 2_500, "effect-later");
+
+    assert!(
+        different_pixels(&none, &start) > 1_000,
+        "the orb should cover pixels: {}",
+        different_pixels(&none, &start)
+    );
+    assert_ne!(
+        start.as_raw(),
+        later.as_raw(),
+        "the orb turns with playback time"
+    );
 }
 
 #[test]
@@ -199,11 +258,10 @@ fn a_text_element_draws_the_current_line() {
     let without = render(&empty, &timeline, 2_000, "text-none");
     let drawn = render(&with_text, &timeline, 2_000, "text-line");
 
-    assert_eq!(lit_pixels(&without), 0, "nothing to draw without elements");
     assert!(
-        lit_pixels(&drawn) > 100,
+        different_pixels(&without, &drawn) > 100,
         "the line should cover pixels: {}",
-        lit_pixels(&drawn)
+        different_pixels(&without, &drawn)
     );
 }
 

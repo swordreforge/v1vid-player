@@ -91,6 +91,22 @@ impl App {
                             .into(),
                         );
                     }
+                    crate::stage::scene::Element::Effect(effect_element) => {
+                        layers.push(
+                            canvas(crate::stage::render::EffectProgram {
+                                element: effect_element,
+                                clock: self.stage.clock(),
+                                parallax: layer.parallax,
+                                camera,
+                                accent: self.accent(),
+                                muted: self.muted(),
+                                text: self.text_color(),
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into(),
+                        );
+                    }
                     crate::stage::scene::Element::Image(image_element) => {
                         let asset = self.stage.image(image_index);
                         image_index += 1;
