@@ -472,6 +472,54 @@ fn parse_glsl(wrapped: &str, rewritten: bool) -> Result<naga::Module, String> {
         })
 }
 
+/// naga reports a builtin called with the wrong argument types as an unknown
+/// function, which reads like the function is missing. Say so.
+fn builtin_hint(kind: &naga::front::glsl::ErrorKind) -> &'static str {
+    const BUILTINS: &[&str] = &[
+        "texture",
+        "textureLod",
+        "textureGrad",
+        "textureOffset",
+        "textureProj",
+        "texelFetch",
+        "textureSize",
+        "modf",
+        "frexp",
+        "matrixCompMult",
+        "outerProduct",
+        "isnan",
+        "isinf",
+        "clamp",
+        "mix",
+        "smoothstep",
+        "step",
+        "dot",
+        "cross",
+        "normalize",
+        "inverse",
+        "transpose",
+        "determinant",
+    ];
+
+    // The front-end has no dedicated variant for this; it formats the name
+    // into a semantic error.
+    let naga::front::glsl::ErrorKind::SemanticError(message) = kind else {
+        return "";
+    };
+    let Some(name) = message
+        .strip_prefix("Unknown function '")
+        .and_then(|rest| rest.strip_suffix('\''))
+    else {
+        return "";
+    };
+
+    if name.starts_with("v1vid_") || BUILTINS.contains(&name) {
+        " (a builtin called with the wrong argument types is reported this way)"
+    } else {
+        ""
+    }
+}
+
 /// Flattens a validation error and its causes.
 ///
 /// `WithSpan` only prints the outermost message — "Function [9] 'mainImage'
@@ -652,13 +700,14 @@ fn describe_parse_errors(
         .iter()
         .map(|error| {
             let kind = error.kind.to_string();
+            let hint = builtin_hint(&error.kind);
             let location = error.meta.location(wrapped);
             if rewritten || !(source_start..source_end).contains(&(location.offset as usize)) {
-                return kind;
+                return format!("{kind}{hint}");
             }
 
             format!(
-                "line {}:{}: {kind}",
+                "line {}:{}: {kind}{hint}",
                 location.line_number - header_lines,
                 location.line_position
             )
@@ -1704,6 +1753,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(buffer_extent((3, 2), 0.25), (1, 1));
         // Out-of-range values are clamped rather than trusted.
         assert_eq!(buffer_extent((100, 100), 0.0), (25, 25));
+    }
+
+    #[test]
+    fn a_builtin_with_wrong_arguments_explains_the_error() {
+        // `textureLod` for a sampler2D takes a vec2, not the vec3 here.
+        let error = compile(
+            "float f(vec3 p) { return textureLod(iChannel1, p, 0.0).r; }\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(f(vec3(F, 1.0))); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("textureLod"), "{error}");
+        assert!(error.contains("wrong argument types"), "{error}");
     }
 
     #[test]
