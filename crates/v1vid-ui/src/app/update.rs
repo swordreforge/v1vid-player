@@ -6,7 +6,7 @@ use iced::Task;
 
 use v1vid_core::api;
 
-use super::{App, BarSide, DrawerTab, Message, StageMessage, View, save_view};
+use super::{App, BarSide, DrawerTab, Message, View, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
@@ -86,8 +86,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectFont(family) => state.set_font(family),
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
-        Message::Stage(StageMessage::Frame) => state.stage_frame(),
-        Message::Stage(StageMessage::Level) => state.stage_level(),
+        Message::Stage(message) => state.update_stage(message),
         Message::SelectView(view) => {
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();

@@ -20,7 +20,8 @@ use iced::widget::image::Handle;
 use v1vid_core::lyrics::LyricDoc;
 
 use animate::Animator;
-use scene::{Element, Motion, Scene};
+use scene::{Background, Element, Motion, Scene};
+use shader::{BackgroundShader, BufferPass, empty_channels};
 use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
 
@@ -81,6 +82,40 @@ pub fn load_scene(path: Option<&Path>) -> (StageState, Option<String>) {
             )
         }
     }
+}
+
+/// Compiles the shader background a scene asks for, if any.
+///
+/// The image pass is compiled first: when it fails, the buffer errors are not
+/// reported on top of it, because the image is what the user has to fix
+/// before the buffers can matter. The returned WGSL is already wrapped and
+/// needs no further processing by the caller.
+pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, String> {
+    let Background::Shader {
+        source, buffers, ..
+    } = &scene.background
+    else {
+        return Ok(None);
+    };
+
+    let compile = |source: &str| -> Result<String, String> {
+        let path = Scene::resolve_path(Path::new(source));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        shader::compile(&text).map_err(|error| format!("{}: {error}", path.display()))
+    };
+
+    let image = compile(source)?;
+    let mut compiled: [Option<BufferPass>; 4] = [None, None, None, None];
+    for (slot, buffer) in buffers.iter().iter().enumerate() {
+        let Some(buffer) = buffer else { continue };
+        compiled[slot] = Some(BufferPass {
+            wgsl: compile(buffer.source())?,
+            channels: empty_channels(),
+        });
+    }
+
+    Ok(Some(BackgroundShader::new(image).with_buffers(compiled)))
 }
 
 impl Default for StageState {

@@ -78,12 +78,20 @@ pub enum EqMessage {
     SpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum StageMessage {
     /// One display frame while the stage is visible.
     Frame,
     /// A loudness sample for the effect elements.
     Level,
+    /// Show or hide the scene picker.
+    ToggleEditor,
+    /// Switch to a scene file; a broken file leaves the current stage up.
+    SceneSelected(PathBuf),
+    /// Re-read the scene that is already loaded, after editing it on disk.
+    SceneReload,
+    /// Re-read `scenes/` for the picker.
+    ScenesRefresh,
 }
 
 #[derive(Debug, Clone)]

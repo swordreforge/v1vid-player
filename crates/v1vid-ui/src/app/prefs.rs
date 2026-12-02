@@ -84,6 +84,24 @@ pub(crate) fn load_stage_scene() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// Stores the scene choice relative to the data directory when it lives
+/// there, so `ui.json` stays readable instead of carrying an absolute home
+/// path. `None` clears the choice and falls back to the built-in scene.
+pub(crate) fn save_stage_scene(path: Option<&std::path::Path>) {
+    let value = match path {
+        Some(path) => {
+            let data = v1vid_core::paths::data_dir();
+            let stored = path.strip_prefix(&data).unwrap_or(path);
+            json!(stored.to_string_lossy())
+        }
+        None => json!(""),
+    };
+
+    let mut prefs = read_prefs();
+    prefs["stage_scene"] = value;
+    write_prefs(&prefs);
+}
+
 pub(crate) fn load_view() -> View {
     read_prefs()
         .get("view")

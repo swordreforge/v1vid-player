@@ -604,3 +604,53 @@ fn the_stage_draws_the_sweep_without_a_display() {
         accent_pixels(&before)
     );
 }
+
+#[test]
+fn a_frost_scene_compiles_without_a_shader() {
+    assert!(
+        v1vid_ui::stage::compile_background(&Scene::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_missing_shader_file_is_reported_by_name() {
+    let scene = Scene {
+        background: Background::Shader {
+            source: "shaders/v1vid-does-not-exist.glsl".into(),
+            channels: Vec::new(),
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    let error = v1vid_ui::stage::compile_background(&scene).unwrap_err();
+    assert!(error.contains("v1vid-does-not-exist.glsl"), "{error}");
+}
+
+#[test]
+fn a_scene_shader_is_compiled_from_its_file() {
+    let path = std::env::temp_dir().join(format!("v1vid-shader-{}.glsl", std::process::id()));
+    std::fs::write(
+        &path,
+        "void mainImage(out vec4 o, vec2 F) { o = vec4(F / iResolution.xy, 0.0, 1.0); }\n",
+    )
+    .unwrap();
+
+    let scene = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: Vec::new(),
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    assert!(
+        v1vid_ui::stage::compile_background(&scene)
+            .unwrap()
+            .is_some()
+    );
+    std::fs::remove_file(&path).unwrap();
+}

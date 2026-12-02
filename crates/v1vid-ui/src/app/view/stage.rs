@@ -4,10 +4,10 @@
 //! camera by its layer's parallax, the second by 1.0. Splitting them is what
 //! makes the speed difference possible without sampling the layer below.
 
-use iced::widget::canvas;
-use iced::{Element, Length};
+use iced::widget::{button, canvas, column, container, row, scrollable, text};
+use iced::{Alignment, Color, Element, Length, Padding};
 
-use super::super::{App, Message};
+use super::super::{App, Message, StageMessage};
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Scene, ShaderChannel,
 };
@@ -232,9 +232,190 @@ impl App {
             );
         }
 
+        // Scene picker chrome. The toggle sits below the floating top bar and
+        // the panel below the toggle; both belong to the stage page, so they
+        // vanish with it. `56` clears a collapsed bar, which is the only thing
+        // on that row when nothing is hovered.
+        let inset = self.safe_top_inset();
+        layers.push(
+            container(self.stage_editor_toggle())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding(Padding {
+                    top: inset + 56.0,
+                    right: 16.0,
+                    ..Padding::default()
+                })
+                .into(),
+        );
+        if self.stage_editor {
+            layers.push(
+                container(self.stage_editor_panel())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Start)
+                    .padding(Padding {
+                        top: inset + 92.0,
+                        right: 16.0,
+                        ..Padding::default()
+                    })
+                    .into(),
+            );
+        }
+
         iced::widget::stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)
+            .into()
+    }
+
+    fn stage_editor_toggle(&self) -> Element<'_, Message> {
+        button(
+            text(if self.stage_editor {
+                "收起场景"
+            } else {
+                "场景"
+            })
+            .font(typography::ui_font())
+            .size(self.px(typography::LABEL)),
+        )
+        .on_press(Message::Stage(StageMessage::ToggleEditor))
+        .padding([6, 12])
+        .style(crate::glass::glass(self.accent(), self.text_color(), 6.0))
+        .into()
+    }
+
+    /// Scene file picker.
+    ///
+    /// Only the file is chosen here: layers, parallax and channels are still
+    /// authored in the scene JSON. The panel exists so switching and reloading
+    /// no longer means editing `ui.json` and restarting the window.
+    fn stage_editor_panel(&self) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+
+        let mut rows: Vec<Element<'_, Message>> = vec![
+            row![
+                text("演出场景")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text(format!("{} 个", self.stage_scenes.len()))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        if let Some(error) = &self.stage_editor_error {
+            // Same error tint as the device page, so failures read the same
+            // way across the window.
+            rows.push(
+                text(error.as_str())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(Color::from_rgb(0.95, 0.55, 0.45))
+                    .into(),
+            );
+        }
+
+        let mut entries: Vec<Element<'_, Message>> = Vec::new();
+        for path in &self.stage_scenes {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let active = self.stage_scene.as_deref() == Some(path.as_path());
+
+            entries.push(
+                button(
+                    row![
+                        text(name)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL))
+                            .width(Length::Fill),
+                        text(if active { "当前" } else { "" })
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::Stage(StageMessage::SceneSelected(path.clone())))
+                .width(Length::Fill)
+                .padding(6)
+                .style(crate::glass::glass_selected(accent, muted, 6.0, active))
+                .into(),
+            );
+        }
+
+        if entries.is_empty() {
+            entries.push(
+                text("scenes/ 里还没有 .json 场景")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        rows.push(
+            scrollable(column(entries).spacing(4))
+                .height(Length::Fixed(self.px(220.0)))
+                .into(),
+        );
+
+        rows.push(
+            row![
+                button(
+                    text("重新加载")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                )
+                .on_press(Message::Stage(StageMessage::SceneReload))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("刷新列表")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                )
+                .on_press(Message::Stage(StageMessage::ScenesRefresh))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("关闭")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                )
+                .on_press(Message::Stage(StageMessage::ToggleEditor))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(6)
+            .into(),
+        );
+
+        rows.push(
+            text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。场景放在 ~/.local/share/v1vid/scenes/。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        );
+
+        let (base, alpha) = self.panel_fill();
+        container(column(rows).spacing(8))
+            .width(Length::Fixed(320.0))
+            .padding(12)
+            .style(crate::glass::glass_panel(base, accent, 8.0, alpha))
             .into()
     }
 }
