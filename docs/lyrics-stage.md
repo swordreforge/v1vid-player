@@ -387,13 +387,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   各自设置分辨率。
 - 同一个源只编译一次；封面变化时重新上传通道。
 - 文件里的 `#version` 和 `precision` 行会被剥掉，因为包装层自己写了 `#version 450`。
+- 头部带一小段兼容实现，补上 naga 前端或 WGSL 后端没有的内建函数：`modf`、`frexp`（float 和
+  vec2/3/4）、`matrixCompMult`、`outerProduct`、`isnan`、`isinf`，以及 `texture2D` 到 `texture`
+  的别名。它们都是普通 GLSL 函数，用 `#define` 映射回原名；没用到的函数也会被编译，但代价很小。
+- 仍然没有：`noise1..4`（Shadertoy 也不提供）、整数进位/乘加（`uaddCarry`、`umulExtended` 等）、
+  `interpolateAt*`（全屏片元用不到）。`saturate` 是 HLSL 名字，Shadertoy 也没有，不提供。
 
 #### 兼容性实测
 
-`crates/v1vid-ui/tests/shaders/` 有 28 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
+`crates/v1vid-ui/tests/shaders/` 有 29 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
 或 `expect: fail`；`tests/shadertoy_compat.rs` 逐个跑真实的包装层，结果不符合标注就失败。
 
-- 当前 **28 / 28 通过**，包括链式特化的用例；额外的真实样本（一个 40 次循环的景深 shader）也通过。
+- 当前 **29 / 29 通过**，包括链式特化与兼容内建函数的用例；额外的真实样本（一个 40 次循环的
+  景深 shader）也通过。
 - 之前失败的两类写法由 `stage/glsl_fix.rs` 处理，不再依赖 naga：
   - `sampler2D` 局部变量：解析后把初始化表达式复制传播到使用点。
   - `sampler2D` 函数参数：按调用点特化成独立函数（参数被实参替换，特化体放在原函数的位置，
@@ -650,6 +656,7 @@ if state.view == View::Stage
 | 离屏 pass 分辨率缩放 | `4f35e5f` | UI 153 |
 | 编辑器行号槽 | `1ccfcab` | UI 154 |
 | 效果时钟不被歌词重同步清零 | `bf0e92e` | UI 155 |
+| 内建函数兼容层（`modf`/`frexp`/`matrixCompMult` 等） | 本轮 | 29 / 29 语料 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 

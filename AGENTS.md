@@ -152,7 +152,9 @@ The workspace has three crates:
   Shadertoy-style GLSL file under `shaders/`. `stage/shader.rs` wraps the source with the
   uniform block and `mainImage`, runs the `glsl_fix` AST pass (sampler locals, per-call-site
   specialisation through chains), rewrites the legal `mat2(vec4)` calls naga lowers wrongly,
-  and prints validation errors with their cause chain and file position. Backgrounds can use
+  and prints validation errors with their cause chain and file position. A short prelude
+  fills in builtins naga lacks (`modf`, `frexp`, `matrixCompMult`, `outerProduct`, `isnan`,
+  `isinf`, `texture2D`). Backgrounds can use
   channels 0–3 (cover/noise/file/buffer A–D) and up to four offscreen passes; a pass that
   samples itself becomes a feedback buffer. Offscreen passes render at `ui.json.shader_scale`
   (default 0.5, 25–100% in the workbench) while the image pass stays at window size, and are
