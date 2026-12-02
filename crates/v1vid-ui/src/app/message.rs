@@ -95,6 +95,8 @@ pub enum ShaderEditMessage {
     Revert,
     /// Buffer resolution as a fraction of the window.
     SetScale(f32),
+    /// Vertical offset and visible height of the code scroller.
+    Scrolled(f32, f32),
     Close,
 }
 

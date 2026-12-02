@@ -12,9 +12,18 @@ use std::time::Instant;
 
 use iced::widget::text_editor;
 
-use super::{App, ShaderEditMessage};
+use super::{App, Message, ShaderEditMessage};
 use crate::stage::scene::{Background, Scene, ShaderBuffer, ShaderChannel};
 use crate::stage::shader;
+use crate::typography;
+
+/// Line height factor shared by the code editor and the line-number gutter.
+pub(crate) const CODE_LINE_HEIGHT: f32 = 1.3;
+/// Vertical padding inside the editor; the gutter adds the same top inset so
+/// the numbers sit on the code's baselines.
+pub(crate) const CODE_PADDING: f32 = 10.0;
+/// Id of the scrollable that wraps the gutter and the editor.
+pub(crate) const EDITOR_SCROLL_ID: &str = "v1vid-shader-editor";
 
 /// One pass of the background shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +76,11 @@ pub(crate) struct ShaderEditor {
     pub(crate) status: EditStatus,
     /// Cursor position, 1-based for display.
     pub(crate) cursor: (usize, usize),
+    /// Scroll offset and visible height of the code scroller, reported by the
+    /// widget. Used to keep the cursor on screen without the text editor
+    /// scrolling internally, which would desync the gutter.
+    pub(crate) scroll_y: f32,
+    pub(crate) viewport_height: f32,
 }
 
 impl ShaderEditor {
@@ -94,6 +108,8 @@ impl ShaderEditor {
             drafts,
             status: EditStatus::Idle,
             cursor: (1, 1),
+            scroll_y: 0.0,
+            viewport_height: 0.0,
         })
     }
 
@@ -204,35 +220,38 @@ impl App {
         self.stage_editor = false;
     }
 
-    pub(super) fn update_shader_edit(&mut self, message: ShaderEditMessage) {
+    pub(super) fn update_shader_edit(&mut self, message: ShaderEditMessage) -> iced::Task<Message> {
+        let line_height = self.px(typography::BODY) * CODE_LINE_HEIGHT;
+
         match message {
             ShaderEditMessage::Open => {
                 self.open_shader_editor();
-                return;
+                return iced::Task::none();
             }
             ShaderEditMessage::Close => {
                 self.shader_edit = None;
-                return;
+                return iced::Task::none();
             }
             ShaderEditMessage::Apply => {
                 self.apply_shader_edit();
-                return;
+                return iced::Task::none();
             }
             ShaderEditMessage::SetScale(scale) => {
                 self.shader_scale = scale.clamp(crate::app::prefs::MIN_SHADER_SCALE, 1.0);
                 crate::app::prefs::save_shader_scale(self.shader_scale);
-                return;
+                return iced::Task::none();
             }
             _ => {}
         }
 
         let Some(editor) = self.shader_edit.as_mut() else {
-            return;
+            return iced::Task::none();
         };
 
         match message {
             ShaderEditMessage::Action(action) => {
                 let edited = action.is_edit();
+                let scrolled = matches!(action, text_editor::Action::Scroll { .. });
                 editor.content.perform(action);
                 let cursor = editor.content.cursor();
                 editor.cursor = (cursor.position.line + 1, cursor.position.column + 1);
@@ -241,11 +260,28 @@ impl App {
                     // The previous result described other text.
                     editor.status = EditStatus::Idle;
                 }
+
+                if scrolled {
+                    iced::Task::none()
+                } else {
+                    scroll_to_cursor(editor, line_height)
+                }
             }
-            ShaderEditMessage::SelectPass(pass) => editor.select(pass),
+            ShaderEditMessage::SelectPass(pass) => {
+                editor.select(pass);
+                editor.scroll_y = 0.0;
+                scroll_to(0.0)
+            }
+            ShaderEditMessage::Scrolled(offset, height) => {
+                editor.scroll_y = offset;
+                editor.viewport_height = height;
+                iced::Task::none()
+            }
             ShaderEditMessage::Compile => {
                 editor.sync();
-                let Some(draft) = editor.active() else { return };
+                let Some(draft) = editor.active() else {
+                    return iced::Task::none();
+                };
 
                 let started = Instant::now();
                 editor.status = match shader::compile(&draft.text) {
@@ -254,8 +290,13 @@ impl App {
                     },
                     Err(error) => EditStatus::Failed(error),
                 };
+                iced::Task::none()
             }
-            ShaderEditMessage::Revert => editor.revert(),
+            ShaderEditMessage::Revert => {
+                editor.revert();
+                editor.scroll_y = 0.0;
+                scroll_to(0.0)
+            }
             ShaderEditMessage::Open
             | ShaderEditMessage::Close
             | ShaderEditMessage::Apply
@@ -297,6 +338,58 @@ impl App {
     }
 }
 
+/// Scrolls the code view the smallest amount that brings the cursor back
+/// into view, with one line of margin.
+fn scroll_to_cursor(editor: &ShaderEditor, line_height: f32) -> iced::Task<Message> {
+    match scroll_target(
+        editor.cursor.0,
+        editor.scroll_y,
+        editor.viewport_height,
+        line_height,
+    ) {
+        Some(offset) => scroll_to(offset),
+        None => iced::Task::none(),
+    }
+}
+
+/// The offset that brings the cursor back into view, with one line of margin,
+/// or `None` when it is already visible.
+fn scroll_target(
+    cursor_line: usize,
+    scroll_y: f32,
+    viewport_height: f32,
+    line_height: f32,
+) -> Option<f32> {
+    if viewport_height <= 0.0 {
+        return None;
+    }
+
+    let line = cursor_line.saturating_sub(1) as f32;
+    let top = CODE_PADDING + line * line_height;
+    let bottom = top + line_height;
+    let view_bottom = scroll_y + viewport_height;
+
+    let target = if top < scroll_y {
+        top - line_height
+    } else if bottom > view_bottom {
+        bottom - viewport_height + line_height
+    } else {
+        return None;
+    };
+
+    Some(target.max(0.0))
+}
+
+fn scroll_to(offset: f32) -> iced::Task<Message> {
+    iced::widget::operation::scroll_to(
+        iced::widget::Id::new(EDITOR_SCROLL_ID),
+        iced::widget::scrollable::AbsoluteOffset {
+            x: None,
+            y: Some(offset),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +412,21 @@ mod tests {
             },
             ..Scene::default()
         }
+    }
+
+    #[test]
+    fn the_view_follows_the_cursor_only_when_needed() {
+        let line = 20.0;
+        // 200px visible starting at 110: lines whose top is 110..310.
+        assert_eq!(scroll_target(8, 110.0, 200.0, line), None);
+        // Above the viewport: one line of margin.
+        assert_eq!(scroll_target(4, 110.0, 200.0, line), Some(50.0));
+        // Below it.
+        assert_eq!(scroll_target(20, 110.0, 200.0, line), Some(230.0));
+        // Never negative at the top.
+        assert_eq!(scroll_target(1, 50.0, 200.0, line), Some(0.0));
+        // Before the widget has reported a viewport there is nothing to do.
+        assert_eq!(scroll_target(1, 0.0, 0.0, line), None);
     }
 
     #[test]

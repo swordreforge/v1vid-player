@@ -87,7 +87,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
         Message::Stage(message) => state.update_stage(message),
-        Message::ShaderEdit(message) => state.update_shader_edit(message),
+        Message::ShaderEdit(message) => return state.update_shader_edit(message),
         Message::SelectView(view) => {
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();

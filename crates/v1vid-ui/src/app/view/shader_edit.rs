@@ -1,16 +1,16 @@
 //! Shader workbench overlay: pass tabs, a code editor and the compile loop.
 //!
 //! It floats over the stage instead of taking a page, so the render on the
-//! left is the live result of what is being edited. There are no line numbers:
-//! iced's text editor scrolls internally and does not expose the offset a
-//! gutter would need. The cursor position and the error's line:column are in
-//! the status bar instead.
+//! left is the live result of what is being edited. The editor is sized to its
+//! content inside one scrollable together with the line-number gutter, so the
+//! two cannot drift apart; the scroll offset is mirrored into the editor state
+//! to keep the cursor on screen.
 
-use iced::widget::{button, column, container, row, text, text_editor};
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::widget::{button, column, container, row, scrollable, text, text_editor};
+use iced::{Alignment, Color, Element, Font, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage};
-use crate::app::shader_edit::pass_channels;
+use crate::app::shader_edit::{CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, pass_channels};
 use crate::stage::scene::ChannelBuiltin;
 use crate::typography;
 
@@ -173,24 +173,64 @@ impl App {
             .into(),
         );
 
-        rows.push(
-            text_editor(&editor.content)
-                .on_action(|action| Message::ShaderEdit(ShaderEditMessage::Action(action)))
+        // The editor sizes itself to its content and both it and the gutter
+        // live in one scrollable, so the numbers cannot drift out of sync the
+        // way a separately scrolled gutter would.
+        let line_count = editor.content.line_count().max(1);
+        let digits = line_count.to_string().len();
+        let numbers = (1..=line_count)
+            .map(|number| number.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let line_height = iced::widget::text::LineHeight::Relative(CODE_LINE_HEIGHT);
+
+        let gutter = container(
+            text(numbers)
                 .font(Font::MONOSPACE)
                 .size(self.px(typography::BODY))
-                .padding(10)
-                .height(Length::Fill)
-                .style(move |_theme, _status| text_editor::Style {
-                    background: iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.35)),
-                    border: iced::Border {
-                        radius: 6.0.into(),
-                        width: 1.0,
-                        color: Color { a: 0.35, ..accent },
-                    },
-                    placeholder: muted,
-                    value: text_color,
-                    selection: Color { a: 0.35, ..accent },
+                .line_height(line_height)
+                .color(Color { a: 0.45, ..muted })
+                .align_x(iced::widget::text::Alignment::Right)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .width(Length::Fill),
+        )
+        .width(Length::Fixed(self.px(12.0 + 7.8 * digits as f32)))
+        .padding(Padding {
+            top: CODE_PADDING,
+            bottom: CODE_PADDING,
+            left: 4.0,
+            right: 6.0,
+        });
+
+        let code = text_editor(&editor.content)
+            .on_action(|action| Message::ShaderEdit(ShaderEditMessage::Action(action)))
+            .font(Font::MONOSPACE)
+            .size(self.px(typography::BODY))
+            .line_height(line_height)
+            .padding(CODE_PADDING)
+            .style(move |_theme, _status| text_editor::Style {
+                background: iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.35)),
+                border: iced::Border {
+                    radius: 6.0.into(),
+                    width: 1.0,
+                    color: Color { a: 0.35, ..accent },
+                },
+                placeholder: muted,
+                value: text_color,
+                selection: Color { a: 0.35, ..accent },
+            });
+
+        rows.push(
+            scrollable(row![gutter, code].spacing(6).align_y(Alignment::Start))
+                .id(iced::widget::Id::new(EDITOR_SCROLL_ID))
+                .on_scroll(|viewport| {
+                    let offset = viewport.absolute_offset();
+                    Message::ShaderEdit(ShaderEditMessage::Scrolled(
+                        offset.y,
+                        viewport.bounds().height,
+                    ))
                 })
+                .height(Length::Fill)
                 .into(),
         );
 
