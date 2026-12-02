@@ -136,6 +136,7 @@ pub enum Element {
     Text(TextElement),
     Tokens(TokensElement),
     Image(ImageElement),
+    Effect(EffectElement),          // 内置预设，v1 只有 orb
 }
 
 pub struct TextElement {
@@ -150,8 +151,26 @@ pub struct TokensElement {
     pub bind: Bind,                  // LineTokens
     pub anchor: Anchor,
     pub layout: TokenLayout,         // 原文空格宽度 / wrap / max_width
-    pub style: TokenStyle,           // past / active / future 透明度
+    pub style: TokenStyle,           // past / active / future 颜色与透明度
     pub rise: Motion,                // 当前 token 的纵向抬升
+    pub line_colors: Vec<ColorSpec>, // 可选：按行循环的基色
+}
+
+pub struct EffectElement {
+    pub preset: EffectPreset,        // Orb
+    pub anchor: Anchor,
+    pub radius: f32,
+    pub opacity: f32,
+    pub color: ColorSpec,
+    pub petals: u32,                 // 花瓣数
+    pub petal_depth: f32,            // 花瓣起伏，占半径比例
+    pub ticks: u32,                  // 内圈刻度数，0 为不画
+    pub tick_length: f32,
+    pub spin: f32,                   // 每秒圈数，负值反向
+    pub pulse: f32,                  // 呼吸缩放
+    pub pulse_hz: f32,
+    pub glow: f32,                   // 多重描边的光晕强度
+    pub phase: f32,                  // 初始角度
 }
 
 /// 动画只作用于这两个属性。字号不在其中：缩放会改变文字缓存键。
@@ -256,14 +275,16 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | `text` 的 `bind` | 只接受 `line` / `token`，其他值加载时报错（翻译与进度绑定暂无数据源） |
 | `text` 的 `exit` | 不生效：单行阶段不绘制出场 |
 | `image` 的 `source`、`anchor`、`opacity` | 生效：按内在尺寸放置；`source` 与场景文件同样解析，缺文件时跳过并记录 |
+| `effect`（`preset: "orb"`）的全部参数 | 生效：canvas 向量绘制花瓣轮廓、刻度环、圆盘与描边光晕，按播放时钟旋转和呼吸；不需要 shader 或素材 |
 | 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移 |
 
 加载时只对无法兑现的组合报错（不支持的 `bind`、空图片路径）。目前唯一合法但不绘制的是
 `exit`，文档从 M4 起就注明单行阶段不绘制。
 
-### 6.4 预留：Effect 节点（v2）
+### 6.4 预留：着色器预设（未实现）
 
-着色器只作为背景层效果，不参与歌词文字（原因见 7.6）。形态固定：
+`effect` 已经有了非着色器的 `orb` 预设（见 6.1），完全用 canvas 路径绘制。下面这套是**留给以后**的
+着色器版本：只作为背景层效果，不参与歌词文字（原因见 7.6）。形态固定：
 
 ```rust
 pub struct EffectElement {
@@ -277,7 +298,8 @@ pub struct EffectElement {
   封面以纹理 `cover` 绑定。
 - 只在 wgpu 后端绘制（见 7.6）。tiny-skia 兜底时退回背景层的静态模糊封面，场景不能因此失效。
 - 新增一个预设要同时给出参数表、默认值和性能预算。
-- v1 不实现这个节点；这里只锁定它将来长什么样，避免到时候改语法。
+- v1 不实现着色器预设；这里只锁定它将来长什么样，避免到时候改语法。几何动画（旋转、呼吸、描边
+  光晕）已经用 `effect` 覆盖，真正需要模糊/泛光、逐像素噪声或反馈拖影时才走这条路。
 
 ## 7. 渲染层
 
@@ -342,8 +364,9 @@ pub struct EffectElement {
 | 字号 / 缩放 | 每帧新键，重新排版 | **不做** |
 | 旋转 / 斜切 | 字形轮廓转路径后填充，不走缓存 | **不做** |
 
-这条决定了演出的写法：**逐字扫色 + 纵向位移 + 透明度**。整行缩放、逐字旋转
-都不在场景能力范围内。
+这条决定了文字的写法：**逐字扫色 + 纵向位移 + 透明度**。整行缩放、逐字旋转
+都不在文字能力范围内。图形（`effect`）不受这条限制：它不进文字缓存，旋转和缩放只是 canvas
+变换，可以自由使用。
 
 彩色字体（emoji、COLR/CBDT）由后端按字形原色绘制：wgpu 的彩色图集直接返回采样值，`color` 被忽略，
 所以扫色、past/future 透明度对彩色字形不起作用；tiny-skia 会乘 alpha，两个后端表现不同。
@@ -473,6 +496,7 @@ if state.view == View::Stage
 | 无头快照测试 | `d9891ba` | UI 106 + 1 个集成测试 |
 | 补齐渲染（颜色/差速/zoom/校验） | `e62d4a1` | UI 118 + 2 个集成测试 |
 | 补齐 `text` / `image` / 逐行颜色 | `865325e` | UI 125 + 3 个集成测试 |
+| 内置 `effect` / `orb` | `3494f96` | UI 126 + 4 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
 
@@ -548,6 +572,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
+- **动态图形用 canvas，不上 shader**：`effect` 的 `orb` 用路径画花瓣、刻度、圆盘，光晕用多重描边
+  近似，旋转与呼吸由播放时钟驱动。真正的模糊/泛光、噪声、反馈留给 6.4 的着色器预设。
 - **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`
   绑定（翻译与进度没有数据源），`image` 在场景装载时读一次尺寸与句柄，缺文件跳过。
 - **颜色：基色 + 三态可选色**：`tokens.font.color` 是未来 token 的基色，扫色从它混合到 accent；
