@@ -37,10 +37,15 @@ pub fn run() -> iced_exwlshell::Result {
         )
     };
 
-    let state = move || Lyrics {
-        background,
-        text_scale: load_text_scale(),
-        ..Lyrics::default()
+    let state = move || {
+        let font_family = load_font_family();
+        typography::set_ui_font(font_family.as_deref());
+        Lyrics {
+            background,
+            text_scale: load_text_scale(),
+            font_family,
+            ..Lyrics::default()
+        }
     };
 
     application(state, namespace, update, view)
@@ -79,6 +84,8 @@ struct Lyrics {
     lyrics_for: Option<String>,
     background: bool,
     text_scale: TextScale,
+    /// The family last applied, so a poll only reloads the font when it changed.
+    font_family: Option<String>,
 }
 
 #[to_exwlshell_message]
@@ -97,6 +104,14 @@ fn update(state: &mut Lyrics, message: Message) -> Task<Message> {
 
 impl Lyrics {
     fn poll(&mut self) {
+        // The settings page writes the choice to ui.json; this process is a
+        // separate window, so it picks the change up here.
+        let font_family = load_font_family();
+        if font_family != self.font_family {
+            typography::set_ui_font(font_family.as_deref());
+            self.font_family = font_family;
+        }
+
         let Ok(player) = api::player_state() else {
             return;
         };
@@ -145,7 +160,7 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
         .unwrap_or_default();
 
     if current.is_empty() {
-        return container(text("")).into();
+        return container(text("").font(typography::ui_font())).into();
     }
 
     let (current_size, next_size, panel_alpha) = if state.background {
@@ -162,10 +177,15 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
         )
     };
 
-    let mut lines = column![text(current).size(current_size).color(Color::WHITE)]
-        .spacing(4)
-        .align_x(Alignment::Center)
-        .width(Length::Fill);
+    let mut lines = column![
+        text(current)
+            .font(typography::ui_font())
+            .size(current_size)
+            .color(Color::WHITE)
+    ]
+    .spacing(4)
+    .align_x(Alignment::Center)
+    .width(Length::Fill);
 
     // The translation belongs with the line it explains, so it goes directly
     // under the current line and above the upcoming one. It is dimmer than
@@ -173,6 +193,7 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
     if let Some(translation) = translation {
         lines = lines.push(
             text(translation)
+                .font(typography::ui_font())
                 .size(current_size * 0.6)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
         );
@@ -181,6 +202,7 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
     let content = column![
         lines,
         text(next)
+            .font(typography::ui_font())
             .size(next_size)
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55)),
     ]

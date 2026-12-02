@@ -25,9 +25,13 @@ impl App {
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
                 text("设置")
+                    .font(typography::ui_font())
                     .size(self.px(typography::HEADING))
                     .color(accent),
-                text("常规").size(self.px(typography::LABEL)).color(muted),
+                text("常规")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
@@ -339,6 +343,7 @@ impl App {
                 .step(0.01_f32)
                 .width(Length::Fill),
                 text(format!("{:.0}%", self.player.loudness_amount * 100.0))
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(muted),
             ]
@@ -359,11 +364,15 @@ impl App {
             muted,
         ));
         rows.push(
-            button(text("打开均衡编辑").size(self.px(typography::TITLE)))
-                .on_press(Message::SelectView(View::Eq))
-                .padding([6, 12])
-                .style(crate::glass::glass(accent, muted, 6.0))
-                .into(),
+            button(
+                text("打开均衡编辑")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE)),
+            )
+            .on_press(Message::SelectView(View::Eq))
+            .padding([6, 12])
+            .style(crate::glass::glass(accent, muted, 6.0))
+            .into(),
         );
 
         rows.push(scope("滚动", accent, self.px(typography::TITLE)));
@@ -405,7 +414,9 @@ impl App {
         rows.push(scope("字体", accent, self.px(typography::TITLE)));
         rows.push(
             row![
-                text("界面字体").size(self.px(typography::BODY)),
+                text("界面字体")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY)),
                 text(self.font_family.as_deref().unwrap_or("跟随系统默认"))
                     .size(self.px(typography::SUBTITLE))
                     .font(
@@ -421,20 +432,14 @@ impl App {
             .into(),
         );
         rows.push(
-            row![
-                option(
-                    "跟随系统",
-                    self.font_family.is_none(),
-                    Message::SelectFont(None),
-                    accent,
-                    muted,
-                    self.px(typography::LABEL),
-                ),
-                button(text("重启界面").size(self.px(typography::TITLE)))
-                    .on_press(Message::RestartUi)
-                    .padding(8)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
-            ]
+            row![option(
+                "跟随系统",
+                self.font_family.is_none(),
+                Message::SelectFont(None),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ),]
             .spacing(6)
             .align_y(Alignment::Center)
             .into(),
@@ -451,14 +456,19 @@ impl App {
         rows.push(
             row![
                 text_input("https://example.com/meting/", &self.meting_url)
+                    .font(typography::ui_font())
                     .on_input(Message::MetingUrlChanged)
                     .on_submit(Message::MetingUrlCommit)
                     .padding(8)
                     .width(Length::Fill),
-                button(text("保存").size(self.px(typography::TITLE)))
-                    .on_press(Message::MetingUrlCommit)
-                    .padding(8)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("保存")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE))
+                )
+                .on_press(Message::MetingUrlCommit)
+                .padding(8)
+                .style(crate::glass::glass(accent, muted, 6.0)),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -472,6 +482,7 @@ impl App {
 
         rows.push(
             text_input("搜索已安装字体", &self.font_query)
+                .font(typography::ui_font())
                 .on_input(Message::FontQueryChanged)
                 .padding(8)
                 .into(),
@@ -492,7 +503,7 @@ impl App {
         } else if self.font_query.trim().is_empty() {
             rows.push(note(
                 format!(
-                    "输入名称筛选，共 {} 个已安装字体；字体族改动后需要重启界面（主窗口与歌词层）",
+                    "输入名称筛选，共 {} 个已安装字体；选择后立即应用到主窗口与歌词层",
                     self.font_families.len()
                 ),
                 self.px(typography::CAPTION),
@@ -579,7 +590,11 @@ impl App {
 }
 
 fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
-    text(title).size(size).color(accent).into()
+    text(title)
+        .font(typography::ui_font())
+        .size(size)
+        .color(accent)
+        .into()
 }
 
 fn label_row<'a>(
@@ -590,8 +605,11 @@ fn label_row<'a>(
     muted: Color,
 ) -> Element<'a, Message> {
     row![
-        text(label).size(label_size),
-        text(hint).size(hint_size).color(muted),
+        text(label).font(typography::ui_font()).size(label_size),
+        text(hint)
+            .font(typography::ui_font())
+            .size(hint_size)
+            .color(muted),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -603,7 +621,11 @@ fn note<'a>(
     size: f32,
     muted: Color,
 ) -> Element<'a, Message> {
-    text(message).size(size).color(muted).into()
+    text(message)
+        .font(typography::ui_font())
+        .size(size)
+        .color(muted)
+        .into()
 }
 
 fn option<'a>(
@@ -662,7 +684,7 @@ fn choice<'a>(
     size: f32,
     width: Length,
 ) -> Element<'a, Message> {
-    button(text(label).size(size))
+    button(text(label).font(typography::ui_font()).size(size))
         .on_press(message)
         .width(width)
         .padding(8)

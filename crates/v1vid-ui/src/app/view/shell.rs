@@ -24,10 +24,14 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         "搜索".to_string()
     };
 
-    let search_button = button(text(search_label).size(state.px(typography::SUBTITLE)))
-        .on_press(Message::ToggleSearch)
-        .padding(8)
-        .style(crate::glass::glass(accent, muted, 6.0));
+    let search_button = button(
+        text(search_label)
+            .font(typography::ui_font())
+            .size(state.px(typography::SUBTITLE)),
+    )
+    .on_press(Message::ToggleSearch)
+    .padding(8)
+    .style(crate::glass::glass(accent, muted, 6.0));
 
     // The daemon makes a repeat scan a no-op, but disabling the button while
     // one runs says so instead of leaving a click with no visible effect.
@@ -36,9 +40,13 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     } else {
         "刷新曲库"
     };
-    let scan_button = button(text(scan_label).size(state.px(typography::SUBTITLE)))
-        .padding(8)
-        .style(crate::glass::glass(accent, muted, 6.0));
+    let scan_button = button(
+        text(scan_label)
+            .font(typography::ui_font())
+            .size(state.px(typography::SUBTITLE)),
+    )
+    .padding(8)
+    .style(crate::glass::glass(accent, muted, 6.0));
     let scan_button = if state.scan_running {
         scan_button
     } else {
@@ -46,15 +54,20 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     };
 
     let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
-        button(text("清除筛选").size(state.px(typography::BODY)))
-            .on_press(Message::ClearSearch)
-            .padding(6)
-            .style(crate::glass::glass(accent, muted, 6.0))
-            .into()
+        button(
+            text("清除筛选")
+                .font(typography::ui_font())
+                .size(state.px(typography::BODY)),
+        )
+        .on_press(Message::ClearSearch)
+        .padding(6)
+        .style(crate::glass::glass(accent, muted, 6.0))
+        .into()
     });
 
     let mut header = row![
         text("v1vid")
+            .font(typography::ui_font())
             .size(state.px(typography::DISPLAY))
             .color(accent),
         tab(
@@ -137,6 +150,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
 
     header = header.push(
         text(&state.status)
+            .font(typography::ui_font())
             .size(state.px(typography::LABEL))
             .color(muted),
     );
@@ -144,6 +158,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     if let Some(notice) = &state.player.output_notice {
         header = header.push(
             text(notice)
+                .font(typography::ui_font())
                 .size(state.px(typography::LABEL))
                 .color(Color::from_rgb(0.95, 0.55, 0.45)),
         );
@@ -188,20 +203,36 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let panel = container(
             column![
                 text_input("搜索标题 / 艺术家 / 专辑", &state.query)
+                    .font(typography::ui_font())
                     .on_input(Message::SearchChanged)
                     .on_submit(Message::Search)
                     .padding(12),
                 row![
-                    text(summary).size(state.px(typography::LABEL)).color(muted),
-                    button(text("在曲库中查看").size(state.px(typography::TITLE)))
-                        .on_press(Message::Search)
-                        .style(crate::glass::glass_selected(accent, muted, 6.0, true)),
-                    button(text("清除").size(state.px(typography::TITLE)))
-                        .on_press(Message::ClearSearch)
-                        .style(crate::glass::glass(accent, muted, 6.0)),
-                    button(text("关闭").size(state.px(typography::TITLE)))
-                        .on_press(Message::CloseSearch)
-                        .style(crate::glass::glass(accent, muted, 6.0)),
+                    text(summary)
+                        .font(typography::ui_font())
+                        .size(state.px(typography::LABEL))
+                        .color(muted),
+                    button(
+                        text("在曲库中查看")
+                            .font(typography::ui_font())
+                            .size(state.px(typography::TITLE))
+                    )
+                    .on_press(Message::Search)
+                    .style(crate::glass::glass_selected(accent, muted, 6.0, true)),
+                    button(
+                        text("清除")
+                            .font(typography::ui_font())
+                            .size(state.px(typography::TITLE))
+                    )
+                    .on_press(Message::ClearSearch)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+                    button(
+                        text("关闭")
+                            .font(typography::ui_font())
+                            .size(state.px(typography::TITLE))
+                    )
+                    .on_press(Message::CloseSearch)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -263,60 +294,105 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     };
 
     let progress = row![
-        text(format_ms(position as u64)).size(state.px(typography::LABEL)),
+        text(format_ms(position as u64))
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL)),
         slider(0.0..=duration, position, Message::SeekChanged)
             .on_release(Message::SeekCommit)
             .step(0.1_f32)
             .width(Length::Fill),
-        text(format_ms(state.player.duration_ms)).size(state.px(typography::LABEL)),
+        text(format_ms(state.player.duration_ms))
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
     let controls = row![
-        button(text("上一首").size(state.px(typography::TITLE)))
-            .on_press(Message::Previous)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text("上一首")
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::Previous)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         button(
             text(if state.player.status == PlaybackStatus::Playing {
                 "暂停"
             } else {
                 "播放"
             })
+            .font(typography::ui_font())
             .size(state.px(typography::TITLE)),
         )
         .on_press(Message::TogglePause)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text("停止").size(state.px(typography::TITLE)))
-            .on_press(Message::Stop)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text("下一首").size(state.px(typography::TITLE)))
-            .on_press(Message::Next)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(loop_label(state.player.loop_mode)).size(state.px(typography::TITLE)))
-            .on_press(Message::CycleLoop)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(crossfade_label(state.player.crossfade_ms)).size(state.px(typography::TITLE)))
-            .on_press(Message::CycleCrossfade)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(dsd_label(state.player.dsd_mode)).size(state.px(typography::TITLE)))
-            .on_press(Message::CycleDsd)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(eq_label(state.player.eq_enabled)).size(state.px(typography::TITLE)))
-            .on_press(Message::CycleEq)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         button(
-            text(replaygain_label(state.player.replaygain_mode)).size(state.px(typography::TITLE))
+            text("停止")
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::Stop)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text("下一首")
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::Next)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(loop_label(state.player.loop_mode))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::CycleLoop)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(crossfade_label(state.player.crossfade_ms))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::CycleCrossfade)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(dsd_label(state.player.dsd_mode))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::CycleDsd)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(eq_label(state.player.eq_enabled))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::CycleEq)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(replaygain_label(state.player.replaygain_mode))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
         )
         .on_press(Message::CycleReplayGain)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(crossfeed_label(state.player.crossfeed)).size(state.px(typography::TITLE)))
-            .on_press(Message::CycleCrossfeed)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        button(text(queue_text).size(state.px(typography::BODY)))
-            .on_press(Message::ToggleDrawer)
-            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        text("PCM 音量").size(state.px(typography::BODY)),
+        button(
+            text(crossfeed_label(state.player.crossfeed))
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE))
+        )
+        .on_press(Message::CycleCrossfeed)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        button(
+            text(queue_text)
+                .font(typography::ui_font())
+                .size(state.px(typography::BODY))
+        )
+        .on_press(Message::ToggleDrawer)
+        .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+        text("PCM 音量")
+            .font(typography::ui_font())
+            .size(state.px(typography::BODY)),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .step(0.01_f32)
             .width(160),
@@ -327,18 +403,25 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let hardware_controls: Option<Element<'_, Message>> = if state.player.native_dsd {
         Some(match state.player.hardware_volume {
             Some(volume) => row![
-                text("DSD 硬件音量").size(state.px(typography::BODY)),
+                text("DSD 硬件音量")
+                    .font(typography::ui_font())
+                    .size(state.px(typography::BODY)),
                 slider(0.0..=1.0, volume, Message::HardwareVolume)
                     .step(0.01_f32)
                     .width(160),
-                text(format!("{:.0}%", volume * 100.0)).size(state.px(typography::LABEL)),
+                text(format!("{:.0}%", volume * 100.0))
+                    .font(typography::ui_font())
+                    .size(state.px(typography::LABEL)),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
             None => row![
-                text("DSD 硬件音量").size(state.px(typography::BODY)),
+                text("DSD 硬件音量")
+                    .font(typography::ui_font())
+                    .size(state.px(typography::BODY)),
                 text("不可用")
+                    .font(typography::ui_font())
                     .size(state.px(typography::LABEL))
                     .color(state.muted()),
             ]
@@ -449,13 +532,18 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
                 } else {
                     "播放"
                 })
+                .font(typography::ui_font())
                 .size(state.px(typography::TITLE)),
             )
             .on_press(Message::TogglePause)
             .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-            button(text("下一首").size(state.px(typography::TITLE)))
-                .on_press(Message::Next)
-                .style(crate::glass::glass(accent, state.text_color(), 6.0)),
+            button(
+                text("下一首")
+                    .font(typography::ui_font())
+                    .size(state.px(typography::TITLE))
+            )
+            .on_press(Message::Next)
+            .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -637,12 +725,16 @@ fn tab<'a>(
 ) -> Element<'a, Message> {
     let selected = target == current;
 
-    button(text(label).size(typography::scaled(typography::CALLOUT, scale)))
-        .on_press(Message::SelectView(target))
-        .padding(8)
-        .width(Length::Fixed(88.0))
-        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
-        .into()
+    button(
+        text(label)
+            .font(typography::ui_font())
+            .size(typography::scaled(typography::CALLOUT, scale)),
+    )
+    .on_press(Message::SelectView(target))
+    .padding(8)
+    .width(Length::Fixed(88.0))
+    .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+    .into()
 }
 
 /// Wraps a bar so it floats over the wall and only appears while hovered.

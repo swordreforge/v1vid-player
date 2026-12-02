@@ -56,10 +56,12 @@ impl App {
 
         let mut header = column![
             text(title)
+                .font(typography::ui_font())
                 .size(self.px(typography::SUBHEADING))
                 .color(accent)
                 .align_x(Alignment::Center),
             text(format!("{artist}  ·  {album}"))
+                .font(typography::ui_font())
                 .size(self.px(typography::BODY))
                 .color(muted)
                 .align_x(Alignment::Center),
@@ -68,9 +70,13 @@ impl App {
         .width(Length::Fill)
         .align_x(Alignment::Center);
 
-        let add_button = button(text("＋ 加入歌单").size(self.px(typography::BODY)))
-            .on_press(Message::OpenAddPicker)
-            .padding(6);
+        let add_button = button(
+            text("＋ 加入歌单")
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY)),
+        )
+        .on_press(Message::OpenAddPicker)
+        .padding(6);
         header = column![header, add_button]
             .spacing(8)
             .width(Length::Fill)
@@ -145,6 +151,7 @@ impl App {
                     // the list instead of fading to a few pixels.
                     let mut body = column![
                         text(label)
+                            .font(typography::ui_font())
                             .size(self.px(size))
                             .color(color)
                             .width(Length::Fill)
@@ -162,6 +169,7 @@ impl App {
                     {
                         body = body.push(
                             text(translation.to_string())
+                                .font(typography::ui_font())
                                 .size(self.px(translation_size(size)))
                                 .color(Color {
                                     a: color.a * 0.72,
@@ -224,6 +232,7 @@ impl App {
             }
             _ => container(
                 text("暂无歌词")
+                    .font(typography::ui_font())
                     .size(self.px(typography::SUBTITLE))
                     .color(muted),
             )

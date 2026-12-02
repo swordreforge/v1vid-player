@@ -55,21 +55,31 @@ pub(super) fn selected_band_editor<'a>(
     let solo = editor.solo == Some(index);
     let mut header = row![
         text(format!("#{:02}  {}", index + 1, kind_label(band.kind)))
+            .font(typography::ui_font())
             .size(app.px(typography::TITLE))
             .color(text_color),
-        button(text(if band.enabled { "旁路" } else { "启用" }).size(style.label))
-            .on_press(Message::Eq(EqMessage::ToggleBand(index)))
-            .padding(5)
-            .style(crate::glass::glass(accent, muted, 5.0)),
-        button(text(if solo { "取消 SOLO" } else { "SOLO" }).size(style.label))
-            .on_press(Message::Eq(EqMessage::Solo(index)))
-            .padding(5)
-            .style(crate::glass::glass_selected(accent, muted, 5.0, solo)),
+        button(
+            text(if band.enabled { "旁路" } else { "启用" })
+                .font(typography::ui_font())
+                .size(style.label)
+        )
+        .on_press(Message::Eq(EqMessage::ToggleBand(index)))
+        .padding(5)
+        .style(crate::glass::glass(accent, muted, 5.0)),
+        button(
+            text(if solo { "取消 SOLO" } else { "SOLO" })
+                .font(typography::ui_font())
+                .size(style.label)
+        )
+        .on_press(Message::Eq(EqMessage::Solo(index)))
+        .padding(5)
+        .style(crate::glass::glass_selected(accent, muted, 5.0, solo)),
         text(if band.enabled {
             "启用中"
         } else {
             "已旁路"
         })
+        .font(typography::ui_font())
         .size(app.px(typography::CAPTION))
         .color(muted),
     ]
@@ -78,6 +88,7 @@ pub(super) fn selected_band_editor<'a>(
     if band.dynamic.is_some() {
         header = header.push(
             text("动态")
+                .font(typography::ui_font())
                 .size(app.px(typography::CAPTION))
                 .color(ISO_COLOR),
         );
@@ -85,6 +96,7 @@ pub(super) fn selected_band_editor<'a>(
     if solo {
         header = header.push(
             text("SOLO 只影响试听，不写入 config.json")
+                .font(typography::ui_font())
                 .size(app.px(typography::CAPTION))
                 .color(ISO_COLOR),
         );
@@ -167,6 +179,7 @@ fn kind_row<'a>(
     let size = app.px(typography::LABEL);
     let mut kinds = row![
         text("类型")
+            .font(typography::ui_font())
             .size(app.px(typography::CAPTION))
             .width(Length::Fixed(42.0))
             .color(muted)
@@ -185,15 +198,19 @@ fn kind_row<'a>(
         FilterKind::AllPass,
     ] {
         kinds = kinds.push(
-            button(text(kind_label(kind)).size(size))
-                .on_press(Message::Eq(EqMessage::Kind(kind)))
-                .padding([3, 6])
-                .style(crate::glass::glass_selected(
-                    accent,
-                    muted,
-                    5.0,
-                    band.kind == kind,
-                )),
+            button(
+                text(kind_label(kind))
+                    .font(typography::ui_font())
+                    .size(size),
+            )
+            .on_press(Message::Eq(EqMessage::Kind(kind)))
+            .padding([3, 6])
+            .style(crate::glass::glass_selected(
+                accent,
+                muted,
+                5.0,
+                band.kind == kind,
+            )),
         );
     }
 
@@ -212,14 +229,16 @@ fn dynamic_editor<'a>(
     let Some(dynamic) = band.dynamic.as_ref() else {
         return row![
             text("动态")
+                .font(typography::ui_font())
                 .size(app.px(typography::CAPTION))
                 .width(Length::Fixed(42.0))
                 .color(muted),
-            button(text("添加动态").size(size))
+            button(text("添加动态").font(typography::ui_font()).size(size))
                 .on_press(Message::Eq(EqMessage::ToggleDynamic))
                 .padding(5)
                 .style(crate::glass::glass(accent, muted, 5.0)),
             text("cut/boost，阈值按频段 RMS dBFS")
+                .font(typography::ui_font())
                 .size(app.px(typography::CAPTION))
                 .color(muted),
         ]
@@ -237,6 +256,7 @@ fn dynamic_editor<'a>(
 
     let mut header = row![
         text("动态")
+            .font(typography::ui_font())
             .size(app.px(typography::CAPTION))
             .width(Length::Fixed(42.0))
             .color(muted),
@@ -260,7 +280,7 @@ fn dynamic_editor<'a>(
     .spacing(4)
     .align_y(Alignment::Center);
     header = header.push(
-        button(text("关闭动态").size(size))
+        button(text("关闭动态").font(typography::ui_font()).size(size))
             .on_press(Message::Eq(EqMessage::ToggleDynamic))
             .padding(5)
             .style(crate::glass::glass(accent, muted, 5.0)),
@@ -315,6 +335,7 @@ fn dynamic_editor<'a>(
 
     let detect = row![
         text("检测 Q")
+            .font(typography::ui_font())
             .size(app.px(typography::CAPTION))
             .width(Length::Fixed(42.0))
             .color(muted),
@@ -371,6 +392,7 @@ fn slider_row<'a>(
 ) -> Element<'a, Message> {
     row![
         text(label)
+            .font(typography::ui_font())
             .size(style.label)
             .width(Length::Fixed(42.0))
             .color(style.muted),
@@ -379,6 +401,7 @@ fn slider_row<'a>(
             .step(step)
             .width(Length::Fill),
         text(display)
+            .font(typography::ui_font())
             .size(style.value)
             .width(Length::Fixed(82.0))
             .color(style.text),
@@ -408,22 +431,27 @@ pub(super) fn band_row<'a>(
     let color = if band.enabled { style.text } else { muted };
     let mut cells = row![
         text(format!("#{:02}", index + 1))
+            .font(typography::ui_font())
             .size(size)
             .width(Length::Fixed(34.0))
             .color(color),
         text(kind_label(band.kind))
+            .font(typography::ui_font())
             .size(size)
             .width(Length::Fixed(64.0))
             .color(color),
         text(format_freq(band.freq))
+            .font(typography::ui_font())
             .size(size)
             .width(Length::Fixed(86.0))
             .color(color),
         text(format!("{:+.1} dB", band.gain_db))
+            .font(typography::ui_font())
             .size(size)
             .width(Length::Fixed(74.0))
             .color(color),
         text(format!("Q {:.2}", band.q))
+            .font(typography::ui_font())
             .size(size)
             .width(Length::Fixed(74.0))
             .color(color),
@@ -432,17 +460,33 @@ pub(super) fn band_row<'a>(
     .align_y(Alignment::Center);
 
     if band.dynamic.is_some() {
-        cells = cells.push(text("DYN").size(size).color(accent));
+        cells = cells.push(
+            text("DYN")
+                .font(typography::ui_font())
+                .size(size)
+                .color(accent),
+        );
     }
     if !band.enabled {
-        cells = cells.push(text("旁路").size(size).color(muted));
+        cells = cells.push(
+            text("旁路")
+                .font(typography::ui_font())
+                .size(size)
+                .color(muted),
+        );
     }
     if band.freq > style.sample_rate * 0.49 {
-        cells = cells.push(text("Nyquist").size(size).color(WARNING_COLOR));
+        cells = cells.push(
+            text("Nyquist")
+                .font(typography::ui_font())
+                .size(size)
+                .color(WARNING_COLOR),
+        );
     }
 
     let toggle = button(
         text(if band.enabled { "ON" } else { "OFF" })
+            .font(typography::ui_font())
             .size(size)
             .color(if band.enabled { accent } else { muted }),
     )

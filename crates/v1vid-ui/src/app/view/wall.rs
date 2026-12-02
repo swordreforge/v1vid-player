@@ -87,7 +87,13 @@ impl App {
         };
 
         let overlay = container(
-            container(text(hint).size(self.px(typography::CAPTION)).color(muted)).padding([3, 8]),
+            container(
+                text(hint)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            )
+            .padding([3, 8]),
         )
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
@@ -239,6 +245,7 @@ impl App {
                         .map(String::from)
                         .unwrap_or_default(),
                 )
+                .font(typography::ui_font())
                 .size(self.px(typography::HERO))
                 .color(Color { a: 0.5, ..accent }),
             )
@@ -285,9 +292,11 @@ impl App {
         let caption = container(
             column![
                 text(group.album.clone())
+                    .font(typography::ui_font())
                     .size(self.px(title_size))
                     .color(Color::WHITE),
                 text(artist_line)
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
             ]
@@ -300,6 +309,7 @@ impl App {
 
         let badge = container(
             text(format!("{}", group.indices.len()))
+                .font(typography::ui_font())
                 .size(self.px(typography::LABEL))
                 .color(Color::WHITE),
         )

@@ -16,13 +16,19 @@ impl App {
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
                 text("小尾巴 / DAC")
+                    .font(typography::ui_font())
                     .size(self.px(typography::HEADING))
                     .color(accent),
                 text("状态 / 设置")
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(muted),
-                button(text("刷新").size(self.px(typography::TITLE)))
-                    .on_press(Message::RefreshDevice),
+                button(
+                    text("刷新")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE))
+                )
+                .on_press(Message::RefreshDevice),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
@@ -31,6 +37,7 @@ impl App {
 
         rows.push(
             text("输出设备")
+                .font(typography::ui_font())
                 .size(self.px(typography::TITLE))
                 .color(accent)
                 .into(),
@@ -38,6 +45,7 @@ impl App {
         if self.sinks.is_empty() {
             rows.push(
                 text("未发现输出设备")
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(muted)
                     .into(),
@@ -58,17 +66,21 @@ impl App {
                         label.push_str(" · DSD");
                     }
 
-                    button(text(label).size(self.px(typography::LABEL)))
-                        .on_press(Message::OutputSelect(sink.node_name.clone()))
-                        .width(Length::Fill)
-                        .padding(6)
-                        .style(crate::glass::glass_selected(
-                            accent,
-                            muted,
-                            6.0,
-                            sink.is_default,
-                        ))
-                        .into()
+                    button(
+                        text(label)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL)),
+                    )
+                    .on_press(Message::OutputSelect(sink.node_name.clone()))
+                    .width(Length::Fill)
+                    .padding(6)
+                    .style(crate::glass::glass_selected(
+                        accent,
+                        muted,
+                        6.0,
+                        sink.is_default,
+                    ))
+                    .into()
                 })
                 .collect();
 
@@ -76,6 +88,7 @@ impl App {
         }
         rows.push(
             text("选择会切换系统默认输出并记为首选；首选设备出现时会自动切回。")
+                .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
                 .into(),
@@ -84,6 +97,7 @@ impl App {
         let Some(status) = self.dac.as_ref() else {
             rows.push(
                 text("正在读取设备信息…")
+                    .font(typography::ui_font())
                     .size(self.px(typography::SUBTITLE))
                     .color(muted)
                     .into(),
@@ -96,6 +110,7 @@ impl App {
         if !status.detected {
             rows.push(
                 text("未检测到支持的 LETECIEL USB DAC（2fc6:f13a/f13b）")
+                    .font(typography::ui_font())
                     .size(self.px(typography::SUBTITLE))
                     .color(muted)
                     .into(),
@@ -103,6 +118,7 @@ impl App {
             if let Some(error) = &status.error {
                 rows.push(
                     text(error)
+                        .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(Color::from_rgb(0.95, 0.55, 0.45))
                         .into(),
@@ -116,6 +132,7 @@ impl App {
         if let Some(error) = &status.error {
             rows.push(
                 text(format!("厂商状态不可读：{error}"))
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(Color::from_rgb(0.95, 0.55, 0.45))
                     .into(),
@@ -123,6 +140,7 @@ impl App {
             if !status.permission {
                 rows.push(
                     text("需要 udev 权限才能读取固件、滤波器、输出、DAC class 等厂商状态。")
+                        .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(muted)
                         .into(),
@@ -167,6 +185,7 @@ impl App {
 
             rows.push(
                 text("硬件设置")
+                    .font(typography::ui_font())
                     .size(self.px(typography::TITLE))
                     .color(accent)
                     .into(),
@@ -177,6 +196,7 @@ impl App {
                 } else {
                     "停止播放后才能修改；当前播放中，设置已锁定。"
                 })
+                .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
                 .into(),
@@ -236,10 +256,14 @@ impl App {
                 rows.push(
                     row![
                         text("左右平衡")
+                            .font(typography::ui_font())
                             .size(self.px(typography::BODY))
                             .width(Length::Fixed(150.0))
                             .color(muted),
-                        text("L").size(self.px(typography::LABEL)).color(muted),
+                        text("L")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL))
+                            .color(muted),
                         slider(
                             -(BALANCE_MAX as f32)..=(BALANCE_MAX as f32),
                             balance,
@@ -248,8 +272,12 @@ impl App {
                         .on_release(Message::BalanceCommit)
                         .step(1.0_f32)
                         .width(220),
-                        text("R").size(self.px(typography::LABEL)).color(muted),
+                        text("R")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL))
+                            .color(muted),
                         text(balance_text)
+                            .font(typography::ui_font())
                             .size(self.px(typography::LABEL))
                             .color(muted),
                     ]
@@ -261,13 +289,16 @@ impl App {
                 rows.push(
                     row![
                         text("左右平衡")
+                            .font(typography::ui_font())
                             .size(self.px(typography::BODY))
                             .width(Length::Fixed(150.0))
                             .color(muted),
                         text("停止播放后可调")
+                            .font(typography::ui_font())
                             .size(self.px(typography::LABEL))
                             .color(muted),
                         text(balance_text)
+                            .font(typography::ui_font())
                             .size(self.px(typography::LABEL))
                             .color(muted),
                     ]
@@ -306,9 +337,13 @@ impl App {
             .iter()
             .map(|(name, value)| {
                 let selected = current == Some(*value);
-                let mut control = button(text(*name).size(self.px(typography::LABEL)))
-                    .padding(6)
-                    .style(crate::glass::glass_selected(accent, muted, 5.0, selected));
+                let mut control = button(
+                    text(*name)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .padding(6)
+                .style(crate::glass::glass_selected(accent, muted, 5.0, selected));
 
                 if enabled {
                     control = control.on_press(Message::DacSet(field, *value));
@@ -320,6 +355,7 @@ impl App {
 
         row![
             text(label)
+                .font(typography::ui_font())
                 .size(self.px(typography::BODY))
                 .width(Length::Fixed(150.0))
                 .color(muted),
@@ -333,10 +369,13 @@ impl App {
     fn info_row<'a>(&'a self, label: &'a str, value: String) -> Element<'a, Message> {
         row![
             text(label)
+                .font(typography::ui_font())
                 .size(self.px(typography::BODY))
                 .width(Length::Fixed(150.0))
                 .color(self.muted()),
-            text(value).size(self.px(typography::SUBTITLE)),
+            text(value)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
         ]
         .spacing(12)
         .align_y(Alignment::Center)

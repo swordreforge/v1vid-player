@@ -377,7 +377,7 @@ impl CurveProgram<'_> {
                 font: self.font,
                 align_x: text::Alignment::Right,
                 align_y: iced::alignment::Vertical::Center,
-                shaping: text::Shaping::Basic,
+                shaping: text::Shaping::Advanced,
             });
         }
 
@@ -411,7 +411,7 @@ impl CurveProgram<'_> {
                 font: self.font,
                 align_x: text::Alignment::Center,
                 align_y: iced::alignment::Vertical::Top,
-                shaping: text::Shaping::Basic,
+                shaping: text::Shaping::Advanced,
             });
         }
 
@@ -536,7 +536,7 @@ impl CurveProgram<'_> {
             font: self.font,
             align_x: text::Alignment::Left,
             align_y: iced::alignment::Vertical::Top,
-            shaping: text::Shaping::Basic,
+            shaping: text::Shaping::Advanced,
         });
     }
 

@@ -41,6 +41,7 @@ impl App {
 
         let mut head = column![
             text(key.to_string())
+                .font(typography::ui_font())
                 .size(self.px(typography::HEADING_LARGE))
                 .color(accent),
             text(format!(
@@ -48,11 +49,16 @@ impl App {
                 tracks.len(),
                 format_ms(total_ms)
             ))
+            .font(typography::ui_font())
             .size(self.px(typography::BODY))
             .color(muted),
-            button(text("播放全部").size(self.px(typography::SUBTITLE)))
-                .on_press(Message::PlayAlbum(key.to_string(), 0))
-                .padding([6, 14]),
+            button(
+                text("播放全部")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+            )
+            .on_press(Message::PlayAlbum(key.to_string(), 0))
+            .padding([6, 14]),
         ]
         .spacing(10);
 
@@ -69,15 +75,18 @@ impl App {
                 button(
                     row![
                         text(format!("{:>2}", position + 1))
+                            .font(typography::ui_font())
                             .size(self.px(typography::BODY))
                             .color(muted)
                             .width(Length::Fixed(28.0)),
                         text(track.title.clone())
+                            .font(typography::ui_font())
                             .size(self.px(typography::CALLOUT))
                             .color(color)
                             .width(Length::Fill)
                             .wrapping(iced::widget::text::Wrapping::None),
                         text(format_ms(track.duration_ms))
+                            .font(typography::ui_font())
                             .size(self.px(typography::BODY))
                             .color(muted),
                     ]
@@ -92,9 +101,13 @@ impl App {
             );
         }
 
-        let back = button(text("← 返回曲库").size(self.px(typography::SUBTITLE)))
-            .on_press(Message::CloseAlbum)
-            .padding([6, 12]);
+        let back = button(
+            text("← 返回曲库")
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .on_press(Message::CloseAlbum)
+        .padding([6, 12]);
 
         row![
             container(column![back, head].spacing(16))

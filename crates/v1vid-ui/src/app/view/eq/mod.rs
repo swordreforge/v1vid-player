@@ -69,9 +69,11 @@ impl App {
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
                 text("均衡")
+                    .font(typography::ui_font())
                     .size(self.px(typography::HEADING))
                     .color(accent),
                 text(track_context(self))
+                    .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(muted),
             ]
@@ -81,7 +83,10 @@ impl App {
         ];
 
         let mut toolbar = row![
-            text("EQ").size(self.px(typography::BODY)).color(muted),
+            text("EQ")
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY))
+                .color(muted),
             choice(
                 "开",
                 editor.enabled,
@@ -99,6 +104,7 @@ impl App {
                 self.px(typography::LABEL),
             ),
             text(format!("预设：{}", editor.draft.name))
+                .font(typography::ui_font())
                 .size(self.px(typography::LABEL))
                 .color(text_color),
         ]
@@ -132,16 +138,24 @@ impl App {
 
         toolbar = toolbar
             .push(
-                button(text("平坦").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::Flat))
-                    .padding(6)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("平坦")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .on_press(Message::Eq(EqMessage::Flat))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
             )
             .push(
-                button(text("刷新").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::Refresh))
-                    .padding(6)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("刷新")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .on_press(Message::Eq(EqMessage::Refresh))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
             )
             .push(choice(
                 "频谱",
@@ -152,25 +166,30 @@ impl App {
                 self.px(typography::LABEL),
             ))
             .push(
-                button(text("撤销").size(self.px(typography::LABEL)))
-                    .on_press_maybe(
-                        (!editor.undo.is_empty()).then_some(Message::Eq(EqMessage::Undo)),
-                    )
-                    .padding(6)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("撤销")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .on_press_maybe((!editor.undo.is_empty()).then_some(Message::Eq(EqMessage::Undo)))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
             )
             .push(
-                button(text("重做").size(self.px(typography::LABEL)))
-                    .on_press_maybe(
-                        (!editor.redo.is_empty()).then_some(Message::Eq(EqMessage::Redo)),
-                    )
-                    .padding(6)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
+                button(
+                    text("重做")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .on_press_maybe((!editor.redo.is_empty()).then_some(Message::Eq(EqMessage::Redo)))
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
             );
 
         if editor.dirty {
             toolbar = toolbar.push(
                 text("试听中…")
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(ISO_COLOR),
             );
@@ -179,6 +198,7 @@ impl App {
         if editor.loading {
             toolbar = toolbar.push(
                 text("读取中…")
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
             );
@@ -189,35 +209,54 @@ impl App {
         let band_count = editor.draft.bands.len();
         rows.push(
             row![
-                text("频段").size(self.px(typography::CAPTION)).color(muted),
-                button(text("增加段").size(self.px(typography::LABEL)))
-                    .on_press_maybe(
-                        (band_count < MAX_BANDS).then_some(Message::Eq(EqMessage::AddBand))
-                    )
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
-                button(text("删除段").size(self.px(typography::LABEL)))
-                    .on_press_maybe((band_count > 1).then_some(Message::Eq(EqMessage::RemoveBand)))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
+                text("频段")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                button(
+                    text("增加段")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press_maybe((band_count < MAX_BANDS).then_some(Message::Eq(EqMessage::AddBand)))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("删除段")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press_maybe((band_count > 1).then_some(Message::Eq(EqMessage::RemoveBand)))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
                 text(format!("{} 段 / 上限 {MAX_BANDS}", band_count))
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 iced::widget::space::horizontal(),
                 text(format!("A/B 当前：{}", if editor.on_b { "B" } else { "A" }))
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(text_color),
-                button(text("A/B").size(self.px(typography::LABEL)))
-                    .on_press_maybe(
-                        (editor.on_b || editor.slot_b.is_some())
-                            .then_some(Message::Eq(EqMessage::ToggleAB)),
-                    )
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
-                button(text("复制到 B").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::CopyToB))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("A/B")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press_maybe(
+                    (editor.on_b || editor.slot_b.is_some())
+                        .then_some(Message::Eq(EqMessage::ToggleAB)),
+                )
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("复制到 B")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::Eq(EqMessage::CopyToB))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -227,25 +266,39 @@ impl App {
         rows.push(
             row![
                 text("预设名")
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 text_input("预设名称", &editor.preset_name)
+                    .font(typography::ui_font())
                     .id(iced::widget::Id::new(PRESET_NAME_INPUT))
                     .on_input(|name| Message::Eq(EqMessage::PresetNameChanged(name)))
                     .padding(6)
                     .width(Length::Fixed(220.0)),
-                button(text("保存").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::SavePreset))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
-                button(text("重命名").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::RenamePreset))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
-                button(text("删除预设").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::DeletePreset))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("保存")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::Eq(EqMessage::SavePreset))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("重命名")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::Eq(EqMessage::RenamePreset))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("删除预设")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::Eq(EqMessage::DeletePreset))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -254,17 +307,25 @@ impl App {
 
         rows.push(
             row![
-                text("导入").size(self.px(typography::CAPTION)).color(muted),
+                text("导入")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
                 text_input("AutoEQ / Equalizer APO 文本路径", &editor.import_path)
+                    .font(typography::ui_font())
                     .id(iced::widget::Id::new(IMPORT_PATH_INPUT))
                     .on_input(|path| Message::Eq(EqMessage::ImportPathChanged(path)))
                     .on_submit(Message::Eq(EqMessage::Import))
                     .padding(6)
                     .width(Length::Fill),
-                button(text("导入").size(self.px(typography::LABEL)))
-                    .on_press(Message::Eq(EqMessage::Import))
-                    .padding(5)
-                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(
+                    text("导入")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::Eq(EqMessage::Import))
+                .padding(5)
+                .style(crate::glass::glass(accent, muted, 5.0)),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
@@ -278,6 +339,7 @@ impl App {
         if let Some(status) = &editor.status {
             rows.push(
                 text(status.as_str())
+                    .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING_COLOR)
                     .into(),
@@ -365,7 +427,7 @@ impl App {
             muted,
             text_color,
             label_size: self.px(typography::CAPTION),
-            font: self.default_font,
+            font: typography::ui_font(),
         })
         .width(Length::Fill)
         .height(Length::Fixed(CURVE_HEIGHT));
@@ -388,13 +450,13 @@ impl App {
 
         rows.push(
             row![
-                text(format!("视图 {}", format_range(editor.freq_view)))
+                text(format!("视图 {}", format_range(editor.freq_view))).font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(text_color),
-                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · Shift+滚轮调增益 · 中键拖动平移 · 滚轮缩放")
+                text("左键点击/拖动曲线建段或移动 · 滚轮调 Q · Shift+滚轮调增益 · 中键拖动平移 · 滚轮缩放").font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
-                button(text("重置视图").size(self.px(typography::CAPTION)))
+                button(text("重置视图").font(typography::ui_font()).size(self.px(typography::CAPTION)))
                     .on_press(Message::Eq(EqMessage::ResetView))
                     .padding(4)
                     .style(crate::glass::glass(accent, muted, 5.0)),
@@ -425,13 +487,17 @@ impl App {
 
         rows.push(
             row![
-                text("频段").size(self.px(typography::TITLE)).color(accent),
+                text("频段")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
                 text(format!(
                     "{} 段 · {} Hz 设计 · preamp {:+.1} dB",
                     editor.draft.bands.len(),
                     rate,
                     editor.draft.preamp_db
                 ))
+                .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted),
             ]
@@ -483,7 +549,11 @@ fn track_context(app: &App) -> String {
 }
 
 fn note<'a>(message: impl Into<String>, size: f32, color: Color) -> Element<'a, Message> {
-    text(message.into()).size(size).color(color).into()
+    text(message.into())
+        .font(typography::ui_font())
+        .size(size)
+        .color(color)
+        .into()
 }
 
 fn choice<'a>(
@@ -494,7 +564,7 @@ fn choice<'a>(
     muted: Color,
     size: f32,
 ) -> Element<'a, Message> {
-    button(text(label).size(size))
+    button(text(label).font(typography::ui_font()).size(size))
         .on_press(message)
         .width(Length::Fixed(52.0))
         .padding(6)
@@ -510,7 +580,10 @@ fn legend<'a>(
 ) -> Element<'a, Message> {
     row![
         swatch(color),
-        text(label.into()).size(size).color(text_color)
+        text(label.into())
+            .font(typography::ui_font())
+            .size(size)
+            .color(text_color)
     ]
     .spacing(6)
     .align_y(Alignment::Center)

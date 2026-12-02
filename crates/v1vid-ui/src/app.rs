@@ -170,6 +170,7 @@ impl Default for App {
         // themed sources live in files.
         let (idle, idle_source) = theme::resolve_idle_palette();
         let font_family = load_font_family();
+        typography::set_ui_font(font_family.as_deref());
         let scene_path = prefs::load_stage_scene();
         let (stage, stage_notice) = crate::stage::load_scene(scene_path.as_deref());
 
@@ -206,7 +207,6 @@ impl Default for App {
             safe_inset: prefs::load_safe_inset(),
             bar_hint: prefs::load_bar_hint(),
             text_scale: load_text_scale(),
-            default_font: typography::font(font_family.as_deref()),
             font_family,
             font_query: String::new(),
             font_families: Vec::new(),
@@ -301,12 +301,9 @@ pub struct App {
     bar_hint: bool,
     /// Global text scale; applied to every size in `view/`.
     text_scale: TextScale,
-    /// Chosen UI font family; `None` follows the system default. Requires a
-    /// UI restart because iced only takes a default font at startup.
+    /// Chosen UI font family; `None` follows the system default. The same
+    /// choice is in `typography::ui_font`, which every text widget reads.
     font_family: Option<String>,
-    /// The font handle for `font_family`, built once. `typography::font` leaks
-    /// the family name for `Font::with_name`, so it must not run per frame.
-    default_font: iced::Font,
     font_query: String,
     font_families: Vec<FontEntry>,
     /// Set once the enumeration has been started; it runs at most once.

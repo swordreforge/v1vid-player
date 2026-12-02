@@ -8,6 +8,7 @@ use iced::widget::canvas;
 use iced::{Element, Length};
 
 use super::super::{App, Message};
+use crate::typography;
 
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
@@ -37,7 +38,7 @@ impl App {
             line,
             cursor,
             scene,
-            font: self.default_font,
+            font: typography::ui_font(),
             accent: self.accent(),
             muted: self.muted(),
             background: self.background(),

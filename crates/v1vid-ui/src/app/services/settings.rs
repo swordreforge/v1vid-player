@@ -13,6 +13,7 @@ use super::super::{
     save_default_view, save_font_family, save_frost, save_natural_scroll, save_safe_inset,
     save_text_scale, save_window_mode,
 };
+use crate::typography;
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
 /// It is the only part of the bar that takes input while the toolbar is hidden.
@@ -135,15 +136,17 @@ impl App {
         if self.natural_scroll { -1.0 } else { 1.0 }
     }
 
-    /// Stores the UI font. iced only reads a default font when the window is
-    /// created, so the settings page asks the daemon for a restart.
+    /// Stores and applies the UI font. Every text widget reads
+    /// `typography::ui_font` when it is built, so the next frame uses it.
     pub(crate) fn set_font(&mut self, family: Option<String>) {
         save_font_family(family.as_deref());
+        typography::set_ui_font(family.as_deref());
+        self.eq_editor.cache.clear();
         self.font_family = family;
 
         self.status = match self.font_family.as_deref() {
-            Some(name) => format!("字体：{name}（重启界面生效）"),
-            None => "字体：跟随系统（重启界面生效）".into(),
+            Some(name) => format!("字体：{name}"),
+            None => "字体：跟随系统".into(),
         };
     }
 

@@ -2,11 +2,16 @@
 //!
 //! Every text size in the main window comes from one of the constants below and
 //! runs through [`scaled`], so the settings page can grow or shrink all of them
-//! at once while the standard scale keeps the original pixel sizes. The chosen
-//! family is applied as iced's default font when the window is created; changing
-//! it therefore takes a UI restart, which the settings page offers.
+//! at once while the standard scale keeps the original pixel sizes.
+//!
+//! The family is not iced's default font. iced fixes that when the window is
+//! created and widgets only consult it when they have no font of their own, so
+//! every text widget asks [`ui_font`] when it is built instead. The settings
+//! page updates the value through [`set_ui_font`] and the next frame draws with
+//! it.
 
 use std::process::Command;
+use std::sync::RwLock;
 
 /// Caption text: hints and secondary metadata.
 pub(crate) const CAPTION: f32 = 11.0;
@@ -80,7 +85,26 @@ pub(crate) fn scaled(size: f32, scale: TextScale) -> f32 {
     size * scale.factor()
 }
 
-/// Font used by every widget that does not override it.
+/// The family every text widget draws with. Written only by [`set_ui_font`].
+static UI_FONT: RwLock<iced::Font> = RwLock::new(iced::Font::DEFAULT);
+
+/// The font for a text widget being built now.
+pub(crate) fn ui_font() -> iced::Font {
+    *UI_FONT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Switches the family for every widget built from now on, including the
+/// stage canvas. Each call leaks one name, which is bounded by the number of
+/// selections made in a run.
+pub(crate) fn set_ui_font(family: Option<&str>) {
+    *UI_FONT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = font(family);
+}
+
+/// Font handle for a family name; `None` is the system default.
 ///
 /// `Family::Name` needs a `'static` string, and the choice lives for the whole
 /// process, so leaking the selected name once is the simplest safe option.
@@ -164,8 +188,59 @@ pub(crate) fn matches<'a>(
 #[cfg(test)]
 mod tests {
     use iced::Font;
+    use iced::widget::text;
+    use iced_test::simulator;
 
     use super::*;
+
+    /// Renders one sample line with whatever family `ui_font` holds now.
+    fn render_sample() -> iced_test::simulator::Snapshot {
+        let element: iced::Element<'_, ()> =
+            text("Hello 世界 0123").font(ui_font()).size(48).into();
+        simulator(element)
+            .snapshot(&iced::Theme::Dark)
+            .expect("headless snapshot")
+    }
+
+    #[test]
+    fn the_ui_font_follows_the_last_choice() {
+        set_ui_font(Some("DejaVu Sans"));
+        assert_eq!(ui_font(), font(Some("DejaVu Sans")));
+
+        set_ui_font(None);
+        assert_eq!(ui_font(), Font::DEFAULT);
+    }
+
+    #[test]
+    fn a_new_family_changes_the_next_render_without_a_restart() {
+        let installed = system_families();
+        let candidates: Vec<&str> = ["DejaVu Sans", "DejaVu Serif", "Bitstream Vera Sans Mono"]
+            .into_iter()
+            .filter(|name| installed.iter().any(|family| family == name))
+            .collect();
+        let [first, second, ..] = candidates[..] else {
+            eprintln!("skipped: fewer than two of the probe families are installed");
+            return;
+        };
+
+        let dir = std::env::temp_dir().join(format!("v1vid-font-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.png");
+        let _ = std::fs::remove_file(&target);
+
+        set_ui_font(Some(first));
+        // The first comparison against a missing file writes the reference.
+        assert!(render_sample().matches_image(&target).unwrap());
+
+        set_ui_font(Some(second));
+        assert!(
+            !render_sample().matches_image(&target).unwrap(),
+            "{first} and {second} should draw differently"
+        );
+
+        set_ui_font(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn scale_keys_round_trip() {
