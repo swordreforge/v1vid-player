@@ -174,7 +174,7 @@ impl Default for App {
         let scene_path = prefs::load_stage_scene();
         let (stage, mut stage_notice) = crate::stage::load_scene(scene_path.as_deref());
         let shader = match &stage.scene().background {
-            crate::stage::scene::Background::Shader { source } => {
+            crate::stage::scene::Background::Shader { source, .. } => {
                 let path = crate::stage::scene::Scene::resolve_path(std::path::Path::new(source));
                 match crate::stage::shader::load(&path) {
                     Ok(shader) => Some(shader),

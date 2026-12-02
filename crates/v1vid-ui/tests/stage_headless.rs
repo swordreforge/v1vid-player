@@ -346,6 +346,59 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn a_shader_channel_binds_a_texture() {
+    use v1vid_ui::stage::shader::{ChannelKey, ChannelSpec, empty_channels};
+
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel1, fragCoord / 256.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+    let mut channels = empty_channels();
+    channels[1] = ChannelSpec {
+        key: ChannelKey::Noise,
+        repeat: true,
+        linear: false,
+    };
+    let program = v1vid_ui::stage::shader::BackgroundShader::new(wgsl).with_channels(channels);
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join("shader-noise.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("shader-noise"))
+        })
+        .expect("iced_test writes the snapshot");
+    let image = image::open(written).unwrap().to_rgba8();
+    let total: u64 = image
+        .pixels()
+        .map(|pixel| u64::from(pixel.0[0]) + u64::from(pixel.0[1]) + u64::from(pixel.0[2]))
+        .sum();
+    let mean = total / (image.width() as u64 * image.height() as u64 * 3);
+
+    assert!(
+        mean > 40,
+        "the noise channel should be sampled, mean {mean}"
+    );
+}
+
+#[test]
 fn the_wallpaper_shows_through_the_stage_backdrop() {
     // The window paints its own 0.72 tint over the wallpaper. If the backdrop
     // fills with that same tint again the two stack to 0.92 and the wallpaper

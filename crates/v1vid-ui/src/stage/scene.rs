@@ -94,10 +94,23 @@ impl Scene {
     /// Rejects combinations the renderer cannot honour. Anything accepted here
     /// is drawn; nothing legal is silently ignored.
     pub fn validate(&self) -> Result<(), String> {
-        if let Background::Shader { source } = &self.background
-            && source.trim().is_empty()
-        {
-            return Err("a shader background needs a source".into());
+        if let Background::Shader { source, channels } = &self.background {
+            if source.trim().is_empty() {
+                return Err("a shader background needs a source".into());
+            }
+            if channels.len() > 4 {
+                return Err(format!(
+                    "a shader background has at most 4 channels, got {}",
+                    channels.len()
+                ));
+            }
+            for (index, channel) in channels.iter().enumerate() {
+                if channel.source.is_some() && channel.builtin.is_some() {
+                    return Err(format!(
+                        "shader channel {index} sets both source and builtin"
+                    ));
+                }
+            }
         }
 
         for (index, layer) in self.layers.iter().enumerate() {
@@ -170,7 +183,60 @@ pub enum Background {
     },
     /// A Shadertoy-style GLSL file drawn by the wgpu backend. It cannot sample
     /// other layers; the canvas backdrop stays behind it as a fallback.
-    Shader { source: String },
+    Shader {
+        source: String,
+        /// Optional `iChannel0..3`. Empty keeps the old behaviour: channel 0
+        /// is the album cover.
+        #[serde(default)]
+        channels: Vec<ShaderChannel>,
+    },
+}
+
+/// One `iChannel` of a background shader. `source` is a file relative to the
+/// data directory; `builtin` selects a generated texture instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShaderChannel {
+    pub source: Option<String>,
+    pub builtin: Option<ChannelBuiltin>,
+    pub wrap: ChannelWrap,
+    pub filter: ChannelFilter,
+}
+
+impl Default for ShaderChannel {
+    fn default() -> Self {
+        Self {
+            source: None,
+            builtin: None,
+            wrap: ChannelWrap::Repeat,
+            filter: ChannelFilter::Linear,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelBuiltin {
+    /// Deterministic 256×256 noise; not byte-identical to Shadertoy's.
+    Noise,
+    /// The current track's cover.
+    Cover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelWrap {
+    #[default]
+    Repeat,
+    Clamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelFilter {
+    #[default]
+    Linear,
+    Nearest,
 }
 
 impl Default for Background {
@@ -818,6 +884,40 @@ mod tests {
             other => panic!("expected an effect, got {other:?}"),
         }
         assert!(scene.validate().is_ok());
+    }
+
+    #[test]
+    fn a_shader_background_validates_its_channels() {
+        let base = Scene {
+            background: Background::Shader {
+                source: "s.glsl".into(),
+                channels: Vec::new(),
+            },
+            ..Scene::default()
+        };
+        assert!(base.validate().is_ok());
+
+        let five = Scene {
+            background: Background::Shader {
+                source: "s.glsl".into(),
+                channels: vec![ShaderChannel::default(); 5],
+            },
+            ..Scene::default()
+        };
+        assert!(five.validate().is_err());
+
+        let both = Scene {
+            background: Background::Shader {
+                source: "s.glsl".into(),
+                channels: vec![ShaderChannel {
+                    source: Some("a.png".into()),
+                    builtin: Some(ChannelBuiltin::Noise),
+                    ..ShaderChannel::default()
+                }],
+            },
+            ..Scene::default()
+        };
+        assert!(both.validate().is_err());
     }
 
     #[test]

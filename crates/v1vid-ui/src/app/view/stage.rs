@@ -8,7 +8,60 @@ use iced::widget::canvas;
 use iced::{Element, Length};
 
 use super::super::{App, Message};
+use crate::stage::scene::{Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Scene};
+use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
+
+/// Resolves the scene's shader channels against the current cover. With no
+/// channels declared, channel 0 stays the album cover, which is what scenes
+/// written before the channel system expect.
+fn shader_channels(app: &App, scene: &Scene) -> Channels {
+    let cover = app
+        .player
+        .track
+        .as_ref()
+        .and_then(|track| track.cover_path.as_ref())
+        .map(std::path::PathBuf::from);
+
+    let mut channels = empty_channels();
+    let Background::Shader {
+        channels: declared, ..
+    } = &scene.background
+    else {
+        return channels;
+    };
+
+    if declared.is_empty() {
+        if let Some(path) = cover {
+            channels[0] = ChannelSpec::file(path);
+        }
+        return channels;
+    }
+
+    for (index, channel) in declared.iter().take(4).enumerate() {
+        let spec = if let Some(source) = &channel.source {
+            ChannelSpec::file(Scene::resolve_path(std::path::Path::new(source)))
+        } else {
+            match channel.builtin {
+                Some(ChannelBuiltin::Noise) => ChannelSpec {
+                    key: ChannelKey::Noise,
+                    ..ChannelSpec::none()
+                },
+                Some(ChannelBuiltin::Cover) => cover
+                    .clone()
+                    .map_or_else(ChannelSpec::none, ChannelSpec::file),
+                None => ChannelSpec::none(),
+            }
+        };
+
+        channels[index] = spec.with_sampling(
+            matches!(channel.wrap, ChannelWrap::Repeat),
+            matches!(channel.filter, ChannelFilter::Linear),
+        );
+    }
+
+    channels
+}
 
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
@@ -44,16 +97,9 @@ impl App {
         // The shader sits above the canvas backdrop so a translucent shader
         // still shows the cover, and below the words.
         if let Some(program) = &self.shader {
-            let cover = self.player.track.as_ref().and_then(|track| {
-                track
-                    .cover_path
-                    .as_ref()
-                    .map(|path| crate::stage::shader::Cover {
-                        path: std::path::PathBuf::from(path),
-                    })
-            });
+            let channels = shader_channels(self, scene);
             layers.push(
-                iced::widget::shader::Shader::new(program.clone().with_cover(cover))
+                iced::widget::shader::Shader::new(program.clone().with_channels(channels))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into(),
