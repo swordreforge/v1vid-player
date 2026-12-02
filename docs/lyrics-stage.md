@@ -424,6 +424,7 @@ if state.view == View::Stage
 | M4 演出动画 | `bd734df`、`82a480c` | UI 98 通过 |
 | M5 场景文件 | `04dfb8b` | UI 106 通过 |
 | 无头快照测试 | `d9891ba` | UI 106 + 1 个集成测试 |
+| 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
 
 M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
@@ -465,8 +466,19 @@ widget 模拟，不需要 Wayland、X11 或合成器：
   不做逐像素黄金图——canvas 文字不在 widget 树里，字体 shaping 也随机器变化。
 
 覆盖不到的部分：整窗布局（tab 是否挤掉状态文字）、exwlshell 的 layer surface、
-真实帧率。这些仍需要在有合成器的环境里跑一次，或用 headless sway/weston + grim
-做手动烟测。
+真实帧率。这些用 `scripts/stage-shot.sh` 补：
+
+```bash
+scripts/stage-shot.sh                 # 私有 sway headless，2/5/9 秒各截一张
+scripts/stage-shot.sh --attach        # 直接截当前 WAYLAND_DISPLAY
+scripts/stage-shot.sh --play song.flac --seconds 3,8
+```
+
+- 默认用 sway 的 headless 后端起一个私有合成器，以 `V1VID_VIEW=stage` 启动 UI，
+  用 grim 截图；`--attach` 跳过合成器，截当前会话。
+- `V1VID_VIEW` 是只读环境变量，用来固定启动页，不改 `ui.json`。
+- 截图写到 `target/stage-shots/stage-N.png`；daemon 是共享的，曲目就是正在播放的那首。
+- 需要 sway / swaymsg / grim 和可用的 Vulkan。脚本不进 CI，属于手动烟测。
 
 ## 15. 决策记录
 
