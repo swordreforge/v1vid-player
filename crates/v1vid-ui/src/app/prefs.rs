@@ -58,7 +58,14 @@ fn view_from_key(key: &str) -> Option<View> {
 /// The wallpaper page only exists in wallpaper mode, so a saved choice falls
 /// back to the player when the window opens as a normal toplevel.
 pub(crate) fn startup_view() -> View {
-    let view = load_default_view().unwrap_or_else(load_view);
+    // Screenshot harnesses need to pin the opening page without rewriting the
+    // user's `ui.json`. An unknown value falls through to the stored choice.
+    let view = std::env::var("V1VID_VIEW")
+        .ok()
+        .and_then(|key| view_from_key(&key))
+        .or_else(load_default_view)
+        .unwrap_or_else(load_view);
+
     if view == View::Wallpaper && load_window_mode() != WindowMode::Wallpaper {
         View::Player
     } else {
