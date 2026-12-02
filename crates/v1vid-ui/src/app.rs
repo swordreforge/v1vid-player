@@ -21,6 +21,7 @@ mod format;
 mod message;
 mod prefs;
 mod services;
+mod shader_edit;
 mod subscription;
 mod theme;
 mod types;
@@ -29,12 +30,13 @@ mod view;
 
 pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
-pub(crate) use message::{EqMessage, Message, StageMessage};
+pub(crate) use message::{EqMessage, Message, ShaderEditMessage, StageMessage};
 pub(crate) use prefs::{
     MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll, load_text_scale,
     save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,
     save_safe_inset, save_text_scale, save_view, save_window_mode, startup_view,
 };
+pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
@@ -222,6 +224,7 @@ impl Default for App {
             stage_scene: scene_path,
             stage_scenes: Vec::new(),
             stage_shader_issues: None,
+            shader_edit: None,
             loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
@@ -328,6 +331,8 @@ pub struct App {
     /// Result of the last shader check on the current scene. `None` before the
     /// button is pressed, `Some([])` when every pass compiles.
     stage_shader_issues: Option<Vec<crate::stage::ShaderIssue>>,
+    /// Open shader workbench; `None` while it is closed.
+    shader_edit: Option<ShaderEditor>,
     /// Smoothed output peak, 0..1, for the stage's effect elements.
     loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.

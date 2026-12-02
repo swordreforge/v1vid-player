@@ -78,6 +78,24 @@ pub enum EqMessage {
     SpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
 }
 
+/// Everything the shader workbench sends.
+#[derive(Debug, Clone)]
+pub enum ShaderEditMessage {
+    /// Open the workbench on the current scene.
+    Open,
+    /// Typing, selection and scrolling inside the code editor.
+    Action(iced::widget::text_editor::Action),
+    /// Switch to another pass; drafts of the other tabs are kept.
+    SelectPass(crate::app::ShaderPass),
+    /// Compile the active tab without writing it.
+    Compile,
+    /// Compile, write the file and reload the scene.
+    Apply,
+    /// Re-read the active file, discarding the draft.
+    Revert,
+    Close,
+}
+
 #[derive(Debug, Clone)]
 pub enum StageMessage {
     /// One display frame while the stage is visible.
@@ -125,6 +143,7 @@ pub enum Message {
     HardwareVolume(f32),
     SelectView(View),
     Stage(StageMessage),
+    ShaderEdit(ShaderEditMessage),
     SetDefaultView(Option<View>),
     SetNaturalScroll(bool),
     SetFrost(bool),

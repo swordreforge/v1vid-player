@@ -87,7 +87,7 @@ impl App {
     /// the previous one, and the error goes to the picker instead of a blank
     /// page. A scene that parses but whose shader fails is applied, because the
     /// layers and backdrop are still usable without it.
-    fn apply_stage_scene(&mut self, path: &Path) {
+    pub(crate) fn apply_stage_scene(&mut self, path: &Path) {
         let path = Scene::resolve_path(path);
         // The report describes the scene that was checked, not the one about
         // to be loaded.

@@ -7,7 +7,7 @@
 use iced::widget::{button, canvas, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length, Padding};
 
-use super::super::{App, Message, StageMessage};
+use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::ShaderIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Scene, ShaderChannel,
@@ -233,33 +233,53 @@ impl App {
         // vanish with it. `56` clears a collapsed bar, which is the only thing
         // on that row when nothing is hovered.
         let inset = self.safe_top_inset();
-        layers.push(
-            container(self.stage_editor_toggle())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::Start)
-                .padding(Padding {
-                    top: inset + 56.0,
-                    right: 16.0,
-                    ..Padding::default()
-                })
-                .into(),
-        );
-        if self.stage_editor {
+        if self.shader_edit.is_some() {
+            // The workbench covers the right side of the stage; the picker
+            // would sit underneath it.
+            if let Some(overlay) = self.shader_editor_overlay() {
+                layers.push(
+                    container(overlay)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::End)
+                        .padding(Padding {
+                            top: inset + 8.0,
+                            right: 12.0,
+                            bottom: 12.0,
+                            left: 12.0,
+                        })
+                        .into(),
+                );
+            }
+        } else {
             layers.push(
-                container(self.stage_editor_panel())
+                container(self.stage_editor_toggle())
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::End)
                     .align_y(Alignment::Start)
                     .padding(Padding {
-                        top: inset + 92.0,
+                        top: inset + 56.0,
                         right: 16.0,
                         ..Padding::default()
                     })
                     .into(),
             );
+            if self.stage_editor {
+                layers.push(
+                    container(self.stage_editor_panel())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::End)
+                        .align_y(Alignment::Start)
+                        .padding(Padding {
+                            top: inset + 92.0,
+                            right: 16.0,
+                            ..Padding::default()
+                        })
+                        .into(),
+                );
+            }
         }
 
         iced::widget::stack(layers)
@@ -375,6 +395,31 @@ impl App {
                 .into(),
         );
 
+        if shader_passes.is_some() {
+            rows.push(
+                row![
+                    button(
+                        text("编辑着色器")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                    )
+                    .on_press(Message::ShaderEdit(ShaderEditMessage::Open))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, self.text_color(), 6.0)),
+                    button(
+                        text("校验着色器")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                    )
+                    .on_press(Message::Stage(StageMessage::CheckShaders))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+                ]
+                .spacing(6)
+                .into(),
+            );
+        }
+
         rows.push(
             row![
                 button(
@@ -391,14 +436,6 @@ impl App {
                         .size(self.px(typography::CAPTION))
                 )
                 .on_press(Message::Stage(StageMessage::ScenesRefresh))
-                .padding(6)
-                .style(crate::glass::glass(accent, muted, 6.0)),
-                button(
-                    text("校验着色器")
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CAPTION))
-                )
-                .on_press(Message::Stage(StageMessage::CheckShaders))
                 .padding(6)
                 .style(crate::glass::glass(accent, muted, 6.0)),
                 button(
