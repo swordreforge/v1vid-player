@@ -78,12 +78,32 @@ impl App {
             return;
         }
 
+        let cover = result.key.0.clone();
+
         self.palette = Some(result.palette);
         self.palette_for = Some(result.key);
         self.frost = result.frost;
         self.now_art = result.thumb;
         self.theme = Some(theme_for(result.palette));
-        super::prefs::save_last_palette(result.palette);
+        self.last_cover = Some(std::path::PathBuf::from(&cover));
+        super::prefs::save_last_art(result.palette, &cover);
+    }
+
+    /// Artwork for the stage's `cover` channels: the current track's cover, or
+    /// the last one that was prepared when nothing is loaded.
+    ///
+    /// The idle palette already keeps the colour of the last track, so keeping
+    /// its artwork is the same idea: a window with no track should not turn a
+    /// cover channel into a 1x1 black texture.
+    pub(super) fn stage_cover(&self) -> Option<std::path::PathBuf> {
+        let current = self
+            .player
+            .track
+            .as_ref()
+            .and_then(|track| track.cover_path.as_deref())
+            .map(std::path::PathBuf::from);
+
+        current.or_else(|| self.last_cover.clone())
     }
 
     /// The active palette, falling back to the app's own deep tint so surfaces
@@ -224,6 +244,26 @@ mod tests {
             ..Track::default()
         });
         app
+    }
+
+    #[test]
+    fn the_stage_cover_prefers_the_track_and_falls_back_to_the_last_one() {
+        let mut app = App::default();
+        app.player.track = None;
+        app.last_cover = Some(std::path::PathBuf::from("/last/cover.jpg"));
+        assert_eq!(
+            app.stage_cover(),
+            Some(std::path::PathBuf::from("/last/cover.jpg"))
+        );
+
+        app.player.track = Some(Track {
+            cover_path: Some("/current/cover.jpg".into()),
+            ..Track::default()
+        });
+        assert_eq!(
+            app.stage_cover(),
+            Some(std::path::PathBuf::from("/current/cover.jpg"))
+        );
     }
 
     #[test]

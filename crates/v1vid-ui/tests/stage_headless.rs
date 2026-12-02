@@ -692,7 +692,7 @@ fn the_shader_check_lists_every_broken_pass() {
         ..Scene::default()
     };
 
-    let issues = v1vid_ui::stage::check_background(&scene);
+    let issues = v1vid_ui::stage::check_background(&scene, None);
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert_eq!(issues[0].pass, "buffer a");
     assert!(issues[0].message.contains("line 2"), "{:?}", issues[0]);
@@ -728,7 +728,7 @@ fn the_shader_check_is_empty_when_every_pass_compiles() {
         ..Scene::default()
     };
 
-    assert!(v1vid_ui::stage::check_background(&scene).is_empty());
+    assert!(v1vid_ui::stage::check_background(&scene, None).is_empty());
     std::fs::remove_file(&path).unwrap();
 }
 
@@ -752,7 +752,7 @@ fn an_undeclared_channel_is_a_warning_not_an_error() {
         ..Scene::default()
     };
 
-    let issues = v1vid_ui::stage::check_background(&scene);
+    let issues = v1vid_ui::stage::check_background(&scene, None);
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].level, v1vid_ui::stage::ShaderIssueLevel::Warning);
     assert_eq!(issues[0].pass, "image");
@@ -788,6 +788,52 @@ fn a_declared_channel_is_not_flagged() {
         ..Scene::default()
     };
 
-    assert!(v1vid_ui::stage::check_background(&scene).is_empty());
+    assert!(v1vid_ui::stage::check_background(&scene, None).is_empty());
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_cover_channel_without_art_is_a_warning() {
+    let path = std::env::temp_dir().join(format!("v1vid-cover-{}.glsl", std::process::id()));
+    std::fs::write(
+        &path,
+        "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel0, F / iResolution.xy); }\n",
+    )
+    .unwrap();
+
+    let declared = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: vec![v1vid_ui::stage::scene::ShaderChannel {
+                builtin: Some(v1vid_ui::stage::scene::ChannelBuiltin::Cover),
+                ..Default::default()
+            }],
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    // No track has ever had a cover: the channel would bind the placeholder.
+    let issues = v1vid_ui::stage::check_background(&declared, None);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].message.contains("cover"), "{:?}", issues[0]);
+
+    // With artwork available the same scene is fine.
+    let cover = std::path::Path::new("/tmp/v1vid-cover-available.jpg");
+    assert!(v1vid_ui::stage::check_background(&declared, Some(cover)).is_empty());
+
+    // The implicit channel 0 is a cover too, so it gets the same treatment.
+    let implicit = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: Vec::new(),
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+    let issues = v1vid_ui::stage::check_background(&implicit, None);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].message.contains("cover"), "{:?}", issues[0]);
+
     std::fs::remove_file(&path).unwrap();
 }

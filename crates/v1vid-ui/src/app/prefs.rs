@@ -246,8 +246,23 @@ pub(crate) fn load_last_palette() -> Option<CoverPalette> {
     })
 }
 
-pub(crate) fn save_last_palette(palette: CoverPalette) {
+/// Cover of the last track whose artwork was prepared.
+///
+/// Kept beside the idle palette so a window with nothing playing still has a
+/// face, and so a shader `cover` channel keeps its artwork after a restart
+/// instead of falling back to a 1x1 placeholder.
+pub(crate) fn load_last_cover() -> Option<std::path::PathBuf> {
+    read_prefs()
+        .get("last_cover")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+pub(crate) fn save_last_art(palette: CoverPalette, cover: &str) {
     let mut prefs = read_prefs();
+    prefs["last_cover"] = json!(cover);
     prefs["last_palette"] = json!({
         "background": palette::to_hex(palette.background),
         "text": palette::to_hex(palette.text),

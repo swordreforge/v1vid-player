@@ -91,12 +91,7 @@ impl App {
         // The shader sits above the canvas backdrop so a translucent shader
         // still shows the cover, and below the words.
         if let Some(program) = &self.shader {
-            let cover = self
-                .player
-                .track
-                .as_ref()
-                .and_then(|track| track.cover_path.as_ref())
-                .map(std::path::PathBuf::from);
+            let cover = self.stage_cover();
 
             if let Background::Shader {
                 channels, buffers, ..

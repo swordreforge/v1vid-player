@@ -49,7 +49,11 @@ impl App {
     }
 
     fn check_stage_shaders(&mut self) {
-        self.stage_shader_issues = Some(crate::stage::check_background(self.stage.scene()));
+        let cover = self.stage_cover();
+        self.stage_shader_issues = Some(crate::stage::check_background(
+            self.stage.scene(),
+            cover.as_deref(),
+        ));
     }
 
     fn toggle_stage_editor(&mut self) {

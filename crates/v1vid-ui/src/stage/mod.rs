@@ -20,7 +20,7 @@ use iced::widget::image::Handle;
 use v1vid_core::lyrics::LyricDoc;
 
 use animate::Animator;
-use scene::{Background, Element, Motion, Scene};
+use scene::{Background, ChannelBuiltin, Element, Motion, Scene};
 use shader::{BackgroundShader, BufferPass, empty_channels};
 use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
@@ -144,7 +144,11 @@ const BUFFER_NAMES: [&str; 4] = ["buffer a", "buffer b", "buffer c", "buffer d"]
 /// first one. `compile_background` stops at the first error because it only
 /// needs to know whether the background can draw; this is for the check
 /// button, where seeing every broken file at once is the point.
-pub fn check_background(scene: &Scene) -> Vec<ShaderIssue> {
+///
+/// `cover` is the artwork a `cover` channel would bind right now. Passing
+/// `None` means the channel would fall back to the 1x1 placeholder, which is
+/// worth a warning even though the shader itself is fine.
+pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<ShaderIssue> {
     let Background::Shader {
         source,
         channels,
@@ -155,7 +159,7 @@ pub fn check_background(scene: &Scene) -> Vec<ShaderIssue> {
     };
 
     let mut issues = Vec::new();
-    check_pass("image", source, channels, &mut issues);
+    check_pass("image", source, channels, cover, &mut issues);
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
         let pass_spec = buffer.pass();
@@ -163,6 +167,7 @@ pub fn check_background(scene: &Scene) -> Vec<ShaderIssue> {
             BUFFER_NAMES[slot],
             buffer.source(),
             &pass_spec.channels,
+            cover,
             &mut issues,
         );
     }
@@ -173,6 +178,7 @@ fn check_pass(
     pass: &'static str,
     source: &str,
     declared: &[scene::ShaderChannel],
+    cover: Option<&Path>,
     issues: &mut Vec<ShaderIssue>,
 ) {
     let path = Scene::resolve_path(Path::new(source));
@@ -204,30 +210,69 @@ fn check_pass(
     // list still means channel 0 is the cover.
     if let Some(used) = glsl_fix::referenced_channels(&text) {
         for (index, used) in used.iter().enumerate() {
-            if !used || channel_is_declared(declared, index) {
+            if !used {
                 continue;
             }
+
+            let message = match channel_state(declared, index, cover.is_some()) {
+                ChannelState::Ready => continue,
+                ChannelState::Undeclared => {
+                    format!("使用了 iChannel{index}，但场景没有声明它；未声明的通道是 1×1 占位纹理")
+                }
+                ChannelState::MissingCover => format!(
+                    "iChannel{index} 声明为 cover，但当前没有可用的封面；它会绑 1×1 占位纹理"
+                ),
+            };
 
             issues.push(ShaderIssue {
                 level: ShaderIssueLevel::Warning,
                 pass,
                 path: path.clone(),
-                message: format!(
-                    "使用了 iChannel{index}，但场景没有声明它；未声明的通道是 1×1 占位纹理"
-                ),
+                message,
             });
         }
     }
 }
 
-fn channel_is_declared(declared: &[scene::ShaderChannel], index: usize) -> bool {
+enum ChannelState {
+    Ready,
+    Undeclared,
+    MissingCover,
+}
+
+/// What the runtime would bind for one channel. Mirrors `resolve_channels` in
+/// the stage page: an empty declaration list still means channel 0 is the
+/// cover.
+fn channel_state(
+    declared: &[scene::ShaderChannel],
+    index: usize,
+    cover_available: bool,
+) -> ChannelState {
     if declared.is_empty() {
-        return index == 0;
+        return if index == 0 {
+            if cover_available {
+                ChannelState::Ready
+            } else {
+                ChannelState::MissingCover
+            }
+        } else {
+            ChannelState::Undeclared
+        };
     }
 
-    declared
-        .get(index)
-        .is_some_and(|channel| channel.source.is_some() || channel.builtin.is_some())
+    let Some(channel) = declared.get(index) else {
+        return ChannelState::Undeclared;
+    };
+
+    if channel.source.is_some() {
+        return ChannelState::Ready;
+    }
+
+    match channel.builtin {
+        Some(ChannelBuiltin::Cover) if !cover_available => ChannelState::MissingCover,
+        Some(_) => ChannelState::Ready,
+        None => ChannelState::Undeclared,
+    }
 }
 
 impl Default for StageState {

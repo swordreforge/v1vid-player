@@ -171,6 +171,7 @@ impl Default for App {
         let (idle, idle_source) = theme::resolve_idle_palette();
         let font_family = load_font_family();
         typography::set_ui_font(font_family.as_deref());
+        let last_cover = prefs::load_last_cover();
         let scene_path = prefs::load_stage_scene();
         // Resolved once so the editor can compare it with the scene list,
         // which `read_dir` returns as absolute paths.
@@ -206,6 +207,7 @@ impl Default for App {
             palette_for: None,
             idle: Some(idle),
             idle_source,
+            last_cover,
             art_requested: None,
             now_art: None,
             frost: None,
@@ -294,6 +296,9 @@ pub struct App {
     palette_for: Option<(String, u64)>,
     /// Palette for a window with nothing playing, resolved at startup.
     idle: Option<CoverPalette>,
+    /// Cover the idle window last showed; also the fallback for the stage's
+    /// `cover` channels when no track is loaded.
+    last_cover: Option<std::path::PathBuf>,
     /// Human-readable origin of `idle`, shown on the settings page.
     idle_source: &'static str,
     /// Cover whose art is being prepared; only this request is applied.
