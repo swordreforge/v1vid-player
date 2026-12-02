@@ -50,6 +50,80 @@ layout(binding = 8) uniform sampler iChannel3_sampler;
 #define iChannel1 sampler2D(iChannel1_texture, iChannel1_sampler)
 #define iChannel2 sampler2D(iChannel2_texture, iChannel2_sampler)
 #define iChannel3 sampler2D(iChannel3_texture, iChannel3_sampler)
+
+// Shadertoy shaders use a few builtins naga's GLSL front-end does not
+// provide, or cannot lower to WGSL. They are implemented here and mapped to
+// their GLSL names so an unmodified Shadertoy source compiles. Each helper is
+// plain GLSL that naga already understands.
+float v1vid_modf(float x, out float i) { i = trunc(x); return x - i; }
+vec2 v1vid_modf(vec2 x, out vec2 i) { i = trunc(x); return x - i; }
+vec3 v1vid_modf(vec3 x, out vec3 i) { i = trunc(x); return x - i; }
+vec4 v1vid_modf(vec4 x, out vec4 i) { i = trunc(x); return x - i; }
+#define modf v1vid_modf
+
+float v1vid_frexp(float x, out int e) {
+    if (x == 0.0) { e = 0; return 0.0; }
+    e = int(floor(log2(abs(x)))) + 1;
+    return x / exp2(float(e));
+}
+// Vector overloads write components through locals: addressing a component
+// of an `out` parameter is not valid WGSL.
+vec2 v1vid_frexp(vec2 x, out ivec2 e) {
+    float e0;
+    float e1;
+    float m0 = v1vid_frexp(x.x, e0);
+    float m1 = v1vid_frexp(x.y, e1);
+    e = ivec2(e0, e1);
+    return vec2(m0, m1);
+}
+vec3 v1vid_frexp(vec3 x, out ivec3 e) {
+    float e0;
+    float e1;
+    float e2;
+    float m0 = v1vid_frexp(x.x, e0);
+    float m1 = v1vid_frexp(x.y, e1);
+    float m2 = v1vid_frexp(x.z, e2);
+    e = ivec3(e0, e1, e2);
+    return vec3(m0, m1, m2);
+}
+vec4 v1vid_frexp(vec4 x, out ivec4 e) {
+    float e0;
+    float e1;
+    float e2;
+    float e3;
+    float m0 = v1vid_frexp(x.x, e0);
+    float m1 = v1vid_frexp(x.y, e1);
+    float m2 = v1vid_frexp(x.z, e2);
+    float m3 = v1vid_frexp(x.w, e3);
+    e = ivec4(e0, e1, e2, e3);
+    return vec4(m0, m1, m2, m3);
+}
+#define frexp v1vid_frexp
+
+mat2 v1vid_matrix_comp_mult(mat2 a, mat2 b) { return mat2(a[0] * b[0], a[1] * b[1]); }
+mat3 v1vid_matrix_comp_mult(mat3 a, mat3 b) { return mat3(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat4 v1vid_matrix_comp_mult(mat4 a, mat4 b) { return mat4(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+#define matrixCompMult v1vid_matrix_comp_mult
+
+mat2 v1vid_outer(vec2 c, vec2 r) { return mat2(c.x * r, c.y * r); }
+mat3 v1vid_outer(vec3 c, vec3 r) { return mat3(c.x * r, c.y * r, c.z * r); }
+mat4 v1vid_outer(vec4 c, vec4 r) { return mat4(c.x * r, c.y * r, c.z * r, c.w * r); }
+#define outerProduct v1vid_outer
+
+bool v1vid_isnan(float x) { return x != x; }
+bvec2 v1vid_isnan(vec2 x) { return notEqual(x, x); }
+bvec3 v1vid_isnan(vec3 x) { return notEqual(x, x); }
+bvec4 v1vid_isnan(vec4 x) { return notEqual(x, x); }
+#define isnan v1vid_isnan
+
+bool v1vid_isinf(float x) { return abs(x) > 3.402823466e38; }
+bvec2 v1vid_isinf(vec2 x) { return greaterThan(abs(x), vec2(3.402823466e38)); }
+bvec3 v1vid_isinf(vec3 x) { return greaterThan(abs(x), vec3(3.402823466e38)); }
+bvec4 v1vid_isinf(vec4 x) { return greaterThan(abs(x), vec4(3.402823466e38)); }
+#define isinf v1vid_isinf
+
+// GLSL ES 1.0 spelling; Shadertoy accepts it too, and copied shaders use it.
+#define texture2D texture
 "#;
 
 const FOOTER: &str = r#"
