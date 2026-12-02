@@ -10,7 +10,7 @@ use v1vid_core::scan::ScanStatus;
 
 use super::super::{App, Message};
 use crate::background;
-use crate::library::{AlbumGroup, album_groups};
+use crate::library::{AlbumGroup, wall_groups};
 use crate::wall;
 
 /// How often the UI asks the daemon about a running scan.
@@ -36,6 +36,7 @@ impl App {
         match result {
             Ok(tracks) => {
                 self.tracks = tracks;
+                self.wall_groups = wall_groups(&self.tracks);
                 self.status = format!("{} tracks", self.tracks.len());
                 if self.selected.is_none() && !self.tracks.is_empty() {
                     self.selected = Some(0);
@@ -111,7 +112,7 @@ impl App {
 
         let mut pending: Vec<(String, Vec<String>)> = Vec::new();
 
-        for group in album_groups(&self.tracks) {
+        for group in &self.wall_groups {
             if self.wall_requested.contains(&group.key) {
                 continue;
             }
@@ -127,9 +128,9 @@ impl App {
             }
 
             if covers.is_empty() {
-                self.wall_thumbs.insert(group.key, None);
+                self.wall_thumbs.insert(group.key.clone(), None);
             } else {
-                pending.push((group.key, covers));
+                pending.push((group.key.clone(), covers));
             }
         }
 
@@ -142,21 +143,22 @@ impl App {
         })
     }
 
-    /// Keeps only the albums matching the current query.
+    /// Albums matching the current query, borrowed from the cache.
     ///
     /// Filtering happens here, at the view layer, so the library itself is
-    /// never replaced by search results.
-    pub(crate) fn filtered_groups(&self, groups: Vec<AlbumGroup>) -> Vec<AlbumGroup> {
+    /// never replaced by search results. The comparison uses the lowercase
+    /// fields cached in `AlbumGroup`, so a redraw allocates nothing.
+    pub(crate) fn visible_groups(&self) -> Vec<&AlbumGroup> {
         let query = self.query.trim().to_lowercase();
         if query.is_empty() {
-            return groups;
+            return self.wall_groups.iter().collect();
         }
 
-        groups
-            .into_iter()
+        self.wall_groups
+            .iter()
             .filter(|group| {
-                group.album.to_lowercase().contains(&query)
-                    || group.artist.to_lowercase().contains(&query)
+                group.album_lower.contains(&query)
+                    || group.artist_lower.contains(&query)
                     || group.indices.iter().any(|index| {
                         self.tracks.get(*index).is_some_and(|track| {
                             track.title.to_lowercase().contains(&query)
@@ -168,8 +170,9 @@ impl App {
     }
 
     pub(crate) fn album_tracks(&self, key: &str) -> Vec<&Track> {
-        let mut tracks: Vec<&Track> = album_groups(&self.tracks)
-            .into_iter()
+        let mut tracks: Vec<&Track> = self
+            .wall_groups
+            .iter()
             .find(|group| group.key == key)
             .map(|group| {
                 group

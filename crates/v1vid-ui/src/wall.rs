@@ -115,11 +115,11 @@ fn jitter(key: &str) -> f32 {
 }
 
 /// Splits `items` into two halves whose weights are as close as possible.
-fn bisect(items: &[(String, usize)]) -> usize {
-    let total: f32 = items.iter().map(|(_, count)| weight(*count)).sum();
+fn bisect(items: &[(usize, &str, usize)]) -> usize {
+    let total: f32 = items.iter().map(|(_, _, count)| weight(*count)).sum();
     let mut running = 0.0;
 
-    for (index, (_, count)) in items.iter().enumerate() {
+    for (index, (_, _, count)) in items.iter().enumerate() {
         running += weight(*count);
         if running >= total / 2.0 {
             return (index + 1).min(items.len() - 1).max(1);
@@ -136,15 +136,15 @@ fn bisect(items: &[(String, usize)]) -> usize {
 /// follows the weight ratio and is kept away from the edges, which stops the
 /// layout from degenerating into slivers.
 fn divide(
-    items: &[(String, usize)],
+    items: &[(usize, &str, usize)],
     rect: (f32, f32, f32, f32),
-    out: &mut Vec<(String, Placement)>,
+    out: &mut Vec<(usize, Placement)>,
 ) {
     let (x, y, width, height) = rect;
 
     if items.len() == 1 {
         out.push((
-            items[0].0.clone(),
+            items[0].0,
             Placement {
                 x,
                 y,
@@ -162,12 +162,12 @@ fn divide(
     let middle = bisect(items);
     let (left, right) = items.split_at(middle);
 
-    let left_weight: f32 = left.iter().map(|(_, count)| weight(*count)).sum();
-    let right_weight: f32 = right.iter().map(|(_, count)| weight(*count)).sum();
+    let left_weight: f32 = left.iter().map(|(_, _, count)| weight(*count)).sum();
+    let right_weight: f32 = right.iter().map(|(_, _, count)| weight(*count)).sum();
     let ratio = left_weight / (left_weight + right_weight).max(f32::EPSILON);
 
     // Wobble the cut a little so the mosaic is not strictly proportional.
-    let wobble = (jitter(&left[0].0) + jitter(&right[0].0)) * 0.04;
+    let wobble = (jitter(left[0].1) + jitter(right[0].1)) * 0.04;
     let ratio = (ratio + wobble).clamp(0.34, 0.66);
 
     if width >= height {
@@ -181,12 +181,14 @@ fn divide(
     }
 }
 
-/// Lays albums out over `width` and returns their positions with the total
-/// height.
+/// Lays albums out over `width` and returns their positions in input order,
+/// with the total height.
 ///
 /// The result depends only on the album order and counts, so the wall stays put
-/// between frames and rescans.
-pub fn pack(counts: &[(String, usize)], width: f32) -> (Vec<Placement>, f32) {
+/// between frames and rescans. Placements carry the input index instead of the
+/// album key: the wall redraws on every pointer move, and cloning a few hundred
+/// strings per frame is pure waste.
+pub fn pack<S: AsRef<str>>(counts: &[(S, usize)], width: f32) -> (Vec<Placement>, f32) {
     let total_weight: f32 = counts.iter().map(|(_, count)| weight(*count)).sum();
     if total_weight <= 0.0 || width < 1.0 {
         return (Vec::new(), 0.0);
@@ -198,17 +200,24 @@ pub fn pack(counts: &[(String, usize)], width: f32) -> (Vec<Placement>, f32) {
     let area = counts.len() as f32 * TILE_SIZE * TILE_SIZE;
     let height = (area / width).max(width * 0.35).max(320.0);
 
-    let mut placed: Vec<(String, Placement)> = Vec::with_capacity(counts.len());
-    divide(counts, (0.0, 0.0, width, height), &mut placed);
+    let items: Vec<(usize, &str, usize)> = counts
+        .iter()
+        .enumerate()
+        .map(|(index, (key, count))| (index, key.as_ref(), *count))
+        .collect();
+    let mut placed: Vec<(usize, Placement)> = Vec::with_capacity(counts.len());
+    divide(&items, (0.0, 0.0, width, height), &mut placed);
 
-    // Restore album order so callers can pair placements with their groups.
-    let mut order: Vec<Placement> = Vec::with_capacity(counts.len());
-    for (key, _) in counts {
-        let position = placed
-            .iter()
-            .position(|(placed_key, _)| placed_key == key)
-            .unwrap_or(0);
-        order.push(placed.swap_remove(position).1);
+    // Placements were produced in split order; restore input order by index.
+    let empty = Placement {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+    let mut order: Vec<Placement> = vec![empty; counts.len()];
+    for (index, placement) in placed {
+        order[index] = placement;
     }
 
     (order, height)

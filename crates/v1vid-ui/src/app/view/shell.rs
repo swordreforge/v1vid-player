@@ -7,7 +7,6 @@ use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, Replay
 
 use super::super::{App, BarSide, Message, View, WindowMode, format_ms};
 use super::drawer::{add_picker, with_drawer};
-use crate::library::wall_groups;
 use crate::typography::{self, TextScale};
 
 /// Top inset on the form pages so their first row clears the floating top bar.
@@ -20,10 +19,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let search_label = if state.search_open {
         "关闭搜索".to_string()
     } else if filtering {
-        format!(
-            "搜索 ({})",
-            state.filtered_groups(wall_groups(&state.tracks)).len()
-        )
+        format!("搜索 ({})", state.visible_groups().len())
     } else {
         "搜索".to_string()
     };
@@ -173,7 +169,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     // window over to the library on submit, matching how a browser search works.
     let search: Element<'_, Message> = if state.search_open {
         let query = state.query.trim().to_lowercase();
-        let matches = state.filtered_groups(wall_groups(&state.tracks)).len();
+        let matches = state.visible_groups().len();
 
         let summary = if query.is_empty() {
             format!("{} 个专辑", matches)

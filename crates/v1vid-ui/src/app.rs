@@ -9,6 +9,7 @@ use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{PlayerState, Track};
 
+use crate::library::AlbumGroup;
 use crate::palette::CoverPalette;
 use crate::typography;
 
@@ -224,6 +225,7 @@ impl Default for App {
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
+            wall_groups: Vec::new(),
             wall_album: None,
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
@@ -331,6 +333,9 @@ pub struct App {
     wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,
+    /// Albums grouped from `tracks`; rebuilt when the library arrives so the
+    /// wall and album page never regroup on a redraw.
+    wall_groups: Vec<AlbumGroup>,
     wall_album: Option<String>,
     wall_offset: [f32; 2],
     wall_size: [f32; 2],

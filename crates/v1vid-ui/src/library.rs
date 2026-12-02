@@ -10,6 +10,12 @@ pub(crate) struct AlbumGroup {
     pub(crate) album: String,
     pub(crate) artist: String,
     pub(crate) indices: Vec<usize>,
+    /// Lowercase album name, so sorting and filtering never allocate per
+    /// comparison. Computed once when the library changes.
+    pub(crate) album_lower: String,
+    /// Lowercase artist, paired with `album_lower` so search never allocates
+    /// per comparison.
+    pub(crate) artist_lower: String,
 }
 
 pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
@@ -31,11 +37,14 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
         }
 
         positions.insert(key.clone(), groups.len());
+        let album_lower = album.to_lowercase();
         groups.push(AlbumGroup {
             key,
             album,
             artist: String::new(),
             indices: vec![index],
+            album_lower,
+            artist_lower: String::new(),
         });
     }
 
@@ -56,6 +65,7 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
             1 => artists.remove(0),
             _ => "群星".to_string(),
         };
+        group.artist_lower = group.artist.to_lowercase();
     }
 
     // 保留“未知专辑”在末尾，其余按专辑名排序
@@ -64,7 +74,7 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
         let right_unknown = right.album == "未知专辑";
         left_unknown
             .cmp(&right_unknown)
-            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
+            .then_with(|| left.album_lower.cmp(&right.album_lower))
     });
 
     groups
@@ -86,7 +96,7 @@ pub(crate) fn wall_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
             .indices
             .len()
             .cmp(&left.indices.len())
-            .then_with(|| left.album.to_lowercase().cmp(&right.album.to_lowercase()))
+            .then_with(|| left.album_lower.cmp(&right.album_lower))
     });
     groups
 }

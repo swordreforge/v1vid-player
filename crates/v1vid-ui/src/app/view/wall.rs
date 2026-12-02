@@ -5,7 +5,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Po
 
 use super::super::{App, Message};
 use crate::canvas::{Canvas, Placed};
-use crate::library::{AlbumGroup, wall_groups, wrap};
+use crate::library::{AlbumGroup, wrap};
 use crate::typography;
 use crate::wall;
 
@@ -26,11 +26,10 @@ impl App {
         let muted = self.muted();
         let playing = self.playing_album();
 
-        let groups = wall_groups(&self.tracks);
-        let groups = self.filtered_groups(groups);
-        let counts: Vec<(String, usize)> = groups
+        let groups = self.visible_groups();
+        let counts: Vec<(&str, usize)> = groups
             .iter()
-            .map(|group| (group.key.clone(), group.indices.len()))
+            .map(|group| (group.key.as_str(), group.indices.len()))
             .collect();
         let (placements, total) = wall::pack(&counts, width);
 
@@ -165,10 +164,10 @@ impl App {
     /// the tiles were built from.
     fn wall_tile_at(&self, x: f32, y: f32) -> Option<String> {
         let (width, height) = (self.wall_size[0], self.wall_size[1]);
-        let groups = self.filtered_groups(wall_groups(&self.tracks));
-        let counts: Vec<(String, usize)> = groups
+        let groups = self.visible_groups();
+        let counts: Vec<(&str, usize)> = groups
             .iter()
-            .map(|group| (group.key.clone(), group.indices.len()))
+            .map(|group| (group.key.as_str(), group.indices.len()))
             .collect();
         let (placements, total) = wall::pack(&counts, width);
 
