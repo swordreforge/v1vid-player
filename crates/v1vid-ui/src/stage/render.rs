@@ -8,12 +8,19 @@ use iced::advanced::text::{self, Paragraph as _};
 use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Size};
 
+use v1vid_core::lyrics::LyricToken;
+
 use super::scene::{Anchor, Horizontal, Scene, TokenStyle, Vertical};
 use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
 
 /// Space between the text block and the stage edge for anchored layouts.
 const MARGIN: f32 = 48.0;
+
+/// Every stage text uses advanced shaping. `Basic` does no font fallback, so a
+/// CJK glyph missing from the chosen family draws as a tofu box, while the
+/// other pages (default shaping) fall back to a system font.
+const SHAPING: text::Shaping = text::Shaping::Advanced;
 
 /// Extra space the text gets for descenders when a row is positioned by its
 /// top edge.
@@ -55,7 +62,7 @@ struct LayoutKey {
     size: u32,
     width: u32,
     max_width: u32,
-    gap: u32,
+    space: u32,
 }
 
 impl<Message> canvas::Program<Message> for StageProgram<'_> {
@@ -112,7 +119,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                 font: self.font,
                 align_x: text::Alignment::Center,
                 align_y: iced::alignment::Vertical::Center,
-                shaping: text::Shaping::Basic,
+                shaping: SHAPING,
             });
         }
 
@@ -142,7 +149,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             weight: weight(element.font.weight),
             ..self.font
         };
-        let gap = element.layout.gap * self.scale;
+        let space = size * element.layout.space;
         let max_width = (element.layout.max_width * bounds.width).max(1.0);
 
         let key = LayoutKey {
@@ -152,7 +159,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             size: size.to_bits(),
             width: bounds.width.to_bits(),
             max_width: max_width.to_bits(),
-            gap: gap.to_bits(),
+            space: space.to_bits(),
         };
 
         if state.key != Some(key) {
@@ -161,8 +168,9 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                 .iter()
                 .map(|token| measure(&token.text, size, font))
                 .collect();
+            let spaced: Vec<bool> = line.tokens.iter().map(|token| token.space_before).collect();
             state.rows = if element.layout.wrap {
-                wrap(&state.widths, gap, max_width)
+                wrap(&state.widths, &spaced, space, max_width)
             } else {
                 vec![(0..line.tokens.len()).collect()]
             };
@@ -174,8 +182,13 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             .rows
             .iter()
             .map(|row| {
-                let text: f32 = row.iter().map(|index| state.widths[*index]).sum();
-                text + gap * row.len().saturating_sub(1) as f32
+                row.iter()
+                    .enumerate()
+                    .map(|(position, index)| {
+                        state.widths[*index]
+                            + leading_space(&line.tokens[*index], position == 0, space)
+                    })
+                    .sum()
             })
             .collect();
         let block_width = row_widths.iter().copied().fold(0.0, f32::max);
@@ -193,8 +206,9 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             let mut x = x;
             let y = block_y + row_index as f32 * line_height;
 
-            for index in row {
+            for (position, index) in row.iter().enumerate() {
                 let token = &line.tokens[*index];
+                x += leading_space(token, position == 0, space);
                 let color =
                     token_color(*index, self.cursor, &element.style, self.accent, self.muted);
                 let color = Color {
@@ -217,10 +231,10 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                     font,
                     align_x: text::Alignment::Left,
                     align_y: iced::alignment::Vertical::Top,
-                    shaping: text::Shaping::Basic,
+                    shaping: SHAPING,
                 });
 
-                x += state.widths[*index] + gap;
+                x += state.widths[*index];
             }
         }
 
@@ -243,17 +257,28 @@ fn block_origin(bounds: Rectangle, anchor: Anchor, width: f32, height: f32) -> (
     (x + anchor.dx, y + anchor.dy)
 }
 
+/// The space drawn before a token. A row's first token never has one, and
+/// a token the source did not space stays flush with the one before it.
+fn leading_space(token: &LyricToken, first_in_row: bool, space: f32) -> f32 {
+    if first_in_row || !token.space_before {
+        0.0
+    } else {
+        space
+    }
+}
+
 /// Wraps token indices into rows no wider than `max_width`.
-fn wrap(widths: &[f32], gap: f32, max_width: f32) -> Vec<Vec<usize>> {
+fn wrap(widths: &[f32], spaced: &[bool], space: f32, max_width: f32) -> Vec<Vec<usize>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut used = 0.0;
 
     for (index, width) in widths.iter().enumerate() {
+        let lead = if spaced[index] { space } else { 0.0 };
         let next = if row.is_empty() {
             *width
         } else {
-            used + gap + width
+            used + lead + width
         };
 
         if !row.is_empty() && next > max_width {
@@ -331,7 +356,7 @@ fn draw_hint(
         font,
         align_x: text::Alignment::Center,
         align_y: iced::alignment::Vertical::Center,
-        shaping: text::Shaping::Basic,
+        shaping: SHAPING,
     });
 }
 
@@ -349,7 +374,7 @@ fn measure(content: &str, size: f32, font: Font) -> f32 {
         font,
         align_x: text::Alignment::Left,
         align_y: iced::alignment::Vertical::Top,
-        shaping: text::Shaping::Basic,
+        shaping: SHAPING,
         wrapping: text::Wrapping::None,
     });
 
@@ -430,28 +455,56 @@ mod tests {
     #[test]
     fn rows_never_exceed_the_maximum_width() {
         let widths = [50.0, 50.0, 50.0, 120.0];
-        let rows = wrap(&widths, 2.0, 110.0);
+        let spaced = [true; 4];
+        let rows = wrap(&widths, &spaced, 2.0, 110.0);
 
         assert_eq!(rows, vec![vec![0, 1], vec![2], vec![3]]);
 
         for row in &rows {
-            let text: f32 = row.iter().map(|index| widths[*index]).sum();
-            let width = text + 2.0 * row.len().saturating_sub(1) as f32;
+            let width: f32 = row
+                .iter()
+                .enumerate()
+                .map(|(position, index)| widths[*index] + if position == 0 { 0.0 } else { 2.0 })
+                .sum();
             // A single token wider than the row still gets its own row.
             assert!(row.len() == 1 || width <= 110.0, "{width}");
         }
     }
 
     #[test]
+    fn unspaced_tokens_pack_without_a_space_between_them() {
+        let widths = [50.0, 50.0, 50.0];
+        let spaced = [false; 3];
+
+        assert_eq!(
+            wrap(&widths, &spaced, 20.0, 110.0),
+            vec![vec![0, 1], vec![2]]
+        );
+    }
+
+    #[test]
     fn a_single_wide_token_still_gets_a_row() {
-        let rows = wrap(&[500.0], 2.0, 100.0);
+        let rows = wrap(&[500.0], &[true], 2.0, 100.0);
 
         assert_eq!(rows, vec![vec![0]]);
     }
 
     #[test]
     fn empty_input_has_no_rows() {
-        assert!(wrap(&[], 2.0, 100.0).is_empty());
+        assert!(wrap(&[], &[], 2.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn a_row_never_starts_with_a_space() {
+        let spaced = LyricToken {
+            start_ms: 0,
+            end_ms: 0,
+            text: String::new(),
+            space_before: true,
+        };
+
+        assert_eq!(leading_space(&spaced, true, 9.0), 0.0);
+        assert_eq!(leading_space(&spaced, false, 9.0), 9.0);
     }
 
     #[test]

@@ -250,7 +250,7 @@ impl TokensElement {
         self.style.past = clamp(self.style.past, 0.0, 1.0, 1.0);
         self.style.active = clamp(self.style.active, 0.0, 1.0, 1.0);
         self.style.future = clamp(self.style.future, 0.0, 1.0, 0.35);
-        self.layout.gap = clamp(self.layout.gap, 0.0, 40.0, 2.0);
+        self.layout.space = clamp(self.layout.space, 0.0, 1.0, 0.28);
         self.layout.max_width = clamp(self.layout.max_width, 0.1, 1.0, 0.78);
         self.enter.sanitize();
         self.exit.sanitize();
@@ -360,7 +360,9 @@ pub enum ColorSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TokenLayout {
-    pub gap: f32,
+    /// Width of a source space, as a fraction of the font size. Tokens that
+    /// were not separated by a space in the lyric file sit flush.
+    pub space: f32,
     /// Fraction of the stage width a row may use before wrapping.
     pub max_width: f32,
     pub wrap: bool,
@@ -369,7 +371,7 @@ pub struct TokenLayout {
 impl Default for TokenLayout {
     fn default() -> Self {
         Self {
-            gap: 2.0,
+            space: 0.28,
             max_width: 0.78,
             wrap: true,
         }

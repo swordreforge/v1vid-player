@@ -24,6 +24,17 @@ pub struct LyricToken {
     pub start_ms: i64,
     pub end_ms: i64,
     pub text: String,
+    /// The source had whitespace between this token and the one before it.
+    /// CJK characters never have it unless the file put a space there, so the
+    /// stage spaces Latin words and leaves ideographs flush.
+    pub space_before: bool,
+}
+
+/// A token's text before timing is attached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    space_before: bool,
 }
 
 impl LyricLine {
@@ -34,6 +45,14 @@ impl LyricLine {
     /// to the first word. Lines without words are split and distributed by
     /// display width.
     pub fn tokens(&self) -> Vec<LyricToken> {
+        let mut tokens = self.build_tokens();
+        if let Some(first) = tokens.first_mut() {
+            first.space_before = false;
+        }
+        tokens
+    }
+
+    fn build_tokens(&self) -> Vec<LyricToken> {
         let start = self.start_ms;
         let end = self.effective_end(None);
 
@@ -57,8 +76,14 @@ impl LyricLine {
             tokens.extend(distribute(split_pieces(prefix), start, first_word_start));
         }
 
+        // A space that ends the untimed prefix, or ends a word, belongs to the
+        // token that follows it.
+        let mut space_before = prefix.ends_with(char::is_whitespace);
         for (index, word) in self.words.iter().enumerate() {
-            if word.text.trim().is_empty() {
+            space_before |= word.text.starts_with(char::is_whitespace);
+            let body = word.text.trim();
+            if body.is_empty() {
+                space_before = true;
                 continue;
             }
 
@@ -72,8 +97,10 @@ impl LyricLine {
             tokens.push(LyricToken {
                 start_ms: word_start,
                 end_ms: word_end,
-                text: word.text.clone(),
+                text: body.to_string(),
+                space_before,
             });
+            space_before = word.text.ends_with(char::is_whitespace);
         }
 
         if tokens.is_empty() {
@@ -106,7 +133,7 @@ fn normalize(tokens: &mut [LyricToken], start: i64, end: i64) {
     }
 }
 
-fn distribute(pieces: Vec<String>, start: i64, end: i64) -> Vec<LyricToken> {
+fn distribute(pieces: Vec<Piece>, start: i64, end: i64) -> Vec<LyricToken> {
     if pieces.is_empty() {
         return Vec::new();
     }
@@ -115,15 +142,16 @@ fn distribute(pieces: Vec<String>, start: i64, end: i64) -> Vec<LyricToken> {
     if span == 0 {
         return pieces
             .into_iter()
-            .map(|text| LyricToken {
+            .map(|piece| LyricToken {
                 start_ms: start,
                 end_ms: start,
-                text,
+                text: piece.text,
+                space_before: piece.space_before,
             })
             .collect();
     }
 
-    let weights: Vec<f64> = pieces.iter().map(|piece| weight(piece)).collect();
+    let weights: Vec<f64> = pieces.iter().map(|piece| weight(&piece.text)).collect();
     let total: f64 = weights.iter().sum::<f64>().max(f64::EPSILON);
     let minimum_total = MIN_DWELL_MS * pieces.len() as i64;
 
@@ -174,13 +202,14 @@ fn distribute(pieces: Vec<String>, start: i64, end: i64) -> Vec<LyricToken> {
     pieces
         .into_iter()
         .zip(integer)
-        .map(|(text, duration)| {
+        .map(|(piece, duration)| {
             let token_start = cursor;
             cursor += duration;
             LyricToken {
                 start_ms: token_start,
                 end_ms: cursor,
-                text,
+                text: piece.text,
+                space_before: piece.space_before,
             }
         })
         .collect()
@@ -196,18 +225,26 @@ fn weight(text: &str) -> f64 {
 /// Splits text into words for Latin scripts and single characters for CJK.
 ///
 /// Punctuation joins the token it follows; punctuation at the start of a line
-/// waits for the next token, so `「雨」` stays one piece. Whitespace only
-/// separates.
-fn split_pieces(text: &str) -> Vec<String> {
+/// waits for the next token, so `「雨」` stays one piece. Whitespace separates
+/// and is remembered as `space_before` on the piece that follows it.
+fn split_pieces(text: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut current = String::new();
     let mut kind: Option<Kind> = None;
     let mut cjk_bases = 0usize;
     let mut pending_prefix = String::new();
+    let mut space_before = false;
 
     for ch in text.chars() {
         if ch.is_whitespace() {
-            flush(&mut current, &mut kind, &mut cjk_bases, &mut pieces);
+            flush(
+                &mut current,
+                &mut kind,
+                &mut cjk_bases,
+                &mut space_before,
+                &mut pieces,
+            );
+            space_before = true;
             continue;
         }
 
@@ -222,7 +259,13 @@ fn split_pieces(text: &str) -> Vec<String> {
 
         if is_cjk(ch) {
             if kind == Some(Kind::Word) || cjk_bases >= 1 {
-                flush(&mut current, &mut kind, &mut cjk_bases, &mut pieces);
+                flush(
+                    &mut current,
+                    &mut kind,
+                    &mut cjk_bases,
+                    &mut space_before,
+                    &mut pieces,
+                );
             }
             if current.is_empty() && !pending_prefix.is_empty() {
                 current.push_str(&std::mem::take(&mut pending_prefix));
@@ -235,7 +278,13 @@ fn split_pieces(text: &str) -> Vec<String> {
 
         if ch.is_alphanumeric() {
             if kind == Some(Kind::Cjk) {
-                flush(&mut current, &mut kind, &mut cjk_bases, &mut pieces);
+                flush(
+                    &mut current,
+                    &mut kind,
+                    &mut cjk_bases,
+                    &mut space_before,
+                    &mut pieces,
+                );
             }
             if current.is_empty() && !pending_prefix.is_empty() {
                 current.push_str(&std::mem::take(&mut pending_prefix));
@@ -252,9 +301,18 @@ fn split_pieces(text: &str) -> Vec<String> {
         }
     }
 
-    flush(&mut current, &mut kind, &mut cjk_bases, &mut pieces);
+    flush(
+        &mut current,
+        &mut kind,
+        &mut cjk_bases,
+        &mut space_before,
+        &mut pieces,
+    );
     if !pending_prefix.is_empty() {
-        pieces.push(pending_prefix);
+        pieces.push(Piece {
+            text: pending_prefix,
+            space_before,
+        });
     }
 
     pieces
@@ -270,13 +328,17 @@ fn flush(
     current: &mut String,
     kind: &mut Option<Kind>,
     cjk_bases: &mut usize,
-    pieces: &mut Vec<String>,
+    space_before: &mut bool,
+    pieces: &mut Vec<Piece>,
 ) {
     if current.is_empty() {
         return;
     }
 
-    pieces.push(std::mem::take(current));
+    pieces.push(Piece {
+        text: std::mem::take(current),
+        space_before: std::mem::take(space_before),
+    });
     *kind = None;
     *cjk_bases = 0;
 }
@@ -445,6 +507,52 @@ mod tests {
         assert_eq!(tokens[0].start_ms, 1_000);
         assert_eq!(tokens[0].end_ms, 2_000);
         assert_eq!(tokens[1].end_ms, 4_000);
+    }
+
+    #[test]
+    fn latin_words_remember_the_space_that_separated_them() {
+        let tokens = line("Hello world", 0, Some(1_000)).tokens();
+
+        let spaced: Vec<bool> = tokens.iter().map(|token| token.space_before).collect();
+        assert_eq!(spaced, [false, true]);
+    }
+
+    #[test]
+    fn cjk_characters_are_not_spaced_unless_the_source_spaced_them() {
+        let plain = line("雨の音", 0, Some(900)).tokens();
+        let spaced = line("雨 停", 0, Some(900)).tokens();
+
+        assert!(plain.iter().all(|token| !token.space_before));
+        assert!(spaced[1].space_before);
+    }
+
+    #[test]
+    fn enhanced_words_keep_the_space_that_follows_them() {
+        let doc = parse_lrc(
+            "[00:01.00]<00:01.00>Hel<00:01.50>lo <00:02.00>world\n",
+            "test",
+        );
+        let tokens = doc.lines[0].tokens();
+
+        assert_eq!(texts(&tokens), ["Hel", "lo", "world"]);
+        let spaced: Vec<bool> = tokens.iter().map(|token| token.space_before).collect();
+        assert_eq!(spaced, [false, false, true]);
+    }
+
+    #[test]
+    fn an_untimed_prefix_passes_its_trailing_space_to_the_first_word() {
+        let doc = parse_lrc("[00:01.00]Oh <00:02.00>Hi\n[00:04.00]Next\n", "test");
+        let tokens = doc.lines[0].tokens();
+
+        assert_eq!(texts(&tokens), ["Oh", "Hi"]);
+        assert!(tokens[1].space_before);
+    }
+
+    #[test]
+    fn the_first_token_of_a_line_is_never_preceded_by_a_space() {
+        let tokens = line("  Hello", 0, Some(1_000)).tokens();
+
+        assert!(!tokens[0].space_before);
     }
 
     #[test]
