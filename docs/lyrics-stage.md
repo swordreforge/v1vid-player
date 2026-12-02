@@ -332,8 +332,10 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
   - 每个 buffer 可以只写路径，也可以写 `{ source, channels }`；通道规则与 Image 相同。
   - 每帧按 A → B → C → D → Image 的顺序渲染；buffer 输出是窗口大小的纹理，Image 通过
     `{ "builtin": "buffer_a" }` 等采样，`iChannelResolution` 给出窗口尺寸。
-  - **不支持自反馈**：一个 buffer 采样自己会在加载时报错。buffer 每帧都以透明清空，
-    不做跨帧保留；拖影/模拟类 shader 暂时不能直接用。
+  - **自反馈已支持**：一个 buffer 采样自己时自动进入反馈模式。渲染前把它上一帧的内容
+    复制到一张 scratch 纹理，pass 通过通道读到的是这份拷贝；写入目标时用 `LoadOp::Load`
+    并保留 alpha 混合，所以 `o = previous * 0.96 + dot` 这类写法会累积出拖影。
+  - 不自采样的 buffer 每帧以透明清空。采样一个排在后面的 buffer，读到的是它上一帧的内容。
   - Image pass 以 `LoadOp::Load` 叠加在已有内容上，所以半透明的 shader 不会盖掉背景。
 - 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
   最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
