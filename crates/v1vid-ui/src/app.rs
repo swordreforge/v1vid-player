@@ -172,7 +172,21 @@ impl Default for App {
         let font_family = load_font_family();
         typography::set_ui_font(font_family.as_deref());
         let scene_path = prefs::load_stage_scene();
-        let (stage, stage_notice) = crate::stage::load_scene(scene_path.as_deref());
+        let (stage, mut stage_notice) = crate::stage::load_scene(scene_path.as_deref());
+        let shader = match &stage.scene().background {
+            crate::stage::scene::Background::Shader { source } => {
+                let path = crate::stage::scene::Scene::resolve_path(std::path::Path::new(source));
+                match crate::stage::shader::load(&path) {
+                    Ok(shader) => Some(shader),
+                    Err(error) => {
+                        eprintln!("v1vid: stage shader: {error}");
+                        stage_notice = Some(format!("着色器加载失败：{error}"));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
 
         Self {
             tracks: Vec::new(),
@@ -201,6 +215,7 @@ impl Default for App {
             eq_editor: EqEditor::default(),
             stage,
             stage_notice,
+            shader,
             loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
@@ -290,6 +305,8 @@ pub struct App {
     stage: StageState,
     /// Why the configured scene was not used, shown on the stage page.
     stage_notice: Option<String>,
+    /// Compiled background shader, when the scene asks for one.
+    shader: Option<crate::stage::shader::BackgroundShader>,
     /// Smoothed output peak, 0..1, for the stage's effect elements.
     loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.

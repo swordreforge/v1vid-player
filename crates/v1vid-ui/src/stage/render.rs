@@ -768,6 +768,13 @@ pub fn backdrop_paint(background: &Background, tint: Color) -> BackdropPaint {
             zoom: *zoom,
             cover: true,
         },
+        Background::Shader { .. } => BackdropPaint {
+            fill: None,
+            scrim: tint,
+            dim: 0.0,
+            zoom: 1.0,
+            cover: false,
+        },
     }
 }
 

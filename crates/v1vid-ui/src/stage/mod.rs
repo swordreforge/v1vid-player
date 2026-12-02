@@ -7,6 +7,7 @@
 pub mod animate;
 pub mod render;
 pub mod scene;
+pub mod shader;
 pub mod spring;
 pub mod timeline;
 

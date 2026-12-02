@@ -41,6 +41,25 @@ impl App {
         let font = typography::ui_font();
         let mut layers: Vec<Element<'_, Message>> = vec![backdrop.into()];
 
+        // The shader sits above the canvas backdrop so a translucent shader
+        // still shows the cover, and below the words.
+        if let Some(program) = &self.shader {
+            let cover = self.player.track.as_ref().and_then(|track| {
+                track
+                    .cover_path
+                    .as_ref()
+                    .map(|path| crate::stage::shader::Cover {
+                        path: std::path::PathBuf::from(path),
+                    })
+            });
+            layers.push(
+                iced::widget::shader::Shader::new(program.clone().with_cover(cover))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+        }
+
         // One canvas per element, each following its own layer's parallax.
         // Text and image elements are counted in scene order so they can read
         // the animator and the loaded asset that belong to them.

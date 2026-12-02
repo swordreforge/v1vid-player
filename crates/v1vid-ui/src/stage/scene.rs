@@ -94,6 +94,12 @@ impl Scene {
     /// Rejects combinations the renderer cannot honour. Anything accepted here
     /// is drawn; nothing legal is silently ignored.
     pub fn validate(&self) -> Result<(), String> {
+        if let Background::Shader { source } = &self.background
+            && source.trim().is_empty()
+        {
+            return Err("a shader background needs a source".into());
+        }
+
         for (index, layer) in self.layers.iter().enumerate() {
             for element in &layer.elements {
                 match element {
@@ -162,6 +168,9 @@ pub enum Background {
         #[serde(default = "default_rgba")]
         rgba: [f32; 4],
     },
+    /// A Shadertoy-style GLSL file drawn by the wgpu backend. It cannot sample
+    /// other layers; the canvas backdrop stays behind it as a fallback.
+    Shader { source: String },
 }
 
 impl Default for Background {
@@ -174,7 +183,7 @@ impl Background {
     pub fn dim(&self) -> f32 {
         match self {
             Self::Frost { dim } | Self::Cover { dim, .. } => *dim,
-            Self::Color { .. } => 0.0,
+            Self::Color { .. } | Self::Shader { .. } => 0.0,
         }
     }
 
@@ -190,6 +199,7 @@ impl Background {
                     *channel = clamp(*channel, 0.0, 1.0, 0.0);
                 }
             }
+            Self::Shader { .. } => {}
         }
     }
 }
