@@ -25,11 +25,15 @@ impl App {
         let camera = self.stage.camera();
         let background_parallax = scene.layers.first().map_or(0.15, |layer| layer.parallax);
 
+        let paint = crate::stage::render::backdrop_paint(&scene.background, self.background());
         let backdrop = canvas(crate::stage::render::BackdropProgram {
-            handle: self.frost_handle(),
+            handle: if paint.cover {
+                self.frost_handle()
+            } else {
+                None
+            },
             offset: camera * background_parallax,
-            background: self.background(),
-            dim: scene.background.dim(),
+            paint,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -41,7 +45,6 @@ impl App {
             font: typography::ui_font(),
             accent: self.accent(),
             muted: self.muted(),
-            background: self.background(),
             scale: self.text_scale.factor(),
             camera,
             line_motion: self.stage.line_motion(),

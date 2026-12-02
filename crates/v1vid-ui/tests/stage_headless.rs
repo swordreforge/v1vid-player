@@ -12,8 +12,8 @@ use iced::{Color, Element, Length};
 use iced_test::simulator;
 
 use v1vid_core::lyrics::parse_lrc;
-use v1vid_ui::stage::render::{BackdropProgram, StageProgram};
-use v1vid_ui::stage::scene::Scene;
+use v1vid_ui::stage::render::{BackdropProgram, StageProgram, backdrop_paint};
+use v1vid_ui::stage::scene::{Background, Scene};
 use v1vid_ui::stage::spring::Property;
 use v1vid_ui::stage::timeline::Timeline;
 
@@ -41,8 +41,7 @@ fn stage_element<'a>(
     let backdrop = canvas(BackdropProgram {
         handle: None,
         offset: 0.0,
-        background: BACKGROUND,
-        dim: 0.4,
+        paint: backdrop_paint(&Background::Frost { dim: 0.4 }, BACKGROUND),
     })
     .width(Length::Fill)
     .height(Length::Fill);
@@ -54,7 +53,6 @@ fn stage_element<'a>(
         font: iced::Font::DEFAULT,
         accent: ACCENT,
         muted: Color::from_rgb(0.8, 0.8, 0.8),
-        background: BACKGROUND,
         scale: 1.0,
         camera: 0.0,
         line_motion: Property::REST,

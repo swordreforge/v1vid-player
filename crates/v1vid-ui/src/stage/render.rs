@@ -10,7 +10,7 @@ use iced::{Color, Font, Point, Rectangle, Size};
 
 use v1vid_core::lyrics::LyricToken;
 
-use super::scene::{Anchor, Horizontal, Scene, TokenStyle, Vertical};
+use super::scene::{Anchor, Background, Horizontal, Scene, TokenStyle, Vertical};
 use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
 
@@ -33,7 +33,6 @@ pub struct StageProgram<'a> {
     pub font: Font,
     pub accent: Color,
     pub muted: Color,
-    pub background: Color,
     pub scale: f32,
     /// Camera offset in pixels; the lyric layer follows it at 1.0.
     pub camera: f32,
@@ -80,31 +79,6 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
         let mut state = state.borrow_mut();
         let state = &mut *state;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-
-        match &self.scene.background {
-            super::scene::Background::Color { rgba } => {
-                frame.fill_rectangle(
-                    Point::ORIGIN,
-                    bounds.size(),
-                    Color {
-                        r: rgba[0],
-                        g: rgba[1],
-                        b: rgba[2],
-                        a: rgba[3],
-                    },
-                );
-            }
-            background => {
-                frame.fill_rectangle(
-                    Point::ORIGIN,
-                    bounds.size(),
-                    Color {
-                        a: background.dim(),
-                        ..self.background
-                    },
-                );
-            }
-        }
 
         if let Some(notice) = self.notice {
             frame.fill_text(canvas::Text {
@@ -400,12 +374,45 @@ fn weight(css: u16) -> iced::font::Weight {
     }
 }
 
+/// What the backdrop layer paints under the lyrics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackdropPaint {
+    /// The base fill: the scene colour, or the window tint.
+    pub base: Color,
+    /// Dim laid over the cover; zero when the scene has none.
+    pub dim: f32,
+    /// Whether the scene shows the cover at all.
+    pub cover: bool,
+}
+
+/// What the backdrop paints for a scene. A scene colour replaces the window
+/// tint. A cover is dimmed over the same tint the other pages sit on, so a
+/// page without a cover is exactly as translucent as they are.
+pub fn backdrop_paint(background: &Background, tint: Color) -> BackdropPaint {
+    match background {
+        Background::Color { rgba } => BackdropPaint {
+            base: Color {
+                r: rgba[0],
+                g: rgba[1],
+                b: rgba[2],
+                a: rgba[3],
+            },
+            dim: 0.0,
+            cover: false,
+        },
+        Background::Frost { dim } | Background::Cover { dim, .. } => BackdropPaint {
+            base: tint,
+            dim: *dim,
+            cover: true,
+        },
+    }
+}
+
 /// The blurred cover behind the lyrics, moved by its layer's parallax.
 pub struct BackdropProgram {
     pub handle: Option<iced::widget::image::Handle>,
     pub offset: f32,
-    pub background: Color,
-    pub dim: f32,
+    pub paint: BackdropPaint,
 }
 
 impl<Message> canvas::Program<Message> for BackdropProgram {
@@ -420,7 +427,7 @@ impl<Message> canvas::Program<Message> for BackdropProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.paint.base);
 
         if let Some(handle) = &self.handle {
             // The image is one block larger than the window and slides with
@@ -435,16 +442,16 @@ impl<Message> canvas::Program<Message> for BackdropProgram {
                 image_bounds,
                 canvas::Image::new(handle.clone()).opacity(0.5_f32),
             );
-        }
 
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            Color {
-                a: self.dim,
-                ..self.background
-            },
-        );
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                Color {
+                    a: self.paint.dim,
+                    ..self.paint.base
+                },
+            );
+        }
 
         vec![frame.into_geometry()]
     }
@@ -489,6 +496,44 @@ mod tests {
         let rows = wrap(&[500.0], &[true], 2.0, 100.0);
 
         assert_eq!(rows, vec![vec![0]]);
+    }
+
+    #[test]
+    fn a_cover_scene_keeps_the_window_tint_under_the_dim() {
+        let tint = Color {
+            a: 0.72,
+            ..Color::from_rgb(0.1, 0.08, 0.07)
+        };
+
+        let paint = backdrop_paint(&Background::Frost { dim: 0.45 }, tint);
+
+        assert_eq!(paint.base, tint);
+        assert_eq!(paint.dim, 0.45);
+        assert!(paint.cover);
+    }
+
+    #[test]
+    fn a_scene_colour_replaces_the_tint_and_drops_the_cover() {
+        let tint = Color::from_rgb(0.1, 0.08, 0.07);
+
+        let paint = backdrop_paint(
+            &Background::Color {
+                rgba: [0.2, 0.3, 0.4, 1.0],
+            },
+            tint,
+        );
+
+        assert_eq!(
+            paint.base,
+            Color {
+                r: 0.2,
+                g: 0.3,
+                b: 0.4,
+                a: 1.0
+            }
+        );
+        assert_eq!(paint.dim, 0.0);
+        assert!(!paint.cover);
     }
 
     #[test]
