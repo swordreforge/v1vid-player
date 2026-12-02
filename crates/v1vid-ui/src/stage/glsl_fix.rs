@@ -34,6 +34,7 @@ pub fn rewrite(source: &str) -> Option<String> {
             used: HashSet::new(),
             failed: HashSet::new(),
             counter: 0,
+            depth: 0,
         };
         unit.visit_mut(&mut specializer);
 
@@ -210,43 +211,51 @@ struct Specializer {
     /// Functions with a call that could not be rewritten.
     failed: HashSet<String>,
     counter: usize,
+    /// How deep the current specialisation chain is. GLSL forbids recursion,
+    /// so this only stops a pathological input from looping forever.
+    depth: usize,
 }
 
-impl VisitorMut for Specializer {
-    fn visit_expr(&mut self, expr: &mut Expr) -> Visit {
+/// Deepest chain of sampler-parameter functions this pass will follow.
+const MAX_CHAIN: usize = 16;
+
+impl Specializer {
+    /// Rewrites one call expression. Returns `true` when the call was
+    /// specialised, so the visitor does not descend into the rewritten node.
+    fn rewrite_call(&mut self, expr: &mut Expr) -> bool {
         // Only function calls whose callee is a plain identifier.
         let ExprData::FunCall(callee, args) = &mut expr.content else {
-            return Visit::Children;
+            return false;
         };
         let FunIdentifierData::Expr(callee_expr) = &mut callee.content else {
-            return Visit::Children;
+            return false;
         };
         let ExprData::Variable(callee_name) = &callee_expr.content else {
-            return Visit::Children;
+            return false;
         };
         let name = callee_name.content.0.to_string();
-        let Some(function) = self.functions.get(&name) else {
-            return Visit::Children;
+        let Some(function) = self.functions.get(&name).cloned() else {
+            return false;
         };
 
-        let parameters = sampler_parameters(function);
+        let parameters = sampler_parameters(&function);
         let mut substitutions = Vec::new();
         let mut drop = Vec::new();
         for (index, parameter) in &parameters {
             let Some(argument) = args.get(*index) else {
                 self.failed.insert(name);
-                return Visit::Children;
+                return false;
             };
             // The argument must be a plain identifier such as iChannel0.
             if !matches!(argument.content, ExprData::Variable(_)) {
-                self.failed.insert(name.clone());
-                return Visit::Children;
+                self.failed.insert(name);
+                return false;
             }
             substitutions.push((parameter.clone(), argument.clone()));
             drop.push(*index);
         }
 
-        let mut specialized = function.clone();
+        let mut specialized = function;
         for index in drop.iter().rev() {
             specialized
                 .content
@@ -262,10 +271,23 @@ impl VisitorMut for Specializer {
             });
         }
 
+        // A specialised body can call another function with a sampler
+        // parameter; specialise that too before recording the copy.
+        if self.depth < MAX_CHAIN {
+            self.depth += 1;
+            specialized.content.statement.visit_mut(self);
+            self.depth -= 1;
+        } else {
+            self.failed.insert(name.clone());
+        }
+
         let new_name = format!("__v1vid_{name}_{}", self.counter);
         self.counter += 1;
         specialized.content.prototype.content.name =
             Node::new(IdentifierData(new_name.clone().into()), None);
+        // Record before or after nested copies? Nested copies are created by
+        // the visit above and pushed first, which keeps their declarations
+        // ahead of the parent that calls them.
         self.created.push((name.clone(), specialized));
 
         callee_expr.content = ExprData::Variable(Node::new(IdentifierData(new_name.into()), None));
@@ -274,7 +296,37 @@ impl VisitorMut for Specializer {
         }
         self.used.insert(name);
 
-        Visit::Parent
+        true
+    }
+}
+
+impl VisitorMut for Specializer {
+    fn visit_external_declaration(&mut self, declaration: &mut ExternalDeclaration) -> Visit {
+        // Calls inside an original sampler-parameter function are handled
+        // when that function is specialised, with the sampler substituted
+        // first. Visiting them here would specialise against the parameter.
+        if let ExternalDeclarationData::FunctionDefinition(function) = &declaration.content {
+            let name = function
+                .content
+                .prototype
+                .content
+                .name
+                .content
+                .0
+                .to_string();
+            if self.functions.contains_key(&name) {
+                return Visit::Parent;
+            }
+        }
+        Visit::Children
+    }
+
+    fn visit_expr(&mut self, expr: &mut Expr) -> Visit {
+        if self.rewrite_call(expr) {
+            Visit::Parent
+        } else {
+            Visit::Children
+        }
     }
 }
 
@@ -311,6 +363,65 @@ void mainImage(out vec4 o, vec2 F) {
         assert!(!rewritten.contains("sampler2D tex"), "{rewritten}");
         assert!(rewritten.contains("__v1vid_fetch_0"), "{rewritten}");
         assert!(rewritten.contains("texture(iChannel0"), "{rewritten}");
+    }
+
+    #[test]
+    fn a_chain_of_sampler_parameters_is_specialised() {
+        let source = r#"
+vec4 inner(sampler2D tex, vec2 uv) { return texture(tex, uv); }
+vec4 outer(sampler2D tex, vec2 uv) { return inner(tex, uv) * 0.5; }
+void mainImage(out vec4 o, vec2 F) {
+    o = outer(iChannel0, F / iResolution.xy);
+}
+"#;
+
+        let rewritten = rewrite(source).expect("rewritten");
+
+        assert!(!rewritten.contains("sampler2D"), "{rewritten}");
+        assert!(rewritten.contains("__v1vid_inner_0"), "{rewritten}");
+        assert!(rewritten.contains("__v1vid_outer_1"), "{rewritten}");
+        // The inner copy must be declared before the outer one that calls it.
+        let inner = rewritten.find("__v1vid_inner_0").unwrap();
+        let outer = rewritten.find("__v1vid_outer_1").unwrap();
+        assert!(inner < outer, "{rewritten}");
+
+        // And it has to survive the real pipeline.
+        v1vid_shader_compiles(&rewritten);
+    }
+
+    fn v1vid_shader_compiles(source: &str) {
+        let header = r#"#version 450
+layout(location = 0) out vec4 v1vid_color;
+layout(binding = 0, std140) uniform Globals {
+    vec3 iResolution;
+    float iTime;
+    float iFrame;
+    float iLevel;
+    vec4 iMouse;
+    vec4 iChannelResolution[4];
+};
+layout(binding = 1) uniform texture2D iChannel0_texture;
+layout(binding = 2) uniform sampler iChannel0_sampler;
+#define iChannel0 sampler2D(iChannel0_texture, iChannel0_sampler)
+"#;
+        let footer = r#"
+void main() {
+    vec4 v1vid_result = vec4(0.0);
+    mainImage(v1vid_result, gl_FragCoord.xy);
+    v1vid_color = v1vid_result;
+}
+"#;
+        let wrapped = format!("{header}{source}{footer}");
+        let mut frontend = naga::front::glsl::Frontend::default();
+        frontend
+            .parse(
+                &naga::front::glsl::Options {
+                    stage: naga::ShaderStage::Fragment,
+                    defines: Default::default(),
+                },
+                &wrapped,
+            )
+            .expect("the rewritten shader parses");
     }
 
     #[test]
