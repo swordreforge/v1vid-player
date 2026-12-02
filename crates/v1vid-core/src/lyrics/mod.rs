@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
+mod tokens;
+
+pub use tokens::LyricToken;
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LyricDoc {
     pub source: String,
