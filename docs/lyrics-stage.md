@@ -58,11 +58,16 @@ LRC：只有行时间，没有词时间。
 新增 `core/src/lyrics/tokens.rs`，把 `core/src/lyrics.rs` 改成 `lyrics/mod.rs`
 （纯移动，测试数不变）：
 
-- **切分**：CJK 按字（grapheme cluster，不拆组合符号），拉丁按词，标点粘到前一个
-  token，空白只作分隔、不单独成 token。
-- **时序**：行内按显示宽度加权均分。权重按显示宽度：CJK 每字符记 2，拉丁每字符记 1；每 token 有
-  最小停留（60 ms），超出时按比例回收；结果单调递增，总和等于行时长。
-- **优先级**：增强 LRC 已有的词优先；没覆盖到的片段按时序推导补齐。
+- **切分**：CJK 按字，拉丁按词，标点粘到前一个 token，空白只作分隔、不单独成 token。
+  组合符号和变体选择符附着到前一个字符；这不是完整的 grapheme cluster 算法，ZWJ emoji
+  序列会按字符拆开。
+- **时序**：行内按显示宽度加权均分。CJK 每字符记 2，拉丁每字符记 1；每 token 有最小
+  停留（60 ms），行时长够时先给下限、余量按权重分配，不够时按比例分配；结果单调递增、
+  首尾相接，总和等于行时长。
+- **API**：`LyricLine::tokens() -> Vec<LyricToken>`，`LyricToken { start_ms, end_ms, text }`。
+  零长度的行仍返回 token（时长为 0），保证文字可见。
+- **优先级**：增强 LRC 的词按原文使用，不再二次切分。解析器只会留下首个 `<` 之前的
+  文本没有时间戳，这段从行首派生到第一个词；其余文本都在某个词的区间内。
 - **行尾**：`end_ms` 为 `None` 的最后一行用 `start + 4s` 兜底，再钳到曲目时长。
 
 不引入词典分词：卡拉 OK 扫色按字是标准做法；中文按词切分反而会让节奏忽快忽慢，
@@ -73,7 +78,7 @@ LRC：只有行时间，没有词时间。
 `LyricDoc` 变化时构建一次：
 
 ```text
-TokenSpan  { start_ms, end_ms, text, index }
+TokenSpan  { start_ms, end_ms, text, index }   // LyricToken + 索引
 LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<String> }
 ```
 
@@ -361,7 +366,7 @@ if stage_animating {
 ### M1 core 分词与时序
 
 - 普通 LRC：token 单调、覆盖整行、无空 token；总和等于行时长。
-- 增强 LRC：已有词原样保留，缺口补齐。
+- 增强 LRC：已有词原样保留；首个词标签之前的文本补一个派生 token。
 - 中英混排、标点、最后一行兜底各有测试。
 - 移动 `lyrics.rs` 到 `lyrics/mod.rs` 为纯移动，测试数不变。
 
