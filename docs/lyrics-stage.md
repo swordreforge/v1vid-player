@@ -143,7 +143,7 @@ pub struct TextElement {
 pub struct TokensElement {
     pub bind: Bind,                  // LineTokens
     pub anchor: Anchor,
-    pub layout: TokenLayout,         // row gap / wrap / max_width
+    pub layout: TokenLayout,         // 原文空格宽度 / wrap / max_width
     pub style: TokenStyle,           // past / active / future 透明度
     pub rise: Motion,                // 当前 token 的纵向抬升
 }
@@ -200,7 +200,7 @@ pub enum Bind {
           "kind": "tokens",
           "bind": "line_tokens",
           "anchor": { "h": "center", "v": "center", "dy": 96.0 },
-          "layout": { "gap": 2.0, "wrap": true },
+          "layout": { "space": 0.28, "wrap": true },
           "style": { "past": 0.15, "active": 1.0, "future": 0.35 },
           "rise": { "kind": "spring", "stiffness": 420.0, "damping": 26.0 }
         }
@@ -253,6 +253,7 @@ pub struct EffectElement {
    - 结论：不能依赖"文字永远在最上层"或"文字不被裁剪"。分层靠 `stack`，离屏内容靠我们在布局阶段剔除。
 2. 文字缓存键是 `content / size / line_height / font / bounds（尺寸）/ shaping / align_x`，
    **不含颜色和位置**。改颜色、透明度、平移命中缓存；改字号会让每帧重新排版。
+   舞台文字统一用 `Shaping::Advanced`：`Basic` 不做字体回退，缺字时直接画方块。
 3. 经 transform 缩放时，后端把 `size × scale` 写入缓存键，效果等同改字号。旋转和斜切不走缓存路径，
    `draw_with` 把字形轮廓转为路径后 **fill**。两者都不用于场景。
 4. canvas 的 `Program::draw` 接收的 `renderer` 是泛型参数 `Renderer`。要测量文字宽度，需要在
@@ -495,6 +496,11 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
 - **页面，而非新进程**：`lyrics` 进程已经存在，等 `stage` 模块稳定后可直接复用；
   先做进程会引入 IPC 与状态同步成本。复用时需决定 surface 形态（Overlay 条带或全屏 Background）。
 - **不做词典分词**：依赖大、收益低；按字扫色是卡拉 OK 的常规做法。
+- **空格跟随原文**：分词记录每个 token 前是否有空白（`space_before`），渲染只在有空白处加
+  `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
+- **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
+  所有页面一起变成纯色底。
+- **字体只有一个渲染来源**：演出页与其他页面都读 `App.default_font`，场景 JSON 不含字体家族。
 - **JSON 而非 RON/TOML**：`serde_json` 已是依赖；手写体验差一些，但类型与格式解耦，
   以后换格式只改加载器。
 - **不做表达式语言**：绑定枚举 + Rust 侧扩展足够覆盖演出需求，求值器会持续长大。
