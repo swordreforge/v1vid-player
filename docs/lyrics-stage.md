@@ -162,8 +162,8 @@ pub struct EffectElement {
     pub radius: f32,
     pub opacity: f32,
     pub color: ColorSpec,
-    pub petals: u32,                 // 花瓣数
-    pub petal_depth: f32,            // 花瓣起伏，占半径比例
+    pub wobble: f32,                 // 外圈柔光的起伏幅度
+    pub response: f32,               // 响度对光晕大小与亮度的影响
     pub ticks: u32,                  // 内圈刻度数，0 为不画
     pub tick_length: f32,
     pub spin: f32,                   // 每秒圈数，负值反向
@@ -275,7 +275,8 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | `text` 的 `bind` | 只接受 `line` / `token`，其他值加载时报错（翻译与进度绑定暂无数据源） |
 | `text` 的 `exit` | 不生效：单行阶段不绘制出场 |
 | `image` 的 `source`、`anchor`、`opacity` | 生效：按内在尺寸放置；`source` 与场景文件同样解析，缺文件时跳过并记录 |
-| `effect`（`preset: "orb"`）的全部参数 | 生效：canvas 向量绘制花瓣轮廓、刻度环、圆盘与描边光晕，按播放时钟旋转和呼吸；不需要 shader 或素材 |
+| `effect`（`preset: "orb"`）的全部参数 | 生效：canvas 向量绘制硬边圆、刻度环、圆盘和柔光外圈；按播放时钟旋转/呼吸，并按实时响度张开外圈、提亮光晕；不需要 shader 或素材 |
+| 实时响度 | `player.level` 返回音频回调的峰值（0–1）；舞台播放时每 40 ms 取样，快攻慢放平滑，暂停归零 |
 | 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移 |
 
 加载时只对无法兑现的组合报错（不支持的 `bind`、空图片路径）。目前唯一合法但不绘制的是
@@ -497,6 +498,7 @@ if state.view == View::Stage
 | 补齐渲染（颜色/差速/zoom/校验） | `e62d4a1` | UI 118 + 2 个集成测试 |
 | 补齐 `text` / `image` / 逐行颜色 | `865325e` | UI 125 + 3 个集成测试 |
 | 内置 `effect` / `orb` | `3494f96` | UI 126 + 4 个集成测试 |
+| 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
 
@@ -572,8 +574,11 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
-- **动态图形用 canvas，不上 shader**：`effect` 的 `orb` 用路径画花瓣、刻度、圆盘，光晕用多重描边
-  近似，旋转与呼吸由播放时钟驱动。真正的模糊/泛光、噪声、反馈留给 6.4 的着色器预设。
+- **动态图形用 canvas，不上 shader**：`effect` 的 `orb` 用路径画硬边圆、刻度、圆盘，柔光外圈用多重
+  描边近似，旋转与呼吸由播放时钟驱动，外圈随 `player.level` 张开。真正的模糊/泛光、噪声、反馈留给
+  6.4 的着色器预设。
+- **响度来自音频回调**：`Shared` 之外只多一个原子变量，回调里取峰值；`player.level` 只读它，不进
+  `PlayerState`，也不参与 500 ms 的状态轮询。舞台可见且播放时，UI 每 40 ms 取样一次。
 - **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`
   绑定（翻译与进度没有数据源），`image` 在场景装载时读一次尺寸与句柄，缺文件跳过。
 - **颜色：基色 + 三态可选色**：`tokens.font.color` 是未来 token 的基色，扫色从它混合到 accent；
