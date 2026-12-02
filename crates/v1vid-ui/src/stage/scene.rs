@@ -15,6 +15,8 @@ const MAX_LINE_ADVANCE: f32 = 400.0;
 const MAX_PARALLAX: f32 = 2.0;
 const MAX_FONT_SIZE: f32 = 200.0;
 const MIN_FONT_SIZE: f32 = 8.0;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -63,8 +65,12 @@ impl Scene {
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let scene: Self =
             serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let scene = scene.sanitized();
+        scene
+            .validate()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
 
-        Ok(scene.sanitized())
+        Ok(scene)
     }
 
     pub fn resolve_path(path: &Path) -> PathBuf {
@@ -85,9 +91,28 @@ impl Scene {
         })
     }
 
+    /// Rejects combinations the renderer cannot honour. Anything accepted here
+    /// is drawn; nothing legal is silently ignored.
+    pub fn validate(&self) -> Result<(), String> {
+        for (index, layer) in self.layers.iter().enumerate() {
+            for element in &layer.elements {
+                if let Element::Tokens(tokens) = element
+                    && tokens.bind != Bind::LineTokens
+                {
+                    return Err(format!(
+                        "layer {index}: a tokens element can only bind line_tokens, not {:?}",
+                        tokens.bind
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Clamps everything a scene file could get wrong.
     pub fn sanitized(mut self) -> Self {
         self.line_advance = clamp(self.line_advance, 0.0, MAX_LINE_ADVANCE, 120.0);
+        self.background.sanitize();
 
         for layer in &mut self.layers {
             layer.parallax = clamp(layer.parallax, -MAX_PARALLAX, MAX_PARALLAX, 0.0);
@@ -137,6 +162,21 @@ impl Background {
         match self {
             Self::Frost { dim } | Self::Cover { dim, .. } => *dim,
             Self::Color { .. } => 0.0,
+        }
+    }
+
+    fn sanitize(&mut self) {
+        match self {
+            Self::Frost { dim } => *dim = clamp(*dim, 0.0, 1.0, default_dim()),
+            Self::Cover { zoom, dim } => {
+                *zoom = clamp(*zoom, MIN_ZOOM, MAX_ZOOM, default_zoom());
+                *dim = clamp(*dim, 0.0, 1.0, default_dim());
+            }
+            Self::Color { rgba } => {
+                for channel in rgba.iter_mut() {
+                    *channel = clamp(*channel, 0.0, 1.0, 0.0);
+                }
+            }
         }
     }
 }
@@ -222,7 +262,9 @@ impl Default for TokensElement {
             font: FontSpec {
                 size: 34.0,
                 weight: 500,
-                color: ColorSpec::Accent,
+                // The element's base colour: future tokens, and what the sweep
+                // blends from. Muted keeps the default look unchanged.
+                color: ColorSpec::Muted,
             },
             layout: TokenLayout::default(),
             style: TokenStyle::default(),
@@ -378,13 +420,24 @@ impl Default for TokenLayout {
     }
 }
 
-/// Alpha applied to tokens before, during and after the sweep.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Colour and alpha applied to tokens before, during and after the sweep.
+///
+/// The alphas always apply. The optional colours default to the old
+/// behaviour: past and active highlight in the palette accent, future uses the
+/// element's `font.color`. A scene can therefore recolour each state, or one
+/// line at a time, without touching the sweep maths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TokenStyle {
     pub past: f32,
     pub active: f32,
     pub future: f32,
+    #[serde(default)]
+    pub past_color: Option<ColorSpec>,
+    #[serde(default)]
+    pub active_color: Option<ColorSpec>,
+    #[serde(default)]
+    pub future_color: Option<ColorSpec>,
 }
 
 impl Default for TokenStyle {
@@ -393,6 +446,9 @@ impl Default for TokenStyle {
             past: 1.0,
             active: 1.0,
             future: 0.35,
+            past_color: None,
+            active_color: None,
+            future_color: None,
         }
     }
 }
@@ -581,6 +637,49 @@ mod tests {
         let parsed: Scene = serde_json::from_str("{}").unwrap();
 
         assert_eq!(parsed, Scene::default());
+    }
+
+    #[test]
+    fn a_tokens_element_must_bind_line_tokens() {
+        let scene = Scene {
+            layers: vec![Layer {
+                parallax: 1.0,
+                elements: vec![Element::Tokens(TokensElement {
+                    bind: Bind::Line,
+                    ..TokensElement::default()
+                })],
+            }],
+            ..Scene::default()
+        };
+
+        let error = scene.validate().unwrap_err();
+
+        assert!(error.contains("line_tokens"), "{error}");
+    }
+
+    #[test]
+    fn the_default_scene_is_valid() {
+        assert!(Scene::default().validate().is_ok());
+    }
+
+    #[test]
+    fn cover_zoom_is_clamped() {
+        let scene = Scene {
+            background: Background::Cover {
+                zoom: 9_000.0,
+                dim: 9.0,
+            },
+            ..Scene::default()
+        }
+        .sanitized();
+
+        match scene.background {
+            Background::Cover { zoom, dim } => {
+                assert_eq!(zoom, MAX_ZOOM);
+                assert_eq!(dim, 1.0);
+            }
+            other => panic!("expected a cover, got {other:?}"),
+        }
     }
 
     #[test]

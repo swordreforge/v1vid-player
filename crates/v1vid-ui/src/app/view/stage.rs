@@ -38,23 +38,59 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let lyrics = canvas(crate::stage::render::StageProgram {
-            line,
-            cursor,
-            scene,
-            font: typography::ui_font(),
-            accent: self.accent(),
-            muted: self.muted(),
-            scale: self.text_scale.factor(),
-            camera,
-            line_motion: self.stage.line_motion(),
-            token_lift: self.stage.token_rise(),
-            notice: self.stage_notice.as_deref(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let font = typography::ui_font();
+        let mut layers: Vec<Element<'_, Message>> = vec![backdrop.into()];
 
-        iced::widget::stack([backdrop.into(), lyrics.into()])
+        // One canvas per token element, each following its own layer's
+        // parallax. A scene with two elements in different layers therefore
+        // moves them at different speeds.
+        for layer in &scene.layers {
+            for element in &layer.elements {
+                let crate::stage::scene::Element::Tokens(tokens) = element else {
+                    continue;
+                };
+                layers.push(
+                    canvas(crate::stage::render::StageProgram {
+                        element: tokens,
+                        line,
+                        cursor,
+                        parallax: layer.parallax,
+                        font,
+                        accent: self.accent(),
+                        muted: self.muted(),
+                        text: self.text_color(),
+                        scale: self.text_scale.factor(),
+                        camera,
+                        line_motion: self.stage.line_motion(),
+                        token_lift: self.stage.token_rise(),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                );
+            }
+        }
+
+        // The hint canvas is another composited layer, so only add it when it
+        // has something to say.
+        let needs_hint =
+            self.stage_notice.is_some() || line.is_none_or(|line| line.tokens.is_empty());
+        if needs_hint {
+            layers.push(
+                canvas(crate::stage::render::HintProgram {
+                    notice: self.stage_notice.as_deref(),
+                    line,
+                    font,
+                    muted: self.muted(),
+                    scale: self.text_scale.factor(),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            );
+        }
+
+        iced::widget::stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

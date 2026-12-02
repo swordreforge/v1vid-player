@@ -10,7 +10,9 @@ use iced::{Color, Font, Point, Rectangle, Size};
 
 use v1vid_core::lyrics::LyricToken;
 
-use super::scene::{Anchor, Background, Horizontal, Scene, TokenStyle, Vertical};
+use super::scene::{
+    Anchor, Background, ColorSpec, Horizontal, TokenStyle, TokensElement, Vertical,
+};
 use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
 
@@ -27,21 +29,36 @@ const SHAPING: text::Shaping = text::Shaping::Advanced;
 const LINE_HEIGHT_FACTOR: f32 = 1.45;
 
 pub struct StageProgram<'a> {
+    /// The element this canvas draws. One canvas per element keeps each
+    /// element's layout cache to itself.
+    pub element: &'a TokensElement,
     pub line: Option<&'a LineTimeline>,
     pub cursor: Option<Cursor>,
-    pub scene: &'a Scene,
+    /// How far this element follows the camera.
+    pub parallax: f32,
     pub font: Font,
     pub accent: Color,
     pub muted: Color,
+    /// The palette text colour, for `ColorSpec::Text`.
+    pub text: Color,
     pub scale: f32,
-    /// Camera offset in pixels; the lyric layer follows it at 1.0.
+    /// Camera offset in pixels.
     pub camera: f32,
     /// The line's own entrance value.
     pub line_motion: Property,
     /// Lift of the token that just started.
     pub token_lift: f32,
-    /// A load error or other stage-level message, drawn at the top.
+}
+
+/// Stage-level messages: the load notice and the empty-lyric hints. Separate
+/// from the token canvas so a scene with several token elements does not draw
+/// them once per element.
+pub struct HintProgram<'a> {
     pub notice: Option<&'a str>,
+    pub line: Option<&'a LineTimeline>,
+    pub font: Font,
+    pub muted: Color,
+    pub scale: f32,
 }
 
 #[derive(Default)]
@@ -80,44 +97,14 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
         let state = &mut *state;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
 
-        if let Some(notice) = self.notice {
-            frame.fill_text(canvas::Text {
-                content: notice.to_string(),
-                position: Point::new(bounds.width / 2.0, MARGIN / 2.0),
-                max_width: bounds.width - MARGIN * 2.0,
-                color: Color {
-                    a: 0.55,
-                    ..self.muted
-                },
-                size: (12.0 * self.scale).into(),
-                line_height: text::LineHeight::default(),
-                font: self.font,
-                align_x: text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                shaping: SHAPING,
-            });
-        }
-
-        let Some(element) = self.scene.tokens_element() else {
-            return vec![frame.into_geometry()];
-        };
         let Some(line) = self.line else {
-            draw_hint(
-                &mut frame,
-                bounds,
-                "暂无歌词",
-                self.muted,
-                self.font,
-                self.scale,
-            );
             return vec![frame.into_geometry()];
         };
         if line.tokens.is_empty() {
-            draw_hint(
-                &mut frame, bounds, "· · ·", self.muted, self.font, self.scale,
-            );
             return vec![frame.into_geometry()];
         }
+
+        let element = self.element;
 
         let size = element.font.size * self.scale;
         let font = Font {
@@ -171,7 +158,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
         let block_height = state.rows.len() as f32 * line_height;
 
         let (block_x, block_y) = block_origin(bounds, element.anchor, block_width, block_height);
-        let block_y = block_y + self.camera + self.line_motion.dy;
+        let block_y = block_y + self.camera * self.parallax + self.line_motion.dy;
 
         for (row_index, (row, row_width)) in state.rows.iter().zip(&row_widths).enumerate() {
             let x = match element.anchor.h {
@@ -185,8 +172,15 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             for (position, index) in row.iter().enumerate() {
                 let token = &line.tokens[*index];
                 x += leading_space(token, position == 0, space);
-                let color =
-                    token_color(*index, self.cursor, &element.style, self.accent, self.muted);
+                let color = token_color(
+                    *index,
+                    self.cursor,
+                    &element.style,
+                    &element.font.color,
+                    self.accent,
+                    self.muted,
+                    self.text,
+                );
                 let color = Color {
                     a: color.a * self.line_motion.opacity,
                     ..color
@@ -212,6 +206,50 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
 
                 x += state.widths[*index];
             }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+impl<Message> canvas::Program<Message> for HintProgram<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+
+        if let Some(notice) = self.notice {
+            frame.fill_text(canvas::Text {
+                content: notice.to_string(),
+                position: Point::new(bounds.width / 2.0, MARGIN / 2.0),
+                max_width: bounds.width - MARGIN * 2.0,
+                color: Color {
+                    a: 0.55,
+                    ..self.muted
+                },
+                size: (12.0 * self.scale).into(),
+                line_height: text::LineHeight::default(),
+                font: self.font,
+                align_x: text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: SHAPING,
+            });
+        }
+
+        let hint = match self.line {
+            None => Some("暂无歌词"),
+            Some(line) if line.tokens.is_empty() => Some("· · ·"),
+            Some(_) => None,
+        };
+        if let Some(hint) = hint {
+            draw_hint(&mut frame, bounds, hint, self.muted, self.font, self.scale);
         }
 
         vec![frame.into_geometry()]
@@ -276,31 +314,61 @@ fn token_color(
     index: usize,
     cursor: Option<Cursor>,
     style: &TokenStyle,
+    base: &ColorSpec,
     accent: Color,
     muted: Color,
+    text: Color,
 ) -> Color {
+    let future = style.future_color.as_ref().map_or_else(
+        || resolve(base, accent, muted, text),
+        |spec| resolve(spec, accent, muted, text),
+    );
+    let past = style
+        .past_color
+        .as_ref()
+        .map_or(accent, |spec| resolve(spec, accent, muted, text));
+    let active = style
+        .active_color
+        .as_ref()
+        .map_or(accent, |spec| resolve(spec, accent, muted, text));
+
     let Some(cursor) = cursor else {
         return Color {
             a: style.future,
-            ..muted
+            ..future
         };
     };
 
     if index < cursor.token_index {
         Color {
             a: style.past,
-            ..accent
+            ..past
         }
     } else if index > cursor.token_index {
         Color {
             a: style.future,
-            ..muted
+            ..future
         }
     } else {
         Color {
             a: style.active,
-            ..mix(muted, accent, cursor.token_progress)
+            ..mix(future, active, cursor.token_progress)
         }
+    }
+}
+
+/// A palette or literal colour from the scene.
+fn resolve(spec: &ColorSpec, accent: Color, muted: Color, text: Color) -> Color {
+    match spec {
+        ColorSpec::Accent => accent,
+        ColorSpec::Text => text,
+        ColorSpec::Muted => muted,
+        ColorSpec::Rgba(rgba) => Color {
+            r: rgba[0],
+            g: rgba[1],
+            b: rgba[2],
+            a: rgba[3],
+        },
     }
 }
 
@@ -385,6 +453,8 @@ pub struct BackdropPaint {
     pub scrim: Color,
     /// Dim laid over the cover; zero when the scene has none.
     pub dim: f32,
+    /// Scale of the cover, centred. `1.0` is a plain backdrop.
+    pub zoom: f32,
     /// Whether the scene shows the cover at all.
     pub cover: bool,
 }
@@ -403,12 +473,21 @@ pub fn backdrop_paint(background: &Background, tint: Color) -> BackdropPaint {
             }),
             scrim: tint,
             dim: 0.0,
+            zoom: 1.0,
             cover: false,
         },
-        Background::Frost { dim } | Background::Cover { dim, .. } => BackdropPaint {
+        Background::Frost { dim } => BackdropPaint {
             fill: None,
             scrim: tint,
             dim: *dim,
+            zoom: 1.0,
+            cover: true,
+        },
+        Background::Cover { dim, zoom } => BackdropPaint {
+            fill: None,
+            scrim: tint,
+            dim: *dim,
+            zoom: *zoom,
             cover: true,
         },
     }
@@ -439,13 +518,16 @@ impl<Message> canvas::Program<Message> for BackdropProgram {
         }
 
         if let Some(handle) = &self.handle {
-            // The image is one block larger than the window and slides with
-            // the camera; the scrim keeps the lyrics readable.
+            // The image slides with the camera and is scaled around the
+            // centre by the scene's zoom; the scrim keeps the lyrics readable.
+            let zoom = self.paint.zoom.max(0.01);
+            let width = bounds.width * zoom;
+            let height = bounds.height * zoom;
             let image_bounds = Rectangle {
-                x: 0.0,
-                y: self.offset,
-                width: bounds.width,
-                height: bounds.height,
+                x: (bounds.width - width) / 2.0,
+                y: (bounds.height - height) / 2.0 + self.offset,
+                width,
+                height,
             };
             frame.draw_image(
                 image_bounds,
@@ -566,27 +648,116 @@ mod tests {
         assert_eq!(leading_space(&spaced, false, 9.0), 9.0);
     }
 
-    #[test]
-    fn the_sweep_moves_from_muted_to_accent() {
-        let accent = Color::from_rgb(1.0, 0.0, 0.0);
-        let muted = Color::from_rgb(0.0, 0.0, 1.0);
-        let style = TokenStyle::default();
-        let cursor = Cursor {
+    fn cursor() -> Cursor {
+        Cursor {
             line_index: 0,
             token_index: 1,
             line_progress: 0.5,
             token_progress: 0.5,
-        };
+        }
+    }
 
-        let past = token_color(0, Some(cursor), &style, accent, muted);
-        let active = token_color(1, Some(cursor), &style, accent, muted);
-        let future = token_color(2, Some(cursor), &style, accent, muted);
+    #[test]
+    fn the_sweep_moves_from_muted_to_accent() {
+        let accent = Color::from_rgb(1.0, 0.0, 0.0);
+        let muted = Color::from_rgb(0.0, 0.0, 1.0);
+        let text = Color::from_rgb(0.9, 0.9, 0.9);
+        let style = TokenStyle::default();
+        let base = ColorSpec::Muted;
+
+        let past = token_color(0, Some(cursor()), &style, &base, accent, muted, text);
+        let active = token_color(1, Some(cursor()), &style, &base, accent, muted, text);
+        let future = token_color(2, Some(cursor()), &style, &base, accent, muted, text);
 
         assert_eq!(past, accent);
         assert_eq!(active.r, 0.5);
         assert_eq!(active.b, 0.5);
         assert_eq!(future.a, style.future);
         assert_eq!(future.b, 1.0);
+    }
+
+    #[test]
+    fn the_base_colour_sets_the_future_tokens() {
+        let accent = Color::from_rgb(1.0, 0.0, 0.0);
+        let muted = Color::from_rgb(0.0, 0.0, 1.0);
+        let text = Color::from_rgb(0.9, 0.9, 0.9);
+        let style = TokenStyle::default();
+
+        let future = token_color(
+            2,
+            Some(cursor()),
+            &style,
+            &ColorSpec::Text,
+            accent,
+            muted,
+            text,
+        );
+
+        assert_eq!(future.r, text.r);
+        assert_eq!(future.a, style.future);
+    }
+
+    #[test]
+    fn the_style_can_recolour_each_state() {
+        let style = TokenStyle {
+            past_color: Some(ColorSpec::Rgba([0.0, 1.0, 0.0, 1.0])),
+            active_color: Some(ColorSpec::Rgba([0.0, 0.0, 1.0, 1.0])),
+            future_color: Some(ColorSpec::Rgba([1.0, 0.0, 0.0, 1.0])),
+            ..TokenStyle::default()
+        };
+        let accent = Color::from_rgb(1.0, 1.0, 0.0);
+        let muted = Color::from_rgb(0.5, 0.5, 0.5);
+        let text = Color::from_rgb(0.9, 0.9, 0.9);
+
+        let past = token_color(
+            0,
+            Some(cursor()),
+            &style,
+            &ColorSpec::Muted,
+            accent,
+            muted,
+            text,
+        );
+        let active = token_color(
+            1,
+            Some(cursor()),
+            &style,
+            &ColorSpec::Muted,
+            accent,
+            muted,
+            text,
+        );
+        let future = token_color(
+            2,
+            Some(cursor()),
+            &style,
+            &ColorSpec::Muted,
+            accent,
+            muted,
+            text,
+        );
+
+        assert_eq!((past.r, past.g, past.b), (0.0, 1.0, 0.0));
+        // Halfway through the sweep the active token is half future, half
+        // active, so the blue channel proves `active_color` is in use.
+        assert_eq!((active.r, active.g, active.b), (0.5, 0.0, 0.5));
+        assert_eq!((future.r, future.g, future.b), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_cover_scene_carries_its_zoom() {
+        let tint = Color::from_rgb(0.1, 0.1, 0.1);
+
+        let paint = backdrop_paint(
+            &Background::Cover {
+                zoom: 1.6,
+                dim: 0.4,
+            },
+            tint,
+        );
+
+        assert_eq!(paint.zoom, 1.6);
+        assert!(paint.cover);
     }
 
     #[test]

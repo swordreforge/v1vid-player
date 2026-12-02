@@ -13,7 +13,7 @@ use iced_test::simulator;
 
 use v1vid_core::lyrics::parse_lrc;
 use v1vid_ui::stage::render::{BackdropProgram, StageProgram, backdrop_paint};
-use v1vid_ui::stage::scene::{Background, Scene};
+use v1vid_ui::stage::scene::{Background, Element as SceneElement, Scene};
 use v1vid_ui::stage::spring::Property;
 use v1vid_ui::stage::timeline::Timeline;
 
@@ -46,23 +46,35 @@ fn stage_element<'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let lyrics = canvas(StageProgram {
-        line,
-        cursor,
-        scene,
-        font: iced::Font::DEFAULT,
-        accent: ACCENT,
-        muted: Color::from_rgb(0.8, 0.8, 0.8),
-        scale: 1.0,
-        camera: 0.0,
-        line_motion: Property::REST,
-        token_lift: 0.0,
-        notice: None,
-    })
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let mut layers: Vec<Element<'a, ()>> = vec![backdrop.into()];
+    for layer in &scene.layers {
+        for element in &layer.elements {
+            let SceneElement::Tokens(tokens) = element else {
+                continue;
+            };
+            layers.push(
+                canvas(StageProgram {
+                    element: tokens,
+                    line,
+                    cursor,
+                    parallax: layer.parallax,
+                    font: iced::Font::DEFAULT,
+                    accent: ACCENT,
+                    muted: Color::from_rgb(0.8, 0.8, 0.8),
+                    text: Color::from_rgb(0.9, 0.9, 0.9),
+                    scale: 1.0,
+                    camera: 0.0,
+                    line_motion: Property::REST,
+                    token_lift: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            );
+        }
+    }
 
-    iced::widget::stack([backdrop.into(), lyrics.into()])
+    iced::widget::stack(layers)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
