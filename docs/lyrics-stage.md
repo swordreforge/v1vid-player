@@ -29,7 +29,7 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 - 通用 widget DSL 或任意布局编辑器。
 - 表达式语言。绑定用枚举，够用为止。
 - 中文词典分词（jieba/kuromoji）。
-- 缩放与旋转动画：字号变化会打断文字缓存，旋转退化成逐字形描边。
+- 缩放与旋转动画：字号变化会打断文字缓存，旋转时字形轮廓改为路径填充，每帧成本高。
 - 加载外部 WGSL 着色器。
 - 应用内可视化编辑器（列为 M6，不排期）。
 - 新依赖。
@@ -44,8 +44,10 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
   `stage::view(&StageState, &StageInput) -> Element<Message>`。
 - `StageInput` 只包含 `{ doc, position_ms, size, accent, frost, playing }`。
 
-不新起进程。现有 `lyrics` 进程已经是 `Layer::Background` 的全屏 surface，等 `stage`
-模块稳定后可以把它嵌进去做全屏演出，不必重写渲染。反过来，如果一开始就做成独立
+不新起进程。现有 `lyrics` 进程有两种 surface：默认 `LyricsLayer::Overlay`，是屏幕底部
+的条带（`fill_width(220)`）；设为 `background` 时才是全屏 `Layer::Background`。全屏演出
+需要后一种，所以复用时要同时决定 surface 形态，不能默认全屏。等 `stage` 模块稳定后，
+可以把它嵌进去做演出，不必重写渲染。反过来，如果一开始就做成独立
 进程，IPC、状态同步和调试成本都会翻倍。
 
 ## 3. 数据层：分词与时序
@@ -58,7 +60,7 @@ LRC：只有行时间，没有词时间。
 
 - **切分**：CJK 按字（grapheme cluster，不拆组合符号），拉丁按词，标点粘到前一个
   token，空白只作分隔、不单独成 token。
-- **时序**：行内按显示宽度加权均分。权重 CJK 记 2、拉丁按字符数记 1；每 token 有
+- **时序**：行内按显示宽度加权均分。权重按显示宽度：CJK 每字符记 2，拉丁每字符记 1；每 token 有
   最小停留（60 ms），超出时按比例回收；结果单调递增，总和等于行时长。
 - **优先级**：增强 LRC 已有的词优先；没覆盖到的片段按时序推导补齐。
 - **行尾**：`end_ms` 为 `None` 的最后一行用 `start + 4s` 兜底，再钳到曲目时长。
@@ -102,7 +104,7 @@ LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<Stri
 
 ```rust
 pub struct Scene {
-    pub background: Background,      // Frost | Cover(zoom, dim) | Color
+    pub background: Background,      // Frost { dim } | Cover { zoom, dim } | Color
     /// 每行歌词推进的距离（像素），相机位移 = 行号 × 该值。
     pub line_advance: f32,
     pub layers: Vec<Layer>,          // 从下到上
@@ -160,6 +162,9 @@ pub enum Bind {
 }
 ```
 
+以下类型在 M5 前补全：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
+`Motion::Spring` 的 `mass` 缺省为 1，`from` 缺省为静止位置 `Property { dy: 0, opacity: 1 }`。
+
 ### 6.2 示例（JSON，仅示意结构）
 
 ```json
@@ -195,8 +200,8 @@ pub enum Bind {
 ### 6.3 边界
 
 - 不做表达式语言。需要 `a + b` 时先在 Rust 里加一个 `Bind`，比引入求值器便宜。
-- 不做缩放和旋转：前者改变字号、打断文字缓存，后者退化成逐字形描边。
-- 不做层间混合模式，也不让一层采样另一层。
+- 不做缩放和旋转：前者改变字号、打断文字缓存，后者把字形轮廓转为路径填充，成本高。
+- 层与层之间只做 alpha 覆盖，不做混合模式，也不让一层采样另一层。`Effect` 内部的 `blend` 不是层间混合。
 - `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Layer.parallax` 钳在 `[-2, 2]`，
   缺省 0。
 - v1 节点控制在 3 类（`Effect` 是预留的第 4 类）；新增一类必须同时给出布局、
@@ -215,8 +220,9 @@ pub struct EffectElement {
 }
 ```
 
-- WGSL 编译进二进制，不读用户文件；uniform ABI 固定为
-  `(resolution, time, progress, accent, cover_texture)`。
+- WGSL 编译进二进制，不读用户文件；uniform 固定为 `(resolution, time, progress, accent)`，
+  封面以纹理 `cover` 绑定。
+- 只在 wgpu 后端绘制（见 7.6）。tiny-skia 兜底时退回背景层的静态模糊封面，场景不能因此失效。
 - 新增一个预设要同时给出参数表、默认值和性能预算。
 - v1 不实现这个节点；这里只锁定它将来长什么样，避免到时候改语法。
 
@@ -224,22 +230,25 @@ pub struct EffectElement {
 
 ### 7.1 已验证的 iced 约束
 
-阅读 iced 0.14 后端源码后确认，以下四条直接决定渲染结构：
+阅读 iced 0.14 后端源码后确认（`iced_tiny_skia-0.14.1`、`iced_wgpu-0.14.0`），以下四条决定渲染结构：
 
-1. 同一个 canvas 里，`fill_text` 的文字**全部最后绘制**，压在所有图形之上
-   （`iced_tiny_skia-0.14.1/src/geometry.rs` 里是 `// TODO: Honor layering!`），
-   并且 `clip_bounds` 被设成无限，文字不受 frame 裁剪。
-2. 文字缓冲的键是 `content / size / line_height / font / bounds / shaping / align_x`，
-   **不含颜色**。改颜色和透明度命中缓存；改字号会让每帧都重新排版。
-3. 文字支持平移与等比缩放，但缩放要改字号（见上一条），所以场景不使用；
-   旋转和斜切会退化成逐字形描边，同样不使用。
-4. `canvas::Program::draw` 拿到的是具体 `iced::Renderer`，它实现了 `text::Renderer`，
-   可以直接 `measure_text` 取宽度；不要把 Program 泛型化到 `geometry::Renderer`，
-   否则拿不到测量能力。
+1. 文字的层级与裁剪依后端而不同。
+   - tiny-skia：`fill_text` 的文字进入单独列表，源码注释为 `// TODO: Honor layering!`，
+     `clip_bounds` 固定为无限大，**不受 frame 裁剪**。
+   - wgpu：文字记录的 `clip_bounds` 取自 frame，**受 frame 裁剪**，并在每层的单独 pass 中绘制。
+     它与同层三角网格的先后顺序尚未逐行核对。
+   - 结论：不能依赖"文字永远在最上层"或"文字不被裁剪"。分层靠 `stack`，离屏内容靠我们在布局阶段剔除。
+2. 文字缓存键是 `content / size / line_height / font / bounds（尺寸）/ shaping / align_x`，
+   **不含颜色和位置**。改颜色、透明度、平移命中缓存；改字号会让每帧重新排版。
+3. 经 transform 缩放时，后端把 `size × scale` 写入缓存键，效果等同改字号。旋转和斜切不走缓存路径，
+   `draw_with` 把字形轮廓转为路径后 **fill**。两者都不用于场景。
+4. canvas 的 `Program::draw` 接收的 `renderer` 是泛型参数 `Renderer`。要测量文字宽度，需要在
+   `Program` 上加 `Renderer: text::Renderer` 约束，然后用 `Renderer::Paragraph::with_text(...)`
+   配合 `min_width()` 测量，`draw_with` 内部即此用法。iced 中没有 `measure_text` 这个 API。
 
 ### 7.2 整页分层合成
 
-`view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。舞台固定四层：
+`view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。`Stack::draw` 对第 2 个及以后的子元素调用 `with_layer`，第一个直接绘制。舞台固定四层：
 
 | 层 | 内容 | 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
@@ -256,9 +265,9 @@ pub struct EffectElement {
 - 背景用 `ArtResult.frost`（`art.rs` 已经在工作线程准备好 96 px 模糊封面），
   没有封面时退回纯色。
 - 同一层内先图形后文字；不要依赖二者的交错顺序。
-- 剔除：文字不受裁剪，离屏 token 必须在布局阶段跳过；每层只处理视口上下各一屏。
+- 剔除：不能依赖后端裁剪（tiny-skia 不裁剪文字），离屏 token 必须在布局阶段跳过；每层只处理视口上下各一屏。
 - 颜色：`palette` 的 accent 作为默认高亮；`style` 里可以按 token 进度混合。
-- 行布局：逐 token `measure_text`，按 `max_width` 换行，每行居中。测量结果缓存在
+- 行布局：逐 token 用 `Paragraph::min_width()` 测量（见 7.1 第 4 条），按 `max_width` 换行，每行居中。测量结果缓存在
   canvas `State` 里，键是 `(text, size, font, weight)`，文档或字体变化时清空。
 
 ### 7.3 合成规则
@@ -275,22 +284,25 @@ pub struct EffectElement {
 | 颜色、透明度 | 缓存命中 | 免费，逐 token 扫色随便用 |
 | 平移 | 绘制时应用变换 | 免费 |
 | 字号 / 缩放 | 每帧新键，重新排版 | **不做** |
-| 旋转 / 斜切 | 逐字形描边 | **不做** |
+| 旋转 / 斜切 | 字形轮廓转路径后填充，不走缓存 | **不做** |
 
 这条决定了演出的写法：**逐字扫色 + 纵向位移 + 透明度**。整行缩放、逐字旋转
 都不在场景能力范围内。
 
 ### 7.5 为什么不用 widget 树
 
-- iced 0.14 没有 widget 级透明度，只有 `image` / `svg` 有 `opacity`。
-- `Float` 的变换走 overlay，且只在 `scale > 1.0 || translation != 0` 时生效；
-  overlay 画在整个窗口之上，会盖住工具栏。
-- 没有 flex-wrap，长句换行还是得自己算。
+- 没有通用的 widget 透明度属性，只有 `image` / `svg` 提供 `opacity()`。
+- `Float` 的变换只在 overlay 路径生效（`scale > 1.0` 或有 `translate` 时）。overlay 绘制在普通内容之上，
+  是否会压住工具栏需要实测，这里只是推断。
+- `Row::wrap()` 提供了 widget 级换行，但 token 是在 canvas 里绘制的，换行仍须自己算。
+  换行不是否决 widget 树的理由，否决理由是上面两条和文字缓存的约束。
 
 ### 7.6 着色器（v1 不加载）
 
 技术上可行：`shader` widget 随默认的 `wgpu` 特性可用，提供
-`Program` / `Primitive` / `Pipeline`，WGSL 可以编进二进制。但 v1 不加载外部 WGSL：
+`Program` / `Primitive` / `Pipeline`，WGSL 可以编进二进制。但自定义 primitive 只在 wgpu 渲染器下绘制：
+`iced_renderer` 的 fallback 在 tiny-skia 下调用 `draw_primitive` 只记录一条警告、不绘制。默认顺序是
+wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。v1 不加载外部 WGSL：
 
 1. 着色器采样不到已绘制的文字（iced 没有离屏文字纹理接口），"歌词发光/扭曲"做不了。
 2. 自定义管线要在 Rust 里写 bind group、顶点缓冲，塞进 DSL 等于让 DSL 描述 wgpu 状态。
@@ -304,12 +316,16 @@ pub struct EffectElement {
 沿用 `drawer.is_animating` 的模式：
 
 ```rust
-if state.view == View::Stage && state.stage.is_animating() {
-    subscriptions.push(iced::window::frames().map(Message::Stage(StageMessage::Frame)));
+let stage_animating = state.view == View::Stage
+    && state.player.status == PlaybackStatus::Playing
+    && state.stage.is_animating();
+if stage_animating {
+    subscriptions.push(iced::window::frames().map(|_| Message::Stage(StageMessage::Frame)));
 }
 ```
 
 - 播放中且舞台可见时才订阅；弹簧全部静止后自动停止，不空转。
+- 订阅条件必须包含播放状态：暂停时弹簧冻结但未静止，只看 `is_animating()` 会在暂停时空转。
 - 四层共用这一个时钟；`StageState` 按层汇总 `is_animating()`，任一层未静止就保持订阅。
 - 暂停时保留当前行画面，弹簧冻结；恢复播放继续推进。
 - `Frame` 消息只做两件事：推进各层弹簧、触发重绘。不做 IPC。
@@ -327,16 +343,16 @@ if state.view == View::Stage && state.stage.is_animating() {
 
 | 位置 | 内容 |
 |---|---|
-| `core/src/lyrics/tokens.rs` | 切分、权重、时序推导 |
-| `ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
-| `ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
-| `ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
-| `ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
-| `ui/src/app/view/stage.rs` | 页面装配与工具栏入口 |
-| `ui/src/app/services/stage.rs` | 切页、重载场景、seek 后同步 |
+| `crates/v1vid-core/src/lyrics/tokens.rs` | 切分、权重、时序推导 |
+| `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
+| `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
+| `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
+| `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
+| `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配与工具栏入口 |
+| `crates/v1vid-ui/src/app/services/stage.rs` | 切页、重载场景、seek 后同步 |
 
-`stage` 是 UI crate 内的叶子模块，只依赖 `v1vid_core::lyrics` 和 iced，不引用 `App`。
-`App` 只持有 `StageState` 并通过 `StageInput` 喂数据，这样它以后能被 `lyrics` 进程复用。
+设计约束：`stage` 模块不引用 `App`，只接收 `StageInput` 传入的数据，并依赖 `v1vid_core::lyrics` 与 iced 类型。
+这样 `App` 与 `lyrics` 进程都能使用它。该约束在 M3 落地时用模块可见性检查。
 
 ## 11. 里程碑
 
@@ -403,12 +419,12 @@ if state.view == View::Stage && state.stage.is_animating() {
   这既是 iced 文字绘制顺序的要求，也是背景与歌词需要不同节奏的要求。
 - **差速比例在场景里**：`Scene.line_advance` 与 `Layer.parallax` 都是场景字段，
   不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，保持层间独立。
-- **不做缩放与旋转**：字号进入文字缓存键，缩放等于每帧重新排版；旋转退化成
-  逐字形描边。演出只使用扫色、位移和透明度。
+- **不做缩放与旋转**：字号进入文字缓存键，缩放等于每帧重新排版；旋转时字形轮廓转为路径填充，
+  不走缓存。演出只使用扫色、位移和透明度。
 - **v1 不加载外部 WGSL**：着色器碰不到已绘制的文字，且会让 DSL 退化成 wgpu 配置；
   背景效果留给 6.4 的内置预设。
 - **页面，而非新进程**：`lyrics` 进程已经存在，等 `stage` 模块稳定后可直接复用；
-  先做进程会引入 IPC 与状态同步成本。
+  先做进程会引入 IPC 与状态同步成本。复用时需决定 surface 形态（Overlay 条带或全屏 Background）。
 - **不做词典分词**：依赖大、收益低；按字扫色是卡拉 OK 的常规做法。
 - **JSON 而非 RON/TOML**：`serde_json` 已是依赖；手写体验差一些，但类型与格式解耦，
   以后换格式只改加载器。
