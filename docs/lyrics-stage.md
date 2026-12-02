@@ -89,6 +89,8 @@ LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<Stri
   `token_progress`、`since_line_ms`、`camera_dy`。绘制代码不反过来查文档。
 - `camera_dy` 是舞台相机位移，由行切换和 `Scene.line_advance` 算一次，所有层
   按自己的 `Layer.parallax` 取用（见 7.2）。
+- 播放位置不是每帧向 daemon 要：daemon 每 500 ms 报一次，舞台以最近一次报告为锚点
+  按帧外推，上限 1 s；暂停时直接用 daemon 的值，不外推。
 
 ## 5. 动画运行时
 
@@ -98,8 +100,11 @@ LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<Stri
   帧 `dt` 先钳到 50 ms 再拆子步，保证不同帧率轨迹一致。
 - 静止判定：`|x - target| < 1e-3` 且 `|v| < 1e-3` 连续 3 帧，之后不再推进。
 - 补间：`Tween { ms, ease }`，记录起始时刻与起始值，用于可预期的淡出。
-- **触发语义**：弹簧的目标值由状态机翻转（元素进入活跃状态 → 目标 1，离开 → 目标 0），
-  不是写死一条时间轴。`from` 只在元素第一次出现时作为初值；重新进入时从当前值继续。
+- **触发语义**：`enter`/`exit` 共用一个 "away" 状态——`Spring.from` 或 `Tween.to`
+  就是元素远离时的值。进入是从 away 到静止，离开是从当前值到 away，所以动画中途
+  被打断也不会跳变。`Motion::None` 直接落到目标。
+- 当前单行阶段只绘制进入的行：`exit` 已在场景里定义，但要等多行布局同时绘制上一行
+  才会真正可见。
 - 动画只作用于 `dy` 与 `opacity` 两个数值属性，不改变字号、字重和字体。
 - 速度在暂停时冻结，seek 时归零并直接落到目标值，避免拖动进度后出现长距离追赶。
 
@@ -257,7 +262,7 @@ pub struct EffectElement {
 
 | 层 | 内容 | 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
-| 0 背景 | 模糊封面（或纯色） | `image` | 0.15，极慢位移、压暗 |
+| 0 背景 | 模糊封面（或纯色） | canvas（`BackdropProgram`） | 0.15，极慢位移、压暗 |
 | 1 氛围 | 渐变、光晕、粒子 | canvas | 0.35，慢速漂移 |
 | 2 歌词 | 行文字 + token | canvas | 1.0，弹簧位移 + 扫色 |
 | 3 前景 | 暗角、进度、翻译行 | canvas | 0，淡入淡出 |
@@ -326,19 +331,18 @@ wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。v1 
 沿用 `drawer.is_animating` 的模式：
 
 ```rust
-let stage_animating = state.view == View::Stage
-    && state.player.status == PlaybackStatus::Playing
-    && state.stage.is_animating();
-if stage_animating {
+if state.view == View::Stage
+    && (state.player.status == PlaybackStatus::Playing || !state.stage.has_position())
+{
     subscriptions.push(iced::window::frames().map(|_| Message::Stage(StageMessage::Frame)));
 }
 ```
 
-- 播放中且舞台可见时才订阅；弹簧全部静止后自动停止，不空转。
-- 订阅条件必须包含播放状态：暂停时弹簧冻结但未静止，只看 `is_animating()` 会在暂停时空转。
-- 四层共用这一个时钟；`StageState` 按层汇总 `is_animating()`，任一层未静止就保持订阅。
-- 暂停时保留当前行画面，弹簧冻结；恢复播放继续推进。
-- `Frame` 消息只做两件事：推进各层弹簧、触发重绘。不做 IPC。
+- 播放中且舞台可见时逐帧订阅。扫色本身随位置移动，所以即使弹簧静止也需要重绘；
+  "静止就停"在这里不适用。
+- 暂停时不订阅，弹簧冻结，画面停在最后位置。`!has_position()` 只为了让暂停状态下
+  打开页面时跑一帧，把 daemon 位置记下来。
+- `Frame` 消息只做两件事：推进舞台时钟与弹簧、触发重绘。不做 IPC。
 
 ## 9. 性能预算与测量
 
@@ -355,6 +359,7 @@ if stage_animating {
 |---|---|
 | `crates/v1vid-core/src/lyrics/tokens.rs` | 切分、权重、时序推导 |
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
+| `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
@@ -389,7 +394,8 @@ if stage_animating {
 
 ### M4 演出动画
 
-- 行入场/出场、当前行居中滚动、token 纵向抬升（无缩放）。
+- 行入场（从下方淡入）、相机滚动、当前 token 纵向抬升（无缩放）。
+- 出场动画已定义但单行阶段不绘制，等多行布局。
 - 按 `Scene.line_advance` 与 `Layer.parallax` 差速位移；`parallax = 0` 的层在切行时
   位移必须为 0（用断言验证，不靠截图）。
 - 暂停冻结、seek 归零并落到目标值。
@@ -410,7 +416,8 @@ if stage_animating {
 | M1 分词与时序 | `6e569a1`（移动）、`00fa720`（实现） | core 194 通过 |
 | M2 动画运行时 | `c4c8686` | UI 69 通过 |
 | M3 静态页面 | `0ff770c` | UI 88 通过 |
-| M4–M6 | — | 未开始 |
+| M4 演出动画 | `bd734df` | UI 98 通过 |
+| M5–M6 | — | 未开始 |
 
 M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
 构建后再填。空层跳过意味着当前只有两个绘制层，M4 加氛围层后要重新测。
