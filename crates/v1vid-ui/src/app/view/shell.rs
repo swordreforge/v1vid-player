@@ -483,21 +483,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(Alignment::End);
 
-        let background = state.background();
-        let base: Element<'_, Message> = match state.frost_layer() {
-            Some(frost) => frost,
-            None => container("")
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(background)),
-                    ..container::Style::default()
-                })
-                .into(),
-        };
-
         let page = stack([
-            base,
             state.stage_page(),
             top_slot.into(),
             bottom_slot.into(),

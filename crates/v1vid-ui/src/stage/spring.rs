@@ -134,10 +134,7 @@ impl Spring {
     /// Lands on the target immediately, with no velocity. A seek uses this so
     /// the scene does not spend a second travelling from the old line.
     pub fn snap(&self, state: &mut SpringState, target: Property) {
-        state.value = target;
-        state.velocity = Property::new(0.0, 0.0);
-        state.accumulator = Duration::ZERO;
-        state.settled_frames = SETTLE_FRAMES;
+        state.snap_to(target);
     }
 }
 
@@ -163,6 +160,15 @@ impl SpringState {
     /// after a snap.
     pub fn is_settled(&self) -> bool {
         self.settled_frames >= SETTLE_FRAMES
+    }
+
+    /// Jumps to `value` and marks the spring settled, without needing a
+    /// configuration. Used when a seek clears an animation.
+    pub fn snap_to(&mut self, value: Property) {
+        self.value = value;
+        self.velocity = Property::new(0.0, 0.0);
+        self.accumulator = Duration::ZERO;
+        self.settled_frames = SETTLE_FRAMES;
     }
 }
 

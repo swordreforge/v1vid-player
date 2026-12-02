@@ -78,6 +78,12 @@ pub enum EqMessage {
     SpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum StageMessage {
+    /// One display frame while the stage is visible.
+    Frame,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
 pub enum Message {
@@ -106,6 +112,7 @@ pub enum Message {
     Volume(f32),
     HardwareVolume(f32),
     SelectView(View),
+    Stage(StageMessage),
     SetDefaultView(Option<View>),
     SetNaturalScroll(bool),
     SetFrost(bool),

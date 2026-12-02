@@ -4,13 +4,23 @@ use std::time::{Duration, Instant};
 
 use iced::Subscription;
 
-use super::{App, EqMessage, Message};
+use v1vid_core::model::PlaybackStatus;
+
+use super::{App, EqMessage, Message, StageMessage, View};
 
 pub(super) fn subscription(state: &App) -> Subscription<Message> {
     let mut subscriptions = vec![
         iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
         iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
     ];
+
+    // The sweep moves with the position, so playback needs a frame per redraw.
+    // Pausing stops the subscription; a seek is a message of its own.
+    if state.view == View::Stage
+        && (state.player.status == PlaybackStatus::Playing || !state.stage.has_position())
+    {
+        subscriptions.push(iced::window::frames().map(|_| Message::Stage(StageMessage::Frame)));
+    }
 
     // The drawer slide only needs frame ticks while it is moving, so the
     // window is not redrawn at display rate the rest of the time.

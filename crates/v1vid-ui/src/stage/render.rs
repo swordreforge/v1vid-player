@@ -9,6 +9,7 @@ use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Size};
 
 use super::scene::{Anchor, Horizontal, Scene, TokenStyle, Vertical};
+use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
 
 /// Space between the text block and the stage edge for anchored layouts.
@@ -27,6 +28,12 @@ pub struct StageProgram<'a> {
     pub muted: Color,
     pub background: Color,
     pub scale: f32,
+    /// Camera offset in pixels; the lyric layer follows it at 1.0.
+    pub camera: f32,
+    /// The line's own entrance value.
+    pub line_motion: Property,
+    /// Lift of the token that just started.
+    pub token_lift: f32,
 }
 
 #[derive(Default)]
@@ -155,6 +162,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
         let block_height = state.rows.len() as f32 * line_height;
 
         let (block_x, block_y) = block_origin(bounds, element.anchor, block_width, block_height);
+        let block_y = block_y + self.camera + self.line_motion.dy;
 
         for (row_index, (row, row_width)) in state.rows.iter().zip(&row_widths).enumerate() {
             let x = match element.anchor.h {
@@ -169,10 +177,19 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                 let token = &line.tokens[*index];
                 let color =
                     token_color(*index, self.cursor, &element.style, self.accent, self.muted);
+                let color = Color {
+                    a: color.a * self.line_motion.opacity,
+                    ..color
+                };
+                let lift = if self.cursor.map(|cursor| cursor.token_index) == Some(*index) {
+                    self.token_lift
+                } else {
+                    0.0
+                };
 
                 frame.fill_text(canvas::Text {
                     content: token.text.clone(),
-                    position: Point::new(x, y),
+                    position: Point::new(x, y + lift),
                     max_width: bounds.width,
                     color,
                     size: size.into(),
@@ -333,6 +350,56 @@ fn weight(css: u16) -> iced::font::Weight {
         650..=749 => Weight::Bold,
         750..=849 => Weight::ExtraBold,
         _ => Weight::Black,
+    }
+}
+
+/// The blurred cover behind the lyrics, moved by its layer's parallax.
+pub struct BackdropProgram {
+    pub handle: Option<iced::widget::image::Handle>,
+    pub offset: f32,
+    pub background: Color,
+    pub dim: f32,
+}
+
+impl<Message> canvas::Program<Message> for BackdropProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+
+        if let Some(handle) = &self.handle {
+            // The image is one block larger than the window and slides with
+            // the camera; the scrim keeps the lyrics readable.
+            let image_bounds = Rectangle {
+                x: 0.0,
+                y: self.offset,
+                width: bounds.width,
+                height: bounds.height,
+            };
+            frame.draw_image(
+                image_bounds,
+                canvas::Image::new(handle.clone()).opacity(0.5_f32),
+            );
+        }
+
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            bounds.size(),
+            Color {
+                a: self.dim,
+                ..self.background
+            },
+        );
+
+        vec![frame.into_geometry()]
     }
 }
 

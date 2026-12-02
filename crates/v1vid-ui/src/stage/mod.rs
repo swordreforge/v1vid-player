@@ -4,22 +4,67 @@
 //! not about `App`, so the main window and the `lyrics` process can both host
 //! it. See `docs/lyrics-stage.md`.
 
+pub mod animate;
 pub mod render;
 pub mod scene;
 pub mod spring;
 pub mod timeline;
 
+use std::time::Instant;
+
 use v1vid_core::lyrics::LyricDoc;
 
-use scene::Scene;
+use animate::Animator;
+use scene::{Motion, Scene};
+use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
 
-/// Everything the stage keeps between frames: the scene and the tokens of the
-/// current document. Rendering reads this; nothing here knows about `App`.
-#[derive(Default)]
+/// A position jump larger than this is a seek, not a frame of playback.
+const SEEK_JUMP_MS: i64 = 500;
+
+/// The daemon reports the position every 500 ms; between polls the stage
+/// extrapolates, but not forever if the daemon stops answering.
+const MAX_EXTRAPOLATION_MS: u64 = 1_000;
+
+/// Everything the stage keeps between frames.
 pub struct StageState {
     scene: Scene,
     timeline: Timeline,
+    camera: SpringState,
+    camera_spring: Spring,
+    line_motion: Animator,
+    token_rise: Animator,
+    current_line: Option<usize>,
+    current_token: Option<usize>,
+    last_position: Option<i64>,
+    playing: bool,
+    /// Last position reported by the daemon, and when it was reported.
+    anchor: Option<(i64, Instant)>,
+    position_ms: i64,
+    last_frame: Option<Instant>,
+}
+
+impl Default for StageState {
+    fn default() -> Self {
+        let scene = Scene::default();
+        let mut state = Self {
+            camera: SpringState::new(Property::new(0.0, 1.0)),
+            camera_spring: Spring::new(170.0, 26.0, 1.0),
+            line_motion: Animator::new(Motion::None),
+            token_rise: Animator::new(Motion::None),
+            scene,
+            timeline: Timeline::default(),
+            current_line: None,
+            current_token: None,
+            last_position: None,
+            playing: false,
+            anchor: None,
+            position_ms: 0,
+            last_frame: None,
+        };
+        state.rebuild_animators();
+        state
+    }
 }
 
 impl StageState {
@@ -27,13 +72,34 @@ impl StageState {
         &self.scene
     }
 
-    /// Rebuilds the token timeline. Called when the lyric document changes, not
-    /// per frame.
+    /// Rebuilds the token timeline and clears the presentation. Called when the
+    /// lyric document changes, not per frame.
     pub fn sync(&mut self, doc: Option<&LyricDoc>) {
         self.timeline = doc.map(Timeline::new).unwrap_or_default();
+        self.reset();
     }
 
-    pub fn cursor(&self, position_ms: i64) -> Option<Cursor> {
+    pub fn is_empty(&self) -> bool {
+        self.timeline.is_empty()
+    }
+
+    /// Whether the daemon has reported a position since the last sync.
+    pub fn has_position(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// The playback position to draw, extrapolated between daemon polls.
+    pub fn position_ms(&self) -> i64 {
+        self.position_ms
+    }
+
+    pub fn cursor(&self) -> Option<Cursor> {
+        self.cursor_at(self.position_ms)
+    }
+
+    /// The cursor at a position the caller supplies. The page uses this when
+    /// paused, where the position comes straight from the daemon.
+    pub fn cursor_at(&self, position_ms: i64) -> Option<Cursor> {
         self.timeline.at(position_ms)
     }
 
@@ -41,36 +107,252 @@ impl StageState {
         self.timeline.line(index)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.timeline.is_empty()
+    /// Advances the stage by one frame.
+    ///
+    /// `daemon_ms` is the position reported by the player; `now` is the frame
+    /// time. While playing, the position between polls is estimated from the
+    /// last report, so the sweep moves every frame instead of every 500 ms.
+    pub fn advance(&mut self, now: Instant, daemon_ms: i64, playing: bool) {
+        let dt = self
+            .last_frame
+            .map(|last| now.saturating_duration_since(last))
+            .unwrap_or_default();
+        self.last_frame = Some(now);
+
+        if self.anchor.map(|(position, _)| position) != Some(daemon_ms) || self.anchor.is_none() {
+            self.anchor = Some((daemon_ms, now));
+        }
+
+        self.playing = playing;
+
+        let Some((anchor_ms, anchor_at)) = self.anchor else {
+            return;
+        };
+
+        if !playing {
+            self.position_ms = daemon_ms;
+            return;
+        }
+
+        let elapsed = now.saturating_duration_since(anchor_at).as_millis() as u64;
+        self.position_ms = anchor_ms + elapsed.min(MAX_EXTRAPOLATION_MS) as i64;
+
+        let Some(cursor) = self.timeline.at(self.position_ms) else {
+            self.reset_presentation();
+            self.last_position = Some(self.position_ms);
+            return;
+        };
+
+        let jumped = self
+            .last_position
+            .is_some_and(|last| self.position_ms < last || self.position_ms - last > SEEK_JUMP_MS);
+
+        if jumped {
+            // Land on the new line instead of replaying its entrance.
+            self.camera.snap_to(Property::new(0.0, 1.0));
+            self.line_motion.snap_to_rest();
+            self.token_rise.snap_to_rest();
+        } else if self.current_line != Some(cursor.line_index) {
+            // The new line arrives from below; the camera springs it to rest.
+            self.camera
+                .snap_to(Property::new(self.scene.line_advance, 1.0));
+            self.line_motion.enter();
+            self.token_rise.enter();
+        } else if self.current_token != Some(cursor.token_index) {
+            self.token_rise.enter();
+        }
+
+        self.current_line = Some(cursor.line_index);
+        self.current_token = Some(cursor.token_index);
+
+        self.step(dt);
+        self.last_position = Some(self.position_ms);
+    }
+
+    /// Whether a spring or tween still has work left. Used by tests and by the
+    /// paused case; playback keeps the frame subscription alive for the sweep.
+    pub fn is_animating(&self) -> bool {
+        !self.camera.is_settled()
+            || self.line_motion.is_animating()
+            || self.token_rise.is_animating()
+    }
+
+    pub fn camera(&self) -> f32 {
+        self.camera.value.dy
+    }
+
+    pub fn line_motion(&self) -> Property {
+        self.line_motion.value()
+    }
+
+    pub fn token_rise(&self) -> f32 {
+        self.token_rise.value().dy
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    fn step(&mut self, dt: std::time::Duration) {
+        self.camera_spring
+            .step(&mut self.camera, Property::new(0.0, 1.0), dt);
+        self.line_motion.step(dt);
+        self.token_rise.step(dt);
+    }
+
+    fn reset(&mut self) {
+        self.anchor = None;
+        self.position_ms = 0;
+        self.last_frame = None;
+        self.last_position = None;
+        self.current_line = None;
+        self.current_token = None;
+        self.camera.snap_to(Property::new(0.0, 1.0));
+        self.line_motion.snap_to_rest();
+        self.token_rise.snap_to_rest();
+    }
+
+    fn reset_presentation(&mut self) {
+        self.current_line = None;
+        self.current_token = None;
+        self.camera.snap_to(Property::new(0.0, 1.0));
+        self.line_motion.snap_to_rest();
+        self.token_rise.snap_to_rest();
+    }
+
+    fn rebuild_animators(&mut self) {
+        let element = self.scene.tokens_element();
+        self.line_motion = Animator::new(element.map_or(Motion::None, |element| element.enter));
+        self.token_rise = Animator::new(element.map_or(Motion::None, |element| element.rise));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use v1vid_core::lyrics::parse_lrc;
+
+    const FRAME: Duration = Duration::from_millis(16);
+
+    fn doc() -> LyricDoc {
+        parse_lrc(
+            "[00:01.00]First line\n[00:03.00]Second line\n[00:05.00]Third line\n",
+            "test",
+        )
+    }
+
+    fn state() -> StageState {
+        let mut state = StageState::default();
+        state.sync(Some(&doc()));
+        state
+    }
+
+    /// Plays from `from_ms` to `to_ms` in display frames, re-reporting the
+    /// position each frame as a healthy daemon would.
+    fn play(stage: &mut StageState, start: Instant, from_ms: i64, to_ms: i64) {
+        let mut now = start;
+        let mut position = from_ms;
+        stage.advance(now, position, true);
+
+        while position < to_ms {
+            now += FRAME;
+            position = (position + 16).min(to_ms);
+            stage.advance(now, position, true);
+        }
+    }
 
     #[test]
     fn a_new_stage_has_nothing_to_draw() {
         let stage = StageState::default();
 
         assert!(stage.is_empty());
-        assert_eq!(stage.cursor(1_000), None);
+        assert_eq!(stage.cursor(), None);
         assert!(stage.line(0).is_none());
+        assert!(!stage.has_position());
     }
 
     #[test]
     fn syncing_a_document_builds_the_timeline() {
-        let doc = parse_lrc("[00:01.00]Hello\n[00:03.00]World\n", "test");
         let mut stage = StageState::default();
+        stage.sync(Some(&doc()));
+        stage.advance(Instant::now(), 1_500, true);
 
-        stage.sync(Some(&doc));
-        let cursor = stage.cursor(1_500).unwrap();
+        let cursor = stage.cursor().unwrap();
         assert_eq!(cursor.line_index, 0);
         assert!(stage.line(0).is_some());
 
         stage.sync(None);
         assert!(stage.is_empty());
+    }
+
+    #[test]
+    fn position_is_extrapolated_between_polls() {
+        let mut stage = state();
+        let start = Instant::now();
+
+        stage.advance(start, 1_000, true);
+        assert_eq!(stage.position_ms(), 1_000);
+
+        stage.advance(start + Duration::from_millis(100), 1_000, true);
+        assert_eq!(stage.position_ms(), 1_100);
+
+        stage.advance(start + Duration::from_millis(500), 1_500, true);
+        assert_eq!(stage.position_ms(), 1_500);
+    }
+
+    #[test]
+    fn a_paused_stage_uses_the_reported_position() {
+        let mut stage = state();
+        let start = Instant::now();
+
+        stage.advance(start, 1_000, true);
+        stage.advance(start + Duration::from_millis(100), 1_000, false);
+
+        assert_eq!(stage.position_ms(), 1_000);
+    }
+
+    #[test]
+    fn a_new_line_starts_below_and_settles() {
+        let mut stage = state();
+        let start = Instant::now();
+        play(&mut stage, start, 1_000, 3_000);
+
+        assert!(stage.camera() > 0.0, "{}", stage.camera());
+
+        let mut now = start + Duration::from_secs(3);
+        for _ in 0..90 {
+            now += FRAME;
+            stage.advance(now, 3_000, true);
+        }
+        assert!(stage.camera().abs() < 1.0, "{}", stage.camera());
+    }
+
+    #[test]
+    fn a_seek_snaps_instead_of_animating() {
+        let mut stage = state();
+        let start = Instant::now();
+        play(&mut stage, start, 1_000, 3_000);
+        assert!(stage.is_animating());
+
+        // Backwards jump: a seek.
+        stage.advance(start + Duration::from_secs(2) + FRAME, 1_000, true);
+
+        assert_eq!(stage.camera(), 0.0);
+        assert_eq!(stage.line_motion(), Property::REST);
+        assert!(!stage.is_animating());
+    }
+
+    #[test]
+    fn a_new_token_restarts_the_lift() {
+        let mut stage = state();
+        let start = Instant::now();
+        play(&mut stage, start, 1_000, 1_100);
+        assert_eq!(stage.current_token, Some(0));
+
+        // "First line" splits into two tokens; the first ends near 2.1 s.
+        play(&mut stage, start + Duration::from_millis(100), 1_100, 2_200);
+
+        assert_eq!(stage.current_token, Some(1));
     }
 }

@@ -183,6 +183,11 @@ pub struct TokensElement {
     pub font: FontSpec,
     pub layout: TokenLayout,
     pub style: TokenStyle,
+    /// How the line enters; its `away` state is where it starts.
+    pub enter: Motion,
+    /// How the line leaves, once the outgoing line is drawn.
+    pub exit: Motion,
+    /// Lift applied to the token that just started.
     pub rise: Motion,
 }
 
@@ -198,7 +203,19 @@ impl Default for TokensElement {
             },
             layout: TokenLayout::default(),
             style: TokenStyle::default(),
-            rise: Motion::None,
+            enter: Motion::Spring {
+                stiffness: 160.0,
+                damping: 24.0,
+                mass: 1.0,
+                from: Property::new(18.0, 0.0),
+            },
+            exit: Motion::None,
+            rise: Motion::Spring {
+                stiffness: 420.0,
+                damping: 26.0,
+                mass: 1.0,
+                from: Property::new(6.0, 1.0),
+            },
         }
     }
 }
@@ -212,6 +229,8 @@ impl TokensElement {
         self.style.future = clamp(self.style.future, 0.0, 1.0, 0.35);
         self.layout.gap = clamp(self.layout.gap, 0.0, 40.0, 2.0);
         self.layout.max_width = clamp(self.layout.max_width, 0.1, 1.0, 0.78);
+        self.enter.sanitize();
+        self.exit.sanitize();
         self.rise.sanitize();
     }
 }

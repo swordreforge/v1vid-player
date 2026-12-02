@@ -1,7 +1,8 @@
-//! Lyrics stage page: the canvas and what feeds it.
+//! Lyrics stage page: the layered canvas and what feeds it.
 //!
-//! The page owns no animation state yet. It hands the current line and cursor
-//! to the canvas, which caches the measured layout between frames.
+//! The backdrop and the lyrics are separate canvases: the first follows the
+//! camera by its layer's parallax, the second by 1.0. Splitting them is what
+//! makes the speed difference possible without sampling the layer below.
 
 use iced::widget::canvas;
 use iced::{Element, Length};
@@ -10,22 +11,45 @@ use super::super::{App, Message};
 
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
-        let position_ms = self.display_position() as i64;
-        let cursor = self.stage.cursor(position_ms);
+        let scene = self.stage.scene();
+        let position = if self.stage.playing() {
+            self.stage.position_ms()
+        } else {
+            self.display_position() as i64
+        };
+        let cursor = self.stage.cursor_at(position);
         let line = cursor.and_then(|cursor| self.stage.line(cursor.line_index));
+        let camera = self.stage.camera();
+        let background_parallax = scene.layers.first().map_or(0.15, |layer| layer.parallax);
 
-        canvas(crate::stage::render::StageProgram {
+        let backdrop = canvas(crate::stage::render::BackdropProgram {
+            handle: self.frost.clone(),
+            offset: camera * background_parallax,
+            background: self.background(),
+            dim: scene.background.dim(),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let lyrics = canvas(crate::stage::render::StageProgram {
             line,
             cursor,
-            scene: self.stage.scene(),
+            scene,
             font: self.default_font,
             accent: self.accent(),
             muted: self.muted(),
             background: self.background(),
             scale: self.text_scale.factor(),
+            camera,
+            line_motion: self.stage.line_motion(),
+            token_lift: self.stage.token_rise(),
         })
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+
+        iced::widget::stack([backdrop.into(), lyrics.into()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 }
