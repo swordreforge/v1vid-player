@@ -1,3 +1,7 @@
+use std::io::ErrorKind;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -16,13 +20,43 @@ use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
 use crate::spectrum::SpectrumResponse;
 
+/// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
+/// lyrics overlay lower it so a daemon that stops answering cannot hold the
+/// window for fifteen seconds.
+static REQUEST_TIMEOUT_MS: AtomicU64 = AtomicU64::new(15_000);
+
+pub fn set_request_timeout(timeout: Duration) {
+    REQUEST_TIMEOUT_MS.store(timeout.as_millis() as u64, Ordering::Relaxed);
+}
+
+fn request_timeout() -> Duration {
+    Duration::from_millis(REQUEST_TIMEOUT_MS.load(Ordering::Relaxed))
+}
+
+/// One request with the process timeout. A socket read timeout arrives as
+/// `WouldBlock` on Linux, so it is reported as "no answer" rather than as a
+/// raw I/O error the status bar would show verbatim.
+fn call(method: &str, params: Value) -> Result<Value> {
+    ipc::request_with_timeout(method, params, request_timeout()).map_err(|error| match error {
+        Error::Io(source)
+            if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+        {
+            Error::Ipc(format!(
+                "daemon 无响应（{} 秒内未返回）",
+                request_timeout().as_secs_f32()
+            ))
+        }
+        other => other,
+    })
+}
+
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
-    let value = ipc::request(method, params)?;
+    let value = call(method, params)?;
     serde_json::from_value(value).map_err(Error::from)
 }
 
 fn send(method: &str, params: Value) -> Result<()> {
-    ipc::request(method, params)?;
+    call(method, params)?;
     Ok(())
 }
 
