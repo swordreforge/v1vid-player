@@ -5,6 +5,7 @@
 //! it. See `docs/lyrics-stage.md`.
 
 pub mod animate;
+pub mod glsl_fix;
 pub mod render;
 pub mod scene;
 pub mod shader;

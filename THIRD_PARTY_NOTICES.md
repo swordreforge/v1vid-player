@@ -2,7 +2,7 @@
 
 v1vid is distributed under the MIT License; see [LICENSE](LICENSE).
 
-It links 393 third-party Rust crates: 396 packages in the normal dependency
+It links 415 third-party Rust crates: 418 packages in the normal dependency
 graph, including the three `v1vid` workspace crates. Each one stays under its
 own license; this file lists them by license and reproduces the notice texts
 they require.
@@ -1089,6 +1089,52 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+```
+
+## BSD-3-Clause: `glsl-lang`
+
+The Shadertoy sampler rewriter (`stage/glsl_fix.rs`) parses GLSL with
+`glsl-lang` and its support crates, all BSD-3-Clause.
+
+Packages:
+
+  - glsl-lang 0.8.1
+  - glsl-lang-lexer 0.8.1
+  - glsl-lang-pp 0.8.1
+  - glsl-lang-types 0.8.1
+  - lang-util 0.8.1
+  - lang-util-derive 0.8.1
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2021, Alixinne
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## BSD-3-Clause

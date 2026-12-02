@@ -17,6 +17,9 @@ serde_json = "1.0.154"
 # Shadertoy-style GLSL to WGSL for background shaders; already in the
 # tree through wgpu, only the GLSL front-end and WGSL back-end are added.
 naga = { version = "27", features = ["glsl-in", "wgsl-out"] }
+# GLSL 4.6 parser and AST, used to rewrite the sampler patterns naga cannot
+# parse (sampler2D parameters and locals).
+glsl-lang = "0.8"
 v1vid-core.workspace = true
 
 [dev-dependencies]

@@ -244,6 +244,10 @@ fn sanitize_source(source: &str) -> String {
 /// Wraps a Shadertoy source and transpiles it to WGSL.
 pub fn compile(source: &str) -> Result<String, String> {
     let source = sanitize_source(source);
+    // Naga cannot parse sampler2D parameters or locals; rewrite those away
+    // first. A source the rewriter does not understand is passed through
+    // unchanged, so the error still comes from naga.
+    let source = super::glsl_fix::rewrite(&source).unwrap_or(source);
     let wrapped = format!("{HEADER}{source}{FOOTER}");
 
     let mut frontend = naga::front::glsl::Frontend::default();
