@@ -45,6 +45,7 @@ impl App {
             camera,
             line_motion: self.stage.line_motion(),
             token_lift: self.stage.token_rise(),
+            notice: self.stage_notice.as_deref(),
         })
         .width(Length::Fill)
         .height(Length::Fill);

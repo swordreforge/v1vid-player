@@ -29,7 +29,7 @@ const SETTLE_FRAMES: u8 = 3;
 /// Font size is deliberately absent: it is part of the text cache key, so
 /// changing it re-shapes the paragraph. Fades and offsets do not.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Property {
     pub dy: f32,
     pub opacity: f32,

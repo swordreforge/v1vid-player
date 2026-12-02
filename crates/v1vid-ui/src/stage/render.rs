@@ -34,6 +34,8 @@ pub struct StageProgram<'a> {
     pub line_motion: Property,
     /// Lift of the token that just started.
     pub token_lift: f32,
+    /// A load error or other stage-level message, drawn at the top.
+    pub notice: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -94,6 +96,24 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                     },
                 );
             }
+        }
+
+        if let Some(notice) = self.notice {
+            frame.fill_text(canvas::Text {
+                content: notice.to_string(),
+                position: Point::new(bounds.width / 2.0, MARGIN / 2.0),
+                max_width: bounds.width - MARGIN * 2.0,
+                color: Color {
+                    a: 0.55,
+                    ..self.muted
+                },
+                size: (12.0 * self.scale).into(),
+                line_height: text::LineHeight::default(),
+                font: self.font,
+                align_x: text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                shaping: text::Shaping::Basic,
+            });
         }
 
         let Some(element) = self.scene.tokens_element() else {

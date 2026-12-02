@@ -4,6 +4,8 @@
 //! still loads, and `sanitized` clamps the values that would otherwise reach a
 //! filter or an integrator unbounded. Rendering never interprets raw numbers.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use super::spring::{Ease, Property};
@@ -15,7 +17,7 @@ const MAX_FONT_SIZE: f32 = 200.0;
 const MIN_FONT_SIZE: f32 = 8.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Scene {
     pub background: Background,
     /// Pixels the camera advances per line; `camera_dy = -line × this`.
@@ -52,6 +54,27 @@ impl Default for Scene {
 }
 
 impl Scene {
+    /// Loads a scene file and sanitizes it. A relative path is resolved
+    /// against the data directory, next to `ui.json`, so a scene can ship
+    /// beside the preferences.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let path = Self::resolve_path(path);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let scene: Self =
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+
+        Ok(scene.sanitized())
+    }
+
+    pub fn resolve_path(path: &Path) -> PathBuf {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            v1vid_core::paths::data_dir().join(path)
+        }
+    }
+
     /// The first token element, which is what the static page draws.
     pub fn tokens_element(&self) -> Option<&TokensElement> {
         self.layers.iter().find_map(|layer| {
@@ -119,7 +142,7 @@ impl Background {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Layer {
     /// How much of the camera offset this layer follows: 0 static, 1 with the
     /// lyrics, negative opposite.
@@ -145,7 +168,7 @@ pub enum Element {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TextElement {
     pub bind: Bind,
     pub anchor: Anchor,
@@ -176,7 +199,7 @@ impl TextElement {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TokensElement {
     pub bind: Bind,
     pub anchor: Anchor,
@@ -236,7 +259,7 @@ impl TokensElement {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ImageElement {
     pub source: String,
     pub anchor: Anchor,
@@ -254,7 +277,7 @@ impl Default for ImageElement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Anchor {
     pub h: Horizontal,
     pub v: Vertical,
@@ -299,7 +322,7 @@ pub enum Vertical {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FontSpec {
     pub size: f32,
     /// CSS-style weight: 100 to 900.
@@ -335,7 +358,7 @@ pub enum ColorSpec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TokenLayout {
     pub gap: f32,
     /// Fraction of the stage width a row may use before wrapping.
@@ -355,7 +378,7 @@ impl Default for TokenLayout {
 
 /// Alpha applied to tokens before, during and after the sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TokenStyle {
     pub past: f32,
     pub active: f32,
@@ -494,6 +517,52 @@ fn clamp(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn temp_file(name: &str, contents: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("v1vid-stage-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_scene_file_is_loaded_and_sanitized() {
+        let path = temp_file(
+            "valid",
+            r#"{"line_advance":9000,"layers":[{"parallax":9}]}"#,
+        );
+
+        let scene = Scene::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(scene.line_advance, MAX_LINE_ADVANCE);
+        assert_eq!(scene.layers[0].parallax, MAX_PARALLAX);
+    }
+
+    #[test]
+    fn a_broken_file_reports_the_path_and_falls_back_at_the_caller() {
+        let path = temp_file("broken", "{ not json");
+        let error = Scene::load(&path).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(error.contains("v1vid-stage-broken"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        let path = std::env::temp_dir().join("v1vid-stage-never-there.json");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(Scene::load(&path).is_err());
+    }
+
+    #[test]
+    fn a_relative_path_resolves_next_to_the_preferences() {
+        let resolved = Scene::resolve_path(Path::new("scenes/night.json"));
+
+        assert!(resolved.is_absolute());
+        assert!(resolved.ends_with("scenes/night.json"));
+    }
+
     #[test]
     fn the_default_scene_round_trips_through_json() {
         let scene = Scene::default();
@@ -510,6 +579,13 @@ mod tests {
         let parsed: Scene = serde_json::from_str("{}").unwrap();
 
         assert_eq!(parsed, Scene::default());
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let result = serde_json::from_str::<Scene>(r#"{"line_advance":100,"typo":1}"#);
+
+        assert!(result.is_err());
     }
 
     #[test]

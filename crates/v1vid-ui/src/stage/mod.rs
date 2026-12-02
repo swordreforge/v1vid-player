@@ -10,6 +10,7 @@ pub mod scene;
 pub mod spring;
 pub mod timeline;
 
+use std::path::Path;
 use std::time::Instant;
 
 use v1vid_core::lyrics::LyricDoc;
@@ -44,9 +45,33 @@ pub struct StageState {
     last_frame: Option<Instant>,
 }
 
+/// Loads the configured scene, falling back to the built-in one with a
+/// message the page can show when the file is broken.
+pub fn load_scene(path: Option<&Path>) -> (StageState, Option<String>) {
+    let Some(path) = path else {
+        return (StageState::default(), None);
+    };
+
+    match Scene::load(path) {
+        Ok(scene) => (StageState::with_scene(scene), None),
+        Err(error) => {
+            eprintln!("v1vid: lyrics stage scene: {error}");
+            (
+                StageState::default(),
+                Some(format!("演出场景加载失败：{error}")),
+            )
+        }
+    }
+}
+
 impl Default for StageState {
     fn default() -> Self {
-        let scene = Scene::default();
+        Self::with_scene(Scene::default())
+    }
+}
+
+impl StageState {
+    pub fn with_scene(scene: Scene) -> Self {
         let mut state = Self {
             camera: SpringState::new(Property::new(0.0, 1.0)),
             camera_spring: Spring::new(170.0, 26.0, 1.0),
@@ -65,9 +90,13 @@ impl Default for StageState {
         state.rebuild_animators();
         state
     }
-}
 
-impl StageState {
+    /// Replaces the scene and rebuilds the animators that depend on it.
+    pub fn set_scene(&mut self, scene: Scene) {
+        self.scene = scene.sanitized();
+        self.rebuild_animators();
+    }
+
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -260,6 +289,35 @@ mod tests {
             position = (position + 16).min(to_ms);
             stage.advance(now, position, true);
         }
+    }
+
+    #[test]
+    fn no_scene_path_uses_the_default_without_a_notice() {
+        let (state, notice) = load_scene(None);
+
+        assert!(notice.is_none());
+        assert_eq!(state.scene().line_advance, Scene::default().line_advance);
+    }
+
+    #[test]
+    fn a_broken_scene_falls_back_and_reports() {
+        let (state, notice) = load_scene(Some(Path::new("/v1vid/missing-scene.json")));
+
+        assert!(notice.is_some());
+        assert_eq!(state.scene().line_advance, Scene::default().line_advance);
+    }
+
+    #[test]
+    fn replacing_the_scene_updates_what_the_page_reads() {
+        let scene = Scene {
+            line_advance: 42.0,
+            ..Scene::default()
+        };
+        let mut state = StageState::default();
+
+        state.set_scene(scene);
+
+        assert_eq!(state.scene().line_advance, 42.0);
     }
 
     #[test]

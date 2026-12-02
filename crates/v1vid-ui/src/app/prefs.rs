@@ -66,6 +66,17 @@ pub(crate) fn startup_view() -> View {
     }
 }
 
+/// Scene file for the lyrics stage, relative to the data directory unless
+/// absolute. Read once at startup.
+pub(crate) fn load_stage_scene() -> Option<std::path::PathBuf> {
+    read_prefs()
+        .get("stage_scene")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 pub(crate) fn load_view() -> View {
     read_prefs()
         .get("view")

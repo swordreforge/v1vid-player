@@ -170,6 +170,8 @@ impl Default for App {
         // themed sources live in files.
         let (idle, idle_source) = theme::resolve_idle_palette();
         let font_family = load_font_family();
+        let scene_path = prefs::load_stage_scene();
+        let (stage, stage_notice) = crate::stage::load_scene(scene_path.as_deref());
 
         Self {
             tracks: Vec::new(),
@@ -196,7 +198,8 @@ impl Default for App {
             theme: None,
             view: startup_view(),
             eq_editor: EqEditor::default(),
-            stage: StageState::default(),
+            stage,
+            stage_notice,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
             frost_enabled: prefs::load_frost(),
@@ -284,6 +287,8 @@ pub struct App {
     eq_editor: EqEditor,
     /// Lyrics stage scene and token timeline.
     stage: StageState,
+    /// Why the configured scene was not used, shown on the stage page.
+    stage_notice: Option<String>,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
     default_view: Option<View>,
     /// Reverse the wheel gestures handled by the app itself.
