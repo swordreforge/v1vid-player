@@ -7,7 +7,9 @@ use iced::widget::text;
 use iced::{Color, Event, Point, Rectangle, Size};
 
 use v1vid_core::eq::{EqPreset, EqResponse};
-use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
+use v1vid_core::equal_loudness::{
+    EqualLoudnessConfig, LoudnessResponse, iso_contour_difference_db,
+};
 
 use super::super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
 use super::super::super::{EqMessage, Message};
@@ -552,9 +554,11 @@ impl CurveProgram<'_> {
             enabled: true,
             amount: self.loudness.amount,
         };
-        let points = self.sample_n(plot, 160, |freq| {
-            EqualLoudness::response_db(config, self.loudness.volume, freq, self.sample_rate)
-        });
+        let curve = LoudnessResponse::new(config, self.loudness.volume, self.sample_rate);
+        if curve.is_flat() {
+            return;
+        }
+        let points = self.sample_n(plot, 160, |freq| curve.response_db(freq));
         if points
             .iter()
             .all(|point| (point.y - self.y_of(plot, 0.0)).abs() < 0.5)

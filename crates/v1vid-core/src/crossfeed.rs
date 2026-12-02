@@ -52,6 +52,8 @@ impl Crossfeed {
 
         self.mode = mode;
         self.settings = settings_for(mode);
+        // The per-sample index calculation relies on this bound.
+        self.settings.delay = self.settings.delay.min(MAX_DELAY - 1);
         self.alpha = lowpass_alpha(self.settings.cutoff);
         self.direct_gain = 1.0 - self.settings.cross_gain * 0.5;
         self.reset();
@@ -62,7 +64,12 @@ impl Crossfeed {
             return (left, right);
         }
 
-        let delayed_index = (self.position + MAX_DELAY - self.settings.delay) % MAX_DELAY;
+        // Both terms stay below MAX_DELAY, so one conditional subtract replaces
+        // a modulo in the per-sample path.
+        let mut delayed_index = self.position + MAX_DELAY - self.settings.delay;
+        if delayed_index >= MAX_DELAY {
+            delayed_index -= MAX_DELAY;
+        }
         let delayed_left = self.left_delay[delayed_index];
         let delayed_right = self.right_delay[delayed_index];
 

@@ -130,6 +130,55 @@ impl EqualLoudnessControl {
     }
 }
 
+/// The two shelves designed once for one config and volume.
+///
+/// The editor samples a few hundred points per redraw; designing per point
+/// costs two `powf`/`tan` heavy designs at every sample. Build this once and
+/// call [`LoudnessResponse::response_db`] per point instead.
+pub struct LoudnessResponse {
+    low: Biquad,
+    high: Biquad,
+    rate: f32,
+    flat: bool,
+}
+
+impl LoudnessResponse {
+    pub fn new(config: EqualLoudnessConfig, volume: f32, sample_rate: f32) -> Self {
+        let config = config.sanitized();
+        let (low, high) = EqualLoudness::targets(config.enabled, config.amount, volume);
+        let rate = if sample_rate.is_finite() {
+            sample_rate.clamp(1_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        Self {
+            low: Biquad::design(FilterKind::LowShelf, rate, LOW_SHELF_HZ, low, LOW_SHELF_Q),
+            high: Biquad::design(
+                FilterKind::HighShelf,
+                rate,
+                HIGH_SHELF_HZ,
+                high,
+                HIGH_SHELF_Q,
+            ),
+            rate,
+            flat: low.abs() < 1e-4 && high.abs() < 1e-4,
+        }
+    }
+
+    /// Both shelf gains are zero, so the compensation is identity.
+    pub fn is_flat(&self) -> bool {
+        self.flat
+    }
+
+    /// Magnitude at `freq`, in dB.
+    pub fn response_db(&self, freq: f32) -> f32 {
+        if self.flat {
+            return 0.0;
+        }
+        self.low.magnitude_db(freq, self.rate) + self.high.magnitude_db(freq, self.rate)
+    }
+}
+
 /// Realtime two-shelf loudness compensator. Fixed topology, variable gains.
 pub struct EqualLoudness {
     low: [Biquad; 2],
@@ -202,33 +251,17 @@ impl EqualLoudness {
     /// Magnitude of the two shelves at `freq` for the given settings, in dB.
     /// The editor draws this as the compensation the player is applying;
     /// `enabled = false` or unity volume returns 0.
+    ///
+    /// Convenience for one-off queries. A curve should build
+    /// [`LoudnessResponse`] once and sample it, instead of redesigning both
+    /// shelves at every point.
     pub fn response_db(
         config: EqualLoudnessConfig,
         volume: f32,
         freq: f32,
         sample_rate: f32,
     ) -> f32 {
-        let config = config.sanitized();
-        let (low, high) = Self::targets(config.enabled, config.amount, volume);
-        if low.abs() < 1e-4 && high.abs() < 1e-4 {
-            return 0.0;
-        }
-
-        let rate = if sample_rate.is_finite() {
-            sample_rate.clamp(1_000.0, 768_000.0)
-        } else {
-            48_000.0
-        };
-        Biquad::design(FilterKind::LowShelf, rate, LOW_SHELF_HZ, low, LOW_SHELF_Q)
-            .magnitude_db(freq, rate)
-            + Biquad::design(
-                FilterKind::HighShelf,
-                rate,
-                HIGH_SHELF_HZ,
-                high,
-                HIGH_SHELF_Q,
-            )
-            .magnitude_db(freq, rate)
+        LoudnessResponse::new(config, volume, sample_rate).response_db(freq)
     }
 
     /// Updates the target from the current settings. Safe to call every
@@ -406,6 +439,36 @@ pub fn iso_contour_difference_db(freq: f32) -> f32 {
 mod tests {
     use super::*;
     use std::f32::consts::PI;
+
+    #[test]
+    fn precomputed_response_matches_per_point_designs() {
+        let config = EqualLoudnessConfig {
+            enabled: true,
+            amount: 1.0,
+        };
+        for volume in [0.15f32, 0.4, 0.8] {
+            let curve = LoudnessResponse::new(config, volume, 48_000.0);
+            assert!(!curve.is_flat());
+            for freq in [20.0, 63.0, 130.0, 1_000.0, 8_000.0, 18_000.0] {
+                let point = EqualLoudness::response_db(config, volume, freq, 48_000.0);
+                assert!((curve.response_db(freq) - point).abs() < 1e-4, "{freq} Hz");
+            }
+        }
+
+        // Unity volume and a disabled amount are identity, with no design work.
+        let unity = LoudnessResponse::new(config, 1.0, 48_000.0);
+        assert!(unity.is_flat());
+        assert_eq!(unity.response_db(1_000.0), 0.0);
+        let off = LoudnessResponse::new(
+            EqualLoudnessConfig {
+                enabled: false,
+                amount: 1.0,
+            },
+            0.2,
+            48_000.0,
+        );
+        assert!(off.is_flat());
+    }
 
     fn measured_gain_db(freq: f32, volume: f32, rate: f32) -> f32 {
         let mut processor = EqualLoudness::default();
