@@ -237,21 +237,21 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | 字段或节点 | 状态 |
 |---|---|
 | 背景 `frost` / `cover` 的 `dim` | 生效：封面 + 压暗（压暗只作用于封面） |
-| 背景 `cover` 的 `zoom` | 不生效，`cover` 与 `frost` 的画法相同 |
+| 背景 `cover` 的 `zoom` | 生效：封面以中心为原点缩放，钳在 0.25–4 |
 | 背景 `color` 的 `rgba` | 生效：背景层用它填充，替换窗口底色，不显示封面 |
 | 窗口底色（主题背景） | 由窗口绘制一次；背景层**不重复绘制**，否则两层 0.72 叠加成 0.92，壁纸几乎不可见 |
 | 背景 `frost` / `cover` 无封面时 | 只保留窗口底色，与其他页面一致 |
 | `line_advance` | 生效 |
 | 层 0 的 `parallax` | 生效：背景层位移 = 相机 × `parallax` |
-| 层 1–3 的 `parallax` | 不生效：这些层不绘制 |
-| 歌词层位移 | 固定 = 相机 × 1.0，不读任何 `parallax` |
+| 每个 `tokens` 元素所在层的 `parallax` | 生效：该元素按自己所在层的比例位移，元素之间互不影响 |
 | `tokens` 的 `anchor`、`layout`、`style` | 生效 |
 | `tokens` 的 `font.size`、`font.weight` | 生效 |
-| `tokens` 的 `font.color` | 不生效：颜色来自 accent / muted 与 `style` |
-| `tokens` 的 `bind` | 不读，固定为当前行的 token |
+| `tokens` 的 `font.color` | 生效：未来 token 的基色，扫色从它混合到 accent |
+| `tokens` 的 `style.past_color` / `active_color` / `future_color` | 生效：可选，覆盖各状态的默认颜色 |
+| `tokens` 的 `bind` | 只接受 `line_tokens`，其他值加载时报错 |
 | `tokens` 的 `enter`、`rise` | 生效 |
 | `tokens` 的 `exit` | 不生效：单行阶段不绘制出场 |
-| 多个 `tokens` 元素 | 只用第一个，不看它在哪一层 |
+| 多个 `tokens` 元素 | 每个元素各画一个 canvas，按各自所在层差速 |
 | `text` 节点（全部字段） | 不绘制 |
 | `image` 节点（全部字段） | 不绘制 |
 | 非 `tokens` 的其他元素 | 不绘制 |
@@ -304,9 +304,9 @@ pub struct EffectElement {
 | 层 | 内容 | v1 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
 | 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `parallax` | 0.15，极慢位移、压暗 |
-| 1 氛围 | 渐变、光晕、粒子 | 未实现，不绘制 | 0.35（默认值保留，无效果） |
+| 1 氛围 | 渐变、光晕、粒子 | 只绘制其中的 `tokens` 元素；`text` / `image` 未实现 | 0.35 |
 | 2 歌词 | 行文字 + token | 已实现（`StageProgram`），位移固定 = 相机 × 1.0 | 1.0，弹簧位移 + 扫色 |
-| 3 前景 | 暗角、进度、翻译行 | 未实现，不绘制 | 0（默认值保留，无效果） |
+| 3 前景 | 暗角、进度、翻译行 | 只绘制其中的 `tokens` 元素；`text` / `image` 未实现 | 0（静止） |
 
 - 差速写进场景：`Scene.line_advance` 给出每行推进的像素。舞台每帧算一次相机位移（相机本身是弹簧），
   背景层的位移为相机 × 该层 `parallax`。**层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不
@@ -341,6 +341,9 @@ pub struct EffectElement {
 
 这条决定了演出的写法：**逐字扫色 + 纵向位移 + 透明度**。整行缩放、逐字旋转
 都不在场景能力范围内。
+
+彩色字体（emoji、COLR/CBDT）由后端按字形原色绘制：wgpu 的彩色图集直接返回采样值，`color` 被忽略，
+所以扫色、past/future 透明度对彩色字形不起作用；tiny-skia 会乘 alpha，两个后端表现不同。
 
 canvas 文字也不能按 token 内部裁剪，所以扫色以 token 为单位：CJK 的分词本来就按字，
 看起来是逐字；拉丁按词，整个词的底色一起过渡。要真正的字形渐变只能自己渲染字形纹理，
@@ -540,6 +543,9 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
+- **颜色：基色 + 三态可选色**：`tokens.font.color` 是未来 token 的基色，扫色从它混合到 accent；
+  `style.past_color/active_color/future_color` 可以逐状态覆盖。彩色字体（COLR/CBDT）由渲染器直接
+  画原色，wgpu 的着色器会忽略我们传的颜色，所以扫色与淡入对彩色字形不生效，这一点写进第 7.4 节。
 - **背景层不画窗口底色**：窗口本身已用主题底色（0.72 透明度）清屏一次。背景层只画两样东西——
   场景纯色（替换窗口底色），或封面图 + 压暗（`dim`）。曾经背景层也填了一遍同样的底色，两层叠加成 0.92，
   壁纸只剩 8%，演出页看起来就是一片深色。歌词层不画背景。
