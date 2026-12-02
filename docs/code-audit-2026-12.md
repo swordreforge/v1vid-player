@@ -113,4 +113,9 @@ cargo test -p v1vid-core -p v1vid-ui
 
 | 日期 | 步骤 | 提交 |
 |---|---|---|
-| 2026-12-02 | 审计文档 | 待填 |
+| 2026-12-02 | 审计文档 | `820f301` 之后的提交，见 `git log docs/code-audit-2026-12.md` |
+| 2026-12-02 | `core/eq.rs` 拆为 model / response / dsp / tests（2386 → 684 + 53 + 745 + 931） | `ee670c8` |
+| 2026-12-02 | `services/eq.rs` 拆为 mod / band / curve / dynamic / preset / spectrum（954 → 264 + 139 + 228 + 117 + 127 + 124） | `11f3aeb` |
+| 2026-12-02 | `view/eq.rs` 拆为 mod / editor / format / curve / tests（1810 → 537 + 463 + 68 + 602 + 182） | `b782733` |
+
+每一步之后 `cargo clippy --workspace --all-targets` 无警告，core 179 + 2 忽略、UI 58 全部通过。
