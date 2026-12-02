@@ -332,7 +332,23 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
   场景其他元素照常绘制。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
 - 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
-- 同一个源只编译一次；封面变化时重新上传 `iChannel0`。
+- 同一个源只编译一次；封面变化时重新上传通道。
+- 文件里的 `#version` 和 `precision` 行会被剥掉，因为包装层自己写了 `#version 450`。
+
+#### 兼容性实测
+
+`crates/v1vid-ui/tests/shaders/` 有 26 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
+或 `expect: fail`；`tests/shadertoy_compat.rs` 逐个跑真实的包装层，结果不符合标注就失败。
+
+- 当前 **24 / 26 通过**。额外的真实样本（一个 40 次循环的景深 shader）也通过，合计 25 / 27（93%）。
+- 已知失败只有两类，都是 naga 的 GLSL 前端限制：
+  - `sampler2D` 作为函数参数：`vec4 f(sampler2D t, vec2 uv)`。
+  - `sampler2D` 作为局部变量：`sampler2D s = iChannel0;`。
+- 检查自己的 shader：
+
+  ```bash
+  cargo run -p v1vid-ui --example shadertoy_scan -- path/to/shaders
+  ```
 
 ## 7. 渲染层
 
@@ -531,6 +547,7 @@ if state.view == View::Stage
 | 补齐渲染（颜色/差速/zoom/校验） | `e62d4a1` | UI 118 + 2 个集成测试 |
 | 补齐 `text` / `image` / 逐行颜色 | `865325e` | UI 125 + 3 个集成测试 |
 | 内置 `effect` / `orb` | `3494f96` | UI 126 + 4 个集成测试 |
+| Shadertoy 背景 + 通道 + 兼容性语料 | `83246e7`、`101721c` | 24 / 26 语料通过 |
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
