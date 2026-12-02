@@ -146,10 +146,25 @@ The workspace has three crates:
   auto-resuming. This is system-wide routing, not per-app pinning yet.
 - **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the
   outgoing tail and mixes it with the incoming head.
+- **Lyrics stage**: `View::Stage` draws the scene named by `ui.json.stage_scene`
+  (relative to the data dir). A scene is a stack of layers with `parallax` plus
+  `tokens`/`text`/`image`/`effect` elements; the background is a colour, frost, cover, or a
+  Shadertoy-style GLSL file under `shaders/`. `stage/shader.rs` wraps the source with the
+  uniform block and `mainImage`, runs the `glsl_fix` AST pass (sampler locals, per-call-site
+  specialisation through chains), rewrites the legal `mat2(vec4)` calls naga lowers wrongly,
+  and prints validation errors with their cause chain and file position. Backgrounds can use
+  channels 0–3 (cover/noise/file/buffer A–D) and up to four offscreen passes; a pass that
+  samples itself becomes a feedback buffer. Offscreen passes render at `ui.json.shader_scale`
+  (default 0.5, 25–100% in the workbench) while the image pass stays at window size, and are
+  skipped only when `(iTime, iLevel)` did not change. The effect clock advances while playing
+  and survives a lyrics re-sync (a track without lyrics re-syncs every poll). The scene panel
+  picks `scenes/*.json` and checks shaders; the workbench (`app/shader_edit.rs`,
+  `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
+  the scene. `ui.json.last_cover` is the artwork fallback for a `cover` channel with no track.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in
-  `app/view/*` with actions in `app/services/*`; `View` covers player/library/eq/device/
+  `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
   `ui.json.text_scale`, main-window mode `ui.json.window_mode`) is a form page like the
@@ -178,8 +193,10 @@ The workspace has three crates:
   applied with iced's `default_font` when the window is created, so the settings page
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active
   view is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
-- **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`;
-  caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
+- **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
+  `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); `ui.json` holds
+  `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5) and `last_cover`
+  (artwork fallback). Caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
 - **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most
   once per playlist, missing files keep their stored path, and `我的喜欢` is seeded once.
 

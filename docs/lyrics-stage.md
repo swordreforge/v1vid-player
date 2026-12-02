@@ -383,7 +383,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   只有错误才阻止。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
 - 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
-- 多 pass 每帧多 1–4 个全屏 pass；buffer 尺寸跟随窗口，没有独立的缩放设置。
+- 多 pass 每帧多 1–4 个 pass；A–D 默认按窗口的 50% 渲染，可在工作台调整，但不是每个 pass
+  各自设置分辨率。
 - 同一个源只编译一次；封面变化时重新上传通道。
 - 文件里的 `#version` 和 `precision` 行会被剥掉，因为包装层自己写了 `#version 450`。
 
@@ -511,7 +512,7 @@ wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。背
    所以 alpha 透出的是桌面；要用封面就声明 `cover` 通道自己采样。混合是 straight alpha，
    不能写预乘颜色；反馈 buffer 的 alpha 会逐帧累积到接近 1，不是半透明图层。
 5. 平移画布之外的区域用 scissor 裁剪（`clip_bounds`），没有脏矩形：iced 每帧重绘整窗，
-   buffer 也是全尺寸。省下的只有输入不变时的空转——`Entry` 记住上一次的
+   buffer 也按窗口比例渲染（默认 50%）。省下的只有输入不变时的空转——`Entry` 记住上一次的
    `(iTime, iLevel)`，相同就跳过 A–D（反馈 pass 也不会在冻结时间上多累积一步）；
    image pass 仍要每帧画一次，因为 surface 每帧被清空。窗口尺寸变化会重建纹理并强制
    重跑一次。没有 GPU 的无头测试覆盖这条路径，只能靠实机确认。
@@ -555,12 +556,15 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
-| `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、背景着色器管线 |
+| `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
+| `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
-| `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配与工具栏入口 |
-| `crates/v1vid-ui/src/app/services/stage.rs` | 切页、重载场景、seek 后同步 |
+| `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配、场景面板与入口 |
+| `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表与应用/重载 |
+| `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译、应用、滚动与行号定位 |
+| `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签、编辑器、行号、通道条 |
 
 设计约束：`stage` 模块不引用 `App`，只接收调用方传入的参数，并依赖 `v1vid_core::lyrics` 与 iced 类型。
 这样 `App` 与 `lyrics` 进程都能使用它。该约束在 M3 落地时用模块可见性检查。
@@ -638,16 +642,16 @@ if state.view == View::Stage
 | sampler AST 重写 | `3b30566` | 26 / 26 语料通过 |
 | 链式特化 | `86c088b` | 27 / 27 语料通过 |
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
-| M6-1 场景选择器 | 本轮 | UI 139 + 12 个集成测试 |
-| buffer 输入复用 | 本轮 | 无 GPU 测试，实机确认 |
-| 着色器校验（逐 pass + 行号 + 通道/封面警告） | 本轮 | UI 146 + 17 个集成测试 |
-| 着色器工作台（pass 标签 + 编辑 + 编译/应用） | 本轮 | UI 151 + 17 个集成测试 |
-| `mat2(vec4)` 改写 + 校验错误定位 | 本轮 | 28 / 28 语料，UI 152 |
-| 离屏 pass 分辨率缩放 | 本轮 | UI 153 |
-| 编辑器行号槽 | 本轮 | UI 154 |
-| 效果时钟不被歌词重同步清零 | 本轮 | UI 155 |
+| M6-1 场景选择器 | `4ccc65a` | UI 139 + 12 个集成测试 |
+| buffer 输入复用 | `c9008d0` | 无 GPU 测试，实机确认 |
+| 着色器校验（逐 pass + 行号 + 通道/封面警告） | `9b8d426`、`43254a2`、`6f70389` | UI 146 + 17 个集成测试 |
+| 着色器工作台（pass 标签 + 编辑 + 编译/应用） | `5ae6a00` | UI 151 + 17 个集成测试 |
+| `mat2(vec4)` 改写 + 校验错误定位 | `0b8fe46` | 28 / 28 语料，UI 152 |
+| 离屏 pass 分辨率缩放 | `4f35e5f` | UI 153 |
+| 编辑器行号槽 | `1ccfcab` | UI 154 |
+| 效果时钟不被歌词重同步清零 | `bf0e92e` | UI 155 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
-| M6 | — | M6-1 完成，其余未开始 |
+| M6 | — | M6-0 / M6-1 完成，其余未开始 |
 
 M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
 构建后再填。空层跳过意味着当前只有两个绘制层，M4 加氛围层后要重新测。
@@ -656,6 +660,8 @@ M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显�
 
 到这一步，最初的"从界面上定义 DSL"才真正成立；前五步不依赖它。
 
+- **M6-0 着色器工作台**（已实现）：每个 pass 一个标签页、代码编辑、行号槽、编译/应用/还原、
+  只读通道条、`ui.json.shader_scale` 的 25/50/75/100% 切换。
 - **M6-1 场景选择器**（已实现，见上）：换文件、热重载、错误内联，取代手改 `ui.json`。
 - **M6-2 图层与元素**：图层列表、视差滑条、选中图层时其余层压暗、在画布上直接拖动
   文字/图片元素并写回场景文件（草稿 + 撤销）。
@@ -673,6 +679,7 @@ M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显�
 | 场景文件兼容性 | 旧文件失效 | 所有字段有默认值；未知字段报错；回退默认场景 |
 | 长句按宽度均分 | 慢歌显得拖沓 | 标点停顿权重**未实现**，目前只按显示宽度均分；实测后再调 |
 | 全屏 60 fps 占用 | 影响整机响应 | 帧订阅可停；不做常驻动画 |
+| 全屏 shader 在集显上跑不动 | 掉帧、界面发卡 | 离屏 pass 默认 50%（可降到 25%），Image 仍全分辨率；输入未变时跳过 A–D |
 
 ## 13. 开放问题
 

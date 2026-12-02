@@ -188,7 +188,10 @@ State and config:
 - 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
-  wheel direction, UI font family, text scale)
+  wheel direction, UI font family, text scale, stage scene `stage_scene`, shader buffer
+  scale `shader_scale`, last artwork `last_cover`)
+- `~/.local/share/v1vid/scenes/` — lyrics stage scene JSON
+- `~/.local/share/v1vid/shaders/` — Shadertoy-style GLSL used by a scene background
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
 - `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs-v2/`、毛玻璃底图 `frost/`）
 
