@@ -345,6 +345,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     复制到一张 scratch 纹理，pass 通过通道读到的是这份拷贝；写入目标时用 `LoadOp::Load`
     并保留 alpha 混合，所以 `o = previous * 0.96 + dot` 这类写法会累积出拖影。
   - 不自采样的 buffer 每帧以透明清空。采样一个排在后面的 buffer，读到的是它上一帧的内容。
+  - 离屏 pass 默认按窗口的 **50%** 渲染（`ui.json.shader_scale`，工作台里可在 25/50/75/100% 之间切）。
+    buffer 的 `iResolution` 和 `iChannelResolution` 是 buffer 自己的尺寸，Image 仍是窗口尺寸并全分辨率
+    采样，所以缩小的只是 A–D 的片元数。2880×1620 的物理分辨率下，这一档对 raymarch 类 shader 是
+    最有效的优化；再往下会明显变糊。
   - Image pass 以 `LoadOp::Load` 叠加在已有内容上，所以半透明的 shader 不会盖掉背景。
 - 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
   最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
@@ -355,6 +359,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   通过后写回文件并重载场景，左侧舞台立刻更新；`还原` 重新读盘。失败的代码不会被写入。
 - 状态栏显示编译耗时、光标行列、字符数和文件路径，错误带 `line:column` 和完整的原因链。没有行号槽：
   iced 的 `text_editor` 内部滚动且不暴露偏移量，用状态栏的行列代替。
+- 工具栏下面有「缓冲分辨率」25/50/75/100%，立即生效并写入 `ui.json`；只影响 A–D，不影响 Image。
 - 通道条只读显示 `iChannel0..3` 当前会绑什么（封面/噪声/文件/Buffer），来源仍写在场景 JSON 里。
 - 工作台是舞台上的浮层，不是独立页面：编辑时左侧就是实时画面。打开时场景面板自动收起。
 
@@ -612,7 +617,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-02）：core 199 通过 + 2 ignored；UI 152 通过；无头集成测试 17。
+当前（2026-12-02）：core 199 通过 + 2 ignored；UI 153 通过；无头集成测试 17。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -634,6 +639,7 @@ if state.view == View::Stage
 | 着色器校验（逐 pass + 行号 + 通道/封面警告） | 本轮 | UI 146 + 17 个集成测试 |
 | 着色器工作台（pass 标签 + 编辑 + 编译/应用） | 本轮 | UI 151 + 17 个集成测试 |
 | `mat2(vec4)` 改写 + 校验错误定位 | 本轮 | 28 / 28 语料，UI 152 |
+| 离屏 pass 分辨率缩放 | 本轮 | UI 153 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-1 完成，其余未开始 |
 
