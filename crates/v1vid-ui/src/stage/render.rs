@@ -377,31 +377,37 @@ fn weight(css: u16) -> iced::font::Weight {
 /// What the backdrop layer paints under the lyrics.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackdropPaint {
-    /// The base fill: the scene colour, or the window tint.
-    pub base: Color,
+    /// A scene colour that replaces the window tint. `None` leaves the window
+    /// background alone: the window already paints `scrim` at its own opacity,
+    /// so painting it again here would double the veil and hide the wallpaper.
+    pub fill: Option<Color>,
+    /// Colour laid over the cover, at `dim` opacity.
+    pub scrim: Color,
     /// Dim laid over the cover; zero when the scene has none.
     pub dim: f32,
     /// Whether the scene shows the cover at all.
     pub cover: bool,
 }
 
-/// What the backdrop paints for a scene. A scene colour replaces the window
-/// tint. A cover is dimmed over the same tint the other pages sit on, so a
-/// page without a cover is exactly as translucent as they are.
+/// What the backdrop paints for a scene. Only a scene colour fills the canvas;
+/// a cover is drawn over the window background and dimmed with `scrim`, so a
+/// page without a cover is exactly as translucent as the other pages.
 pub fn backdrop_paint(background: &Background, tint: Color) -> BackdropPaint {
     match background {
         Background::Color { rgba } => BackdropPaint {
-            base: Color {
+            fill: Some(Color {
                 r: rgba[0],
                 g: rgba[1],
                 b: rgba[2],
                 a: rgba[3],
-            },
+            }),
+            scrim: tint,
             dim: 0.0,
             cover: false,
         },
         Background::Frost { dim } | Background::Cover { dim, .. } => BackdropPaint {
-            base: tint,
+            fill: None,
+            scrim: tint,
             dim: *dim,
             cover: true,
         },
@@ -427,7 +433,10 @@ impl<Message> canvas::Program<Message> for BackdropProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.paint.base);
+
+        if let Some(fill) = self.paint.fill {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), fill);
+        }
 
         if let Some(handle) = &self.handle {
             // The image is one block larger than the window and slides with
@@ -448,7 +457,7 @@ impl<Message> canvas::Program<Message> for BackdropProgram {
                 bounds.size(),
                 Color {
                     a: self.paint.dim,
-                    ..self.paint.base
+                    ..self.paint.scrim
                 },
             );
         }
@@ -499,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_scene_keeps_the_window_tint_under_the_dim() {
+    fn a_cover_scene_leaves_the_window_background_alone() {
         let tint = Color {
             a: 0.72,
             ..Color::from_rgb(0.1, 0.08, 0.07)
@@ -507,7 +516,10 @@ mod tests {
 
         let paint = backdrop_paint(&Background::Frost { dim: 0.45 }, tint);
 
-        assert_eq!(paint.base, tint);
+        // The window already paints this colour; filling again would double
+        // the veil and hide the wallpaper.
+        assert_eq!(paint.fill, None);
+        assert_eq!(paint.scrim, tint);
         assert_eq!(paint.dim, 0.45);
         assert!(paint.cover);
     }
@@ -524,13 +536,13 @@ mod tests {
         );
 
         assert_eq!(
-            paint.base,
-            Color {
+            paint.fill,
+            Some(Color {
                 r: 0.2,
                 g: 0.3,
                 b: 0.4,
                 a: 1.0
-            }
+            })
         );
         assert_eq!(paint.dim, 0.0);
         assert!(!paint.cover);

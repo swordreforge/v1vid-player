@@ -110,6 +110,18 @@ fn render(scene: &Scene, timeline: &Timeline, position_ms: i64, name: &str) -> i
     image::open(written).unwrap().to_rgba8()
 }
 
+/// A solid fill, standing in for the wallpaper and for the window background.
+fn solid(color: Color) -> Element<'static, ()> {
+    iced::widget::container("")
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(color)),
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
 fn accent_pixels(image: &image::RgbaImage) -> usize {
     image
         .pixels()
@@ -118,6 +130,54 @@ fn accent_pixels(image: &image::RgbaImage) -> usize {
             r > 120 && i32::from(r) > i32::from(g) + 40 && i32::from(r) > i32::from(b) + 40
         })
         .count()
+}
+
+#[test]
+fn the_wallpaper_shows_through_the_stage_backdrop() {
+    // The window paints its own 0.72 tint over the wallpaper. If the backdrop
+    // fills with that same tint again the two stack to 0.92 and the wallpaper
+    // disappears, which is what the stage used to look like.
+    let tint = Color {
+        a: 0.72,
+        ..Color::from_rgb(0.1, 0.08, 0.07)
+    };
+    let backdrop = canvas(BackdropProgram {
+        handle: None,
+        offset: 0.0,
+        paint: backdrop_paint(&Background::Frost { dim: 0.45 }, tint),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let element: Element<'_, ()> =
+        iced::widget::stack([solid(Color::WHITE), solid(tint), backdrop.into()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join("wallpaper.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("wallpaper"))
+        })
+        .expect("iced_test writes the snapshot");
+    let image = image::open(written).unwrap().to_rgba8();
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    // One veil over white leaves about a third of it; two veils leave ~17%.
+    assert!(
+        centre.0[0] > 60,
+        "the wallpaper is too dark under the stage: {centre:?}"
+    );
 }
 
 #[test]
