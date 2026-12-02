@@ -254,6 +254,146 @@ fn sanitize_source(source: &str) -> String {
     cleaned
 }
 
+/// Finds the source spans of `mat2(vec4)` constructions.
+///
+/// naga's GLSL front-end lowers a matrix built from one vector to a matrix
+/// compose whose components are that vector (once, or repeated per column).
+/// The validator wants one column vector per component, so such a module fails
+/// with "Composing 0's component type is not expected" even though the GLSL is
+/// legal. The compose carries the span of the original call, which is what
+/// makes a precise source rewrite possible.
+///
+/// `mat2(mat2)` and `mat2(scalar)` take other lowering paths; the resolved type
+/// check keeps them out of this list.
+fn matrix_from_vector_spans(module: &naga::Module) -> Vec<std::ops::Range<usize>> {
+    use naga::{Expression, TypeInner, VectorSize};
+
+    let matrices: Vec<naga::Handle<naga::Type>> = module
+        .types
+        .iter()
+        .filter(|(_, ty)| {
+            matches!(
+                ty.inner,
+                TypeInner::Matrix {
+                    columns: VectorSize::Bi,
+                    rows: VectorSize::Bi,
+                    ..
+                }
+            )
+        })
+        .map(|(handle, _)| handle)
+        .collect();
+
+    if matrices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut spans = Vec::new();
+
+    for function in module.functions.iter().map(|(_, function)| function) {
+        let context = naga::proc::ResolveContext::with_locals(
+            module,
+            &function.local_variables,
+            &function.arguments,
+        );
+        let mut typifier = naga::front::Typifier::new();
+
+        for (handle, expression) in function.expressions.iter() {
+            let Expression::Compose { ty, components } = expression else {
+                continue;
+            };
+            if !matrices.contains(ty) {
+                continue;
+            }
+
+            let component = match components.as_slice() {
+                [only] => *only,
+                [first, second] if first == second => *first,
+                _ => continue,
+            };
+            if typifier
+                .grow(component, &function.expressions, &context)
+                .is_err()
+            {
+                continue;
+            }
+            if !matches!(
+                typifier.get(component, &module.types),
+                TypeInner::Vector {
+                    size: VectorSize::Quad,
+                    ..
+                }
+            ) {
+                continue;
+            }
+
+            if let Some(range) = function.expressions.get_span(handle).to_range() {
+                spans.push(range);
+            }
+        }
+    }
+
+    spans.sort_by_key(|range| range.start);
+    spans.dedup();
+    spans
+}
+
+/// Turns `mat2(expr)` into `mat2((expr).xy, (expr).zw)`.
+///
+/// The argument is used twice, which is what the IR fix would avoid for a call
+/// with side effects. Shadertoy helpers are pure, and this path only runs for
+/// the matrix-from-vector shape naga cannot lower itself.
+fn split_matrix_call(call: &str) -> Option<String> {
+    let open = call.find('(')?;
+    let name = call[..open].trim();
+    if name != "mat2" && name != "mat2x2" {
+        return None;
+    }
+
+    let close = call.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+
+    let argument = &call[open + 1..close];
+    if has_top_level_comma(argument) {
+        return None;
+    }
+
+    Some(format!("mat2(({argument}).xy, ({argument}).zw)"))
+}
+
+fn has_top_level_comma(text: &str) -> bool {
+    let mut depth = 0i32;
+    for character in text.chars() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn parse_glsl(wrapped: &str, rewritten: bool) -> Result<naga::Module, String> {
+    let mut frontend = naga::front::glsl::Frontend::default();
+    frontend
+        .parse(
+            &naga::front::glsl::Options {
+                stage: naga::ShaderStage::Fragment,
+                defines: Default::default(),
+            },
+            wrapped,
+        )
+        .map_err(|errors| {
+            format!(
+                "GLSL: {}",
+                describe_parse_errors(&errors, wrapped, rewritten)
+            )
+        })
+}
+
 /// Flattens a validation error and its causes.
 ///
 /// `WithSpan` only prints the outermost message — "Function [9] 'mainImage'
@@ -261,8 +401,9 @@ fn sanitize_source(source: &str) -> String {
 /// walking it the report says nothing about what is actually wrong.
 fn describe_validation_error(
     error: &naga::WithSpan<naga::valid::ValidationError>,
+    module: &naga::Module,
     wrapped: &str,
-    rewritten: bool,
+    positions: bool,
 ) -> String {
     let mut message = error.to_string();
     let mut cause = std::error::Error::source(error);
@@ -272,38 +413,144 @@ fn describe_validation_error(
         cause = std::error::Error::source(inner);
     }
 
-    match validation_position(error, wrapped, rewritten) {
+    if let Some((value, target)) = store_types(error.as_inner(), module) {
+        message.push_str(&format!(" (assigning {value} to {target})"));
+    }
+
+    let position = positions
+        .then(|| validation_position(error, module, wrapped))
+        .flatten();
+
+    match position {
         Some(position) => format!("line {position}: {message}"),
         None => message,
     }
 }
 
-/// The first span that falls inside the user's source, as `line:column`.
+/// The two types of a store mismatch, when the target is a plain variable.
+///
+/// naga names the expressions by handle; without the types the message says
+/// nothing a shader author can act on.
+fn store_types(
+    error: &naga::valid::ValidationError,
+    module: &naga::Module,
+) -> Option<(String, String)> {
+    use naga::{Expression, valid::FunctionError};
+
+    let naga::valid::ValidationError::Function { handle, source, .. } = error else {
+        return None;
+    };
+    let FunctionError::InvalidStoreTypes { pointer, value } = source else {
+        return None;
+    };
+
+    let function = &module.functions[*handle];
+    let target = match &function.expressions[*pointer] {
+        Expression::LocalVariable(variable) => function.local_variables[*variable].ty,
+        Expression::GlobalVariable(variable) => module.global_variables[*variable].ty,
+        _ => return None,
+    };
+
+    let context = naga::proc::ResolveContext::with_locals(
+        module,
+        &function.local_variables,
+        &function.arguments,
+    );
+    let mut typifier = naga::front::Typifier::new();
+    typifier
+        .grow(*value, &function.expressions, &context)
+        .ok()?;
+
+    Some((
+        type_name(typifier.get(*value, &module.types)),
+        type_name(&module.types[target].inner),
+    ))
+}
+
+fn type_name(inner: &naga::TypeInner) -> String {
+    use naga::{ScalarKind, TypeInner, VectorSize};
+
+    let scalar = |kind: ScalarKind| match kind {
+        ScalarKind::Float => "float",
+        ScalarKind::Sint => "int",
+        ScalarKind::Uint => "uint",
+        ScalarKind::Bool => "bool",
+        _ => "scalar",
+    };
+
+    match inner {
+        TypeInner::Scalar(scalar_kind) => scalar(scalar_kind.kind).to_string(),
+        TypeInner::Vector { size, scalar: kind } => {
+            let prefix = match (kind.kind, size) {
+                (ScalarKind::Float, _) => "vec",
+                (ScalarKind::Sint, _) => "ivec",
+                (ScalarKind::Uint, _) => "uvec",
+                (ScalarKind::Bool, _) => "bvec",
+                _ => "vec",
+            };
+            let width = match size {
+                VectorSize::Bi => 2,
+                VectorSize::Tri => 3,
+                VectorSize::Quad => 4,
+            };
+            format!("{prefix}{width}")
+        }
+        _ => "a value".to_string(),
+    }
+}
+
+/// The position of a validation error.
+///
+/// `WithSpan` carries spans for some errors, but a store mismatch only names
+/// the two expressions, so the fallback reads the span of the pointer
+/// expression (the assignment's left-hand side) from the module.
 fn validation_position(
     error: &naga::WithSpan<naga::valid::ValidationError>,
+    module: &naga::Module,
     wrapped: &str,
-    rewritten: bool,
 ) -> Option<String> {
-    if rewritten {
-        return None;
-    }
+    // The expression span is more specific than the function span that
+    // `WithSpan` may carry, so it wins when both exist.
+    inner_span(error.as_inner(), module)
+        .and_then(|span| span_position(span, wrapped))
+        .or_else(|| {
+            error
+                .spans()
+                .find_map(|(span, _context)| span_position(*span, wrapped))
+        })
+}
 
+fn inner_span(error: &naga::valid::ValidationError, module: &naga::Module) -> Option<naga::Span> {
+    let naga::valid::ValidationError::Function { handle, source, .. } = error else {
+        return None;
+    };
+    let function = &module.functions[*handle];
+
+    match source {
+        naga::valid::FunctionError::InvalidStoreTypes { pointer, .. } => {
+            Some(function.expressions.get_span(*pointer))
+        }
+        _ => None,
+    }
+}
+
+/// A span translated to a `line:column` in the user's file, if it points
+/// inside the source rather than the generated wrapper.
+fn span_position(span: naga::Span, wrapped: &str) -> Option<String> {
     let header_lines = HEADER.matches('\n').count() as u32;
     let source_start = HEADER.len();
     let source_end = wrapped.len() - FOOTER.len();
 
-    error.spans().find_map(|(span, _context)| {
-        let location = span.location(wrapped);
-        (source_start..source_end)
-            .contains(&(location.offset as usize))
-            .then(|| {
-                format!(
-                    "{}:{}",
-                    location.line_number - header_lines,
-                    location.line_position
-                )
-            })
-    })
+    let location = span.location(wrapped);
+    (source_start..source_end)
+        .contains(&(location.offset as usize))
+        .then(|| {
+            format!(
+                "{}:{}",
+                location.line_number - header_lines,
+                location.line_position
+            )
+        })
 }
 
 /// Turns naga's byte spans into `line:column` positions in the user's file.
@@ -354,23 +601,48 @@ pub fn compile(source: &str) -> Result<String, String> {
         Some(rewritten) => (rewritten, true),
         None => (source, false),
     };
-    let wrapped = format!("{HEADER}{source}{FOOTER}");
+    let mut wrapped = format!("{HEADER}{source}{FOOTER}");
+    // Rewrites keep the line count unless the argument itself spans lines, so
+    // later errors keep pointing at the right line as long as this stays
+    // false. Columns after an edit may shift on the same line.
+    let mut lines_shifted = false;
+    let mut module = parse_glsl(&wrapped, rewritten)?;
 
-    let mut frontend = naga::front::glsl::Frontend::default();
-    let module = frontend
-        .parse(
-            &naga::front::glsl::Options {
-                stage: naga::ShaderStage::Fragment,
-                defines: Default::default(),
-            },
-            &wrapped,
-        )
-        .map_err(|errors| {
-            format!(
-                "GLSL: {}",
-                describe_parse_errors(&errors, &wrapped, rewritten)
-            )
-        })?;
+    // `mat2(vec4)` is legal GLSL that naga cannot lower. The module knows
+    // which calls those are and where they start, so the source is repaired
+    // and parsed again. Four rounds is far more than a real shader needs; the
+    // loop stops as soon as a round changes nothing.
+    for _ in 0..4 {
+        let spans = matrix_from_vector_spans(&module);
+        if spans.is_empty() {
+            break;
+        }
+
+        let mut changed = false;
+        for range in spans.into_iter().rev() {
+            let Some(call) = wrapped.get(range.clone()).map(str::to_owned) else {
+                continue;
+            };
+            let Some(replacement) = split_matrix_call(&call) else {
+                continue;
+            };
+            if replacement == call {
+                continue;
+            }
+            if call.matches('\n').count() != replacement.matches('\n').count() {
+                lines_shifted = true;
+            }
+
+            wrapped.replace_range(range, &replacement);
+            changed = true;
+        }
+
+        if !changed {
+            break;
+        }
+
+        module = parse_glsl(&wrapped, rewritten || lines_shifted)?;
+    }
 
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -380,7 +652,7 @@ pub fn compile(source: &str) -> Result<String, String> {
     .map_err(|error| {
         format!(
             "GLSL: {}",
-            describe_validation_error(&error, &wrapped, rewritten)
+            describe_validation_error(&error, &module, &wrapped, !(rewritten || lines_shifted))
         )
     })?;
 
@@ -1277,6 +1549,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(error.contains("is invalid"), "{error}");
         assert!(error.contains("does not match"), "{error}");
         assert!(error.contains("line 1:"), "{error}");
+    }
+
+    #[test]
+    fn a_store_type_mismatch_reports_the_assignment_line() {
+        // naga types `min(float, int)` as float and then stores it into an
+        // `int`; the only place it points at is the pointer expression.
+        let error = compile(
+            "void mainImage(out vec4 o, vec2 F) {\n    int i = min(iFrame, 0);\n    o = vec4(float(i));\n}\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("doesn't match"), "{error}");
+        assert!(error.contains("assigning float to int"), "{error}");
+        assert!(error.contains("line 2:"), "{error}");
     }
 
     #[test]
