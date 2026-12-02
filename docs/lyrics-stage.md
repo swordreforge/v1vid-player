@@ -14,7 +14,7 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 `serde_json`），Rust 类型就是 schema，后续编辑器只做序列化与写回。
 
 整页按层合成：背景、氛围、歌词、前景各占一层，动画只做位移、颜色和透明度。
-**不做缩放**，也不加载外部着色器，原因见 7.4 与 7.6。
+**不做缩放**；背景层可以加载 Shadertoy 风格的 GLSL（6.4），但它读不到其他层，原因见 7.4 与 7.6。
 
 ## 1. 目标与非目标
 
@@ -120,7 +120,7 @@ LineTimeline { start_ms, end_ms, tokens: Vec<LyricToken> }
 
 ```rust
 pub struct Scene {
-    pub background: Background,      // Frost { dim } | Cover { zoom, dim } | Color
+    pub background: Background,      // Frost { dim } | Cover { zoom, dim } | Color | Shader
     /// 每行歌词推进的距离（像素），相机位移 = 行号 × 该值。
     pub line_advance: f32,
     pub layers: Vec<Layer>,          // 从下到上
@@ -257,6 +257,7 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | 背景 `frost` / `cover` 的 `dim` | 生效：封面 + 压暗（压暗只作用于封面） |
 | 背景 `cover` 的 `zoom` | 生效：封面以中心为原点缩放，钳在 0.25–4 |
 | 背景 `color` 的 `rgba` | 生效：背景层用它填充，替换窗口底色，不显示封面 |
+| 背景 `shader` 的 `source` | 生效：加载时把 Shadertoy 风格 GLSL 转成 WGSL，作为背景层绘制；失败时跳过并显示原因，场景其余部分照常 |
 | 窗口底色（主题背景） | 由窗口绘制一次；背景层**不重复绘制**，否则两层 0.72 叠加成 0.92，壁纸几乎不可见 |
 | 背景 `frost` / `cover` 无封面时 | 只保留窗口底色，与其他页面一致 |
 | `line_advance` | 生效 |
@@ -282,25 +283,38 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 加载时只对无法兑现的组合报错（不支持的 `bind`、空图片路径）。目前唯一合法但不绘制的是
 `exit`，文档从 M4 起就注明单行阶段不绘制。
 
-### 6.4 预留：着色器预设（未实现）
+### 6.4 背景着色器（已实现）
 
-`effect` 已经有了非着色器的 `orb` 预设（见 6.1），完全用 canvas 路径绘制。下面这套是**留给以后**的
-着色器版本：只作为背景层效果，不参与歌词文字（原因见 7.6）。形态固定：
+背景层可以指向一个 **Shadertoy 风格** 的 GLSL 文件，加载时转成 WGSL 并交给 wgpu 绘制。
+着色器只生成自己的像素，**读不到其他层**，所以「让歌词发光」这类效果仍然做不到。
 
-```rust
-pub struct EffectElement {
-    pub preset: EffectPreset,          // Grain | Glow | Flow，内置枚举
-    pub params: BTreeMap<String, f32>,
-    pub blend: BlendMode,              // Normal | Add
-}
+```json
+"background": { "kind": "shader", "source": "shaders/aurora.glsl" }
 ```
 
-- WGSL 编译进二进制，不读用户文件；uniform 固定为 `(resolution, time, progress, accent)`，
-  封面以纹理 `cover` 绑定。
-- 只在 wgpu 后端绘制（见 7.6）。tiny-skia 兜底时退回背景层的静态模糊封面，场景不能因此失效。
-- 新增一个预设要同时给出参数表、默认值和性能预算。
-- v1 不实现着色器预设；这里只锁定它将来长什么样，避免到时候改语法。几何动画（旋转、呼吸、描边
-  光晕）已经用 `effect` 覆盖，真正需要模糊/泛光、逐像素噪声或反馈拖影时才走这条路。
+文件格式：
+
+- 入口是 `void mainImage(out vec4 fragColor, in vec2 fragCoord)`，和 Shadertoy 一致。
+- 自动提供这些全局量：
+  - `vec3 iResolution`：物理像素尺寸。
+  - `float iTime`：播放秒数（暂停时冻结）。
+  - `float iFrame`：`iTime × 60`。
+  - `float iLevel`：实时响度 0–1（v1vid 扩展，非 Shadertoy）。
+  - `vec4 iMouse`：暂为 0。
+  - `vec4 iChannelResolution[4]`：封面尺寸在 `[0]`。
+  - `sampler2D iChannel0`：当前曲目的封面；没有封面时是 1×1 占位纹理。
+- 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
+  最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
+  sampler。
+
+限制与失败处理：
+
+- naga 的 GLSL 子集不等于 Shadertoy 全集。`iChannel1–3`、部分内置函数和复杂宏可能转不过去。
+- 编译失败：stderr 记录路径与 naga 错误，演出页顶部显示「着色器加载失败：…」，背景退回封面/纯色，
+  场景其他元素照常绘制。
+- 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
+- 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
+- 同一个源只编译一次；封面变化时重新上传 `iChannel0`。
 
 ## 7. 渲染层
 
@@ -384,19 +398,19 @@ canvas 文字也不能按 token 内部裁剪，所以扫色以 token 为单位�
 - `Row::wrap()` 提供了 widget 级换行，但 token 是在 canvas 里绘制的，换行仍须自己算。
   换行不是否决 widget 树的理由，否决理由是上面两条和文字缓存的约束。
 
-### 7.6 着色器（v1 不加载）
+### 7.6 着色器
 
-技术上可行：`shader` widget 随默认的 `wgpu` 特性可用，提供
+背景层已经使用 `shader` widget（见 6.4）。它随默认的 `wgpu` 特性可用，提供
 `Program` / `Primitive` / `Pipeline`，WGSL 可以编进二进制。但自定义 primitive 只在 wgpu 渲染器下绘制：
 `iced_renderer` 的 fallback 在 tiny-skia 下调用 `draw_primitive` 只记录一条警告、不绘制。默认顺序是
-wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。v1 不加载外部 WGSL：
+wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。背景层已经采用这条路径，边界如下：
 
-1. 着色器采样不到已绘制的文字（iced 没有离屏文字纹理接口），"歌词发光/扭曲"做不了。
-2. 自定义管线要在 Rust 里写 bind group、顶点缓冲，塞进 DSL 等于让 DSL 描述 wgpu 状态。
-3. 外部文件带来 WGSL 版本漂移、运行时编译失败和驱动差异。
+1. 着色器采样不到已绘制的文字或其他层（iced 没有离屏图层纹理接口），"歌词发光/扭曲"做不了。
+2. 加载的是 Shadertoy 风格的 GLSL，不是任意 WGSL；管线、bind group 和顶点缓冲由 `stage/shader.rs`
+   固定提供，场景只给文件路径。
+3. 外部文件仍带来版本漂移、运行时编译失败和驱动差异；处理方式是加载时编译 + 失败回退。
 
-需要背景效果时走 6.4 的 `Effect` 预设；任意 WGSL 只在本地 `dev` 特性下实验，
-不进入场景文件。
+要让着色器参与文字或层间合成，需要 iced 之上的离屏管线，不在当前范围内。
 
 ## 8. 帧循环
 
@@ -433,6 +447,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
+| `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、背景着色器管线 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
@@ -565,8 +580,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，保持层间独立。
 - **不做缩放与旋转**：字号进入文字缓存键，缩放等于每帧重新排版；旋转时字形轮廓转为路径填充，
   不走缓存。演出只使用扫色、位移和透明度。
-- **v1 不加载外部 WGSL**：着色器碰不到已绘制的文字，且会让 DSL 退化成 wgpu 配置；
-  背景效果留给 6.4 的内置预设。
+- **背景着色器用 Shadertoy GLSL，不是任意 WGSL**：只允许 `mainImage` + 固定的一组 uniform，
+  管线与绑定由 Rust 提供，DSL 不会退化成 wgpu 配置；加载时编译，失败回退。
 - **页面，而非新进程**：`lyrics` 进程已经存在，等 `stage` 模块稳定后可直接复用；
   先做进程会引入 IPC 与状态同步成本。复用时需决定 surface 形态（Overlay 条带或全屏 Background）。
 - **不做词典分词**：依赖大、收益低；按字扫色是卡拉 OK 的常规做法。
@@ -575,8 +590,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
 - **动态图形用 canvas，不上 shader**：`effect` 的 `orb` 用路径画硬边圆、刻度、圆盘，柔光外圈用多重
-  描边近似，旋转与呼吸由播放时钟驱动，外圈随 `player.level` 张开。真正的模糊/泛光、噪声、反馈留给
-  6.4 的着色器预设。
+  描边近似，旋转与呼吸由播放时钟驱动，外圈随 `player.level` 张开。背景着色器（6.4）能做全屏的
+  噪声与泛光，但它采样不到这一层，所以圆的真泛光仍然做不到。
 - **响度来自音频回调**：`Shared` 之外只多一个原子变量，回调里取峰值；`player.level` 只读它，不进
   `PlayerState`，也不参与 500 ms 的状态轮询。舞台可见且播放时，UI 每 40 ms 取样一次。
 - **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`
