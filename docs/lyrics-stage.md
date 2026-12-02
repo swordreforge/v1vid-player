@@ -320,6 +320,21 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
   - `filter`：`linear`（默认）或 `nearest`。
   - 未提供的通道绑定 1×1 占位纹理，读它不会崩。
   - 立方体贴图、体积纹理、视频、音频 FFT、键盘通道不支持；声明为普通图片即可。
+- 多 pass（Buffer A–D）：
+
+  ```json
+  "buffers": {
+    "a": "shaders/buffer_a.glsl",
+    "b": { "source": "shaders/buffer_b.glsl", "channels": [{ "builtin": "buffer_a" }] }
+  }
+  ```
+
+  - 每个 buffer 可以只写路径，也可以写 `{ source, channels }`；通道规则与 Image 相同。
+  - 每帧按 A → B → C → D → Image 的顺序渲染；buffer 输出是窗口大小的纹理，Image 通过
+    `{ "builtin": "buffer_a" }` 等采样，`iChannelResolution` 给出窗口尺寸。
+  - **不支持自反馈**：一个 buffer 采样自己会在加载时报错。buffer 每帧都以透明清空，
+    不做跨帧保留；拖影/模拟类 shader 暂时不能直接用。
+  - Image pass 以 `LoadOp::Load` 叠加在已有内容上，所以半透明的 shader 不会盖掉背景。
 - 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
   最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
   sampler。
@@ -332,6 +347,7 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
   场景其他元素照常绘制。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
 - 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
+- 多 pass 每帧多 1–4 个全屏 pass；buffer 尺寸跟随窗口，没有独立的缩放设置。
 - 同一个源只编译一次；封面变化时重新上传通道。
 - 文件里的 `#version` 和 `precision` 行会被剥掉，因为包装层自己写了 `#version 450`。
 
