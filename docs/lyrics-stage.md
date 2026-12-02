@@ -289,8 +289,18 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 着色器只生成自己的像素，**读不到其他层**，所以「让歌词发光」这类效果仍然做不到。
 
 ```json
-"background": { "kind": "shader", "source": "shaders/aurora.glsl" }
+"background": {
+  "kind": "shader",
+  "source": "shaders/aurora.glsl",
+  "channels": [
+    { "builtin": "noise" },
+    { "source": "textures/grain.png", "wrap": "repeat", "filter": "linear" }
+  ]
+}
 ```
+
+`channels` 可选，最多 4 个，对应 `iChannel0..3`。不写 `channels` 时保持旧行为：
+`iChannel0` 是当前曲目封面。
 
 文件格式：
 
@@ -301,15 +311,23 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
   - `float iFrame`：`iTime × 60`。
   - `float iLevel`：实时响度 0–1（v1vid 扩展，非 Shadertoy）。
   - `vec4 iMouse`：暂为 0。
-  - `vec4 iChannelResolution[4]`：封面尺寸在 `[0]`。
-  - `sampler2D iChannel0`：当前曲目的封面；没有封面时是 1×1 占位纹理。
+  - `vec4 iChannelResolution[4]`：每个通道的真实尺寸；未提供的是 0。
+  - `sampler2D iChannel0..3`：由 `channels` 配置，见下。
+- 通道配置（`channels`，最多 4 个）：
+  - `source`：相对数据目录的图片路径；`builtin`：`noise`（256×256 确定性噪声，非 Shadertoy 原图）
+    或 `cover`（当前曲目封面）。
+  - `wrap`：`repeat`（默认）或 `clamp`。
+  - `filter`：`linear`（默认）或 `nearest`。
+  - 未提供的通道绑定 1×1 占位纹理，读它不会崩。
+  - 立方体贴图、体积纹理、视频、音频 FFT、键盘通道不支持；声明为普通图片即可。
 - 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
   最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
   sampler。
 
 限制与失败处理：
 
-- naga 的 GLSL 子集不等于 Shadertoy 全集。`iChannel1–3`、部分内置函数和复杂宏可能转不过去。
+- naga 的 GLSL 子集不等于 Shadertoy 全集；部分内置函数和复杂宏可能转不过去。
+- 内置噪声是白噪声，不是 Shadertoy 那张平滑噪声；依赖具体噪声值的 shader 观感会不同。
 - 编译失败：stderr 记录路径与 naga 错误，演出页顶部显示「着色器加载失败：…」，背景退回封面/纯色，
   场景其他元素照常绘制。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
