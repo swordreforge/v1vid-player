@@ -188,8 +188,7 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 
 ### 6.2 示例（JSON，仅示意结构）
 
-> 示例中的 `text` 节点在 v1 不绘制，`tokens` 节点的 `font.color` 与 `bind` 不生效，层 1 的 `parallax`
-> 没有效果。每个字段是否生效见 6.3 的表。
+> 示例里的节点与颜色字段现在都会生效；每个字段的具体语义见 6.3 的表。
 
 ```json
 {
@@ -248,15 +247,19 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | `tokens` 的 `font.size`、`font.weight` | 生效 |
 | `tokens` 的 `font.color` | 生效：未来 token 的基色，扫色从它混合到 accent |
 | `tokens` 的 `style.past_color` / `active_color` / `future_color` | 生效：可选，覆盖各状态的默认颜色 |
+| `tokens` 的 `line_colors` | 生效：按 `line_index % len` 循环取基色，覆盖 `font.color` |
 | `tokens` 的 `bind` | 只接受 `line_tokens`，其他值加载时报错 |
 | `tokens` 的 `enter`、`rise` | 生效 |
 | `tokens` 的 `exit` | 不生效：单行阶段不绘制出场 |
-| 多个 `tokens` 元素 | 每个元素各画一个 canvas，按各自所在层差速 |
-| `text` 节点（全部字段） | 不绘制 |
-| `image` 节点（全部字段） | 不绘制 |
-| 非 `tokens` 的其他元素 | 不绘制 |
+| 多个元素 | 每个元素各画一个 canvas，按各自所在层差速 |
+| `text` 的 `anchor`、`font`（含 `color`）、`enter` | 生效：绘制当前行的文本 |
+| `text` 的 `bind` | 只接受 `line` / `token`，其他值加载时报错（翻译与进度绑定暂无数据源） |
+| `text` 的 `exit` | 不生效：单行阶段不绘制出场 |
+| `image` 的 `source`、`anchor`、`opacity` | 生效：按内在尺寸放置；`source` 与场景文件同样解析，缺文件时跳过并记录 |
+| 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移 |
 
-加载时不报错：合法但不生效的字段会被静默忽略。这是已知的缺口，见第 11 节执行记录。
+加载时只对无法兑现的组合报错（不支持的 `bind`、空图片路径）。目前唯一合法但不绘制的是
+`exit`，文档从 M4 起就注明单行阶段不绘制。
 
 ### 6.4 预留：Effect 节点（v2）
 
@@ -304,9 +307,9 @@ pub struct EffectElement {
 | 层 | 内容 | v1 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
 | 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `parallax` | 0.15，极慢位移、压暗 |
-| 1 氛围 | 渐变、光晕、粒子 | 只绘制其中的 `tokens` 元素；`text` / `image` 未实现 | 0.35 |
+| 1 氛围 | 渐变、光晕、粒子 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0.35 |
 | 2 歌词 | 行文字 + token | 已实现（`StageProgram`），位移固定 = 相机 × 1.0 | 1.0，弹簧位移 + 扫色 |
-| 3 前景 | 暗角、进度、翻译行 | 只绘制其中的 `tokens` 元素；`text` / `image` 未实现 | 0（静止） |
+| 3 前景 | 暗角、进度、翻译行 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0（静止） |
 
 - 差速写进场景：`Scene.line_advance` 给出每行推进的像素。舞台每帧算一次相机位移（相机本身是弹簧），
   背景层的位移为相机 × 该层 `parallax`。**层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不
@@ -468,6 +471,8 @@ if state.view == View::Stage
 | M4 演出动画 | `bd734df`、`82a480c` | UI 98 通过 |
 | M5 场景文件 | `04dfb8b` | UI 106 通过 |
 | 无头快照测试 | `d9891ba` | UI 106 + 1 个集成测试 |
+| 补齐渲染（颜色/差速/zoom/校验） | `e62d4a1` | UI 118 + 2 个集成测试 |
+| 补齐 `text` / `image` / 逐行颜色 | `865325e` | UI 125 + 3 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | 未开始（不排期） |
 
@@ -543,6 +548,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
+- **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`
+  绑定（翻译与进度没有数据源），`image` 在场景装载时读一次尺寸与句柄，缺文件跳过。
 - **颜色：基色 + 三态可选色**：`tokens.font.color` 是未来 token 的基色，扫色从它混合到 accent；
   `style.past_color/active_color/future_color` 可以逐状态覆盖。彩色字体（COLR/CBDT）由渲染器直接
   画原色，wgpu 的着色器会忽略我们传的颜色，所以扫色与淡入对彩色字形不生效，这一点写进第 7.4 节。
