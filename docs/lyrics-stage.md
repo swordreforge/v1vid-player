@@ -79,7 +79,9 @@ LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<Stri
 - 当前 token：优先用单调游标（正常播放只前进）；检测到 seek（位置大幅回退）时退回
   二分查找并 `snap()` 动画状态。
 - 每帧产出只读快照：`line_index`、`line_progress`、`token_index`、
-  `token_progress`、`since_line_ms`。绘制代码不反过来查文档。
+  `token_progress`、`since_line_ms`、`camera_dy`。绘制代码不反过来查文档。
+- `camera_dy` 是舞台相机位移，由行切换和 `Scene.line_advance` 算一次，所有层
+  按自己的 `Layer.parallax` 取用（见 7.2）。
 
 ## 5. 动画运行时
 
@@ -101,10 +103,16 @@ LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<Stri
 ```rust
 pub struct Scene {
     pub background: Background,      // Frost | Cover(zoom, dim) | Color
+    /// 每行歌词推进的距离（像素），相机位移 = 行号 × 该值。
+    pub line_advance: f32,
     pub layers: Vec<Layer>,          // 从下到上
 }
 
-pub struct Layer { pub elements: Vec<Element> }
+pub struct Layer {
+    /// 跟随相机位移的比例：0 静止，1 与歌词同速，负值反向。
+    pub parallax: f32,
+    pub elements: Vec<Element>,
+}
 
 pub enum Element {
     Text(TextElement),
@@ -157,8 +165,10 @@ pub enum Bind {
 ```json
 {
   "background": { "kind": "frost", "dim": 0.45 },
+  "line_advance": 120.0,
   "layers": [
     {
+      "parallax": 1.0,
       "elements": [
         {
           "kind": "text",
@@ -187,6 +197,8 @@ pub enum Bind {
 - 不做表达式语言。需要 `a + b` 时先在 Rust 里加一个 `Bind`，比引入求值器便宜。
 - 不做缩放和旋转：前者改变字号、打断文字缓存，后者退化成逐字形描边。
 - 不做层间混合模式，也不让一层采样另一层。
+- `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Layer.parallax` 钳在 `[-2, 2]`，
+  缺省 0。
 - v1 节点控制在 3 类（`Effect` 是预留的第 4 类）；新增一类必须同时给出布局、
   命中测试和序列化。
 - 每个字段都有 serde 默认值，旧场景文件缺字段仍能加载。
@@ -229,15 +241,17 @@ pub struct EffectElement {
 
 `view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。舞台固定四层：
 
-| 层 | 内容 | 实现 | 动画 |
+| 层 | 内容 | 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
-| 0 背景 | 模糊封面（或纯色） | `image` | 极慢位移、压暗 |
-| 1 氛围 | 渐变、光晕、粒子 | canvas | 慢速漂移 |
-| 2 歌词 | 行文字 + token | canvas | 弹簧位移 + 扫色 |
-| 3 前景 | 暗角、进度、翻译行 | canvas | 淡入淡出 |
+| 0 背景 | 模糊封面（或纯色） | `image` | 0.15，极慢位移、压暗 |
+| 1 氛围 | 渐变、光晕、粒子 | canvas | 0.35，慢速漂移 |
+| 2 歌词 | 行文字 + token | canvas | 1.0，弹簧位移 + 扫色 |
+| 3 前景 | 暗角、进度、翻译行 | canvas | 0，淡入淡出 |
 
-- 每层有自己的弹簧参数，由同一个 `Frame` 时钟推进。背景和歌词反向或差速移动，
-  是分层最直接的收益，也避免把两种节奏塞进同一个动画数组。
+- 差速写进场景：`Scene.line_advance` 给出每行推进的像素，`Layer.parallax` 是各层
+  比例。默认场景取 背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0。舞台每帧只算一次
+  `camera_dy`，各层乘自己的系数；每层再各自用弹簧平滑，稳态比例等于 `parallax`。
+  这样层与层仍然互不读取对方的绘制结果，只是共享一个标量。
 - 层数控制在 4 以内。`Stack` 的每个后续元素都单独绘制一层，层数直接换成绘制开销。
 - 背景用 `ArtResult.frost`（`art.rs` 已经在工作线程准备好 96 px 模糊封面），
   没有封面时退回纯色。
@@ -348,7 +362,8 @@ if state.view == View::Stage && state.stage.is_animating() {
 ### M4 演出动画
 
 - 行入场/出场、当前行居中滚动、token 纵向抬升（无缩放）。
-- 背景层与歌词层差速位移。
+- 按 `Scene.line_advance` 与 `Layer.parallax` 差速位移；`parallax = 0` 的层在切行时
+  位移必须为 0（用断言验证，不靠截图）。
 - 暂停冻结、seek 归零并落到目标值。
 - 帧订阅在全部层静止后停止（用状态断言，不靠截图）。
 
@@ -376,7 +391,6 @@ if state.view == View::Stage && state.stage.is_animating() {
 ## 13. 开放问题
 
 - 普通 LRC 的时序权重：纯字宽均分在慢歌长句上是否足够，还是按标点/换气加停顿？
-- 背景层与歌词层的差速比例：固定常数，还是写进场景？
 - 前景层是否值得独立：暗角、进度、翻译行能不能并进歌词层？
 - 场景文件 v1 就外置，是否现在就要承担 schema 版本与迁移？
 - 翻译行与原文行是否同屏；如果同屏，是第二个 `Text` 节点还是 `Tokens` 的附属行？
@@ -387,6 +401,8 @@ if state.view == View::Stage && state.stage.is_animating() {
   不可序列化；通用布局 DSL 会退化成第二套 UI 框架。v1 场景只需要三类节点。
 - **整页分层合成**：背景、氛围、歌词、前景各占一层，动画参数独立，层间不采样。
   这既是 iced 文字绘制顺序的要求，也是背景与歌词需要不同节奏的要求。
+- **差速比例在场景里**：`Scene.line_advance` 与 `Layer.parallax` 都是场景字段，
+  不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，保持层间独立。
 - **不做缩放与旋转**：字号进入文字缓存键，缩放等于每帧重新排版；旋转退化成
   逐字形描边。演出只使用扫色、位移和透明度。
 - **v1 不加载外部 WGSL**：着色器碰不到已绘制的文字，且会让 DSL 退化成 wgpu 配置；
