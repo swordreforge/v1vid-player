@@ -395,11 +395,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 #### 兼容性实测
 
-`crates/v1vid-ui/tests/shaders/` 有 29 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
+`crates/v1vid-ui/tests/shaders/` 有 30 个覆盖常见写法的 shader，每个第一行标注 `expect: pass`
 或 `expect: fail`；`tests/shadertoy_compat.rs` 逐个跑真实的包装层，结果不符合标注就失败。
 
-- 当前 **29 / 29 通过**，包括链式特化与兼容内建函数的用例；额外的真实样本（一个 40 次循环的
-  景深 shader）也通过。
+- 当前 **30 / 30 通过**，包括链式特化、兼容内建函数和 `textureLod` 采样参数的用例；额外的真实
+  样本（一个 40 次循环的景深 shader）也通过。
 - 之前失败的两类写法由 `stage/glsl_fix.rs` 处理，不再依赖 naga：
   - `sampler2D` 局部变量：解析后把初始化表达式复制传播到使用点。
   - `sampler2D` 函数参数：按调用点特化成独立函数（参数被实参替换，特化体放在原函数的位置，
@@ -631,7 +631,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-02）：core 199 通过 + 2 ignored；UI 155 通过；无头集成测试 17。
+当前（2026-12-02）：core 199 通过 + 2 ignored；UI 155 通过；无头集成测试 18。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -657,6 +657,7 @@ if state.view == View::Stage
 | 编辑器行号槽 | `1ccfcab` | UI 154 |
 | 效果时钟不被歌词重同步清零 | `bf0e92e` | UI 155 |
 | 内建函数兼容层（`modf`/`frexp`/`matrixCompMult` 等） | 本轮 | 29 / 29 语料 |
+| `textureLod` 经 `sampler2D` 参数（含实机渲染） | 本轮 | 30 / 30 语料，无头 18 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 
