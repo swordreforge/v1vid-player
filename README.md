@@ -377,9 +377,9 @@ State and config:
     default 48px) keeps the top bar,
     settings/device forms, album detail, search panel and queue drawer clear of
     the compositor bar; normal window mode uses no inset.
-  Changing the font family needs a UI restart, offered by the `重启界面` button; it
-  restarts the UI and the lyric overlay through the daemon (the supervisor owns both
-  children).
+  Changing the font family applies at once to the main window and the lyric
+  overlay: every text widget reads the chosen family when it is built, and the
+  overlay picks the change up on its next poll.
 - The `设备` tab shows USB identity, firmware,
   sample rate, filter, output, DAC class, HVC, LED, vendor volume and balance
   when a LETECIEL DAC is detected. Hardware writes for filter / output / DAC
