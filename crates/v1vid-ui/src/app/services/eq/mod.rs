@@ -10,7 +10,8 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::eq::{EqConfig, EqPreset};
 
-use super::super::{App, Message};
+use super::super::eq::{freq_from_log, q_from_log};
+use super::super::{App, EqMessage, Message, View};
 use crate::background;
 
 mod band;
@@ -29,7 +30,7 @@ impl App {
         self.eq_editor.loading = true;
         background::task(
             || api::player_eq_get().map_err(|error| error.to_string()),
-            Message::EqLoaded,
+            |result| Message::Eq(EqMessage::Loaded(result)),
         )
     }
 
@@ -260,5 +261,106 @@ impl App {
             config.enabled = self.eq_editor.enabled;
             config.preset = full.clone();
         }
+    }
+    /// Routes one EQ message. `update.rs` keeps a single arm for the page.
+    pub(crate) fn update_eq(&mut self, message: EqMessage) -> Task<Message> {
+        match message {
+            EqMessage::Loaded(result) => self.apply_eq_loaded(result),
+            EqMessage::Enable(enabled) => self.set_eq_enabled(enabled),
+            EqMessage::SelectBand(index) => self.select_eq_band(index),
+            EqMessage::PresetLoad(name) => self.load_eq_preset(name),
+            EqMessage::Flat => self.eq_flat(),
+            EqMessage::Refresh => {
+                self.commit_eq_if_pending();
+                self.eq_editor.loaded = false;
+                self.restart_spectrum();
+                return self.open_eq();
+            }
+            EqMessage::View(x, y) => self.eq_set_view((x, y)),
+            EqMessage::ResetView => self.eq_reset_view(),
+            EqMessage::BandGain(value) => {
+                self.edit_selected_band(|band| band.gain_db = value.clamp(-24.0, 24.0));
+            }
+            EqMessage::BandFreq(log) => {
+                self.edit_selected_band(|band| band.freq = freq_from_log(log));
+            }
+            EqMessage::BandQ(log) => {
+                self.edit_selected_band(|band| band.q = q_from_log(log));
+            }
+            EqMessage::CurvePress(hit, freq, gain) => self.curve_press(hit, freq, gain),
+            EqMessage::CurveDrag(freq, gain) => self.move_selected_band(freq, gain),
+            EqMessage::WheelQ(index, steps) => self.nudge_eq_q(index, steps),
+            EqMessage::WheelGain(index, steps) => self.nudge_eq_gain(index, steps),
+            EqMessage::NudgeKey(key) => {
+                if self.view == View::Eq && !self.eq_editor.text_focused {
+                    self.nudge_selected_eq(key);
+                }
+            }
+            EqMessage::NudgeRelease => self.end_nudge(),
+            EqMessage::PointerPressed => {
+                if self.view == View::Eq {
+                    use super::super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
+                    return iced::widget::operation::is_focused(PRESET_NAME_INPUT).then(|name| {
+                        iced::widget::operation::is_focused(IMPORT_PATH_INPUT)
+                            .map(move |import| Message::Eq(EqMessage::FocusChecked(name, import)))
+                    });
+                }
+            }
+            EqMessage::FocusChecked(name, import) => self.eq_editor.text_focused = name || import,
+            EqMessage::CancelPress => self.cancel_curve_press(),
+            EqMessage::BandCommit => self.commit_eq(),
+            EqMessage::ToggleBand(index) => self.toggle_eq_band(index),
+            EqMessage::Kind(kind) => self.set_eq_kind(kind),
+            EqMessage::ToggleDynamic => self.toggle_eq_dynamic(),
+            EqMessage::DynamicMode(mode) => self.set_eq_dynamic_mode(mode),
+            EqMessage::DynamicThreshold(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.threshold_db = value.clamp(-60.0, 0.0);
+                });
+            }
+            EqMessage::DynamicRatio(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.ratio = value.clamp(1.0, 20.0);
+                });
+            }
+            EqMessage::DynamicAttack(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.attack_ms = value.clamp(0.5, 200.0);
+                });
+            }
+            EqMessage::DynamicRelease(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.release_ms = value.clamp(5.0, 2_000.0);
+                });
+            }
+            EqMessage::DynamicRange(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.range_db = value.clamp(0.0, 24.0);
+                });
+            }
+            EqMessage::DynamicDetectAuto(auto) => self.set_eq_dynamic_detect_auto(auto),
+            EqMessage::DynamicDetectQ(value) => {
+                self.edit_selected_dynamic(|dynamic| {
+                    dynamic.detect_q = Some(value.clamp(0.5, 4.0));
+                });
+            }
+            EqMessage::Solo(index) => self.toggle_eq_solo(index),
+            EqMessage::AddBand => self.add_eq_band(),
+            EqMessage::RemoveBand => self.remove_eq_band(),
+            EqMessage::PresetNameChanged(name) => self.set_eq_preset_name(name),
+            EqMessage::SavePreset => self.save_eq_preset(false),
+            EqMessage::RenamePreset => self.save_eq_preset(true),
+            EqMessage::DeletePreset => self.delete_eq_preset(),
+            EqMessage::ImportPathChanged(path) => self.set_eq_import_path(path),
+            EqMessage::Import => self.import_eq(),
+            EqMessage::CopyToB => self.copy_eq_to_b(),
+            EqMessage::ToggleAB => self.toggle_eq_ab(),
+            EqMessage::Undo => self.eq_undo(),
+            EqMessage::Redo => self.eq_redo(),
+            EqMessage::PreviewTick => self.preview_eq(),
+            EqMessage::ToggleSpectrum => self.toggle_spectrum(),
+            EqMessage::SpectrumLoaded(result) => self.apply_spectrum(result),
+        }
+        Task::none()
     }
 }

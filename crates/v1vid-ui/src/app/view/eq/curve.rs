@@ -9,8 +9,8 @@ use iced::{Color, Event, Point, Rectangle, Size};
 use v1vid_core::eq::{EqPreset, EqResponse};
 use v1vid_core::equal_loudness::{EqualLoudness, EqualLoudnessConfig, iso_contour_difference_db};
 
-use super::super::super::Message;
 use super::super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
+use super::super::super::{EqMessage, Message};
 use super::format::{format_axis_freq, format_freq, grid_frequencies, spectrum_db_at};
 use super::*;
 
@@ -71,11 +71,11 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                 let (freq, gain) = value_at(self.view, plot, position);
                 state.drag = Some(Drag::Point);
                 Some(
-                    canvas::Action::publish(Message::EqCurvePress(
+                    canvas::Action::publish(Message::Eq(EqMessage::CurvePress(
                         self.handle_at(bounds, position),
                         freq,
                         gain,
-                    ))
+                    )))
                     .and_capture(),
                 )
             }
@@ -101,7 +101,10 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                 match drag {
                     Drag::Pan { start_x, view } => {
                         let view = pan_view(*view, local.x - start_x, bounds.width);
-                        Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+                        Some(
+                            canvas::Action::publish(Message::Eq(EqMessage::View(view.0, view.1)))
+                                .and_capture(),
+                        )
                     }
                     Drag::Point => {
                         let plot = plot_rect(bounds);
@@ -110,7 +113,8 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                         }
                         let (freq, gain) = value_at(self.view, plot, local);
                         Some(
-                            canvas::Action::publish(Message::EqCurveDrag(freq, gain)).and_capture(),
+                            canvas::Action::publish(Message::Eq(EqMessage::CurveDrag(freq, gain)))
+                                .and_capture(),
                         )
                     }
                 }
@@ -120,7 +124,7 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                     return None;
                 }
                 state.drag = None;
-                Some(canvas::Action::publish(Message::EqBandCommit).and_capture())
+                Some(canvas::Action::publish(Message::Eq(EqMessage::BandCommit)).and_capture())
             }
             Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Middle)) => {
                 if !matches!(state.drag, Some(Drag::Pan { .. })) {
@@ -148,9 +152,9 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                     }
                     let steps = amount.signum();
                     let message = if self.shift {
-                        Message::EqWheelGain(index, steps)
+                        Message::Eq(EqMessage::WheelGain(index, steps))
                     } else {
-                        Message::EqWheelQ(index, steps)
+                        Message::Eq(EqMessage::WheelQ(index, steps))
                     };
                     return Some(canvas::Action::publish(message).and_capture());
                 }
@@ -165,7 +169,10 @@ impl canvas::Program<Message> for CurveProgram<'_> {
                 let fraction = ((position.x - plot.x) / plot.width.max(1.0)).clamp(0.0, 1.0);
                 let at = frequency_at(self.view, fraction);
                 let view = zoom_view(self.view, at, factor);
-                Some(canvas::Action::publish(Message::EqView(view.0, view.1)).and_capture())
+                Some(
+                    canvas::Action::publish(Message::Eq(EqMessage::View(view.0, view.1)))
+                        .and_capture(),
+                )
             }
             _ => None,
         }

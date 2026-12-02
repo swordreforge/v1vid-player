@@ -11,6 +11,73 @@ use crate::art::ArtResult;
 
 use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
 
+/// Everything the EQ page sends. Grouped so `Message` keeps one variant per
+/// feature area and `update` has a single EQ arm.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
+pub enum EqMessage {
+    Loaded(Result<EqConfig, String>),
+    Enable(bool),
+    SelectBand(usize),
+    PresetLoad(String),
+    Flat,
+    Refresh,
+    View(f32, f32),
+    ResetView,
+    BandGain(f32),
+    BandFreq(f32),
+    BandQ(f32),
+    /// Left press on the curve: the band under the pointer (if any), then the
+    /// frequency and gain under the pointer.
+    CurvePress(Option<usize>, f32, f32),
+    /// Pointer position while the left button is held after a press.
+    CurveDrag(f32, f32),
+    /// Wheel over a band dot: band index and signed notch count.
+    WheelQ(usize, f32),
+    /// Shift+wheel over a band dot: band index and signed notch count.
+    WheelGain(usize, f32),
+    /// Arrow key pressed; repeats of a held key arrive as more of these.
+    NudgeKey(iced::keyboard::key::Named),
+    /// Arrow key released: ends the key gesture, which is one undo step.
+    NudgeRelease,
+    /// Any left click; the page then asks whether a text field took focus.
+    PointerPressed,
+    /// Result of the focus check: (preset name, import path).
+    FocusChecked(bool, bool),
+    /// Esc: cancels a curve press that is still held.
+    CancelPress,
+    BandCommit,
+    ToggleBand(usize),
+    Undo,
+    Redo,
+    PreviewTick,
+    /// M3-5 advanced editing.
+    Kind(FilterKind),
+    ToggleDynamic,
+    DynamicMode(DynamicMode),
+    DynamicThreshold(f32),
+    DynamicRatio(f32),
+    DynamicAttack(f32),
+    DynamicRelease(f32),
+    DynamicRange(f32),
+    DynamicDetectAuto(bool),
+    DynamicDetectQ(f32),
+    Solo(usize),
+    AddBand,
+    RemoveBand,
+    PresetNameChanged(String),
+    SavePreset,
+    RenamePreset,
+    DeletePreset,
+    ImportPathChanged(String),
+    Import,
+    CopyToB,
+    ToggleAB,
+    /// Grey static average spectrum: show/hide or a fresh daemon answer.
+    ToggleSpectrum,
+    SpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
 pub enum Message {
@@ -50,67 +117,9 @@ pub enum Message {
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
     SetAudioMode(v1vid_core::model::AudioMode),
-    EqLoaded(Result<EqConfig, String>),
-    EqEnable(bool),
-    EqSelectBand(usize),
-    EqPresetLoad(String),
-    EqFlat,
-    EqRefresh,
-    EqView(f32, f32),
-    EqResetView,
-    EqBandGain(f32),
-    EqBandFreq(f32),
-    EqBandQ(f32),
-    /// Left press on the curve: the band under the pointer (if any), then the
-    /// frequency and gain under the pointer.
-    EqCurvePress(Option<usize>, f32, f32),
-    /// Pointer position while the left button is held after a press.
-    EqCurveDrag(f32, f32),
-    /// Wheel over a band dot: band index and signed notch count.
-    EqWheelQ(usize, f32),
-    /// Shift+wheel over a band dot: band index and signed notch count.
-    EqWheelGain(usize, f32),
+    Eq(EqMessage),
+    /// Shift is held down; canvas wheel events carry no modifiers.
     ShiftHeld(bool),
-    /// Arrow key pressed; repeats of a held key arrive as more of these.
-    EqNudgeKey(iced::keyboard::key::Named),
-    /// Arrow key released: ends the key gesture, which is one undo step.
-    EqNudgeRelease,
-    /// Any left click; the page then asks whether a text field took focus.
-    EqPointerPressed,
-    /// Result of the focus check: (preset name, import path).
-    EqFocusChecked(bool, bool),
-    /// Esc: cancels a curve press that is still held.
-    EqCancelPress,
-    EqBandCommit,
-    EqToggleBand(usize),
-    EqUndo,
-    EqRedo,
-    EqPreviewTick,
-    /// M3-5 advanced editing.
-    EqKind(FilterKind),
-    EqToggleDynamic,
-    EqDynamicMode(DynamicMode),
-    EqDynamicThreshold(f32),
-    EqDynamicRatio(f32),
-    EqDynamicAttack(f32),
-    EqDynamicRelease(f32),
-    EqDynamicRange(f32),
-    EqDynamicDetectAuto(bool),
-    EqDynamicDetectQ(f32),
-    EqSolo(usize),
-    EqAddBand,
-    EqRemoveBand,
-    EqPresetNameChanged(String),
-    EqSavePreset,
-    EqRenamePreset,
-    EqDeletePreset,
-    EqImportPathChanged(String),
-    EqImport,
-    EqCopyToB,
-    EqToggleAB,
-    /// Grey static average spectrum: show/hide or a fresh daemon answer.
-    EqToggleSpectrum,
-    EqSpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
     ShellAction(ExWlShellCustomActionWithId),

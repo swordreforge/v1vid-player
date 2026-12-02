@@ -37,7 +37,7 @@
 ### 2.3 已知耦合点（记录，本轮不处理）
 
 - UI 直接调用 IPC 的 `api::*` 共约 60 处（`playback` 15、`eq` 11 最多）。这是 UI 直接耦合协议，但 `ctl`、daemon、UI 都依赖它，抽一层端口的收益目前不足。
-- `App` 有 103 个字段；`Message::Eq*` 有 50 个变体，`update.rs` 里有 49 个匹配分支。可收拢为 `Message::Eq(EqMessage)` 子枚举，但改动面大、收益中等。
+- `App` 有 103 个字段（未处理）。`Message::Eq*` 的 48 个变体已收拢为 `Message::Eq(EqMessage)`，`update.rs` 只剩一个分支，路由在 `services/eq/mod.rs::update_eq`。
 
 ## 3. 拆分方案（按执行顺序）
 
@@ -104,7 +104,7 @@ cargo test -p v1vid-core -p v1vid-ui
 ## 5. 本轮不做
 
 - 不抽象 `api::*` 端口层；
-- 不把 `Message::Eq*` 收拢为子枚举；
+
 - 不改 `app/eq.rs`（635 行，状态 + 视口数学，聚合度尚可）；
 - 不调整 `App` 的 103 个字段；
 - 不做任何功能性改动。
@@ -117,5 +117,6 @@ cargo test -p v1vid-core -p v1vid-ui
 | 2026-12-02 | `core/eq.rs` 拆为 model / response / dsp / tests（2386 → 684 + 53 + 745 + 931） | `ee670c8` |
 | 2026-12-02 | `services/eq.rs` 拆为 mod / band / curve / dynamic / preset / spectrum（954 → 264 + 139 + 228 + 117 + 127 + 124） | `11f3aeb` |
 | 2026-12-02 | `view/eq.rs` 拆为 mod / editor / format / curve / tests（1810 → 537 + 463 + 68 + 602 + 182） | `b782733` |
+| 2026-12-02 | `Message::Eq*`（48 个）收拢为 `Message::Eq(EqMessage)`，`update.rs` 的 49 个分支移入 `services/eq/mod.rs::update_eq` | 待填 |
 
 每一步之后 `cargo clippy --workspace --all-targets` 无警告，core 179 + 2 忽略、UI 58 全部通过。

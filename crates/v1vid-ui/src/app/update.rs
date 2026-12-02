@@ -6,7 +6,6 @@ use iced::Task;
 
 use v1vid_core::api;
 
-use super::eq::{freq_from_log, q_from_log};
 use super::{App, BarSide, DrawerTab, Message, View, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
@@ -79,102 +78,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
         Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
-        Message::EqLoaded(result) => state.apply_eq_loaded(result),
-        Message::EqEnable(enabled) => state.set_eq_enabled(enabled),
-        Message::EqSelectBand(index) => state.select_eq_band(index),
-        Message::EqPresetLoad(name) => state.load_eq_preset(name),
-        Message::EqFlat => state.eq_flat(),
-        Message::EqRefresh => {
-            state.commit_eq_if_pending();
-            state.eq_editor.loaded = false;
-            state.restart_spectrum();
-            return state.open_eq();
-        }
-        Message::EqView(x, y) => state.eq_set_view((x, y)),
-        Message::EqResetView => state.eq_reset_view(),
-        Message::EqBandGain(value) => {
-            state.edit_selected_band(|band| band.gain_db = value.clamp(-24.0, 24.0));
-        }
-        Message::EqBandFreq(log) => {
-            state.edit_selected_band(|band| band.freq = freq_from_log(log));
-        }
-        Message::EqBandQ(log) => {
-            state.edit_selected_band(|band| band.q = q_from_log(log));
-        }
-        Message::EqCurvePress(hit, freq, gain) => state.curve_press(hit, freq, gain),
-        Message::EqCurveDrag(freq, gain) => state.move_selected_band(freq, gain),
-        Message::EqWheelQ(index, steps) => state.nudge_eq_q(index, steps),
-        Message::EqWheelGain(index, steps) => state.nudge_eq_gain(index, steps),
+        Message::Eq(message) => return state.update_eq(message),
         Message::ShiftHeld(held) => state.shift_held = held,
-        Message::EqNudgeKey(key) => {
-            if state.view == View::Eq && !state.eq_editor.text_focused {
-                state.nudge_selected_eq(key);
-            }
-        }
-        Message::EqNudgeRelease => state.end_nudge(),
-        Message::EqPointerPressed => {
-            if state.view == View::Eq {
-                use super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
-                return iced::widget::operation::is_focused(PRESET_NAME_INPUT).then(|name| {
-                    iced::widget::operation::is_focused(IMPORT_PATH_INPUT)
-                        .map(move |import| Message::EqFocusChecked(name, import))
-                });
-            }
-        }
-        Message::EqFocusChecked(name, import) => state.eq_editor.text_focused = name || import,
-        Message::EqCancelPress => state.cancel_curve_press(),
-        Message::EqBandCommit => state.commit_eq(),
-        Message::EqToggleBand(index) => state.toggle_eq_band(index),
-        Message::EqKind(kind) => state.set_eq_kind(kind),
-        Message::EqToggleDynamic => state.toggle_eq_dynamic(),
-        Message::EqDynamicMode(mode) => state.set_eq_dynamic_mode(mode),
-        Message::EqDynamicThreshold(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.threshold_db = value.clamp(-60.0, 0.0);
-            });
-        }
-        Message::EqDynamicRatio(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.ratio = value.clamp(1.0, 20.0);
-            });
-        }
-        Message::EqDynamicAttack(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.attack_ms = value.clamp(0.5, 200.0);
-            });
-        }
-        Message::EqDynamicRelease(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.release_ms = value.clamp(5.0, 2_000.0);
-            });
-        }
-        Message::EqDynamicRange(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.range_db = value.clamp(0.0, 24.0);
-            });
-        }
-        Message::EqDynamicDetectAuto(auto) => state.set_eq_dynamic_detect_auto(auto),
-        Message::EqDynamicDetectQ(value) => {
-            state.edit_selected_dynamic(|dynamic| {
-                dynamic.detect_q = Some(value.clamp(0.5, 4.0));
-            });
-        }
-        Message::EqSolo(index) => state.toggle_eq_solo(index),
-        Message::EqAddBand => state.add_eq_band(),
-        Message::EqRemoveBand => state.remove_eq_band(),
-        Message::EqPresetNameChanged(name) => state.set_eq_preset_name(name),
-        Message::EqSavePreset => state.save_eq_preset(false),
-        Message::EqRenamePreset => state.save_eq_preset(true),
-        Message::EqDeletePreset => state.delete_eq_preset(),
-        Message::EqImportPathChanged(path) => state.set_eq_import_path(path),
-        Message::EqImport => state.import_eq(),
-        Message::EqCopyToB => state.copy_eq_to_b(),
-        Message::EqToggleAB => state.toggle_eq_ab(),
-        Message::EqUndo => state.eq_undo(),
-        Message::EqRedo => state.eq_redo(),
-        Message::EqPreviewTick => state.preview_eq(),
-        Message::EqToggleSpectrum => state.toggle_spectrum(),
-        Message::EqSpectrumLoaded(result) => state.apply_spectrum(result),
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,

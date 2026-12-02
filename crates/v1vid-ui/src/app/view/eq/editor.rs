@@ -6,6 +6,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::eq::{DynamicMode, EqBand, FilterKind};
 
+use super::super::super::EqMessage;
 use super::format::format_freq;
 use super::*;
 use crate::typography;
@@ -57,11 +58,11 @@ pub(super) fn selected_band_editor<'a>(
             .size(app.px(typography::TITLE))
             .color(text_color),
         button(text(if band.enabled { "旁路" } else { "启用" }).size(style.label))
-            .on_press(Message::EqToggleBand(index))
+            .on_press(Message::Eq(EqMessage::ToggleBand(index)))
             .padding(5)
             .style(crate::glass::glass(accent, muted, 5.0)),
         button(text(if solo { "取消 SOLO" } else { "SOLO" }).size(style.label))
-            .on_press(Message::EqSolo(index))
+            .on_press(Message::Eq(EqMessage::Solo(index)))
             .padding(5)
             .style(crate::glass::glass_selected(accent, muted, 5.0, solo)),
         text(if band.enabled {
@@ -97,7 +98,7 @@ pub(super) fn selected_band_editor<'a>(
             .max(MIN_FREQ)
             .log10()
             .clamp(MIN_FREQ.log10(), MAX_FREQ.log10()),
-        Message::EqBandFreq,
+        |value| Message::Eq(EqMessage::BandFreq(value)),
         0.002,
         format_freq(band.freq),
         &style,
@@ -107,7 +108,7 @@ pub(super) fn selected_band_editor<'a>(
             "增益",
             -24.0..=24.0,
             band.gain_db.clamp(-24.0, 24.0),
-            Message::EqBandGain,
+            |value| Message::Eq(EqMessage::BandGain(value)),
             0.1,
             format!("{:+.1} dB", band.gain_db),
             &style,
@@ -117,7 +118,7 @@ pub(super) fn selected_band_editor<'a>(
         "Q",
         -1.0..=1.0,
         band.q.max(0.1).log10().clamp(-1.0, 1.0),
-        Message::EqBandQ,
+        |value| Message::Eq(EqMessage::BandQ(value)),
         0.005,
         format!("{:.2}", band.q),
         &style,
@@ -185,7 +186,7 @@ fn kind_row<'a>(
     ] {
         kinds = kinds.push(
             button(text(kind_label(kind)).size(size))
-                .on_press(Message::EqKind(kind))
+                .on_press(Message::Eq(EqMessage::Kind(kind)))
                 .padding([3, 6])
                 .style(crate::glass::glass_selected(
                     accent,
@@ -215,7 +216,7 @@ fn dynamic_editor<'a>(
                 .width(Length::Fixed(42.0))
                 .color(muted),
             button(text("添加动态").size(size))
-                .on_press(Message::EqToggleDynamic)
+                .on_press(Message::Eq(EqMessage::ToggleDynamic))
                 .padding(5)
                 .style(crate::glass::glass(accent, muted, 5.0)),
             text("cut/boost，阈值按频段 RMS dBFS")
@@ -242,7 +243,7 @@ fn dynamic_editor<'a>(
         choice(
             "Cut",
             dynamic.mode == DynamicMode::Cut,
-            Message::EqDynamicMode(DynamicMode::Cut),
+            Message::Eq(EqMessage::DynamicMode(DynamicMode::Cut)),
             accent,
             muted,
             size,
@@ -250,7 +251,7 @@ fn dynamic_editor<'a>(
         choice(
             "Boost",
             dynamic.mode == DynamicMode::Boost,
-            Message::EqDynamicMode(DynamicMode::Boost),
+            Message::Eq(EqMessage::DynamicMode(DynamicMode::Boost)),
             accent,
             muted,
             size,
@@ -260,7 +261,7 @@ fn dynamic_editor<'a>(
     .align_y(Alignment::Center);
     header = header.push(
         button(text("关闭动态").size(size))
-            .on_press(Message::EqToggleDynamic)
+            .on_press(Message::Eq(EqMessage::ToggleDynamic))
             .padding(5)
             .style(crate::glass::glass(accent, muted, 5.0)),
     );
@@ -270,7 +271,7 @@ fn dynamic_editor<'a>(
         "阈值",
         -60.0..=0.0,
         dynamic.threshold_db.clamp(-60.0, 0.0),
-        Message::EqDynamicThreshold,
+        |value| Message::Eq(EqMessage::DynamicThreshold(value)),
         0.5,
         format!("{:.1} dB", dynamic.threshold_db),
         &style,
@@ -279,7 +280,7 @@ fn dynamic_editor<'a>(
         "比率",
         1.0..=20.0,
         dynamic.ratio.clamp(1.0, 20.0),
-        Message::EqDynamicRatio,
+        |value| Message::Eq(EqMessage::DynamicRatio(value)),
         0.1,
         format!("{:.1}:1", dynamic.ratio),
         &style,
@@ -288,7 +289,7 @@ fn dynamic_editor<'a>(
         "范围",
         0.0..=24.0,
         dynamic.range_db.clamp(0.0, 24.0),
-        Message::EqDynamicRange,
+        |value| Message::Eq(EqMessage::DynamicRange(value)),
         0.5,
         format!("{:.1} dB", dynamic.range_db),
         &style,
@@ -297,7 +298,7 @@ fn dynamic_editor<'a>(
         "攻击",
         0.5..=200.0,
         dynamic.attack_ms.clamp(0.5, 200.0),
-        Message::EqDynamicAttack,
+        |value| Message::Eq(EqMessage::DynamicAttack(value)),
         0.5,
         format!("{:.1} ms", dynamic.attack_ms),
         &style,
@@ -306,7 +307,7 @@ fn dynamic_editor<'a>(
         "释放",
         5.0..=2_000.0,
         dynamic.release_ms.clamp(5.0, 2_000.0),
-        Message::EqDynamicRelease,
+        |value| Message::Eq(EqMessage::DynamicRelease(value)),
         5.0,
         format!("{:.0} ms", dynamic.release_ms),
         &style,
@@ -320,7 +321,7 @@ fn dynamic_editor<'a>(
         choice(
             "自动",
             dynamic.detect_q.is_none(),
-            Message::EqDynamicDetectAuto(true),
+            Message::Eq(EqMessage::DynamicDetectAuto(true)),
             accent,
             muted,
             size,
@@ -328,7 +329,7 @@ fn dynamic_editor<'a>(
         choice(
             "手动",
             dynamic.detect_q.is_some(),
-            Message::EqDynamicDetectAuto(false),
+            Message::Eq(EqMessage::DynamicDetectAuto(false)),
             accent,
             muted,
             size,
@@ -343,7 +344,7 @@ fn dynamic_editor<'a>(
             "Q",
             0.5..=4.0,
             q.clamp(0.5, 4.0),
-            Message::EqDynamicDetectQ,
+            |value| Message::Eq(EqMessage::DynamicDetectQ(value)),
             0.01,
             format!("{q:.2}"),
             &style,
@@ -374,7 +375,7 @@ fn slider_row<'a>(
             .width(Length::Fixed(42.0))
             .color(style.muted),
         slider(range, value, message)
-            .on_release(Message::EqBandCommit)
+            .on_release(Message::Eq(EqMessage::BandCommit))
             .step(step)
             .width(Length::Fill),
         text(display)
@@ -445,13 +446,13 @@ pub(super) fn band_row<'a>(
             .size(size)
             .color(if band.enabled { accent } else { muted }),
     )
-    .on_press(Message::EqToggleBand(index))
+    .on_press(Message::Eq(EqMessage::ToggleBand(index)))
     .width(Length::Fixed(38.0))
     .padding([3, 4])
     .style(crate::glass::glass(accent, muted, 5.0));
 
     let select = button(cells)
-        .on_press(Message::EqSelectBand(index))
+        .on_press(Message::Eq(EqMessage::SelectBand(index)))
         .width(Length::Fill)
         .padding([4, 6])
         .style(crate::glass::glass_selected(accent, muted, 5.0, selected));

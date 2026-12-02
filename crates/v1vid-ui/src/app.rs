@@ -27,7 +27,7 @@ mod view;
 
 pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
-pub(crate) use message::Message;
+pub(crate) use message::{EqMessage, Message};
 pub(crate) use prefs::{
     MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll, load_text_scale,
     save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,

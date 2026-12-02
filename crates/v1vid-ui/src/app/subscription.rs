@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use iced::Subscription;
 
-use super::{App, Message};
+use super::{App, EqMessage, Message};
 
 pub(super) fn subscription(state: &App) -> Subscription<Message> {
     let mut subscriptions = vec![
@@ -22,8 +22,10 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     // 60 ms while the draft is dirty. The tick clears the flag, so the
     // subscription stops as soon as the drag pauses.
     if state.eq_editor.preview_pending {
-        subscriptions
-            .push(iced::time::every(Duration::from_millis(60)).map(|_| Message::EqPreviewTick));
+        subscriptions.push(
+            iced::time::every(Duration::from_millis(60))
+                .map(|_| Message::Eq(EqMessage::PreviewTick)),
+        );
     }
 
     // Modifier changes and keys are not part of canvas events, so the curve
@@ -39,11 +41,13 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
                 key: iced::keyboard::Key::Named(named),
                 ..
             }) if status == iced::event::Status::Ignored => match named {
-                iced::keyboard::key::Named::Escape => Some(Message::EqCancelPress),
+                iced::keyboard::key::Named::Escape => Some(Message::Eq(EqMessage::CancelPress)),
                 iced::keyboard::key::Named::ArrowLeft
                 | iced::keyboard::key::Named::ArrowRight
                 | iced::keyboard::key::Named::ArrowUp
-                | iced::keyboard::key::Named::ArrowDown => Some(Message::EqNudgeKey(named)),
+                | iced::keyboard::key::Named::ArrowDown => {
+                    Some(Message::Eq(EqMessage::NudgeKey(named)))
+                }
                 _ => None,
             },
             iced::Event::Keyboard(iced::keyboard::Event::KeyReleased {
@@ -55,9 +59,9 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
                         | iced::keyboard::key::Named::ArrowDown,
                     ),
                 ..
-            }) => Some(Message::EqNudgeRelease),
+            }) => Some(Message::Eq(EqMessage::NudgeRelease)),
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
-                Some(Message::EqPointerPressed)
+                Some(Message::Eq(EqMessage::PointerPressed))
             }
             _ => None,
         },

@@ -5,7 +5,7 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::spectrum::{self, Spectrum, SpectrumResponse, SpectrumStatus};
 
-use super::super::super::{App, Message};
+use super::super::super::{App, EqMessage, Message};
 use crate::background;
 
 impl App {
@@ -44,7 +44,7 @@ impl App {
         self.eq_editor.spectrum_requested_for = Some(key);
         background::task(
             || api::player_spectrum().map_err(|error| error.to_string()),
-            Message::EqSpectrumLoaded,
+            |result| Message::Eq(EqMessage::SpectrumLoaded(result)),
         )
     }
 
