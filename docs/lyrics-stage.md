@@ -4,10 +4,11 @@
 - 范围：`crates/v1vid-core`（歌词分词与时序）、`crates/v1vid-ui`（新页面、场景运行时）
 - 目的：给歌词提供一套声明式、可调参的演出系统，写法接近前端动画 DSL
 - 原则：不碰音频路径；不加依赖；每个里程碑可单独回退；先测量再优化
+- 状态：M1–M5 已实现；v1 实际生效范围见第 6.3 节，以代码为准。
 
 ## 0. 结论
 
-做一套**场景 DSL**，不做通用 UI DSL。场景只有三类节点、两类动画、一个绑定枚举，
+做一套**场景 DSL**，不做通用 UI DSL。场景 schema 有三类节点、两类动画、一个绑定枚举（v1 实际只绘制 `tokens`，见 6.3），
 渲染在新增的 `View::Stage` 页面上。分词与时序推导放在 core，弹簧、补间与布局放在
 UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 JSON（复用现有
 `serde_json`），Rust 类型就是 schema，后续编辑器只做序列化与写回。
@@ -39,10 +40,12 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 新增 `View::Stage` 页面，和 `View::Eq` 同级：
 
 - `prefs::view_key` / `view_from_key` 增加 `"stage"`，`ui.json.view` 能记住。
-- 工具栏加一个 tab；窄窗口下与 `View::Eq` 一样可隐藏。
-- 页面自身只持有 `StageState`，渲染入口是
-  `stage::view(&StageState, &StageInput) -> Element<Message>`。
-- `StageInput` 只包含 `{ doc, position_ms, size, accent, frost, playing }`。
+- 主标签行加一个「演出」tab，始终显示。「均衡」在窗口宽度 980 px 以下隐藏，「演出」没有这个处理；
+  窄窗口会不会挤掉状态文字仍需实测（见第 13 节）。
+- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装两个 canvas（背景层、
+  歌词层），从 `App` 取出数据后作为参数传给 `stage` 模块的程序（`BackdropProgram`、`StageProgram`）。
+- `stage` 模块不依赖 `App`，只依赖 `v1vid_core::lyrics` 与 iced 类型。没有单独的 `StageInput` 结构，
+  参数直接传入。
 
 不新起进程。现有 `lyrics` 进程有两种 surface：默认 `LyricsLayer::Overlay`，是屏幕底部
 的条带（`fill_width(220)`）；设为 `background` 时才是全屏 `Layer::Background`。全屏演出
@@ -64,11 +67,13 @@ LRC：只有行时间，没有词时间。
 - **时序**：行内按显示宽度加权均分。CJK 每字符记 2，拉丁每字符记 1；每 token 有最小
   停留（60 ms），行时长够时先给下限、余量按权重分配，不够时按比例分配；结果单调递增、
   首尾相接，总和等于行时长。
-- **API**：`LyricLine::tokens() -> Vec<LyricToken>`，`LyricToken { start_ms, end_ms, text }`。
+- **API**：`LyricLine::tokens() -> Vec<LyricToken>`，`LyricToken { start_ms, end_ms, text, space_before }`。
+  `space_before` 表示原文在该 token 之前有空白，渲染只在这里加空格（见第 15 节）。第一个 token 恒为 false。
   零长度的行仍返回 token（时长为 0），保证文字可见。
-- **优先级**：增强 LRC 的词按原文使用，不再二次切分。解析器只会留下首个 `<` 之前的
+- **优先级**：增强 LRC 的词不再二次切分；词文本去掉首尾空白，空白转为下一个 token 的 `space_before`。解析器只会留下首个 `<` 之前的
   文本没有时间戳，这段从行首派生到第一个词；其余文本都在某个词的区间内。
-- **行尾**：`end_ms` 为 `None` 的最后一行用 `start + 4s` 兜底，再钳到曲目时长。
+- **行尾**：`end_ms` 为 `None` 的最后一行用 `start + 4s` 兜底。**未实现**钳到曲目时长：分词不接收
+  曲目时长，兜底时间可能超出曲目末尾，只是最后一行的扫色结束得晚一些。
 
 不引入词典分词：卡拉 OK 扫色按字是标准做法；中文按词切分反而会让节奏忽快忽慢，
 并且引入一个几十 MB 的词典依赖。
@@ -78,13 +83,14 @@ LRC：只有行时间，没有词时间。
 `LyricDoc` 变化时构建一次：
 
 ```text
-TokenSpan  { start_ms, end_ms, text, index }   // LyricToken + 索引
-LineTimeline { start_ms, end_ms, spans: Vec<TokenSpan>, translation: Option<String> }
+LineTimeline { start_ms, end_ms, tokens: Vec<LyricToken> }
 ```
 
-- 当前行：沿用 `line_at` 的 `partition_point`。
-- 当前 token：优先用单调游标（正常播放只前进）；检测到 seek（位置大幅回退）时退回
-  二分查找并 `snap()` 动画状态。
+实际结构如上：没有单独的 `TokenSpan` 和 `index`，`LineTimeline` 也没有翻译字段（解析器不产生翻译，见第 13 节）。
+
+- 当前行：`partition_point`（二分）。
+- 当前 token：同样每帧二分。**没有单调游标**：每帧一次二分的成本可以忽略，也省去了 seek 检测。
+  检测到跳变（位置回退或前跳超过 `SEEK_JUMP_MS`）时，`StageState` 把动画器直接落到目标值（见第 5 节）。
 - 每帧产出只读快照：`line_index`、`line_progress`、`token_index`、
   `token_progress`、`since_line_ms`、`camera_dy`。绘制代码不反过来查文档。
 - `camera_dy` 是舞台相机位移，由行切换和 `Scene.line_advance` 算一次，所有层
@@ -172,13 +178,18 @@ pub enum Bind {
 }
 ```
 
-以下类型在 M5 前补全：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
+以下类型已实现（字段见 `stage/scene.rs`）：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
 `Motion::Spring` 的 `mass` 缺省为 1，`from` 缺省为静止位置 `Property { dy: 0, opacity: 1 }`。
+JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"line_tokens"`），`Token` 写作
+`{"token": {"index": 3}}`；`Background::Color` 的字段是 `rgba: [f32; 4]`。
 
 场景文件由 `ui.json` 的 `stage_scene` 指定，相对路径相对数据目录。示例结构如下，
 完整默认值见 `Scene::default()`。
 
 ### 6.2 示例（JSON，仅示意结构）
+
+> 示例中的 `text` 节点在 v1 不绘制，`tokens` 节点的 `font.color` 与 `bind` 不生效，层 1 的 `parallax`
+> 没有效果。每个字段是否生效见 6.3 的表。
 
 ```json
 {
@@ -217,9 +228,34 @@ pub enum Bind {
 - 层与层之间只做 alpha 覆盖，不做混合模式，也不让一层采样另一层。`Effect` 内部的 `blend` 不是层间混合。
 - `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Layer.parallax` 钳在 `[-2, 2]`，
   缺省 0。
-- v1 节点控制在 3 类（`Effect` 是预留的第 4 类）；新增一类必须同时给出布局、
-  命中测试和序列化。
+- schema 定义了 3 类节点（`Effect` 是预留的第 4 类）；v1 只绘制 `tokens`，见下表。新增一类必须同时给出
+  布局、命中测试和序列化。
 - 每个字段都有 serde 默认值，旧场景文件缺字段仍能加载。
+
+#### v1 实际生效范围
+
+| 字段或节点 | 状态 |
+|---|---|
+| 背景 `frost` / `cover` 的 `dim` | 生效：封面 + 压暗（压暗只作用于封面） |
+| 背景 `cover` 的 `zoom` | 不生效，`cover` 与 `frost` 的画法相同 |
+| 背景 `color` 的 `rgba` | 生效：替换窗口底色，不显示封面 |
+| 背景与窗口底色 | 没有封面（或封面关闭）时用窗口底色，与其他页面一致 |
+| `line_advance` | 生效 |
+| 层 0 的 `parallax` | 生效：背景层位移 = 相机 × `parallax` |
+| 层 1–3 的 `parallax` | 不生效：这些层不绘制 |
+| 歌词层位移 | 固定 = 相机 × 1.0，不读任何 `parallax` |
+| `tokens` 的 `anchor`、`layout`、`style` | 生效 |
+| `tokens` 的 `font.size`、`font.weight` | 生效 |
+| `tokens` 的 `font.color` | 不生效：颜色来自 accent / muted 与 `style` |
+| `tokens` 的 `bind` | 不读，固定为当前行的 token |
+| `tokens` 的 `enter`、`rise` | 生效 |
+| `tokens` 的 `exit` | 不生效：单行阶段不绘制出场 |
+| 多个 `tokens` 元素 | 只用第一个，不看它在哪一层 |
+| `text` 节点（全部字段） | 不绘制 |
+| `image` 节点（全部字段） | 不绘制 |
+| 非 `tokens` 的其他元素 | 不绘制 |
+
+加载时不报错：合法但不生效的字段会被静默忽略。这是已知的缺口，见第 11 节执行记录。
 
 ### 6.4 预留：Effect 节点（v2）
 
@@ -264,33 +300,34 @@ pub struct EffectElement {
 
 `view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。`Stack::draw` 对第 2 个及以后的子元素调用 `with_layer`，第一个直接绘制。舞台固定四层：
 
-| 层 | 内容 | 实现 | 默认 `parallax` 与动画 |
+| 层 | 内容 | v1 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
-| 0 背景 | 模糊封面（或纯色） | canvas（`BackdropProgram`） | 0.15，极慢位移、压暗 |
-| 1 氛围 | 渐变、光晕、粒子 | canvas | 0.35，慢速漂移 |
-| 2 歌词 | 行文字 + token | canvas | 1.0，弹簧位移 + 扫色 |
-| 3 前景 | 暗角、进度、翻译行 | canvas | 0，淡入淡出 |
+| 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `parallax` | 0.15，极慢位移、压暗 |
+| 1 氛围 | 渐变、光晕、粒子 | 未实现，不绘制 | 0.35（默认值保留，无效果） |
+| 2 歌词 | 行文字 + token | 已实现（`StageProgram`），位移固定 = 相机 × 1.0 | 1.0，弹簧位移 + 扫色 |
+| 3 前景 | 暗角、进度、翻译行 | 未实现，不绘制 | 0（默认值保留，无效果） |
 
-- 差速写进场景：`Scene.line_advance` 给出每行推进的像素，`Layer.parallax` 是各层
-  比例。默认场景取 背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0。舞台每帧只算一次
-  `camera_dy`，各层乘自己的系数；每层再各自用弹簧平滑，稳态比例等于 `parallax`。
-  这样层与层仍然互不读取对方的绘制结果，只是共享一个标量。
+- 差速写进场景：`Scene.line_advance` 给出每行推进的像素。舞台每帧算一次相机位移（相机本身是弹簧），
+  背景层的位移为相机 × 该层 `parallax`。**层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不
+  读取对方的绘制结果。默认场景的比例是 背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0；v1 里只有背景层的 0.15 真正生效
+  （歌词层固定为 1.0，氛围与前景层不绘制）。
 - 层数控制在 4 以内。`Stack` 的每个后续元素都单独绘制一层，层数直接换成绘制开销；
   没有元素的层直接跳过，所以 M3 的实际合成只有「模糊封面 + 歌词」两层。
 - 背景用 `ArtResult.frost`（`art.rs` 已经在工作线程准备好 96 px 模糊封面），
-  没有封面时退回纯色。
+  没有封面或封面关闭时退回窗口底色，与其他页面一致。
 - 同一层内先图形后文字；不要依赖二者的交错顺序。
 - 剔除：不能依赖后端裁剪（tiny-skia 不裁剪文字），离屏 token 必须在布局阶段跳过；每层只处理视口上下各一屏。
 - 颜色：`palette` 的 accent 作为默认高亮；`style` 里可以按 token 进度混合。
-- 行布局：逐 token 用 `Paragraph::min_width()` 测量（见 7.1 第 4 条），按 `max_width` 换行，每行居中。测量结果缓存在
-  canvas `State` 里，键是 `(text, size, font, weight)`，文档或字体变化时清空。
+- 行布局：逐 token 用 `Paragraph::min_width()` 测量（见 7.1 第 4 条），按 `max_width` 换行，每行居中。测量结果按行缓存在
+  canvas `State` 里：键是行的时间范围、token 数、字号、字体（含字重）、可用宽度、换行宽度和空格宽度，
+  任一变化即重算。
 
 ### 7.3 合成规则
 
 - 合成是画家算法：按层顺序覆盖，只有 alpha 混合，没有 `multiply` / `screen` 等模式。
 - 层与层之间不能互相采样。需要"文字发光"时，只能在歌词层里再画一遍更大、更淡的
   文字，而不能把歌词层当成纹理再处理。
-- 每层都是自洽的：只读 `StageInput` 和本层弹簧，不依赖其他层的绘制结果。
+- 每层都是自洽的：只读调用方传入的参数和本层数据，不依赖其他层的绘制结果。
 
 ### 7.4 文字代价
 
@@ -371,7 +408,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配与工具栏入口 |
 | `crates/v1vid-ui/src/app/services/stage.rs` | 切页、重载场景、seek 后同步 |
 
-设计约束：`stage` 模块不引用 `App`，只接收 `StageInput` 传入的数据，并依赖 `v1vid_core::lyrics` 与 iced 类型。
+设计约束：`stage` 模块不引用 `App`，只接收调用方传入的参数，并依赖 `v1vid_core::lyrics` 与 iced 类型。
 这样 `App` 与 `lyrics` 进程都能使用它。该约束在 M3 落地时用模块可见性检查。
 
 ## 11. 里程碑
@@ -400,10 +437,11 @@ if state.view == View::Stage
 
 - 行入场（从下方淡入）、相机滚动、当前 token 纵向抬升（无缩放）。
 - 出场动画已定义但单行阶段不绘制，等多行布局。
-- 按 `Scene.line_advance` 与 `Layer.parallax` 差速位移；`parallax = 0` 的层在切行时
-  位移必须为 0（用断言验证，不靠截图）。
+- 按 `Scene.line_advance` 差速位移：背景层按 `Layer.parallax`，歌词层固定 1.0。
+  **未完成**：原定的「`parallax = 0` 的层切行位移为 0」断言没有写；v1 不绘制其他层，断言没有对象（见 6.3）。
 - 暂停冻结、seek 归零并落到目标值。
-- 帧订阅在全部层静止后停止（用状态断言，不靠截图）。
+- 帧订阅：播放中且舞台可见时订阅，与第 8 节一致。原定的「全部层静止后停止」已废弃：扫色随位置移动，
+  静止时仍需重绘。
 
 ### M5 场景文件
 
@@ -416,6 +454,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
+当前（2026-12-02）：core 199 通过 + 2 ignored；UI 112 通过；无头集成测试 1。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -443,7 +482,7 @@ M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显�
 | 四层合成开销 | 帧时间超预算 | 层数上限 4；先合并氛围层；M3 实测后定 |
 | 每帧 token 布局 | 帧时间超预算 | 只在换行/字号变化时重排；缓冲复用 |
 | 场景文件兼容性 | 旧文件失效 | 所有字段有默认值；未知字段报错；回退默认场景 |
-| 长句按宽度均分 | 慢歌显得拖沓 | M1 先按标点加停顿权重，实测后再调 |
+| 长句按宽度均分 | 慢歌显得拖沓 | 标点停顿权重**未实现**，目前只按显示宽度均分；实测后再调 |
 | 全屏 60 fps 占用 | 影响整机响应 | 帧订阅可停；不做常驻动画 |
 
 ## 13. 开放问题
@@ -484,7 +523,7 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
 ## 15. 决策记录
 
 - **场景 DSL，而非通用 UI DSL**：`Element<'a, Message>` 绑定单一消息类型，widget
-  不可序列化；通用布局 DSL 会退化成第二套 UI 框架。v1 场景只需要三类节点。
+  不可序列化；通用布局 DSL 会退化成第二套 UI 框架。schema 定义三类节点，v1 只绘制 `tokens`（见 6.3）。
 - **整页分层合成**：背景、氛围、歌词、前景各占一层，动画参数独立，层间不采样。
   这既是 iced 文字绘制顺序的要求，也是背景与歌词需要不同节奏的要求。
 - **差速比例在场景里**：`Scene.line_advance` 与 `Layer.parallax` 都是场景字段，
