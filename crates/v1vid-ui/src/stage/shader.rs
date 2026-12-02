@@ -172,6 +172,7 @@ pub fn load(source: &Path) -> Result<BackgroundShader, String> {
 
 /// Wraps a Shadertoy source and transpiles it to WGSL.
 pub fn compile(source: &str) -> Result<String, String> {
+    let source = sanitize_source(source);
     let wrapped = format!("{HEADER}{source}{FOOTER}");
 
     let mut frontend = naga::front::glsl::Frontend::default();
@@ -197,6 +198,20 @@ pub fn compile(source: &str) -> Result<String, String> {
             .map_err(|error| format!("WGSL: {error:?}"))?;
 
     Ok(format!("{VERTEX_WGSL}\n{fragment}"))
+}
+
+/// Drops directives that only make sense in a standalone GLSL file. Shadertoy
+/// sources have no `#version`, but files copied from elsewhere often do, and a
+/// second one cannot follow ours. `precision` lines are GLSL ES only.
+fn sanitize_source(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("#version") && !trimmed.starts_with("precision ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A compiled background shader, ready to be used as an iced shader program.
