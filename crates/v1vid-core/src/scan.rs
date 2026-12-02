@@ -23,6 +23,10 @@ mod cover;
 
 use cover::{cover_extension, embedded_cover, magic_extension, save_cover, sidecar_cover};
 
+/// Tracks per write transaction. Large enough to amortize the commit, small
+/// enough that the database lock is not held long while the daemon serves IPC.
+const SCAN_BATCH: usize = 256;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanReport {
     pub scanned: u64,
@@ -230,6 +234,7 @@ pub fn scan_roots(
     }
 
     // Audio files that no sheet claims.
+    let mut batch: Vec<Track> = Vec::with_capacity(SCAN_BATCH);
     for (_, audio, _) in &trees {
         for path in audio {
             if covered.contains(&identity(path)) {
@@ -239,30 +244,26 @@ pub fn scan_roots(
             report.scanned += 1;
 
             match read_track(path) {
-                Some(track) => match db.upsert_track(&track) {
-                    Ok(_) => report.indexed += 1,
-                    Err(error) => {
-                        report.errors += 1;
-                        tracing::warn!("index {}: {error}", path.display());
-                    }
-                },
+                Some(track) => batch.push(track),
                 None => report.errors += 1,
             }
 
+            if batch.len() >= SCAN_BATCH {
+                flush_batch(db, &mut batch, &mut report);
+            }
             progress(&report);
         }
     }
+    flush_batch(db, &mut batch, &mut report);
 
     for track in &spans {
-        match db.upsert_track(track) {
-            Ok(_) => report.indexed += 1,
-            Err(error) => {
-                report.errors += 1;
-                tracing::warn!("index {}: {error}", track.path);
-            }
+        batch.push(track.clone());
+        if batch.len() >= SCAN_BATCH {
+            flush_batch(db, &mut batch, &mut report);
         }
         progress(&report);
     }
+    flush_batch(db, &mut batch, &mut report);
 
     for (root, _, _) in &trees {
         report.removed += remove_missing(root, db, &covered)?;
@@ -365,6 +366,28 @@ fn is_dsd(path: &Path) -> bool {
 /// path. Database rows still keep the path the walk produced.
 fn identity(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Writes one batch and folds the outcome into the report. Failures stay
+/// per-track so a single bad row does not hide the rest.
+fn flush_batch(db: &Db, batch: &mut Vec<Track>, report: &mut ScanReport) {
+    if batch.is_empty() {
+        return;
+    }
+    match db.upsert_tracks(batch) {
+        Ok(failures) => {
+            report.indexed += (batch.len() - failures.len()) as u64;
+            for (index, error) in failures {
+                report.errors += 1;
+                tracing::warn!("index {}: {error}", batch[index].path);
+            }
+        }
+        Err(error) => {
+            report.errors += batch.len() as u64;
+            tracing::warn!("index batch: {error}");
+        }
+    }
+    batch.clear();
 }
 
 fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u64> {

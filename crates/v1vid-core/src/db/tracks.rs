@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::Track;
 
 use super::{Db, row_to_track};
@@ -45,40 +45,61 @@ ON CONFLICT(path) DO UPDATE SET
 RETURNING id
 "#;
 
+/// One upsert on a connection or an open transaction.
+fn upsert_row(conn: &rusqlite::Connection, track: &Track) -> Result<i64> {
+    let id = conn.query_row(
+        UPSERT,
+        params![
+            track.path,
+            track.title,
+            track.artist,
+            track.album,
+            track.album_artist,
+            track.track_no,
+            track.disc_no,
+            track.year,
+            track.genre,
+            track.duration_ms as i64,
+            track.bitrate,
+            track.sample_rate,
+            track.channels,
+            track.codec,
+            track.cover_path.as_deref(),
+            track.size as i64,
+            track.mtime,
+            track.replaygain_track_gain,
+            track.replaygain_track_peak,
+            track.replaygain_album_gain,
+            track.replaygain_album_peak,
+            track.media_path.as_deref(),
+            track.cue_start_ms.map(|value| value as i64),
+            track.cue_end_ms.map(|value| value as i64),
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(id)
+}
+
 impl Db {
     pub fn upsert_track(&self, track: &Track) -> Result<i64> {
         let conn = self.lock()?;
-        let id = conn.query_row(
-            UPSERT,
-            params![
-                track.path,
-                track.title,
-                track.artist,
-                track.album,
-                track.album_artist,
-                track.track_no,
-                track.disc_no,
-                track.year,
-                track.genre,
-                track.duration_ms as i64,
-                track.bitrate,
-                track.sample_rate,
-                track.channels,
-                track.codec,
-                track.cover_path.as_deref(),
-                track.size as i64,
-                track.mtime,
-                track.replaygain_track_gain,
-                track.replaygain_track_peak,
-                track.replaygain_album_gain,
-                track.replaygain_album_peak,
-                track.media_path.as_deref(),
-                track.cue_start_ms.map(|value| value as i64),
-                track.cue_end_ms.map(|value| value as i64),
-            ],
-            |row| row.get(0),
-        )?;
-        Ok(id)
+        upsert_row(&conn, track)
+    }
+
+    /// Writes several tracks in one transaction and returns the tracks that
+    /// failed with their error. A scan pays one commit per batch instead of one
+    /// per file, while the scanner keeps its per-file error reporting.
+    pub fn upsert_tracks(&self, tracks: &[Track]) -> Result<Vec<(usize, Error)>> {
+        let conn = self.lock()?;
+        let transaction = conn.unchecked_transaction()?;
+        let mut failures = Vec::new();
+        for (index, track) in tracks.iter().enumerate() {
+            if let Err(error) = upsert_row(&transaction, track) {
+                failures.push((index, error));
+            }
+        }
+        transaction.commit()?;
+        Ok(failures)
     }
 
     pub fn list_tracks(&self) -> Result<Vec<Track>> {

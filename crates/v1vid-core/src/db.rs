@@ -127,6 +127,24 @@ mod tests {
     }
 
     #[test]
+    fn batch_upsert_writes_every_track_in_one_go() {
+        let (db, path) = open_temp("batch-upsert");
+        let tracks: Vec<Track> = (0..300)
+            .map(|index| sample_track(&format!("/music/{index}.flac")))
+            .collect();
+
+        let failures = db.upsert_tracks(&tracks).unwrap();
+        assert!(failures.is_empty());
+        assert_eq!(db.list_tracks().unwrap().len(), 300);
+
+        // A second batch updates the same rows instead of duplicating them.
+        let failures = db.upsert_tracks(&tracks).unwrap();
+        assert!(failures.is_empty());
+        assert_eq!(db.list_tracks().unwrap().len(), 300);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn a_song_appears_once_per_playlist() {
         let (db, file) = open_temp("dedupe");
         db.upsert_track(&sample_track("/music/a.flac")).unwrap();
