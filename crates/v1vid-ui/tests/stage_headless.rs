@@ -399,6 +399,66 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn texture_lod_through_a_sampler_parameter_samples() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    // The shape Shadertoy code uses: a helper takes the channel as a
+    // sampler2D and samples it at an explicit level. That goes through the
+    // sampler-parameter specialisation before naga sees it.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+vec4 fetch(sampler2D tex, vec2 uv, float lod) {
+    return textureLod(tex, uv, lod);
+}
+void mainImage(out vec4 o, vec2 F) {
+    o = fetch(iChannel1, F / 256.0, 0.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let mut channels = empty_channels();
+    channels[1] = ChannelSpec {
+        key: ChannelKey::Noise,
+        repeat: true,
+        linear: false,
+    };
+    let program = BackgroundShader::new(wgsl).with_channels(channels);
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join("shader-texture-lod.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("shader-texture-lod"))
+        })
+        .expect("iced_test writes the snapshot");
+    let image = image::open(written).unwrap().to_rgba8();
+    let total: u64 = image
+        .pixels()
+        .map(|pixel| u64::from(pixel.0[0]) + u64::from(pixel.0[1]) + u64::from(pixel.0[2]))
+        .sum();
+    let mean = total / (image.width() as u64 * image.height() as u64 * 3);
+
+    assert!(
+        mean > 40,
+        "textureLod should sample the noise channel, mean {mean}"
+    );
+}
+
+#[test]
 fn a_buffer_pass_feeds_the_image() {
     use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
 
