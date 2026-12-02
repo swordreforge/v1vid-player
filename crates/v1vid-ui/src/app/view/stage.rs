@@ -12,7 +12,9 @@ use super::super::{App, Message};
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
         let scene = self.stage.scene();
-        let position = if self.stage.playing() {
+        // While a seek is being dragged the daemon has not moved yet; the
+        // preview is the only honest position.
+        let position = if self.stage.playing() && !self.seeking {
             self.stage.position_ms()
         } else {
             self.display_position() as i64
