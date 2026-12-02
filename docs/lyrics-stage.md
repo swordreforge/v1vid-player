@@ -175,6 +175,9 @@ pub enum Bind {
 以下类型在 M5 前补全：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
 `Motion::Spring` 的 `mass` 缺省为 1，`from` 缺省为静止位置 `Property { dy: 0, opacity: 1 }`。
 
+场景文件由 `ui.json` 的 `stage_scene` 指定，相对路径相对数据目录。示例结构如下，
+完整默认值见 `Scene::default()`。
+
 ### 6.2 示例（JSON，仅示意结构）
 
 ```json
@@ -403,8 +406,10 @@ if state.view == View::Stage
 
 ### M5 场景文件
 
-- `ui.json.stage_scene` 指向 JSON；加载失败记录告警并回退内置默认场景。
-- 未知字段报错，缺省字段用默认值。
+- `ui.json.stage_scene` 指向 JSON。相对路径按数据目录解析（`ui.json` 旁边），
+  绝对路径原样使用。
+- 加载失败：stderr 记录路径与 serde 错误，回退内置默认场景，并在演出页顶部显示原因。
+- 未知字段报错（`deny_unknown_fields`），缺省字段用默认值；数值在加载时 `sanitize`。
 - 场景与 `ui.json` 的读写都走现有配置路径，不新增文件位置。
 
 ### 执行记录
@@ -416,8 +421,9 @@ if state.view == View::Stage
 | M1 分词与时序 | `6e569a1`（移动）、`00fa720`（实现） | core 194 通过 |
 | M2 动画运行时 | `c4c8686` | UI 69 通过 |
 | M3 静态页面 | `0ff770c` | UI 88 通过 |
-| M4 演出动画 | `bd734df` | UI 98 通过 |
-| M5–M6 | — | 未开始 |
+| M4 演出动画 | `bd734df`、`82a480c` | UI 98 通过 |
+| M5 场景文件 | `04dfb8b` | UI 106 通过 |
+| M6 | — | 未开始（不排期） |
 
 M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
 构建后再填。空层跳过意味着当前只有两个绘制层，M4 加氛围层后要重新测。
