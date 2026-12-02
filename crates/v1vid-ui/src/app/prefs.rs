@@ -246,6 +246,31 @@ pub(crate) fn load_last_palette() -> Option<CoverPalette> {
     })
 }
 
+/// Default scale for the offscreen shader passes.
+///
+/// A full-window raymarch at the physical resolution is far too heavy for an
+/// integrated GPU; half resolution costs a quarter of the fragments and is
+/// sampled back with linear filtering. The workbench exposes the value.
+pub(crate) const DEFAULT_SHADER_SCALE: f32 = 0.5;
+/// Below this the background turns into visible blocks.
+pub(crate) const MIN_SHADER_SCALE: f32 = 0.25;
+
+pub(crate) fn load_shader_scale() -> f32 {
+    read_prefs()
+        .get("shader_scale")
+        .and_then(Value::as_f64)
+        .map(|value| value as f32)
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(MIN_SHADER_SCALE, 1.0))
+        .unwrap_or(DEFAULT_SHADER_SCALE)
+}
+
+pub(crate) fn save_shader_scale(scale: f32) {
+    let mut prefs = read_prefs();
+    prefs["shader_scale"] = json!(scale.clamp(MIN_SHADER_SCALE, 1.0));
+    write_prefs(&prefs);
+}
+
 /// Cover of the last track whose artwork was prepared.
 ///
 /// Kept beside the idle palette so a window with nothing playing still has a

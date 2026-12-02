@@ -140,6 +140,39 @@ impl App {
             );
         }
 
+        let mut scale_buttons: Vec<Element<'_, Message>> = Vec::new();
+        for (value, label) in [(0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1.0, "100%")] {
+            let selected = (self.shader_scale - value).abs() < 0.01;
+            scale_buttons.push(
+                button(
+                    text(label)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
+                )
+                .on_press(Message::ShaderEdit(ShaderEditMessage::SetScale(value)))
+                .padding([3, 8])
+                .style(crate::glass::glass_selected(accent, muted, 5.0, selected))
+                .into(),
+            );
+        }
+        rows.push(
+            row![
+                text("缓冲分辨率")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                row(scale_buttons).spacing(4),
+                text("A–D 的渲染比例，Image 仍是窗口尺寸")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
         rows.push(
             text_editor(&editor.content)
                 .on_action(|action| Message::ShaderEdit(ShaderEditMessage::Action(action)))

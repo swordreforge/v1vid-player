@@ -109,6 +109,7 @@ impl App {
                 let program = program
                     .clone()
                     .with_pass_channels(image_channels, buffer_channels)
+                    .with_buffer_scale(self.shader_scale)
                     .with_clock(self.stage.clock(), self.loudness);
                 layers.push(
                     iced::widget::shader::Shader::new(program)

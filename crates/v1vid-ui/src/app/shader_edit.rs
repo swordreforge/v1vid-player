@@ -218,6 +218,11 @@ impl App {
                 self.apply_shader_edit();
                 return;
             }
+            ShaderEditMessage::SetScale(scale) => {
+                self.shader_scale = scale.clamp(crate::app::prefs::MIN_SHADER_SCALE, 1.0);
+                crate::app::prefs::save_shader_scale(self.shader_scale);
+                return;
+            }
             _ => {}
         }
 
@@ -251,9 +256,10 @@ impl App {
                 };
             }
             ShaderEditMessage::Revert => editor.revert(),
-            ShaderEditMessage::Open | ShaderEditMessage::Close | ShaderEditMessage::Apply => {
-                unreachable!()
-            }
+            ShaderEditMessage::Open
+            | ShaderEditMessage::Close
+            | ShaderEditMessage::Apply
+            | ShaderEditMessage::SetScale(_) => unreachable!(),
         }
     }
 

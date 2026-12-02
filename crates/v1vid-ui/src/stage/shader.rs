@@ -217,6 +217,10 @@ struct ShaderSpec {
     image: PassSpec,
     /// A → D; `None` skips the pass.
     buffers: [Option<PassSpec>; 4],
+    /// Offscreen passes render at this fraction of the window. They are
+    /// sampled back at full size, so a heavy raymarch can run below native
+    /// resolution without changing the image pass.
+    buffer_scale: f32,
 }
 
 /// Reads and compiles a Shadertoy-style GLSL file.
@@ -680,6 +684,7 @@ impl BackgroundShader {
                 key: image.key,
                 image,
                 buffers: [None, None, None, None],
+                buffer_scale: 1.0,
             }),
             time: 0.0,
             level: 0.0,
@@ -705,6 +710,26 @@ impl BackgroundShader {
     pub fn with_buffers(self, buffers: [Option<BufferPass>; 4]) -> Self {
         let mut spec = (*self.spec).clone();
         spec.buffers = buffers.map(|pass| pass.map(|pass| PassSpec::new(pass.wgsl, pass.channels)));
+        spec.key = combine_key(&spec);
+        Self {
+            spec: Arc::new(spec),
+            ..self
+        }
+    }
+
+    /// Sets how much of the window the offscreen passes render at.
+    ///
+    /// The image pass stays at window resolution; only A–D shrink. The value
+    /// is part of the cache key, so a change rebuilds the targets instead of
+    /// reusing textures of the wrong size.
+    pub fn with_buffer_scale(self, scale: f32) -> Self {
+        let scale = scale.clamp(0.25, 1.0);
+        if (self.spec.buffer_scale - scale).abs() < f32::EPSILON {
+            return self;
+        }
+
+        let mut spec = (*self.spec).clone();
+        spec.buffer_scale = scale;
         spec.key = combine_key(&spec);
         Self {
             spec: Arc::new(spec),
@@ -739,7 +764,7 @@ impl BackgroundShader {
 }
 
 fn combine_key(spec: &ShaderSpec) -> u64 {
-    let mut key = spec.image.key;
+    let mut key = spec.image.key ^ u64::from(spec.buffer_scale.to_bits()).rotate_left(7);
     for pass in spec.buffers.iter().flatten() {
         key = key.rotate_left(13) ^ pass.key;
     }
@@ -791,13 +816,18 @@ impl Primitive for BackgroundPrimitive {
             (bounds.height * scale).round().max(1.0) as u32,
         );
 
+        // A scene or scale change makes a new key; entries for the old one
+        // hold full-size textures and would otherwise live for the whole
+        // session.
+        pipeline.entries.retain(|key, _| *key == self.spec.key);
+
         let entry = pipeline
             .entries
             .entry(self.spec.key)
             .or_insert_with(|| Entry::new(device, pipeline.format, &self.spec));
 
-        if entry.size != size {
-            entry.resize(device, size);
+        if entry.size != size || entry.buffer_scale != self.spec.buffer_scale {
+            entry.resize(device, size, self.spec.buffer_scale);
         }
 
         let mut globals = self.globals;
@@ -849,8 +879,8 @@ impl Primitive for BackgroundPrimitive {
                             aspect: wgpu::TextureAspect::All,
                         },
                         wgpu::Extent3d {
-                            width: entry.size.0,
-                            height: entry.size.1,
+                            width: entry.buffer_size.0,
+                            height: entry.buffer_size.1,
                             depth_or_array_layers: 1,
                         },
                     );
@@ -963,7 +993,11 @@ struct BufferTarget {
 
 struct Entry {
     format: wgpu::TextureFormat,
+    /// Window size in physical pixels; the image pass draws at this size.
     size: (u32, u32),
+    /// Offscreen size after `buffer_scale`.
+    buffer_size: (u32, u32),
+    buffer_scale: f32,
     buffers: [Option<PassRuntime>; 4],
     image: PassRuntime,
     targets: [Option<BufferTarget>; 4],
@@ -978,6 +1012,15 @@ struct Entry {
     /// are this frame. The image pass always runs, because the surface it
     /// blends into is cleared every frame.
     skip_buffers: bool,
+}
+
+/// Offscreen size for a window size and scale, never zero.
+fn buffer_extent((width, height): (u32, u32), scale: f32) -> (u32, u32) {
+    let scale = scale.clamp(0.25, 1.0);
+    (
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    )
 }
 
 impl Entry {
@@ -1002,6 +1045,8 @@ impl Entry {
         let mut entry = Self {
             format,
             size: (0, 0),
+            buffer_size: (0, 0),
+            buffer_scale: spec.buffer_scale,
             buffers,
             image,
             targets: [None, None, None, None],
@@ -1010,17 +1055,25 @@ impl Entry {
             last_buffer_inputs: None,
             skip_buffers: false,
         };
-        entry.resize(device, (1, 1));
+        entry.resize(device, (1, 1), spec.buffer_scale);
         entry
     }
 
     /// Recreates the offscreen textures; bind groups are rebuilt in
     /// `prepare_passes`.
-    fn resize(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.size == size {
+    fn resize(&mut self, device: &wgpu::Device, size: (u32, u32), scale: f32) {
+        let buffer_size = buffer_extent(size, scale);
+        if self.size == size && self.buffer_size == buffer_size {
+            // Two scales can round to the same extent; remember the new one
+            // so `prepare` does not ask for this resize on every frame.
+            self.buffer_scale = scale;
             return;
         }
+
         self.size = size;
+        self.buffer_size = buffer_size;
+        self.buffer_scale = scale;
+
         for slot in 0..4 {
             if self.buffers[slot].is_none() {
                 continue;
@@ -1028,7 +1081,7 @@ impl Entry {
             let texture = buffer_texture(
                 device,
                 self.format,
-                size,
+                buffer_size,
                 wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
@@ -1038,7 +1091,7 @@ impl Entry {
                 let texture = buffer_texture(
                     device,
                     self.format,
-                    size,
+                    buffer_size,
                     wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 );
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1066,7 +1119,11 @@ impl Entry {
         globals.resolution = [self.size.0 as f32, self.size.1 as f32];
         globals.frame = globals.time * 60.0;
 
-        let buffer_size = [self.size.0 as f32, self.size.1 as f32, 1.0, 0.0];
+        // Buffers see their own size in `iResolution` and in the channel
+        // resolution of the passes that sample them; the image pass keeps the
+        // window size.
+        let buffer_resolution = [self.buffer_size.0 as f32, self.buffer_size.1 as f32];
+        let buffer_size = [buffer_resolution[0], buffer_resolution[1], 1.0, 0.0];
 
         // A redraw caused by unrelated UI (hover, the 500 ms poll) hands the
         // same clock and level to the same compiled spec. Re-running A–D would
@@ -1083,6 +1140,7 @@ impl Entry {
                     continue;
                 };
                 let mut pass_globals = *globals;
+                pass_globals.resolution = buffer_resolution;
                 runtime.prepare(
                     device,
                     queue,
@@ -1563,6 +1621,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(error.contains("doesn't match"), "{error}");
         assert!(error.contains("assigning float to int"), "{error}");
         assert!(error.contains("line 2:"), "{error}");
+    }
+
+    #[test]
+    fn buffers_shrink_with_the_scale_and_never_reach_zero() {
+        assert_eq!(buffer_extent((2880, 1620), 0.5), (1440, 810));
+        assert_eq!(buffer_extent((2880, 1620), 1.0), (2880, 1620));
+        assert_eq!(buffer_extent((3, 2), 0.25), (1, 1));
+        // Out-of-range values are clamped rather than trusted.
+        assert_eq!(buffer_extent((100, 100), 0.0), (25, 25));
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub enum ShaderEditMessage {
     Apply,
     /// Re-read the active file, discarding the draft.
     Revert,
+    /// Buffer resolution as a fraction of the window.
+    SetScale(f32),
     Close,
 }
 

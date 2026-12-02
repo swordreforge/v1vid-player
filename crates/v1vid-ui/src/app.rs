@@ -225,6 +225,7 @@ impl Default for App {
             stage_scenes: Vec::new(),
             stage_shader_issues: None,
             shader_edit: None,
+            shader_scale: prefs::load_shader_scale(),
             loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
@@ -333,6 +334,8 @@ pub struct App {
     stage_shader_issues: Option<Vec<crate::stage::ShaderIssue>>,
     /// Open shader workbench; `None` while it is closed.
     shader_edit: Option<ShaderEditor>,
+    /// Fraction of the window the offscreen shader passes render at.
+    shader_scale: f32,
     /// Smoothed output peak, 0..1, for the stage's effect elements.
     loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.
