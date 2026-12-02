@@ -254,6 +254,58 @@ fn sanitize_source(source: &str) -> String {
     cleaned
 }
 
+/// Flattens a validation error and its causes.
+///
+/// `WithSpan` only prints the outermost message — "Function [9] 'mainImage'
+/// is invalid" — because naga puts the reason in the `source` chain. Without
+/// walking it the report says nothing about what is actually wrong.
+fn describe_validation_error(
+    error: &naga::WithSpan<naga::valid::ValidationError>,
+    wrapped: &str,
+    rewritten: bool,
+) -> String {
+    let mut message = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        message.push_str(": ");
+        message.push_str(&inner.to_string());
+        cause = std::error::Error::source(inner);
+    }
+
+    match validation_position(error, wrapped, rewritten) {
+        Some(position) => format!("line {position}: {message}"),
+        None => message,
+    }
+}
+
+/// The first span that falls inside the user's source, as `line:column`.
+fn validation_position(
+    error: &naga::WithSpan<naga::valid::ValidationError>,
+    wrapped: &str,
+    rewritten: bool,
+) -> Option<String> {
+    if rewritten {
+        return None;
+    }
+
+    let header_lines = HEADER.matches('\n').count() as u32;
+    let source_start = HEADER.len();
+    let source_end = wrapped.len() - FOOTER.len();
+
+    error.spans().find_map(|(span, _context)| {
+        let location = span.location(wrapped);
+        (source_start..source_end)
+            .contains(&(location.offset as usize))
+            .then(|| {
+                format!(
+                    "{}:{}",
+                    location.line_number - header_lines,
+                    location.line_position
+                )
+            })
+    })
+}
+
 /// Turns naga's byte spans into `line:column` positions in the user's file.
 ///
 /// Only spans inside the user's source are translated: a span in the wrapper
@@ -325,7 +377,12 @@ pub fn compile(source: &str) -> Result<String, String> {
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
-    .map_err(|error| format!("GLSL: {error}"))?;
+    .map_err(|error| {
+        format!(
+            "GLSL: {}",
+            describe_validation_error(&error, &wrapped, rewritten)
+        )
+    })?;
 
     let fragment =
         naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
@@ -1205,6 +1262,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let error = compile("float unused = 1.0;\n").unwrap_err();
 
         assert!(!error.contains("line "), "{error}");
+    }
+
+    #[test]
+    fn a_validation_error_keeps_its_cause_and_line() {
+        // naga's outermost message is only "Function [0] 'f' is invalid";
+        // the reason is a nested error and has to be walked.
+        let error = compile(
+            "float f(float x) { if (x > 0.0) return x; }\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(f(F.x)); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("is invalid"), "{error}");
+        assert!(error.contains("does not match"), "{error}");
+        assert!(error.contains("line 1:"), "{error}");
     }
 
     #[test]

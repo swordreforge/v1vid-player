@@ -168,13 +168,10 @@ impl App {
         let characters = editor.content.text().chars().count();
         rows.push(
             row![
-                text(format!(
-                    "第 {} 行 · 第 {} 列",
-                    editor.cursor.0, editor.cursor.1
-                ))
-                .font(typography::ui_font())
-                .size(self.px(typography::CAPTION))
-                .color(muted),
+                text(format!("光标 {}:{}", editor.cursor.0, editor.cursor.1))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
                 text(format!("{characters} 字符"))
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
