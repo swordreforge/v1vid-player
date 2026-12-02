@@ -468,6 +468,15 @@ wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。背
 2. 加载的是 Shadertoy 风格的 GLSL，不是任意 WGSL；管线、bind group 和顶点缓冲由 `stage/shader.rs`
    固定提供，场景只给文件路径。
 3. 外部文件仍带来版本漂移、运行时编译失败和驱动差异；处理方式是加载时编译 + 失败回退。
+4. 透明是逐像素的：image pass 以 `LoadOp::Load` + `ALPHA_BLENDING` 画进主 surface，
+   `mainImage` 写 alpha 就会和下层合成。着色器背景的场景底盘只画窗口色调、不画封面，
+   所以 alpha 透出的是桌面；要用封面就声明 `cover` 通道自己采样。混合是 straight alpha，
+   不能写预乘颜色；反馈 buffer 的 alpha 会逐帧累积到接近 1，不是半透明图层。
+5. 平移画布之外的区域用 scissor 裁剪（`clip_bounds`），没有脏矩形：iced 每帧重绘整窗，
+   buffer 也是全尺寸。省下的只有输入不变时的空转——`Entry` 记住上一次的
+   `(iTime, iLevel)`，相同就跳过 A–D（反馈 pass 也不会在冻结时间上多累积一步）；
+   image pass 仍要每帧画一次，因为 surface 每帧被清空。窗口尺寸变化会重建纹理并强制
+   重跑一次。没有 GPU 的无头测试覆盖这条路径，只能靠实机确认。
 
 要让着色器参与文字或层间合成，需要 iced 之上的离屏管线，不在当前范围内。
 
@@ -590,6 +599,7 @@ if state.view == View::Stage
 | 链式特化 | `86c088b` | 27 / 27 语料通过 |
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | M6-1 场景选择器 | 本轮 | UI 139 + 12 个集成测试 |
+| buffer 输入复用 | 本轮 | 无 GPU 测试，实机确认 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-1 完成，其余未开始 |
 
