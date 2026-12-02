@@ -11,7 +11,8 @@ use iced::{Color, Font, Point, Rectangle, Size};
 use v1vid_core::lyrics::LyricToken;
 
 use super::scene::{
-    Anchor, Background, ColorSpec, Horizontal, TokenStyle, TokensElement, Vertical,
+    Anchor, Background, Bind, ColorSpec, Horizontal, TextElement, TokenStyle, TokensElement,
+    Vertical,
 };
 use super::spring::Property;
 use super::timeline::{Cursor, LineTimeline};
@@ -176,7 +177,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                     *index,
                     self.cursor,
                     &element.style,
-                    &element.font.color,
+                    base_color(element, self.cursor.map(|cursor| cursor.line_index)),
                     self.accent,
                     self.muted,
                     self.text,
@@ -253,6 +254,137 @@ impl<Message> canvas::Program<Message> for HintProgram<'_> {
         }
 
         vec![frame.into_geometry()]
+    }
+}
+
+/// A plain text element: the current line, or one of its tokens.
+pub struct TextProgram<'a> {
+    pub element: &'a TextElement,
+    pub line: Option<&'a LineTimeline>,
+    pub parallax: f32,
+    pub camera: f32,
+    pub font: Font,
+    pub accent: Color,
+    pub muted: Color,
+    pub text: Color,
+    pub scale: f32,
+    /// The element's entrance value.
+    pub motion: Property,
+}
+
+impl<Message> canvas::Program<Message> for TextProgram<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+
+        let Some(line) = self.line else {
+            return vec![frame.into_geometry()];
+        };
+        let Some(content) = text_content(&self.element.bind, line) else {
+            return vec![frame.into_geometry()];
+        };
+        if content.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+
+        let size = self.element.font.size * self.scale;
+        let font = Font {
+            weight: weight(self.element.font.weight),
+            ..self.font
+        };
+        let width = measure(&content, size, font);
+        let (x, y) = block_origin(
+            bounds,
+            self.element.anchor,
+            width,
+            size * LINE_HEIGHT_FACTOR,
+        );
+        let color = resolve(&self.element.font.color, self.accent, self.muted, self.text);
+        let color = Color {
+            a: color.a * self.motion.opacity,
+            ..color
+        };
+
+        frame.fill_text(canvas::Text {
+            content,
+            position: Point::new(x, y + self.camera * self.parallax + self.motion.dy),
+            max_width: (bounds.width - MARGIN * 2.0).max(1.0),
+            color,
+            size: size.into(),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: SHAPING,
+        });
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A scene image, placed at its intrinsic size.
+pub struct ImageProgram<'a> {
+    pub handle: &'a iced::widget::image::Handle,
+    pub size: Size,
+    pub anchor: Anchor,
+    pub opacity: f32,
+    pub parallax: f32,
+    pub camera: f32,
+}
+
+impl<Message> canvas::Program<Message> for ImageProgram<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let (x, y) = block_origin(bounds, self.anchor, self.size.width, self.size.height);
+        let image_bounds = Rectangle {
+            x,
+            y: y + self.camera * self.parallax,
+            width: self.size.width,
+            height: self.size.height,
+        };
+        frame.draw_image(
+            image_bounds,
+            canvas::Image::new(self.handle.clone()).opacity(self.opacity),
+        );
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The text a `Text` element shows. Loading rejects every other binding.
+fn text_content(bind: &Bind, line: &LineTimeline) -> Option<String> {
+    match bind {
+        Bind::Line => Some(line.text()),
+        Bind::Token { index } => line.tokens.get(*index).map(|token| token.text.clone()),
+        _ => None,
+    }
+}
+
+/// The base colour for the current line: `line_colors` cycled by line index,
+/// otherwise the element's `font.color`.
+fn base_color(element: &TokensElement, line: Option<usize>) -> &ColorSpec {
+    match line {
+        Some(index) if !element.line_colors.is_empty() => {
+            &element.line_colors[index % element.line_colors.len()]
+        }
+        _ => &element.font.color,
     }
 }
 
@@ -758,6 +890,36 @@ mod tests {
 
         assert_eq!(paint.zoom, 1.6);
         assert!(paint.cover);
+    }
+
+    #[test]
+    fn line_colors_cycle_by_line_index() {
+        let element = TokensElement {
+            line_colors: vec![ColorSpec::Accent, ColorSpec::Muted],
+            ..TokensElement::default()
+        };
+
+        assert_eq!(base_color(&element, Some(0)), &ColorSpec::Accent);
+        assert_eq!(base_color(&element, Some(1)), &ColorSpec::Muted);
+        assert_eq!(base_color(&element, Some(2)), &ColorSpec::Accent);
+        assert_eq!(base_color(&element, None), &element.font.color);
+    }
+
+    #[test]
+    fn text_elements_read_the_line_or_one_token() {
+        let doc = v1vid_core::lyrics::parse_lrc("[00:01.00]Hello world\n", "test");
+        let timeline = super::super::timeline::Timeline::new(&doc);
+        let line = timeline.line(0).unwrap();
+
+        assert_eq!(
+            text_content(&Bind::Line, line).as_deref(),
+            Some("Hello world")
+        );
+        assert_eq!(
+            text_content(&Bind::Token { index: 1 }, line).as_deref(),
+            Some("world")
+        );
+        assert_eq!(text_content(&Bind::Translation, line), None);
     }
 
     #[test]

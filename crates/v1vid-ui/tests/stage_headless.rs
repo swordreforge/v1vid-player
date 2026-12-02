@@ -12,8 +12,10 @@ use iced::{Color, Element, Length};
 use iced_test::simulator;
 
 use v1vid_core::lyrics::parse_lrc;
-use v1vid_ui::stage::render::{BackdropProgram, StageProgram, backdrop_paint};
-use v1vid_ui::stage::scene::{Background, Element as SceneElement, Scene};
+use v1vid_ui::stage::render::{BackdropProgram, StageProgram, TextProgram, backdrop_paint};
+use v1vid_ui::stage::scene::{
+    Background, Bind, Element as SceneElement, Layer, Scene, TextElement,
+};
 use v1vid_ui::stage::spring::Property;
 use v1vid_ui::stage::timeline::Timeline;
 
@@ -49,28 +51,45 @@ fn stage_element<'a>(
     let mut layers: Vec<Element<'a, ()>> = vec![backdrop.into()];
     for layer in &scene.layers {
         for element in &layer.elements {
-            let SceneElement::Tokens(tokens) = element else {
-                continue;
-            };
-            layers.push(
-                canvas(StageProgram {
-                    element: tokens,
-                    line,
-                    cursor,
-                    parallax: layer.parallax,
-                    font: iced::Font::DEFAULT,
-                    accent: ACCENT,
-                    muted: Color::from_rgb(0.8, 0.8, 0.8),
-                    text: Color::from_rgb(0.9, 0.9, 0.9),
-                    scale: 1.0,
-                    camera: 0.0,
-                    line_motion: Property::REST,
-                    token_lift: 0.0,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-            );
+            match element {
+                SceneElement::Tokens(tokens) => layers.push(
+                    canvas(StageProgram {
+                        element: tokens,
+                        line,
+                        cursor,
+                        parallax: layer.parallax,
+                        font: iced::Font::DEFAULT,
+                        accent: ACCENT,
+                        muted: Color::from_rgb(0.8, 0.8, 0.8),
+                        text: Color::from_rgb(0.9, 0.9, 0.9),
+                        scale: 1.0,
+                        camera: 0.0,
+                        line_motion: Property::REST,
+                        token_lift: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                ),
+                SceneElement::Text(text) => layers.push(
+                    canvas(TextProgram {
+                        element: text,
+                        line,
+                        parallax: layer.parallax,
+                        camera: 0.0,
+                        font: iced::Font::DEFAULT,
+                        accent: ACCENT,
+                        muted: Color::from_rgb(0.8, 0.8, 0.8),
+                        text: Color::from_rgb(0.9, 0.9, 0.9),
+                        scale: 1.0,
+                        motion: Property::REST,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                ),
+                SceneElement::Image(_) => {}
+            }
         }
     }
 
@@ -134,6 +153,13 @@ fn solid(color: Color) -> Element<'static, ()> {
         .into()
 }
 
+fn lit_pixels(image: &image::RgbaImage) -> usize {
+    image
+        .pixels()
+        .filter(|pixel| pixel.0[0] > 120 && pixel.0[1] > 120)
+        .count()
+}
+
 fn accent_pixels(image: &image::RgbaImage) -> usize {
     image
         .pixels()
@@ -142,6 +168,43 @@ fn accent_pixels(image: &image::RgbaImage) -> usize {
             r > 120 && i32::from(r) > i32::from(g) + 40 && i32::from(r) > i32::from(b) + 40
         })
         .count()
+}
+
+#[test]
+fn a_text_element_draws_the_current_line() {
+    let doc = parse_lrc(
+        "[00:01.00]Hello wonderful world\n[00:04.00]Next line\n",
+        "test",
+    );
+    let timeline = Timeline::new(&doc);
+
+    let empty = Scene {
+        layers: vec![Layer {
+            parallax: 1.0,
+            elements: Vec::new(),
+        }],
+        ..Scene::default()
+    };
+    let with_text = Scene {
+        layers: vec![Layer {
+            parallax: 1.0,
+            elements: vec![SceneElement::Text(TextElement {
+                bind: Bind::Line,
+                ..TextElement::default()
+            })],
+        }],
+        ..Scene::default()
+    };
+
+    let without = render(&empty, &timeline, 2_000, "text-none");
+    let drawn = render(&with_text, &timeline, 2_000, "text-line");
+
+    assert_eq!(lit_pixels(&without), 0, "nothing to draw without elements");
+    assert!(
+        lit_pixels(&drawn) > 100,
+        "the line should cover pixels: {}",
+        lit_pixels(&drawn)
+    );
 }
 
 #[test]

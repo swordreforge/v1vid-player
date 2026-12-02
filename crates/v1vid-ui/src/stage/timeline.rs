@@ -11,6 +11,20 @@ pub struct LineTimeline {
     pub tokens: Vec<LyricToken>,
 }
 
+impl LineTimeline {
+    /// The line as text, with one space where the source had whitespace.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (index, token) in self.tokens.iter().enumerate() {
+            if index > 0 && token.space_before {
+                text.push(' ');
+            }
+            text.push_str(&token.text);
+        }
+        text
+    }
+}
+
 #[derive(Default)]
 pub struct Timeline {
     lines: Vec<LineTimeline>,
@@ -112,6 +126,15 @@ mod tests {
     #[test]
     fn before_the_first_line_there_is_no_cursor() {
         assert_eq!(timeline().at(0), None);
+    }
+
+    #[test]
+    fn the_line_text_keeps_the_spaces_of_the_source() {
+        let doc = parse_lrc("[00:01.00]Hello world\n[00:04.00]雨の音\n", "test");
+        let timeline = Timeline::new(&doc);
+
+        assert_eq!(timeline.line(0).unwrap().text(), "Hello world");
+        assert_eq!(timeline.line(1).unwrap().text(), "雨の音");
     }
 
     #[test]

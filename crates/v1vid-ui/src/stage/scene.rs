@@ -96,13 +96,25 @@ impl Scene {
     pub fn validate(&self) -> Result<(), String> {
         for (index, layer) in self.layers.iter().enumerate() {
             for element in &layer.elements {
-                if let Element::Tokens(tokens) = element
-                    && tokens.bind != Bind::LineTokens
-                {
-                    return Err(format!(
-                        "layer {index}: a tokens element can only bind line_tokens, not {:?}",
-                        tokens.bind
-                    ));
+                match element {
+                    Element::Tokens(tokens) if tokens.bind != Bind::LineTokens => {
+                        return Err(format!(
+                            "layer {index}: a tokens element can only bind line_tokens, not {:?}",
+                            tokens.bind
+                        ));
+                    }
+                    Element::Text(text)
+                        if !matches!(text.bind, Bind::Line | Bind::Token { .. }) =>
+                    {
+                        return Err(format!(
+                            "layer {index}: a text element can only bind line or token, not {:?}",
+                            text.bind
+                        ));
+                    }
+                    Element::Image(image) if image.source.trim().is_empty() => {
+                        return Err(format!("layer {index}: an image element needs a source"));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -252,6 +264,9 @@ pub struct TokensElement {
     pub exit: Motion,
     /// Lift applied to the token that just started.
     pub rise: Motion,
+    /// Optional base colour per line, cycled by `line_index % len`. Empty uses
+    /// `font.color`.
+    pub line_colors: Vec<ColorSpec>,
 }
 
 impl Default for TokensElement {
@@ -281,6 +296,7 @@ impl Default for TokensElement {
                 mass: 1.0,
                 from: Property::new(6.0, 1.0),
             },
+            line_colors: Vec::new(),
         }
     }
 }
@@ -655,6 +671,52 @@ mod tests {
         let error = scene.validate().unwrap_err();
 
         assert!(error.contains("line_tokens"), "{error}");
+    }
+
+    #[test]
+    fn a_text_element_must_bind_a_string() {
+        for bind in [Bind::Translation, Bind::LineProgress, Bind::Accent] {
+            let scene = Scene {
+                layers: vec![Layer {
+                    parallax: 1.0,
+                    elements: vec![Element::Text(TextElement {
+                        bind,
+                        ..TextElement::default()
+                    })],
+                }],
+                ..Scene::default()
+            };
+
+            assert!(scene.validate().is_err(), "{bind:?} should be rejected");
+        }
+
+        for bind in [Bind::Line, Bind::Token { index: 0 }] {
+            let scene = Scene {
+                layers: vec![Layer {
+                    parallax: 1.0,
+                    elements: vec![Element::Text(TextElement {
+                        bind,
+                        ..TextElement::default()
+                    })],
+                }],
+                ..Scene::default()
+            };
+
+            assert!(scene.validate().is_ok(), "{bind:?} should be accepted");
+        }
+    }
+
+    #[test]
+    fn an_image_element_needs_a_source() {
+        let scene = Scene {
+            layers: vec![Layer {
+                parallax: 0.0,
+                elements: vec![Element::Image(ImageElement::default())],
+            }],
+            ..Scene::default()
+        };
+
+        assert!(scene.validate().is_err());
     }
 
     #[test]

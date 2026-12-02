@@ -41,33 +41,76 @@ impl App {
         let font = typography::ui_font();
         let mut layers: Vec<Element<'_, Message>> = vec![backdrop.into()];
 
-        // One canvas per token element, each following its own layer's
-        // parallax. A scene with two elements in different layers therefore
-        // moves them at different speeds.
+        // One canvas per element, each following its own layer's parallax.
+        // Text and image elements are counted in scene order so they can read
+        // the animator and the loaded asset that belong to them.
+        let mut text_index = 0usize;
+        let mut image_index = 0usize;
         for layer in &scene.layers {
             for element in &layer.elements {
-                let crate::stage::scene::Element::Tokens(tokens) = element else {
-                    continue;
-                };
-                layers.push(
-                    canvas(crate::stage::render::StageProgram {
-                        element: tokens,
-                        line,
-                        cursor,
-                        parallax: layer.parallax,
-                        font,
-                        accent: self.accent(),
-                        muted: self.muted(),
-                        text: self.text_color(),
-                        scale: self.text_scale.factor(),
-                        camera,
-                        line_motion: self.stage.line_motion(),
-                        token_lift: self.stage.token_rise(),
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-                );
+                match element {
+                    crate::stage::scene::Element::Tokens(tokens) => {
+                        layers.push(
+                            canvas(crate::stage::render::StageProgram {
+                                element: tokens,
+                                line,
+                                cursor,
+                                parallax: layer.parallax,
+                                font,
+                                accent: self.accent(),
+                                muted: self.muted(),
+                                text: self.text_color(),
+                                scale: self.text_scale.factor(),
+                                camera,
+                                line_motion: self.stage.line_motion(),
+                                token_lift: self.stage.token_rise(),
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into(),
+                        );
+                    }
+                    crate::stage::scene::Element::Text(text_element) => {
+                        let motion = self.stage.text_motion(text_index);
+                        text_index += 1;
+                        layers.push(
+                            canvas(crate::stage::render::TextProgram {
+                                element: text_element,
+                                line,
+                                parallax: layer.parallax,
+                                camera,
+                                font,
+                                accent: self.accent(),
+                                muted: self.muted(),
+                                text: self.text_color(),
+                                scale: self.text_scale.factor(),
+                                motion,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into(),
+                        );
+                    }
+                    crate::stage::scene::Element::Image(image_element) => {
+                        let asset = self.stage.image(image_index);
+                        image_index += 1;
+                        if let Some(asset) = asset {
+                            layers.push(
+                                canvas(crate::stage::render::ImageProgram {
+                                    handle: &asset.handle,
+                                    size: asset.size,
+                                    anchor: image_element.anchor,
+                                    opacity: image_element.opacity,
+                                    parallax: layer.parallax,
+                                    camera,
+                                })
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .into(),
+                            );
+                        }
+                    }
+                }
             }
         }
 

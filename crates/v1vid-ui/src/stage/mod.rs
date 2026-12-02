@@ -13,10 +13,12 @@ pub mod timeline;
 use std::path::Path;
 use std::time::Instant;
 
+use iced::Size;
+use iced::widget::image::Handle;
 use v1vid_core::lyrics::LyricDoc;
 
 use animate::Animator;
-use scene::{Motion, Scene};
+use scene::{Element, Motion, Scene};
 use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
 
@@ -27,6 +29,13 @@ const SEEK_JUMP_MS: i64 = 500;
 /// extrapolates, but not forever if the daemon stops answering.
 const MAX_EXTRAPOLATION_MS: u64 = 1_000;
 
+/// A scene image, loaded once so a frame never touches the file system.
+#[derive(Debug, Clone)]
+pub struct ImageAsset {
+    pub handle: Handle,
+    pub size: Size,
+}
+
 /// Everything the stage keeps between frames.
 pub struct StageState {
     scene: Scene,
@@ -35,6 +44,12 @@ pub struct StageState {
     camera_spring: Spring,
     line_motion: Animator,
     token_rise: Animator,
+    /// One animator per text element, in scene order. The entrance is tied to
+    /// the line, like the tokens.
+    text_motions: Vec<Animator>,
+    /// One entry per image element, in scene order. `None` when the file could
+    /// not be read.
+    images: Vec<Option<ImageAsset>>,
     current_line: Option<usize>,
     current_token: Option<usize>,
     last_position: Option<i64>,
@@ -77,6 +92,8 @@ impl StageState {
             camera_spring: Spring::new(170.0, 26.0, 1.0),
             line_motion: Animator::new(Motion::None),
             token_rise: Animator::new(Motion::None),
+            text_motions: Vec::new(),
+            images: Vec::new(),
             scene,
             timeline: Timeline::default(),
             current_line: None,
@@ -87,14 +104,14 @@ impl StageState {
             position_ms: 0,
             last_frame: None,
         };
-        state.rebuild_animators();
+        state.rebuild_scene();
         state
     }
 
     /// Replaces the scene and rebuilds the animators that depend on it.
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene.sanitized();
-        self.rebuild_animators();
+        self.rebuild_scene();
     }
 
     pub fn scene(&self) -> &Scene {
@@ -181,12 +198,18 @@ impl StageState {
             self.camera.snap_to(Property::new(0.0, 1.0));
             self.line_motion.snap_to_rest();
             self.token_rise.snap_to_rest();
+            for motion in &mut self.text_motions {
+                motion.snap_to_rest();
+            }
         } else if self.current_line != Some(cursor.line_index) {
             // The new line arrives from below; the camera springs it to rest.
             self.camera
                 .snap_to(Property::new(self.scene.line_advance, 1.0));
             self.line_motion.enter();
             self.token_rise.enter();
+            for motion in &mut self.text_motions {
+                motion.enter();
+            }
         } else if self.current_token != Some(cursor.token_index) {
             self.token_rise.enter();
         }
@@ -204,6 +227,7 @@ impl StageState {
         !self.camera.is_settled()
             || self.line_motion.is_animating()
             || self.token_rise.is_animating()
+            || self.text_motions.iter().any(Animator::is_animating)
     }
 
     pub fn camera(&self) -> f32 {
@@ -227,6 +251,9 @@ impl StageState {
             .step(&mut self.camera, Property::new(0.0, 1.0), dt);
         self.line_motion.step(dt);
         self.token_rise.step(dt);
+        for motion in &mut self.text_motions {
+            motion.step(dt);
+        }
     }
 
     fn reset(&mut self) {
@@ -239,6 +266,9 @@ impl StageState {
         self.camera.snap_to(Property::new(0.0, 1.0));
         self.line_motion.snap_to_rest();
         self.token_rise.snap_to_rest();
+        for motion in &mut self.text_motions {
+            motion.snap_to_rest();
+        }
     }
 
     fn reset_presentation(&mut self) {
@@ -247,12 +277,64 @@ impl StageState {
         self.camera.snap_to(Property::new(0.0, 1.0));
         self.line_motion.snap_to_rest();
         self.token_rise.snap_to_rest();
+        for motion in &mut self.text_motions {
+            motion.snap_to_rest();
+        }
     }
 
-    fn rebuild_animators(&mut self) {
+    fn rebuild_scene(&mut self) {
         let element = self.scene.tokens_element();
         self.line_motion = Animator::new(element.map_or(Motion::None, |element| element.enter));
         self.token_rise = Animator::new(element.map_or(Motion::None, |element| element.rise));
+        self.text_motions = self
+            .scene
+            .layers
+            .iter()
+            .flat_map(|layer| layer.elements.iter())
+            .filter_map(|element| match element {
+                Element::Text(text) => Some(Animator::new(text.enter)),
+                _ => None,
+            })
+            .collect();
+        self.images = self
+            .scene
+            .layers
+            .iter()
+            .flat_map(|layer| layer.elements.iter())
+            .filter_map(|element| match element {
+                Element::Image(image) => Some(load_image(&image.source)),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// The entrance value of the `index`-th text element.
+    pub fn text_motion(&self, index: usize) -> Property {
+        self.text_motions
+            .get(index)
+            .map_or(Property::REST, |animator| animator.value())
+    }
+
+    /// The `index`-th image element, if it loaded.
+    pub fn image(&self, index: usize) -> Option<&ImageAsset> {
+        self.images.get(index).and_then(Option::as_ref)
+    }
+}
+
+/// Reads an image's size and builds a handle. A missing file is reported and
+/// skipped rather than failing the scene.
+fn load_image(source: &str) -> Option<ImageAsset> {
+    let path = Scene::resolve_path(Path::new(source));
+    match image::image_dimensions(&path) {
+        Ok((width, height)) if width > 0 && height > 0 => Some(ImageAsset {
+            handle: Handle::from_path(&path),
+            size: Size::new(width as f32, height as f32),
+        }),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("v1vid: stage image {}: {error}", path.display());
+            None
+        }
     }
 }
 
@@ -318,6 +400,48 @@ mod tests {
         state.set_scene(scene);
 
         assert_eq!(state.scene().line_advance, 42.0);
+    }
+
+    #[test]
+    fn an_image_element_loads_its_intrinsic_size() {
+        let path =
+            std::env::temp_dir().join(format!("v1vid-stage-image-{}.png", std::process::id()));
+        image::RgbaImage::new(4, 2).save(&path).unwrap();
+        let scene = Scene {
+            layers: vec![scene::Layer {
+                parallax: 0.0,
+                elements: vec![Element::Image(scene::ImageElement {
+                    source: path.to_string_lossy().into_owned(),
+                    ..scene::ImageElement::default()
+                })],
+            }],
+            ..Scene::default()
+        };
+
+        let state = StageState::with_scene(scene);
+        let _ = std::fs::remove_file(&path);
+
+        let asset = state.image(0).expect("the image loads");
+        assert_eq!(asset.size, Size::new(4.0, 2.0));
+        assert!(state.image(1).is_none());
+    }
+
+    #[test]
+    fn a_missing_image_is_skipped() {
+        let scene = Scene {
+            layers: vec![scene::Layer {
+                parallax: 0.0,
+                elements: vec![Element::Image(scene::ImageElement {
+                    source: "/v1vid/never/here.png".into(),
+                    ..scene::ImageElement::default()
+                })],
+            }],
+            ..Scene::default()
+        };
+
+        let state = StageState::with_scene(scene);
+
+        assert!(state.image(0).is_none());
     }
 
     #[test]
