@@ -8,6 +8,7 @@ use iced::widget::{button, canvas, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::super::{App, Message, StageMessage};
+use crate::stage::ShaderIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Scene, ShaderChannel,
 };
@@ -419,6 +420,12 @@ impl App {
         );
 
         if let (Some(passes), Some(issues)) = (shader_passes, &self.stage_shader_issues) {
+            let errors = issues
+                .iter()
+                .filter(|issue| issue.level == ShaderIssueLevel::Error)
+                .count();
+            let warnings = issues.len() - errors;
+
             if issues.is_empty() {
                 rows.push(
                     text(format!("{passes} 个 pass 全部通过"))
@@ -428,16 +435,37 @@ impl App {
                         .into(),
                 );
             } else {
+                let summary = match (errors, warnings) {
+                    (0, warnings) => format!("{warnings} 个警告"),
+                    (errors, 0) => format!("{errors} 个错误"),
+                    (errors, warnings) => format!("{errors} 个错误 · {warnings} 个警告"),
+                };
+                rows.push(
+                    text(summary)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(if errors > 0 {
+                            Color::from_rgb(0.95, 0.55, 0.45)
+                        } else {
+                            Color::from_rgb(0.95, 0.78, 0.45)
+                        })
+                        .into(),
+                );
+
                 for issue in issues {
                     let file = issue.path.file_name().map_or_else(
                         || issue.path.display().to_string(),
                         |name| name.to_string_lossy().into_owned(),
                     );
+                    let color = match issue.level {
+                        ShaderIssueLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
+                        ShaderIssueLevel::Warning => Color::from_rgb(0.95, 0.78, 0.45),
+                    };
                     rows.push(
                         text(format!("{} · {file}: {}", issue.pass, issue.message))
                             .font(typography::ui_font())
                             .size(self.px(typography::CAPTION))
-                            .color(Color::from_rgb(0.95, 0.55, 0.45))
+                            .color(color)
                             .into(),
                     );
                 }

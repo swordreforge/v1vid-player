@@ -731,3 +731,63 @@ fn the_shader_check_is_empty_when_every_pass_compiles() {
     assert!(v1vid_ui::stage::check_background(&scene).is_empty());
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn an_undeclared_channel_is_a_warning_not_an_error() {
+    let path = std::env::temp_dir().join(format!("v1vid-chan-{}.glsl", std::process::id()));
+    std::fs::write(
+        &path,
+        "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel1, F / iResolution.xy); }\n",
+    )
+    .unwrap();
+
+    // No `channels` at all: channel 0 is still the cover, channel 1 is the
+    // 1x1 placeholder the shader would silently sample.
+    let scene = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: Vec::new(),
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    let issues = v1vid_ui::stage::check_background(&scene);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].level, v1vid_ui::stage::ShaderIssueLevel::Warning);
+    assert_eq!(issues[0].pass, "image");
+    assert!(issues[0].message.contains("iChannel1"), "{:?}", issues[0]);
+
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_declared_channel_is_not_flagged() {
+    let path = std::env::temp_dir().join(format!("v1vid-chan-ok-{}.glsl", std::process::id()));
+    std::fs::write(
+        &path,
+        "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel1, F / iResolution.xy); }\n",
+    )
+    .unwrap();
+
+    let scene = Scene {
+        background: Background::Shader {
+            source: path.to_string_lossy().into_owned(),
+            channels: vec![
+                v1vid_ui::stage::scene::ShaderChannel {
+                    builtin: Some(v1vid_ui::stage::scene::ChannelBuiltin::Noise),
+                    ..Default::default()
+                },
+                v1vid_ui::stage::scene::ShaderChannel {
+                    source: Some(path.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            ],
+            buffers: Default::default(),
+        },
+        ..Scene::default()
+    };
+
+    assert!(v1vid_ui::stage::check_background(&scene).is_empty());
+    std::fs::remove_file(&path).unwrap();
+}

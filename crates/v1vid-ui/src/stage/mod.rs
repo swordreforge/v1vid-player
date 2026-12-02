@@ -118,9 +118,19 @@ pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, Str
     Ok(Some(BackgroundShader::new(image).with_buffers(compiled)))
 }
 
-/// One reason a scene's shader background will not draw.
+/// How much a `ShaderIssue` matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderIssueLevel {
+    /// The pass will not draw.
+    Error,
+    /// The pass draws, but not with what the author probably meant.
+    Warning,
+}
+
+/// One problem with a scene's shader background.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderIssue {
+    pub level: ShaderIssueLevel,
     /// `image` or `buffer a` … `buffer d`.
     pub pass: &'static str,
     /// Resolved file, so the picker can say which one to edit.
@@ -136,36 +146,88 @@ const BUFFER_NAMES: [&str; 4] = ["buffer a", "buffer b", "buffer c", "buffer d"]
 /// button, where seeing every broken file at once is the point.
 pub fn check_background(scene: &Scene) -> Vec<ShaderIssue> {
     let Background::Shader {
-        source, buffers, ..
+        source,
+        channels,
+        buffers,
     } = &scene.background
     else {
         return Vec::new();
     };
 
     let mut issues = Vec::new();
-    check_pass("image", source, &mut issues);
+    check_pass("image", source, channels, &mut issues);
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
-        check_pass(BUFFER_NAMES[slot], buffer.source(), &mut issues);
+        let pass_spec = buffer.pass();
+        check_pass(
+            BUFFER_NAMES[slot],
+            buffer.source(),
+            &pass_spec.channels,
+            &mut issues,
+        );
     }
     issues
 }
 
-fn check_pass(pass: &'static str, source: &str, issues: &mut Vec<ShaderIssue>) {
+fn check_pass(
+    pass: &'static str,
+    source: &str,
+    declared: &[scene::ShaderChannel],
+    issues: &mut Vec<ShaderIssue>,
+) {
     let path = Scene::resolve_path(Path::new(source));
-    let message = match std::fs::read_to_string(&path) {
-        Ok(text) => match shader::compile(&text) {
-            Ok(_) => return,
-            Err(error) => error,
-        },
-        Err(error) => error.to_string(),
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            issues.push(ShaderIssue {
+                level: ShaderIssueLevel::Error,
+                pass,
+                path,
+                message: error.to_string(),
+            });
+            return;
+        }
     };
 
-    issues.push(ShaderIssue {
-        pass,
-        path,
-        message,
-    });
+    if let Err(message) = shader::compile(&text) {
+        issues.push(ShaderIssue {
+            level: ShaderIssueLevel::Error,
+            pass,
+            path,
+            message,
+        });
+        return;
+    }
+
+    // A pass that compiles can still sample something it was never given.
+    // This mirrors `resolve_channels` in the stage page: an empty declaration
+    // list still means channel 0 is the cover.
+    if let Some(used) = glsl_fix::referenced_channels(&text) {
+        for (index, used) in used.iter().enumerate() {
+            if !used || channel_is_declared(declared, index) {
+                continue;
+            }
+
+            issues.push(ShaderIssue {
+                level: ShaderIssueLevel::Warning,
+                pass,
+                path: path.clone(),
+                message: format!(
+                    "使用了 iChannel{index}，但场景没有声明它；未声明的通道是 1×1 占位纹理"
+                ),
+            });
+        }
+    }
+}
+
+fn channel_is_declared(declared: &[scene::ShaderChannel], index: usize) -> bool {
+    if declared.is_empty() {
+        return index == 0;
+    }
+
+    declared
+        .get(index)
+        .is_some_and(|channel| channel.source.is_some() || channel.builtin.is_some())
 }
 
 impl Default for StageState {

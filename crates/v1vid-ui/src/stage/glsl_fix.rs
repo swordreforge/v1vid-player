@@ -12,7 +12,36 @@ use std::collections::{HashMap, HashSet};
 use glsl_lang::ast::*;
 use glsl_lang::parse::DefaultParse;
 use glsl_lang::transpiler::glsl as print;
-use glsl_lang::visitor::{HostMut, Visit, VisitorMut};
+use glsl_lang::visitor::{Host, HostMut, Visit, Visitor, VisitorMut};
+
+/// Which of `iChannel0..3` a source mentions, or `None` when it does not
+/// parse. Comments are part of the AST's trivia, not of its expressions, so a
+/// channel named in a comment does not count.
+pub fn referenced_channels(source: &str) -> Option<[bool; 4]> {
+    let unit = TranslationUnit::parse(source).ok()?;
+    let mut uses = ChannelUses([false; 4]);
+    unit.visit(&mut uses);
+    Some(uses.0)
+}
+
+struct ChannelUses([bool; 4]);
+
+impl Visitor for ChannelUses {
+    fn visit_expr(&mut self, expression: &Expr) -> Visit {
+        if let ExprData::Variable(variable) = &expression.content {
+            let name = variable.content.0.to_string();
+            if let Some(index) = name
+                .strip_prefix("iChannel")
+                .and_then(|index| index.parse::<usize>().ok())
+                && index < 4
+            {
+                self.0[index] = true;
+            }
+        }
+
+        Visit::Children
+    }
+}
 
 /// Returns the rewritten source, or `None` when nothing applies or the source
 /// does not parse.
@@ -427,5 +456,33 @@ void main() {
     #[test]
     fn a_source_without_samplers_is_left_alone() {
         assert!(rewrite("void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }").is_none());
+    }
+
+    #[test]
+    fn the_channels_a_source_uses_are_collected() {
+        let source = r#"
+// iChannel3 appears only in this comment.
+void mainImage(out vec4 o, vec2 F) {
+    o = texture(iChannel0, F) + texture(iChannel2, F);
+}
+"#;
+
+        assert_eq!(
+            referenced_channels(source),
+            Some([true, false, true, false])
+        );
+    }
+
+    #[test]
+    fn a_source_using_no_channel_reports_none_in_use() {
+        assert_eq!(
+            referenced_channels("void mainImage(out vec4 o, vec2 F) { o = vec4(F, 0.0, 1.0); }"),
+            Some([false; 4])
+        );
+    }
+
+    #[test]
+    fn an_unparsable_source_has_no_channel_report() {
+        assert_eq!(referenced_channels("void mainImage(out vec4 o"), None);
     }
 }
