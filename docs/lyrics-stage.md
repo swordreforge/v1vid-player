@@ -323,7 +323,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   - `sampler2D iChannel0..3`：由 `channels` 配置，见下。
 - 通道配置（`channels`，最多 4 个）：
   - `source`：相对数据目录的图片路径；`builtin`：`noise`（256×256 确定性噪声，非 Shadertoy 原图）
-    或 `cover`（当前曲目封面）。
+    或 `cover`（当前曲目封面）。没有曲目时 `cover` 用上一次准备好的封面，和空闲配色同源；
+    连这一次都没有（从未播放过带封面的曲目）才绑 1×1 占位纹理。
   - `wrap`：`repeat`（默认）或 `clamp`。
   - `filter`：`linear`（默认）或 `nearest`。
   - 未提供的通道绑定 1×1 占位纹理，读它不会崩。
@@ -360,7 +361,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   列出；全部通过时显示 pass 数。校验只编译，不应用场景，改完文件再按「重新加载」。
 - 校验还做通道引用检查：源码用了 `iChannelN` 而场景没有声明它（不写 `channels` 时只有
   `iChannel0` 算声明，它是封面）会给一条警告。运行时这种通道绑的是 1×1 占位纹理，画面只会
-  「某块全黑」，不会报错，所以这是唯一会静默出错的写法。警告不阻止绘制，只有错误才阻止。
+  「某块全黑」，不会报错，所以这是唯一会静默出错的写法。声明为 `cover`、但当前没有可用封面时
+  也给同样的警告——检查按 `stage_cover()` 的实际结果判断，不是只看声明。警告不阻止绘制，
+  只有错误才阻止。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
 - 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
 - 多 pass 每帧多 1–4 个全屏 pass；buffer 尺寸跟随窗口，没有独立的缩放设置。
@@ -614,7 +617,7 @@ if state.view == View::Stage
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | M6-1 场景选择器 | 本轮 | UI 139 + 12 个集成测试 |
 | buffer 输入复用 | 本轮 | 无 GPU 测试，实机确认 |
-| 着色器校验（逐 pass + 行号 + 通道警告） | 本轮 | UI 145 + 16 个集成测试 |
+| 着色器校验（逐 pass + 行号 + 通道/封面警告） | 本轮 | UI 146 + 17 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-1 完成，其余未开始 |
 
