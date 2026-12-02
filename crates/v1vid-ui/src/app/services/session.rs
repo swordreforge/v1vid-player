@@ -5,6 +5,17 @@ use v1vid_core::api;
 use super::super::{App, View};
 
 impl App {
+    /// Shows a failed action on the status line as `<label>: <error>`. The
+    /// success path stays with the caller, which usually has more to do.
+    pub(crate) fn note_error(&mut self, label: &str, error: impl std::fmt::Display) {
+        self.status = format!("{label}: {error}");
+    }
+
+    /// The EQ page keeps its own status line, separate from the main one.
+    pub(crate) fn note_eq_error(&mut self, label: &str, error: impl std::fmt::Display) {
+        self.eq_editor.status = Some(format!("{label}: {error}"));
+    }
+
     pub(crate) fn poll(&mut self) {
         match api::player_state() {
             Ok(player) => {
@@ -70,7 +81,7 @@ impl App {
             }
             Err(error) => {
                 self.daemon_online = false;
-                self.status = format!("daemon offline: {error}");
+                self.note_error("daemon offline", error);
             }
         }
     }

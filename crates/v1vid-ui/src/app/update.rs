@@ -188,7 +188,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.open_playlist_summary(id);
                 state.refresh_playlists();
             }
-            Err(error) => state.status = format!("remove item: {error}"),
+            Err(error) => state.note_error("remove item", error),
         },
         Message::OpenAddPicker => {
             state.add_picker_open = true;
@@ -213,7 +213,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                         state.drawer_new_name.clear();
                         state.refresh_playlists();
                     }
-                    Err(error) => state.status = format!("create playlist: {error}"),
+                    Err(error) => state.note_error("create playlist", error),
                 }
             }
         }
@@ -304,20 +304,20 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SeekCommit => state.commit_seek(),
         Message::Stop => {
             if let Err(error) = api::player_stop() {
-                state.status = format!("stop: {error}");
+                state.note_error("stop", error);
             }
             state.seeking = false;
             state.poll()
         }
         Message::Volume(volume) => {
             if let Err(error) = api::player_volume(volume) {
-                state.status = format!("volume: {error}");
+                state.note_error("volume", error);
             }
             state.player.volume = volume;
         }
         Message::HardwareVolume(volume) => {
             if let Err(error) = api::player_hardware_volume(volume) {
-                state.status = format!("hardware volume: {error}");
+                state.note_error("hardware volume", error);
             }
             state.player.hardware_volume = Some(volume);
         }

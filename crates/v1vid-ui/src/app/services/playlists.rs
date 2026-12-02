@@ -8,14 +8,14 @@ impl App {
     pub(crate) fn refresh_queue(&mut self) {
         match api::player_queue() {
             Ok(queue) => self.queue = queue,
-            Err(error) => self.status = format!("queue: {error}"),
+            Err(error) => self.note_error("queue", error),
         }
     }
 
     pub(crate) fn refresh_playlists(&mut self) {
         match api::playlist_list() {
             Ok(playlists) => self.playlists = playlists,
-            Err(error) => self.status = format!("playlists: {error}"),
+            Err(error) => self.note_error("playlists", error),
         }
     }
 
@@ -26,7 +26,7 @@ impl App {
                 self.poll();
                 self.refresh_queue();
             }
-            Err(error) => self.status = format!("jump: {error}"),
+            Err(error) => self.note_error("jump", error),
         }
     }
 
@@ -36,7 +36,7 @@ impl App {
             Ok(entries) => self.open_playlist_entries = entries,
             Err(error) => {
                 self.open_playlist_entries.clear();
-                self.status = format!("playlist: {error}");
+                self.note_error("playlist", error);
             }
         }
     }
@@ -52,7 +52,7 @@ impl App {
                 self.add_picker_open = false;
                 self.refresh_playlists();
             }
-            Err(error) => self.status = format!("add to playlist: {error}"),
+            Err(error) => self.note_error("add to playlist", error),
         }
     }
 
@@ -68,7 +68,7 @@ impl App {
                 self.new_list_name.clear();
                 self.add_current_to(created.id);
             }
-            Err(error) => self.status = format!("create playlist: {error}"),
+            Err(error) => self.note_error("create playlist", error),
         }
     }
 
@@ -84,7 +84,7 @@ impl App {
                 self.poll();
                 self.refresh_queue();
             }
-            Err(error) => self.status = format!("playlist: {error}"),
+            Err(error) => self.note_error("playlist", error),
         }
     }
 
@@ -100,7 +100,7 @@ impl App {
                 self.playlist_name.clear();
                 self.refresh_playlists();
             }
-            Err(error) => self.status = format!("save playlist: {error}"),
+            Err(error) => self.note_error("save playlist", error),
         }
     }
 
@@ -116,7 +116,7 @@ impl App {
                 }
                 self.refresh_playlists();
             }
-            Err(error) => self.status = format!("delete playlist: {error}"),
+            Err(error) => self.note_error("delete playlist", error),
         }
     }
 }

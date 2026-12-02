@@ -46,7 +46,7 @@ impl App {
                 // A failed load should not make the tick retry twice a second;
                 // the page's refresh button starts a new request explicitly.
                 self.eq_editor.loaded = true;
-                self.eq_editor.status = Some(format!("均衡: {error}"));
+                self.note_eq_error("均衡", error);
             }
         }
     }
@@ -58,7 +58,7 @@ impl App {
                 self.eq_editor.enabled = enabled;
                 self.eq_editor.status = None;
             }
-            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            Err(error) => self.note_eq_error("均衡", error),
         }
     }
 
@@ -217,7 +217,7 @@ impl App {
             match api::player_eq_set(&full, enabled, true) {
                 Ok(()) => self.record_eq_sent(&full),
                 Err(error) => {
-                    self.eq_editor.status = Some(format!("均衡: {error}"));
+                    self.note_eq_error("均衡", error);
                     return;
                 }
             }
@@ -227,14 +227,14 @@ impl App {
                 // back to the one-band preview so solo stays a UI-only state.
                 let solo = self.solo_preset(&full);
                 if let Err(error) = api::player_eq_set(&solo, enabled, false) {
-                    self.eq_editor.status = Some(format!("均衡: {error}"));
+                    self.note_eq_error("均衡", error);
                 }
             }
         } else {
             let preset = self.solo_preset(&full);
             match api::player_eq_set(&preset, enabled, false) {
                 Ok(()) => self.record_eq_sent(&full),
-                Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+                Err(error) => self.note_eq_error("均衡", error),
             }
         }
     }

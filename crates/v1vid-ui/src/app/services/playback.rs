@@ -28,20 +28,20 @@ impl App {
                 self.seeking = false;
                 self.poll()
             }
-            Err(error) => self.status = format!("play: {error}"),
+            Err(error) => self.note_error("play", error),
         }
     }
 
     pub(crate) fn next(&mut self) {
         if let Err(error) = api::player_next() {
-            self.status = format!("next: {error}");
+            self.note_error("next", error);
         }
         self.poll()
     }
 
     pub(crate) fn previous(&mut self) {
         if let Err(error) = api::player_previous() {
-            self.status = format!("previous: {error}");
+            self.note_error("previous", error);
         }
         self.poll()
     }
@@ -54,7 +54,7 @@ impl App {
         };
 
         if let Err(error) = api::player_loop(mode) {
-            self.status = format!("loop: {error}");
+            self.note_error("loop", error);
         }
 
         self.player.loop_mode = mode;
@@ -68,7 +68,7 @@ impl App {
         };
 
         if let Err(error) = api::player_crossfade(crossfade_ms) {
-            self.status = format!("crossfade: {error}");
+            self.note_error("crossfade", error);
         }
 
         self.player.crossfade_ms = crossfade_ms;
@@ -82,7 +82,7 @@ impl App {
         };
 
         if let Err(error) = api::player_dsd(mode) {
-            self.status = format!("dsd: {error}");
+            self.note_error("dsd", error);
         }
 
         self.player.dsd_mode = mode;
@@ -92,7 +92,7 @@ impl App {
         let enabled = !self.player.eq_enabled;
 
         if let Err(error) = api::player_eq(enabled) {
-            self.status = format!("eq: {error}");
+            self.note_error("eq", error);
         }
 
         self.player.eq_enabled = enabled;
@@ -100,7 +100,7 @@ impl App {
 
     pub(crate) fn set_loudness(&mut self, enabled: bool) {
         if let Err(error) = api::player_loudness(enabled) {
-            self.status = format!("loudness: {error}");
+            self.note_error("loudness", error);
             return;
         }
 
@@ -113,7 +113,7 @@ impl App {
         };
 
         if let Err(error) = api::player_loudness_amount(amount) {
-            self.status = format!("loudness amount: {error}");
+            self.note_error("loudness amount", error);
             return;
         }
 
@@ -128,7 +128,7 @@ impl App {
         };
 
         if let Err(error) = api::player_replaygain(mode) {
-            self.status = format!("replaygain: {error}");
+            self.note_error("replaygain", error);
         }
 
         self.player.replaygain_mode = mode;
@@ -142,7 +142,7 @@ impl App {
         };
 
         if let Err(error) = api::player_crossfeed(mode) {
-            self.status = format!("crossfeed: {error}");
+            self.note_error("crossfeed", error);
         }
 
         self.player.crossfeed = mode;
@@ -159,7 +159,7 @@ impl App {
             .clamp(0.0, self.player.duration_ms as f32) as u64;
 
         if let Err(error) = api::player_seek(position_ms) {
-            self.status = format!("seek: {error}");
+            self.note_error("seek", error);
         }
 
         self.seeking = false;
@@ -185,7 +185,7 @@ impl App {
         };
 
         if let Err(error) = api::player_seek(target) {
-            self.status = format!("seek: {error}");
+            self.note_error("seek", error);
         }
 
         self.lyrics_browse = 0.0;
@@ -209,7 +209,7 @@ impl App {
         };
 
         if let Err(error) = result {
-            self.status = format!("pause: {error}");
+            self.note_error("pause", error);
         }
         self.poll()
     }

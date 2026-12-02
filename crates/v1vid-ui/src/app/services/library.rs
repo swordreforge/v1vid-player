@@ -41,7 +41,7 @@ impl App {
                     self.selected = Some(0);
                 }
             }
-            Err(error) => self.status = format!("daemon offline: {error}"),
+            Err(error) => self.note_error("daemon offline", error),
         }
     }
 
@@ -51,7 +51,7 @@ impl App {
         match api::library_scan() {
             Ok(status) => {
                 if let Some(error) = &status.last_error {
-                    self.status = format!("scan failed: {error}");
+                    self.note_error("scan failed", error);
                 } else {
                     self.status = "扫描中…".into();
                 }
@@ -60,7 +60,7 @@ impl App {
                 self.scan_running = status.running;
                 self.scan_polled_at = None;
             }
-            Err(error) => self.status = format!("scan failed: {error}"),
+            Err(error) => self.note_error("scan failed", error),
         }
     }
 
@@ -200,7 +200,7 @@ impl App {
                 self.seeking = false;
                 self.poll();
             }
-            Err(error) => self.status = format!("play: {error}"),
+            Err(error) => self.note_error("play", error),
         }
     }
 

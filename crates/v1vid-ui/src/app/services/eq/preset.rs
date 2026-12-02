@@ -37,7 +37,7 @@ impl App {
         let config = match api::player_eq_preset_save(&preset) {
             Ok(config) => config,
             Err(error) => {
-                self.eq_editor.status = Some(format!("均衡: {error}"));
+                self.note_eq_error("均衡", error);
                 return;
             }
         };
@@ -47,7 +47,7 @@ impl App {
             match api::player_eq_preset_delete(&old_name) {
                 Ok(config) => self.merge_saved(config),
                 Err(error) => {
-                    self.eq_editor.status = Some(format!("均衡: 旧名称删除失败: {error}"));
+                    self.note_eq_error("均衡: 旧名称删除失败", error);
                 }
             }
         }
@@ -83,7 +83,7 @@ impl App {
                 self.merge_saved(config);
                 self.eq_editor.notice = Some(format!("已删除预设「{name}」"));
             }
-            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            Err(error) => self.note_eq_error("均衡", error),
         }
     }
 
@@ -105,9 +105,9 @@ impl App {
                     self.apply_eq_loaded(Ok(config));
                     self.eq_editor.notice = Some("已导入预设".into());
                 }
-                Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+                Err(error) => self.note_eq_error("均衡", error),
             },
-            Err(error) => self.eq_editor.status = Some(format!("均衡: {error}")),
+            Err(error) => self.note_eq_error("均衡", error),
         }
     }
 

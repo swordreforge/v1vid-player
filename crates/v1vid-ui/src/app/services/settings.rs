@@ -126,7 +126,7 @@ impl App {
                     format!("歌词兜底：{url}")
                 };
             }
-            Err(error) => self.status = format!("歌词兜底保存失败：{error}"),
+            Err(error) => self.note_error("歌词兜底保存失败", error),
         }
     }
 
@@ -163,7 +163,7 @@ impl App {
         self.status = format!("显示模式：{}（正在重启界面…）", mode.label());
 
         if let Err(error) = api::frontend_set(None, None, false, true) {
-            self.status = format!("显示模式: {error}");
+            self.note_error("显示模式", error);
         }
     }
 
@@ -218,7 +218,7 @@ impl App {
     pub(crate) fn restart_ui(&mut self) {
         match api::frontend_set(None, None, true, true) {
             Ok(()) => self.status = "正在重启界面…".into(),
-            Err(error) => self.status = format!("重启界面: {error}"),
+            Err(error) => self.note_error("重启界面", error),
         }
     }
 }
