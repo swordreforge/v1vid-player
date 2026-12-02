@@ -304,6 +304,14 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 
 文件格式：
 
+```glsl
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 col = 0.5 + 0.5 * cos(iTime + uv.xyx + vec3(0.0, 2.0, 4.0));
+    fragColor = vec4(col, 1.0);  // 最后一位是 alpha
+}
+```
+
 - 入口是 `void mainImage(out vec4 fragColor, in vec2 fragCoord)`，和 Shadertoy 一致。
 - 自动提供这些全局量：
   - `vec3 iResolution`：物理像素尺寸。
@@ -346,7 +354,10 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 - naga 的 GLSL 子集不等于 Shadertoy 全集；部分内置函数和复杂宏可能转不过去。
 - 内置噪声是白噪声，不是 Shadertoy 那张平滑噪声；依赖具体噪声值的 shader 观感会不同。
 - 编译失败：stderr 记录路径与 naga 错误，演出页顶部显示「着色器加载失败：…」，背景退回封面/纯色，
-  场景其他元素照常绘制。
+  场景其他元素照常绘制。错误信息会带文件内的 `line:column`（源码经过 sampler 改写时只剩原因，
+  因为行号对应的是改写后的文本）。
+- 场景面板里的「校验着色器」逐 pass 编译 Image 和 A–D，列出每个失败的文件与位置，缺失文件也单独
+  列出；全部通过时显示 pass 数。校验只编译，不应用场景，改完文件再按「重新加载」。
 - 只有 wgpu 后端绘制；tiny-skia 兜底时这一层是空的，底下的 canvas 背景仍在，场景不会坏。
 - 全屏片元无法抢占，一个过重的 shader 可能拖慢甚至挂起 GPU；这是外部文件固有的风险。
 - 多 pass 每帧多 1–4 个全屏 pass；buffer 尺寸跟随窗口，没有独立的缩放设置。
@@ -600,6 +611,7 @@ if state.view == View::Stage
 | 响度响应 | 本轮 | UI 126 + 5 个集成测试 |
 | M6-1 场景选择器 | 本轮 | UI 139 + 12 个集成测试 |
 | buffer 输入复用 | 本轮 | 无 GPU 测试，实机确认 |
+| 着色器校验（逐 pass + 行号） | 本轮 | UI 142 + 14 个集成测试 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-1 完成，其余未开始 |
 
