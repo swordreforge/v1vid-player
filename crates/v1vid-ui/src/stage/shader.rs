@@ -1099,6 +1099,9 @@ struct ChannelTexture {
     view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     size: [f32; 4],
+    /// False when the texture was built without a queue and still has its
+    /// pixels to write. `prepare` uploads it on the next frame.
+    uploaded: bool,
 }
 
 struct PassRuntime {
@@ -1383,7 +1386,8 @@ impl PassRuntime {
         buffer_size: [f32; 4],
     ) {
         for (index, spec) in pass.channels.iter().enumerate() {
-            if self.channels[index].spec != *spec {
+            let channel = &self.channels[index];
+            if channel.spec != *spec || !channel.uploaded {
                 self.channels[index] = ChannelTexture::from_spec(device, Some(queue), spec);
             }
         }
@@ -1476,6 +1480,7 @@ impl ChannelTexture {
             ChannelKey::None | ChannelKey::Buffer(_) => (texture_of(device, 1, 1), None),
         };
 
+        let uploaded = data.is_none() || queue.is_some();
         if let (Some(queue), Some((size, data))) = (queue, data) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -1515,6 +1520,7 @@ impl ChannelTexture {
             view,
             sampler,
             size: [size.width as f32, size.height as f32, 1.0, 0.0],
+            uploaded,
         }
     }
 }

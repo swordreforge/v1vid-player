@@ -352,7 +352,7 @@ fn a_shader_channel_binds_a_texture() {
     let wgsl = v1vid_ui::stage::shader::compile(
         r#"
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
-    fragColor = texture(iChannel1, fragCoord / 256.0);
+    fragColor = vec4(texture(iChannel1, fragCoord / 256.0).rgb, 1.0);
 }
 "#,
     )
@@ -392,8 +392,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         .sum();
     let mean = total / (image.width() as u64 * image.height() as u64 * 3);
 
+    // The output is opaque, so an empty channel reads as black. Over the theme
+    // background an empty texture would still pass a low threshold.
     assert!(
-        mean > 40,
+        mean > 60,
         "the noise channel should be sampled, mean {mean}"
     );
 }
