@@ -1,5 +1,7 @@
 //! Small UI enums shared by messages, views and services.
 
+use std::path::PathBuf;
+
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 
@@ -188,6 +190,15 @@ pub struct StageNumberDraft {
 pub struct StageImageDraft {
     pub(crate) layer: usize,
     pub(crate) text: String,
+}
+
+/// One panel edit's before/after text. `after` is compared before restoring,
+/// so an external change made since the edit is never overwritten by undo.
+#[derive(Debug, Clone)]
+pub(crate) struct StageUndo {
+    pub(crate) path: PathBuf,
+    pub(crate) before: String,
+    pub(crate) after: String,
 }
 
 #[cfg(test)]

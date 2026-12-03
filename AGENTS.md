@@ -175,7 +175,9 @@ The workspace has three crates:
   `BackgroundDraft` preview and write on release, layer rows show 底/顶 with a derived role and
   element count, numeric inputs (line advance, offsets, font size, opacity, radius) commit on
   Enter, and each layer's add row appends a default element (image asks for a path) while
-  「＋ 添加层」 appends a static top layer. The workbench (`app/shader_edit.rs`,
+  「＋ 添加层」 appends a static top layer. The panel keeps a 32-step undo of file snapshots,
+  refuses an edit when the file changed since the last load, and refuses an undo when the
+  file changed after the edit. The workbench (`app/shader_edit.rs`,
   `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
   the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
   then the next buffer, and a buffer or Common tab's `×` deletes it after a second press. A pass whose file is

@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21、D24，D3、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21、D24，D3、D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -134,6 +134,10 @@
   - 叠加层下拉改动直接落盘，点错了没有撤销。
   - 面板与外部编辑器同时修改同一文件时，后写入者覆盖前者，没有任何提示。
 - 建议：写入前比对文件修改时间或内容哈希；叠加层编辑至少提供一步撤销，或在保存前给出确认。
+- 状态：**部分修复**。场景面板的编辑维护最多 32 步撤销（保存文件的前/后文本），面板底部有「撤销」；
+  每次编辑前把当前文件文本与上次成功加载的文本比较，外部修改未重新加载时拒绝编辑并提示先
+  「重新加载」；撤销时要求文件仍等于编辑后的文本，否则拒绝，避免覆盖外部修改。着色器工作台的
+  pass/通道编辑不进入撤销栈（它们会让历史失效并清空）；没有 redo，也不做多用户合并。
 
 ## 三、文档
 
@@ -244,6 +248,7 @@
 | D7 默认值重复 | 已修复 | 默认值集中到常量/`Default`，`sanitize` 回退引用同一来源 |
 | D10 两套写入方式 | 已修复 | `scene_edit` 统一为 `Scene` 加载、修改、校验后整体写回 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
+| D13 无撤销/冲突 | 部分修复 | 32 步面板撤销；编辑前比对加载文本，撤销前比对编辑后文本；工作台编辑清空历史 |
 | D17 锚点说明 | 已修复 | 叠加层说明补上锚点、颜色/预设与 `dx/dy`；元素下方可直接输入 |
 | D18 视差说明 | 已修复 | 下拉 0/1/负值标「静止/同速/反向」，上方补语义说明 |
 | D19 层没有名字 | 已修复（派生） | 层行显示底/顶、派生用途与元素数，说明从下往上、空层不绘制 |
@@ -265,7 +270,11 @@
   `ElementKind` / `add_element` / `add_layer`；删除 `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
 - `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
 - `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）、
-  `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）。
+  `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）、`StageUndo`
+  （文件前后文本）。
+- `app/services/stage.rs`：`edit_stage_scene` 在写前比对 `stage_loaded_text`、写后把前后文本压入
+  32 步撤销栈；`restore_stage_undo` 在恢复前要求文件仍等于 `after`；`apply_stage_scene` 更新加载文本，
+  并清空被工作台编辑弄失效的历史；`undo_stage_scene` 恢复一步。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
   「背景视差」下拉；渲染读取 `scene.background_parallax`。叠加层新增说明行与只读参数行（字号、字重、
   间距、三档 alpha、入/出/抬升；`exit` 标「未绘制」），`detail_lines` 负责生成文案。背景区块按类型显示
@@ -283,9 +292,10 @@
   视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例，视差下拉语义一个，背景参数写回一个；
   `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式
   六个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值写回/钳制、
-  元素/层新增两个用例；最短十进制由类型化写回覆盖；无头测试跟随类型改名。
+  元素/层新增两个用例；`app/services/stage.rs` 新增撤销/外部修改保护一个用例；最短十进制由类型化
+  写回覆盖；无头测试跟随类型改名。
 
-验证：UI 217 通过（相对首次修复前的 193，新增 26 个、替换 2 个），无头 23 通过，core 201，
+验证：UI 218 通过（相对首次修复前的 193，新增 27 个、替换 2 个），无头 23 通过，core 201，
 `cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
 实机点击面板。
 

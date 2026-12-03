@@ -161,6 +161,8 @@ pub enum StageMessage {
     ImageDraftCancel,
     /// Append a layer at the top of the stack.
     LayerAdd,
+    /// Restore the scene file from before the last panel edit.
+    Undo,
     /// Change one dropdown field of an element.
     ElementEdit {
         layer: usize,

@@ -194,6 +194,9 @@ impl Default for App {
         let scene_path = scene_path
             .as_deref()
             .map(crate::stage::scene::Scene::resolve_path);
+        let stage_loaded_text = scene_path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok());
         let (stage, mut stage_notice) = crate::stage::load_scene(scene_path.as_deref());
         let shader = match crate::stage::compile_background(stage.scene()) {
             Ok(shader) => shader,
@@ -236,6 +239,8 @@ impl Default for App {
             stage_editor: false,
             stage_editor_error: None,
             stage_scene: scene_path,
+            stage_loaded_text,
+            stage_undo: Vec::new(),
             stage_scenes: Vec::new(),
             stage_scene_delete: None,
             stage_new_scene: String::new(),
@@ -355,6 +360,10 @@ pub struct App {
     stage_editor_error: Option<String>,
     /// Scene file in use. Resolved, so it can be compared with the list.
     stage_scene: Option<std::path::PathBuf>,
+    /// Scene file text at the last successful load, for external-edit checks.
+    stage_loaded_text: Option<String>,
+    /// Panel edits newest last; each entry holds the file before and after.
+    stage_undo: Vec<types::StageUndo>,
     /// `.json` files under `scenes/`, refreshed when the picker opens.
     stage_scenes: Vec<std::path::PathBuf>,
     /// Element armed for deletion, as (layer, element).

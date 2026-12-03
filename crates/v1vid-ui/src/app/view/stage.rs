@@ -1167,8 +1167,30 @@ impl App {
         );
         rows.push(row(actions).spacing(6).into());
 
+        let undo_enabled = !self.stage_undo.is_empty();
+        let undo = button(
+            text("撤销")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION)),
+        )
+        .padding(6)
+        .style(crate::glass::glass(
+            accent,
+            if undo_enabled {
+                self.text_color()
+            } else {
+                muted
+            },
+            6.0,
+        ));
+        let undo = if undo_enabled {
+            undo.on_press(Message::Stage(StageMessage::Undo))
+        } else {
+            undo
+        };
         rows.push(
             row![
+                undo,
                 button(
                     text("重新加载")
                         .font(typography::ui_font())
@@ -1256,7 +1278,7 @@ impl App {
         }
 
         rows.push(
-            text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。场景放在 ~/.local/share/v1vid/scenes/。")
+            text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。面板编辑可撤销（最多 32 步）；切换场景或重新加载会清空撤销记录，外部修改未重新加载时编辑会被拒绝。场景放在 ~/.local/share/v1vid/scenes/。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)

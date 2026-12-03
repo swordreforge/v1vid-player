@@ -7,9 +7,26 @@ use std::time::Instant;
 use v1vid_core::api;
 use v1vid_core::model::PlaybackStatus;
 
+use super::super::types::StageUndo;
 use super::super::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
 use crate::stage::scene_edit::{self, ElementKind, StageNumber};
+
+/// How many panel edits the undo stack keeps.
+const MAX_STAGE_UNDO: usize = 32;
+
+/// Restores one snapshot, refusing if the file no longer matches what the
+/// edit wrote. That check keeps undo from discarding an external edit made
+/// between the panel edit and the undo.
+pub(crate) fn restore_stage_undo(entry: &StageUndo) -> Result<(), String> {
+    let current = std::fs::read_to_string(&entry.path)
+        .map_err(|error| format!("{}: {error}", entry.path.display()))?;
+    if current != entry.after {
+        return Err("场景文件在编辑后又被修改，未撤销；先按「重新加载」".into());
+    }
+    std::fs::write(&entry.path, &entry.before)
+        .map_err(|error| format!("{}: {error}", entry.path.display()))
+}
 
 impl App {
     pub(crate) fn stage_frame(&mut self) {
@@ -106,6 +123,7 @@ impl App {
             StageMessage::SceneReload => {
                 let path = self.stage_scene.clone();
                 if let Some(path) = path {
+                    self.stage_undo.clear();
                     self.apply_stage_scene(&path);
                 }
             }
@@ -136,6 +154,7 @@ impl App {
             StageMessage::LayerAdd => {
                 self.edit_stage_scene(|path| scene_edit::add_layer(path).map(|_| ()));
             }
+            StageMessage::Undo => self.undo_stage_scene(),
             StageMessage::ElementEdit {
                 layer,
                 element,
@@ -168,6 +187,26 @@ impl App {
             Background::Color { .. } => scene_edit::set_background_color(path, draft.rgba),
             Background::Shader { .. } => Ok(()),
         });
+    }
+
+    /// Restores the newest panel snapshot. The file must still match what the
+    /// edit wrote; otherwise an external change is in the way and the undo is
+    /// refused rather than overwriting it.
+    fn undo_stage_scene(&mut self) {
+        let Some(entry) = self.stage_undo.last().cloned() else {
+            return;
+        };
+        if self.stage_scene.as_deref() != Some(entry.path.as_path()) {
+            self.stage_undo.clear();
+            return;
+        }
+        match restore_stage_undo(&entry) {
+            Ok(()) => {
+                self.stage_undo.pop();
+                self.apply_stage_scene(&entry.path);
+            }
+            Err(error) => self.stage_editor_error = Some(error),
+        }
     }
 
     /// Adds the image element whose path is in the draft. The draft stays on
@@ -289,8 +328,31 @@ impl App {
             self.stage_editor_error = Some("当前是内置默认场景，先新建或选择一个场景文件".into());
             return;
         };
+        let before = std::fs::read_to_string(&path).ok();
+        if let (Some(loaded), Some(current)) =
+            (self.stage_loaded_text.as_deref(), before.as_deref())
+            && loaded != current
+        {
+            self.stage_editor_error = Some("场景文件已被外部修改，先按「重新加载」再编辑".into());
+            return;
+        }
+
         match edit(&path) {
-            Ok(()) => self.apply_stage_scene(&path),
+            Ok(()) => {
+                if let (Some(before), Ok(after)) = (before, std::fs::read_to_string(&path))
+                    && after != before
+                {
+                    if self.stage_undo.len() == MAX_STAGE_UNDO {
+                        self.stage_undo.remove(0);
+                    }
+                    self.stage_undo.push(StageUndo {
+                        path: path.clone(),
+                        before,
+                        after,
+                    });
+                }
+                self.apply_stage_scene(&path);
+            }
             Err(error) => self.stage_editor_error = Some(error),
         }
     }
@@ -353,6 +415,9 @@ impl App {
     /// layers and backdrop are still usable without it.
     pub(crate) fn apply_stage_scene(&mut self, path: &Path) {
         let path = Scene::resolve_path(path);
+        if self.stage_scene.as_deref() != Some(path.as_path()) {
+            self.stage_undo.clear();
+        }
         // The report describes the scene that was checked, not the one about
         // to be loaded.
         self.stage_issues = None;
@@ -389,6 +454,18 @@ impl App {
             }
         }
 
+        let loaded_text = std::fs::read_to_string(&path).ok();
+        // A scene edit made outside the panel (the shader workbench) leaves
+        // the newest snapshot's `after` stale; drop the history rather than
+        // offer an undo that would refuse.
+        if self
+            .stage_undo
+            .last()
+            .is_some_and(|entry| loaded_text.as_deref() != Some(entry.after.as_str()))
+        {
+            self.stage_undo.clear();
+        }
+        self.stage_loaded_text = loaded_text;
         self.stage_scene = Some(path.clone());
         crate::app::prefs::save_stage_scene(Some(&path));
         self.refresh_stage_scenes();
@@ -399,6 +476,33 @@ impl App {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn undo_refuses_when_the_file_changed_after_the_edit() {
+        let directory = std::env::temp_dir().join(format!("v1vid-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("scene.json");
+        std::fs::write(&path, "after").unwrap();
+
+        let entry = StageUndo {
+            path: path.clone(),
+            before: "before".into(),
+            after: "after".into(),
+        };
+        restore_stage_undo(&entry).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
+
+        std::fs::write(&path, "external").unwrap();
+        let entry = StageUndo {
+            path: path.clone(),
+            before: "before".into(),
+            after: "after".into(),
+        };
+        assert!(restore_stage_undo(&entry).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn auto_scale_drops_when_frames_run_long() {
