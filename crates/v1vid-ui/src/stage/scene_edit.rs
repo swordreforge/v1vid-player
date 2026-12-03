@@ -43,6 +43,60 @@ pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
     write_document(&path, &document)
 }
 
+/// The source a new buffer starts with: a flat colour that compiles on its own.
+const BUFFER_TEMPLATE: &str =
+    "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(0.0);\n}\n";
+
+/// Adds the first undefined buffer. Writes a minimal pass to
+/// `shaders/<scene name>/buffer_<x>.glsl` under `data_dir`, points the slot at
+/// it and returns the slot. An existing file is never overwritten: it may be
+/// the user's work, and the caller decides what to do with it.
+pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
+    let path = Scene::resolve_path(scene_path);
+    let scene_name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{}: 场景名无效", path.display()))?;
+    let mut document = read_document(&path)?;
+
+    let background = document
+        .get_mut("background")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
+    let buffers = background
+        .entry("buffers")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "buffers 不是对象".to_string())?;
+    let slot = (0..BUFFER_NAMES.len())
+        .find(|&slot| buffers.get(BUFFER_NAMES[slot]).is_none_or(Value::is_null))
+        .ok_or_else(|| "四个 Buffer 都已定义".to_string())?;
+    let name = BUFFER_NAMES[slot];
+
+    let workspace = data_dir.join("shaders").join(&scene_name);
+    let file = workspace.join(format!("buffer_{name}.glsl"));
+    if file.exists() {
+        return Err(format!("{} 已存在，先删除它或换个名字", file.display()));
+    }
+    let relative = file
+        .strip_prefix(data_dir)
+        .unwrap_or(file.as_path())
+        .to_string_lossy()
+        .into_owned();
+
+    std::fs::create_dir_all(&workspace)
+        .map_err(|error| format!("{}: {error}", workspace.display()))?;
+    std::fs::write(&file, BUFFER_TEMPLATE)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    buffers.insert(name.to_owned(), Value::from(relative));
+
+    if let Err(error) = write_document(&path, &document) {
+        let _ = std::fs::remove_file(&file);
+        return Err(error);
+    }
+    Ok(slot)
+}
+
 /// What one `iChannelN` of a pass samples, as the workbench offers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelSource {
@@ -338,6 +392,77 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SCENE);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn adding_a_buffer_writes_a_template_into_the_scene_workspace() {
+        let directory = temp_dir("add");
+        let data = directory.join("data");
+        std::fs::create_dir_all(data.join("scenes")).unwrap();
+        let scene = data.join("scenes").join("night.json");
+        std::fs::write(
+            &scene,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(add_buffer(&scene, &data).unwrap(), 0);
+        assert_eq!(add_buffer(&scene, &data).unwrap(), 1);
+
+        let template = std::fs::read_to_string(data.join("shaders/night/buffer_a.glsl")).unwrap();
+        assert_eq!(template, BUFFER_TEMPLATE);
+        let loaded: Scene =
+            serde_json::from_str(&std::fs::read_to_string(&scene).unwrap()).unwrap();
+        let Background::Shader { buffers, .. } = loaded.background else {
+            panic!("the scene is a shader");
+        };
+        assert_eq!(
+            buffers.a.expect("buffer A is defined").source(),
+            "shaders/night/buffer_a.glsl"
+        );
+        assert_eq!(
+            buffers.b.expect("buffer B is defined").source(),
+            "shaders/night/buffer_b.glsl"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn adding_never_overwrites_an_existing_file() {
+        let directory = temp_dir("add-existing");
+        let data = directory.join("data");
+        std::fs::create_dir_all(data.join("scenes")).unwrap();
+        std::fs::create_dir_all(data.join("shaders/night")).unwrap();
+        std::fs::write(data.join("shaders/night/buffer_a.glsl"), "keep me").unwrap();
+        let scene = data.join("scenes").join("night.json");
+        let before = r#"{"background":{"kind":"shader","source":"shaders/image.glsl"}}"#;
+        std::fs::write(&scene, before).unwrap();
+
+        assert!(add_buffer(&scene, &data).is_err());
+        assert_eq!(
+            std::fs::read_to_string(data.join("shaders/night/buffer_a.glsl")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(std::fs::read_to_string(&scene).unwrap(), before);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn adding_stops_when_every_buffer_is_defined() {
+        let directory = temp_dir("add-full");
+        let data = directory.join("data");
+        std::fs::create_dir_all(data.join("scenes")).unwrap();
+        let scene = data.join("scenes").join("full.json");
+        std::fs::write(
+            &scene,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl",
+                "buffers":{"a":"a.glsl","b":"b.glsl","c":"c.glsl","d":"d.glsl"}}}"#,
+        )
+        .unwrap();
+
+        assert!(add_buffer(&scene, &data).is_err());
+        assert!(!data.join("shaders").exists());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

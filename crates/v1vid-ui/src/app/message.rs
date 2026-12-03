@@ -95,9 +95,12 @@ pub enum ShaderEditMessage {
     Revert,
     /// Buffer resolution as a fraction of the window.
     SetScale(f32),
-    /// Delete the active buffer pass. The first press arms, the second deletes
-    /// the pass and its file when nothing else uses it.
-    DeletePass,
+    /// Delete a buffer pass, from the tab's `×` or the action row. The first
+    /// press arms, the second deletes the pass and its file when nothing else
+    /// uses it.
+    DeletePass(crate::app::ShaderPass),
+    /// Add the first undefined buffer as a new pass in the scene's workspace.
+    AddPass,
     /// Bind `iChannel{index}` of the active pass. Writes the scene file and
     /// reloads it.
     Channel {

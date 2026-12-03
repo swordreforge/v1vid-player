@@ -58,26 +58,62 @@ impl App {
             .into(),
         );
 
-        let tabs: Vec<Element<'_, Message>> = editor
-            .drafts()
-            .iter()
-            .map(|draft| {
-                let selected = editor.pass == draft.pass;
-                let mark = if draft.dirty() { " *" } else { "" };
-                button(
-                    text(format!("{}{mark}", draft.pass.label()))
+        // `+` adds the first undefined buffer. A buffer tab's `×` is a second
+        // way to the same two-press delete as the action row's button.
+        let danger = Color::from_rgb(0.95, 0.55, 0.45);
+        let mut tabs: Vec<Element<'_, Message>> = vec![
+            button(
+                text("+")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL)),
+            )
+            .on_press(Message::ShaderEdit(ShaderEditMessage::AddPass))
+            .padding([5, 12])
+            .style(crate::glass::glass(accent, text_color, 6.0))
+            .into(),
+        ];
+        for draft in editor.drafts() {
+            let selected = editor.pass == draft.pass;
+            let mark = if draft.dirty() { " *" } else { "" };
+            let select = button(
+                text(format!("{}{mark}", draft.pass.label()))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL)),
+            )
+            .on_press(Message::ShaderEdit(ShaderEditMessage::SelectPass(
+                draft.pass,
+            )))
+            .padding([5, 12])
+            .style(crate::glass::glass_selected(accent, muted, 6.0, selected));
+
+            if let ShaderPass::Buffer(_) = draft.pass {
+                let armed = editor.armed_delete == Some(draft.pass);
+                let (glyph, glyph_color) = if armed {
+                    ("确认", danger)
+                } else {
+                    ("×", muted)
+                };
+                let close = button(
+                    text(glyph)
                         .font(typography::ui_font())
-                        .size(self.px(typography::LABEL)),
+                        .size(self.px(typography::CAPTION)),
                 )
-                .on_press(Message::ShaderEdit(ShaderEditMessage::SelectPass(
+                .on_press(Message::ShaderEdit(ShaderEditMessage::DeletePass(
                     draft.pass,
                 )))
-                .padding([5, 12])
-                .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
-                .into()
-            })
-            .collect();
-        rows.push(row(tabs).spacing(4).into());
+                .padding([5, 6])
+                .style(crate::glass::glass(accent, glyph_color, 6.0));
+                tabs.push(
+                    row![select, close]
+                        .spacing(2)
+                        .align_y(Alignment::Center)
+                        .into(),
+                );
+            } else {
+                tabs.push(select.into());
+            }
+        }
+        rows.push(row(tabs).spacing(4).align_y(Alignment::Center).into());
 
         let compile = button(
             text("编译")
@@ -109,7 +145,7 @@ impl App {
             vec![compile.into(), apply.into(), revert.into()];
         if let ShaderPass::Buffer(_) = editor.pass {
             let danger = Color::from_rgb(0.95, 0.55, 0.45);
-            let (label, style_color) = if editor.armed_delete {
+            let (label, style_color) = if editor.armed_delete == Some(editor.pass) {
                 ("再点一次删除", danger)
             } else {
                 ("删除 pass", muted)
@@ -120,7 +156,9 @@ impl App {
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL)),
                 )
-                .on_press(Message::ShaderEdit(ShaderEditMessage::DeletePass))
+                .on_press(Message::ShaderEdit(ShaderEditMessage::DeletePass(
+                    editor.pass,
+                )))
                 .padding([5, 12])
                 .style(crate::glass::glass(accent, style_color, 6.0))
                 .into(),
