@@ -98,6 +98,7 @@ impl Scene {
             source,
             channels,
             buffers,
+            ..
         } = &self.background
         {
             if source.trim().is_empty() {
@@ -213,6 +214,10 @@ pub enum Background {
         /// A → B → C → D order, and can be sampled as `buffer_a` etc.
         #[serde(default)]
         buffers: ShaderBuffers,
+        /// Shared GLSL in front of every pass: helper functions only, no
+        /// `mainImage`. Shadertoy's Common tab.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        common: Option<String>,
     },
 }
 
@@ -1040,6 +1045,7 @@ mod tests {
                 source: "s.glsl".into(),
                 channels: Vec::new(),
                 buffers: ShaderBuffers::default(),
+                common: None,
             },
             ..Scene::default()
         };
@@ -1050,6 +1056,7 @@ mod tests {
                 source: "s.glsl".into(),
                 channels: vec![ShaderChannel::default(); 5],
                 buffers: ShaderBuffers::default(),
+                common: None,
             },
             ..Scene::default()
         };
@@ -1064,6 +1071,7 @@ mod tests {
                     ..ShaderChannel::default()
                 }],
                 buffers: ShaderBuffers::default(),
+                common: None,
             },
             ..Scene::default()
         };
@@ -1086,6 +1094,7 @@ mod tests {
                     })),
                     ..ShaderBuffers::default()
                 },
+                common: None,
             },
             ..Scene::default()
         };
@@ -1103,6 +1112,7 @@ mod tests {
                     ..ShaderChannel::default()
                 }],
                 buffers: ShaderBuffers::default(),
+                common: None,
             },
             ..Scene::default()
         };

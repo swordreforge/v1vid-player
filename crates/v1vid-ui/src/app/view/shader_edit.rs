@@ -86,7 +86,7 @@ impl App {
             .padding([5, 12])
             .style(crate::glass::glass_selected(accent, muted, 6.0, selected));
 
-            if let ShaderPass::Buffer(_) = draft.pass {
+            if draft.pass != ShaderPass::Image {
                 let armed = editor.armed_delete == Some(draft.pass);
                 let (glyph, glyph_color) = if armed {
                     ("确认", danger)
@@ -143,7 +143,7 @@ impl App {
         let (status, status_color) = status_line(editor, accent);
         let mut actions: Vec<Element<'_, Message>> =
             vec![compile.into(), apply.into(), revert.into()];
-        if let ShaderPass::Buffer(_) = editor.pass {
+        if editor.pass != ShaderPass::Image {
             let danger = Color::from_rgb(0.95, 0.55, 0.45);
             let (label, style_color) = if editor.armed_delete == Some(editor.pass) {
                 ("再点一次删除", danger)
@@ -351,7 +351,10 @@ impl App {
                 .into(),
             );
         }
-        rows.push(row(channel_boxes).spacing(6).into());
+        // Common has no iChannel of its own; its strip would bind the image.
+        if editor.pass != ShaderPass::Common {
+            rows.push(row(channel_boxes).spacing(6).into());
+        }
 
         let (base, alpha) = self.panel_fill();
         let width = self.px(720.0).min((self.window_width - 160.0).max(360.0));

@@ -26,18 +26,20 @@ pub(crate) const CODE_PADDING: f32 = 10.0;
 /// Id of the scrollable that wraps the gutter and the editor.
 pub(crate) const EDITOR_SCROLL_ID: &str = "v1vid-shader-editor";
 
-/// One pass of the background shader.
+/// One pass of the background shader, or the Common source they share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShaderPass {
     Image,
     /// 0 = Buffer A.
     Buffer(usize),
+    Common,
 }
 
 impl ShaderPass {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Image => "Image",
+            Self::Common => "Common",
             Self::Buffer(0) => "Buffer A",
             Self::Buffer(1) => "Buffer B",
             Self::Buffer(2) => "Buffer C",
@@ -97,22 +99,29 @@ impl ShaderEditor {
     /// background, which is also when the entry button is hidden.
     pub(crate) fn new(scene: &Scene) -> Option<Self> {
         let Background::Shader {
-            source, buffers, ..
+            source,
+            buffers,
+            common,
+            ..
         } = &scene.background
         else {
             return None;
         };
 
-        let mut drafts = vec![read_draft(ShaderPass::Image, source)];
+        // Tab order follows Shadertoy: Common, the buffers, then Image.
+        let mut drafts = Vec::new();
+        if let Some(common) = common {
+            drafts.push(read_draft(ShaderPass::Common, common));
+        }
         for (slot, buffer) in buffers.iter().iter().enumerate() {
             let Some(buffer) = buffer else { continue };
             drafts.push(read_draft(ShaderPass::Buffer(slot), buffer.source()));
         }
+        drafts.push(read_draft(ShaderPass::Image, source));
 
-        let first = drafts.first()?;
-        let content = text_editor::Content::with_text(&first.text);
+        let content = text_editor::Content::with_text(&drafts.last()?.text);
         Some(Self {
-            pass: first.pass,
+            pass: ShaderPass::Image,
             content,
             drafts,
             status: EditStatus::Idle,
@@ -121,6 +130,28 @@ impl ShaderEditor {
             scroll_y: 0.0,
             viewport_height: 0.0,
         })
+    }
+
+    /// The Common text the passes are compiled with: the Common tab's current
+    /// text, which is what the file holds once Apply has run.
+    fn common_text(&self) -> Option<&str> {
+        self.drafts
+            .iter()
+            .find(|draft| draft.pass == ShaderPass::Common)
+            .map(|draft| draft.text.as_str())
+    }
+
+    /// Compiles the active tab the way the runtime will: a pass with Common in
+    /// front of it, and Common on its own with a stub `mainImage`.
+    pub(crate) fn compile_active(&self) -> Result<(), String> {
+        let Some(draft) = self.active() else {
+            return Ok(());
+        };
+        let result = match draft.pass {
+            ShaderPass::Common => shader::compile_common(&draft.text),
+            _ => shader::compile_with_common(self.common_text(), &draft.text),
+        };
+        result.map(|_| ())
     }
 
     pub(crate) fn drafts(&self) -> &[ShaderDraft] {
@@ -181,10 +212,13 @@ impl ShaderEditor {
             .collect();
 
         if !self.drafts.iter().any(|draft| draft.pass == self.pass)
-            && let Some(first) = self.drafts.first()
+            && let Some(image) = self
+                .drafts
+                .iter()
+                .find(|draft| draft.pass == ShaderPass::Image)
         {
-            self.pass = first.pass;
-            self.content = text_editor::Content::with_text(&first.text);
+            self.pass = image.pass;
+            self.content = text_editor::Content::with_text(&image.text);
             self.cursor = (1, 1);
             self.status = EditStatus::Idle;
             self.armed_delete = None;
@@ -234,6 +268,7 @@ pub(crate) fn pass_channels(scene: &Scene, pass: ShaderPass) -> &[ShaderChannel]
 
     match pass {
         ShaderPass::Image => channels,
+        ShaderPass::Common => &[],
         ShaderPass::Buffer(slot) => match buffers.iter()[slot] {
             Some(ShaderBuffer::Pass(pass)) => &pass.channels,
             _ => &[],
@@ -339,12 +374,8 @@ impl App {
             }
             ShaderEditMessage::Compile => {
                 editor.sync();
-                let Some(draft) = editor.active() else {
-                    return iced::Task::none();
-                };
-
                 let started = Instant::now();
-                editor.status = match shader::compile(&draft.text) {
+                editor.status = match editor.compile_active() {
                     Ok(_) => EditStatus::Compiled {
                         millis: started.elapsed().as_millis(),
                     },
@@ -375,9 +406,9 @@ impl App {
     /// scene still uses it. The image pass cannot be deleted: the scene needs
     /// one.
     fn delete_shader_pass(&mut self, pass: ShaderPass) {
-        let ShaderPass::Buffer(slot) = pass else {
+        if pass == ShaderPass::Image {
             return;
-        };
+        }
         let Some(editor) = self.shader_edit.as_mut() else {
             return;
         };
@@ -398,7 +429,7 @@ impl App {
         let Some(scene_path) = self.stage_scene.clone() else {
             return;
         };
-        if let Err(error) = scene_edit::remove_buffer(&scene_path, slot) {
+        if let Err(error) = remove_pass_from_scene(&scene_path, pass) {
             editor.status = EditStatus::Failed(error);
             return;
         }
@@ -434,11 +465,16 @@ impl App {
             return;
         };
         let data_dir = v1vid_core::paths::data_dir();
-        match scene_edit::add_buffer(&scene_path, &data_dir) {
-            Ok(slot) => {
+        // The first `+` adds Common; after that it adds the next buffer.
+        let added = if scene_has_common(self.stage.scene()) {
+            scene_edit::add_buffer(&scene_path, &data_dir).map(ShaderPass::Buffer)
+        } else {
+            scene_edit::add_common(&scene_path, &data_dir).map(|()| ShaderPass::Common)
+        };
+        match added {
+            Ok(pass) => {
                 self.apply_stage_scene(&scene_path);
                 if let Some(editor) = self.shader_edit.as_mut() {
-                    let pass = ShaderPass::Buffer(slot);
                     editor.select(pass);
                     editor.status = EditStatus::Notice(format!("已新增 {}", pass.label()));
                 }
@@ -463,6 +499,8 @@ impl App {
         let buffer = match editor.pass {
             ShaderPass::Image => None,
             ShaderPass::Buffer(slot) => Some(slot),
+            // Common has no channels.
+            ShaderPass::Common => return,
         };
         if let Err(error) = scene_edit::set_channel(&scene_path, buffer, index, &choice) {
             editor.status = EditStatus::Failed(error);
@@ -494,7 +532,7 @@ impl App {
         let Some(draft) = editor.active() else { return };
 
         let started = Instant::now();
-        if let Err(error) = shader::compile(&draft.text) {
+        if let Err(error) = editor.compile_active() {
             editor.status = EditStatus::Failed(error);
             return;
         }
@@ -581,6 +619,24 @@ impl std::fmt::Display for ChannelSource {
     }
 }
 
+fn scene_has_common(scene: &Scene) -> bool {
+    matches!(
+        &scene.background,
+        Background::Shader {
+            common: Some(_),
+            ..
+        }
+    )
+}
+
+fn remove_pass_from_scene(scene_path: &Path, pass: ShaderPass) -> Result<(), String> {
+    match pass {
+        ShaderPass::Buffer(slot) => scene_edit::remove_buffer(scene_path, slot),
+        ShaderPass::Common => scene_edit::remove_common(scene_path),
+        ShaderPass::Image => Err("Image 不能删除".into()),
+    }
+}
+
 fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -657,6 +713,7 @@ mod tests {
                 source: image.to_string_lossy().into_owned(),
                 channels: Vec::new(),
                 buffers,
+                common: None,
             },
             ..Scene::default()
         }
@@ -696,6 +753,7 @@ mod tests {
                     })),
                     ..Default::default()
                 },
+                common: None,
             },
             ..Scene::default()
         };
@@ -738,9 +796,9 @@ mod tests {
         assert_eq!(
             passes,
             [
-                ShaderPass::Image,
                 ShaderPass::Buffer(0),
-                ShaderPass::Buffer(2)
+                ShaderPass::Buffer(2),
+                ShaderPass::Image,
             ]
         );
         assert_eq!(ShaderPass::Buffer(2).label(), "Buffer C");
@@ -786,7 +844,7 @@ mod tests {
         // The removed tab was active, so the image takes over; C keeps its tab.
         assert_eq!(editor.pass, ShaderPass::Image);
         let passes: Vec<ShaderPass> = editor.drafts().iter().map(|draft| draft.pass).collect();
-        assert_eq!(passes, [ShaderPass::Image, ShaderPass::Buffer(2)]);
+        assert_eq!(passes, [ShaderPass::Buffer(2), ShaderPass::Image]);
 
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -874,7 +932,12 @@ mod tests {
 
         editor.content = text_editor::Content::with_text("// edited image\n");
         editor.sync();
-        assert!(editor.drafts()[0].dirty());
+        let image_draft = editor
+            .drafts()
+            .iter()
+            .find(|draft| draft.pass == ShaderPass::Image)
+            .unwrap();
+        assert!(image_draft.dirty());
 
         editor.select(ShaderPass::Buffer(0));
         assert_eq!(editor.content.text(), "// buffer\n");

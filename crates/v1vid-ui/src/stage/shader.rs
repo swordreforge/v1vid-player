@@ -793,6 +793,63 @@ pub fn compile(source: &str) -> Result<String, String> {
     Ok(format!("{VERTEX_WGSL}\n{fragment}"))
 }
 
+/// Appended after a Common source so it compiles on its own. It sits after
+/// Common, so Common's line numbers are the ones the author wrote.
+const COMMON_STUB: &str =
+    "\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(0.0);\n}\n";
+
+/// Compiles a pass with the scene's Common source in front of it, so helpers
+/// defined there are visible to every pass. A position inside Common is
+/// reported as `Common line L:C`; a position in the pass keeps its own line.
+pub fn compile_with_common(common: Option<&str>, source: &str) -> Result<String, String> {
+    let Some(common) = common.filter(|common| !common.trim().is_empty()) else {
+        return compile(source);
+    };
+
+    // Common's lines, then one separator line, come before the pass: the
+    // pass's line 1 is line `common_lines + 1` of the combined text.
+    let common_lines = common.matches('\n').count() as u32 + 1;
+    let combined = format!("{common}\n{source}");
+    compile(&combined).map_err(|error| relocate_positions(&error, common_lines))
+}
+
+/// Compiles a Common source by itself, with a stub `mainImage` after it.
+pub fn compile_common(common: &str) -> Result<String, String> {
+    compile(&format!("{common}{COMMON_STUB}"))
+}
+
+/// Rewrites the `line L:C` positions of a compile error from the combined text
+/// back to the pass, or to Common when the position falls in its lines.
+fn relocate_positions(error: &str, common_lines: u32) -> String {
+    let mut out = String::new();
+    let mut rest = error;
+    while let Some(at) = rest.find("line ") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + "line ".len()..];
+        let line_digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let (line_text, tail) = after.split_at(line_digits);
+        let column_digits = tail.strip_prefix(':').map_or(0, |column| {
+            column.bytes().take_while(u8::is_ascii_digit).count()
+        });
+        if line_digits == 0 || column_digits == 0 {
+            out.push_str("line ");
+            rest = after;
+            continue;
+        }
+
+        let column = &tail[1..1 + column_digits];
+        let line: u32 = line_text.parse().unwrap_or(0);
+        if line > common_lines {
+            out.push_str(&format!("line {}:{column}", line - common_lines));
+        } else {
+            out.push_str(&format!("Common line {line}:{column}"));
+        }
+        rest = &tail[1 + column_digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A compiled background shader, ready to be used as an iced shader program.
 #[derive(Debug, Clone)]
 pub struct BackgroundShader {
@@ -1786,5 +1843,56 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let width = f32::from_le_bytes(bytes[48..52].try_into().unwrap());
         let height = f32::from_le_bytes(bytes[52..56].try_into().unwrap());
         assert_eq!((width, height), (512.0, 256.0));
+    }
+
+    const MAIN: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(twice(0.5), 0.0, 0.0, 1.0);\n}\n";
+
+    #[test]
+    fn a_pass_sees_the_helpers_of_common() {
+        let common = "float twice(float x) { return 2.0 * x; }\n";
+
+        assert!(compile_with_common(Some(common), MAIN).is_ok());
+        assert!(compile_with_common(None, MAIN).is_err());
+        assert!(compile_with_common(Some("  \n"), MAIN).is_err());
+    }
+
+    #[test]
+    fn an_error_in_a_pass_keeps_the_pass_line() {
+        let common = "float twice(float x) { return 2.0 * x; }\n\n";
+        let pass = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(missing_name);\n}\n";
+
+        let error = compile_with_common(Some(common), pass).unwrap_err();
+
+        assert!(error.contains("line 2:"), "{error}");
+        assert!(!error.contains("Common"), "{error}");
+    }
+
+    #[test]
+    fn an_error_in_common_is_reported_as_common() {
+        let common = "float broken(float x) { return missing_name; }\n";
+
+        let error = compile_with_common(Some(common), MAIN).unwrap_err();
+
+        assert!(error.contains("Common line 1:"), "{error}");
+        let alone = compile_common(common).unwrap_err();
+        assert!(alone.contains("line 1:"), "{alone}");
+    }
+
+    #[test]
+    fn positions_are_moved_back_from_the_combined_text() {
+        assert_eq!(
+            relocate_positions("line 4:9: x; line 1:2: y", 2),
+            "line 2:9: x; Common line 1:2: y"
+        );
+        assert_eq!(
+            relocate_positions("no position here", 2),
+            "no position here"
+        );
+        assert_eq!(relocate_positions("line x: not one", 2), "line x: not one");
+    }
+
+    #[test]
+    fn a_common_source_compiles_without_a_main() {
+        assert!(compile_common("float twice(float x) { return 2.0 * x; }\n").is_ok());
     }
 }

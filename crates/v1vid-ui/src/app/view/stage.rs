@@ -317,7 +317,9 @@ impl App {
         // Only a shader background has passes to check; a colour or cover
         // scene would make the button a no-op.
         let shader_passes = match &self.stage.scene().background {
-            Background::Shader { buffers, .. } => Some(1 + buffers.iter().iter().flatten().count()),
+            Background::Shader {
+                buffers, common, ..
+            } => Some(1 + usize::from(common.is_some()) + buffers.iter().iter().flatten().count()),
             _ => None,
         };
 

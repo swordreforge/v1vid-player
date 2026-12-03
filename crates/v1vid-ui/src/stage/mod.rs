@@ -96,17 +96,22 @@ pub fn load_scene(path: Option<&Path>) -> (StageState, Option<String>) {
 /// needs no further processing by the caller.
 pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, String> {
     let Background::Shader {
-        source, buffers, ..
+        source,
+        buffers,
+        common,
+        ..
     } = &scene.background
     else {
         return Ok(None);
     };
 
+    let common = read_common(common.as_deref())?;
     let compile = |source: &str| -> Result<String, String> {
         let path = Scene::resolve_path(Path::new(source));
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        shader::compile(&text).map_err(|error| format!("{}: {error}", path.display()))
+        shader::compile_with_common(common.as_deref(), &text)
+            .map_err(|error| format!("{}: {error}", path.display()))
     };
 
     let image = compile(source)?;
@@ -120,6 +125,18 @@ pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, Str
     }
 
     Ok(Some(BackgroundShader::new(image).with_buffers(compiled)))
+}
+
+/// The scene's Common source, read from its file. `None` when it declares
+/// none.
+pub fn read_common(common: Option<&str>) -> Result<Option<String>, String> {
+    let Some(source) = common else {
+        return Ok(None);
+    };
+    let path = Scene::resolve_path(Path::new(source));
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// How much a `ShaderIssue` matters.
@@ -157,13 +174,16 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<ShaderIssue>
         source,
         channels,
         buffers,
+        common,
     } = &scene.background
     else {
         return Vec::new();
     };
 
     let mut issues = Vec::new();
-    check_pass("image", source, channels, cover, &mut issues);
+    let common_text = check_common(common.as_deref(), &mut issues);
+    let common_text = common_text.as_deref();
+    check_pass("image", source, channels, cover, common_text, &mut issues);
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
         let pass_spec = buffer.pass();
@@ -172,10 +192,40 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<ShaderIssue>
             buffer.source(),
             &pass_spec.channels,
             cover,
+            common_text,
             &mut issues,
         );
     }
     issues
+}
+
+/// Checks the Common source on its own and returns its text, so the passes
+/// are checked with the same helpers the runtime will see.
+fn check_common(common: Option<&str>, issues: &mut Vec<ShaderIssue>) -> Option<String> {
+    let source = common?;
+    let path = Scene::resolve_path(Path::new(source));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            issues.push(ShaderIssue {
+                level: ShaderIssueLevel::Error,
+                pass: "common",
+                path,
+                message: error.to_string(),
+            });
+            return None;
+        }
+    };
+
+    if let Err(message) = shader::compile_common(&text) {
+        issues.push(ShaderIssue {
+            level: ShaderIssueLevel::Error,
+            pass: "common",
+            path,
+            message,
+        });
+    }
+    Some(text)
 }
 
 fn check_pass(
@@ -183,6 +233,7 @@ fn check_pass(
     source: &str,
     declared: &[scene::ShaderChannel],
     cover: Option<&Path>,
+    common: Option<&str>,
     issues: &mut Vec<ShaderIssue>,
 ) {
     let path = Scene::resolve_path(Path::new(source));
@@ -199,7 +250,7 @@ fn check_pass(
         }
     };
 
-    if let Err(message) = shader::compile(&text) {
+    if let Err(message) = shader::compile_with_common(common, &text) {
         issues.push(ShaderIssue {
             level: ShaderIssueLevel::Error,
             pass,
@@ -761,5 +812,44 @@ mod tests {
         // re-syncs the stage; the shader clock has to survive that.
         stage.sync(None);
         assert_eq!(stage.clock(), elapsed);
+    }
+
+    #[test]
+    fn the_check_reports_a_broken_common_on_its_own_and_through_a_pass() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-common-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let common = directory.join("common.glsl");
+        std::fs::write(&common, "float broken(float x) { return missing_name; }\n").unwrap();
+        let image = directory.join("image.glsl");
+        std::fs::write(
+            &image,
+            "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(1.0); }\n",
+        )
+        .unwrap();
+        let scene = Scene {
+            background: scene::Background::Shader {
+                source: image.to_string_lossy().into_owned(),
+                channels: Vec::new(),
+                buffers: scene::ShaderBuffers::default(),
+                common: Some(common.to_string_lossy().into_owned()),
+            },
+            ..Scene::default()
+        };
+
+        let issues = check_background(&scene, None);
+
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.pass == "common" && issue.level == ShaderIssueLevel::Error)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.pass == "image" && issue.message.contains("Common line 1:"))
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

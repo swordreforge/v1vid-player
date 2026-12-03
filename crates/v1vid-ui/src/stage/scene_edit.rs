@@ -47,16 +47,15 @@ pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
 const BUFFER_TEMPLATE: &str =
     "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(0.0);\n}\n";
 
+/// Shown in a new Common file: helpers go here, `mainImage` belongs in the passes.
+const COMMON_TEMPLATE: &str =
+    "// Shared helpers for every pass. mainImage belongs in the passes.\n";
+
 /// Adds the first undefined buffer. Writes a minimal pass to
 /// `shaders/<scene name>/buffer_<x>.glsl` under `data_dir`, points the slot at
-/// it and returns the slot. An existing file is never overwritten: it may be
-/// the user's work, and the caller decides what to do with it.
+/// it and returns the slot.
 pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
     let path = Scene::resolve_path(scene_path);
-    let scene_name = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("{}: 场景名无效", path.display()))?;
     let mut document = read_document(&path)?;
 
     let background = document
@@ -73,21 +72,12 @@ pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
         .ok_or_else(|| "四个 Buffer 都已定义".to_string())?;
     let name = BUFFER_NAMES[slot];
 
-    let workspace = data_dir.join("shaders").join(&scene_name);
-    let file = workspace.join(format!("buffer_{name}.glsl"));
-    if file.exists() {
-        return Err(format!("{} 已存在，先删除它或换个名字", file.display()));
-    }
-    let relative = file
-        .strip_prefix(data_dir)
-        .unwrap_or(file.as_path())
-        .to_string_lossy()
-        .into_owned();
-
-    std::fs::create_dir_all(&workspace)
-        .map_err(|error| format!("{}: {error}", workspace.display()))?;
-    std::fs::write(&file, BUFFER_TEMPLATE)
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let (file, relative) = create_workspace_file(
+        &path,
+        data_dir,
+        &format!("buffer_{name}.glsl"),
+        BUFFER_TEMPLATE,
+    )?;
     buffers.insert(name.to_owned(), Value::from(relative));
 
     if let Err(error) = write_document(&path, &document) {
@@ -95,6 +85,82 @@ pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
         return Err(error);
     }
     Ok(slot)
+}
+
+/// Adds the Common source as `shaders/<scene name>/common.glsl`. A scene has
+/// at most one.
+pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+
+    let background = document
+        .get_mut("background")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
+    if background
+        .get("common")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err("场景已经有 Common".into());
+    }
+
+    let (file, relative) = create_workspace_file(&path, data_dir, "common.glsl", COMMON_TEMPLATE)?;
+    background.insert("common".to_owned(), Value::from(relative));
+
+    if let Err(error) = write_document(&path, &document) {
+        let _ = std::fs::remove_file(&file);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Removes the Common source from the scene. Its file is the caller's to
+/// delete, once nothing else names it.
+pub fn remove_common(scene_path: &Path) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+
+    let background = document
+        .get_mut("background")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
+    if background.get("common").is_none_or(Value::is_null) {
+        return Err("场景里没有 Common".into());
+    }
+    background.insert("common".to_owned(), Value::Null);
+
+    write_document(&path, &document)
+}
+
+/// Creates `shaders/<scene name>/<file_name>` under `data_dir` from a
+/// template. Returns the file and the path the scene should store, relative to
+/// `data_dir`. An existing file is never overwritten: it may be the user's
+/// work.
+fn create_workspace_file(
+    scene: &Path,
+    data_dir: &Path,
+    file_name: &str,
+    template: &str,
+) -> Result<(PathBuf, String), String> {
+    let scene_name = scene
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{}: 场景名无效", scene.display()))?;
+    let workspace = data_dir.join("shaders").join(&scene_name);
+    let file = workspace.join(file_name);
+    if file.exists() {
+        return Err(format!("{} 已存在，先删除它或换个名字", file.display()));
+    }
+
+    std::fs::create_dir_all(&workspace)
+        .map_err(|error| format!("{}: {error}", workspace.display()))?;
+    std::fs::write(&file, template).map_err(|error| format!("{}: {error}", file.display()))?;
+    let relative = file
+        .strip_prefix(data_dir)
+        .unwrap_or(file.as_path())
+        .to_string_lossy()
+        .into_owned();
+    Ok((file, relative))
 }
 
 /// What one `iChannelN` of a pass samples, as the workbench offers it.
@@ -237,7 +303,8 @@ fn scene_files_in(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Every shader file a scene document names: the image and each buffer.
+/// Every shader file a scene document names: the image, Common, and each
+/// buffer.
 fn shader_sources(document: &Value) -> Vec<String> {
     let Some(background) = document.get("background") else {
         return Vec::new();
@@ -248,6 +315,12 @@ fn shader_sources(document: &Value) -> Vec<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .into_iter()
+        .chain(
+            background
+                .get("common")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )
         .collect();
 
     if let Some(buffers) = background.get("buffers").and_then(Value::as_object) {
@@ -424,6 +497,76 @@ mod tests {
         assert_eq!(
             buffers.b.expect("buffer B is defined").source(),
             "shaders/night/buffer_b.glsl"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn adding_common_sets_the_key_once() {
+        let directory = temp_dir("add-common");
+        let data = directory.join("data");
+        std::fs::create_dir_all(data.join("scenes")).unwrap();
+        let scene = data.join("scenes").join("night.json");
+        std::fs::write(
+            &scene,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl"}}"#,
+        )
+        .unwrap();
+
+        add_common(&scene, &data).unwrap();
+        assert!(add_common(&scene, &data).is_err());
+
+        assert_eq!(
+            std::fs::read_to_string(data.join("shaders/night/common.glsl")).unwrap(),
+            COMMON_TEMPLATE
+        );
+        let loaded: Scene =
+            serde_json::from_str(&std::fs::read_to_string(&scene).unwrap()).unwrap();
+        let Background::Shader { common, .. } = loaded.background else {
+            panic!("the scene is a shader");
+        };
+        assert_eq!(common.as_deref(), Some("shaders/night/common.glsl"));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn removing_common_clears_the_key() {
+        let directory = temp_dir("remove-common");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl","common":"shaders/c.glsl"}}"#,
+        )
+        .unwrap();
+
+        remove_common(&path).unwrap();
+
+        let loaded: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Shader { common, .. } = loaded.background else {
+            panic!("the scene is a shader");
+        };
+        assert_eq!(common, None);
+        assert!(remove_common(&path).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_shader_used_as_common_by_another_scene_is_reported() {
+        let directory = temp_dir("common-users");
+        let shared = directory.join("shaders").join("shared.glsl");
+        let user = directory.join("user.json");
+        std::fs::write(
+            &user,
+            format!(
+                r#"{{"background":{{"kind":"shader","source":"shaders/image.glsl","common":"{}"}}}}"#,
+                shared.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            shader_user(&shared, std::slice::from_ref(&user)).unwrap(),
+            Some(user)
         );
         std::fs::remove_dir_all(&directory).unwrap();
     }

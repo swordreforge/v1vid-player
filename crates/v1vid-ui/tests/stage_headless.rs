@@ -503,6 +503,21 @@ fn assert_green(image: &image::RgbaImage, what: &str) {
 }
 
 #[test]
+fn a_helper_from_common_is_visible_to_the_pass() {
+    let wgsl = v1vid_ui::stage::shader::compile_with_common(
+        Some("vec3 green() { return vec3(0.0, 1.0, 0.0); }\n"),
+        "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(green(), 1.0);\n}\n",
+    )
+    .expect("the pass compiles with Common in front of it");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "common-helper.png",
+    );
+    assert_green(&image, "a helper from Common");
+}
+
+#[test]
 fn mat2_from_a_vector_is_column_major() {
     let wgsl = v1vid_ui::stage::shader::compile(
         r#"
@@ -780,6 +795,7 @@ fn a_missing_shader_file_is_reported_by_name() {
             source: "shaders/v1vid-does-not-exist.glsl".into(),
             channels: Vec::new(),
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -802,6 +818,7 @@ fn a_scene_shader_is_compiled_from_its_file() {
             source: path.to_string_lossy().into_owned(),
             channels: Vec::new(),
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -847,6 +864,7 @@ fn the_shader_check_lists_every_broken_pass() {
                 )),
                 ..Default::default()
             },
+            common: None,
         },
         ..Scene::default()
     };
@@ -883,6 +901,7 @@ fn the_shader_check_is_empty_when_every_pass_compiles() {
             source: path.to_string_lossy().into_owned(),
             channels: Vec::new(),
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -907,6 +926,7 @@ fn an_undeclared_channel_is_a_warning_not_an_error() {
             source: path.to_string_lossy().into_owned(),
             channels: Vec::new(),
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -943,6 +963,7 @@ fn a_declared_channel_is_not_flagged() {
                 },
             ],
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -968,6 +989,7 @@ fn a_cover_channel_without_art_is_a_warning() {
                 ..Default::default()
             }],
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
@@ -987,6 +1009,7 @@ fn a_cover_channel_without_art_is_a_warning() {
             source: path.to_string_lossy().into_owned(),
             channels: Vec::new(),
             buffers: Default::default(),
+            common: None,
         },
         ..Scene::default()
     };
