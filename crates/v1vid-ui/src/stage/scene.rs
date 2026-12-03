@@ -238,11 +238,44 @@ impl ShaderBuffers {
 }
 
 /// A buffer may be written as just its source, or as a pass with channels.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Deserialized by hand rather than `#[serde(untagged)]`: an untagged enum
+/// throws away the inner error, so a bad channel reported as "did not match any
+/// variant" with no field name. Here the pass is parsed in place, so its own
+/// message (`unknown variant noise3d`) and position come through.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ShaderBuffer {
     Source(String),
     Pass(ShaderPass),
+}
+
+impl<'de> Deserialize<'de> for ShaderBuffer {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BufferVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BufferVisitor {
+            type Value = ShaderBuffer;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a shader source path, or a pass with source and channels")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, source: &str) -> Result<ShaderBuffer, E> {
+                Ok(ShaderBuffer::Source(source.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ShaderBuffer, A::Error> {
+                ShaderPass::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(ShaderBuffer::Pass)
+            }
+        }
+
+        deserializer.deserialize_any(BufferVisitor)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1120,6 +1153,30 @@ mod tests {
         let result = serde_json::from_str::<Scene>(r#"{"line_advance":100,"typo":1}"#);
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_bad_buffer_channel_names_its_own_error() {
+        let text = r#"{"background":{"kind":"shader","source":"a.glsl",
+            "buffers":{"a":{"source":"b.glsl","channels":[{"builtin":"noise3d"}]}}}}"#;
+
+        let message = serde_json::from_str::<Scene>(text).unwrap_err().to_string();
+
+        assert!(message.contains("noise3d"), "{message}");
+        assert!(message.contains(" at line "), "{message}");
+    }
+
+    #[test]
+    fn a_buffer_is_either_a_path_or_a_pass() {
+        let source: ShaderBuffer = serde_json::from_str(r#""buf.glsl""#).unwrap();
+        let pass: ShaderBuffer =
+            serde_json::from_str(r#"{"source":"buf.glsl","channels":[]}"#).unwrap();
+        let null: Option<ShaderBuffer> = serde_json::from_str("null").unwrap();
+
+        assert_eq!(source, ShaderBuffer::Source("buf.glsl".into()));
+        assert!(matches!(pass, ShaderBuffer::Pass(_)));
+        assert_eq!(null, None);
+        assert!(serde_json::from_str::<ShaderBuffer>("5").is_err());
     }
 
     #[test]
