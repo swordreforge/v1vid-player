@@ -128,6 +128,10 @@ pub enum StageMessage {
     ScenesRefresh,
     /// Delete a scene file. The first press arms the row, the second deletes.
     SceneDelete(PathBuf),
+    /// Name typed into the new-scene field.
+    NewSceneName(String),
+    /// Create the scene named in the field and switch to it.
+    SceneCreate,
     /// Compile every pass of the current scene and report what failed.
     CheckShaders,
 }

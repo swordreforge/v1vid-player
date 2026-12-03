@@ -4,7 +4,7 @@
 //! camera by its layer's parallax, the second by 1.0. Splitting them is what
 //! makes the speed difference possible without sampling the layer below.
 
-use iced::widget::{button, canvas, column, container, row, scrollable, text};
+use iced::widget::{button, canvas, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
@@ -350,6 +350,29 @@ impl App {
                     .into(),
             );
         }
+
+        rows.push(
+            row![
+                text_input("新场景名称", &self.stage_new_scene)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .on_input(|name| Message::Stage(StageMessage::NewSceneName(name)))
+                    .on_submit(Message::Stage(StageMessage::SceneCreate))
+                    .padding(6)
+                    .width(Length::Fill),
+                button(
+                    text("新建")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                )
+                .on_press(Message::Stage(StageMessage::SceneCreate))
+                .padding(6)
+                .style(crate::glass::glass(accent, self.text_color(), 6.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
 
         let mut entries: Vec<Element<'_, Message>> = Vec::new();
         for path in &self.stage_scenes {

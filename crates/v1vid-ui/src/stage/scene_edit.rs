@@ -277,6 +277,44 @@ pub fn shader_user(shader: &Path, scenes: &[PathBuf]) -> Result<Option<PathBuf>,
     Ok(None)
 }
 
+/// Writes a default scene as `scenes/<name>.json` under the data directory
+/// and returns its path. The name is a file stem: a trailing `.json` is
+/// dropped, and separators are refused so the file cannot land elsewhere.
+pub fn create_scene(name: &str) -> Result<PathBuf, String> {
+    create_scene_in(&v1vid_core::paths::data_dir().join("scenes"), name)
+}
+
+/// `create_scene` against a given `scenes/` directory, so tests never write to
+/// the user's data.
+fn create_scene_in(directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let stem = name.trim();
+    let stem = stem
+        .strip_suffix(".json")
+        .or_else(|| stem.strip_suffix(".JSON"))
+        .unwrap_or(stem)
+        .trim();
+    if stem.is_empty() {
+        return Err("先给场景起个名字".into());
+    }
+    let has_separator = stem.contains(['/', '\\']) || stem == "." || stem == "..";
+    if has_separator {
+        return Err("场景名不能包含路径分隔符".into());
+    }
+
+    let path = directory.join(format!("{stem}.json"));
+    if path.exists() {
+        return Err(format!("{} 已存在", path.display()));
+    }
+
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mut text = serde_json::to_string_pretty(&Scene::default())
+        .map_err(|error| format!("序列化场景失败：{error}"))?;
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
+}
+
 /// Scene files under the data directory, sorted by name so the picker does
 /// not reshuffle between opens.
 pub fn scene_files() -> Vec<PathBuf> {
@@ -650,6 +688,33 @@ mod tests {
         let result = shader_user(&directory.join("shaders/x.glsl"), &[broken]);
 
         assert!(result.is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_new_scene_is_a_loadable_default() {
+        let directory = temp_dir("create");
+        let path = create_scene_in(&directory, " Night Sky.json ").unwrap();
+
+        assert_eq!(path.file_name().unwrap(), "Night Sky.json");
+        let scene = Scene::load(&path).unwrap();
+        assert_eq!(scene, Scene::default());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_separator_or_an_existing_name_is_refused() {
+        let directory = temp_dir("create-refused");
+        std::fs::write(directory.join("taken.json"), "{}").unwrap();
+
+        assert!(create_scene_in(&directory, "../escape").is_err());
+        assert!(create_scene_in(&directory, "a/b").is_err());
+        assert!(create_scene_in(&directory, "  ").is_err());
+        assert!(create_scene_in(&directory, "taken").is_err());
+        assert_eq!(
+            std::fs::read_to_string(directory.join("taken.json")).unwrap(),
+            "{}"
+        );
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

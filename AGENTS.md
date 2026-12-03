@@ -164,7 +164,8 @@ The workspace has three crates:
   `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
   the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
   then the next buffer, and a buffer or Common tab's `×` deletes it after a second press.
-  Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene.
+  Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene;
+  the panel's name field creates a default scene under `scenes/` and switches to it.
   A `common` source is prepended to every pass, and an error inside it reads as
   `Common line L:C`. New passes and Common land in `shaders/<scene name>/`, so scenes do
   not collide; an existing file is never overwritten. `stage/scene_edit.rs` holds those

@@ -46,6 +46,8 @@ impl App {
             }
             StageMessage::ScenesRefresh => self.refresh_stage_scenes(),
             StageMessage::SceneDelete(path) => self.delete_stage_scene(path),
+            StageMessage::NewSceneName(name) => self.stage_new_scene = name,
+            StageMessage::SceneCreate => self.create_stage_scene(),
             StageMessage::CheckShaders => self.check_stage_shaders(),
         }
     }
@@ -66,6 +68,19 @@ impl App {
             self.stage_editor_error = None;
             self.stage_scene_delete = None;
             self.refresh_stage_scenes();
+        }
+    }
+
+    /// Creates a default scene from the picker's name field and switches to
+    /// it. A name that cannot be written leaves the current scene up and puts
+    /// the reason in the panel.
+    fn create_stage_scene(&mut self) {
+        match scene_edit::create_scene(&self.stage_new_scene) {
+            Ok(path) => {
+                self.stage_new_scene.clear();
+                self.apply_stage_scene(&path);
+            }
+            Err(error) => self.stage_editor_error = Some(error),
         }
     }
 
