@@ -339,6 +339,44 @@ pub fn set_background_parallax(scene_path: &Path, parallax: f32) -> Result<(), S
     })
 }
 
+/// Sets the dim of a frost or cover background.
+pub fn set_background_dim(scene_path: &Path, dim: f32) -> Result<(), String> {
+    edit_scene(scene_path, |scene| match &mut scene.background {
+        Background::Frost { dim: value } | Background::Cover { dim: value, .. } => {
+            *value = dim;
+            Ok(())
+        }
+        _ => Err("当前背景没有压暗参数".into()),
+    })
+}
+
+/// Sets both cover parameters. One write keeps dim and zoom from landing in
+/// two separate scene rewrites.
+pub fn set_background_cover(scene_path: &Path, dim: f32, zoom: f32) -> Result<(), String> {
+    edit_scene(scene_path, |scene| match &mut scene.background {
+        Background::Cover {
+            dim: value,
+            zoom: scale,
+        } => {
+            *value = dim;
+            *scale = zoom;
+            Ok(())
+        }
+        _ => Err("当前背景不是封面".into()),
+    })
+}
+
+/// Sets the fill of a colour background.
+pub fn set_background_color(scene_path: &Path, rgba: [f32; 4]) -> Result<(), String> {
+    edit_scene(scene_path, |scene| match &mut scene.background {
+        Background::Color { rgba: value } => {
+            *value = rgba;
+            Ok(())
+        }
+        _ => Err("当前背景不是纯色".into()),
+    })
+}
+
 /// Applies one dropdown edit to `layers[layer].elements[element]`.
 pub fn edit_element(
     scene_path: &Path,
@@ -981,6 +1019,48 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"parallax\": 0.12"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn background_parameters_are_written_through_the_typed_scene() {
+        let directory = temp_dir("background-params");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"frost","dim":0.3},"layers":[]}"#,
+        )
+        .unwrap();
+
+        set_background_dim(&path, 0.7).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.background.dim(), 0.7);
+
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"cover","dim":0.2,"zoom":1.5},"layers":[]}"#,
+        )
+        .unwrap();
+        set_background_cover(&path, 0.6, 2.0).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Cover { dim, zoom } = scene.background else {
+            panic!("the background is a cover");
+        };
+        assert_eq!(dim, 0.6);
+        assert_eq!(zoom, 2.0);
+
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"color","rgba":[0,0,0,1]},"layers":[]}"#,
+        )
+        .unwrap();
+        set_background_color(&path, [0.2, 0.4, 0.6, 0.8]).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Color { rgba } = scene.background else {
+            panic!("the background is a colour");
+        };
+        assert_eq!(rgba, [0.2, 0.4, 0.6, 0.8]);
+
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

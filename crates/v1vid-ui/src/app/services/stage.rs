@@ -1,5 +1,6 @@
 //! Frame stepping, loudness sampling and scene selection for the lyrics stage.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -7,7 +8,7 @@ use v1vid_core::api;
 use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, StageMessage};
-use crate::stage::scene::Scene;
+use crate::stage::scene::{Background, Scene};
 use crate::stage::scene_edit;
 
 impl App {
@@ -118,6 +119,10 @@ impl App {
             StageMessage::BackgroundParallax(parallax) => {
                 self.edit_stage_scene(|path| scene_edit::set_background_parallax(path, parallax));
             }
+            StageMessage::BackgroundPreview(draft) => {
+                self.stage_background_draft = Some(draft);
+            }
+            StageMessage::BackgroundCommit => self.commit_stage_background(),
             StageMessage::ElementEdit {
                 layer,
                 element,
@@ -130,6 +135,46 @@ impl App {
             }
             StageMessage::CheckScene => self.check_stage_scene(),
         }
+    }
+
+    /// Writes the slider preview once the user lets go. A no-op release does
+    /// not rewrite the scene.
+    fn commit_stage_background(&mut self) {
+        let Some(draft) = self.stage_background_draft.take() else {
+            return;
+        };
+        let background = self.stage.scene().background.clone();
+        if !draft.differs_from(&background) {
+            return;
+        }
+        self.edit_stage_scene(|path| match background {
+            Background::Frost { .. } => scene_edit::set_background_dim(path, draft.dim),
+            Background::Cover { .. } => {
+                scene_edit::set_background_cover(path, draft.dim, draft.zoom)
+            }
+            Background::Color { .. } => scene_edit::set_background_color(path, draft.rgba),
+            Background::Shader { .. } => Ok(()),
+        });
+    }
+
+    /// The background the stage should paint, with a slider preview applied.
+    /// Borrows the scene's value when there is no draft, so a shader scene does
+    /// not clone its channels and buffers on every frame.
+    pub(crate) fn preview_background<'a>(&self, background: &'a Background) -> Cow<'a, Background> {
+        let Some(draft) = self.stage_background_draft else {
+            return Cow::Borrowed(background);
+        };
+        let mut background = background.clone();
+        match &mut background {
+            Background::Frost { dim } => *dim = draft.dim,
+            Background::Cover { dim, zoom } => {
+                *dim = draft.dim;
+                *zoom = draft.zoom;
+            }
+            Background::Color { rgba } => *rgba = draft.rgba,
+            Background::Shader { .. } => {}
+        }
+        Cow::Owned(background)
     }
 
     fn check_stage_scene(&mut self) {
@@ -156,6 +201,9 @@ impl App {
 
     fn toggle_stage_editor(&mut self) {
         self.stage_editor = !self.stage_editor;
+        if !self.stage_editor {
+            self.stage_background_draft = None;
+        }
         if self.stage_editor {
             // A stale error from a previous session of the picker would be
             // confusing; the list is re-read for the same reason.
@@ -182,6 +230,7 @@ impl App {
     /// the current scene and shows the reason in the panel.
     fn edit_stage_scene(&mut self, edit: impl FnOnce(&Path) -> Result<(), String>) {
         let Some(path) = self.stage_scene.clone() else {
+            self.stage_editor_error = Some("当前是内置默认场景，先新建或选择一个场景文件".into());
             return;
         };
         match edit(&path) {
@@ -251,6 +300,7 @@ impl App {
         // The report describes the scene that was checked, not the one about
         // to be loaded.
         self.stage_issues = None;
+        self.stage_background_draft = None;
         self.stage_scene_delete = None;
         self.stage_element_delete = None;
         let scene = match Scene::load(&path) {

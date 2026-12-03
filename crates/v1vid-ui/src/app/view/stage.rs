@@ -6,10 +6,11 @@
 //! without sampling the layer below.
 
 use iced::widget::{
-    button, canvas, column, container, pick_list, row, scrollable, text, text_input,
+    button, canvas, column, container, pick_list, row, scrollable, slider, text, text_input,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
+use super::super::types::BackgroundDraft;
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
@@ -77,7 +78,8 @@ impl App {
         let camera = self.stage.camera();
         let background_parallax = scene.background_parallax;
 
-        let paint = crate::stage::render::backdrop_paint(&scene.background, self.background());
+        let background = self.preview_background(&scene.background);
+        let paint = crate::stage::render::backdrop_paint(background.as_ref(), self.background());
         let backdrop = canvas(crate::stage::render::BackdropProgram {
             handle: if paint.cover {
                 self.frost_handle()
@@ -456,6 +458,38 @@ impl App {
         column(body).spacing(2).into()
     }
 
+    /// A labelled slider for a background parameter. The value is previewed
+    /// while the handle moves and written when it is released.
+    fn background_slider_row<'a>(
+        &'a self,
+        label: &'static str,
+        value: f32,
+        range: std::ops::RangeInclusive<f32>,
+        step: f32,
+        on_change: impl Fn(f32) -> Message + 'a,
+        muted: Color,
+    ) -> Element<'a, Message> {
+        row![
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(self.px(52.0))),
+            slider(range, value, on_change)
+                .on_release(Message::Stage(StageMessage::BackgroundCommit))
+                .step(step)
+                .width(Length::Fill),
+            text(format!("{value:.2}"))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(self.px(34.0))),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     /// Scene file picker.
     ///
     /// Only the file is chosen here: layers, parallax and channels are still
@@ -649,7 +683,7 @@ impl App {
             );
             rows.push(
                 text(
-                    "视差：0 静止 · 1 与歌词同速 · 负值反向；背景行控制底图，层行只影响该层元素。",
+                    "视差：0 静止 · 1 与歌词同速 · 负值反向；背景行控制底图，层从下往上排列、空层不绘制。",
                 )
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
@@ -665,12 +699,22 @@ impl App {
             );
 
             let mut overlay_rows: Vec<Element<'_, Message>> = Vec::new();
+            let draft = self
+                .stage_background_draft
+                .unwrap_or_else(|| BackgroundDraft::from_background(&scene.background));
+            overlay_rows.push(
+                text(format!("背景 · {}", background_kind(&scene.background)))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent)
+                    .into(),
+            );
             overlay_rows.push(
                 row![
-                    text("背景")
+                    text("视差")
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
-                        .color(accent)
+                        .color(muted)
                         .width(Length::Fixed(self.px(52.0))),
                     pick_list(
                         scene_edit::parallax_options(scene.background_parallax),
@@ -689,8 +733,106 @@ impl App {
                 .into(),
             );
 
+            match &scene.background {
+                Background::Frost { .. } => overlay_rows.push(self.background_slider_row(
+                    "压暗",
+                    draft.dim,
+                    0.0..=1.0,
+                    0.01,
+                    move |value| {
+                        Message::Stage(StageMessage::BackgroundPreview(BackgroundDraft {
+                            dim: value,
+                            ..draft
+                        }))
+                    },
+                    muted,
+                )),
+                Background::Cover { .. } => {
+                    overlay_rows.push(self.background_slider_row(
+                        "压暗",
+                        draft.dim,
+                        0.0..=1.0,
+                        0.01,
+                        move |value| {
+                            Message::Stage(StageMessage::BackgroundPreview(BackgroundDraft {
+                                dim: value,
+                                ..draft
+                            }))
+                        },
+                        muted,
+                    ));
+                    overlay_rows.push(self.background_slider_row(
+                        "缩放",
+                        draft.zoom,
+                        0.25..=4.0,
+                        0.05,
+                        move |value| {
+                            Message::Stage(StageMessage::BackgroundPreview(BackgroundDraft {
+                                zoom: value,
+                                ..draft
+                            }))
+                        },
+                        muted,
+                    ));
+                }
+                Background::Color { .. } => {
+                    for (label, index) in [("R", 0), ("G", 1), ("B", 2), ("A", 3)] {
+                        let rgba = draft.rgba;
+                        overlay_rows.push(self.background_slider_row(
+                            label,
+                            rgba[index],
+                            0.0..=1.0,
+                            0.01,
+                            move |value| {
+                                let mut rgba = rgba;
+                                rgba[index] = value;
+                                Message::Stage(StageMessage::BackgroundPreview(BackgroundDraft {
+                                    rgba,
+                                    ..draft
+                                }))
+                            },
+                            muted,
+                        ));
+                    }
+                }
+                Background::Shader { .. } => overlay_rows.push(
+                    text("着色器背景：在「编辑着色器」里调整")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .into(),
+                ),
+            }
+            overlay_rows.push(
+                text("松开滑条后写回场景；背景参数只影响背景层。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+
             for (layer_index, layer) in scene.layers.iter().enumerate() {
                 let options = scene_edit::parallax_options(layer.parallax);
+                let position = if layer_index == 0 {
+                    if scene.layers.len() == 1 {
+                        "唯一"
+                    } else {
+                        "底"
+                    }
+                } else if layer_index + 1 == scene.layers.len() {
+                    "顶"
+                } else {
+                    ""
+                };
+                let role = layer_role(&layer.elements);
+                let note = match (position.is_empty(), layer.elements.is_empty()) {
+                    (true, true) => "空".to_string(),
+                    (false, true) => format!("{position} · 空"),
+                    (true, false) => format!("{role} · {} 项", layer.elements.len()),
+                    (false, false) => {
+                        format!("{position} · {role} · {} 项", layer.elements.len())
+                    }
+                };
                 overlay_rows.push(
                     row![
                         text(format!("层 {}", layer_index + 1))
@@ -712,6 +854,11 @@ impl App {
                         .text_size(self.px(typography::CAPTION))
                         .padding(4)
                         .width(Length::Fill),
+                        text(note)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted)
+                            .width(Length::Fixed(self.px(84.0))),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center)
@@ -722,13 +869,20 @@ impl App {
                     overlay_rows.push(self.overlay_row(layer_index, element_index, element));
                 }
             }
+            let background_rows = match &scene.background {
+                Background::Frost { .. } => 1,
+                Background::Cover { .. } => 2,
+                Background::Color { .. } => 4,
+                Background::Shader { .. } => 1,
+            };
             let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
+                + (background_rows + 2) as f32 * 30.0
                 + scene
                     .layers
                     .iter()
                     .map(|layer| layer.elements.len() as f32 * 64.0)
                     .sum::<f32>())
-            .clamp(120.0, 220.0);
+            .clamp(180.0, 340.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
                     .height(Length::Fixed(self.px(overlay_height)))
@@ -947,6 +1101,31 @@ fn motion_label(motion: &Motion) -> String {
     }
 }
 
+/// The background's kind, for the panel's section header.
+fn background_kind(background: &Background) -> &'static str {
+    match background {
+        Background::Frost { .. } => "模糊封面",
+        Background::Cover { .. } => "封面",
+        Background::Color { .. } => "纯色",
+        Background::Shader { .. } => "着色器",
+    }
+}
+
+/// What a layer contains, derived rather than stored. Tokens win over other
+/// elements because they are what the line sweep draws.
+fn layer_role(elements: &[SceneElement]) -> &'static str {
+    if elements
+        .iter()
+        .any(|element| matches!(element, SceneElement::Tokens(_)))
+    {
+        "歌词"
+    } else if elements.is_empty() {
+        "空"
+    } else {
+        "元素"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1001,5 +1180,46 @@ mod tests {
 
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].0.contains("不透明度"), "{lines:?}");
+    }
+
+    #[test]
+    fn background_kinds_are_labelled() {
+        assert_eq!(background_kind(&Background::Frost { dim: 0.4 }), "模糊封面");
+        assert_eq!(
+            background_kind(&Background::Cover {
+                dim: 0.4,
+                zoom: 1.0
+            }),
+            "封面"
+        );
+        assert_eq!(
+            background_kind(&Background::Color { rgba: [0.0; 4] }),
+            "纯色"
+        );
+        assert_eq!(
+            background_kind(&Background::Shader {
+                source: "x.glsl".into(),
+                channels: Vec::new(),
+                buffers: Default::default(),
+                common: None,
+            }),
+            "着色器"
+        );
+    }
+
+    #[test]
+    fn a_layer_role_follows_its_content() {
+        assert_eq!(layer_role(&[]), "空");
+        assert_eq!(
+            layer_role(&[SceneElement::Tokens(TokensElement::default())]),
+            "歌词"
+        );
+        assert_eq!(
+            layer_role(&[SceneElement::Image(ImageElement {
+                source: "x.png".into(),
+                ..ImageElement::default()
+            })]),
+            "元素"
+        );
     }
 }

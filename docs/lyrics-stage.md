@@ -601,7 +601,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
-| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
+| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、背景 dim/zoom/rgba、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
 | `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
@@ -675,6 +675,9 @@ if state.view == View::Stage
   视差下拉把 0/1/负值显示成「静止/同速/反向」，上方另有一行语义说明；每个元素行下面只读显示字号、
   字重、间距、三档 alpha（已/当前/未来）和入/出/抬升动画（弹簧显示刚度/阻尼，补间显示毫秒），
   非 `none` 的 `exit` 标为「未绘制」。
+- 背景区块按类型给控件：`frost` / `cover` 的压暗（封面还有缩放）是滑块，`color` 是 R/G/B/A 滑块，
+  `shader` 只提示去工作台。拖动时用 `BackgroundDraft` 预览背景，松开后才写回场景；值没变不会重写。
+  背景类型切换仍在 JSON 里。层行显示「层 N」、底/顶、派生用途（歌词 / 元素 / 空）和元素数。
   背景视差与各层视差（0 / 0.12 / 0.15 / 0.25 / 0.35 / 0.5 / 1.0，手写的其它值保留原样；
   背景视差写顶层 `background_parallax`）；
   元素的位置（左/居中/右、顶/居中/底）；颜色（强调/文字/柔和，自定义 RGBA 显示为色值）；

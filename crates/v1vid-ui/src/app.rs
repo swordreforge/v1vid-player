@@ -241,6 +241,7 @@ impl Default for App {
             stage_new_scene: String::new(),
             stage_element_delete: None,
             stage_issues: None,
+            stage_background_draft: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
             image_scale: prefs::load_image_scale(),
@@ -363,6 +364,8 @@ pub struct App {
     /// Result of the last scene check. `None` before the panel has checked
     /// anything, `Some([])` when the check found nothing.
     stage_issues: Option<Vec<crate::stage::StageIssue>>,
+    /// Background slider preview; `None` means the scene's own values.
+    stage_background_draft: Option<types::BackgroundDraft>,
     /// Open shader workbench; `None` while it is closed.
     shader_edit: Option<ShaderEditor>,
     /// Fraction of the window the offscreen shader passes render at.

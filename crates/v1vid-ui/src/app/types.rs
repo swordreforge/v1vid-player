@@ -3,6 +3,8 @@
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 
+use crate::stage::scene::Background;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -120,4 +122,87 @@ pub struct DeviceUpdate {
     pub dac: Option<DacStatus>,
     pub sinks: Option<Vec<SinkInfo>>,
     pub status: Option<String>,
+}
+
+/// A background edit being previewed while a slider moves. `None` on the App
+/// means "use the scene's values". Only the field the current kind reads is
+/// meaningful; the others are placeholders so the sliders can share one draft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackgroundDraft {
+    pub(crate) dim: f32,
+    pub(crate) zoom: f32,
+    pub(crate) rgba: [f32; 4],
+}
+
+impl BackgroundDraft {
+    pub(crate) fn from_background(background: &Background) -> Self {
+        match background {
+            Background::Frost { dim } => Self {
+                dim: *dim,
+                zoom: 1.0,
+                rgba: [0.0, 0.0, 0.0, 1.0],
+            },
+            Background::Cover { dim, zoom } => Self {
+                dim: *dim,
+                zoom: *zoom,
+                rgba: [0.0, 0.0, 0.0, 1.0],
+            },
+            Background::Color { rgba } => Self {
+                dim: 0.0,
+                zoom: 1.0,
+                rgba: *rgba,
+            },
+            Background::Shader { .. } => Self {
+                dim: 0.0,
+                zoom: 1.0,
+                rgba: [0.0, 0.0, 0.0, 1.0],
+            },
+        }
+    }
+
+    /// Whether writing this draft would change `background`. A slider release
+    /// without a move would otherwise rewrite the whole scene file.
+    pub(crate) fn differs_from(self, background: &Background) -> bool {
+        match background {
+            Background::Frost { dim } => (self.dim - *dim).abs() > f32::EPSILON,
+            Background::Cover { dim, zoom } => {
+                (self.dim - *dim).abs() > f32::EPSILON || (self.zoom - *zoom).abs() > f32::EPSILON
+            }
+            Background::Color { rgba } => self.rgba != *rgba,
+            Background::Shader { .. } => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_draft_takes_the_current_background() {
+        let background = Background::Cover {
+            dim: 0.3,
+            zoom: 1.5,
+        };
+        let draft = BackgroundDraft::from_background(&background);
+
+        assert_eq!(draft.dim, 0.3);
+        assert_eq!(draft.zoom, 1.5);
+        assert!(!draft.differs_from(&background));
+        assert!(draft.differs_from(&Background::Cover {
+            dim: 0.4,
+            zoom: 1.5
+        }));
+    }
+
+    #[test]
+    fn a_colour_draft_compares_the_rgba() {
+        let draft = BackgroundDraft::from_background(&Background::Color {
+            rgba: [0.1, 0.2, 0.3, 1.0],
+        });
+
+        assert!(draft.differs_from(&Background::Color {
+            rgba: [0.1, 0.2, 0.4, 1.0]
+        }));
+    }
 }

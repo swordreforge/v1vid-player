@@ -140,6 +140,10 @@ pub enum StageMessage {
     LayerParallax { layer: usize, parallax: f32 },
     /// Set the backdrop's parallax.
     BackgroundParallax(f32),
+    /// Preview a background dim/zoom/colour while a slider moves.
+    BackgroundPreview(crate::app::types::BackgroundDraft),
+    /// Write the previewed background and reload the scene.
+    BackgroundCommit,
     /// Change one dropdown field of an element.
     ElementEdit {
         layer: usize,
