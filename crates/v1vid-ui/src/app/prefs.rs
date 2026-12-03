@@ -17,15 +17,56 @@ pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
 /// Upper bound for the inset, far past any real bar.
 pub(crate) const MAX_SAFE_INSET: f32 = 200.0;
 
+/// Tests that touch preferences must not write the user's `ui.json`. They run
+/// through `with_temp`, which points every read and write at a temp file for
+/// the duration; the lock serialises them.
+#[cfg(test)]
+pub(crate) mod test_prefs {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    pub(crate) fn with_temp<R>(name: &str, test: impl FnOnce() -> R) -> R {
+        let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-prefs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        *FILE.lock().unwrap_or_else(|error| error.into_inner()) = Some(directory.join("ui.json"));
+
+        let result = test();
+
+        *FILE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        let _ = std::fs::remove_dir_all(&directory);
+        result
+    }
+
+    pub(super) fn path() -> Option<PathBuf> {
+        FILE.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+fn prefs_path() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(path) = test_prefs::path() {
+        return path;
+    }
+    v1vid_core::paths::ui_path()
+}
+
 pub(super) fn read_prefs() -> Value {
-    std::fs::read_to_string(v1vid_core::paths::ui_path())
+    std::fs::read_to_string(prefs_path())
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({}))
 }
 
 pub(super) fn write_prefs(prefs: &Value) {
-    let _ = std::fs::write(v1vid_core::paths::ui_path(), prefs.to_string());
+    let _ = std::fs::write(prefs_path(), prefs.to_string());
 }
 
 fn view_key(view: View) -> &'static str {
@@ -372,14 +413,16 @@ mod tests {
     fn safe_inset_is_clamped() {
         // A value outside the range would leave the page scrolled off the
         // surface with no way back.
-        save_safe_inset(9_999.0);
-        assert_eq!(load_safe_inset(), MAX_SAFE_INSET);
+        test_prefs::with_temp("safe-inset", || {
+            save_safe_inset(9_999.0);
+            assert_eq!(load_safe_inset(), MAX_SAFE_INSET);
 
-        save_safe_inset(-5.0);
-        assert_eq!(load_safe_inset(), 0.0);
+            save_safe_inset(-5.0);
+            assert_eq!(load_safe_inset(), 0.0);
 
-        save_safe_inset(DEFAULT_SAFE_INSET);
-        assert_eq!(load_safe_inset(), DEFAULT_SAFE_INSET);
+            save_safe_inset(DEFAULT_SAFE_INSET);
+            assert_eq!(load_safe_inset(), DEFAULT_SAFE_INSET);
+        });
     }
 
     #[test]

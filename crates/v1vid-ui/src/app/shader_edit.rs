@@ -761,25 +761,6 @@ mod tests {
         directory
     }
 
-    /// Restores `ui.json` after a test that drives the real `App`: the scene
-    /// setters persist to the user's file, and a test must not leave a temp
-    /// path behind.
-    struct PrefsRestore(Option<Vec<u8>>);
-
-    impl Drop for PrefsRestore {
-        fn drop(&mut self) {
-            let path = v1vid_core::paths::ui_path();
-            match &self.0 {
-                Some(bytes) => {
-                    let _ = std::fs::write(path, bytes);
-                }
-                None => {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
-    }
-
     fn scene_with(image: &Path, buffers: ShaderBuffers) -> Scene {
         Scene {
             background: Background::Shader {
@@ -1027,7 +1008,11 @@ mod tests {
 
     #[test]
     fn deleting_a_buffer_drops_its_tab_and_its_scene_entry() {
-        let _restore = PrefsRestore(std::fs::read(v1vid_core::paths::ui_path()).ok());
+        // The scene setters persist `stage_scene`; keep that out of ui.json.
+        crate::app::prefs::test_prefs::with_temp("delete-tab", deleting_a_buffer_case);
+    }
+
+    fn deleting_a_buffer_case() {
         let directory = temp_scene_dir("delete-tab");
         let image = directory.join("image.glsl");
         let buffer = directory.join("buffer_a.glsl");
