@@ -10,13 +10,18 @@ use serde::{Deserialize, Serialize};
 
 use super::spring::{Ease, Property};
 
-/// Vertical offset per line, and the parallax factor of each layer.
+/// Bounds and defaults shared by the schema and the sanitizers.
 const MAX_LINE_ADVANCE: f32 = 400.0;
 const MAX_PARALLAX: f32 = 2.0;
-const MAX_FONT_SIZE: f32 = 200.0;
 const MIN_FONT_SIZE: f32 = 8.0;
+const MAX_FONT_SIZE: f32 = 200.0;
+const DEFAULT_FONT_SIZE: f32 = 34.0;
+const DEFAULT_FONT_WEIGHT: u16 = 500;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
+const DEFAULT_ZOOM: f32 = 1.0;
+const DEFAULT_LINE_ADVANCE: f32 = 120.0;
+const MAX_ANCHOR_OFFSET: f32 = 4_000.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Scene {
@@ -75,8 +80,8 @@ impl<'de> Deserialize<'de> for Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
-            background: Background::Frost { dim: 0.45 },
-            line_advance: 120.0,
+            background: Background::default(),
+            line_advance: DEFAULT_LINE_ADVANCE,
             background_parallax: default_background_parallax(),
             layers: vec![
                 Layer {
@@ -193,7 +198,12 @@ impl Scene {
 
     /// Clamps everything a scene file could get wrong.
     pub fn sanitized(mut self) -> Self {
-        self.line_advance = clamp(self.line_advance, 0.0, MAX_LINE_ADVANCE, 120.0);
+        self.line_advance = clamp(
+            self.line_advance,
+            0.0,
+            MAX_LINE_ADVANCE,
+            DEFAULT_LINE_ADVANCE,
+        );
         self.background_parallax = clamp(
             self.background_parallax,
             -MAX_PARALLAX,
@@ -202,15 +212,17 @@ impl Scene {
         );
         self.background.sanitize();
 
+        let layer_default = Layer::default().parallax;
         for layer in &mut self.layers {
-            layer.parallax = clamp(layer.parallax, -MAX_PARALLAX, MAX_PARALLAX, 0.0);
+            layer.parallax = clamp(layer.parallax, -MAX_PARALLAX, MAX_PARALLAX, layer_default);
 
             for element in &mut layer.elements {
                 match element {
                     Element::Text(text) => text.sanitize(),
                     Element::Tokens(tokens) => tokens.sanitize(),
                     Element::Image(image) => {
-                        image.opacity = clamp(image.opacity, 0.0, 1.0, 1.0);
+                        image.opacity =
+                            clamp(image.opacity, 0.0, 1.0, ImageElement::default().opacity);
                     }
                     Element::Effect(effect) => effect.sanitize(),
                 }
@@ -276,6 +288,16 @@ impl ShaderBuffers {
             self.c.as_ref(),
             self.d.as_ref(),
         ]
+    }
+
+    pub fn iter_mut(&mut self) -> [&mut Option<ShaderBuffer>; 4] {
+        [&mut self.a, &mut self.b, &mut self.c, &mut self.d]
+    }
+
+    /// The slot at `index`, so a caller that validated the index once does not
+    /// repeat the four-way match.
+    pub fn slot_mut(&mut self, index: usize) -> Option<&mut Option<ShaderBuffer>> {
+        self.iter_mut().into_iter().nth(index)
     }
 }
 
@@ -356,6 +378,22 @@ impl ShaderBuffer {
             Self::Pass(pass) => pass.clone(),
         }
     }
+
+    /// The pass behind this buffer. A bare source is upgraded to a pass so
+    /// channels can be attached without losing the path.
+    pub fn pass_mut(&mut self) -> &mut ShaderPass {
+        if let Self::Source(source) = self {
+            let source = std::mem::take(source);
+            *self = Self::Pass(ShaderPass {
+                source,
+                channels: Vec::new(),
+            });
+        }
+        match self {
+            Self::Pass(pass) => pass,
+            Self::Source(_) => unreachable!(),
+        }
+    }
 }
 
 impl Default for ShaderChannel {
@@ -401,7 +439,7 @@ pub enum ChannelFilter {
 
 impl Default for Background {
     fn default() -> Self {
-        Self::Frost { dim: 0.45 }
+        Self::Frost { dim: default_dim() }
     }
 }
 
@@ -421,8 +459,9 @@ impl Background {
                 *dim = clamp(*dim, 0.0, 1.0, default_dim());
             }
             Self::Color { rgba } => {
-                for channel in rgba.iter_mut() {
-                    *channel = clamp(*channel, 0.0, 1.0, 0.0);
+                let defaults = default_rgba();
+                for (index, channel) in rgba.iter_mut().enumerate() {
+                    *channel = clamp(*channel, 0.0, 1.0, defaults[index]);
                 }
             }
             Self::Shader { .. } => {}
@@ -513,11 +552,11 @@ impl Default for TokensElement {
             bind: TokensBind::LineTokens,
             anchor: Anchor::default(),
             font: FontSpec {
-                size: 34.0,
-                weight: 500,
                 // The element's base colour: future tokens, and what the sweep
-                // blends from. Muted keeps the default look unchanged.
+                // blends from. Muted keeps the default look unchanged; the
+                // size and weight come from `FontSpec`.
                 color: ColorSpec::Muted,
+                ..FontSpec::default()
             },
             layout: TokenLayout::default(),
             style: TokenStyle::default(),
@@ -541,13 +580,14 @@ impl Default for TokensElement {
 
 impl TokensElement {
     fn sanitize(&mut self) {
+        let defaults = Self::default();
         self.anchor.sanitize();
         self.font.sanitize();
-        self.style.past = clamp(self.style.past, 0.0, 1.0, 1.0);
-        self.style.active = clamp(self.style.active, 0.0, 1.0, 1.0);
-        self.style.future = clamp(self.style.future, 0.0, 1.0, 0.35);
-        self.layout.space = clamp(self.layout.space, 0.0, 1.0, 0.28);
-        self.layout.max_width = clamp(self.layout.max_width, 0.1, 1.0, 0.78);
+        self.style.past = clamp(self.style.past, 0.0, 1.0, defaults.style.past);
+        self.style.active = clamp(self.style.active, 0.0, 1.0, defaults.style.active);
+        self.style.future = clamp(self.style.future, 0.0, 1.0, defaults.style.future);
+        self.layout.space = clamp(self.layout.space, 0.0, 1.0, defaults.layout.space);
+        self.layout.max_width = clamp(self.layout.max_width, 0.1, 1.0, defaults.layout.max_width);
         self.enter.sanitize();
         self.exit.sanitize();
         self.rise.sanitize();
@@ -609,22 +649,23 @@ impl Default for EffectElement {
 
 impl EffectElement {
     fn sanitize(&mut self) {
+        let defaults = Self::default();
         self.anchor.sanitize();
-        self.radius = clamp(self.radius, 8.0, 2_000.0, 220.0);
-        self.opacity = clamp(self.opacity, 0.0, 1.0, 0.8);
-        self.wobble = clamp(self.wobble, 0.0, 0.3, 0.12);
-        self.response = clamp(self.response, 0.0, 1.0, 0.6);
+        self.radius = clamp(self.radius, 8.0, 2_000.0, defaults.radius);
+        self.opacity = clamp(self.opacity, 0.0, 1.0, defaults.opacity);
+        self.wobble = clamp(self.wobble, 0.0, 0.3, defaults.wobble);
+        self.response = clamp(self.response, 0.0, 1.0, defaults.response);
         self.ticks = self.ticks.min(180);
-        self.tick_length = clamp(self.tick_length, 0.0, 200.0, 26.0);
-        self.spin = clamp(self.spin, -2.0, 2.0, 0.12);
-        self.pulse = clamp(self.pulse, 0.0, 0.3, 0.04);
-        self.pulse_hz = clamp(self.pulse_hz, 0.0, 2.0, 0.25);
-        self.glow = clamp(self.glow, 0.0, 1.0, 0.8);
+        self.tick_length = clamp(self.tick_length, 0.0, 200.0, defaults.tick_length);
+        self.spin = clamp(self.spin, -2.0, 2.0, defaults.spin);
+        self.pulse = clamp(self.pulse, 0.0, 0.3, defaults.pulse);
+        self.pulse_hz = clamp(self.pulse_hz, 0.0, 2.0, defaults.pulse_hz);
+        self.glow = clamp(self.glow, 0.0, 1.0, defaults.glow);
         self.phase = clamp(
             self.phase,
             -std::f32::consts::TAU,
             std::f32::consts::TAU,
-            0.0,
+            defaults.phase,
         );
     }
 }
@@ -676,8 +717,9 @@ impl Default for Anchor {
 
 impl Anchor {
     fn sanitize(&mut self) {
-        self.dx = clamp(self.dx, -4_000.0, 4_000.0, 0.0);
-        self.dy = clamp(self.dy, -4_000.0, 4_000.0, 0.0);
+        let defaults = Self::default();
+        self.dx = clamp(self.dx, -MAX_ANCHOR_OFFSET, MAX_ANCHOR_OFFSET, defaults.dx);
+        self.dy = clamp(self.dy, -MAX_ANCHOR_OFFSET, MAX_ANCHOR_OFFSET, defaults.dy);
     }
 }
 
@@ -711,8 +753,8 @@ pub struct FontSpec {
 impl Default for FontSpec {
     fn default() -> Self {
         Self {
-            size: 34.0,
-            weight: 500,
+            size: DEFAULT_FONT_SIZE,
+            weight: DEFAULT_FONT_WEIGHT,
             color: ColorSpec::Text,
         }
     }
@@ -720,7 +762,7 @@ impl Default for FontSpec {
 
 impl FontSpec {
     fn sanitize(&mut self) {
-        self.size = clamp(self.size, MIN_FONT_SIZE, MAX_FONT_SIZE, 34.0);
+        self.size = clamp(self.size, MIN_FONT_SIZE, MAX_FONT_SIZE, DEFAULT_FONT_SIZE);
         self.weight = self.weight.clamp(100, 900);
     }
 }
@@ -845,14 +887,14 @@ impl Motion {
                 mass,
                 from,
             } => {
-                *stiffness = clamp(*stiffness, 0.1, 2_000.0, 180.0);
-                *damping = clamp(*damping, 0.0, 400.0, 18.0);
-                *mass = clamp(*mass, 0.05, 20.0, 1.0);
-                from.opacity = clamp(from.opacity, 0.0, 1.0, 1.0);
+                *stiffness = clamp(*stiffness, 0.1, 2_000.0, default_stiffness());
+                *damping = clamp(*damping, 0.0, 400.0, default_damping());
+                *mass = clamp(*mass, 0.05, 20.0, default_mass());
+                from.opacity = clamp(from.opacity, 0.0, 1.0, Property::REST.opacity);
             }
             Self::Tween { ms, to, .. } => {
                 *ms = (*ms).min(10_000);
-                to.opacity = clamp(to.opacity, 0.0, 1.0, 1.0);
+                to.opacity = clamp(to.opacity, 0.0, 1.0, Property::REST.opacity);
             }
             Self::None => {}
         }
@@ -868,7 +910,7 @@ const fn default_dim() -> f32 {
 }
 
 const fn default_zoom() -> f32 {
-    1.0
+    DEFAULT_ZOOM
 }
 
 const fn default_rgba() -> [f32; 4] {

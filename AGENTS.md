@@ -184,7 +184,8 @@ The workspace has three crates:
   A `common` source is prepended to every pass, and an error inside it reads as
   `Common line L:C`. New passes and Common land in `shaders/<scene name>/`, so scenes do
   not collide; an existing file is never overwritten. `stage/scene_edit.rs` holds those
-  JSON edits and the buffer/scene deletes. `ui.json.last_cover` is the artwork fallback for
+  typed edits (load the scene, change it, sanitize + validate, rewrite the whole file) and
+  the buffer/scene deletes. `ui.json.last_cover` is the artwork fallback for
   a `cover` channel with no track.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass

@@ -601,7 +601,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
-| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景 JSON 的局部修改：删 pass/场景、加 Common/Buffer、改通道、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
+| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
 | `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
@@ -668,7 +668,9 @@ if state.view == View::Stage
 - 面板顶部的输入框 + 「新建」创建场景：写入 `scenes/<名字>.json`，内容是默认场景（frost 背景、
   token 层），然后立刻切换过去。名字末尾的 `.json` 会被去掉；空名字、带路径分隔符的名字、已存在的
   文件都会被拒绝，原因显示在面板里。
-- 「叠加层」编辑器列出每层和其中的元素，下拉修改后立即写回场景 JSON 并重载：
+- 「叠加层」编辑器列出每层和其中的元素，下拉修改后立即写回场景 JSON 并重载。写回走
+  `stage/scene_edit.rs` 的类型化路径：先 `Scene::load`，改字段，再 sanitize + validate 后整体写回；
+  第一次编辑后文件会展开为完整类型格式，加载时被钳制的值也会写回。无法加载的场景不会被改写。
   背景视差与各层视差（0 / 0.12 / 0.15 / 0.25 / 0.35 / 0.5 / 1.0，手写的其它值保留原样；
   背景视差写顶层 `background_parallax`）；
   元素的位置（左/居中/右、顶/居中/底）；颜色（强调/文字/柔和，自定义 RGBA 显示为色值）；
@@ -712,6 +714,7 @@ if state.view == View::Stage
 | 3D 值噪声语料 | 本轮 | 31 / 31 语料 |
 | 语义渲染断言 + glslang oracle | 本轮 | 无头 20，oracle 29 一致 |
 | 场景错误定位到字段、通道下拉、pass/场景删除、`+`、Common、新建场景、叠加层下拉、Image 比例/自动 DRS | 本轮 | UI 193，无头 23 |
+| DSL 缺陷修复：校验场景、`TextBind`/`TokensBind`、背景视差迁移、默认值收敛、类型化写回 | 本轮 | UI 205，无头 23；详见 `docs/scene-dsl-review.md` |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 

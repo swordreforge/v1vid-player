@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D21，D3 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D21，D3 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -83,6 +83,11 @@
   - `sanitize` 的回退值又重写了一遍字面量，效果元素的 220、0.12、0.04 等。
 - 影响：改一个默认值要改好几处，容易漂移；同类元素的默认行为不一致，用户很难预测。
 - 建议：每个默认值只定义一次（常量或 `Default` 实现），`sanitize` 的回退引用同一常量。
+- 状态：**已修复**。默认值集中到常量与各类型的 `Default`：`Scene::default` 使用
+  `Background::default()`，`TokensElement` 从 `FontSpec::default()` 取字号/字重，`sanitize` 的
+  回退直接引用 `EffectElement` / `TokensElement` / `Motion` / `Anchor` / `ImageElement` 的默认值，
+  `rgba` 按 `default_rgba()` 逐通道回退。颜色与入场动画的差异保留：词行用 `Muted` 作扫色基色并默认
+  弹簧入场，文字元素默认静止，这是行为差异而不是重复字面量，代码里已注明。
 
 ### D8 颜色有两种写法　〔低〕
 
@@ -103,6 +108,10 @@
 - 现象：同一个目录下的场景文件有两种风格。`stage-trails.json` 是展开的完整形式，带有每个默认值和大量 `null`；`stage-shader.json` 是手写的紧凑形式。
 - 影响：键名拼错不会在写入时发现，要等下次加载才报错；文件可读性下降。
 - 建议：编辑时先反序列化为 `Scene`，修改类型值后再写回；或保留 `Value` 编辑，但加一条"写回后必须能被 `Scene` 解析"的测试。
+- 状态：**已修复**。`scene_edit` 的重写、加删 pass/Common、通道、视差、元素编辑全部改为
+  `edit_scene`：`Scene::load` → 闭包修改 → `write_scene` 先 `sanitized()` 再 `validate()`，最后整体
+  写回；不再手写 `"anchor"`、`"font"`、`"builtin"` 等键。代价是第一次编辑后文件会展开为完整类型格式，
+  加载时被钳制的值也会写回（例如 `line_advance: 9000` 变成 `400`）；无法加载的场景不会被重写。
 
 ### D11 视差写入带浮点噪声　〔低〕
 
@@ -212,15 +221,20 @@
 | D3 token 索引越界 | 部分修复 | 按当前歌词的最大 token 数警告；逐行越界仍是运行时条件 |
 | D4 图片缺失静默 | 已修复 | 场景检查报告缺失、无法解码、零尺寸的图片 |
 | D6 背景视差耦合 | 已修复 | 顶层 `background_parallax`，旧文件回退到 `layers[0].parallax` |
+| D7 默认值重复 | 已修复 | 默认值集中到常量/`Default`，`sanitize` 回退引用同一来源 |
+| D10 两套写入方式 | 已修复 | `scene_edit` 统一为 `Scene` 加载、修改、校验后整体写回 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
 | D21 校验只覆盖 shader | 已修复 | 「校验着色器」改为「校验场景」，应用场景时也跑文件检查 |
 
 实现位置：
 
 - `stage/scene.rs`：`TextBind` / `TokensBind` 取代 `Bind`；`SceneFile` 手写反序列化，在缺少
-  `background_parallax` 时回退到 `layers[0].parallax`；`sanitize` 钳制背景视差。
-- `stage/scene_edit.rs`：`set_background_parallax`、`f32_value`（最短 f32 写法）；`set_parallax`
-  在旧文件里先冻结隐含的背景视差；删除 `ElementEdit::Bind`。
+  `background_parallax` 时回退到 `layers[0].parallax`；`sanitize` 钳制背景视差；默认值收敛到常量与
+  `Default`，`sanitize` 不再重复字面量；`ShaderBuffers::slot_mut` 与 `ShaderBuffer::pass_mut`
+  供类型化编辑使用。
+- `stage/scene_edit.rs`：全部改为 `edit_scene` + `write_scene` 的类型化写回；`set_parallax`
+  通过加载时物化 `background_parallax` 自动冻结旧背景视差；删除 `ElementEdit::Bind` 与所有手写 JSON
+  键的辅助函数。
 - `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
   「背景视差」下拉；渲染读取 `scene.background_parallax`。
@@ -231,9 +245,10 @@
   `CheckScene`，`stage_shader_issues` 改为 `stage_issues`，面板显示不再限于 shader 场景。
 - 测试：`stage/mod.rs` 新增坏文件、缺失图片 + 无效动画 + 越界索引、干净场景、token 上限四个用例；
   `stage/scene.rs` 新增绑定拒绝、背景视差迁移/优先级/钳制五个用例；`stage/scene_edit.rs` 新增背景
-  视差写回、最短十进制、旧文件冻结三个用例；无头测试跟随类型改名。
+  视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例；最短十进制由类型化写回覆盖；无头测试
+  跟随类型改名。
 
-验证：UI 203 通过（相对首次修复前的 193，新增 12 个、替换 2 个），无头 23 通过，core 201，
+验证：UI 205 通过（相对首次修复前的 193，新增 14 个、替换 2 个），无头 23 通过，core 201，
 `cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
 实机点击面板。
 

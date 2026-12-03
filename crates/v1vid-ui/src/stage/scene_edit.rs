@@ -1,47 +1,19 @@
-//! Deleting parts of a scene on disk: a buffer pass, the shader file behind
-//! it, and whole scene files.
+//! Scene edits on disk.
 //!
-//! Edits go through `serde_json::Value` rather than the typed `Scene`, so only
-//! the keys being removed change and the rest of the file keeps its layout.
-//! Nothing is written until the whole edit has been checked.
+//! Every edit loads the typed `Scene`, changes it and writes the whole file.
+//! The picker and the file therefore cannot disagree about a key name, and a
+//! scene that fails to load is never rewritten. `Scene::load` sanitizes on the
+//! way in and `write_scene` sanitizes again, so a written file is always one
+//! the stage can load.
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
-use super::scene::{ColorSpec, EffectPreset, Horizontal, Scene, Vertical};
+use super::scene::{
+    Anchor, Background, ChannelBuiltin, ColorSpec, EffectPreset, Element, Horizontal, Scene,
+    ShaderBuffer, ShaderChannel, Vertical,
+};
 
 const BUFFER_NAMES: [&str; 4] = ["a", "b", "c", "d"];
-
-/// Removes buffer `slot` (0 = A) from a scene file. Every channel that sampled
-/// it is cleared as well, because validation rejects a channel that points at
-/// an undefined buffer.
-pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let name = BUFFER_NAMES[slot];
-    let reference = format!("buffer_{name}");
-    let mut document = read_document(&path)?;
-
-    let background = document
-        .get_mut("background")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
-    clear_channels(background.get_mut("channels"), &reference);
-
-    let buffers = background
-        .get_mut("buffers")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("场景里没有 Buffer {}", name.to_uppercase()))?;
-    if buffers.get(name).is_none_or(Value::is_null) {
-        return Err(format!("场景里没有 Buffer {}", name.to_uppercase()));
-    }
-    buffers.insert(name.to_owned(), Value::Null);
-    for buffer in buffers.values_mut() {
-        clear_channels(buffer.get_mut("channels"), &reference);
-    }
-
-    write_document(&path, &document)
-}
 
 /// The source a new buffer starts with: a flat colour that compiles on its own.
 const BUFFER_TEMPLATE: &str =
@@ -51,24 +23,108 @@ const BUFFER_TEMPLATE: &str =
 const COMMON_TEMPLATE: &str =
     "// Shared helpers for every pass. mainImage belongs in the passes.\n";
 
+/// Loads, edits and writes a scene. A failing closure leaves the file alone.
+fn edit_scene<T>(
+    scene_path: &Path,
+    edit: impl FnOnce(&mut Scene) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut scene = Scene::load(&path)?;
+    let result = edit(&mut scene)?;
+    write_scene(&path, &scene)?;
+    Ok(result)
+}
+
+/// Sanitizes and validates before serializing, so an editor bug cannot leave a
+/// file the stage would refuse to load.
+fn write_scene(path: &Path, scene: &Scene) -> Result<(), String> {
+    let scene = scene.clone().sanitized();
+    scene
+        .validate()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut text =
+        serde_json::to_string_pretty(&scene).map_err(|error| format!("序列化场景失败：{error}"))?;
+    text.push('\n');
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn buffer_name(slot: usize) -> Result<&'static str, String> {
+    BUFFER_NAMES
+        .get(slot)
+        .copied()
+        .ok_or_else(|| "Buffer 编号无效".to_string())
+}
+
+fn buffer_builtin(slot: usize) -> Result<ChannelBuiltin, String> {
+    Ok(match slot {
+        0 => ChannelBuiltin::BufferA,
+        1 => ChannelBuiltin::BufferB,
+        2 => ChannelBuiltin::BufferC,
+        3 => ChannelBuiltin::BufferD,
+        _ => return Err("Buffer 编号无效".into()),
+    })
+}
+
+fn clear_channels(channels: &mut [ShaderChannel], builtin: ChannelBuiltin) {
+    for channel in channels {
+        if channel.builtin == Some(builtin) {
+            channel.builtin = None;
+        }
+    }
+}
+
+fn anchor_mut(element: &mut Element) -> &mut Anchor {
+    match element {
+        Element::Text(text) => &mut text.anchor,
+        Element::Tokens(tokens) => &mut tokens.anchor,
+        Element::Image(image) => &mut image.anchor,
+        Element::Effect(effect) => &mut effect.anchor,
+    }
+}
+
+/// Removes buffer `slot` (0 = A) from a scene file. Every channel that sampled
+/// it is cleared as well, because validation rejects a channel that points at
+/// an undefined buffer.
+pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
+    let name = buffer_name(slot)?;
+    let builtin = buffer_builtin(slot)?;
+
+    edit_scene(scene_path, |scene| {
+        let Background::Shader {
+            channels, buffers, ..
+        } = &mut scene.background
+        else {
+            return Err("场景没有 shader 背景".into());
+        };
+        if buffers.slot_mut(slot).is_none_or(|entry| entry.is_none()) {
+            return Err(format!("场景里没有 Buffer {}", name.to_uppercase()));
+        }
+
+        clear_channels(channels, builtin);
+        for buffer in buffers.iter_mut().into_iter().flatten() {
+            if let ShaderBuffer::Pass(pass) = buffer {
+                clear_channels(&mut pass.channels, builtin);
+            }
+        }
+        if let Some(entry) = buffers.slot_mut(slot) {
+            *entry = None;
+        }
+        Ok(())
+    })
+}
+
 /// Adds the first undefined buffer. Writes a minimal pass to
 /// `shaders/<scene name>/buffer_<x>.glsl` under `data_dir`, points the slot at
 /// it and returns the slot.
 pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
     let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
+    let mut scene = Scene::load(&path)?;
 
-    let background = document
-        .get_mut("background")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
-    let buffers = background
-        .entry("buffers")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "buffers 不是对象".to_string())?;
+    let Background::Shader { buffers, .. } = &mut scene.background else {
+        return Err("场景没有 shader 背景".into());
+    };
     let slot = (0..BUFFER_NAMES.len())
-        .find(|&slot| buffers.get(BUFFER_NAMES[slot]).is_none_or(Value::is_null))
+        .find(|&slot| buffers.slot_mut(slot).is_none_or(|entry| entry.is_none()))
         .ok_or_else(|| "四个 Buffer 都已定义".to_string())?;
     let name = BUFFER_NAMES[slot];
 
@@ -78,9 +134,11 @@ pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
         &format!("buffer_{name}.glsl"),
         BUFFER_TEMPLATE,
     )?;
-    buffers.insert(name.to_owned(), Value::from(relative));
+    if let Some(entry) = buffers.slot_mut(slot) {
+        *entry = Some(ShaderBuffer::Source(relative));
+    }
 
-    if let Err(error) = write_document(&path, &document) {
+    if let Err(error) = write_scene(&path, &scene) {
         let _ = std::fs::remove_file(&file);
         return Err(error);
     }
@@ -91,23 +149,19 @@ pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
 /// at most one.
 pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<(), String> {
     let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
+    let mut scene = Scene::load(&path)?;
 
-    let background = document
-        .get_mut("background")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
-    if background
-        .get("common")
-        .is_some_and(|value| !value.is_null())
-    {
+    let Background::Shader { common, .. } = &mut scene.background else {
+        return Err("场景没有 shader 背景".into());
+    };
+    if common.is_some() {
         return Err("场景已经有 Common".into());
     }
 
     let (file, relative) = create_workspace_file(&path, data_dir, "common.glsl", COMMON_TEMPLATE)?;
-    background.insert("common".to_owned(), Value::from(relative));
+    *common = Some(relative);
 
-    if let Err(error) = write_document(&path, &document) {
+    if let Err(error) = write_scene(&path, &scene) {
         let _ = std::fs::remove_file(&file);
         return Err(error);
     }
@@ -117,19 +171,16 @@ pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<(), String> {
 /// Removes the Common source from the scene. Its file is the caller's to
 /// delete, once nothing else names it.
 pub fn remove_common(scene_path: &Path) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-
-    let background = document
-        .get_mut("background")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
-    if background.get("common").is_none_or(Value::is_null) {
-        return Err("场景里没有 Common".into());
-    }
-    background.insert("common".to_owned(), Value::Null);
-
-    write_document(&path, &document)
+    edit_scene(scene_path, |scene| {
+        let Background::Shader { common, .. } = &mut scene.background else {
+            return Err("场景没有 shader 背景".into());
+        };
+        if common.is_none() {
+            return Err("场景里没有 Common".into());
+        }
+        *common = None;
+        Ok(())
+    })
 }
 
 /// Creates `shaders/<scene name>/<file_name>` under `data_dir` from a
@@ -256,62 +307,28 @@ pub enum ElementEdit {
     Wrap(bool),
 }
 
-/// Sets one layer's parallax in the scene file.
+/// Sets one layer's parallax in the scene file. Loading the typed scene first
+/// also materializes the old implicit `background_parallax`, so editing layer
+/// 0 does not move the backdrop.
 pub fn set_parallax(scene_path: &Path, layer: usize, parallax: f32) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-
-    // An old file has no explicit backdrop parallax; the loader takes it from
-    // layer 0. Freeze that value before changing layer 0, or editing the first
-    // layer would move the backdrop as a side effect.
-    let legacy_background = layer == 0
-        && document
-            .get("background_parallax")
-            .is_none_or(Value::is_null);
-    if legacy_background {
-        let value = implicit_background_parallax(&document);
-        document
-            .as_object_mut()
-            .ok_or_else(|| "场景文件不是对象".to_string())?
-            .insert("background_parallax".to_owned(), f32_value(value));
-    }
-
-    let layer = layer_value(&mut document, layer)?;
-    layer.insert("parallax".to_owned(), f32_value(parallax));
-    write_document(&path, &document)
+    edit_scene(scene_path, |scene| {
+        let layer = scene
+            .layers
+            .get_mut(layer)
+            .ok_or_else(|| "找不到这一层".to_string())?;
+        layer.parallax = parallax;
+        Ok(())
+    })
 }
 
-/// The backdrop parallax an older file implies: its first layer's, or the
-/// built-in 0.15 when the file has no layers.
-fn implicit_background_parallax(document: &Value) -> f32 {
-    document
-        .get("layers")
-        .and_then(Value::as_array)
-        .and_then(|layers| layers.first())
-        .and_then(|layer| layer.get("parallax"))
-        .and_then(Value::as_f64)
-        .map_or(0.15, |value| value as f32)
-}
-
-/// Sets the backdrop's parallax in the scene file. It is a top-level field
-/// because the backdrop is not one of the element layers; `layers[0]` was the
-/// old location and is still read when the field is absent.
+/// Sets the backdrop's parallax. It is a top-level field because the backdrop
+/// is not one of the element layers; `layers[0]` was the old location and is
+/// still read when the field is absent.
 pub fn set_background_parallax(scene_path: &Path, parallax: f32) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-    document
-        .as_object_mut()
-        .ok_or_else(|| "场景文件不是对象".to_string())?
-        .insert("background_parallax".to_owned(), f32_value(parallax));
-    write_document(&path, &document)
-}
-
-/// Writes an f32 with its shortest decimal form. Going through `f64` turns
-/// `0.12` into `0.119999997317791`, which is the same number but makes the
-/// scene file look corrupted at the values the picker offers.
-fn f32_value(value: f32) -> Value {
-    serde_json::from_str::<Value>(&format!("{value}"))
-        .unwrap_or_else(|_| Value::from(f64::from(value)))
+    edit_scene(scene_path, |scene| {
+        scene.background_parallax = parallax;
+        Ok(())
+    })
 }
 
 /// Applies one dropdown edit to `layers[layer].elements[element]`.
@@ -321,100 +338,48 @@ pub fn edit_element(
     element: usize,
     edit: &ElementEdit,
 ) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-    let element = element_value(&mut document, layer, element)?;
+    edit_scene(scene_path, |scene| {
+        let element = scene
+            .layers
+            .get_mut(layer)
+            .and_then(|layer| layer.elements.get_mut(element))
+            .ok_or_else(|| "找不到这个元素".to_string())?;
 
-    match edit {
-        ElementEdit::Horizontal(value) => {
-            nested_object(element, "anchor")?.insert("h".into(), value_value(value));
+        match edit {
+            ElementEdit::Horizontal(value) => anchor_mut(element).h = *value,
+            ElementEdit::Vertical(value) => anchor_mut(element).v = *value,
+            ElementEdit::Color(value) => match element {
+                Element::Text(text) => text.font.color = value.clone(),
+                Element::Tokens(tokens) => tokens.font.color = value.clone(),
+                Element::Effect(effect) => effect.color = value.clone(),
+                Element::Image(_) => return Err("图片元素没有颜色".into()),
+            },
+            ElementEdit::Preset(value) => match element {
+                Element::Effect(effect) => effect.preset = *value,
+                _ => return Err("只有效果元素有预设".into()),
+            },
+            ElementEdit::Wrap(value) => match element {
+                Element::Tokens(tokens) => tokens.layout.wrap = *value,
+                _ => return Err("只有词行元素可以换行".into()),
+            },
         }
-        ElementEdit::Vertical(value) => {
-            nested_object(element, "anchor")?.insert("v".into(), value_value(value));
-        }
-        ElementEdit::Color(value) => {
-            let key = if kind(element) == "effect" {
-                "color"
-            } else {
-                "font"
-            };
-            if key == "color" {
-                element.insert("color".into(), value_value(value));
-            } else {
-                nested_object(element, "font")?.insert("color".into(), value_value(value));
-            }
-        }
-        ElementEdit::Preset(value) => {
-            element.insert("preset".into(), value_value(value));
-        }
-        ElementEdit::Wrap(value) => {
-            nested_object(element, "layout")?.insert("wrap".into(), Value::Bool(*value));
-        }
-    }
-
-    write_document(&path, &document)
+        Ok(())
+    })
 }
 
 /// Removes one element from a layer.
 pub fn remove_element(scene_path: &Path, layer: usize, element: usize) -> Result<(), String> {
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-    let elements = document
-        .get_mut("layers")
-        .and_then(Value::as_array_mut)
-        .and_then(|layers| layers.get_mut(layer))
-        .and_then(|layer| layer.get_mut("elements"))
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| "找不到这一层的元素".to_string())?;
-    if element >= elements.len() {
-        return Err("找不到这个元素".into());
-    }
-    elements.remove(element);
-    write_document(&path, &document)
-}
-
-fn layer_value(
-    document: &mut Value,
-    layer: usize,
-) -> Result<&mut serde_json::Map<String, Value>, String> {
-    document
-        .get_mut("layers")
-        .and_then(Value::as_array_mut)
-        .and_then(|layers| layers.get_mut(layer))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| "找不到这一层".to_string())
-}
-
-fn element_value(
-    document: &mut Value,
-    layer: usize,
-    element: usize,
-) -> Result<&mut serde_json::Map<String, Value>, String> {
-    layer_value(document, layer)?
-        .get_mut("elements")
-        .and_then(Value::as_array_mut)
-        .and_then(|elements| elements.get_mut(element))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| "找不到这个元素".to_string())
-}
-
-fn nested_object<'a>(
-    object: &'a mut serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<&'a mut serde_json::Map<String, Value>, String> {
-    object
-        .entry(key)
-        .or_insert_with(|| Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| format!("{key} 不是对象"))
-}
-
-fn kind(element: &serde_json::Map<String, Value>) -> &str {
-    element.get("kind").and_then(Value::as_str).unwrap_or("")
-}
-
-fn value_value<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
+    edit_scene(scene_path, |scene| {
+        let layer = scene
+            .layers
+            .get_mut(layer)
+            .ok_or_else(|| "找不到这一层".to_string())?;
+        if element >= layer.elements.len() {
+            return Err("找不到这个元素".into());
+        }
+        layer.elements.remove(element);
+        Ok(())
+    })
 }
 
 /// What one `iChannelN` of a pass samples, as the workbench offers it.
@@ -431,86 +396,59 @@ pub enum ChannelSource {
 }
 
 /// Sets `iChannel{index}` of a pass: the image when `buffer` is `None`, else
-/// buffer `buffer` (0 = A). The scene file is edited in place, so unrelated
-/// keys keep their layout.
+/// buffer `buffer` (0 = A). A bare buffer path is upgraded to a pass so it can
+/// hold channels.
 pub fn set_channel(
     scene_path: &Path,
     buffer: Option<usize>,
     index: usize,
     source: &ChannelSource,
 ) -> Result<(), String> {
-    let (builtin, source_path) = match source {
-        ChannelSource::Undeclared => (Value::Null, Value::Null),
-        ChannelSource::Cover => (Value::from("cover"), Value::Null),
-        ChannelSource::Noise => (Value::from("noise"), Value::Null),
-        ChannelSource::Buffer(slot) => (
-            Value::from(format!("buffer_{}", BUFFER_NAMES[*slot])),
-            Value::Null,
-        ),
-        ChannelSource::File(_) => return Err("文件通道不能在这里改，请直接编辑场景文件".into()),
+    let builtin = match source {
+        ChannelSource::Undeclared => None,
+        ChannelSource::Cover => Some(ChannelBuiltin::Cover),
+        ChannelSource::Noise => Some(ChannelBuiltin::Noise),
+        ChannelSource::Buffer(slot) => Some(buffer_builtin(*slot)?),
+        ChannelSource::File(_) => {
+            return Err("文件通道不能在这里改，请直接编辑场景文件".into());
+        }
     };
 
-    let path = Scene::resolve_path(scene_path);
-    let mut document = read_document(&path)?;
-    let background = document
-        .get_mut("background")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
-    let channels = pass_channels_value(background, buffer)?;
+    edit_scene(scene_path, |scene| {
+        let Background::Shader {
+            channels, buffers, ..
+        } = &mut scene.background
+        else {
+            return Err("场景没有 shader 背景".into());
+        };
+        let channels = match buffer {
+            None => channels,
+            Some(slot) => {
+                let name = buffer_name(slot)?.to_uppercase();
+                let pass = buffers
+                    .slot_mut(slot)
+                    .and_then(Option::as_mut)
+                    .ok_or_else(|| format!("场景里没有 Buffer {name}"))?;
+                &mut pass.pass_mut().channels
+            }
+        };
 
-    // An empty list means channel 0 is the cover. Writing it out first keeps
-    // that binding when a later channel is set.
-    if channels.is_empty() {
-        channels.push(serde_json::json!({ "builtin": "cover" }));
-    }
-    while channels.len() <= index {
-        channels.push(serde_json::json!({}));
-    }
-    let channel = channels[index]
-        .as_object_mut()
-        .ok_or_else(|| format!("iChannel{index} 不是对象"))?;
-    channel.insert("source".into(), source_path);
-    channel.insert("builtin".into(), builtin);
-
-    write_document(&path, &document)
-}
-
-/// The `channels` list of the image or of one buffer. A buffer written as a
-/// bare path is upgraded to `{ source, channels }` so it can hold channels.
-fn pass_channels_value(
-    background: &mut serde_json::Map<String, Value>,
-    buffer: Option<usize>,
-) -> Result<&mut Vec<Value>, String> {
-    let Some(slot) = buffer else {
-        let channels = background
-            .entry("channels")
-            .or_insert_with(|| Value::Array(Vec::new()));
-        return channels
-            .as_array_mut()
-            .ok_or_else(|| "channels 不是数组".to_string());
-    };
-
-    let name = BUFFER_NAMES[slot];
-    let missing = || format!("场景里没有 Buffer {}", name.to_uppercase());
-    let buffers = background
-        .get_mut("buffers")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(missing)?;
-    let entry = buffers
-        .get_mut(name)
-        .filter(|value| !value.is_null())
-        .ok_or_else(missing)?;
-
-    if let Some(source) = entry.as_str().map(str::to_owned) {
-        *entry = serde_json::json!({ "source": source, "channels": [] });
-    }
-    let pass = entry
-        .as_object_mut()
-        .ok_or_else(|| format!("Buffer {} 不是对象", name.to_uppercase()))?;
-    pass.entry("channels")
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| "channels 不是数组".to_string())
+        // An empty list means channel 0 is the cover. Writing it out first keeps
+        // that binding when a later channel is set.
+        if channels.is_empty() {
+            channels.push(ShaderChannel {
+                builtin: Some(ChannelBuiltin::Cover),
+                ..ShaderChannel::default()
+            });
+        }
+        while channels.len() <= index {
+            channels.push(ShaderChannel::default());
+        }
+        let channel = &mut channels[index];
+        channel.builtin = builtin;
+        channel.source = None;
+        Ok(())
+    })
 }
 
 /// The first scene file in `scenes` that still uses `shader`, if any.
@@ -520,8 +458,8 @@ fn pass_channels_value(
 pub fn shader_user(shader: &Path, scenes: &[PathBuf]) -> Result<Option<PathBuf>, String> {
     let shader = Scene::resolve_path(shader);
     for scene in scenes {
-        let document = read_document(scene)?;
-        let uses = shader_sources(&document)
+        let loaded = Scene::load(scene)?;
+        let uses = shader_sources(&loaded)
             .iter()
             .any(|source| Scene::resolve_path(Path::new(source)) == shader);
         if uses {
@@ -562,10 +500,7 @@ fn create_scene_in(directory: &Path, name: &str) -> Result<PathBuf, String> {
 
     std::fs::create_dir_all(directory)
         .map_err(|error| format!("{}: {error}", directory.display()))?;
-    let mut text = serde_json::to_string_pretty(&Scene::default())
-        .map_err(|error| format!("序列化场景失败：{error}"))?;
-    text.push('\n');
-    std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    write_scene(&path, &Scene::default())?;
     Ok(path)
 }
 
@@ -595,62 +530,28 @@ fn scene_files_in(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Every shader file a scene document names: the image, Common, and each
-/// buffer.
-fn shader_sources(document: &Value) -> Vec<String> {
-    let Some(background) = document.get("background") else {
+/// Every shader file a scene names: the image, Common, and each buffer.
+fn shader_sources(scene: &Scene) -> Vec<String> {
+    let Background::Shader {
+        source,
+        common,
+        buffers,
+        ..
+    } = &scene.background
+    else {
         return Vec::new();
     };
 
-    let mut sources: Vec<String> = background
-        .get("source")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .into_iter()
-        .chain(
-            background
-                .get("common")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        )
-        .collect();
-
-    if let Some(buffers) = background.get("buffers").and_then(Value::as_object) {
-        for buffer in buffers.values() {
-            let source = match buffer {
-                Value::String(source) => Some(source.as_str()),
-                Value::Object(_) => buffer.get("source").and_then(Value::as_str),
-                _ => None,
-            };
-            sources.extend(source.map(str::to_owned));
-        }
-    }
-
+    let mut sources = vec![source.clone()];
+    sources.extend(common.iter().cloned());
+    sources.extend(
+        buffers
+            .iter()
+            .into_iter()
+            .flatten()
+            .map(|buffer| buffer.source().to_owned()),
+    );
     sources
-}
-
-fn clear_channels(channels: Option<&mut Value>, reference: &str) {
-    let Some(channels) = channels.and_then(Value::as_array_mut) else {
-        return;
-    };
-
-    for channel in channels {
-        if channel.get("builtin").and_then(Value::as_str) == Some(reference) {
-            channel["builtin"] = Value::Null;
-        }
-    }
-}
-
-fn read_document(path: &Path) -> Result<Value, String> {
-    let text =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn write_document(path: &Path, document: &Value) -> Result<(), String> {
-    let mut text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
-    text.push('\n');
-    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -659,6 +560,7 @@ mod tests {
     use crate::stage::scene::{
         Background, ChannelBuiltin, ColorSpec, Element, Horizontal, Vertical,
     };
+    use serde_json::Value;
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory =
@@ -1071,6 +973,32 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"parallax\": 0.12"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_scene_is_not_rewritten() {
+        let directory = temp_dir("invalid-rewrite");
+        let path = directory.join("scene.json");
+        let broken = r#"{"layers":[{"elements":[{"kind":"text","bind":"translation"}]}]}"#;
+        std::fs::write(&path, broken).unwrap();
+
+        assert!(set_background_parallax(&path, 0.5).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn an_edit_writes_sanitized_values() {
+        let directory = temp_dir("sanitized-write");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, r#"{"line_advance":9000,"layers":[]}"#).unwrap();
+
+        set_background_parallax(&path, 0.5).unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.line_advance, 400.0);
+        assert!((scene.background_parallax - 0.5).abs() < 1e-6);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
