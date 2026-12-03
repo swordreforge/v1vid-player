@@ -458,6 +458,103 @@ void mainImage(out vec4 o, vec2 F) {
     );
 }
 
+/// Renders a shader program on its own and returns the decoded pixels.
+fn render_shader(
+    program: v1vid_ui::stage::shader::BackgroundShader,
+    name: &str,
+) -> image::RgbaImage {
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join(name);
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            let wanted = target.file_stem().and_then(|stem| stem.to_str());
+            match (stem, wanted) {
+                (Some(stem), Some(wanted)) => stem.starts_with(wanted),
+                _ => false,
+            }
+        })
+        .expect("iced_test writes the snapshot");
+
+    image::open(written).unwrap().to_rgba8()
+}
+
+/// The test shaders paint green when their assertions hold and red when not.
+fn assert_green(image: &image::RgbaImage, what: &str) {
+    let pixel = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        pixel.0[1] > 180 && pixel.0[0] < 80,
+        "{what}: centre pixel {pixel:?}"
+    );
+}
+
+#[test]
+fn mat2_from_a_vector_is_column_major() {
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    mat2 m = mat2(vec4(1.0, 2.0, 3.0, 4.0));
+    vec2 v = m * vec2(10.0, 100.0);
+    bool ok = abs(v.x - 310.0) < 0.5 && abs(v.y - 420.0) < 0.5;
+    o = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "shader-mat2.png",
+    );
+    assert_green(&image, "mat2(vec4) column order");
+}
+
+#[test]
+fn the_prelude_helpers_compute_the_right_values() {
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    float integral;
+    float fraction = modf(3.75, integral);
+
+    int exponent;
+    float mantissa = frexp(8.0, exponent);
+
+    mat2 product = matrixCompMult(mat2(1.0, 2.0, 3.0, 4.0), mat2(5.0, 6.0, 7.0, 8.0));
+    mat2 outer = outerProduct(vec2(1.0, 2.0), vec2(3.0, 4.0));
+
+    bool ok = abs(fraction - 0.75) < 1e-3 && abs(integral - 3.0) < 1e-3
+           && abs(mantissa - 0.5) < 1e-3 && exponent == 4
+           && abs(product[0].x - 5.0) < 1e-3 && abs(product[0].y - 12.0) < 1e-3
+           && abs(product[1].x - 21.0) < 1e-3 && abs(product[1].y - 32.0) < 1e-3
+           && abs(outer[0].x - 3.0) < 1e-3 && abs(outer[0].y - 4.0) < 1e-3
+           && abs(outer[1].x - 6.0) < 1e-3 && abs(outer[1].y - 8.0) < 1e-3;
+
+    o = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "shader-prelude.png",
+    );
+    assert_green(&image, "prelude helpers");
+}
+
 #[test]
 fn a_buffer_pass_feeds_the_image() {
     use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};

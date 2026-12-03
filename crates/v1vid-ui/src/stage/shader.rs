@@ -110,6 +110,9 @@ mat3 v1vid_outer(vec3 c, vec3 r) { return mat3(c.x * r, c.y * r, c.z * r); }
 mat4 v1vid_outer(vec4 c, vec4 r) { return mat4(c.x * r, c.y * r, c.z * r, c.w * r); }
 #define outerProduct v1vid_outer
 
+// Best effort: WGSL has neither builtin, and a driver may fold `0.0 / 0.0`
+// to zero or saturate `1.0 / 0.0` instead of producing NaN/inf. These exist so
+// the source compiles; detection is not guaranteed by the backend.
 bool v1vid_isnan(float x) { return x != x; }
 bvec2 v1vid_isnan(vec2 x) { return notEqual(x, x); }
 bvec3 v1vid_isnan(vec3 x) { return notEqual(x, x); }
