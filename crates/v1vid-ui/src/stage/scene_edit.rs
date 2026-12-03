@@ -479,6 +479,41 @@ pub fn add_layer(scene_path: &Path) -> Result<usize, String> {
     })
 }
 
+/// Moves a layer within the bottom-to-top stack.
+pub fn move_layer(scene_path: &Path, from: usize, to: usize) -> Result<(), String> {
+    edit_scene(scene_path, |scene| {
+        if from >= scene.layers.len() || to >= scene.layers.len() {
+            return Err("找不到这一层".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        let layer = scene.layers.remove(from);
+        scene.layers.insert(to, layer);
+        Ok(())
+    })
+}
+
+/// Moves an element within a layer. Elements draw in list order, so moving
+/// later also moves the element above the ones before it.
+pub fn move_element(scene_path: &Path, layer: usize, from: usize, to: usize) -> Result<(), String> {
+    edit_scene(scene_path, |scene| {
+        let layer = scene
+            .layers
+            .get_mut(layer)
+            .ok_or_else(|| "找不到这一层".to_string())?;
+        if from >= layer.elements.len() || to >= layer.elements.len() {
+            return Err("找不到这个元素".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        let element = layer.elements.remove(from);
+        layer.elements.insert(to, element);
+        Ok(())
+    })
+}
+
 fn element_mut(scene: &mut Scene, layer: usize, element: usize) -> Result<&mut Element, String> {
     scene
         .layers
@@ -1495,6 +1530,39 @@ mod tests {
             panic!("the third element is an effect");
         };
         assert_eq!(effect.radius, 8.0);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn layers_and_elements_can_be_reordered() {
+        let directory = temp_dir("reorder");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"layers":[
+                {"parallax":0.35,"elements":[
+                    {"kind":"text","bind":"line"},
+                    {"kind":"effect"}
+                ]},
+                {"parallax":0.0,"elements":[]}
+            ]}"#,
+        )
+        .unwrap();
+
+        move_element(&path, 0, 0, 1).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(matches!(scene.layers[0].elements[0], Element::Effect(_)));
+        assert!(matches!(scene.layers[0].elements[1], Element::Text(_)));
+
+        move_layer(&path, 0, 1).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(scene.layers[0].elements.is_empty());
+        assert_eq!(scene.layers[1].elements.len(), 2);
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(move_layer(&path, 0, 9).is_err());
+        assert!(move_element(&path, 0, 0, 9).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

@@ -138,6 +138,8 @@ pub enum StageMessage {
     SceneCreate,
     /// Set a layer's parallax.
     LayerParallax { layer: usize, parallax: f32 },
+    /// Move a layer in the bottom-to-top stack.
+    LayerMove { from: usize, to: usize },
     /// Set the backdrop's parallax.
     BackgroundParallax(f32),
     /// Preview a background dim/zoom/colour while a slider moves.
@@ -170,6 +172,12 @@ pub enum StageMessage {
         layer: usize,
         element: usize,
         edit: crate::stage::scene_edit::ElementEdit,
+    },
+    /// Move an element within its layer's draw order.
+    ElementMove {
+        layer: usize,
+        from: usize,
+        to: usize,
     },
     /// Remove an element. The first press arms the row, the second deletes.
     ElementDelete { layer: usize, element: usize },

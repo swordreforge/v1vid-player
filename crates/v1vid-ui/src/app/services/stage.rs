@@ -178,6 +178,9 @@ impl App {
             StageMessage::LayerParallax { layer, parallax } => {
                 self.edit_stage_scene(|path| scene_edit::set_parallax(path, layer, parallax));
             }
+            StageMessage::LayerMove { from, to } => {
+                self.edit_stage_scene(|path| scene_edit::move_layer(path, from, to));
+            }
             StageMessage::BackgroundParallax(parallax) => {
                 self.edit_stage_scene(|path| scene_edit::set_background_parallax(path, parallax));
             }
@@ -206,6 +209,9 @@ impl App {
                 edit,
             } => {
                 self.edit_stage_scene(|path| scene_edit::edit_element(path, layer, element, &edit));
+            }
+            StageMessage::ElementMove { layer, from, to } => {
+                self.edit_stage_scene(|path| scene_edit::move_element(path, layer, from, to));
             }
             StageMessage::ElementDelete { layer, element } => {
                 self.delete_stage_element(layer, element);

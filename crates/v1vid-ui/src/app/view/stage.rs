@@ -329,6 +329,7 @@ impl App {
         layer: usize,
         index: usize,
         element: &SceneElement,
+        element_count: usize,
         line_tokens: Option<usize>,
     ) -> Element<'_, Message> {
         let accent = self.accent();
@@ -406,7 +407,6 @@ impl App {
                 .into(),
             horizontal.into(),
             vertical.into(),
-            delete.into(),
         ];
 
         if let Some(color) = color {
@@ -448,6 +448,41 @@ impl App {
 
         let mut body: Vec<Element<'_, Message>> =
             vec![row(top).spacing(4).align_y(Alignment::Center).into()];
+        body.push(
+            row![
+                text("顺序")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fixed(self.px(56.0))),
+                self.move_button(
+                    "↑",
+                    index > 0,
+                    StageMessage::ElementMove {
+                        layer,
+                        from: index,
+                        to: index.saturating_sub(1),
+                    },
+                    accent,
+                    muted,
+                ),
+                self.move_button(
+                    "↓",
+                    index + 1 < element_count,
+                    StageMessage::ElementMove {
+                        layer,
+                        from: index,
+                        to: index + 1,
+                    },
+                    accent,
+                    muted,
+                ),
+                delete,
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+        );
         for (line, warning) in detail_lines(element, line_tokens) {
             body.push(
                 text(line)
@@ -804,6 +839,34 @@ impl App {
         .into()
     }
 
+    /// A small arrow used by the layer and element reorder rows. At the end of
+    /// the list the button is rendered disabled instead of failing on press.
+    fn move_button(
+        &self,
+        label: &'static str,
+        enabled: bool,
+        message: StageMessage,
+        accent: Color,
+        muted: Color,
+    ) -> Element<'_, Message> {
+        let button = button(
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION)),
+        )
+        .padding([3, 6])
+        .style(crate::glass::glass(
+            accent,
+            if enabled { self.text_color() } else { muted },
+            5.0,
+        ));
+        if enabled {
+            button.on_press(Message::Stage(message)).into()
+        } else {
+            button.into()
+        }
+    }
+
     /// A numeric text field, committed on Enter. The draft keeps the typed
     /// string so the input is not overwritten by the scene value per keystroke.
     fn number_input<'a>(&'a self, number: StageNumber, value: f32) -> Element<'a, Message> {
@@ -1136,7 +1199,7 @@ impl App {
             );
             rows.push(
                 text(
-                    "视差：0 静止 · 1 与歌词同速 · 负值反向；背景行控制底图，层从下往上排列、空层不绘制。",
+                    "视差：0 静止 · 1 与歌词同速 · 负值反向；层从下往上排列、空层不绘制；元素按列表顺序绘制，后面的在上层。",
                 )
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
@@ -1324,15 +1387,37 @@ impl App {
                             StageNumber::LayerParallax { layer: layer_index },
                             layer.parallax,
                         ),
-                        text(note)
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                            .color(muted)
-                            .width(Length::Fixed(self.px(84.0))),
+                        self.move_button(
+                            "↑",
+                            layer_index + 1 < scene.layers.len(),
+                            StageMessage::LayerMove {
+                                from: layer_index,
+                                to: layer_index + 1,
+                            },
+                            accent,
+                            muted,
+                        ),
+                        self.move_button(
+                            "↓",
+                            layer_index > 0,
+                            StageMessage::LayerMove {
+                                from: layer_index,
+                                to: layer_index.saturating_sub(1),
+                            },
+                            accent,
+                            muted,
+                        ),
                     ]
-                    .spacing(6)
+                    .spacing(4)
                     .align_y(Alignment::Center)
                     .into(),
+                );
+                overlay_rows.push(
+                    text(note)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .into(),
                 );
 
                 for (element_index, element) in layer.elements.iter().enumerate() {
@@ -1340,6 +1425,7 @@ impl App {
                         layer_index,
                         element_index,
                         element,
+                        layer.elements.len(),
                         line_tokens,
                     ));
                 }
@@ -1453,7 +1539,7 @@ impl App {
             };
             let image_rows = usize::from(self.stage_image_draft.is_some()) as f32 * 30.0;
             let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
-                + scene.layers.len() as f32 * 30.0
+                + scene.layers.len() as f32 * 50.0
                 + (background_rows + 3) as f32 * 30.0
                 + image_rows
                 + 30.0

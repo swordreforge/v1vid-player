@@ -285,8 +285,10 @@ Shader 通道 `ShaderChannel`：
 | `enter` / `exit` / `rise` 的 `stiffness` / `damping` / `mass` / `from` / `ms` / `to` | 数值输入（回车） |
 | 元素颜色、`effect.preset` | 下拉 |
 | 新增/删除元素、新增层 | 每层「添加」行 / 「＋ 添加层」 |
+| 层顺序 | 层行 ↑/↓（从下到上的栈） |
+| 元素顺序 | 元素行「顺序」↑/↓（列表顺序即绘制顺序，后面的在上层） |
 | `line_colors`、动画类型/缓动、图片路径（新增后修改） | 仍需 JSON |
-| 层/元素重排 | 仍需 JSON |
+
 
 ## 7. 迁移记录
 
