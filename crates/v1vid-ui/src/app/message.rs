@@ -138,6 +138,8 @@ pub enum StageMessage {
     SceneCreate,
     /// Set a layer's parallax.
     LayerParallax { layer: usize, parallax: f32 },
+    /// Set the backdrop's parallax.
+    BackgroundParallax(f32),
     /// Change one dropdown field of an element.
     ElementEdit {
         layer: usize,

@@ -16,7 +16,7 @@ use v1vid_ui::stage::render::{
     BackdropProgram, EffectProgram, StageProgram, TextProgram, backdrop_paint,
 };
 use v1vid_ui::stage::scene::{
-    Background, Bind, Element as SceneElement, Layer, Scene, TextElement,
+    Background, Element as SceneElement, Layer, Scene, TextBind, TextElement,
 };
 use v1vid_ui::stage::spring::Property;
 use v1vid_ui::stage::timeline::Timeline;
@@ -287,7 +287,7 @@ fn a_text_element_draws_the_current_line() {
         layers: vec![Layer {
             parallax: 1.0,
             elements: vec![SceneElement::Text(TextElement {
-                bind: Bind::Line,
+                bind: TextBind::Line,
                 ..TextElement::default()
             })],
         }],

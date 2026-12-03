@@ -115,6 +115,9 @@ impl App {
             StageMessage::LayerParallax { layer, parallax } => {
                 self.edit_stage_scene(|path| scene_edit::set_parallax(path, layer, parallax));
             }
+            StageMessage::BackgroundParallax(parallax) => {
+                self.edit_stage_scene(|path| scene_edit::set_background_parallax(path, parallax));
+            }
             StageMessage::ElementEdit {
                 layer,
                 element,

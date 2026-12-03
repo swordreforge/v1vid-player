@@ -21,7 +21,7 @@ use iced::widget::image::Handle;
 use v1vid_core::lyrics::LyricDoc;
 
 use animate::Animator;
-use scene::{Background, Bind, ChannelBuiltin, Element, Motion, Scene};
+use scene::{Background, ChannelBuiltin, Element, Motion, Scene, TextBind};
 use shader::{BackgroundShader, BufferPass, empty_channels};
 use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
@@ -290,7 +290,7 @@ pub fn scene_file_issues(
                     // A token index past the end of every line can never draw.
                     // Per-line counts vary, so only the document's maximum is
                     // a safe bound here; the rest is a runtime condition.
-                    if let Bind::Token { index } = text.bind
+                    if let TextBind::Token { index } = text.bind
                         && let Some(max) = max_tokens
                         && max > 0
                         && index >= max

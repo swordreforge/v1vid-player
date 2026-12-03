@@ -156,7 +156,10 @@ The workspace has three crates:
 - **Lyrics stage**: `View::Stage` draws the scene named by `ui.json.stage_scene`
   (relative to the data dir). A scene is a stack of layers with `parallax` plus
   `tokens`/`text`/`image`/`effect` elements; the background is a colour, frost, cover, or a
-  Shadertoy-style GLSL file under `shaders/`. `stage/shader.rs` wraps the source with the
+  Shadertoy-style GLSL file under `shaders/`. `background_parallax` moves the backdrop (an
+  old file without the field falls back to `layers[0].parallax`), and `text`/`tokens` use
+  separate bind enums (`TextBind`/`TokensBind`) so a file cannot name a binding the element
+  does not draw. `stage/shader.rs` wraps the source with the
   uniform block and `mainImage`, runs the `glsl_fix` AST pass (sampler locals, per-call-site
   specialisation through chains), rewrites the legal `mat2(vec4)` calls naga lowers wrongly,
   and prints validation errors with their cause chain and file position. A short prelude

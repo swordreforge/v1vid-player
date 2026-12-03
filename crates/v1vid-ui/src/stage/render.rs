@@ -11,7 +11,7 @@ use iced::{Color, Font, Point, Rectangle, Size};
 use v1vid_core::lyrics::LyricToken;
 
 use super::scene::{
-    Anchor, Background, Bind, ColorSpec, EffectElement, Horizontal, TextElement, TokenStyle,
+    Anchor, Background, ColorSpec, EffectElement, Horizontal, TextBind, TextElement, TokenStyle,
     TokensElement, Vertical,
 };
 use super::spring::Property;
@@ -515,11 +515,10 @@ fn halo_path(radius: f32, wobble: f32, clock: f32, level: f32) -> canvas::Path {
 }
 
 /// The text a `Text` element shows. Loading rejects every other binding.
-fn text_content(bind: &Bind, line: &LineTimeline) -> Option<String> {
+fn text_content(bind: &TextBind, line: &LineTimeline) -> Option<String> {
     match bind {
-        Bind::Line => Some(line.text()),
-        Bind::Token { index } => line.tokens.get(*index).map(|token| token.text.clone()),
-        _ => None,
+        TextBind::Line => Some(line.text()),
+        TextBind::Token { index } => line.tokens.get(*index).map(|token| token.text.clone()),
     }
 }
 
@@ -1065,14 +1064,13 @@ mod tests {
         let line = timeline.line(0).unwrap();
 
         assert_eq!(
-            text_content(&Bind::Line, line).as_deref(),
+            text_content(&TextBind::Line, line).as_deref(),
             Some("Hello world")
         );
         assert_eq!(
-            text_content(&Bind::Token { index: 1 }, line).as_deref(),
+            text_content(&TextBind::Token { index: 1 }, line).as_deref(),
             Some("world")
         );
-        assert_eq!(text_content(&Bind::Translation, line), None);
     }
 
     #[test]

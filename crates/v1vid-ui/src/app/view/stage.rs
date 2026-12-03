@@ -74,7 +74,7 @@ impl App {
         let cursor = self.stage.cursor_at(position);
         let line = cursor.and_then(|cursor| self.stage.line(cursor.line_index));
         let camera = self.stage.camera();
-        let background_parallax = scene.layers.first().map_or(0.15, |layer| layer.parallax);
+        let background_parallax = scene.background_parallax;
 
         let paint = crate::stage::render::backdrop_paint(&scene.background, self.background());
         let backdrop = canvas(crate::stage::render::BackdropProgram {
@@ -628,6 +628,30 @@ impl App {
             );
 
             let mut overlay_rows: Vec<Element<'_, Message>> = Vec::new();
+            overlay_rows.push(
+                row![
+                    text("背景")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(accent)
+                        .width(Length::Fixed(self.px(52.0))),
+                    pick_list(
+                        scene_edit::parallax_options(scene.background_parallax),
+                        Some(Parallax(scene.background_parallax)),
+                        move |choice: Parallax| {
+                            Message::Stage(StageMessage::BackgroundParallax(choice.0))
+                        },
+                    )
+                    .font(typography::ui_font())
+                    .text_size(self.px(typography::CAPTION))
+                    .padding(4)
+                    .width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+
             for (layer_index, layer) in scene.layers.iter().enumerate() {
                 let options = scene_edit::parallax_options(layer.parallax);
                 overlay_rows.push(
@@ -661,13 +685,13 @@ impl App {
                     overlay_rows.push(self.overlay_row(layer_index, element_index, element));
                 }
             }
-            let overlay_height = (scene.layers.len() as f32 * 30.0
+            let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
                 + scene
                     .layers
                     .iter()
                     .map(|layer| layer.elements.len() as f32 * 34.0)
                     .sum::<f32>())
-            .clamp(70.0, 240.0);
+            .clamp(100.0, 270.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
                     .height(Length::Fixed(self.px(overlay_height)))

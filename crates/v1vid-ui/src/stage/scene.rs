@@ -18,14 +18,58 @@ const MIN_FONT_SIZE: f32 = 8.0;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Scene {
     pub background: Background,
     /// Pixels the camera advances per line; `camera_dy = -line × this`.
     pub line_advance: f32,
+    /// Pixels the backdrop moves per line of camera travel. The built-in
+    /// default is `0.15`; an older file without the field takes
+    /// `layers[0].parallax`, which is where the value used to live.
+    pub background_parallax: f32,
     /// Bottom to top.
     pub layers: Vec<Layer>,
+}
+
+/// The on-disk shape of `Scene`. `background_parallax` is optional so a file
+/// written before the field existed can fall back to the first layer instead
+/// of drifting to the built-in default.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SceneFile {
+    background: Background,
+    line_advance: f32,
+    background_parallax: Option<f32>,
+    layers: Vec<Layer>,
+}
+
+impl Default for SceneFile {
+    fn default() -> Self {
+        let scene = Scene::default();
+        Self {
+            background: scene.background,
+            line_advance: scene.line_advance,
+            background_parallax: None,
+            layers: scene.layers,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Scene {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let file = SceneFile::deserialize(deserializer)?;
+        let background_parallax = file.background_parallax.unwrap_or_else(|| {
+            file.layers
+                .first()
+                .map_or(default_background_parallax(), |layer| layer.parallax)
+        });
+        Ok(Self {
+            background: file.background,
+            line_advance: file.line_advance,
+            background_parallax,
+            layers: file.layers,
+        })
+    }
 }
 
 impl Default for Scene {
@@ -33,6 +77,7 @@ impl Default for Scene {
         Self {
             background: Background::Frost { dim: 0.45 },
             line_advance: 120.0,
+            background_parallax: default_background_parallax(),
             layers: vec![
                 Layer {
                     parallax: 0.15,
@@ -91,8 +136,9 @@ impl Scene {
         })
     }
 
-    /// Rejects combinations the renderer cannot honour. Anything accepted here
-    /// is drawn; nothing legal is silently ignored.
+    /// Rejects combinations the renderer cannot honour at all. A binding an
+    /// element cannot draw is already rejected by serde; `exit` is accepted
+    /// but not drawn, so the scene check reports it instead.
     pub fn validate(&self) -> Result<(), String> {
         if let Background::Shader {
             source,
@@ -135,25 +181,10 @@ impl Scene {
 
         for (index, layer) in self.layers.iter().enumerate() {
             for element in &layer.elements {
-                match element {
-                    Element::Tokens(tokens) if tokens.bind != Bind::LineTokens => {
-                        return Err(format!(
-                            "layer {index}: a tokens element can only bind line_tokens, not {:?}",
-                            tokens.bind
-                        ));
-                    }
-                    Element::Text(text)
-                        if !matches!(text.bind, Bind::Line | Bind::Token { .. }) =>
-                    {
-                        return Err(format!(
-                            "layer {index}: a text element can only bind line or token, not {:?}",
-                            text.bind
-                        ));
-                    }
-                    Element::Image(image) if image.source.trim().is_empty() => {
-                        return Err(format!("layer {index}: an image element needs a source"));
-                    }
-                    _ => {}
+                if let Element::Image(image) = element
+                    && image.source.trim().is_empty()
+                {
+                    return Err(format!("layer {index}: an image element needs a source"));
                 }
             }
         }
@@ -163,6 +194,12 @@ impl Scene {
     /// Clamps everything a scene file could get wrong.
     pub fn sanitized(mut self) -> Self {
         self.line_advance = clamp(self.line_advance, 0.0, MAX_LINE_ADVANCE, 120.0);
+        self.background_parallax = clamp(
+            self.background_parallax,
+            -MAX_PARALLAX,
+            MAX_PARALLAX,
+            default_background_parallax(),
+        );
         self.background.sanitize();
 
         for layer in &mut self.layers {
@@ -423,7 +460,7 @@ pub enum Element {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextElement {
-    pub bind: Bind,
+    pub bind: TextBind,
     pub anchor: Anchor,
     pub font: FontSpec,
     pub enter: Motion,
@@ -433,7 +470,7 @@ pub struct TextElement {
 impl Default for TextElement {
     fn default() -> Self {
         Self {
-            bind: Bind::Line,
+            bind: TextBind::Line,
             anchor: Anchor::default(),
             font: FontSpec::default(),
             enter: Motion::None,
@@ -454,7 +491,7 @@ impl TextElement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TokensElement {
-    pub bind: Bind,
+    pub bind: TokensBind,
     pub anchor: Anchor,
     pub font: FontSpec,
     pub layout: TokenLayout,
@@ -473,7 +510,7 @@ pub struct TokensElement {
 impl Default for TokensElement {
     fn default() -> Self {
         Self {
-            bind: Bind::LineTokens,
+            bind: TokensBind::LineTokens,
             anchor: Anchor::default(),
             font: FontSpec {
                 size: 34.0,
@@ -822,6 +859,10 @@ impl Motion {
     }
 }
 
+const fn default_background_parallax() -> f32 {
+    0.15
+}
+
 const fn default_dim() -> f32 {
     0.45
 }
@@ -846,20 +887,27 @@ const fn default_mass() -> f32 {
     1.0
 }
 
+/// What a `text` element shows. Only the bindings the renderer can produce are
+/// in the type, so a file naming `translation` or `accent` is rejected by
+/// serde instead of loading and failing validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Bind {
+pub enum TextBind {
     #[default]
     Line,
-    Translation,
-    LineTokens,
     Token {
         index: usize,
     },
-    LineProgress,
-    TokenProgress,
-    TokenIndex,
-    Accent,
+}
+
+/// A `tokens` element only ever draws the current line's tokens. The field is
+/// kept as an enum so files written with `"bind": "line_tokens"` still load,
+/// while any other value is a serde error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokensBind {
+    #[default]
+    LineTokens,
 }
 
 /// The buffer a channel references, if any.
@@ -968,54 +1016,54 @@ mod tests {
     }
 
     #[test]
-    fn a_tokens_element_must_bind_line_tokens() {
-        let scene = Scene {
-            layers: vec![Layer {
-                parallax: 1.0,
-                elements: vec![Element::Tokens(TokensElement {
-                    bind: Bind::Line,
-                    ..TokensElement::default()
-                })],
-            }],
-            ..Scene::default()
-        };
+    fn a_tokens_element_rejects_every_other_binding() {
+        let error = serde_json::from_str::<TokensElement>(r#"{"bind":"line"}"#).unwrap_err();
+        assert!(error.to_string().contains("line_tokens"), "{error}");
 
-        let error = scene.validate().unwrap_err();
-
-        assert!(error.contains("line_tokens"), "{error}");
+        let parsed: TokensElement = serde_json::from_str(r#"{"bind":"line_tokens"}"#).unwrap();
+        assert_eq!(parsed.bind, TokensBind::LineTokens);
     }
 
     #[test]
-    fn a_text_element_must_bind_a_string() {
-        for bind in [Bind::Translation, Bind::LineProgress, Bind::Accent] {
-            let scene = Scene {
-                layers: vec![Layer {
-                    parallax: 1.0,
-                    elements: vec![Element::Text(TextElement {
-                        bind,
-                        ..TextElement::default()
-                    })],
-                }],
-                ..Scene::default()
-            };
-
-            assert!(scene.validate().is_err(), "{bind:?} should be rejected");
+    fn a_text_element_only_accepts_line_and_token_bindings() {
+        for bind in ["translation", "line_progress", "token_progress", "accent"] {
+            let json = format!(r#"{{"bind":"{bind}"}}"#);
+            assert!(
+                serde_json::from_str::<TextElement>(&json).is_err(),
+                "{bind} should be rejected"
+            );
         }
 
-        for bind in [Bind::Line, Bind::Token { index: 0 }] {
-            let scene = Scene {
-                layers: vec![Layer {
-                    parallax: 1.0,
-                    elements: vec![Element::Text(TextElement {
-                        bind,
-                        ..TextElement::default()
-                    })],
-                }],
-                ..Scene::default()
-            };
+        let line: TextElement = serde_json::from_str(r#"{"bind":"line"}"#).unwrap();
+        assert_eq!(line.bind, TextBind::Line);
+        let token: TextElement = serde_json::from_str(r#"{"bind":{"token":{"index":2}}}"#).unwrap();
+        assert_eq!(token.bind, TextBind::Token { index: 2 });
+    }
 
-            assert!(scene.validate().is_ok(), "{bind:?} should be accepted");
-        }
+    #[test]
+    fn an_old_scene_takes_the_background_parallax_from_the_first_layer() {
+        let parsed: Scene = serde_json::from_str(r#"{"layers":[{"parallax":0.12}]}"#).unwrap();
+        assert!((parsed.background_parallax - 0.12).abs() < 1e-6);
+
+        let without_layers: Scene = serde_json::from_str(r#"{"layers":[]}"#).unwrap();
+        assert!((without_layers.background_parallax - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_explicit_background_parallax_wins_over_the_first_layer() {
+        let parsed: Scene =
+            serde_json::from_str(r#"{"background_parallax":0.4,"layers":[{"parallax":1.0}]}"#)
+                .unwrap();
+
+        assert!((parsed.background_parallax - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_background_parallax_is_clamped() {
+        let parsed: Scene =
+            serde_json::from_str(r#"{"background_parallax":9.0,"layers":[]}"#).unwrap();
+
+        assert_eq!(parsed.sanitized().background_parallax, MAX_PARALLAX);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 - 基线：`894a33a`（工作区另有与本功能无关的未跟踪文件，未纳入评估）
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
-- 方法：只读检查代码与现有场景文件，没有运行构建或测试。行号以基线为准。
-- 状态：2026-12-03 已修复 D2、D4、D21，D3 部分修复；其余未修复。修复记录见文末。
+- 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D21，D3 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -27,6 +27,8 @@
 - 现象：`Bind` 有 8 个变体，但 `text` 只接受 `line`/`token`，`tokens` 只接受 `line_tokens`。其余变体（`translation`、`line_progress`、`token_progress`、`token_index`、`accent`）能被 serde 解析，再由 `validate()` 拒绝。
 - 影响：serde 的 "unknown variant" 报错会列出这些不能用的变体，用户会以为它们可用。`accent` 看起来像颜色，实际不是。
 - 建议：按元素拆成 `TextBind` 与 `TokensBind`，让类型直接约束；删除尚未实现的变体，或在文档中标明未实现。
+- 状态：**已修复**。`Bind` 拆成 `TextBind`（`line` / `token`）与 `TokensBind`（`line_tokens`），
+  未实现的变体已删除；`Scene::validate()` 不再检查绑定，非法值在反序列化阶段就报错。
 
 ### D2 `exit` 被接受但从不绘制　〔中〕
 
@@ -63,7 +65,12 @@
 - 位置：`app/view/stage.rs:77`，`scene.layers.first().map_or(0.15, |layer| layer.parallax)`。
 - 现象：背景层的位移取的是第 0 个图层的 `parallax`。`background` 本身是独立字段，没有自己的视差。
 - 影响：用户看到的是一个没有元素的第 0 层，无法理解它在控制背景。这是 DSL 里最反直觉的耦合，也是后续编辑最容易出错的地方。
-- 建议：把背景视差放进 `background`（如 `Frost`/`Cover`/`Shader` 的字段），保留对 `layers[0]` 的兼容读取并迁移旧文件。
+- 建议（实际采用）：做成顶层 `Scene.background_parallax`，而不是塞进四个 `Background` 变体——它是相机
+  参数，和 `line_advance` 同级，放进枚举会重复四份。反序列化时如果文件没有这个字段，回退到
+  `layers[0].parallax`，旧场景不漂移。
+- 状态：**已修复**。渲染改用 `scene.background_parallax`；面板新增「背景视差」下拉；`layers[0]` 的
+  `parallax` 现在只影响该层自己的元素。改动第 1 层之前，编辑器先把旧文件隐含的背景视差写成显式
+  字段，避免「改层连带移动背景」。
 
 ### D7 默认值重复且不一致　〔中〕
 
@@ -102,12 +109,15 @@
 - 位置：`scene_edit.rs:261`（`set_parallax`，`Value::from(f64::from(parallax))`）。
 - 现象：`stage-trails.json` 中出现 `"parallax": 0.119999997317791`，下拉里明明选的是 0.12。
 - 建议：按 f32 的最短表示写出，或在写入前用同一个常量表取值。
+- 状态：**已修复（顺带）**。`set_parallax` 与 `set_background_parallax` 用 f32 的最短十进制写法，
+  `0.12` 现在写成 `0.12`。已有文件里的长尾值要等下一次编辑才会被改写。
 
 ### D12 `ElementEdit::Bind` 与 `ElementEdit::Wrap` 是死代码　〔低〕
 
 - 位置：`scene_edit.rs:302`、`305`。
 - 现象：`edit_element` 实现了这两个分支，但 UI 从不构造它们，只有测试在用。
 - 建议：要么在 UI 里提供入口，要么删除。
+- 状态：`ElementEdit::Bind` 已随 D1 删除；`ElementEdit::Wrap` 仍未使用，待处理。
 
 ### D13 没有冲突检测，也没有撤销　〔中〕
 
@@ -197,23 +207,35 @@
 
 | 缺陷 | 状态 | 改动 |
 |---|---|---|
+| D1 `Bind` 过宽 | 已修复 | 拆成 `TextBind` / `TokensBind`，删除未实现变体 |
 | D2 `exit` 不绘制 | 已修复（警告） | 场景检查对非 `none` 的 `exit` 给出警告 |
 | D3 token 索引越界 | 部分修复 | 按当前歌词的最大 token 数警告；逐行越界仍是运行时条件 |
 | D4 图片缺失静默 | 已修复 | 场景检查报告缺失、无法解码、零尺寸的图片 |
+| D6 背景视差耦合 | 已修复 | 顶层 `background_parallax`，旧文件回退到 `layers[0].parallax` |
+| D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
 | D21 校验只覆盖 shader | 已修复 | 「校验着色器」改为「校验场景」，应用场景时也跑文件检查 |
 
 实现位置：
 
+- `stage/scene.rs`：`TextBind` / `TokensBind` 取代 `Bind`；`SceneFile` 手写反序列化，在缺少
+  `background_parallax` 时回退到 `layers[0].parallax`；`sanitize` 钳制背景视差。
+- `stage/scene_edit.rs`：`set_background_parallax`、`f32_value`（最短 f32 写法）；`set_parallax`
+  在旧文件里先冻结隐含的背景视差；删除 `ElementEdit::Bind`。
+- `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
+- `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
+  「背景视差」下拉；渲染读取 `scene.background_parallax`。
 - `stage/mod.rs`：`StageIssue` / `StageIssueLevel`（由 `ShaderIssue` 泛化，`pass` 字段改为 `label`）、
   `check_scene_file`、`check_scene`、`scene_file_issues`。
 - `stage/timeline.rs`、`stage/mod.rs`：`Timeline::max_tokens`、`StageState::max_tokens`。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`、`app.rs`：`CheckShaders` 改为
   `CheckScene`，`stage_shader_issues` 改为 `stage_issues`，面板显示不再限于 shader 场景。
 - 测试：`stage/mod.rs` 新增坏文件、缺失图片 + 无效动画 + 越界索引、干净场景、token 上限四个用例；
-  无头测试跟随类型改名。
+  `stage/scene.rs` 新增绑定拒绝、背景视差迁移/优先级/钳制五个用例；`stage/scene_edit.rs` 新增背景
+  视差写回、最短十进制、旧文件冻结三个用例；无头测试跟随类型改名。
 
-验证：UI 197 通过（新增 4 个），无头 23 通过，`cargo fmt` 与 `cargo clippy --workspace --all-targets`
-干净。没有重新构建 release 二进制，也没有实机点击面板。
+验证：UI 203 通过（相对首次修复前的 193，新增 12 个、替换 2 个），无头 23 通过，core 201，
+`cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
+实机点击面板。
 
 ## 七、未覆盖的部分
 

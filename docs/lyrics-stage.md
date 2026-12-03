@@ -124,6 +124,8 @@ pub struct Scene {
     pub background: Background,      // Frost { dim } | Cover { zoom, dim } | Color | Shader
     /// 每行歌词推进的距离（像素），相机位移 = 行号 × 该值。
     pub line_advance: f32,
+    /// 背景层跟随相机的比例。旧文件没有这个字段时取 `layers[0].parallax`。
+    pub background_parallax: f32,
     pub layers: Vec<Layer>,          // 从下到上
 }
 
@@ -141,7 +143,7 @@ pub enum Element {
 }
 
 pub struct TextElement {
-    pub bind: Bind,                  // Line | Translation | Token(index)
+    pub bind: TextBind,              // Line | Token(index)
     pub anchor: Anchor,              // h/v + 像素偏移
     pub font: FontSpec,              // size / weight / color
     pub enter: Motion,
@@ -149,7 +151,7 @@ pub struct TextElement {
 }
 
 pub struct TokensElement {
-    pub bind: Bind,                  // LineTokens
+    pub bind: TokensBind,            // LineTokens
     pub anchor: Anchor,
     pub layout: TokenLayout,         // 原文空格宽度 / wrap / max_width
     pub style: TokenStyle,           // past / active / future 颜色与透明度
@@ -186,22 +188,22 @@ pub enum Motion {
     Tween  { ms: u32, ease: Ease, to: Property },
 }
 
-pub enum Bind {
+pub enum TextBind {
     Line,
-    Translation,
+    Token { index: usize },
+}
+
+pub enum TokensBind {
     LineTokens,
-    Token(usize),
-    LineProgress,
-    TokenProgress,
-    TokenIndex,
-    Accent,
 }
 ```
 
 以下类型已实现（字段见 `stage/scene.rs`）：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
 `Motion::Spring` 的 `mass` 缺省为 1，`from` 缺省为静止位置 `Property { dy: 0, opacity: 1 }`。
-JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"line_tokens"`），`Token` 写作
-`{"token": {"index": 3}}`；`Background::Color` 的字段是 `rgba: [f32; 4]`。
+JSON 形状（serde）：`TextBind` / `TokensBind` 的单元变体写作字符串（`"line"`、`"line_tokens"`），
+`Token` 写作 `{"token": {"index": 3}}`；`Background::Color` 的字段是 `rgba: [f32; 4]`。
+绑定不能混用：`tokens` 只接受 `line_tokens`，`text` 只接受 `line` / `token`，其他值在反序列化阶段
+就报错，不再等到 `validate()`。
 
 场景文件由 `ui.json` 的 `stage_scene` 指定，相对路径相对数据目录。示例结构如下，
 完整默认值见 `Scene::default()`。
@@ -214,6 +216,7 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 {
   "background": { "kind": "frost", "dim": 0.45 },
   "line_advance": 120.0,
+  "background_parallax": 0.15,
   "layers": [
     {
       "parallax": 1.0,
@@ -242,11 +245,11 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 
 ### 6.3 边界
 
-- 不做表达式语言。需要 `a + b` 时先在 Rust 里加一个 `Bind`，比引入求值器便宜。
+- 不做表达式语言。需要 `a + b` 时先在 Rust 里加一个绑定变体，比引入求值器便宜。
 - 不做缩放和旋转：前者改变字号、打断文字缓存，后者把字形轮廓转为路径填充，成本高。
 - 层与层之间只做 alpha 覆盖，不做混合模式，也不让一层采样另一层。`Effect` 内部的 `blend` 不是层间混合。
-- `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Layer.parallax` 钳在 `[-2, 2]`，
-  缺省 0。
+- `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Scene.background_parallax` 与
+  `Layer.parallax` 钳在 `[-2, 2]`，缺省分别是 0.15 和 0。
 - schema 定义了 3 类节点（`Effect` 是预留的第 4 类）；v1 只绘制 `tokens`，见下表。新增一类必须同时给出
   布局、命中测试和序列化。
 - 每个字段都有 serde 默认值，旧场景文件缺字段仍能加载。
@@ -262,27 +265,27 @@ JSON 形状（serde）：`Bind` 的单元变体写作字符串（`"line"`、`"li
 | 窗口底色（主题背景） | 由窗口绘制一次；背景层**不重复绘制**，否则两层 0.72 叠加成 0.92，壁纸几乎不可见 |
 | 背景 `frost` / `cover` 无封面时 | 只保留窗口底色，与其他页面一致 |
 | `line_advance` | 生效 |
-| 层 0 的 `parallax` | 生效：背景层位移 = 相机 × `parallax` |
+| `background_parallax` | 生效：背景层位移 = 相机 × 该值。旧文件没有这个字段时取 `layers[0].parallax`，已有场景不漂移 |
 | 每个 `tokens` 元素所在层的 `parallax` | 生效：该元素按自己所在层的比例位移，元素之间互不影响 |
 | `tokens` 的 `anchor`、`layout`、`style` | 生效 |
 | `tokens` 的 `font.size`、`font.weight` | 生效 |
 | `tokens` 的 `font.color` | 生效：未来 token 的基色，扫色从它混合到 accent |
 | `tokens` 的 `style.past_color` / `active_color` / `future_color` | 生效：可选，覆盖各状态的默认颜色 |
 | `tokens` 的 `line_colors` | 生效：按 `line_index % len` 循环取基色，覆盖 `font.color` |
-| `tokens` 的 `bind` | 只接受 `line_tokens`，其他值加载时报错 |
+| `tokens` 的 `bind` | 只能是 `line_tokens`，其他值在反序列化时报错 |
 | `tokens` 的 `enter`、`rise` | 生效 |
 | `tokens` 的 `exit` | 不生效：单行阶段不绘制出场 |
 | 多个元素 | 每个元素各画一个 canvas，按各自所在层差速 |
 | `text` 的 `anchor`、`font`（含 `color`）、`enter` | 生效：绘制当前行的文本 |
-| `text` 的 `bind` | 只接受 `line` / `token`，其他值加载时报错（翻译与进度绑定暂无数据源） |
+| `text` 的 `bind` | 只能是 `line` / `token`，其他值在反序列化时报错（翻译与进度绑定暂无数据源） |
 | `text` 的 `exit` | 不生效：单行阶段不绘制出场 |
 | `image` 的 `source`、`anchor`、`opacity` | 生效：按内在尺寸放置；`source` 与场景文件同样解析，缺文件时跳过并记录 |
 | `effect`（`preset: "orb"`）的全部参数 | 生效：canvas 向量绘制硬边圆、刻度环、圆盘和柔光外圈；按播放时钟旋转/呼吸，并按实时响度张开外圈、提亮光晕；不需要 shader 或素材 |
 | 实时响度 | `player.level` 返回音频回调的峰值（0–1）；舞台播放时每 40 ms 取样，快攻慢放平滑，暂停归零 |
-| 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移 |
+| 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移，不再影响背景 |
 
-加载时只对无法兑现的组合报错（不支持的 `bind`、空图片路径）。目前唯一合法但不绘制的是
-`exit`，文档从 M4 起就注明单行阶段不绘制。
+加载时只对无法兑现的组合报错（目前只剩空图片路径）；不支持的 `bind` 在反序列化阶段就被拒绝。
+目前唯一合法但不绘制的是 `exit`，文档从 M4 起就注明单行阶段不绘制，「校验场景」会给出警告。
 
 ### 6.4 背景着色器（已实现）
 
@@ -482,15 +485,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 | 层 | 内容 | v1 实现 | 默认 `parallax` 与动画 |
 |---|---|---|---|
-| 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `parallax` | 0.15，极慢位移、压暗 |
+| 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `background_parallax` | 0.15，极慢位移、压暗 |
 | 1 氛围 | 渐变、光晕、粒子 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0.35 |
 | 2 歌词 | 行文字 + token | 已实现（`StageProgram`），位移固定 = 相机 × 1.0 | 1.0，弹簧位移 + 扫色 |
 | 3 前景 | 暗角、进度、翻译行 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0（静止） |
 
 - 差速写进场景：`Scene.line_advance` 给出每行推进的像素。舞台每帧算一次相机位移（相机本身是弹簧），
-  背景层的位移为相机 × 该层 `parallax`。**层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不
-  读取对方的绘制结果。默认场景的比例是 背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0；v1 里只有背景层的 0.15 真正生效
-  （歌词层固定为 1.0，氛围与前景层不绘制）。
+  背景层的位移为相机 × `Scene.background_parallax`，其他元素按各自所在层的 `parallax` 位移。
+  **层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不读取对方的绘制结果。默认场景的比例是
+  背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0；v1 里只有背景层的 0.15 和歌词层的 1.0 真正生效
+  （氛围与前景层默认没有元素）。
 - 层数控制在 4 以内。`Stack` 的每个后续元素都单独绘制一层，层数直接换成绘制开销；
   没有元素的层直接跳过，所以 M3 的实际合成只有「模糊封面 + 歌词」两层。
 - 背景用 `ArtResult.frost`（`art.rs` 已经在工作线程准备好 96 px 模糊封面），
@@ -637,7 +641,7 @@ if state.view == View::Stage
 
 - 行入场（从下方淡入）、相机滚动、当前 token 纵向抬升（无缩放）。
 - 出场动画已定义但单行阶段不绘制，等多行布局。
-- 按 `Scene.line_advance` 差速位移：背景层按 `Layer.parallax`，歌词层固定 1.0。
+- 按 `Scene.line_advance` 差速位移：背景层按 `Scene.background_parallax`，歌词层固定 1.0。
   **未完成**：原定的「`parallax = 0` 的层切行位移为 0」断言没有写；v1 不绘制其他层，断言没有对象（见 6.3）。
 - 暂停冻结、seek 归零并落到目标值。
 - 帧订阅：播放中且舞台可见时订阅，与第 8 节一致。原定的「全部层静止后停止」已废弃：扫色随位置移动，
@@ -665,13 +669,14 @@ if state.view == View::Stage
   token 层），然后立刻切换过去。名字末尾的 `.json` 会被去掉；空名字、带路径分隔符的名字、已存在的
   文件都会被拒绝，原因显示在面板里。
 - 「叠加层」编辑器列出每层和其中的元素，下拉修改后立即写回场景 JSON 并重载：
-  层视差（0 / 0.12 / 0.15 / 0.25 / 0.35 / 0.5 / 1.0，手写的其它值保留原样）；
+  背景视差与各层视差（0 / 0.12 / 0.15 / 0.25 / 0.35 / 0.5 / 1.0，手写的其它值保留原样；
+  背景视差写顶层 `background_parallax`）；
   元素的位置（左/居中/右、顶/居中/底）；颜色（强调/文字/柔和，自定义 RGBA 显示为色值）；
   效果预设；以及每个元素右侧的 `×`（两次点击删除元素）。数字字段（半径、透明度、字号等）仍只在 JSON 里改。
 - 「刷新列表」用于新增或删除场景文件后不重开面板。
 - 非当前场景的行右侧有垃圾桶：第一次点变成「确认删除」，第二次删除 `.json`。当前场景没有删除按钮；
   着色器文件不随场景删除，要删 pass 用工作台的「删除 pass」。
-- 除了新建、删除和选文件，面板不改任何参数；其余参数仍在场景 JSON 里。
+- 除了新建、删除、选文件和叠加层下拉，面板不改其他参数；其余参数仍在场景 JSON 里。
 
 ### 执行记录
 
@@ -797,8 +802,9 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   不可序列化；通用布局 DSL 会退化成第二套 UI 框架。schema 定义三类节点，v1 只绘制 `tokens`（见 6.3）。
 - **整页分层合成**：背景、氛围、歌词、前景各占一层，动画参数独立，层间不采样。
   这既是 iced 文字绘制顺序的要求，也是背景与歌词需要不同节奏的要求。
-- **差速比例在场景里**：`Scene.line_advance` 与 `Layer.parallax` 都是场景字段，
-  不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，保持层间独立。
+- **差速比例在场景里**：`Scene.line_advance`、`Scene.background_parallax` 与
+  `Layer.parallax` 都是场景字段，不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，
+  保持层间独立。
 - **不做缩放与旋转**：字号进入文字缓存键，缩放等于每帧重新排版；旋转时字形轮廓转为路径填充，
   不走缓存。演出只使用扫色、位移和透明度。
 - **背景着色器用 Shadertoy GLSL，不是任意 WGSL**：只允许 `mainImage` + 固定的一组 uniform，

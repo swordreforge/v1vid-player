@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::scene::{Bind, ColorSpec, EffectPreset, Horizontal, Scene, Vertical};
+use super::scene::{ColorSpec, EffectPreset, Horizontal, Scene, Vertical};
 
 const BUFFER_NAMES: [&str; 4] = ["a", "b", "c", "d"];
 
@@ -253,7 +253,6 @@ pub enum ElementEdit {
     /// The effect's colour, or the text/tokens font colour.
     Color(ColorSpec),
     Preset(EffectPreset),
-    Bind(Bind),
     Wrap(bool),
 }
 
@@ -261,9 +260,58 @@ pub enum ElementEdit {
 pub fn set_parallax(scene_path: &Path, layer: usize, parallax: f32) -> Result<(), String> {
     let path = Scene::resolve_path(scene_path);
     let mut document = read_document(&path)?;
+
+    // An old file has no explicit backdrop parallax; the loader takes it from
+    // layer 0. Freeze that value before changing layer 0, or editing the first
+    // layer would move the backdrop as a side effect.
+    let legacy_background = layer == 0
+        && document
+            .get("background_parallax")
+            .is_none_or(Value::is_null);
+    if legacy_background {
+        let value = implicit_background_parallax(&document);
+        document
+            .as_object_mut()
+            .ok_or_else(|| "场景文件不是对象".to_string())?
+            .insert("background_parallax".to_owned(), f32_value(value));
+    }
+
     let layer = layer_value(&mut document, layer)?;
-    layer.insert("parallax".to_owned(), Value::from(f64::from(parallax)));
+    layer.insert("parallax".to_owned(), f32_value(parallax));
     write_document(&path, &document)
+}
+
+/// The backdrop parallax an older file implies: its first layer's, or the
+/// built-in 0.15 when the file has no layers.
+fn implicit_background_parallax(document: &Value) -> f32 {
+    document
+        .get("layers")
+        .and_then(Value::as_array)
+        .and_then(|layers| layers.first())
+        .and_then(|layer| layer.get("parallax"))
+        .and_then(Value::as_f64)
+        .map_or(0.15, |value| value as f32)
+}
+
+/// Sets the backdrop's parallax in the scene file. It is a top-level field
+/// because the backdrop is not one of the element layers; `layers[0]` was the
+/// old location and is still read when the field is absent.
+pub fn set_background_parallax(scene_path: &Path, parallax: f32) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+    document
+        .as_object_mut()
+        .ok_or_else(|| "场景文件不是对象".to_string())?
+        .insert("background_parallax".to_owned(), f32_value(parallax));
+    write_document(&path, &document)
+}
+
+/// Writes an f32 with its shortest decimal form. Going through `f64` turns
+/// `0.12` into `0.119999997317791`, which is the same number but makes the
+/// scene file look corrupted at the values the picker offers.
+fn f32_value(value: f32) -> Value {
+    serde_json::from_str::<Value>(&format!("{value}"))
+        .unwrap_or_else(|_| Value::from(f64::from(value)))
 }
 
 /// Applies one dropdown edit to `layers[layer].elements[element]`.
@@ -298,9 +346,6 @@ pub fn edit_element(
         }
         ElementEdit::Preset(value) => {
             element.insert("preset".into(), value_value(value));
-        }
-        ElementEdit::Bind(value) => {
-            element.insert("bind".into(), value_value(value));
         }
         ElementEdit::Wrap(value) => {
             nested_object(element, "layout")?.insert("wrap".into(), Value::Bool(*value));
@@ -983,6 +1028,49 @@ mod tests {
         assert_eq!(scene.layers[0].parallax, 1.0);
         assert_eq!(scene.layers[0].elements.len(), 1);
         assert!(matches!(scene.layers[0].elements[0], Element::Text(_)));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn editing_the_first_layer_freezes_the_old_background_parallax() {
+        let directory = temp_dir("background-migration");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, r#"{"layers":[{"parallax":0.12}]}"#).unwrap();
+
+        set_parallax(&path, 0, 1.0).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let scene: Scene = serde_json::from_str(&text).unwrap();
+        assert_eq!(scene.layers[0].parallax, 1.0);
+        assert!((scene.background_parallax - 0.12).abs() < 1e-6, "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_background_parallax_is_a_top_level_edit() {
+        let directory = temp_dir("background-parallax");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, OVERLAY).unwrap();
+
+        set_background_parallax(&path, 0.35).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let scene: Scene = serde_json::from_str(&text).unwrap();
+        assert!((scene.background_parallax - 0.35).abs() < 1e-6);
+        assert!(text.contains("\"background_parallax\": 0.35"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_parallax_edit_keeps_the_short_decimal_form() {
+        let directory = temp_dir("parallax-number");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, OVERLAY).unwrap();
+
+        set_parallax(&path, 0, 0.12).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"parallax\": 0.12"), "{text}");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
