@@ -163,7 +163,8 @@ The workspace has three crates:
   picks `scenes/*.json` and checks shaders; the workbench (`app/shader_edit.rs`,
   `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
   the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
-  then the next buffer, and a buffer or Common tab's `×` deletes it after a second press.
+  then the next buffer, and a buffer or Common tab's `×` deletes it after a second press. A pass whose file is
+  missing has no tab (the image pass keeps one, so Apply can create it).
   Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene;
   the panel's name field creates a default scene under `scenes/` and switches to it.
   A `common` source is prepended to every pass, and an error inside it reads as

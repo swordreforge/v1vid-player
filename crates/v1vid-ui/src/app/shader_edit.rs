@@ -111,13 +111,13 @@ impl ShaderEditor {
         // Tab order follows Shadertoy: Common, the buffers, then Image.
         let mut drafts = Vec::new();
         if let Some(common) = common {
-            drafts.push(read_draft(ShaderPass::Common, common));
+            drafts.extend(read_draft(ShaderPass::Common, common, false));
         }
         for (slot, buffer) in buffers.iter().iter().enumerate() {
             let Some(buffer) = buffer else { continue };
-            drafts.push(read_draft(ShaderPass::Buffer(slot), buffer.source()));
+            drafts.extend(read_draft(ShaderPass::Buffer(slot), buffer.source(), false));
         }
-        drafts.push(read_draft(ShaderPass::Image, source));
+        drafts.extend(read_draft(ShaderPass::Image, source, true));
 
         let content = text_editor::Content::with_text(&drafts.last()?.text);
         Some(Self {
@@ -184,6 +184,28 @@ impl ShaderEditor {
         self.cursor = (1, 1);
         self.status = EditStatus::Idle;
         self.armed_delete = None;
+    }
+
+    /// Drops one tab. The active tab falls back to the image, which every
+    /// scene keeps.
+    pub(crate) fn remove_pass(&mut self, pass: ShaderPass) {
+        self.drafts.retain(|draft| draft.pass != pass);
+        self.armed_delete = None;
+        if self.pass != pass {
+            return;
+        }
+
+        let Some(image) = self
+            .drafts
+            .iter()
+            .find(|draft| draft.pass == ShaderPass::Image)
+        else {
+            return;
+        };
+        self.pass = image.pass;
+        self.content = text_editor::Content::with_text(&image.text);
+        self.cursor = (1, 1);
+        self.status = EditStatus::Idle;
     }
 
     /// Brings the tabs in line with a scene that was just loaded. A pass whose
@@ -276,20 +298,27 @@ pub(crate) fn pass_channels(scene: &Scene, pass: ShaderPass) -> &[ShaderChannel]
     }
 }
 
-fn read_draft(pass: ShaderPass, source: &str) -> ShaderDraft {
+/// Reads a pass into a draft. A pass whose file is missing has no draft: the
+/// workbench edits files, so a tab over a deleted file is only a leftover. The
+/// scene check still reports the missing file. `keep_missing` is for the image
+/// pass, which keeps a draft so the workbench opens and Apply can create it.
+fn read_draft(pass: ShaderPass, source: &str, keep_missing: bool) -> Option<ShaderDraft> {
     let path = Scene::resolve_path(Path::new(source));
     let (text, load_error) = match std::fs::read_to_string(&path) {
         Ok(text) => (text, None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !keep_missing => {
+            return None;
+        }
         Err(error) => (String::new(), Some(error.to_string())),
     };
 
-    ShaderDraft {
+    Some(ShaderDraft {
         pass,
         path,
         saved: text.clone(),
         text,
         load_error,
-    }
+    })
 }
 
 impl App {
@@ -454,6 +483,9 @@ impl App {
 
         self.apply_stage_scene(&scene_path);
         if let Some(editor) = self.shader_edit.as_mut() {
+            // Dropped here as well, so the tab goes even if the reload did not
+            // take (a scene that fails to parse keeps the previous one).
+            editor.remove_pass(pass);
             editor.status = EditStatus::Notice(notice);
         }
     }
@@ -911,6 +943,85 @@ mod tests {
                 ChannelSource::Buffer(1),
             ]
         );
+    }
+
+    #[test]
+    fn a_pass_whose_file_is_missing_has_no_tab() {
+        let directory = temp_scene_dir("missing-pass");
+        let image = directory.join("image.glsl");
+        std::fs::write(
+            &image,
+            "void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+        )
+        .unwrap();
+        let missing = directory.join("gone.glsl");
+        let scene = scene_with(
+            &image,
+            ShaderBuffers {
+                a: Some(ShaderBuffer::Source(missing.to_string_lossy().into_owned())),
+                ..Default::default()
+            },
+        );
+
+        let editor = ShaderEditor::new(&scene).expect("the image pass still has a file");
+
+        let passes: Vec<ShaderPass> = editor.drafts().iter().map(|draft| draft.pass).collect();
+        assert_eq!(passes, [ShaderPass::Image]);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_missing_image_file_keeps_its_tab_so_apply_can_create_it() {
+        let directory = temp_scene_dir("missing-image");
+        let image = directory.join("gone.glsl");
+        let scene = scene_with(&image, ShaderBuffers::default());
+
+        let editor = ShaderEditor::new(&scene).expect("the image tab is kept");
+
+        let draft = editor.active().expect("the image tab");
+        assert_eq!(draft.pass, ShaderPass::Image);
+        assert!(draft.load_error.is_some());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_buffer_drops_its_tab_and_its_scene_entry() {
+        let directory = temp_scene_dir("delete-tab");
+        let image = directory.join("image.glsl");
+        let buffer = directory.join("buffer_a.glsl");
+        for path in [&image, &buffer] {
+            std::fs::write(
+                path,
+                "void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+            )
+            .unwrap();
+        }
+        let scene_path = directory.join("scene.json");
+        let scene = scene_with(
+            &image,
+            ShaderBuffers {
+                a: Some(ShaderBuffer::Source(buffer.to_string_lossy().into_owned())),
+                ..Default::default()
+            },
+        );
+        std::fs::write(&scene_path, serde_json::to_string(&scene).unwrap()).unwrap();
+
+        let mut app = App::default();
+        app.apply_stage_scene(&scene_path);
+        app.open_shader_editor();
+        assert_eq!(app.shader_edit.as_ref().unwrap().drafts().len(), 2);
+
+        app.delete_shader_pass(ShaderPass::Buffer(0));
+        app.delete_shader_pass(ShaderPass::Buffer(0));
+
+        assert_eq!(app.shader_edit.as_ref().unwrap().drafts().len(), 1);
+        assert!(!buffer.exists());
+        let reloaded = Scene::load(&scene_path).unwrap();
+        let Background::Shader { buffers, .. } = reloaded.background else {
+            panic!("the scene is a shader");
+        };
+        assert!(buffers.a.is_none());
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
