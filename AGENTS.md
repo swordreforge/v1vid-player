@@ -20,9 +20,12 @@ The workspace has three crates:
   children from `state.json`. UI/lyrics are separate processes that talk to the daemon
   over IPC; only the daemon registers the tray icon. `state.json` also carries
   `ui_request` (one-shot `window`/`wallpaper` for the next UI start, consumed by the
-  supervisor and passed as `V1VID_SURFACE`) and `ui_surface` (what the running UI
-  reported). The tray's "main window" uses the request so wallpaper mode cannot swallow
-  it, and its checkbox follows `ui_surface` rather than the `ui` flag.
+  supervisor and passed as `V1VID_SURFACE`), `ui_surface` (what the running UI
+  reported) and `ui_mode` (the last chosen surface, so the tray's choice survives a
+  stop). The tray's "main window" uses the request so wallpaper mode cannot swallow it,
+  its checkbox follows `ui_surface` rather than the `ui` flag, and a 主界面层级 radio
+  chooses window or wallpaper. A tray-requested surface is saved as the UI preference
+  when the child starts, so a later manual launch matches it.
 - **IPC**: newline-delimited JSON over `$XDG_RUNTIME_DIR/v1vid/control.sock`. All
   methods are routed through `Engine::dispatch` in `crates/v1vid-core/src/engine.rs`,
   which dispatches by prefix to `engine/handlers/*`; `frontend.set` is handled in

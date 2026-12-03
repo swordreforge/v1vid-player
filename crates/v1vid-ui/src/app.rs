@@ -42,6 +42,11 @@ pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mode = prefs::launch_window_mode();
+    // A tray-requested surface becomes the preference too, so a later manual
+    // start matches what the user last chose.
+    if std::env::var_os("V1VID_SURFACE").is_some() {
+        prefs::save_window_mode(mode);
+    }
     // Tell the tray what is actually on screen; a failed send just means no
     // daemon is listening, and the window still opens.
     let surface = match mode {

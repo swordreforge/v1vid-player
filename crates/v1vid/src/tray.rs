@@ -29,11 +29,20 @@ impl ksni::Tray for V1vidTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
 
-        let (main_window, lyrics) = self
+        let (main_window, lyrics, main_surface) = self
             .desired
             .lock()
-            .map(|state| (state.ui_surface == Some(UiSurface::Window), state.lyrics))
-            .unwrap_or((false, false));
+            .map(|state| {
+                (
+                    state.ui_surface == Some(UiSurface::Window),
+                    state.lyrics,
+                    state
+                        .ui_mode
+                        .or(state.ui_request)
+                        .unwrap_or(UiSurface::Window),
+                )
+            })
+            .unwrap_or((false, false, UiSurface::Window));
         let layer = Config::load().lyrics_layer;
 
         vec![
@@ -42,6 +51,37 @@ impl ksni::Tray for V1vidTray {
                 checked: main_window,
                 activate: Box::new(open_main_window),
                 ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "主界面层级".into(),
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            RadioGroup {
+                selected: match main_surface {
+                    UiSurface::Window => 0,
+                    UiSurface::Wallpaper => 1,
+                },
+                select: Box::new(|tray: &mut Self, index: usize| {
+                    let surface = if index == 1 {
+                        UiSurface::Wallpaper
+                    } else {
+                        UiSurface::Window
+                    };
+                    set_main_surface(tray, surface);
+                }),
+                options: vec![
+                    RadioItem {
+                        label: "窗口".into(),
+                        ..Default::default()
+                    },
+                    RadioItem {
+                        label: "壁纸层".into(),
+                        ..Default::default()
+                    },
+                ],
             }
             .into(),
             CheckmarkItem {
@@ -114,6 +154,23 @@ fn open_main_window(tray: &mut V1vidTray) {
             state.ui_request = Some(UiSurface::Window);
             state.ui_generation = state.ui_generation.wrapping_add(1);
         }
+        let _ = save_state(&tray.state_path, &state);
+    }
+}
+
+/// Switches the main UI between a normal window and a wallpaper layer, starting
+/// it if it was closed. The surface has to reach the child, so it goes through
+/// the same one-shot request as the tray's "main window" entry.
+fn set_main_surface(tray: &mut V1vidTray, surface: UiSurface) {
+    if let Ok(mut state) = tray.desired.lock() {
+        if state.ui_mode == Some(surface) && state.ui_surface == Some(surface) {
+            return;
+        }
+
+        state.ui = true;
+        state.ui_mode = Some(surface);
+        state.ui_request = Some(surface);
+        state.ui_generation = state.ui_generation.wrapping_add(1);
         let _ = save_state(&tray.state_path, &state);
     }
 }
@@ -237,6 +294,44 @@ mod tests {
         let state = tray.desired.lock().unwrap();
         assert!(!state.ui);
         assert_eq!(state.ui_surface, None);
+        assert_eq!(state.ui_request, None);
+        drop(state);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_layer_choice_requests_that_surface() {
+        let (mut tray, directory, state_path) = tray("layer");
+
+        set_main_surface(&mut tray, UiSurface::Wallpaper);
+
+        let state = tray.desired.lock().unwrap();
+        assert!(state.ui);
+        assert_eq!(state.ui_mode, Some(UiSurface::Wallpaper));
+        assert_eq!(state.ui_request, Some(UiSurface::Wallpaper));
+        assert_eq!(state.ui_generation, 1);
+        drop(state);
+
+        let saved = v1vid_core::supervisor::load_state(&state_path);
+        assert_eq!(saved.ui_mode, Some(UiSurface::Wallpaper));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn choosing_the_running_surface_does_not_restart() {
+        let (mut tray, directory, _) = tray("layer-same");
+        {
+            let mut state = tray.desired.lock().unwrap();
+            state.ui = true;
+            state.ui_mode = Some(UiSurface::Wallpaper);
+            state.ui_surface = Some(UiSurface::Wallpaper);
+            state.ui_generation = 4;
+        }
+
+        set_main_surface(&mut tray, UiSurface::Wallpaper);
+
+        let state = tray.desired.lock().unwrap();
+        assert_eq!(state.ui_generation, 4);
         assert_eq!(state.ui_request, None);
         drop(state);
         std::fs::remove_dir_all(&directory).unwrap();

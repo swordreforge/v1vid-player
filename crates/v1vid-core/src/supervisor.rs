@@ -82,6 +82,10 @@ pub struct DesiredState {
     /// shows what is actually on screen instead of a desired latch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_surface: Option<UiSurface>,
+    /// Last surface the user asked for. Persisted so the tray's layer choice
+    /// survives a stop, and used when a start carries no explicit request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_mode: Option<UiSurface>,
 }
 
 fn default_ui() -> bool {
@@ -97,6 +101,7 @@ impl Default for DesiredState {
             ui_generation: 0,
             ui_request: None,
             ui_surface: None,
+            ui_mode: None,
         }
     }
 }
@@ -215,12 +220,12 @@ impl Supervisor {
                 // back so the next tick retries the same request.
                 let request = if role == Role::Ui {
                     self.desired.lock().ok().and_then(|mut state| {
-                        let request = state.ui_request.take();
-                        if request.is_some() {
-                            state.ui_surface = request;
+                        let surface = state.ui_request.take().or(state.ui_mode);
+                        if let Some(surface) = surface {
+                            state.ui_surface = Some(surface);
                             let _ = save_state(&self.state_path, &state);
                         }
-                        request
+                        surface
                     })
                 } else {
                     None
@@ -307,6 +312,7 @@ mod tests {
             ui: true,
             ui_request: Some(UiSurface::Window),
             ui_surface: Some(UiSurface::Wallpaper),
+            ui_mode: Some(UiSurface::Window),
             ..DesiredState::default()
         };
 
@@ -315,6 +321,7 @@ mod tests {
 
         assert_eq!(back.ui_request, Some(UiSurface::Window));
         assert_eq!(back.ui_surface, Some(UiSurface::Wallpaper));
+        assert_eq!(back.ui_mode, Some(UiSurface::Window));
         assert_eq!(UiSurface::parse("wallpaper"), Some(UiSurface::Wallpaper));
         assert_eq!(UiSurface::parse("floating"), None);
         assert_eq!(UiSurface::Window.key(), "window");

@@ -72,6 +72,7 @@ pub fn run() -> anyhow::Result<()> {
                             .and_then(supervisor::UiSurface::parse)
                         {
                             state.ui_request = Some(request);
+                            state.ui_mode = Some(request);
                         }
                         if let Some(surface) = params
                             .get("ui_surface")
@@ -79,6 +80,7 @@ pub fn run() -> anyhow::Result<()> {
                             .and_then(supervisor::UiSurface::parse)
                         {
                             state.ui_surface = Some(surface);
+                            state.ui_mode = Some(surface);
                         }
 
                         supervisor::save_state(&paths::state_path(), &state)?;
@@ -89,6 +91,7 @@ pub fn run() -> anyhow::Result<()> {
                             "ui_generation": state.ui_generation,
                             "ui_request": state.ui_request.map(supervisor::UiSurface::key),
                             "ui_surface": state.ui_surface.map(supervisor::UiSurface::key),
+                            "ui_mode": state.ui_mode.map(supervisor::UiSurface::key),
                         }));
                     }
 
