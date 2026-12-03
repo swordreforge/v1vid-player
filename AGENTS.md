@@ -3,7 +3,8 @@
 ## Project Overview
 `v1vid` is a local, lyrics-first music player for Wayland (target compositor: niri),
 written in Rust. See @README.md for the feature overview and @Cargo.toml for the
-workspace and profiles. Detailed design notes and history live in @docs/PROGRESS.md;
+workspace and profiles. Detailed design notes and history live in @docs/PROGRESS.md; the stage
+schema reference is in @docs/scene-fields.md and its design in @docs/lyrics-stage.md;
 the module-splitting proposal is in @docs/refactor-plan.md.
 
 The workspace has three crates:
@@ -154,44 +155,20 @@ The workspace has three crates:
 - **Gapless/crossfade**: the ring is not flushed between tracks; crossfade holds the
   outgoing tail and mixes it with the incoming head.
 - **Lyrics stage**: `View::Stage` draws the scene named by `ui.json.stage_scene`
-  (relative to the data dir). A scene is a stack of layers with `parallax` plus
-  `tokens`/`text`/`image`/`effect` elements; the background is a colour, frost, cover, or a
-  Shadertoy-style GLSL file under `shaders/`. `background_parallax` moves the backdrop (an
-  old file without the field falls back to `layers[0].parallax`), and `text`/`tokens` use
-  separate bind enums (`TextBind`/`TokensBind`) so a file cannot name a binding the element
-  does not draw. `stage/shader.rs` wraps the source with the
-  uniform block and `mainImage`, runs the `glsl_fix` AST pass (sampler locals, per-call-site
-  specialisation through chains), rewrites the legal `mat2(vec4)` calls naga lowers wrongly,
-  and prints validation errors with their cause chain and file position. A short prelude
-  fills in builtins naga lacks (`modf`, `frexp`, `matrixCompMult`, `outerProduct`, `isnan`,
-  `isinf`, `texture2D`). Backgrounds can use
-  channels 0–3 (cover/noise/file/buffer A–D) and up to four offscreen passes; a pass that
-  samples itself becomes a feedback buffer. Offscreen passes render at `ui.json.shader_scale`
-  (default 0.5, 25–100% in the workbench) while the image pass stays at window size, and are
-  skipped only when `(iTime, iLevel)` did not change. The effect clock advances while playing
-  and survives a lyrics re-sync (a track without lyrics re-syncs every poll). The scene panel
-  picks `scenes/*.json` and checks the scene (missing images, `exit` motions that never
-  draw, token indices past the current lyrics, and shader passes); background sliders use a
-  `BackgroundDraft` preview and write on release, layer rows show 底/顶 with a derived role and
-  element count, numeric inputs (line advance, offsets, font size, opacity, radius) commit on
-  Enter, and each layer's add row appends a default element (image asks for a path) while
-  「＋ 添加层」 appends a static top layer. The panel keeps a 32-step undo of file snapshots,
-  refuses an edit when the file changed since the last load, and refuses an undo when the
-  file changed after the edit. The workbench (`app/shader_edit.rs`,
-  `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
-  the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
-  then the next buffer, and a buffer or Common tab's `×` deletes it after a second press. A pass whose file is
-  missing has no tab (the image pass keeps one, so Apply can create it).
-  Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene;
-  the panel's name field creates a default scene under `scenes/` and switches to it.
-  Its overlay section edits each layer's parallax and each element's anchor, colour and
-  effect preset as dropdowns; numeric knobs stay in the JSON.
-  A `common` source is prepended to every pass, and an error inside it reads as
-  `Common line L:C`. New passes and Common land in `shaders/<scene name>/`, so scenes do
-  not collide; an existing file is never overwritten. `stage/scene_edit.rs` holds those
-  typed edits (load the scene, change it, sanitize + validate, rewrite the whole file) and
-  the buffer/scene deletes. `ui.json.last_cover` is the artwork fallback for
-  a `cover` channel with no track.
+  (relative to the data dir). The schema is `stage/scene.rs`; field defaults, ranges and UI
+  coverage live in `docs/scene-fields.md`, and design/history in `docs/lyrics-stage.md`.
+  Key constraints: layers are bottom-to-top and the backdrop is separate
+  (`background_parallax`; an old file without it falls back to `layers[0].parallax`);
+  `text`/`tokens` use `TextBind`/`TokensBind`, so an illegal binding fails at load; `exit`
+  is accepted but not drawn and the scene check warns. `stage/shader.rs` converts Shadertoy
+  GLSL to WGSL with the `glsl_fix` AST pass and a naga compat prelude, supports iChannel0–3
+  and four feedback-capable buffers, and renders offscreen passes at `shader_scale` /
+  `image_scale` with optional auto DRS. The scene panel edits through typed `scene_edit`
+  (load, change, sanitize, validate, rewrite), keeps a 32-step undo, refuses edits/undo when
+  the file changed underneath, and checks missing images, `exit` and shaders. The workbench
+  (`app/shader_edit.rs`, `app/view/shader_edit.rs`) edits one GLSL file per pass, compiles
+  before writing and reloads the scene. `stage` is a leaf below `App`, shared with the
+  `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in

@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21、D24，D3、D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D14、D15、D16、D17、D18、D19、D20、D21、D24，D3、D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -150,16 +150,23 @@
   - 第 15 节写"schema 定义三类节点"，与第 6.1 节定义的四类元素（含 `effect`）不一致。
 - 影响：读文档的人无法判断哪些是现状、哪些是计划。
 - 建议：拆成设计文档与字段参考两份，状态表只保留一处；修正上面列出的矛盾。
+- 状态：**已修复**。0 节、1 节、6.1/6.3、7.2、11（M6-1/M6-2/M6-3、执行记录）、12、14、15
+  已按当前实现重写：四类元素都绘制；背景不再占 `layers[0]`；M6 状态和测试数更新；6.1/6.3 的字段
+  细节移到 `docs/scene-fields.md`，不再保留第二份容易漂移的表。
 
 ### D15 知识分散在三处　〔低〕
 
 - 现象：场景设计同时写在 `docs/lyrics-stage.md`、`AGENTS.md` 与代码注释里，三处已经有漂移。
 - 建议：`AGENTS.md` 只保留入口与约束，字段细节以字段参考为准。
+- 状态：**已修复**。`AGENTS.md` 的 lyrics stage 条目缩到架构与约束，并指向
+  `docs/scene-fields.md`（字段）和 `docs/lyrics-stage.md`（设计）；字段细节只在参考里维护。
 
 ### D16 缺少字段参考　〔中〕
 
 - 现象：没有字段清单（类型、默认值、取值范围、是否生效），也没有 JSON Schema 或示例文件，用户只能读 Rust 源码或猜。
 - 建议：按 `scene.rs` 的类型手写一份字段参考，每个字段标注"生效 / 接受但不绘制 / 仅加载时校验"。
+- 状态：**已修复**。新增 `docs/scene-fields.md`：Scene / Background / Shader / Layer / 四类元素 /
+  公共子结构的类型、默认值、钳制范围、生效状态、界面覆盖和迁移记录。
 
 ## 四、设置界面
 
@@ -249,6 +256,9 @@
 | D10 两套写入方式 | 已修复 | `scene_edit` 统一为 `Scene` 加载、修改、校验后整体写回 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
 | D13 无撤销/冲突 | 部分修复 | 32 步面板撤销；编辑前比对加载文本，撤销前比对编辑后文本；工作台编辑清空历史 |
+| D14 文档矛盾 | 已修复 | 0/1/6/7/11/12/14/15 节按当前实现重写，字段细节移出 |
+| D15 知识分散 | 已修复 | AGENTS 只留架构/约束，指向字段参考与设计文档 |
+| D16 缺字段参考 | 已修复 | 新增 `docs/scene-fields.md` |
 | D17 锚点说明 | 已修复 | 叠加层说明补上锚点、颜色/预设与 `dx/dy`；元素下方可直接输入 |
 | D18 视差说明 | 已修复 | 下拉 0/1/负值标「静止/同速/反向」，上方补语义说明 |
 | D19 层没有名字 | 已修复（派生） | 层行显示底/顶、派生用途与元素数，说明从下往上、空层不绘制 |
@@ -272,6 +282,8 @@
 - `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）、
   `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）、`StageUndo`
   （文件前后文本）。
+- 文档：`docs/scene-fields.md` 作为字段单一来源；`docs/lyrics-stage.md` 只保留设计/约束并链接它；
+  `AGENTS.md` 只保留进程模型、模块边界与关键约束。
 - `app/services/stage.rs`：`edit_stage_scene` 在写前比对 `stage_loaded_text`、写后把前后文本压入
   32 步撤销栈；`restore_stage_undo` 在恢复前要求文件仍等于 `after`；`apply_stage_scene` 更新加载文本，
   并清空被工作台编辑弄失效的历史；`undo_stage_scene` 恢复一步。
@@ -296,8 +308,8 @@
   写回覆盖；无头测试跟随类型改名。
 
 验证：UI 218 通过（相对首次修复前的 193，新增 27 个、替换 2 个），无头 23 通过，core 201，
-`cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
-实机点击面板。
+`cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。文档改动不改变测试；字段参考与
+`scene.rs` 的默认值/范围已人工核对。没有重新构建 release 二进制，也没有实机点击面板。
 
 ## 七、未覆盖的部分
 

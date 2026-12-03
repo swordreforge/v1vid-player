@@ -3,18 +3,21 @@
 - 日期：2026-12-02
 - 范围：`crates/v1vid-core`（歌词分词与时序）、`crates/v1vid-ui`（新页面、场景运行时）
 - 目的：给歌词提供一套声明式、可调参的演出系统，写法接近前端动画 DSL
-- 原则：不碰音频路径；不加依赖；每个里程碑可单独回退；先测量再优化
-- 状态：M1–M5 已实现；v1 实际生效范围见第 6.3 节，以代码为准。
-- 缺陷清单：场景 DSL 与设置界面的已知问题见 `docs/scene-dsl-review.md`（2026-12-03 评估，均未修复）。
+- 原则：不碰音频路径；每个里程碑可单独回退；先测量再优化；依赖只在必要时增加（`glsl-lang` 是
+  Shadertoy 兼容性的例外，见 6.4）
+- 状态：M1–M5 已实现，M6 部分实现（场景面板、着色器工作台）；字段生效范围见 `docs/scene-fields.md`。
+- 字段参考：类型、默认值、范围和界面覆盖见 `docs/scene-fields.md`。
+- 缺陷清单：场景 DSL 与设置界面的已知问题见 `docs/scene-dsl-review.md`（状态和修复记录以该文件为准）。
 
 ## 0. 结论
 
-做一套**场景 DSL**，不做通用 UI DSL。场景 schema 有三类节点、两类动画、一个绑定枚举（v1 实际只绘制 `tokens`，见 6.3），
+做一套**场景 DSL**，不做通用 UI DSL。场景 schema 有四类元素（text / tokens / image /
+effect）、两类动画和两个绑定类型；四类元素都已绘制。字段清单见 `docs/scene-fields.md`。
 渲染在新增的 `View::Stage` 页面上。分词与时序推导放在 core，弹簧、补间与布局放在
 UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 JSON（复用现有
-`serde_json`），Rust 类型就是 schema，后续编辑器只做序列化与写回。
+`serde_json`），Rust 类型就是 schema，编辑器只做序列化与写回。
 
-整页按层合成：背景、氛围、歌词、前景各占一层，动画只做位移、颜色和透明度。
+整页按层合成：背景（不属于 `layers` 的一项）+ 若干元素层，动画只做位移、颜色和透明度。
 **不做缩放**；背景层可以加载 Shadertoy 风格的 GLSL（6.4），但它读不到其他层，原因见 7.4 与 7.6。
 
 ## 1. 目标与非目标
@@ -33,8 +36,8 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 - 中文词典分词（jieba/kuromoji）。
 - 缩放与旋转动画：字号变化会打断文字缓存，旋转时字形轮廓改为路径填充，每帧成本高。
 - 加载外部 WGSL 着色器。
-- 应用内可视化编辑器（列为 M6，不排期）。
-- 新依赖。
+- 完整的画布内拖拽/任意布局编辑器（M6 已做场景面板与着色器工作台，其余未做）。
+- 新依赖（`glsl-lang` 除外，见 6.4）。
 
 ## 2. 宿主与进程模型
 
@@ -43,8 +46,9 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 - `prefs::view_key` / `view_from_key` 增加 `"stage"`，`ui.json.view` 能记住。
 - 主标签行加一个「演出」tab，始终显示。「均衡」在窗口宽度 980 px 以下隐藏，「演出」没有这个处理；
   窄窗口会不会挤掉状态文字仍需实测（见第 13 节）。
-- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装两个 canvas（背景层、
-  歌词层），从 `App` 取出数据后作为参数传给 `stage` 模块的程序（`BackdropProgram`、`StageProgram`）。
+- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装背景 canvas、每个元素
+  各自的 canvas，以及可选的 shader 层；从 `App` 取出数据后传给 `stage` 模块的程序
+  （`BackdropProgram`、`StageProgram`、`TextProgram` 等）。
 - `stage` 模块不依赖 `App`，只依赖 `v1vid_core::lyrics` 与 iced 类型。没有单独的 `StageInput` 结构，
   参数直接传入。
 
@@ -119,98 +123,24 @@ LineTimeline { start_ms, end_ms, tokens: Vec<LyricToken> }
 
 ### 6.1 类型
 
-```rust
-pub struct Scene {
-    pub background: Background,      // Frost { dim } | Cover { zoom, dim } | Color | Shader
-    /// 每行歌词推进的距离（像素），相机位移 = 行号 × 该值。
-    pub line_advance: f32,
-    /// 背景层跟随相机的比例。旧文件没有这个字段时取 `layers[0].parallax`。
-    pub background_parallax: f32,
-    pub layers: Vec<Layer>,          // 从下到上
-}
+字段、默认值、钳制范围和生效状态的完整清单见 `docs/scene-fields.md`；本节只保留结构。
 
-pub struct Layer {
-    /// 跟随相机位移的比例：0 静止，1 与歌词同速，负值反向。
-    pub parallax: f32,
-    pub elements: Vec<Element>,
-}
-
-pub enum Element {
-    Text(TextElement),
-    Tokens(TokensElement),
-    Image(ImageElement),
-    Effect(EffectElement),          // 内置预设，v1 只有 orb
-}
-
-pub struct TextElement {
-    pub bind: TextBind,              // Line | Token(index)
-    pub anchor: Anchor,              // h/v + 像素偏移
-    pub font: FontSpec,              // size / weight / color
-    pub enter: Motion,
-    pub exit: Motion,
-}
-
-pub struct TokensElement {
-    pub bind: TokensBind,            // LineTokens
-    pub anchor: Anchor,
-    pub layout: TokenLayout,         // 原文空格宽度 / wrap / max_width
-    pub style: TokenStyle,           // past / active / future 颜色与透明度
-    pub rise: Motion,                // 当前 token 的纵向抬升
-    pub line_colors: Vec<ColorSpec>, // 可选：按行循环的基色
-}
-
-pub struct EffectElement {
-    pub preset: EffectPreset,        // Orb
-    pub anchor: Anchor,
-    pub radius: f32,
-    pub opacity: f32,
-    pub color: ColorSpec,
-    pub wobble: f32,                 // 外圈柔光的起伏幅度
-    pub response: f32,               // 响度对光晕大小与亮度的影响
-    pub ticks: u32,                  // 内圈刻度数，0 为不画
-    pub tick_length: f32,
-    pub spin: f32,                   // 每秒圈数，负值反向
-    pub pulse: f32,                  // 呼吸缩放
-    pub pulse_hz: f32,
-    pub glow: f32,                   // 多重描边的光晕强度
-    pub phase: f32,                  // 初始角度
-}
-
-/// 动画只作用于这两个属性。字号不在其中：缩放会改变文字缓存键。
-pub struct Property {
-    pub dy: f32,
-    pub opacity: f32,
-}
-
-pub enum Motion {
-    None,
-    Spring { stiffness: f32, damping: f32, mass: f32, from: Property },
-    Tween  { ms: u32, ease: Ease, to: Property },
-}
-
-pub enum TextBind {
-    Line,
-    Token { index: usize },
-}
-
-pub enum TokensBind {
-    LineTokens,
-}
+```text
+Scene   = background + line_advance + background_parallax + layers
+Layer   = parallax + elements
+Element = text | tokens | image | effect
+Motion  = none | spring | tween
+Bind    = TextBind(line | token) 或 TokensBind(line_tokens)
 ```
 
-以下类型已实现（字段见 `stage/scene.rs`）：`Anchor`、`FontSpec`、`TokenLayout`、`TokenStyle`、`ImageElement`、`Ease`。
-`Motion::Spring` 的 `mass` 缺省为 1，`from` 缺省为静止位置 `Property { dy: 0, opacity: 1 }`。
-JSON 形状（serde）：`TextBind` / `TokensBind` 的单元变体写作字符串（`"line"`、`"line_tokens"`），
-`Token` 写作 `{"token": {"index": 3}}`；`Background::Color` 的字段是 `rgba: [f32; 4]`。
-绑定不能混用：`tokens` 只接受 `line_tokens`，`text` 只接受 `line` / `token`，其他值在反序列化阶段
-就报错，不再等到 `validate()`。
-
-场景文件由 `ui.json` 的 `stage_scene` 指定，相对路径相对数据目录。示例结构如下，
-完整默认值见 `Scene::default()`。
+- 四类元素都已实现；`effect` 目前只有 `orb` 预设。
+- `text` / `tokens` 使用不同的绑定类型，非法绑定在反序列化阶段报错。
+- 动画只作用于 `dy` 与 `opacity`；`exit` 已定义但当前不绘制。
+- 场景文件由 `ui.json.stage_scene` 指定，相对路径相对数据目录；JSON 形状见字段参考。
 
 ### 6.2 示例（JSON，仅示意结构）
 
-> 示例里的节点与颜色字段现在都会生效；每个字段的具体语义见 6.3 的表。
+> 示例里的节点与颜色字段都会生效；每个字段的默认值、范围和语义见 `docs/scene-fields.md`。
 
 ```json
 {
@@ -247,48 +177,18 @@ JSON 形状（serde）：`TextBind` / `TokensBind` 的单元变体写作字符�
 
 - 不做表达式语言。需要 `a + b` 时先在 Rust 里加一个绑定变体，比引入求值器便宜。
 - 不做缩放和旋转：前者改变字号、打断文字缓存，后者把字形轮廓转为路径填充，成本高。
-- 层与层之间只做 alpha 覆盖，不做混合模式，也不让一层采样另一层。`Effect` 内部的 `blend` 不是层间混合。
-- `Scene.line_advance` 钳在 `[0, 400]`，缺省 120；`Scene.background_parallax` 与
-  `Layer.parallax` 钳在 `[-2, 2]`，缺省分别是 0.15 和 0。
-- schema 定义了 3 类节点（`Effect` 是预留的第 4 类）；v1 只绘制 `tokens`，见下表。新增一类必须同时给出
-  布局、命中测试和序列化。
-- 每个字段都有 serde 默认值，旧场景文件缺字段仍能加载。
-
-#### v1 实际生效范围
-
-| 字段或节点 | 状态 |
-|---|---|
-| 背景 `frost` / `cover` 的 `dim` | 生效：封面 + 压暗（压暗只作用于封面） |
-| 背景 `cover` 的 `zoom` | 生效：封面以中心为原点缩放，钳在 0.25–4 |
-| 背景 `color` 的 `rgba` | 生效：背景层用它填充，替换窗口底色，不显示封面 |
-| 背景 `shader` 的 `source` | 生效：加载时把 Shadertoy 风格 GLSL 转成 WGSL，作为背景层绘制；失败时跳过并显示原因，场景其余部分照常 |
-| 窗口底色（主题背景） | 由窗口绘制一次；背景层**不重复绘制**，否则两层 0.72 叠加成 0.92，壁纸几乎不可见 |
-| 背景 `frost` / `cover` 无封面时 | 只保留窗口底色，与其他页面一致 |
-| `line_advance` | 生效 |
-| `background_parallax` | 生效：背景层位移 = 相机 × 该值。旧文件没有这个字段时取 `layers[0].parallax`，已有场景不漂移 |
-| 每个 `tokens` 元素所在层的 `parallax` | 生效：该元素按自己所在层的比例位移，元素之间互不影响 |
-| `tokens` 的 `anchor`、`layout`、`style` | 生效 |
-| `tokens` 的 `font.size`、`font.weight` | 生效 |
-| `tokens` 的 `font.color` | 生效：未来 token 的基色，扫色从它混合到 accent |
-| `tokens` 的 `style.past_color` / `active_color` / `future_color` | 生效：可选，覆盖各状态的默认颜色 |
-| `tokens` 的 `line_colors` | 生效：按 `line_index % len` 循环取基色，覆盖 `font.color` |
-| `tokens` 的 `bind` | 只能是 `line_tokens`，其他值在反序列化时报错 |
-| `tokens` 的 `enter`、`rise` | 生效 |
-| `tokens` 的 `exit` | 不生效：单行阶段不绘制出场 |
-| 多个元素 | 每个元素各画一个 canvas，按各自所在层差速 |
-| `text` 的 `anchor`、`font`（含 `color`）、`enter` | 生效：绘制当前行的文本 |
-| `text` 的 `bind` | 只能是 `line` / `token`，其他值在反序列化时报错（翻译与进度绑定暂无数据源） |
-| `text` 的 `exit` | 不生效：单行阶段不绘制出场 |
-| `image` 的 `source`、`anchor`、`opacity` | 生效：按内在尺寸放置；`source` 与场景文件同样解析，缺文件时跳过并记录 |
-| `effect`（`preset: "orb"`）的全部参数 | 生效：canvas 向量绘制硬边圆、刻度环、圆盘和柔光外圈；按播放时钟旋转/呼吸，并按实时响度张开外圈、提亮光晕；不需要 shader 或素材 |
-| 实时响度 | `player.level` 返回音频回调的峰值（0–1）；舞台播放时每 40 ms 取样，快攻慢放平滑，暂停归零 |
-| 每个元素所在层的 `parallax` | 生效：`tokens` / `text` / `image` 都按自己所在层位移，不再影响背景 |
-
-加载时只对无法兑现的组合报错（目前只剩空图片路径）；不支持的 `bind` 在反序列化阶段就被拒绝。
-目前唯一合法但不绘制的是 `exit`，文档从 M4 起就注明单行阶段不绘制，「校验场景」会给出警告。
+- 层与层之间只做 alpha 覆盖，不做混合模式，也不让一层采样另一层。`effect` 内部的 `blend`
+  不是层间混合。
+- 所有字段都有 serde 默认值；未知字段报错；数值越界由 `sanitize` 钳制。
+- `validate` 拒绝渲染器根本无法兑现的组合：空图片 `source`、空 shader `source`、通道同时写
+  `source` 和 `builtin`、引用未定义的 buffer。
+- `exit` 加载接受但不绘制；图片文件缺失不阻止加载，元素跳过绘制。两者都由「校验场景」报告。
+- 每层/每个元素各自一个 canvas；默认场景 4 层，层数没有硬上限。
+- 字段的默认值、范围、生效状态和界面覆盖范围见 `docs/scene-fields.md`。
 
 ### 6.4 背景着色器（已实现）
 
+字段形状（`channels` / `buffers` / `common`）见 `docs/scene-fields.md` 2.4；本节只讲实现约束。
 背景层可以指向一个 **Shadertoy 风格** 的 GLSL 文件，加载时转成 WGSL 并交给 wgpu 绘制。
 着色器只生成自己的像素，**读不到其他层**，所以「让歌词发光」这类效果仍然做不到。
 
@@ -343,7 +243,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   ```
 
   - 每个 buffer 可以只写路径，也可以写 `{ source, channels }`；通道规则与 Image 相同。
-  - 每帧按 A → B → C → D → Image 的顺序渲染；buffer 输出是窗口大小的纹理，Image 通过
+  - 每帧按 A → B → C → D → Image 的顺序渲染；buffer 输出是按 `shader_scale` 的离屏纹理，Image 通过
     `{ "builtin": "buffer_a" }` 等采样，`iChannelResolution` 给出窗口尺寸。
   - **自反馈已支持**：一个 buffer 采样自己时自动进入反馈模式。渲染前把它上一帧的内容
     复制到一张 scratch 纹理，pass 通过通道读到的是这份拷贝；写入目标时用 `LoadOp::Load`
@@ -481,22 +381,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 ### 7.2 整页分层合成
 
-`view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。`Stack::draw` 对第 2 个及以后的子元素调用 `with_layer`，第一个直接绘制。舞台固定四层：
+`view` 返回一棵 `stack`：第一个元素是底层，后续每个元素各自绘制一层。`Stack::draw` 对第 2 个及以后的子元素调用 `with_layer`，第一个直接绘制。舞台是「背景 + 元素层」：
 
-| 层 | 内容 | v1 实现 | 默认 `parallax` 与动画 |
+| 绘制顺序 | 内容 | v1 实现 | 默认 `parallax` / 动画 |
 |---|---|---|---|
-| 0 背景 | 模糊封面或纯色 | 已实现（`BackdropProgram`），位移 = 相机 × `background_parallax` | 0.15，极慢位移、压暗 |
-| 1 氛围 | 渐变、光晕、粒子 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0.35 |
-| 2 歌词 | 行文字 + token | 已实现（`StageProgram`），位移固定 = 相机 × 1.0 | 1.0，弹簧位移 + 扫色 |
-| 3 前景 | 暗角、进度、翻译行 | 绘制其中的 `tokens` / `text` / `image` 元素 | 0（静止） |
+| 背景（先于 `layers`） | 模糊封面、封面或纯色 | `BackdropProgram` | `background_parallax` 0.15，极慢位移、压暗 |
+| `layers[0]` | 默认空（历史占位） | 该层元素逐个 canvas | 0.15 |
+| `layers[1]` | 默认空；可放氛围元素 | 该层元素逐个 canvas | 0.35 |
+| `layers[2]` | 词行 | `StageProgram` | 1.0，弹簧位移 + 扫色 |
+| `layers[3]` | 默认空；可放前景元素 | 该层元素逐个 canvas | 0.0 |
 
 - 差速写进场景：`Scene.line_advance` 给出每行推进的像素。舞台每帧算一次相机位移（相机本身是弹簧），
   背景层的位移为相机 × `Scene.background_parallax`，其他元素按各自所在层的 `parallax` 位移。
-  **层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不读取对方的绘制结果。默认场景的比例是
-  背景 0.15 / 氛围 0.35 / 歌词 1.0 / 前景 0；v1 里只有背景层的 0.15 和歌词层的 1.0 真正生效
-  （氛围与前景层默认没有元素）。
-- 层数控制在 4 以内。`Stack` 的每个后续元素都单独绘制一层，层数直接换成绘制开销；
-  没有元素的层直接跳过，所以 M3 的实际合成只有「模糊封面 + 歌词」两层。
+  **层与层之间不各自平滑**，只共享相机这一个标量；层之间仍不读取对方的绘制结果。默认场景的层比例是
+  0.15 / 0.35 / 1.0 / 0；默认只有 `layers[2]` 的词行元素会绘制，其他层为空，背景单独使用 0.15。
+- 默认 4 层，没有硬上限；`Stack` 的每个后续元素都单独绘制一层，层数和元素数直接换成绘制开销。
+  没有元素的层直接跳过，所以默认场景实际只有「模糊封面 + 歌词」两到三层。
 - 背景用 `ArtResult.frost`（`art.rs` 已经在工作线程准备好 96 px 模糊封面），
   没有封面或封面关闭时退回窗口底色，与其他页面一致。
 - 同一层内先图形后文字；不要依赖二者的交错顺序。
@@ -586,9 +486,9 @@ if state.view == View::Stage
 
 ## 9. 性能预算与测量
 
-- 目标：1080p、四层、单行最多 48 个可见 token 时，单帧 CPU 不超过 4 ms。
-- 先测再优化：M3 完成后用 release 构建加临时计时测试（完成后移除，做法与
-  `docs/perf-audit-2026-12.md` 一致），分别记录布局、测量、四层合成的耗时。
+- 目标：1080p、背景 + 默认 4 层、单行最多 48 个可见 token 时，单帧 CPU 不超过 4 ms。
+- 先测再优化：在 release 构建下用临时计时测试（完成后移除，做法与
+  `docs/perf-audit-2026-12.md` 一致），分别记录布局、测量、合成的耗时。
 - 文字只动颜色、透明度和位置；字号固定，避免每帧重新排版。
 - 热路径不分配：token 布局缓冲放在 canvas `State` 里复用；`draw` 内不 `collect`。
 - 若超预算，先减层或合并氛围层，再减可见 token；不通过降帧率掩盖。
@@ -608,7 +508,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
 | `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配、场景面板与入口 |
-| `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表与应用/重载 |
+| `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
 | `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
 | `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签（`+` / `×`）、编辑器、行号、通道下拉 |
 
@@ -642,7 +542,7 @@ if state.view == View::Stage
 - 行入场（从下方淡入）、相机滚动、当前 token 纵向抬升（无缩放）。
 - 出场动画已定义但单行阶段不绘制，等多行布局。
 - 按 `Scene.line_advance` 差速位移：背景层按 `Scene.background_parallax`，歌词层固定 1.0。
-  **未完成**：原定的「`parallax = 0` 的层切行位移为 0」断言没有写；v1 不绘制其他层，断言没有对象（见 6.3）。
+  **未完成**：原定的「`parallax = 0` 的层切行位移为 0」断言没有写；现在层可以放元素，可以补这个断言。
 - 暂停冻结、seek 归零并落到目标值。
 - 帧订阅：播放中且舞台可见时订阅，与第 8 节一致。原定的「全部层静止后停止」已废弃：扫色随位置移动，
   静止时仍需重绘。
@@ -655,51 +555,23 @@ if state.view == View::Stage
 - 未知字段报错（`deny_unknown_fields`），缺省字段用默认值；数值在加载时 `sanitize`。
 - 场景与 `ui.json` 的读写都走现有配置路径，不新增文件位置。
 
-### M6-1 场景选择器
+### M6-1 场景选择器与面板
 
-- 演出页右上角「场景」按钮打开检视面板，再点「收起场景」关闭。面板叠在页面上，不占
-  导航栏，也不停止播放和滚动——视差和入场动画只有在滚动时才看得出来。
-- 面板列出数据目录 `scenes/` 下的 `.json`，按文件名排序；目录和大小写扩展名不同时
-  按扩展名忽略大小写。当前场景若在目录之外也会追加进列表，保证仍可重新加载。
-- 选中即应用：重新读取场景、重建动画与图片、重新编译背景着色器，并把路径写回
-  `ui.json.stage_scene`（在数据目录内时存相对路径）。不需要重启窗口。
-- 解析或校验失败**不应用**：舞台继续画原来的场景，错误显示在面板里。着色器编译失败
-  则应用场景但清空着色器，错误同样留在面板。改完文件点「重新加载」。
-- 面板顶部的输入框 + 「新建」创建场景：写入 `scenes/<名字>.json`，内容是默认场景（frost 背景、
-  token 层），然后立刻切换过去。名字末尾的 `.json` 会被去掉；空名字、带路径分隔符的名字、已存在的
-  文件都会被拒绝，原因显示在面板里。
-- 「叠加层」编辑器列出每层和其中的元素，下拉修改后立即写回场景 JSON 并重载。写回走
-  `stage/scene_edit.rs` 的类型化路径：先 `Scene::load`，改字段，再 sanitize + validate 后整体写回；
-  第一次编辑后文件会展开为完整类型格式，加载时被钳制的值也会写回。无法加载的场景不会被改写。
-- 每层末尾有「添加」行：文字 / 词行 / 效果直接追加一个类型默认元素，图片先展开路径输入框
-  （相对数据目录或绝对路径）；列表末尾的「＋ 添加层」追加一个 `Layer::default` 到最上面（视差 0）。
-  删除元素仍是两次点击。
-- 面板编辑可撤销（最多 32 步，按钮在底部）。编辑前比对上次成功加载的文件文本，外部修改未重新加载时
-  拒绝编辑；撤销前也要求文件仍等于编辑后的文本，避免覆盖外部修改。切换场景或「重新加载」会清空撤销
-  记录；着色器工作台的 pass/通道编辑不进入撤销栈。
-- 面板的说明文字覆盖了不能被下拉编辑的部分：锚点行与元素下方输入说明 `dx`/`dy` 以像素为单位；
-  视差下拉把 0/1/负值显示成「静止/同速/反向」，上方另有一行语义说明；每个元素行下面只读显示字重、
-  间距、三档 alpha（已/当前/未来）和入/出/抬升动画（弹簧显示刚度/阻尼，补间显示毫秒），
-  非 `none` 的 `exit` 标为「未绘制」。
-- 数值输入覆盖行距、`dx`/`dy`、文字/词行字号、图片/效果透明度、效果半径；输入后回车应用，越界值
-  由写回时的 sanitize 钳制。解析失败保留输入并显示错误，成功写回后重载场景。
-- 背景区块按类型给控件：`frost` / `cover` 的压暗（封面还有缩放）是滑块，`color` 是 R/G/B/A 滑块，
-  `shader` 只提示去工作台。拖动时用 `BackgroundDraft` 预览背景，松开后才写回场景；值没变不会重写。
-  背景类型切换仍在 JSON 里。层行显示「层 N」、底/顶、派生用途（歌词 / 元素 / 空）和元素数。
-  背景视差与各层视差（0 / 0.12 / 0.15 / 0.25 / 0.35 / 0.5 / 1.0，手写的其它值保留原样；
-  背景视差写顶层 `background_parallax`）；
-  元素的位置（左/居中/右、顶/居中/底）；颜色（强调/文字/柔和，自定义 RGBA 显示为色值）；
-  效果预设；以及每个元素右侧的 `×`（两次点击删除元素）。行距、偏移、字号、透明度和效果半径已可直接
-  输入；其余数字字段（字重、间距、动画参数、效果刻度等）仍在 JSON 里改。
-- 「刷新列表」用于新增或删除场景文件后不重开面板。
-- 非当前场景的行右侧有垃圾桶：第一次点变成「确认删除」，第二次删除 `.json`。当前场景没有删除按钮；
-  着色器文件不随场景删除，要删 pass 用工作台的「删除 pass」。
-- 除了新建、删除、选文件和叠加层下拉，面板不改其他参数；其余参数仍在场景 JSON 里。
+- 演出页右上角「场景」打开检视面板，再点「收起场景」关闭；面板叠在页面上，不停止播放或滚动。
+- 列出 `scenes/` 下的 `.json`（按文件名排序，扩展名忽略大小写）；当前场景在目录外也会追加。
+  选中即应用，路径写回 `ui.json.stage_scene`（数据目录内存相对路径）。
+- 解析/校验失败**不应用**：舞台保留原场景，错误留在面板；shader 编译失败则应用场景但清空 shader。
+- 新建：输入框写入默认场景（frost 背景 + token 层），拒绝空名、路径分隔符和已存在文件。
+- 叠加层编辑：背景参数、层视差、元素锚点/颜色/预设、数值输入、增删元素/层，全部走
+  `stage/scene_edit.rs` 的类型化写回；第一次编辑会把紧凑文件展开。面板编辑有 32 步撤销，
+  并在编辑前/撤销前检查文件是否被外部修改。
+- 字段/界面的覆盖范围见 `docs/scene-fields.md` 第 6 节；着色器工作台见 6.4。
+- 「刷新列表」重读目录；非当前场景两次点击删除 `.json`；着色器文件不随场景删除。
 
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-03）：core 199 通过 + 2 ignored；UI 193 通过；无头集成测试 23。
+当前（2026-12-03）：core 201 通过 + 2 ignored；UI 218 通过；无头集成测试 23。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -730,23 +602,25 @@ if state.view == View::Stage
 | 3D 值噪声语料 | 本轮 | 31 / 31 语料 |
 | 语义渲染断言 + glslang oracle | 本轮 | 无头 20，oracle 29 一致 |
 | 场景错误定位到字段、通道下拉、pass/场景删除、`+`、Common、新建场景、叠加层下拉、Image 比例/自动 DRS | 本轮 | UI 193，无头 23 |
-| DSL 缺陷修复：校验场景、`TextBind`/`TokensBind`、背景视差迁移、默认值收敛、类型化写回 | 本轮 | UI 205，无头 23；详见 `docs/scene-dsl-review.md` |
+| DSL 审查修复：校验场景、绑定、背景视差、默认值、类型化写回、面板说明/背景/层/数值/新增/撤销 | 本轮 | UI 218，无头 23；详见 `docs/scene-dsl-review.md` |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
-| M6 | — | M6-0 / M6-1 完成，其余未开始 |
+| M6 | — | M6-0/1 完成；M6-2 部分（无画布拖拽/选中层压暗）；M6-3 完成 |
 
-M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显示环境的机器上跑 release
-构建后再填。空层跳过意味着当前只有两个绘制层，M4 加氛围层后要重新测。
+M3/M6 的实测（2880×1620，本机 release）：Image pass 约 35 ms；Buffer A 在
+`shader_scale` 0.75 / 0.5 / 0.25 时约 260 / 110 / 29 ms；naga 编译 1.3–3.5 ms。
+换机器或换场景需重测。
 
 ### M6 应用内编辑器
 
 到这一步，最初的"从界面上定义 DSL"才真正成立；前五步不依赖它。
 
-- **M6-0 着色器工作台**（已实现）：每个 pass 一个标签页、代码编辑、行号槽、编译/应用/还原、
-  只读通道条、`ui.json.shader_scale` 的 25/50/75/100% 切换。
+- **M6-0 着色器工作台**（已实现）：每个 pass 一个标签页、Common、代码编辑、行号槽、
+  编译/应用/还原、iChannel 选择器、缓冲分辨率与 Image 比例、自动 DRS。
 - **M6-1 场景选择器**（已实现，见上）：换文件、热重载、错误内联，取代手改 `ui.json`。
-- **M6-2 图层与元素**：图层列表、视差滑条、选中图层时其余层压暗、在画布上直接拖动
-  文字/图片元素并写回场景文件（草稿 + 撤销）。
-- **M6-3 背景**：着色器文件、`iChannel0..3` 来源与采样方式、缓冲编辑，编译错误内联。
+- **M6-2 图层与元素**（部分实现）：图层列表、视差、增删元素/层、数值输入、撤销已完成；
+  选中图层时其余层压暗、在画布上直接拖动文字/图片元素未做。
+- **M6-3 背景**（已实现）：着色器文件、`iChannel0..3` 来源与采样方式、缓冲编辑，
+  编译错误内联在工作台。
 
 形态已定：编辑态覆盖在演出页上，不做独立选项卡。演出的产物是整窗构图，切到别的
 页面就看不见正在调的东西；均衡页能独立成页，是因为它的产物就是那张曲线。
@@ -755,12 +629,12 @@ M3 的实测尚未做：页面已经能渲染，但单帧耗时需要在有显�
 
 | 风险 | 影响 | 处理 |
 |---|---|---|
-| 四层合成开销 | 帧时间超预算 | 层数上限 4；先合并氛围层；M3 实测后定 |
+| 多层/多元素合成开销 | 帧时间超预算 | 默认 4 层；建议不超过 4；先合并空层/氛围层；实测后定 |
 | 每帧 token 布局 | 帧时间超预算 | 只在换行/字号变化时重排；缓冲复用 |
 | 场景文件兼容性 | 旧文件失效 | 所有字段有默认值；未知字段报错；回退默认场景 |
 | 长句按宽度均分 | 慢歌显得拖沓 | 标点停顿权重**未实现**，目前只按显示宽度均分；实测后再调 |
 | 全屏 60 fps 占用 | 影响整机响应 | 帧订阅可停；不做常驻动画 |
-| 全屏 shader 在集显上跑不动 | 掉帧、界面发卡 | 离屏 pass 默认 50%（可降到 25%），Image 仍全分辨率；输入未变时跳过 A–D |
+| 全屏 shader 在集显上跑不动 | 掉帧、界面发卡 | 离屏 pass 默认 50%（可降到 25%），Image 默认全分辨率、可用 `image_scale` 降低；输入未变时跳过 A–D |
 
 ## 13. 开放问题
 
@@ -818,8 +692,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
 ## 15. 决策记录
 
 - **场景 DSL，而非通用 UI DSL**：`Element<'a, Message>` 绑定单一消息类型，widget
-  不可序列化；通用布局 DSL 会退化成第二套 UI 框架。schema 定义三类节点，v1 只绘制 `tokens`（见 6.3）。
-- **整页分层合成**：背景、氛围、歌词、前景各占一层，动画参数独立，层间不采样。
+  不可序列化；通用布局 DSL 会退化成第二套 UI 框架。schema 定义四类元素，全部绘制（见 6.3）。
+- **整页分层合成**：背景单独一层，`layers` 从下往上叠元素层，动画参数独立，层间不采样。
   这既是 iced 文字绘制顺序的要求，也是背景与歌词需要不同节奏的要求。
 - **差速比例在场景里**：`Scene.line_advance`、`Scene.background_parallax` 与
   `Layer.parallax` 都是场景字段，不硬编码。舞台每帧算一次 `camera_dy`，各层只做乘法，
