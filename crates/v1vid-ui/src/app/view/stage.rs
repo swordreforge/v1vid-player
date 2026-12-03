@@ -357,26 +357,56 @@ impl App {
             );
             let active = self.stage_scene.as_deref() == Some(path.as_path());
 
-            entries.push(
+            let select = button(
+                row![
+                    text(name)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .width(Length::Fill),
+                    text(if active { "当前" } else { "" })
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Stage(StageMessage::SceneSelected(path.clone())))
+            .width(Length::Fill)
+            .padding(6)
+            .style(crate::glass::glass_selected(accent, muted, 6.0, active));
+
+            // The active scene has no delete: the stage is drawing it.
+            if active {
+                entries.push(select.into());
+                continue;
+            }
+
+            let armed = self.stage_scene_delete.as_deref() == Some(path.as_path());
+            let delete = if armed {
                 button(
-                    row![
-                        text(name)
-                            .font(typography::ui_font())
-                            .size(self.px(typography::LABEL))
-                            .width(Length::Fill),
-                        text(if active { "当前" } else { "" })
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                            .color(accent),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                    text("确认删除")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
                 )
-                .on_press(Message::Stage(StageMessage::SceneSelected(path.clone())))
-                .width(Length::Fill)
+                .on_press(Message::Stage(StageMessage::SceneDelete(path.clone())))
                 .padding(6)
-                .style(crate::glass::glass_selected(accent, muted, 6.0, active))
-                .into(),
+                .style(crate::glass::glass(
+                    accent,
+                    Color::from_rgb(0.95, 0.55, 0.45),
+                    6.0,
+                ))
+            } else {
+                button(crate::icons::trash(muted, 15.0))
+                    .on_press(Message::Stage(StageMessage::SceneDelete(path.clone())))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0))
+            };
+            entries.push(
+                row![select, delete]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
             );
         }
 

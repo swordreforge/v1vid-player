@@ -10,7 +10,9 @@ use iced::widget::{button, column, container, row, scrollable, text, text_editor
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage};
-use crate::app::shader_edit::{CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, pass_channels};
+use crate::app::shader_edit::{
+    CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, ShaderPass, pass_channels,
+};
 use crate::stage::scene::ChannelBuiltin;
 use crate::typography;
 
@@ -104,21 +106,36 @@ impl App {
         .style(crate::glass::glass(accent, muted, 6.0));
 
         let (status, status_color) = status_line(editor, accent);
-        rows.push(
-            row![
-                compile,
-                apply,
-                revert,
-                text(status)
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(status_color)
-                    .width(Length::Fill),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into(),
+        let mut actions: Vec<Element<'_, Message>> =
+            vec![compile.into(), apply.into(), revert.into()];
+        if let ShaderPass::Buffer(_) = editor.pass {
+            let danger = Color::from_rgb(0.95, 0.55, 0.45);
+            let (label, style_color) = if editor.armed_delete {
+                ("再点一次删除", danger)
+            } else {
+                ("删除 pass", muted)
+            };
+            actions.push(
+                button(
+                    text(label)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                )
+                .on_press(Message::ShaderEdit(ShaderEditMessage::DeletePass))
+                .padding([5, 12])
+                .style(crate::glass::glass(accent, style_color, 6.0))
+                .into(),
+            );
+        }
+        actions.push(
+            text(status)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(status_color)
+                .width(Length::Fill)
+                .into(),
         );
+        rows.push(row(actions).spacing(6).align_y(Alignment::Center).into());
 
         if let crate::app::shader_edit::EditStatus::Failed(error) = &editor.status {
             rows.push(
@@ -316,6 +333,7 @@ fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (String, Col
         EditStatus::Compiled { millis } => (format!("编译通过 · {millis} ms"), accent),
         EditStatus::Applied { millis } => (format!("已应用 · {millis} ms"), accent),
         EditStatus::Failed(_) => ("编译失败".to_string(), Color::from_rgb(0.95, 0.55, 0.45)),
+        EditStatus::Notice(message) => (message.clone(), accent),
     }
 }
 

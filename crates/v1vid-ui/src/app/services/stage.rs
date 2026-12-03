@@ -8,6 +8,7 @@ use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, StageMessage};
 use crate::stage::scene::Scene;
+use crate::stage::scene_edit;
 
 impl App {
     pub(crate) fn stage_frame(&mut self) {
@@ -44,6 +45,7 @@ impl App {
                 }
             }
             StageMessage::ScenesRefresh => self.refresh_stage_scenes(),
+            StageMessage::SceneDelete(path) => self.delete_stage_scene(path),
             StageMessage::CheckShaders => self.check_stage_shaders(),
         }
     }
@@ -62,15 +64,40 @@ impl App {
             // A stale error from a previous session of the picker would be
             // confusing; the list is re-read for the same reason.
             self.stage_editor_error = None;
+            self.stage_scene_delete = None;
             self.refresh_stage_scenes();
         }
+    }
+
+    /// Deletes a scene file from the picker. The first press arms the row and
+    /// the second deletes it. The active scene is refused, since the stage is
+    /// drawing it. Shader files are left alone: they may be shared, and the
+    /// workbench's pass delete is where a shader is removed.
+    fn delete_stage_scene(&mut self, path: PathBuf) {
+        let path = Scene::resolve_path(&path);
+        if self.stage_scene.as_deref() == Some(path.as_path()) {
+            self.stage_scene_delete = None;
+            self.stage_editor_error = Some("当前场景不能删除，先切换到别的场景".into());
+            return;
+        }
+
+        if self.stage_scene_delete.as_deref() != Some(path.as_path()) {
+            self.stage_scene_delete = Some(path);
+            return;
+        }
+
+        self.stage_scene_delete = None;
+        self.stage_editor_error = std::fs::remove_file(&path)
+            .err()
+            .map(|error| format!("删除失败：{}: {error}", path.display()));
+        self.refresh_stage_scenes();
     }
 
     /// Re-reads the scene list. The active file is appended when it lives
     /// outside `scenes/` (an absolute `stage_scene`), so it stays visible and
     /// can still be reloaded.
     fn refresh_stage_scenes(&mut self) {
-        let mut files = scene_files();
+        let mut files = scene_edit::scene_files();
         let missing = self
             .stage_scene
             .as_ref()
@@ -92,6 +119,7 @@ impl App {
         // The report describes the scene that was checked, not the one about
         // to be loaded.
         self.stage_shader_issues = None;
+        self.stage_scene_delete = None;
         let scene = match Scene::load(&path) {
             Ok(scene) => scene,
             Err(error) => {
@@ -118,61 +146,5 @@ impl App {
         self.stage_scene = Some(path.clone());
         crate::app::prefs::save_stage_scene(Some(&path));
         self.refresh_stage_scenes();
-    }
-}
-
-/// Scene files under the data directory, sorted by name so the picker does
-/// not reshuffle between opens.
-fn scene_files() -> Vec<PathBuf> {
-    scene_files_in(&v1vid_core::paths::data_dir().join("scenes"))
-}
-
-fn scene_files_in(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        })
-        .collect();
-    files.sort();
-
-    files
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_picker_lists_json_files_sorted() {
-        let directory = std::env::temp_dir().join(format!("v1vid-scenes-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        for name in ["night.json", "Aurora.JSON", "notes.txt", "broken.json"] {
-            std::fs::write(directory.join(name), "{}").unwrap();
-        }
-        std::fs::create_dir_all(directory.join("nested.json")).unwrap();
-
-        let files = scene_files_in(&directory);
-        let names: Vec<String> = files
-            .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-
-        assert_eq!(names, ["Aurora.JSON", "broken.json", "night.json"]);
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn a_missing_directory_is_an_empty_list() {
-        let missing = std::env::temp_dir().join("v1vid-no-such-scenes");
-        assert!(scene_files_in(&missing).is_empty());
     }
 }

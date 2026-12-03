@@ -95,6 +95,9 @@ pub enum ShaderEditMessage {
     Revert,
     /// Buffer resolution as a fraction of the window.
     SetScale(f32),
+    /// Delete the active buffer pass. The first press arms, the second deletes
+    /// the pass and its file when nothing else uses it.
+    DeletePass,
     /// Vertical offset and visible height of the code scroller.
     Scrolled(f32, f32),
     Close,
@@ -114,6 +117,8 @@ pub enum StageMessage {
     SceneReload,
     /// Re-read `scenes/` for the picker.
     ScenesRefresh,
+    /// Delete a scene file. The first press arms the row, the second deletes.
+    SceneDelete(PathBuf),
     /// Compile every pass of the current scene and report what failed.
     CheckShaders,
 }

@@ -223,6 +223,7 @@ impl Default for App {
             stage_editor_error: None,
             stage_scene: scene_path,
             stage_scenes: Vec::new(),
+            stage_scene_delete: None,
             stage_shader_issues: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
@@ -329,6 +330,8 @@ pub struct App {
     stage_scene: Option<std::path::PathBuf>,
     /// `.json` files under `scenes/`, refreshed when the picker opens.
     stage_scenes: Vec<std::path::PathBuf>,
+    /// Scene file whose row is armed for deletion; the next press deletes it.
+    stage_scene_delete: Option<std::path::PathBuf>,
     /// Result of the last shader check on the current scene. `None` before the
     /// button is pressed, `Some([])` when every pass compiles.
     stage_shader_issues: Option<Vec<crate::stage::ShaderIssue>>,

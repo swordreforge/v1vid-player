@@ -8,6 +8,7 @@ pub mod animate;
 pub mod glsl_fix;
 pub mod render;
 pub mod scene;
+pub mod scene_edit;
 pub mod shader;
 pub mod spring;
 pub mod timeline;

@@ -14,7 +14,7 @@ use iced::widget::text_editor;
 
 use super::{App, Message, ShaderEditMessage};
 use crate::stage::scene::{Background, Scene, ShaderBuffer, ShaderChannel};
-use crate::stage::shader;
+use crate::stage::{scene_edit, shader};
 use crate::typography;
 
 /// Line height factor shared by the code editor and the line-number gutter.
@@ -64,9 +64,15 @@ impl ShaderDraft {
 
 pub(crate) enum EditStatus {
     Idle,
-    Compiled { millis: u128 },
-    Applied { millis: u128 },
+    Compiled {
+        millis: u128,
+    },
+    Applied {
+        millis: u128,
+    },
     Failed(String),
+    /// Outcome of a structural edit such as deleting a pass.
+    Notice(String),
 }
 
 pub(crate) struct ShaderEditor {
@@ -74,6 +80,8 @@ pub(crate) struct ShaderEditor {
     pub(crate) content: text_editor::Content,
     drafts: Vec<ShaderDraft>,
     pub(crate) status: EditStatus,
+    /// The delete button was pressed once; the next press deletes the pass.
+    pub(crate) armed_delete: bool,
     /// Cursor position, 1-based for display.
     pub(crate) cursor: (usize, usize),
     /// Scroll offset and visible height of the code scroller, reported by the
@@ -107,6 +115,7 @@ impl ShaderEditor {
             content,
             drafts,
             status: EditStatus::Idle,
+            armed_delete: false,
             cursor: (1, 1),
             scroll_y: 0.0,
             viewport_height: 0.0,
@@ -140,6 +149,26 @@ impl ShaderEditor {
         };
         self.pass = pass;
         self.content = text_editor::Content::with_text(&draft.text);
+        self.cursor = (1, 1);
+        self.status = EditStatus::Idle;
+        self.armed_delete = false;
+    }
+
+    /// Drops the tab of a pass that was deleted from the scene. The other
+    /// drafts keep their edits; if the removed tab was active, the image takes
+    /// over.
+    pub(crate) fn remove_pass(&mut self, pass: ShaderPass) {
+        self.drafts.retain(|draft| draft.pass != pass);
+        self.armed_delete = false;
+        if self.pass != pass {
+            return;
+        }
+
+        let Some(first) = self.drafts.first() else {
+            return;
+        };
+        self.pass = first.pass;
+        self.content = text_editor::Content::with_text(&first.text);
         self.cursor = (1, 1);
         self.status = EditStatus::Idle;
     }
@@ -236,6 +265,10 @@ impl App {
                 self.apply_shader_edit();
                 return iced::Task::none();
             }
+            ShaderEditMessage::DeletePass => {
+                self.delete_shader_pass();
+                return iced::Task::none();
+            }
             ShaderEditMessage::SetScale(scale) => {
                 self.shader_scale = scale.clamp(crate::app::prefs::MIN_SHADER_SCALE, 1.0);
                 crate::app::prefs::save_shader_scale(self.shader_scale);
@@ -300,6 +333,7 @@ impl App {
             ShaderEditMessage::Open
             | ShaderEditMessage::Close
             | ShaderEditMessage::Apply
+            | ShaderEditMessage::DeletePass
             | ShaderEditMessage::SetScale(_) => unreachable!(),
         }
     }
@@ -307,6 +341,55 @@ impl App {
     /// Compiles the active pass first, so a broken edit is never written over
     /// a file that used to work. A successful write reloads the scene, which
     /// recompiles the whole background.
+    /// Deletes the active buffer pass. The first press arms the button; the
+    /// second removes the pass from the scene file, then deletes its shader
+    /// file unless another scene still uses it. The image pass cannot be
+    /// deleted: the scene needs one.
+    fn delete_shader_pass(&mut self) {
+        let Some(editor) = self.shader_edit.as_mut() else {
+            return;
+        };
+        let ShaderPass::Buffer(slot) = editor.pass else {
+            return;
+        };
+        if !editor.armed_delete {
+            editor.armed_delete = true;
+            return;
+        }
+        editor.armed_delete = false;
+
+        let Some(shader_path) = editor.active().map(|draft| draft.path.clone()) else {
+            return;
+        };
+        let Some(scene_path) = self.stage_scene.clone() else {
+            return;
+        };
+        if let Err(error) = scene_edit::remove_buffer(&scene_path, slot) {
+            editor.status = EditStatus::Failed(error);
+            return;
+        }
+
+        let mut scenes = scene_edit::scene_files();
+        if !scenes.contains(&scene_path) {
+            scenes.push(scene_path.clone());
+        }
+        let name = file_label(&shader_path);
+        let notice = match scene_edit::shader_user(&shader_path, &scenes) {
+            Ok(None) => match std::fs::remove_file(&shader_path) {
+                Ok(()) => format!("已删除 {name}"),
+                Err(error) => format!("场景已更新，但 {name} 删除失败：{error}"),
+            },
+            Ok(Some(user)) => format!("保留 {name}，仍被 {} 使用", file_label(&user)),
+            Err(error) => format!("保留 {name}：{error}"),
+        };
+
+        self.apply_stage_scene(&scene_path);
+        if let Some(editor) = self.shader_edit.as_mut() {
+            editor.remove_pass(ShaderPass::Buffer(slot));
+            editor.status = EditStatus::Notice(notice);
+        }
+    }
+
     fn apply_shader_edit(&mut self) {
         let Some(editor) = self.shader_edit.as_mut() else {
             return;
@@ -340,6 +423,13 @@ impl App {
 
 /// Scrolls the code view the smallest amount that brings the cursor back
 /// into view, with one line of margin.
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 fn scroll_to_cursor(editor: &ShaderEditor, line_height: f32) -> iced::Task<Message> {
     match scroll_target(
         editor.cursor.0,
@@ -496,6 +586,44 @@ mod tests {
             ]
         );
         assert_eq!(ShaderPass::Buffer(2).label(), "Buffer C");
+
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn removing_a_pass_keeps_the_other_drafts() {
+        let directory = temp_scene_dir("remove-pass");
+        let image = directory.join("image.glsl");
+        let buffer_a = directory.join("a.glsl");
+        let buffer_c = directory.join("c.glsl");
+        for path in [&image, &buffer_a, &buffer_c] {
+            std::fs::write(
+                path,
+                "void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+            )
+            .unwrap();
+        }
+        let scene = scene_with(
+            &image,
+            ShaderBuffers {
+                a: Some(ShaderBuffer::Source(
+                    buffer_a.to_string_lossy().into_owned(),
+                )),
+                c: Some(ShaderBuffer::Source(
+                    buffer_c.to_string_lossy().into_owned(),
+                )),
+                ..Default::default()
+            },
+        );
+
+        let mut editor = ShaderEditor::new(&scene).expect("the scene has shader background");
+        editor.select(ShaderPass::Buffer(0));
+        editor.remove_pass(ShaderPass::Buffer(0));
+
+        // The removed tab was active, so the image takes over; C keeps its tab.
+        assert_eq!(editor.pass, ShaderPass::Image);
+        let passes: Vec<ShaderPass> = editor.drafts().iter().map(|draft| draft.pass).collect();
+        assert_eq!(passes, [ShaderPass::Image, ShaderPass::Buffer(2)]);
 
         std::fs::remove_dir_all(&directory).unwrap();
     }
