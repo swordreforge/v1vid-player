@@ -4,6 +4,7 @@ use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 
 use crate::stage::scene::Background;
+use crate::stage::scene_edit::StageNumber;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
@@ -172,6 +173,14 @@ impl BackgroundDraft {
             Background::Shader { .. } => false,
         }
     }
+}
+
+/// Text typed into one numeric field, kept until Enter so a write does not
+/// happen per keystroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageNumberDraft {
+    pub(crate) number: StageNumber,
+    pub(crate) text: String,
 }
 
 #[cfg(test)]

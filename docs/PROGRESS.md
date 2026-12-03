@@ -599,3 +599,4 @@ cargo build
 | 2026-12-03 | 场景 DSL 缺陷修复：`校验场景`（文件/图片/无效 `exit`/token 越界 + shader pass）、`TextBind`/`TokensBind`、顶层 `background_parallax` 与旧文件迁移、默认值收敛、`scene_edit` 改为类型化整体写回；详见 `docs/scene-dsl-review.md` |
 | 2026-12-03 | 场景面板可描述性：叠加层说明锚点/`dx`/`dy`（像素）；视差下拉 0/1/负值标「静止/同速/反向」；元素行下只读显示字号/字重/间距/三档 alpha/入出抬升（弹簧刚度/阻尼、补间 ms），`exit` 标「未绘制」 |
 | 2026-12-03 | 场景背景与层可编辑性：frost/cover 的 dim/zoom、color 的 rgba 滑块（草稿预览、松开类型化写回、无变化不写）；层行显示底/顶、派生用途与元素数 |
+| 2026-12-03 | 场景数值输入：行距、元素 `dx`/`dy`、字号、图片/效果透明度、效果半径；回车提交，解析失败保留草稿，越界值由 sanitize 钳制 |

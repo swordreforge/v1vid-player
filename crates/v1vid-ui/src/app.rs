@@ -242,6 +242,7 @@ impl Default for App {
             stage_element_delete: None,
             stage_issues: None,
             stage_background_draft: None,
+            stage_number: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
             image_scale: prefs::load_image_scale(),
@@ -366,6 +367,8 @@ pub struct App {
     stage_issues: Option<Vec<crate::stage::StageIssue>>,
     /// Background slider preview; `None` means the scene's own values.
     stage_background_draft: Option<types::BackgroundDraft>,
+    /// Numeric field being typed into; committed on Enter.
+    stage_number: Option<types::StageNumberDraft>,
     /// Open shader workbench; `None` while it is closed.
     shader_edit: Option<ShaderEditor>,
     /// Fraction of the window the offscreen shader passes render at.

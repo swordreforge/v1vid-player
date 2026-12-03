@@ -9,7 +9,7 @@ use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
-use crate::stage::scene_edit;
+use crate::stage::scene_edit::{self, StageNumber};
 
 impl App {
     pub(crate) fn stage_frame(&mut self) {
@@ -123,6 +123,8 @@ impl App {
                 self.stage_background_draft = Some(draft);
             }
             StageMessage::BackgroundCommit => self.commit_stage_background(),
+            StageMessage::NumberInput(draft) => self.stage_number = Some(draft),
+            StageMessage::NumberCommit(number) => self.commit_stage_number(number),
             StageMessage::ElementEdit {
                 layer,
                 element,
@@ -155,6 +157,24 @@ impl App {
             Background::Color { .. } => scene_edit::set_background_color(path, draft.rgba),
             Background::Shader { .. } => Ok(()),
         });
+    }
+
+    /// Parses and writes one numeric field. A parse error keeps the draft so
+    /// the text can be corrected; a successful write reloads the scene.
+    fn commit_stage_number(&mut self, number: StageNumber) {
+        let Some(draft) = self.stage_number.as_ref() else {
+            return;
+        };
+        if draft.number != number {
+            return;
+        }
+        let text = draft.text.trim().to_string();
+        let Ok(value) = text.parse::<f32>() else {
+            self.stage_editor_error = Some(format!("「{text}」不是数字"));
+            return;
+        };
+        self.stage_number = None;
+        self.edit_stage_scene(|path| scene_edit::set_number(path, number, value));
     }
 
     /// The background the stage should paint, with a slider preview applied.
@@ -203,6 +223,7 @@ impl App {
         self.stage_editor = !self.stage_editor;
         if !self.stage_editor {
             self.stage_background_draft = None;
+            self.stage_number = None;
         }
         if self.stage_editor {
             // A stale error from a previous session of the picker would be
@@ -301,6 +322,7 @@ impl App {
         // to be loaded.
         self.stage_issues = None;
         self.stage_background_draft = None;
+        self.stage_number = None;
         self.stage_scene_delete = None;
         self.stage_element_delete = None;
         let scene = match Scene::load(&path) {

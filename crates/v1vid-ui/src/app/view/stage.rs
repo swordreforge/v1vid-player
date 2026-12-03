@@ -10,14 +10,14 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
-use super::super::types::BackgroundDraft;
+use super::super::types::{BackgroundDraft, StageNumberDraft};
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
     Motion, Scene, ShaderChannel, Vertical,
 };
-use crate::stage::scene_edit::{self, ElementEdit, Parallax};
+use crate::stage::scene_edit::{self, ElementEdit, OffsetAxis, Parallax, StageNumber};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
 
@@ -455,6 +455,96 @@ impl App {
                     .into(),
             );
         }
+        body.push(
+            row![
+                text("偏移")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fixed(self.px(40.0))),
+                self.number_input(
+                    StageNumber::Offset {
+                        layer,
+                        element: index,
+                        axis: OffsetAxis::X,
+                    },
+                    anchor.dx,
+                ),
+                text("x")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                self.number_input(
+                    StageNumber::Offset {
+                        layer,
+                        element: index,
+                        axis: OffsetAxis::Y,
+                    },
+                    anchor.dy,
+                ),
+                text("y")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        match element {
+            SceneElement::Text(text) => body.push(self.number_row(
+                "字号",
+                StageNumber::FontSize {
+                    layer,
+                    element: index,
+                },
+                text.font.size,
+                "px",
+                muted,
+            )),
+            SceneElement::Tokens(tokens) => body.push(self.number_row(
+                "字号",
+                StageNumber::FontSize {
+                    layer,
+                    element: index,
+                },
+                tokens.font.size,
+                "px",
+                muted,
+            )),
+            SceneElement::Image(image) => body.push(self.number_row(
+                "透明度",
+                StageNumber::Opacity {
+                    layer,
+                    element: index,
+                },
+                image.opacity,
+                "",
+                muted,
+            )),
+            SceneElement::Effect(effect) => {
+                body.push(self.number_row(
+                    "透明度",
+                    StageNumber::Opacity {
+                        layer,
+                        element: index,
+                    },
+                    effect.opacity,
+                    "",
+                    muted,
+                ));
+                body.push(self.number_row(
+                    "半径",
+                    StageNumber::Radius {
+                        layer,
+                        element: index,
+                    },
+                    effect.radius,
+                    "px",
+                    muted,
+                ));
+            }
+        }
         column(body).spacing(2).into()
     }
 
@@ -488,6 +578,54 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center)
         .into()
+    }
+
+    /// A numeric text field, committed on Enter. The draft keeps the typed
+    /// string so the input is not overwritten by the scene value per keystroke.
+    fn number_input<'a>(&'a self, number: StageNumber, value: f32) -> Element<'a, Message> {
+        let text = match &self.stage_number {
+            Some(draft) if draft.number == number => draft.text.clone(),
+            _ => format_number(value),
+        };
+        text_input("", &text)
+            .font(typography::ui_font())
+            .size(self.px(typography::CAPTION))
+            .on_input(move |text| {
+                Message::Stage(StageMessage::NumberInput(StageNumberDraft { number, text }))
+            })
+            .on_submit(Message::Stage(StageMessage::NumberCommit(number)))
+            .padding(4)
+            .width(Length::Fixed(self.px(64.0)))
+            .into()
+    }
+
+    fn number_row(
+        &self,
+        label: &'static str,
+        number: StageNumber,
+        value: f32,
+        unit: &'static str,
+        muted: Color,
+    ) -> Element<'_, Message> {
+        let mut items: Vec<Element<'_, Message>> = vec![
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(self.px(40.0)))
+                .into(),
+            self.number_input(number, value),
+        ];
+        if !unit.is_empty() {
+            items.push(
+                text(unit)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+        row(items).spacing(4).align_y(Alignment::Center).into()
     }
 
     /// Scene file picker.
@@ -675,7 +813,7 @@ impl App {
             );
 
             rows.push(
-                text("每行：类型、水平/垂直锚点、删除；颜色与预设按元素出现。dx/dy（像素）在场景 JSON 的 anchor 中设置。")
+                text("每行：类型、水平/垂直锚点、删除；颜色与预设按元素出现。dx/dy 可在元素下方直接输入（像素）。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)
@@ -691,7 +829,7 @@ impl App {
                 .into(),
             );
             rows.push(
-                text("字号、间距、透明度与入/出/抬升动画在场景 JSON 里调整；弹簧显示刚度/阻尼，补间显示毫秒。出 目前不绘制，标为「未绘制」。")
+                text("行距、偏移、字号、透明度、半径可直接输入，回车应用；透明度 0–1。字重、间距、动画等仍在场景 JSON 里；出 目前不绘制，标为「未绘制」。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)
@@ -699,6 +837,13 @@ impl App {
             );
 
             let mut overlay_rows: Vec<Element<'_, Message>> = Vec::new();
+            overlay_rows.push(self.number_row(
+                "行距",
+                StageNumber::LineAdvance,
+                scene.line_advance,
+                "px/行",
+                muted,
+            ));
             let draft = self
                 .stage_background_draft
                 .unwrap_or_else(|| BackgroundDraft::from_background(&scene.background));
@@ -876,13 +1021,13 @@ impl App {
                 Background::Shader { .. } => 1,
             };
             let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
-                + (background_rows + 2) as f32 * 30.0
+                + (background_rows + 3) as f32 * 30.0
                 + scene
                     .layers
                     .iter()
-                    .map(|layer| layer.elements.len() as f32 * 64.0)
+                    .map(|layer| layer.elements.len() as f32 * 120.0)
                     .sum::<f32>())
-            .clamp(180.0, 340.0);
+            .clamp(200.0, 360.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
                     .height(Length::Fixed(self.px(overlay_height)))
@@ -1030,10 +1175,7 @@ fn detail_lines(element: &SceneElement) -> Vec<(String, bool)> {
         SceneElement::Text(text) => {
             let dead_exit = !matches!(text.exit, Motion::None);
             vec![
-                (
-                    format!("字号 {:.0} · 字重 {}", text.font.size, text.font.weight),
-                    false,
-                ),
+                (format!("字重 {}", text.font.weight), false),
                 (
                     format!(
                         "入 {} · 出 {}{}",
@@ -1050,8 +1192,7 @@ fn detail_lines(element: &SceneElement) -> Vec<(String, bool)> {
             vec![
                 (
                     format!(
-                        "字号 {:.0} · 字重 {} · 间距 {:.2} · 透明度 已/当前/未来 {:.2}/{:.2}/{:.2}",
-                        tokens.font.size,
+                        "字重 {} · 间距 {:.2} · 透明度 已/当前/未来 {:.2}/{:.2}/{:.2}",
                         tokens.font.weight,
                         tokens.layout.space,
                         tokens.style.past,
@@ -1098,6 +1239,16 @@ fn motion_label(motion: &Motion) -> String {
             stiffness, damping, ..
         } => format!("弹簧 {stiffness:.0}/{damping:.0}"),
         Motion::Tween { ms, .. } => format!("补间 {ms}ms"),
+    }
+}
+
+/// A compact number for a text field: integers without decimals, the rest to
+/// two places. The write path sanitizes, so the display is not the range check.
+fn format_number(value: f32) -> String {
+    if (value - value.round()).abs() < 0.005 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
     }
 }
 
@@ -1180,6 +1331,13 @@ mod tests {
 
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].0.contains("不透明度"), "{lines:?}");
+    }
+
+    #[test]
+    fn numbers_are_shown_without_float_noise() {
+        assert_eq!(format_number(120.0), "120");
+        assert_eq!(format_number(-30.0), "-30");
+        assert_eq!(format_number(0.18), "0.18");
     }
 
     #[test]

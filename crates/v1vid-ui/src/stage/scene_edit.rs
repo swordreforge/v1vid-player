@@ -303,6 +303,84 @@ pub fn color_options(current: ColorSpec) -> Vec<ColorSpec> {
     options
 }
 
+/// A numeric field the panel can edit directly. Layer and element indices are
+/// part of the identity so a finished edit names the exact field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StageNumber {
+    /// Pixels the camera advances per line.
+    LineAdvance,
+    /// One anchor offset, in pixels.
+    Offset {
+        layer: usize,
+        element: usize,
+        axis: OffsetAxis,
+    },
+    FontSize {
+        layer: usize,
+        element: usize,
+    },
+    /// Image or effect opacity.
+    Opacity {
+        layer: usize,
+        element: usize,
+    },
+    /// Effect radius, in pixels.
+    Radius {
+        layer: usize,
+        element: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OffsetAxis {
+    X,
+    Y,
+}
+
+fn element_mut(scene: &mut Scene, layer: usize, element: usize) -> Result<&mut Element, String> {
+    scene
+        .layers
+        .get_mut(layer)
+        .and_then(|layer| layer.elements.get_mut(element))
+        .ok_or_else(|| "找不到这个元素".to_string())
+}
+
+/// Writes one numeric field. The value is sanitized by `write_scene`, so a
+/// handwritten out-of-range number lands on the same bound the loader uses.
+pub fn set_number(scene_path: &Path, number: StageNumber, value: f32) -> Result<(), String> {
+    edit_scene(scene_path, |scene| {
+        match number {
+            StageNumber::LineAdvance => scene.line_advance = value,
+            StageNumber::Offset {
+                layer,
+                element,
+                axis,
+            } => {
+                let anchor = anchor_mut(element_mut(scene, layer, element)?);
+                match axis {
+                    OffsetAxis::X => anchor.dx = value,
+                    OffsetAxis::Y => anchor.dy = value,
+                }
+            }
+            StageNumber::FontSize { layer, element } => match element_mut(scene, layer, element)? {
+                Element::Text(text) => text.font.size = value,
+                Element::Tokens(tokens) => tokens.font.size = value,
+                _ => return Err("这个元素没有字号".into()),
+            },
+            StageNumber::Opacity { layer, element } => match element_mut(scene, layer, element)? {
+                Element::Image(image) => image.opacity = value,
+                Element::Effect(effect) => effect.opacity = value,
+                _ => return Err("这个元素没有透明度".into()),
+            },
+            StageNumber::Radius { layer, element } => match element_mut(scene, layer, element)? {
+                Element::Effect(effect) => effect.radius = value,
+                _ => return Err("只有效果元素有半径".into()),
+            },
+        }
+        Ok(())
+    })
+}
+
 /// One dropdown edit of an element. Numeric fields are left to the file; these
 /// are the enums a picker can offer without inventing a value.
 #[derive(Debug, Clone, PartialEq)]
@@ -1019,6 +1097,83 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"parallax\": 0.12"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn numeric_edits_write_and_sanitize_the_selected_field() {
+        let directory = temp_dir("numeric-edits");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "line_advance": 120.0,
+                "layers": [{
+                    "parallax": 1.0,
+                    "elements": [
+                        { "kind": "text", "bind": "line" },
+                        { "kind": "image", "source": "scenes/x.png", "opacity": 1.0 },
+                        { "kind": "effect", "radius": 220.0, "opacity": 0.8 }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        set_number(&path, StageNumber::LineAdvance, 9999.0).unwrap();
+        set_number(
+            &path,
+            StageNumber::Offset {
+                layer: 0,
+                element: 0,
+                axis: OffsetAxis::X,
+            },
+            -30.0,
+        )
+        .unwrap();
+        set_number(
+            &path,
+            StageNumber::FontSize {
+                layer: 0,
+                element: 0,
+            },
+            999.0,
+        )
+        .unwrap();
+        set_number(
+            &path,
+            StageNumber::Opacity {
+                layer: 0,
+                element: 1,
+            },
+            2.0,
+        )
+        .unwrap();
+        set_number(
+            &path,
+            StageNumber::Radius {
+                layer: 0,
+                element: 2,
+            },
+            1.0,
+        )
+        .unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.line_advance, 400.0);
+        let Element::Text(text) = &scene.layers[0].elements[0] else {
+            panic!("the first element is text");
+        };
+        assert_eq!(text.anchor.dx, -30.0);
+        assert_eq!(text.font.size, 200.0);
+        let Element::Image(image) = &scene.layers[0].elements[1] else {
+            panic!("the second element is an image");
+        };
+        assert_eq!(image.opacity, 1.0);
+        let Element::Effect(effect) = &scene.layers[0].elements[2] else {
+            panic!("the third element is an effect");
+        };
+        assert_eq!(effect.radius, 8.0);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

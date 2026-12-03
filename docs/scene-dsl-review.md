@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D18、D19、D20、D21，D3、D17、D22 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21，D3、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -164,8 +164,8 @@
 - 位置：`app/view/stage.rs` 的 `overlay_row`（约 322 行）。
 - 现象：标签只有"文字 / 词行 / 图片 / 效果"，锚点只有"左/居中/右""顶/居中/底"。`dx`、`dy` 没有入口，偏移单位也没有说明。
 - 建议：标签附带简短说明；`dx`、`dy` 提供数值输入并标注单位（像素）。
-- 状态：**部分修复**。叠加层标题下补了说明：每行是类型、水平/垂直锚点、删除，颜色与预设按元素
-  出现，`dx`/`dy` 以像素为单位、在场景 JSON 的 `anchor` 中设置。数值输入本身归入 D23，尚未做。
+- 状态：**已修复**。叠加层说明标明了行结构和 `dx`/`dy` 的像素单位；D23 的元素下方输入框现已直接
+  编辑 `dx`/`dy`，不再需要手改 `anchor`。
 
 ### D18 视差没有说明　〔中〕
 
@@ -186,9 +186,9 @@
 
 - 现象：`enter`、`rise`、`exit` 的类型与参数，字号、字重、间距、token 样式的各状态 alpha，在界面上都看不到；`exit` 无效也没有任何提示（见 D2）。
 - 建议：至少在界面上显示当前动画类型，并标出无效项。
-- 状态：**已修复（只读）**。每个元素行下面新增两行说明：字号/字重/间距/透明度（词行按
-  已/当前/未来显示三档 alpha），以及入/出/抬升动画（弹簧显示刚度/阻尼，补间显示毫秒）；非 `none`
-  的 `exit` 标为「未绘制」并用警示色。参数仍只在场景 JSON 里修改，可编辑的数值输入归 D23。
+- 状态：**已修复**。元素行下只读显示字重、间距、三档 alpha（已/当前/未来）和入/出/抬升动画
+  （弹簧显示刚度/阻尼，补间显示毫秒）；字号、偏移、透明度和效果半径改为输入框（D23）。非 `none`
+  的 `exit` 标为「未绘制」并用警示色。
 
 ### D21 校验只覆盖 shader，不覆盖场景　〔中〕
 
@@ -210,6 +210,9 @@
 - 现象：字号、`dx`/`dy`、半径、透明度、`line_advance`、弹簧参数、token 样式 alpha、tick 数、自转速度，界面上都不能改。
 - 影响：结构可以改、参数改不了；想做一个非 shader 的新场景，必须手改 JSON。
 - 建议：按优先级逐步补数值输入，先做 `line_advance`、字号、`dx`/`dy`、透明度。
+- 状态：**部分修复**。已支持行距、元素 `dx`/`dy`、文字/词行字号、图片/效果透明度、效果半径；
+  输入后回车应用，越界值由写回时的 `sanitize` 钳制。层的自定义视差、字重、token 间距/各状态
+  alpha、弹簧/补间参数、效果其余参数仍在 JSON 中。
 
 ### D24 无法在界面中新增元素或层　〔中〕
 
@@ -237,11 +240,12 @@
 | D7 默认值重复 | 已修复 | 默认值集中到常量/`Default`，`sanitize` 回退引用同一来源 |
 | D10 两套写入方式 | 已修复 | `scene_edit` 统一为 `Scene` 加载、修改、校验后整体写回 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
-| D17 锚点说明 | 部分修复 | 叠加层说明补上锚点、颜色/预设与 `dx/dy`（像素，JSON） |
+| D17 锚点说明 | 已修复 | 叠加层说明补上锚点、颜色/预设与 `dx/dy`；元素下方可直接输入 |
 | D18 视差说明 | 已修复 | 下拉 0/1/负值标「静止/同速/反向」，上方补语义说明 |
 | D19 层没有名字 | 已修复（派生） | 层行显示底/顶、派生用途与元素数，说明从下往上、空层不绘制 |
 | D22 背景参数不可编辑 | 部分修复 | dim/zoom/rgba 滑块，拖动预览、松开写回；类型切换未做 |
-| D20 动画不可见 | 已修复（只读） | 元素行下显示字号/间距/alpha 与入出抬升，`exit` 标「未绘制」 |
+| D20 动画不可见 | 已修复 | 元素行下显示字重/间距/alpha 与入出抬升，`exit` 标「未绘制」 |
+| D23 数值不可编辑 | 部分修复 | 行距、偏移、字号、透明度、半径输入框，回车写回；其余仍在 JSON |
 | D21 校验只覆盖 shader | 已修复 | 「校验着色器」改为「校验场景」，应用场景时也跑文件检查 |
 
 实现位置：
@@ -252,15 +256,17 @@
   供类型化编辑使用。
 - `stage/scene_edit.rs`：全部改为 `edit_scene` + `write_scene` 的类型化写回；`set_parallax`
   通过加载时物化 `background_parallax` 自动冻结旧背景视差；新增 `set_background_dim` /
-  `set_background_cover` / `set_background_color`；删除 `ElementEdit::Bind` 与所有手写 JSON
-  键的辅助函数。
+  `set_background_cover` / `set_background_color`、`StageNumber` / `OffsetAxis` 与 `set_number`；
+  删除 `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
 - `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
-- `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）。
+- `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）、
+  `StageNumberDraft`（数值输入框的文本草稿）。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
   「背景视差」下拉；渲染读取 `scene.background_parallax`。叠加层新增说明行与只读参数行（字号、字重、
   间距、三档 alpha、入/出/抬升；`exit` 标「未绘制」），`detail_lines` 负责生成文案。背景区块按类型显示
   压暗/缩放/RGBA 滑块，拖动走 `BackgroundPreview`、松开走 `BackgroundCommit`；层行显示底/顶、派生用途
-  和元素数。`preview_background` 只影响背景绘制，不改场景。
+  和元素数。`preview_background` 只影响背景绘制，不改场景。数值输入 `number_input` / `number_row`
+  覆盖行距、`dx`/`dy`、字号、透明度、半径，回车提交，解析失败保留草稿并显示错误。
 - `stage/mod.rs`：`StageIssue` / `StageIssueLevel`（由 `ShaderIssue` 泛化，`pass` 字段改为 `label`）、
   `check_scene_file`、`check_scene`、`scene_file_issues`。
 - `stage/timeline.rs`、`stage/mod.rs`：`Timeline::max_tokens`、`StageState::max_tokens`。
@@ -269,10 +275,11 @@
 - 测试：`stage/mod.rs` 新增坏文件、缺失图片 + 无效动画 + 越界索引、干净场景、token 上限四个用例；
   `stage/scene.rs` 新增绑定拒绝、背景视差迁移/优先级/钳制五个用例；`stage/scene_edit.rs` 新增背景
   视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例，视差下拉语义一个，背景参数写回一个；
-  `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途五个用例；
-  `app/types.rs` 新增草稿取值/差异两个用例；最短十进制由类型化写回覆盖；无头测试跟随类型改名。
+  `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式
+  六个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值写回/钳制一个用例；
+  最短十进制由类型化写回覆盖；无头测试跟随类型改名。
 
-验证：UI 214 通过（相对首次修复前的 193，新增 23 个、替换 2 个），无头 23 通过，core 201，
+验证：UI 216 通过（相对首次修复前的 193，新增 25 个、替换 2 个），无头 23 通过，core 201，
 `cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
 实机点击面板。
 

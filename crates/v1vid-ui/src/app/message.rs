@@ -144,6 +144,10 @@ pub enum StageMessage {
     BackgroundPreview(crate::app::types::BackgroundDraft),
     /// Write the previewed background and reload the scene.
     BackgroundCommit,
+    /// Text typed into one numeric field; committed on Enter.
+    NumberInput(crate::app::types::StageNumberDraft),
+    /// Write the numeric field named here.
+    NumberCommit(crate::stage::scene_edit::StageNumber),
     /// Change one dropdown field of an element.
     ElementEdit {
         layer: usize,
