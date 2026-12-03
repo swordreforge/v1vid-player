@@ -124,6 +124,20 @@ pub fn frontend_set(
     send("frontend.set", Value::Object(params))
 }
 
+/// Ask for a one-shot UI surface and restart the UI into it. This is what the
+/// tray's "main window" uses, so wallpaper mode cannot swallow it.
+pub fn frontend_request_surface(surface: &str) -> Result<()> {
+    send(
+        "frontend.set",
+        json!({ "ui": true, "ui_request": surface, "restart_ui": true }),
+    )
+}
+
+/// Report the surface this UI created, so the tray shows what is on screen.
+pub fn frontend_report_surface(surface: &str) -> Result<()> {
+    send("frontend.set", json!({ "ui_surface": surface }))
+}
+
 pub fn app_quit() -> Result<()> {
     send("app.quit", json!({}))
 }

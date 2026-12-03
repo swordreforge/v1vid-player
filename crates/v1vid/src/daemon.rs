@@ -44,6 +44,9 @@ pub fn run() -> anyhow::Result<()> {
 
                         if let Some(ui) = params.get("ui").and_then(|value| value.as_bool()) {
                             state.ui = ui;
+                            if !ui {
+                                state.ui_request = None;
+                            }
                         }
                         if let Some(lyrics) = params.get("lyrics").and_then(|value| value.as_bool())
                         {
@@ -63,6 +66,20 @@ pub fn run() -> anyhow::Result<()> {
                         {
                             state.ui_generation = state.ui_generation.wrapping_add(1);
                         }
+                        if let Some(request) = params
+                            .get("ui_request")
+                            .and_then(|value| value.as_str())
+                            .and_then(supervisor::UiSurface::parse)
+                        {
+                            state.ui_request = Some(request);
+                        }
+                        if let Some(surface) = params
+                            .get("ui_surface")
+                            .and_then(|value| value.as_str())
+                            .and_then(supervisor::UiSurface::parse)
+                        {
+                            state.ui_surface = Some(surface);
+                        }
 
                         supervisor::save_state(&paths::state_path(), &state)?;
                         return Ok(json!({
@@ -70,6 +87,8 @@ pub fn run() -> anyhow::Result<()> {
                             "lyrics": state.lyrics,
                             "lyrics_generation": state.lyrics_generation,
                             "ui_generation": state.ui_generation,
+                            "ui_request": state.ui_request.map(supervisor::UiSurface::key),
+                            "ui_surface": state.ui_surface.map(supervisor::UiSurface::key),
                         }));
                     }
 

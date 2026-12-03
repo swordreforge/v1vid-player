@@ -41,7 +41,16 @@ pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowM
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    match prefs::load_window_mode() {
+    let mode = prefs::launch_window_mode();
+    // Tell the tray what is actually on screen; a failed send just means no
+    // daemon is listening, and the window still opens.
+    let surface = match mode {
+        WindowMode::Window => "window",
+        WindowMode::Wallpaper => "wallpaper",
+    };
+    let _ = v1vid_core::api::frontend_report_surface(surface);
+
+    match mode {
         WindowMode::Window => run_window().map_err(Into::into),
         WindowMode::Wallpaper => run_wallpaper().map_err(Into::into),
     }
@@ -254,7 +263,7 @@ impl Default for App {
             scan_polled_at: None,
             scan_running: false,
             daemon_online: false,
-            window_mode: prefs::load_window_mode(),
+            window_mode: prefs::launch_window_mode(),
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,

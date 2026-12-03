@@ -165,7 +165,11 @@ impl App {
         self.window_mode = mode;
         self.status = format!("显示模式：{}（正在重启界面…）", mode.label());
 
-        if let Err(error) = api::frontend_set(None, None, false, true) {
+        let surface = match mode {
+            WindowMode::Window => "window",
+            WindowMode::Wallpaper => "wallpaper",
+        };
+        if let Err(error) = api::frontend_request_surface(surface) {
             self.note_error("显示模式", error);
         }
     }

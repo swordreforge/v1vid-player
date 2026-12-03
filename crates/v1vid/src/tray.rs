@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use v1vid_core::config::Config;
 use v1vid_core::model::LyricsLayer;
 use v1vid_core::paths;
-use v1vid_core::supervisor::{DesiredState, Role, save_state};
+use v1vid_core::supervisor::{DesiredState, Role, UiSurface, save_state};
 
 pub struct V1vidTray {
     pub desired: Arc<Mutex<DesiredState>>,
@@ -29,18 +29,18 @@ impl ksni::Tray for V1vidTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
 
-        let (ui, lyrics) = self
+        let (main_window, lyrics) = self
             .desired
             .lock()
-            .map(|state| (state.ui, state.lyrics))
+            .map(|state| (state.ui_surface == Some(UiSurface::Window), state.lyrics))
             .unwrap_or((false, false));
         let layer = Config::load().lyrics_layer;
 
         vec![
             CheckmarkItem {
                 label: "主界面".into(),
-                checked: ui,
-                activate: Box::new(|tray: &mut Self| toggle(tray, Role::Ui)),
+                checked: main_window,
+                activate: Box::new(open_main_window),
                 ..Default::default()
             }
             .into(),
@@ -97,6 +97,27 @@ impl ksni::Tray for V1vidTray {
     }
 }
 
+/// Opens the main window, or closes it when one is already on screen.
+///
+/// A wallpaper UI is running but is not a window, so it reads as unchecked.
+/// Opening a window then has to restart the UI with an explicit surface: the
+/// child would otherwise read `window_mode` from `ui.json` and open another
+/// bottom layer, which is invisible behind every window.
+fn open_main_window(tray: &mut V1vidTray) {
+    if let Ok(mut state) = tray.desired.lock() {
+        if state.ui_surface == Some(UiSurface::Window) {
+            state.ui = false;
+            state.ui_surface = None;
+            state.ui_request = None;
+        } else {
+            state.ui = true;
+            state.ui_request = Some(UiSurface::Window);
+            state.ui_generation = state.ui_generation.wrapping_add(1);
+        }
+        let _ = save_state(&tray.state_path, &state);
+    }
+}
+
 fn toggle(tray: &mut V1vidTray, role: Role) {
     if let Ok(mut state) = tray.desired.lock() {
         match role {
@@ -149,5 +170,88 @@ pub fn spawn(
             tracing::warn!("tray unavailable: {error}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn tray(name: &str) -> (V1vidTray, PathBuf, PathBuf) {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-tray-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let state_path = directory.join("state.json");
+        (
+            V1vidTray {
+                desired: Arc::new(Mutex::new(DesiredState {
+                    ui: false,
+                    ..DesiredState::default()
+                })),
+                state_path: state_path.clone(),
+                shutdown: Arc::new(AtomicBool::new(false)),
+            },
+            directory,
+            state_path,
+        )
+    }
+
+    #[test]
+    fn opening_from_wallpaper_requests_a_window() {
+        let (mut tray, directory, state_path) = tray("wallpaper");
+        {
+            let mut state = tray.desired.lock().unwrap();
+            state.ui = true;
+            state.ui_surface = Some(UiSurface::Wallpaper);
+        }
+
+        open_main_window(&mut tray);
+
+        let state = tray.desired.lock().unwrap();
+        assert!(state.ui);
+        assert_eq!(state.ui_request, Some(UiSurface::Window));
+        assert_eq!(state.ui_generation, 1);
+        // The running surface stays wallpaper until the restart lands.
+        assert_eq!(state.ui_surface, Some(UiSurface::Wallpaper));
+        drop(state);
+
+        let saved = v1vid_core::supervisor::load_state(&state_path);
+        assert_eq!(saved.ui_request, Some(UiSurface::Window));
+        assert_eq!(saved.ui_generation, 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn opening_when_a_window_runs_closes_it() {
+        let (mut tray, directory, _) = tray("window");
+        {
+            let mut state = tray.desired.lock().unwrap();
+            state.ui = true;
+            state.ui_surface = Some(UiSurface::Window);
+        }
+
+        open_main_window(&mut tray);
+
+        let state = tray.desired.lock().unwrap();
+        assert!(!state.ui);
+        assert_eq!(state.ui_surface, None);
+        assert_eq!(state.ui_request, None);
+        drop(state);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn opening_when_stopped_starts_a_window() {
+        let (mut tray, directory, _) = tray("stopped");
+
+        open_main_window(&mut tray);
+
+        let state = tray.desired.lock().unwrap();
+        assert!(state.ui);
+        assert_eq!(state.ui_request, Some(UiSurface::Window));
+        drop(state);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

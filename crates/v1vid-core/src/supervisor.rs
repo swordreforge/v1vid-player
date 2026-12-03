@@ -32,6 +32,33 @@ impl Role {
     }
 }
 
+/// Which surface the UI process should create. The window mode is not enough:
+/// the supervisor starts the same binary either way, so the choice has to be
+/// passed to the child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiSurface {
+    Window,
+    Wallpaper,
+}
+
+impl UiSurface {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Wallpaper => "wallpaper",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "window" => Some(Self::Window),
+            "wallpaper" => Some(Self::Wallpaper),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesiredState {
     #[serde(default = "default_ui")]
@@ -46,6 +73,15 @@ pub struct DesiredState {
     /// iced only takes a default font when the window is created.
     #[serde(default)]
     pub ui_generation: u64,
+    /// One-shot surface for the next UI start, consumed by the supervisor. A
+    /// request is what makes the tray's "main window" work in wallpaper mode:
+    /// without it the child would read the saved mode and open another layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_request: Option<UiSurface>,
+    /// Surface the running UI was started as, reported by the child so the tray
+    /// shows what is actually on screen instead of a desired latch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_surface: Option<UiSurface>,
 }
 
 fn default_ui() -> bool {
@@ -59,6 +95,8 @@ impl Default for DesiredState {
             lyrics: false,
             lyrics_generation: 0,
             ui_generation: 0,
+            ui_request: None,
+            ui_surface: None,
         }
     }
 }
@@ -160,7 +198,10 @@ impl Supervisor {
 
                 if let Ok(mut state) = self.desired.lock() {
                     match role {
-                        Role::Ui => state.ui = false,
+                        Role::Ui => {
+                            state.ui = false;
+                            state.ui_surface = None;
+                        }
                         Role::Lyrics => state.lyrics = false,
                     }
                     let _ = save_state(&self.state_path, &state);
@@ -169,25 +210,59 @@ impl Supervisor {
             }
 
             if want && !self.children.contains_key(&role) {
-                match Command::new(&self.exe)
+                // The surface request is one-shot: take it, record what the
+                // child was started as, and clear it. A failed spawn puts it
+                // back so the next tick retries the same request.
+                let request = if role == Role::Ui {
+                    self.desired.lock().ok().and_then(|mut state| {
+                        let request = state.ui_request.take();
+                        if request.is_some() {
+                            state.ui_surface = request;
+                            let _ = save_state(&self.state_path, &state);
+                        }
+                        request
+                    })
+                } else {
+                    None
+                };
+
+                let mut command = Command::new(&self.exe);
+                command
                     .arg(role.arg())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                {
+                    .stderr(Stdio::inherit());
+                if let Some(surface) = request {
+                    command.env("V1VID_SURFACE", surface.key());
+                }
+
+                match command.spawn() {
                     Ok(child) => {
                         tracing::info!("spawned {} pid {}", role.label(), child.id());
                         self.children.insert(role, child);
                     }
                     Err(error) => {
                         tracing::error!("spawn {}: {error}", role.label());
+                        if let Some(surface) = request
+                            && let Ok(mut state) = self.desired.lock()
+                        {
+                            state.ui_request = Some(surface);
+                            state.ui_surface = None;
+                            let _ = save_state(&self.state_path, &state);
+                        }
                     }
                 }
             } else if !want && let Some(mut child) = self.children.remove(&role) {
                 let _ = child.kill();
                 let _ = child.wait();
                 tracing::info!("stopped {}", role.label());
+                if role == Role::Ui
+                    && let Ok(mut state) = self.desired.lock()
+                {
+                    state.ui_surface = None;
+                    state.ui_request = None;
+                    let _ = save_state(&self.state_path, &state);
+                }
             }
         }
     }
@@ -208,5 +283,40 @@ impl Supervisor {
             std::thread::sleep(Duration::from_millis(500));
         }
         self.kill_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_from_before_the_surface_fields_still_loads() {
+        let state: DesiredState =
+            serde_json::from_str(r#"{"ui":true,"lyrics":false,"ui_generation":3}"#).unwrap();
+
+        assert!(state.ui);
+        assert_eq!(state.ui_generation, 3);
+        assert_eq!(state.ui_request, None);
+        assert_eq!(state.ui_surface, None);
+    }
+
+    #[test]
+    fn a_request_and_the_running_surface_round_trip() {
+        let state = DesiredState {
+            ui: true,
+            ui_request: Some(UiSurface::Window),
+            ui_surface: Some(UiSurface::Wallpaper),
+            ..DesiredState::default()
+        };
+
+        let text = serde_json::to_string(&state).unwrap();
+        let back: DesiredState = serde_json::from_str(&text).unwrap();
+
+        assert_eq!(back.ui_request, Some(UiSurface::Window));
+        assert_eq!(back.ui_surface, Some(UiSurface::Wallpaper));
+        assert_eq!(UiSurface::parse("wallpaper"), Some(UiSurface::Wallpaper));
+        assert_eq!(UiSurface::parse("floating"), None);
+        assert_eq!(UiSurface::Window.key(), "window");
     }
 }

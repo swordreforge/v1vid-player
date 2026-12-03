@@ -13,6 +13,17 @@ use crate::typography::{self, TextScale};
 const LAST_VIEW: &str = "last";
 
 /// Default top inset in wallpaper mode; matches a 1x compositor bar.
+/// Window mode for this process. The supervisor's one-shot surface request
+/// (`V1VID_SURFACE`) wins over the saved preference, which is how the tray can
+/// open a normal window while the preference still says wallpaper.
+pub(crate) fn launch_window_mode() -> WindowMode {
+    match std::env::var("V1VID_SURFACE").ok().as_deref() {
+        Some("window") => WindowMode::Window,
+        Some("wallpaper") => WindowMode::Wallpaper,
+        _ => load_window_mode(),
+    }
+}
+
 pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
 /// Upper bound for the inset, far past any real bar.
 pub(crate) const MAX_SAFE_INSET: f32 = 200.0;
