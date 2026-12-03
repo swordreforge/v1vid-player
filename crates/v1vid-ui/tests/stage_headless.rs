@@ -679,6 +679,103 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn a_file_channel_is_sampled_bottom_up_like_shadertoy() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    // Top row red, bottom row blue. Shadertoy's v = 0.25 is the bottom half.
+    let path = snapshot_dir().join("orientation-channel.png");
+    image::RgbaImage::from_fn(2, 2, |_, y| {
+        if y == 0 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 255])
+        }
+    })
+    .save(&path)
+    .unwrap();
+
+    let wgsl = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) {\n    o = texture(iChannel0, vec2(0.5, 0.25));\n}\n",
+    )
+    .expect("the shader compiles");
+    let mut channels = empty_channels();
+    channels[0] = ChannelSpec {
+        key: ChannelKey::File(path),
+        repeat: true,
+        linear: false,
+    };
+    let image = render_shader(
+        BackgroundShader::new(wgsl).with_channels(channels),
+        "orientation-channel.png",
+    );
+
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        centre.0[2] > 200 && centre.0[0] < 60,
+        "v = 0.25 should read the bottom (blue) row, got {centre:?}"
+    );
+}
+
+#[test]
+fn the_screen_pass_counts_rows_from_the_bottom_like_shadertoy() {
+    let wgsl = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) {\n    o = vec4(F.y / iResolution.y, 0.0, 0.0, 1.0);\n}\n",
+    )
+    .expect("the shader compiles");
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "orientation-screen.png",
+    );
+
+    let x = image.width() / 2;
+    let top = image.get_pixel(x, image.height() / 100).0[0];
+    let bottom = image
+        .get_pixel(x, image.height() - 1 - image.height() / 100)
+        .0[0];
+    assert!(
+        top > 200 && bottom < 100,
+        "fragCoord.y should grow upwards: top {top}, bottom {bottom}"
+    );
+}
+
+#[test]
+fn a_buffer_is_read_at_the_rows_it_was_written() {
+    use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
+
+    // Red only in the numerically upper half. The image reads the lower half
+    // at v = 0.25, so it must come back dark; a flipped buffer would be red.
+    let buffer = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(step(0.5, fragCoord.y / iResolution.y), 0.0, 0.0, 1.0);\n}\n",
+    )
+    .expect("the buffer compiles");
+    let image = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = texture(iChannel0, vec2(0.5, 0.25));\n}\n",
+    )
+    .expect("the image compiles");
+
+    let mut image_channels = empty_channels();
+    image_channels[0] = ChannelSpec::buffer(0);
+    let program = BackgroundShader::new(image)
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: buffer,
+                channels: empty_channels(),
+            }),
+            None,
+            None,
+            None,
+        ])
+        .with_pass_channels(image_channels, [None, None, None, None]);
+
+    let image = render_shader(program, "orientation-buffer.png");
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        centre.0[0] < 60,
+        "v = 0.25 should read the dark lower half of the buffer, got {centre:?}"
+    );
+}
+
+#[test]
 fn a_buffer_still_feeds_the_image_pass_at_a_lower_scale() {
     use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
 

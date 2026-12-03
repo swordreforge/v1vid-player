@@ -426,6 +426,7 @@ layout(binding = 0, std140) uniform Globals {
     float iTime;
     float iFrame;
     float iLevel;
+    float v1vid_flip;
     vec4 iMouse;
     vec4 iChannelResolution[4];
 };

@@ -218,6 +218,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 ```
 
 - 入口是 `void mainImage(out vec4 fragColor, in vec2 fragCoord)`，和 Shadertoy 一致。
+- 方向与 Shadertoy 一致：`fragCoord` 原点在左下（只有直出屏幕的 Image pass 做翻转，由
+  uniform `v1vid_flip` 控制）；文件通道上传时倒序行，`texture(..., v)` 的 `v = 0` 是图片底边；
+  Buffer 不翻转，写入和回读都用同一套行号。`tests/stage_headless.rs` 的三条非对称用例守着这套约定。
 - 自动提供这些全局量：
   - `vec3 iResolution`：物理像素尺寸。
   - `float iTime`：播放秒数（暂停时冻结）。
@@ -574,7 +577,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-03）：core 201 通过 + 2 ignored；UI 226 通过；无头集成测试 23。
+当前（2026-12-04）：core 201 通过 + 2 ignored；UI 226 通过；无头集成测试 26。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|

@@ -35,6 +35,7 @@ layout(binding = 0, std140) uniform Globals {
     float iTime;
     float iFrame;
     float iLevel;
+    float v1vid_flip;
     vec4 iMouse;
     vec4 iChannelResolution[4];
 };
@@ -132,7 +133,11 @@ bvec4 v1vid_isinf(vec4 x) { return greaterThan(abs(x), vec4(3.402823466e38)); }
 const FOOTER: &str = r#"
 void main() {
     vec4 v1vid_result = vec4(0.0);
-    mainImage(v1vid_result, gl_FragCoord.xy);
+    // Shadertoy's fragCoord starts at the bottom-left, wgpu's at the top-left.
+    // Only the screen pass is flipped: buffers are read back at the coordinates
+    // they were written with, so their rows stay in wgpu's order.
+    float v1vid_y = v1vid_flip > 0.5 ? iResolution.y - gl_FragCoord.y : gl_FragCoord.y;
+    mainImage(v1vid_result, vec2(gl_FragCoord.x, v1vid_y));
     v1vid_color = v1vid_result;
 }
 "#;
@@ -163,13 +168,16 @@ pub struct Globals {
     pub time: f32,
     pub frame: f32,
     pub level: f32,
+    /// 1.0 on the screen pass, which flips `fragCoord` to Shadertoy's
+    /// bottom-left origin. Buffers leave it at 0.
+    pub flip: f32,
     /// `iChannelResolution[0..4]`, each `(width, height, 1, 0)`.
     pub channels: [[f32; 4]; 4],
 }
 
 impl Globals {
     fn bytes(&self) -> [u8; GLOBALS_BYTES] {
-        // std140: vec3 at 0, three floats at 12/16/20, vec4 at 32,
+        // std140: vec3 at 0, four floats at 12/16/20/24, vec4 at 32,
         // vec4[4] at 48.
         let mut values = [0.0f32; GLOBALS_BYTES / 4];
         values[0] = self.resolution[0];
@@ -178,6 +186,7 @@ impl Globals {
         values[3] = self.time;
         values[4] = self.frame;
         values[5] = self.level;
+        values[6] = self.flip;
         for (index, channel) in self.channels.iter().enumerate() {
             values[12 + index * 4..16 + index * 4].copy_from_slice(channel);
         }
@@ -1624,6 +1633,7 @@ impl Entry {
         }
 
         let mut image_globals = *globals;
+        image_globals.flip = 1.0;
         if spec.image_scale < 1.0 {
             image_globals.resolution = [self.image_size.0 as f32, self.image_size.1 as f32];
         }
@@ -1957,9 +1967,21 @@ fn texture_of(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     })
 }
 
+/// Decodes an image channel with its rows reversed. Shadertoy samples a
+/// texture with `v = 0` at the bottom row, and the first row of an upload is
+/// the top, so an unflipped file reads upside down.
 fn read_image(path: &Path) -> Option<(Size<u32>, Vec<u8>)> {
     let image = image::open(path).ok()?.to_rgba8();
-    Some((Size::new(image.width(), image.height()), image.into_raw()))
+    let size = Size::new(image.width(), image.height());
+    let row_bytes = 4 * size.width as usize;
+    let data = image
+        .as_raw()
+        .chunks_exact(row_bytes.max(1))
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    Some((size, data))
 }
 
 /// Deterministic 256×256 noise, generated once per process. It is white
