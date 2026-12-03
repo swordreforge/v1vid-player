@@ -392,6 +392,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 - 头部带一小段兼容实现，补上 naga 前端或 WGSL 后端没有的内建函数：`modf`、`frexp`（float 和
   vec2/3/4）、`matrixCompMult`、`outerProduct`、`isnan`、`isinf`，以及 `texture2D` 到 `texture`
   的别名。它们都是普通 GLSL 函数，用 `#define` 映射回原名；没用到的函数也会被编译，但代价很小。
+  `isnan`/`isinf` 只保证源码可编译：WGSL 没有这两个内建，`0/0` 是否产生 NaN、`1/0` 是否产生 inf
+  取决于驱动（实机测试里 `0/0` 被折叠成 0），不能拿来做严格的数值判断。
 - 仍然没有：`noise1..4`（Shadertoy 也不提供）、整数进位/乘加（`uaddCarry`、`umulExtended` 等）、
   `interpolateAt*`（全屏片元用不到）。`saturate` 是 HLSL 名字，Shadertoy 也没有，不提供。
 - 通道只有 2D 纹理，没有 `sampler3D`：`textureLod` 只能采二维切片。3D 噪声用哈希实现，
@@ -635,7 +637,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-03）：core 199 通过 + 2 ignored；UI 156 通过；无头集成测试 18。
+当前（2026-12-03）：core 199 通过 + 2 ignored；UI 156 通过；无头集成测试 20。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -664,6 +666,7 @@ if state.view == View::Stage
 | `textureLod` 经 `sampler2D` 参数（含实机渲染） | 本轮 | 30 / 30 语料，无头 18 |
 | 内建函数参数错误的提示 | 本轮 | UI 156 |
 | 3D 值噪声语料 | 本轮 | 31 / 31 语料 |
+| 语义渲染断言 + glslang oracle | 本轮 | 无头 20，oracle 29 一致 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 
@@ -720,6 +723,17 @@ widget 模拟，不需要 Wayland、X11 或合成器：
   这一层不需要 GPU，普通的 `cargo test` 就能拦住。
 - 4 个 shader 测试走真实的 wgpu 管线渲染并读回像素，覆盖通道绑定、buffer 反馈、Image 合成和
   `textureLod` 经 sampler 参数。
+- 语义测试把计算结果编码成颜色再断言中心像素：`mat2(vec4)` 的列主序，以及预置函数的
+  `modf` / `frexp` / `matrixCompMult` / `outerProduct` 返回值。编译通过但算错时这些会失败。
+- `tests/shadertoy_oracle.rs` 是**手动**的差分判据：用 `glslangValidator`（ES 300 包装）编同一批
+  语料，分类为「一致 / naga 缺口 / 我们更宽松」。默认 `#[ignore]`：
+
+  ```bash
+  cargo test -p v1vid-ui --test shadertoy_oracle -- --ignored --nocapture
+  ```
+
+  当前：29 一致、0 个 naga 缺口、2 个有意的宽松（`sampler2D` 局部拷贝与 `texture2D` 别名，
+  严格 GLSL 认为非法）。
 
 覆盖不到的部分：整窗布局（tab 是否挤掉状态文字）、exwlshell 的 layer surface、
 真实帧率、shader 的视觉正确性（只验证「非全黑」，不做逐像素对照）。这些用 `scripts/stage-shot.sh` 补：
