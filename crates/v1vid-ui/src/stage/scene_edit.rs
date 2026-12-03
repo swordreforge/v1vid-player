@@ -221,7 +221,15 @@ pub struct Parallax(pub f32);
 
 impl std::fmt::Display for Parallax {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{:.2}×", self.0)
+        if self.0 == 0.0 {
+            write!(formatter, "0.00× 静止")
+        } else if (self.0 - 1.0).abs() < f32::EPSILON {
+            write!(formatter, "1.00× 同速")
+        } else if self.0 < 0.0 {
+            write!(formatter, "{:.2}× 反向", self.0)
+        } else {
+            write!(formatter, "{:.2}×", self.0)
+        }
     }
 }
 
@@ -1000,6 +1008,14 @@ mod tests {
         assert_eq!(scene.line_advance, 400.0);
         assert!((scene.background_parallax - 0.5).abs() < 1e-6);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_parallax_labels_explain_the_ends() {
+        assert_eq!(Parallax(0.0).to_string(), "0.00× 静止");
+        assert_eq!(Parallax(1.0).to_string(), "1.00× 同速");
+        assert_eq!(Parallax(-0.5).to_string(), "-0.50× 反向");
+        assert_eq!(Parallax(0.35).to_string(), "0.35×");
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Lyrics stage page: the layered canvas and what feeds it.
 //!
 //! The backdrop and the lyrics are separate canvases: the first follows the
-//! camera by its layer's parallax, the second by 1.0. Splitting them is what
-//! makes the speed difference possible without sampling the layer below.
+//! camera by `background_parallax`, the second by its layer's parallax (1.0 by
+//! default). Splitting them is what makes the speed difference possible
+//! without sampling the layer below.
 
 use iced::widget::{
     button, canvas, column, container, pick_list, row, scrollable, text, text_input,
@@ -13,7 +14,7 @@ use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
-    Scene, ShaderChannel, Vertical,
+    Motion, Scene, ShaderChannel, Vertical,
 };
 use crate::stage::scene_edit::{self, ElementEdit, Parallax};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
@@ -440,7 +441,19 @@ impl App {
             );
         }
 
-        row(top).spacing(4).align_y(Alignment::Center).into()
+        let mut body: Vec<Element<'_, Message>> =
+            vec![row(top).spacing(4).align_y(Alignment::Center).into()];
+        for (line, warning) in detail_lines(element) {
+            body.push(
+                text(line)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(if warning { danger } else { muted })
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+        column(body).spacing(2).into()
     }
 
     /// Scene file picker.
@@ -627,6 +640,30 @@ impl App {
                 .into(),
             );
 
+            rows.push(
+                text("每行：类型、水平/垂直锚点、删除；颜色与预设按元素出现。dx/dy（像素）在场景 JSON 的 anchor 中设置。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+            rows.push(
+                text(
+                    "视差：0 静止 · 1 与歌词同速 · 负值反向；背景行控制底图，层行只影响该层元素。",
+                )
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+            );
+            rows.push(
+                text("字号、间距、透明度与入/出/抬升动画在场景 JSON 里调整；弹簧显示刚度/阻尼，补间显示毫秒。出 目前不绘制，标为「未绘制」。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+
             let mut overlay_rows: Vec<Element<'_, Message>> = Vec::new();
             overlay_rows.push(
                 row![
@@ -689,9 +726,9 @@ impl App {
                 + scene
                     .layers
                     .iter()
-                    .map(|layer| layer.elements.len() as f32 * 34.0)
+                    .map(|layer| layer.elements.len() as f32 * 64.0)
                     .sum::<f32>())
-            .clamp(100.0, 270.0);
+            .clamp(120.0, 220.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
                     .height(Length::Fixed(self.px(overlay_height)))
@@ -828,5 +865,141 @@ impl App {
             .padding(12)
             .style(crate::glass::glass_panel(base, accent, 8.0, alpha))
             .into()
+    }
+}
+
+/// A read-only caption line under an element row. The picker cannot edit these
+/// values, but hiding them made the scene file the only place to discover
+/// font, spacing, opacity and motion settings.
+fn detail_lines(element: &SceneElement) -> Vec<(String, bool)> {
+    match element {
+        SceneElement::Text(text) => {
+            let dead_exit = !matches!(text.exit, Motion::None);
+            vec![
+                (
+                    format!("字号 {:.0} · 字重 {}", text.font.size, text.font.weight),
+                    false,
+                ),
+                (
+                    format!(
+                        "入 {} · 出 {}{}",
+                        motion_label(&text.enter),
+                        motion_label(&text.exit),
+                        if dead_exit { "（未绘制）" } else { "" }
+                    ),
+                    dead_exit,
+                ),
+            ]
+        }
+        SceneElement::Tokens(tokens) => {
+            let dead_exit = !matches!(tokens.exit, Motion::None);
+            vec![
+                (
+                    format!(
+                        "字号 {:.0} · 字重 {} · 间距 {:.2} · 透明度 已/当前/未来 {:.2}/{:.2}/{:.2}",
+                        tokens.font.size,
+                        tokens.font.weight,
+                        tokens.layout.space,
+                        tokens.style.past,
+                        tokens.style.active,
+                        tokens.style.future
+                    ),
+                    false,
+                ),
+                (
+                    format!(
+                        "入 {} · 抬升 {} · 出 {}{}",
+                        motion_label(&tokens.enter),
+                        motion_label(&tokens.rise),
+                        motion_label(&tokens.exit),
+                        if dead_exit { "（未绘制）" } else { "" }
+                    ),
+                    dead_exit,
+                ),
+            ]
+        }
+        SceneElement::Image(image) => vec![(format!("不透明度 {:.2}", image.opacity), false)],
+        SceneElement::Effect(effect) => vec![
+            (
+                format!("半径 {:.0} · 不透明度 {:.2}", effect.radius, effect.opacity),
+                false,
+            ),
+            (
+                format!(
+                    "自转 {:.2} · 呼吸 {:.2} @ {:.2} Hz · 响度 {:.2}",
+                    effect.spin, effect.pulse, effect.pulse_hz, effect.response
+                ),
+                false,
+            ),
+        ],
+    }
+}
+
+/// The scene file's motion settings, short enough for a caption. Spring
+/// parameters are stiffness/damping; the full fields stay in the JSON.
+fn motion_label(motion: &Motion) -> String {
+    match motion {
+        Motion::None => "无".into(),
+        Motion::Spring {
+            stiffness, damping, ..
+        } => format!("弹簧 {stiffness:.0}/{damping:.0}"),
+        Motion::Tween { ms, .. } => format!("补间 {ms}ms"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage::scene::{ImageElement, TextElement, TokensElement};
+    use crate::stage::spring::{Ease, Property};
+
+    #[test]
+    fn a_dead_exit_is_flagged_in_the_details() {
+        let element = SceneElement::Text(TextElement {
+            exit: Motion::Tween {
+                ms: 240,
+                ease: Ease::default(),
+                to: Property::default(),
+            },
+            ..TextElement::default()
+        });
+
+        let lines = detail_lines(&element);
+
+        assert!(
+            lines
+                .iter()
+                .any(|(line, warning)| *warning && line.contains("未绘制")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_tokens_element_shows_style_and_motion() {
+        let element = SceneElement::Tokens(TokensElement::default());
+
+        let lines = detail_lines(&element);
+
+        assert!(
+            lines.iter().any(|(line, _)| line.contains("间距")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|(line, _)| line.contains("抬升")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_image_has_no_motion_line() {
+        let element = SceneElement::Image(ImageElement {
+            source: "x.png".into(),
+            ..ImageElement::default()
+        });
+
+        let lines = detail_lines(&element);
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].0.contains("不透明度"), "{lines:?}");
     }
 }
