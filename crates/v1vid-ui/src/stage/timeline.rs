@@ -65,6 +65,15 @@ impl Timeline {
         self.lines.get(index)
     }
 
+    /// The most tokens any line has; zero for a document without lines.
+    pub fn max_tokens(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|line| line.tokens.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The cursor at `position_ms`, or `None` before the first line starts.
     pub fn at(&self, position_ms: i64) -> Option<Cursor> {
         let index = self

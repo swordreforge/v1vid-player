@@ -21,7 +21,7 @@ use iced::widget::image::Handle;
 use v1vid_core::lyrics::LyricDoc;
 
 use animate::Animator;
-use scene::{Background, ChannelBuiltin, Element, Motion, Scene};
+use scene::{Background, Bind, ChannelBuiltin, Element, Motion, Scene};
 use shader::{BackgroundShader, BufferPass, empty_channels};
 use spring::{Property, Spring, SpringState};
 use timeline::{Cursor, LineTimeline, Timeline};
@@ -139,22 +139,28 @@ pub fn read_common(common: Option<&str>) -> Result<Option<String>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// How much a `ShaderIssue` matters.
+/// How much a `StageIssue` matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShaderIssueLevel {
-    /// The pass will not draw.
+pub enum StageIssueLevel {
+    /// The element or pass will not draw.
     Error,
-    /// The pass draws, but not with what the author probably meant.
+    /// It draws, but not with what the author probably meant.
     Warning,
 }
 
-/// One problem with a scene's shader background.
+/// One problem with a scene, found by the check behind the picker's button.
+///
+/// A scene can fail in ways serde accepts: a missing image, an `exit` motion
+/// the runtime does not draw, a token index the current lyrics never reach, or
+/// a shader pass that does not compile. All of them end up here so the panel
+/// lists them in one place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShaderIssue {
-    pub level: ShaderIssueLevel,
-    /// `image` or `buffer a` … `buffer d`.
-    pub pass: &'static str,
-    /// Resolved file, so the picker can say which one to edit.
+pub struct StageIssue {
+    pub level: StageIssueLevel,
+    /// `scene`, `layer 2`, `image`, `buffer a` … `common`.
+    pub label: String,
+    /// Resolved file the problem belongs to, so the picker can say which one
+    /// to edit.
     pub path: std::path::PathBuf,
     pub message: String,
 }
@@ -169,7 +175,7 @@ const BUFFER_NAMES: [&str; 4] = ["buffer a", "buffer b", "buffer c", "buffer d"]
 /// `cover` is the artwork a `cover` channel would bind right now. Passing
 /// `None` means the channel would fall back to the 1x1 placeholder, which is
 /// worth a warning even though the shader itself is fine.
-pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<ShaderIssue> {
+pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<StageIssue> {
     let Background::Shader {
         source,
         channels,
@@ -199,17 +205,135 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<ShaderIssue>
     issues
 }
 
+/// Checks a scene file on disk without compiling anything: parse errors,
+/// missing or unreadable images, and motions the renderer accepts but does not
+/// draw. Cheap enough to run whenever a scene is applied.
+pub fn check_scene_file(scene_path: &Path, max_tokens: Option<usize>) -> Vec<StageIssue> {
+    let resolved = Scene::resolve_path(scene_path);
+    match Scene::load(scene_path) {
+        Ok(scene) => scene_file_issues(&scene, &resolved, max_tokens),
+        Err(message) => vec![StageIssue {
+            level: StageIssueLevel::Error,
+            label: "scene".into(),
+            path: resolved,
+            message,
+        }],
+    }
+}
+
+/// The full check behind the panel's button: the file checks plus compiling
+/// every shader pass. A scene that fails to parse reports only that, because
+/// nothing else in the file can be trusted until it loads.
+pub fn check_scene(
+    scene_path: &Path,
+    cover: Option<&Path>,
+    max_tokens: Option<usize>,
+) -> Vec<StageIssue> {
+    let resolved = Scene::resolve_path(scene_path);
+    let scene = match Scene::load(scene_path) {
+        Ok(scene) => scene,
+        Err(message) => {
+            return vec![StageIssue {
+                level: StageIssueLevel::Error,
+                label: "scene".into(),
+                path: resolved,
+                message,
+            }];
+        }
+    };
+
+    let mut issues = scene_file_issues(&scene, &resolved, max_tokens);
+    issues.extend(check_background(&scene, cover));
+    issues
+}
+
+/// The checks that need no compiler. Kept public so applying a scene can reuse
+/// the `Scene` it already parsed instead of reading the file again.
+pub fn scene_file_issues(
+    scene: &Scene,
+    scene_path: &Path,
+    max_tokens: Option<usize>,
+) -> Vec<StageIssue> {
+    let mut issues = Vec::new();
+
+    for (layer_index, layer) in scene.layers.iter().enumerate() {
+        let label = format!("layer {layer_index}");
+        for element in &layer.elements {
+            match element {
+                Element::Image(image) => {
+                    let path = Scene::resolve_path(Path::new(&image.source));
+                    match image::image_dimensions(&path) {
+                        Ok((width, height)) if width > 0 && height > 0 => {}
+                        Ok(_) => issues.push(StageIssue {
+                            level: StageIssueLevel::Error,
+                            label: label.clone(),
+                            path,
+                            message: "图片尺寸为 0，元素不会被绘制".into(),
+                        }),
+                        Err(error) => issues.push(StageIssue {
+                            level: StageIssueLevel::Error,
+                            label: label.clone(),
+                            path,
+                            message: format!("图片无法读取：{error}"),
+                        }),
+                    }
+                }
+                Element::Text(text) => {
+                    if !matches!(text.exit, Motion::None) {
+                        issues.push(StageIssue {
+                            level: StageIssueLevel::Warning,
+                            label: label.clone(),
+                            path: scene_path.to_path_buf(),
+                            message: "exit 动画尚未绘制，只有进入动画会运行".into(),
+                        });
+                    }
+                    // A token index past the end of every line can never draw.
+                    // Per-line counts vary, so only the document's maximum is
+                    // a safe bound here; the rest is a runtime condition.
+                    if let Bind::Token { index } = text.bind
+                        && let Some(max) = max_tokens
+                        && max > 0
+                        && index >= max
+                    {
+                        issues.push(StageIssue {
+                            level: StageIssueLevel::Warning,
+                            label: label.clone(),
+                            path: scene_path.to_path_buf(),
+                            message: format!(
+                                "token 索引 {index} 超过当前歌词每行最多的 {max} 个 token，这一行不会显示文字"
+                            ),
+                        });
+                    }
+                }
+                Element::Tokens(tokens) => {
+                    if !matches!(tokens.exit, Motion::None) {
+                        issues.push(StageIssue {
+                            level: StageIssueLevel::Warning,
+                            label: label.clone(),
+                            path: scene_path.to_path_buf(),
+                            message: "exit 动画尚未绘制，只有进入动画会运行".into(),
+                        });
+                    }
+                }
+                Element::Effect(_) => {}
+            }
+        }
+    }
+
+    issues
+}
+
 /// Checks the Common source on its own and returns its text, so the passes
 /// are checked with the same helpers the runtime will see.
-fn check_common(common: Option<&str>, issues: &mut Vec<ShaderIssue>) -> Option<String> {
+fn check_common(common: Option<&str>, issues: &mut Vec<StageIssue>) -> Option<String> {
     let source = common?;
     let path = Scene::resolve_path(Path::new(source));
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {
-            issues.push(ShaderIssue {
-                level: ShaderIssueLevel::Error,
-                pass: "common",
+            issues.push(StageIssue {
+                level: StageIssueLevel::Error,
+                label: "common".into(),
                 path,
                 message: error.to_string(),
             });
@@ -218,9 +342,9 @@ fn check_common(common: Option<&str>, issues: &mut Vec<ShaderIssue>) -> Option<S
     };
 
     if let Err(message) = shader::compile_common(&text) {
-        issues.push(ShaderIssue {
-            level: ShaderIssueLevel::Error,
-            pass: "common",
+        issues.push(StageIssue {
+            level: StageIssueLevel::Error,
+            label: "common".into(),
             path,
             message,
         });
@@ -234,15 +358,15 @@ fn check_pass(
     declared: &[scene::ShaderChannel],
     cover: Option<&Path>,
     common: Option<&str>,
-    issues: &mut Vec<ShaderIssue>,
+    issues: &mut Vec<StageIssue>,
 ) {
     let path = Scene::resolve_path(Path::new(source));
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {
-            issues.push(ShaderIssue {
-                level: ShaderIssueLevel::Error,
-                pass,
+            issues.push(StageIssue {
+                level: StageIssueLevel::Error,
+                label: pass.into(),
                 path,
                 message: error.to_string(),
             });
@@ -251,9 +375,9 @@ fn check_pass(
     };
 
     if let Err(message) = shader::compile_with_common(common, &text) {
-        issues.push(ShaderIssue {
-            level: ShaderIssueLevel::Error,
-            pass,
+        issues.push(StageIssue {
+            level: StageIssueLevel::Error,
+            label: pass.into(),
             path,
             message,
         });
@@ -279,9 +403,9 @@ fn check_pass(
                 ),
             };
 
-            issues.push(ShaderIssue {
-                level: ShaderIssueLevel::Warning,
-                pass,
+            issues.push(StageIssue {
+                level: StageIssueLevel::Warning,
+                label: pass.into(),
                 path: path.clone(),
                 message,
             });
@@ -403,6 +527,13 @@ impl StageState {
 
     pub fn line(&self, index: usize) -> Option<&LineTimeline> {
         self.timeline.line(index)
+    }
+
+    /// The most tokens any line of the current document has. `None` while no
+    /// lyrics are loaded, where a fixed token index says nothing about the
+    /// next song.
+    pub fn max_tokens(&self) -> Option<usize> {
+        (!self.timeline.is_empty()).then(|| self.timeline.max_tokens())
     }
 
     /// Advances the stage by one frame.
@@ -843,13 +974,102 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.pass == "common" && issue.level == ShaderIssueLevel::Error)
+                .any(|issue| issue.label == "common" && issue.level == StageIssueLevel::Error)
         );
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.pass == "image" && issue.message.contains("Common line 1:"))
+                .any(|issue| issue.label == "image" && issue.message.contains("Common line 1:"))
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    fn check_dir(name: &str) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-scene-check-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn the_scene_check_reports_files_and_motions_the_loader_accepts() {
+        let directory = check_dir("issues");
+        let scene_path = directory.join("scene.json");
+        std::fs::write(
+            &scene_path,
+            r#"{
+                "layers": [{
+                    "parallax": 1.0,
+                    "elements": [
+                        { "kind": "image", "source": "/nonexistent/v1vid-stage-missing.png" },
+                        {
+                            "kind": "text",
+                            "bind": { "token": { "index": 4 } },
+                            "exit": { "kind": "tween", "ms": 200 }
+                        }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let issues = check_scene_file(&scene_path, Some(2));
+        let errors: Vec<_> = issues
+            .iter()
+            .filter(|issue| issue.level == StageIssueLevel::Error)
+            .collect();
+
+        assert_eq!(errors.len(), 1, "{issues:?}");
+        assert!(errors[0].message.contains("图片"), "{issues:?}");
+        assert!(
+            issues.iter().any(|issue| issue.message.contains("exit")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.message.contains("token 索引 4")),
+            "{issues:?}"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_broken_scene_is_reported_as_one_scene_issue() {
+        let directory = check_dir("broken");
+        let scene_path = directory.join("scene.json");
+        std::fs::write(&scene_path, "{ not json").unwrap();
+
+        let issues = check_scene_file(&scene_path, None);
+
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].level, StageIssueLevel::Error);
+        assert_eq!(issues[0].label, "scene");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_clean_scene_has_no_issues() {
+        let directory = check_dir("clean");
+        let scene_path = directory.join("scene.json");
+        std::fs::write(
+            &scene_path,
+            serde_json::to_string_pretty(&Scene::default()).unwrap(),
+        )
+        .unwrap();
+
+        let issues = check_scene_file(&scene_path, Some(2));
+
+        assert!(issues.is_empty(), "{issues:?}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_checked_token_bound_comes_from_the_documents_maximum() {
+        let state = state();
+
+        assert_eq!(state.max_tokens(), Some(2));
+        assert_eq!(StageState::default().max_tokens(), None);
     }
 }

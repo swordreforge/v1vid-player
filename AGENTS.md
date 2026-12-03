@@ -167,7 +167,9 @@ The workspace has three crates:
   (default 0.5, 25–100% in the workbench) while the image pass stays at window size, and are
   skipped only when `(iTime, iLevel)` did not change. The effect clock advances while playing
   and survives a lyrics re-sync (a track without lyrics re-syncs every poll). The scene panel
-  picks `scenes/*.json` and checks shaders; the workbench (`app/shader_edit.rs`,
+  picks `scenes/*.json` and checks the scene (missing images, `exit` motions that never
+  draw, token indices past the current lyrics, and shader passes); the workbench
+  (`app/shader_edit.rs`,
   `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
   the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
   then the next buffer, and a buffer or Common tab's `×` deletes it after a second press. A pass whose file is

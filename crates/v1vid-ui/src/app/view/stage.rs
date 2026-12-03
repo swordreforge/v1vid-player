@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
-use crate::stage::ShaderIssueLevel;
+use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
     Scene, ShaderChannel, Vertical,
@@ -675,30 +675,32 @@ impl App {
             );
         }
 
+        let mut actions: Vec<Element<'_, Message>> = Vec::new();
         if shader_passes.is_some() {
-            rows.push(
-                row![
-                    button(
-                        text("编辑着色器")
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                    )
-                    .on_press(Message::ShaderEdit(ShaderEditMessage::Open))
-                    .padding(6)
-                    .style(crate::glass::glass(accent, self.text_color(), 6.0)),
-                    button(
-                        text("校验着色器")
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                    )
-                    .on_press(Message::Stage(StageMessage::CheckShaders))
-                    .padding(6)
-                    .style(crate::glass::glass(accent, muted, 6.0)),
-                ]
-                .spacing(6)
+            actions.push(
+                button(
+                    text("编辑着色器")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
+                )
+                .on_press(Message::ShaderEdit(ShaderEditMessage::Open))
+                .padding(6)
+                .style(crate::glass::glass(accent, self.text_color(), 6.0))
                 .into(),
             );
         }
+        actions.push(
+            button(
+                text("校验场景")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION)),
+            )
+            .on_press(Message::Stage(StageMessage::CheckScene))
+            .padding(6)
+            .style(crate::glass::glass(accent, muted, 6.0))
+            .into(),
+        );
+        rows.push(row(actions).spacing(6).into());
 
         rows.push(
             row![
@@ -731,16 +733,20 @@ impl App {
             .into(),
         );
 
-        if let (Some(passes), Some(issues)) = (shader_passes, &self.stage_shader_issues) {
+        if let Some(issues) = &self.stage_issues {
             let errors = issues
                 .iter()
-                .filter(|issue| issue.level == ShaderIssueLevel::Error)
+                .filter(|issue| issue.level == StageIssueLevel::Error)
                 .count();
             let warnings = issues.len() - errors;
 
             if issues.is_empty() {
+                let passed = match shader_passes {
+                    Some(passes) => format!("场景检查通过（{passes} 个 pass）"),
+                    None => "场景检查通过".to_string(),
+                };
                 rows.push(
-                    text(format!("{passes} 个 pass 全部通过"))
+                    text(passed)
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
                         .color(Color::from_rgb(0.55, 0.82, 0.55))
@@ -770,11 +776,11 @@ impl App {
                         |name| name.to_string_lossy().into_owned(),
                     );
                     let color = match issue.level {
-                        ShaderIssueLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
-                        ShaderIssueLevel::Warning => Color::from_rgb(0.95, 0.78, 0.45),
+                        StageIssueLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
+                        StageIssueLevel::Warning => Color::from_rgb(0.95, 0.78, 0.45),
                     };
                     rows.push(
-                        text(format!("{} · {file}: {}", issue.pass, issue.message))
+                        text(format!("{} · {file}: {}", issue.label, issue.message))
                             .font(typography::ui_font())
                             .size(self.px(typography::CAPTION))
                             .color(color)

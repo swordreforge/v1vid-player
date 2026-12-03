@@ -947,9 +947,9 @@ fn the_shader_check_lists_every_broken_pass() {
 
     let issues = v1vid_ui::stage::check_background(&scene, None);
     assert_eq!(issues.len(), 2, "{issues:?}");
-    assert_eq!(issues[0].pass, "buffer a");
+    assert_eq!(issues[0].label, "buffer a");
     assert!(issues[0].message.contains("line 2"), "{:?}", issues[0]);
-    assert_eq!(issues[1].pass, "buffer b");
+    assert_eq!(issues[1].label, "buffer b");
     assert_eq!(
         issues[1].path.file_name().unwrap(),
         std::ffi::OsStr::new("missing.glsl")
@@ -1009,8 +1009,8 @@ fn an_undeclared_channel_is_a_warning_not_an_error() {
 
     let issues = v1vid_ui::stage::check_background(&scene, None);
     assert_eq!(issues.len(), 1, "{issues:?}");
-    assert_eq!(issues[0].level, v1vid_ui::stage::ShaderIssueLevel::Warning);
-    assert_eq!(issues[0].pass, "image");
+    assert_eq!(issues[0].level, v1vid_ui::stage::StageIssueLevel::Warning);
+    assert_eq!(issues[0].label, "image");
     assert!(issues[0].message.contains("iChannel1"), "{:?}", issues[0]);
 
     std::fs::remove_file(&path).unwrap();

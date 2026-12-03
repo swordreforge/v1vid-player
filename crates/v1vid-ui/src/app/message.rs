@@ -146,8 +146,9 @@ pub enum StageMessage {
     },
     /// Remove an element. The first press arms the row, the second deletes.
     ElementDelete { layer: usize, element: usize },
-    /// Compile every pass of the current scene and report what failed.
-    CheckShaders,
+    /// Check the scene file on disk and compile every shader pass: missing
+    /// files, motions the runtime does not draw, and pass errors.
+    CheckScene,
 }
 
 #[derive(Debug, Clone)]

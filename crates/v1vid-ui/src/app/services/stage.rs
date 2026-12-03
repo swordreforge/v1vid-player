@@ -125,15 +125,29 @@ impl App {
             StageMessage::ElementDelete { layer, element } => {
                 self.delete_stage_element(layer, element);
             }
-            StageMessage::CheckShaders => self.check_stage_shaders(),
+            StageMessage::CheckScene => self.check_stage_scene(),
         }
     }
 
-    fn check_stage_shaders(&mut self) {
+    fn check_stage_scene(&mut self) {
         let cover = self.stage_cover();
-        self.stage_shader_issues = Some(crate::stage::check_background(
-            self.stage.scene(),
+        let max_tokens = self.stage.max_tokens();
+        let Some(path) = self.stage_scene.clone() else {
+            // No scene file: the built-in default is what is on screen, and it
+            // has no shader to compile. Checking it still responds to the
+            // button instead of doing nothing.
+            let issues = crate::stage::scene_file_issues(
+                self.stage.scene(),
+                Path::new("<built-in>"),
+                max_tokens,
+            );
+            self.stage_issues = Some(issues);
+            return;
+        };
+        self.stage_issues = Some(crate::stage::check_scene(
+            &path,
             cover.as_deref(),
+            max_tokens,
         ));
     }
 
@@ -233,7 +247,7 @@ impl App {
         let path = Scene::resolve_path(path);
         // The report describes the scene that was checked, not the one about
         // to be loaded.
-        self.stage_shader_issues = None;
+        self.stage_issues = None;
         self.stage_scene_delete = None;
         self.stage_element_delete = None;
         let scene = match Scene::load(&path) {
@@ -244,6 +258,10 @@ impl App {
             }
         };
 
+        // Report the problems serde accepts right away; compiling the
+        // shader is left to the panel's check so applying a scene stays fast.
+        let issues = crate::stage::scene_file_issues(&scene, &path, self.stage.max_tokens());
+        self.stage_issues = (!issues.is_empty()).then_some(issues);
         self.stage.set_scene(scene);
         self.reconcile_shader_edit();
         match crate::stage::compile_background(self.stage.scene()) {
