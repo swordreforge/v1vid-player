@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use super::scene::{
-    Anchor, Background, ChannelBuiltin, ColorSpec, EffectPreset, Element, Horizontal, Scene,
-    ShaderBuffer, ShaderChannel, Vertical,
+    Anchor, Background, ChannelBuiltin, ColorSpec, EffectElement, EffectPreset, Element,
+    Horizontal, ImageElement, Layer, Scene, ShaderBuffer, ShaderChannel, TextElement,
+    TokensElement, Vertical,
 };
 
 const BUFFER_NAMES: [&str; 4] = ["a", "b", "c", "d"];
@@ -335,6 +336,58 @@ pub enum StageNumber {
 pub enum OffsetAxis {
     X,
     Y,
+}
+
+/// The four element kinds the picker can add. The new element takes the
+/// type's own defaults, so its values match a hand-written minimal node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementKind {
+    Text,
+    Tokens,
+    Image,
+    Effect,
+}
+
+/// Appends an element to a layer. An image needs a source; the path is
+/// resolved like every other scene path, against the data directory.
+pub fn add_element(
+    scene_path: &Path,
+    layer: usize,
+    kind: ElementKind,
+    image_source: Option<&str>,
+) -> Result<(), String> {
+    edit_scene(scene_path, |scene| {
+        let layer = scene
+            .layers
+            .get_mut(layer)
+            .ok_or_else(|| "找不到这一层".to_string())?;
+        let element = match kind {
+            ElementKind::Text => Element::Text(TextElement::default()),
+            ElementKind::Tokens => Element::Tokens(TokensElement::default()),
+            ElementKind::Effect => Element::Effect(EffectElement::default()),
+            ElementKind::Image => {
+                let source = image_source.unwrap_or_default().trim();
+                if source.is_empty() {
+                    return Err("图片元素需要一个文件路径".into());
+                }
+                Element::Image(ImageElement {
+                    source: source.to_owned(),
+                    ..ImageElement::default()
+                })
+            }
+        };
+        layer.elements.push(element);
+        Ok(())
+    })
+}
+
+/// Appends a layer at the top of the stack. `Layer::default` has parallax 0,
+/// so a new layer starts static until its picker is changed.
+pub fn add_layer(scene_path: &Path) -> Result<usize, String> {
+    edit_scene(scene_path, |scene| {
+        scene.layers.push(Layer::default());
+        Ok(scene.layers.len() - 1)
+    })
 }
 
 fn element_mut(scene: &mut Scene, layer: usize, element: usize) -> Result<&mut Element, String> {
@@ -1097,6 +1150,37 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"parallax\": 0.12"), "{text}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn elements_and_layers_are_added_with_their_defaults() {
+        let directory = temp_dir("add-elements");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, r#"{"layers":[{"parallax":0.35,"elements":[]}]}"#).unwrap();
+
+        add_element(&path, 0, ElementKind::Text, None).unwrap();
+        add_element(&path, 0, ElementKind::Tokens, None).unwrap();
+        add_element(&path, 0, ElementKind::Effect, None).unwrap();
+        add_element(&path, 0, ElementKind::Image, Some("scenes/x.png")).unwrap();
+        assert_eq!(add_layer(&path).unwrap(), 1);
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.layers.len(), 2);
+        assert_eq!(scene.layers[1].parallax, 0.0);
+        let elements = &scene.layers[0].elements;
+        assert_eq!(elements.len(), 4);
+        assert!(matches!(elements[0], Element::Text(_)));
+        assert!(matches!(elements[1], Element::Tokens(_)));
+        assert!(matches!(elements[2], Element::Effect(_)));
+        let Element::Image(image) = &elements[3] else {
+            panic!("the fourth element is an image");
+        };
+        assert_eq!(image.source, "scenes/x.png");
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(add_element(&path, 1, ElementKind::Image, Some("  ")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

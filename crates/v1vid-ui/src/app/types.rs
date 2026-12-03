@@ -183,6 +183,13 @@ pub struct StageNumberDraft {
     pub(crate) text: String,
 }
 
+/// The image-source field opened by a layer's 图片 button.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageImageDraft {
+    pub(crate) layer: usize,
+    pub(crate) text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

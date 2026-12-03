@@ -243,6 +243,7 @@ impl Default for App {
             stage_issues: None,
             stage_background_draft: None,
             stage_number: None,
+            stage_image_draft: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
             image_scale: prefs::load_image_scale(),
@@ -369,6 +370,8 @@ pub struct App {
     stage_background_draft: Option<types::BackgroundDraft>,
     /// Numeric field being typed into; committed on Enter.
     stage_number: Option<types::StageNumberDraft>,
+    /// Image-source field opened by a layer's 图片 button.
+    stage_image_draft: Option<types::StageImageDraft>,
     /// Open shader workbench; `None` while it is closed.
     shader_edit: Option<ShaderEditor>,
     /// Fraction of the window the offscreen shader passes render at.

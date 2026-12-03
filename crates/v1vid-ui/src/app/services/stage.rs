@@ -9,7 +9,7 @@ use v1vid_core::model::PlaybackStatus;
 
 use super::super::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
-use crate::stage::scene_edit::{self, StageNumber};
+use crate::stage::scene_edit::{self, ElementKind, StageNumber};
 
 impl App {
     pub(crate) fn stage_frame(&mut self) {
@@ -125,6 +125,17 @@ impl App {
             StageMessage::BackgroundCommit => self.commit_stage_background(),
             StageMessage::NumberInput(draft) => self.stage_number = Some(draft),
             StageMessage::NumberCommit(number) => self.commit_stage_number(number),
+            StageMessage::ElementAdd { layer, kind } => {
+                self.edit_stage_scene(|path| scene_edit::add_element(path, layer, kind, None));
+            }
+            StageMessage::ImageDraft { layer, text } => {
+                self.stage_image_draft = Some(super::super::types::StageImageDraft { layer, text });
+            }
+            StageMessage::ImageAdd { layer } => self.add_stage_image(layer),
+            StageMessage::ImageDraftCancel => self.stage_image_draft = None,
+            StageMessage::LayerAdd => {
+                self.edit_stage_scene(|path| scene_edit::add_layer(path).map(|_| ()));
+            }
             StageMessage::ElementEdit {
                 layer,
                 element,
@@ -156,6 +167,29 @@ impl App {
             }
             Background::Color { .. } => scene_edit::set_background_color(path, draft.rgba),
             Background::Shader { .. } => Ok(()),
+        });
+    }
+
+    /// Adds the image element whose path is in the draft. The draft stays on
+    /// failure so the path can be corrected.
+    fn add_stage_image(&mut self, layer: usize) {
+        let Some((draft_layer, text)) = self
+            .stage_image_draft
+            .as_ref()
+            .map(|draft| (draft.layer, draft.text.clone()))
+        else {
+            return;
+        };
+        if draft_layer != layer {
+            return;
+        }
+        let source = text.trim().to_string();
+        if source.is_empty() {
+            self.stage_editor_error = Some("先填图片路径（相对数据目录或绝对路径）".into());
+            return;
+        }
+        self.edit_stage_scene(|path| {
+            scene_edit::add_element(path, layer, ElementKind::Image, Some(&source))
         });
     }
 
@@ -224,6 +258,7 @@ impl App {
         if !self.stage_editor {
             self.stage_background_draft = None;
             self.stage_number = None;
+            self.stage_image_draft = None;
         }
         if self.stage_editor {
             // A stale error from a previous session of the picker would be
@@ -323,6 +358,7 @@ impl App {
         self.stage_issues = None;
         self.stage_background_draft = None;
         self.stage_number = None;
+        self.stage_image_draft = None;
         self.stage_scene_delete = None;
         self.stage_element_delete = None;
         let scene = match Scene::load(&path) {

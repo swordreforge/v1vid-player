@@ -148,6 +148,19 @@ pub enum StageMessage {
     NumberInput(crate::app::types::StageNumberDraft),
     /// Write the numeric field named here.
     NumberCommit(crate::stage::scene_edit::StageNumber),
+    /// Append an element of `kind` to a layer.
+    ElementAdd {
+        layer: usize,
+        kind: crate::stage::scene_edit::ElementKind,
+    },
+    /// Text typed into the image-source field.
+    ImageDraft { layer: usize, text: String },
+    /// Add the image element from the draft.
+    ImageAdd { layer: usize },
+    /// Close the image-source field.
+    ImageDraftCancel,
+    /// Append a layer at the top of the stack.
+    LayerAdd,
     /// Change one dropdown field of an element.
     ElementEdit {
         layer: usize,

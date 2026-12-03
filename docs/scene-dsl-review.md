@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21，D3、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D17、D18、D19、D20、D21、D24，D3、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -218,6 +218,10 @@
 
 - 现象：界面只能删除元素，不能新增元素（文字、词行、图片、效果）或层，也不能调整顺序。
 - 建议：新增时写入类型默认值（与 D7 的默认值统一），避免又写一遍字面量。
+- 状态：**已修复**。每层末尾有「添加」按钮（文字 / 词行 / 效果 / 图片）；图片会展开一个路径输入框
+  （相对数据目录或绝对路径）。层列表末尾有「＋ 添加层」，新层追加到最上面、使用 `Layer::default`
+  （视差 0）。新元素直接使用类型的 `Default`，不复制字面量。新增立即写回，没有撤销；删除元素仍是
+  两次点击。层和元素的重排仍未做，但不属于本条。
 
 ## 五、修复优先级（建议）
 
@@ -247,6 +251,7 @@
 | D20 动画不可见 | 已修复 | 元素行下显示字重/间距/alpha 与入出抬升，`exit` 标「未绘制」 |
 | D23 数值不可编辑 | 部分修复 | 行距、偏移、字号、透明度、半径输入框，回车写回；其余仍在 JSON |
 | D21 校验只覆盖 shader | 已修复 | 「校验着色器」改为「校验场景」，应用场景时也跑文件检查 |
+| D24 无法新增元素/层 | 已修复 | 每层添加四种元素（图片要路径），列表末尾添加层；新值用类型默认 |
 
 实现位置：
 
@@ -256,17 +261,18 @@
   供类型化编辑使用。
 - `stage/scene_edit.rs`：全部改为 `edit_scene` + `write_scene` 的类型化写回；`set_parallax`
   通过加载时物化 `background_parallax` 自动冻结旧背景视差；新增 `set_background_dim` /
-  `set_background_cover` / `set_background_color`、`StageNumber` / `OffsetAxis` 与 `set_number`；
-  删除 `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
+  `set_background_cover` / `set_background_color`、`StageNumber` / `OffsetAxis` 与 `set_number`、
+  `ElementKind` / `add_element` / `add_layer`；删除 `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
 - `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
 - `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）、
-  `StageNumberDraft`（数值输入框的文本草稿）。
+  `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
   「背景视差」下拉；渲染读取 `scene.background_parallax`。叠加层新增说明行与只读参数行（字号、字重、
   间距、三档 alpha、入/出/抬升；`exit` 标「未绘制」），`detail_lines` 负责生成文案。背景区块按类型显示
   压暗/缩放/RGBA 滑块，拖动走 `BackgroundPreview`、松开走 `BackgroundCommit`；层行显示底/顶、派生用途
   和元素数。`preview_background` 只影响背景绘制，不改场景。数值输入 `number_input` / `number_row`
-  覆盖行距、`dx`/`dy`、字号、透明度、半径，回车提交，解析失败保留草稿并显示错误。
+  覆盖行距、`dx`/`dy`、字号、透明度、半径，回车提交，解析失败保留草稿并显示错误。每层有「添加」
+  行（文字/词行/效果/图片），图片展开路径输入；列表末尾有「＋ 添加层」。
 - `stage/mod.rs`：`StageIssue` / `StageIssueLevel`（由 `ShaderIssue` 泛化，`pass` 字段改为 `label`）、
   `check_scene_file`、`check_scene`、`scene_file_issues`。
 - `stage/timeline.rs`、`stage/mod.rs`：`Timeline::max_tokens`、`StageState::max_tokens`。
@@ -276,10 +282,10 @@
   `stage/scene.rs` 新增绑定拒绝、背景视差迁移/优先级/钳制五个用例；`stage/scene_edit.rs` 新增背景
   视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例，视差下拉语义一个，背景参数写回一个；
   `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式
-  六个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值写回/钳制一个用例；
-  最短十进制由类型化写回覆盖；无头测试跟随类型改名。
+  六个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值写回/钳制、
+  元素/层新增两个用例；最短十进制由类型化写回覆盖；无头测试跟随类型改名。
 
-验证：UI 216 通过（相对首次修复前的 193，新增 25 个、替换 2 个），无头 23 通过，core 201，
+验证：UI 217 通过（相对首次修复前的 193，新增 26 个、替换 2 个），无头 23 通过，core 201，
 `cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。没有重新构建 release 二进制，也没有
 实机点击面板。
 

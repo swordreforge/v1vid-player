@@ -17,7 +17,7 @@ use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
     Motion, Scene, ShaderChannel, Vertical,
 };
-use crate::stage::scene_edit::{self, ElementEdit, OffsetAxis, Parallax, StageNumber};
+use crate::stage::scene_edit::{self, ElementEdit, ElementKind, OffsetAxis, Parallax, StageNumber};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
 
@@ -1013,21 +1013,126 @@ impl App {
                 for (element_index, element) in layer.elements.iter().enumerate() {
                     overlay_rows.push(self.overlay_row(layer_index, element_index, element));
                 }
+
+                let mut add_row: Vec<Element<'_, Message>> = vec![
+                    text("添加")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .width(Length::Fixed(self.px(40.0)))
+                        .into(),
+                ];
+                for (label, kind) in [
+                    ("文字", ElementKind::Text),
+                    ("词行", ElementKind::Tokens),
+                    ("效果", ElementKind::Effect),
+                ] {
+                    add_row.push(
+                        button(
+                            text(label)
+                                .font(typography::ui_font())
+                                .size(self.px(typography::CAPTION)),
+                        )
+                        .on_press(Message::Stage(StageMessage::ElementAdd {
+                            layer: layer_index,
+                            kind,
+                        }))
+                        .padding([3, 6])
+                        .style(crate::glass::glass(accent, muted, 5.0))
+                        .into(),
+                    );
+                }
+                add_row.push(
+                    button(
+                        text("图片")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION)),
+                    )
+                    .on_press(Message::Stage(StageMessage::ImageDraft {
+                        layer: layer_index,
+                        text: String::new(),
+                    }))
+                    .padding([3, 6])
+                    .style(crate::glass::glass(accent, muted, 5.0))
+                    .into(),
+                );
+                overlay_rows.push(row(add_row).spacing(4).align_y(Alignment::Center).into());
+
+                if let Some(draft) = self
+                    .stage_image_draft
+                    .as_ref()
+                    .filter(|draft| draft.layer == layer_index)
+                {
+                    overlay_rows.push(
+                        row![
+                            text_input("scenes/foo.png（相对数据目录）", &draft.text)
+                                .font(typography::ui_font())
+                                .size(self.px(typography::CAPTION))
+                                .on_input(move |text| {
+                                    Message::Stage(StageMessage::ImageDraft {
+                                        layer: layer_index,
+                                        text,
+                                    })
+                                })
+                                .on_submit(Message::Stage(StageMessage::ImageAdd {
+                                    layer: layer_index,
+                                }))
+                                .padding(4)
+                                .width(Length::Fill),
+                            button(
+                                text("添加")
+                                    .font(typography::ui_font())
+                                    .size(self.px(typography::CAPTION)),
+                            )
+                            .on_press(Message::Stage(StageMessage::ImageAdd {
+                                layer: layer_index,
+                            }))
+                            .padding([3, 6])
+                            .style(crate::glass::glass(accent, muted, 5.0)),
+                            button(
+                                text("×")
+                                    .font(typography::ui_font())
+                                    .size(self.px(typography::CAPTION)),
+                            )
+                            .on_press(Message::Stage(StageMessage::ImageDraftCancel))
+                            .padding([3, 6])
+                            .style(crate::glass::glass(accent, muted, 5.0)),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    );
+                }
             }
+            overlay_rows.push(
+                button(
+                    text("＋ 添加层")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
+                )
+                .on_press(Message::Stage(StageMessage::LayerAdd))
+                .padding([4, 8])
+                .style(crate::glass::glass(accent, muted, 6.0))
+                .into(),
+            );
             let background_rows = match &scene.background {
                 Background::Frost { .. } => 1,
                 Background::Cover { .. } => 2,
                 Background::Color { .. } => 4,
                 Background::Shader { .. } => 1,
             };
+            let image_rows = usize::from(self.stage_image_draft.is_some()) as f32 * 30.0;
             let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
+                + scene.layers.len() as f32 * 30.0
                 + (background_rows + 3) as f32 * 30.0
+                + image_rows
+                + 30.0
                 + scene
                     .layers
                     .iter()
                     .map(|layer| layer.elements.len() as f32 * 120.0)
                     .sum::<f32>())
-            .clamp(200.0, 360.0);
+            .clamp(220.0, 380.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
                     .height(Length::Fixed(self.px(overlay_height)))
