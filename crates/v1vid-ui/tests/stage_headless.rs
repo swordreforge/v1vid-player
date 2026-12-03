@@ -503,6 +503,46 @@ fn assert_green(image: &image::RgbaImage, what: &str) {
 }
 
 #[test]
+fn the_image_pass_upscales_from_a_lower_scale() {
+    // An asymmetric gradient: a flipped or shifted blit would show up as a
+    // different colour at the corners.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) {\n    vec2 uv = F / iResolution.xy;\n    o = vec4(uv.x, uv.y, 0.25, 1.0);\n}\n",
+    )
+    .expect("the shader compiles");
+
+    let direct = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl.clone()),
+        "image-scale-100.png",
+    );
+    let half = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl).with_image_scale(0.5),
+        "image-scale-50.png",
+    );
+
+    assert_eq!(direct.dimensions(), half.dimensions());
+    let (width, height) = direct.dimensions();
+    for (x, y) in [
+        (width / 5, height / 5),
+        (width * 4 / 5, height / 5),
+        (width / 5, height * 4 / 5),
+        (width * 4 / 5, height * 4 / 5),
+    ] {
+        let expected = direct.get_pixel(x, y).0;
+        let actual = half.get_pixel(x, y).0;
+        for channel in 0..3 {
+            let difference = i32::from(expected[channel]) - i32::from(actual[channel]);
+            assert!(
+                difference.abs() < 24,
+                "({x},{y}) channel {channel}: direct {:?} vs 50% {:?}",
+                expected,
+                actual
+            );
+        }
+    }
+}
+
+#[test]
 fn a_helper_from_common_is_visible_to_the_pass() {
     let wgsl = v1vid_ui::stage::shader::compile_with_common(
         Some("vec3 green() { return vec3(0.0, 1.0, 0.0); }\n"),
@@ -635,6 +675,42 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     assert!(
         centre.0[0] > 200 && centre.0[1] < 60,
         "the image should sample the red buffer, got {centre:?}"
+    );
+}
+
+#[test]
+fn a_buffer_still_feeds_the_image_pass_at_a_lower_scale() {
+    use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
+
+    let buffer = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) { o = vec4(1.0, 0.0, 0.0, 1.0); }",
+    )
+    .expect("the buffer compiles");
+    let image = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel0, F / iResolution.xy); }",
+    )
+    .expect("the image compiles");
+    let mut image_channels = empty_channels();
+    image_channels[0] = ChannelSpec::buffer(0);
+
+    let program = BackgroundShader::new(image)
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: buffer,
+                channels: empty_channels(),
+            }),
+            None,
+            None,
+            None,
+        ])
+        .with_pass_channels(image_channels, [None, None, None, None])
+        .with_image_scale(0.5);
+
+    let rendered = render_shader(program, "buffer-image-50.png");
+    let pixel = rendered.get_pixel(rendered.width() / 2, rendered.height() / 2);
+    assert!(
+        pixel.0[0] > 180 && pixel.0[1] < 80,
+        "the buffer should reach the scaled image pass: {pixel:?}"
     );
 }
 

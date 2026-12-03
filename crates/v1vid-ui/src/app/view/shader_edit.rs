@@ -216,7 +216,75 @@ impl App {
                     .size(self.px(typography::CAPTION))
                     .color(muted),
                 row(scale_buttons).spacing(4),
-                text("A–D 的渲染比例，Image 仍是窗口尺寸")
+                text("A–D 的渲染比例")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let mut image_buttons: Vec<Element<'_, Message>> = Vec::new();
+        for (value, label) in [(0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1.0, "100%")] {
+            let selected = (self.image_scale - value).abs() < 0.01;
+            image_buttons.push(
+                button(
+                    text(label)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
+                )
+                .on_press(Message::ShaderEdit(ShaderEditMessage::SetImageScale(value)))
+                .padding([3, 8])
+                .style(crate::glass::glass_selected(accent, muted, 5.0, selected))
+                .into(),
+            );
+        }
+        rows.push(
+            row![
+                text("Image 比例")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                row(image_buttons).spacing(4),
+                text("低于 100% 时离屏渲染再线性放大")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let auto_label = if self.auto_scale {
+            format!("开 · {:.0}%", self.stage_auto_scale * 100.0)
+        } else {
+            "关".to_string()
+        };
+        rows.push(
+            row![
+                text("自动 DRS")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                button(
+                    text(auto_label)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION)),
+                )
+                .on_press(Message::ShaderEdit(ShaderEditMessage::ToggleAutoScale))
+                .padding([3, 8])
+                .style(crate::glass::glass_selected(
+                    accent,
+                    muted,
+                    5.0,
+                    self.auto_scale,
+                )),
+                text("按帧时间在 25%–缓冲分辨率之间调整，只降不超")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)

@@ -346,9 +346,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     并保留 alpha 混合，所以 `o = previous * 0.96 + dot` 这类写法会累积出拖影。
   - 不自采样的 buffer 每帧以透明清空。采样一个排在后面的 buffer，读到的是它上一帧的内容。
   - 离屏 pass 默认按窗口的 **50%** 渲染（`ui.json.shader_scale`，工作台里可在 25/50/75/100% 之间切）。
-    buffer 的 `iResolution` 和 `iChannelResolution` 是 buffer 自己的尺寸，Image 仍是窗口尺寸并全分辨率
-    采样，所以缩小的只是 A–D 的片元数。2880×1620 的物理分辨率下，这一档对 raymarch 类 shader 是
-    最有效的优化；再往下会明显变糊。
+    buffer 的 `iResolution` 和 `iChannelResolution` 是 buffer 自己的尺寸。2880×1620 的物理分辨率下，
+    这一档对 raymarch 类 shader 是最有效的优化；再往下会明显变糊。
+  - **Image 比例**（`ui.json.image_scale`，默认 1.0，工作台 25/50/75/100%）：低于 100% 时 Image pass
+    先渲染到同格式的离屏纹理，再用一次线性采样的 blit 放大到窗口。离屏内容是预乘 alpha（Image pass 在
+    透明底上按 `SrcAlpha` 混合），所以 blit 用 `One / OneMinusSrcAlpha`，重叠后与直出路径同一个结果。
+    `iResolution` 报告的是离屏尺寸，按像素定义的模糊半径在放大后视觉上保持不变。
+  - **自动 DRS**（`ui.json.auto_scale`，默认关，工作台可开）：按重绘间隔（vsync 下即帧时间）调整缓冲比例，
+    高于 22 ms 降一档（×0.75，最低 25%），低于 10 ms 且已稳定 5 s 再升一档；永不超过用户选的
+    `shader_scale`。每次调整至少间隔 1.2 s，因为换比例会重建离屏纹理。一次「升了又被迫降」会把上限锁在
+    降回的那一档，避免每隔几秒来回抖。Image 比例不参与自动调整，避免清晰度漂移。
   - Image pass 以 `LoadOp::Load` 叠加在已有内容上，所以半透明的 shader 不会盖掉背景。
 - 实现：拼上 `#version 450`、uniform block 和 `main`，再用 naga 的 GLSL 前端解析、校验，
   最后输出 WGSL。`iChannel0` 通过宏映射到分离的 `texture2D` + `sampler`，因为 naga 不支持合并
@@ -664,7 +671,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-03）：core 199 通过 + 2 ignored；UI 189 通过；无头集成测试 21。
+当前（2026-12-03）：core 199 通过 + 2 ignored；UI 193 通过；无头集成测试 23。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -694,7 +701,7 @@ if state.view == View::Stage
 | 内建函数参数错误的提示 | 本轮 | UI 156 |
 | 3D 值噪声语料 | 本轮 | 31 / 31 语料 |
 | 语义渲染断言 + glslang oracle | 本轮 | 无头 20，oracle 29 一致 |
-| 场景错误定位到字段、通道下拉、pass/场景删除、`+`、Common、新建场景、叠加层下拉 | 本轮 | UI 189，无头 21 |
+| 场景错误定位到字段、通道下拉、pass/场景删除、`+`、Common、新建场景、叠加层下拉、Image 比例/自动 DRS | 本轮 | UI 193，无头 23 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 

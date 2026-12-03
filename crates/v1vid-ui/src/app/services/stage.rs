@@ -12,11 +12,75 @@ use crate::stage::scene_edit;
 
 impl App {
     pub(crate) fn stage_frame(&mut self) {
+        let now = Instant::now();
+        self.adapt_stage_scale(now);
         self.stage.advance(
-            Instant::now(),
+            now,
             self.display_position() as i64,
             self.player.status == PlaybackStatus::Playing,
         );
+    }
+
+    /// Auto DRS: lowers the buffer scale while frames run long and gives it
+    /// back when they run short. It only reads the redraw interval, which on a
+    /// vsync'd window is the frame time, and never raises the scale above the
+    /// value the user chose. Steps are coarse and at least 1.2 s apart, because
+    /// a step recreates the offscreen textures.
+    fn adapt_stage_scale(&mut self, now: Instant) {
+        if !self.auto_scale {
+            self.stage_auto_scale = self.shader_scale;
+            self.stage_last_frame = None;
+            self.stage_frame_ema = 0.0;
+            return;
+        }
+
+        let Some(last) = self.stage_last_frame.replace(now) else {
+            return;
+        };
+        let delta = now.duration_since(last).as_secs_f32() * 1000.0;
+        // A pause, a scene load or a seek leaves a gap that says nothing about
+        // the frame cost.
+        if delta > 1_000.0 {
+            self.stage_frame_ema = 0.0;
+            return;
+        }
+        self.stage_frame_ema = if self.stage_frame_ema == 0.0 {
+            delta
+        } else {
+            self.stage_frame_ema * 0.9 + delta * 0.1
+        };
+
+        let Some(changed) = self.stage_scale_changed else {
+            self.stage_scale_changed = Some(now);
+            return;
+        };
+        let elapsed = now.duration_since(changed);
+        let min = crate::app::prefs::MIN_SHADER_SCALE;
+        let ceiling = self.stage_scale_ceiling.min(self.shader_scale);
+
+        if self.stage_frame_ema > 22.0
+            && self.stage_auto_scale > min
+            && elapsed.as_millis() >= 1_200
+        {
+            let reduced = (self.stage_auto_scale * 0.75).max(min);
+            // A raise that did not hold says the level before it was already
+            // the limit; do not climb back to the failed value.
+            let after_raise = self
+                .stage_last_raise
+                .is_some_and(|raised| now.duration_since(raised).as_secs() < 3);
+            if after_raise {
+                self.stage_scale_ceiling = reduced;
+            }
+            self.stage_auto_scale = reduced;
+            self.stage_scale_changed = Some(now);
+        } else if self.stage_frame_ema < 10.0
+            && self.stage_auto_scale < ceiling
+            && elapsed.as_secs() >= 5
+        {
+            self.stage_auto_scale = (self.stage_auto_scale * 1.33).min(ceiling);
+            self.stage_last_raise = Some(now);
+            self.stage_scale_changed = Some(now);
+        }
     }
 
     /// Samples the output peak. Fast attack, slower release, so the orb
@@ -199,5 +263,62 @@ impl App {
         self.stage_scene = Some(path.clone());
         crate::app::prefs::save_stage_scene(Some(&path));
         self.refresh_stage_scenes();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn auto_scale_drops_when_frames_run_long() {
+        let mut app = App {
+            auto_scale: true,
+            shader_scale: 0.75,
+            stage_auto_scale: 0.75,
+            stage_scale_ceiling: 0.75,
+            ..App::default()
+        };
+
+        let now = Instant::now();
+        app.stage_last_frame = Some(now - Duration::from_millis(40));
+        app.stage_scale_changed = Some(now - Duration::from_secs(2));
+        app.adapt_stage_scale(now);
+
+        assert!(app.stage_auto_scale < 0.75, "{}", app.stage_auto_scale);
+    }
+
+    #[test]
+    fn a_failed_raise_lowers_the_ceiling() {
+        let mut app = App {
+            auto_scale: true,
+            shader_scale: 1.0,
+            stage_auto_scale: 0.5,
+            stage_scale_ceiling: 1.0,
+            ..App::default()
+        };
+
+        let now = Instant::now();
+        app.stage_last_raise = Some(now - Duration::from_secs(1));
+        app.stage_last_frame = Some(now - Duration::from_millis(40));
+        app.stage_scale_changed = Some(now - Duration::from_secs(2));
+        app.adapt_stage_scale(now);
+
+        assert_eq!(app.stage_scale_ceiling, app.stage_auto_scale);
+        assert!(app.stage_auto_scale < 0.5);
+    }
+
+    #[test]
+    fn turning_auto_off_restores_the_chosen_scale() {
+        let mut app = App {
+            shader_scale: 0.75,
+            stage_auto_scale: 0.25,
+            ..App::default()
+        };
+
+        app.adapt_stage_scale(Instant::now());
+
+        assert_eq!(app.stage_auto_scale, 0.75);
     }
 }

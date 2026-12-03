@@ -363,6 +363,26 @@ impl App {
             ShaderEditMessage::SetScale(scale) => {
                 self.shader_scale = scale.clamp(crate::app::prefs::MIN_SHADER_SCALE, 1.0);
                 crate::app::prefs::save_shader_scale(self.shader_scale);
+                // The automatic scale never exceeds the chosen ceiling.
+                self.stage_auto_scale = self.stage_auto_scale.min(self.shader_scale);
+                self.stage_scale_ceiling = self.shader_scale;
+                self.stage_last_raise = None;
+                return iced::Task::none();
+            }
+            ShaderEditMessage::SetImageScale(scale) => {
+                self.image_scale = scale.clamp(crate::app::prefs::MIN_IMAGE_SCALE, 1.0);
+                crate::app::prefs::save_image_scale(self.image_scale);
+                return iced::Task::none();
+            }
+            ShaderEditMessage::ToggleAutoScale => {
+                self.auto_scale = !self.auto_scale;
+                crate::app::prefs::save_auto_scale(self.auto_scale);
+                self.stage_auto_scale = self.shader_scale;
+                self.stage_scale_ceiling = self.shader_scale;
+                self.stage_last_raise = None;
+                self.stage_frame_ema = 0.0;
+                self.stage_last_frame = None;
+                self.stage_scale_changed = Some(std::time::Instant::now());
                 return iced::Task::none();
             }
             _ => {}
@@ -423,7 +443,9 @@ impl App {
             | ShaderEditMessage::DeletePass(_)
             | ShaderEditMessage::AddPass
             | ShaderEditMessage::Channel { .. }
-            | ShaderEditMessage::SetScale(_) => unreachable!(),
+            | ShaderEditMessage::SetScale(_)
+            | ShaderEditMessage::SetImageScale(_)
+            | ShaderEditMessage::ToggleAutoScale => unreachable!(),
         }
     }
 

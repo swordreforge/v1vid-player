@@ -298,6 +298,9 @@ struct ShaderSpec {
     /// sampled back at full size, so a heavy raymarch can run below native
     /// resolution without changing the image pass.
     buffer_scale: f32,
+    /// The image pass renders at this fraction and is upscaled with a linear
+    /// blit. 1.0 draws straight to the surface, as before.
+    image_scale: f32,
 }
 
 /// Reads and compiles a Shadertoy-style GLSL file.
@@ -868,6 +871,7 @@ impl BackgroundShader {
                 image,
                 buffers: [None, None, None, None],
                 buffer_scale: 1.0,
+                image_scale: 1.0,
             }),
             time: 0.0,
             level: 0.0,
@@ -920,6 +924,24 @@ impl BackgroundShader {
         }
     }
 
+    /// Sets how much of the window the image pass renders at. Below 1.0 the
+    /// pass renders offscreen at that size and is upscaled with a linear blit;
+    /// 1.0 keeps the direct path, so the default look is unchanged.
+    pub fn with_image_scale(self, scale: f32) -> Self {
+        let scale = scale.clamp(MIN_IMAGE_SCALE, 1.0);
+        if (self.spec.image_scale - scale).abs() < f32::EPSILON {
+            return self;
+        }
+
+        let mut spec = (*self.spec).clone();
+        spec.image_scale = scale;
+        spec.key = combine_key(&spec);
+        Self {
+            spec: Arc::new(spec),
+            ..self
+        }
+    }
+
     /// Sets the playback time and loudness handed to every pass.
     pub fn with_clock(mut self, time: f32, level: f32) -> Self {
         self.time = time;
@@ -947,7 +969,9 @@ impl BackgroundShader {
 }
 
 fn combine_key(spec: &ShaderSpec) -> u64 {
-    let mut key = spec.image.key ^ u64::from(spec.buffer_scale.to_bits()).rotate_left(7);
+    let mut key = spec.image.key
+        ^ u64::from(spec.buffer_scale.to_bits()).rotate_left(7)
+        ^ u64::from(spec.image_scale.to_bits()).rotate_left(29);
     for pass in spec.buffers.iter().flatten() {
         key = key.rotate_left(13) ^ pass.key;
     }
@@ -1004,13 +1028,23 @@ impl Primitive for BackgroundPrimitive {
         // session.
         pipeline.entries.retain(|key, _| *key == self.spec.key);
 
-        let entry = pipeline
-            .entries
+        let format = pipeline.format;
+        let BackgroundPipeline { entries, blit, .. } = pipeline;
+        let entry = entries
             .entry(self.spec.key)
-            .or_insert_with(|| Entry::new(device, pipeline.format, &self.spec));
+            .or_insert_with(|| Entry::new(device, format, &self.spec, blit));
 
-        if entry.size != size || entry.buffer_scale != self.spec.buffer_scale {
-            entry.resize(device, size, self.spec.buffer_scale);
+        let buffer_size = buffer_extent(size, self.spec.buffer_scale);
+        let image_size = image_extent(size, self.spec.image_scale);
+        if entry.size != size || entry.buffer_size != buffer_size || entry.image_size != image_size
+        {
+            entry.resize(
+                device,
+                size,
+                self.spec.buffer_scale,
+                self.spec.image_scale,
+                blit,
+            );
         }
 
         let mut globals = self.globals;
@@ -1099,14 +1133,33 @@ impl Primitive for BackgroundPrimitive {
             }
         }
 
+        // Below 1.0 the image pass draws into an offscreen texture and a linear
+        // blit puts it on the surface. The offscreen is cleared first, so the
+        // pass blends onto transparent and the blit's premultiplied blend lands
+        // the same pixels the direct path would have written.
+        let offscreen = entry.image_target.is_some();
+        let (image_view, image_x, image_y, image_w, image_h) = match &entry.image_target {
+            Some((_, view)) => (view, 0, 0, entry.image_size.0, entry.image_size.1),
+            None => (
+                target,
+                clip_bounds.x,
+                clip_bounds.y,
+                clip_bounds.width,
+                clip_bounds.height,
+            ),
+        };
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("v1vid stage shader image"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+                view: image_view,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: if offscreen {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1115,22 +1168,53 @@ impl Primitive for BackgroundPrimitive {
             occlusion_query_set: None,
         });
         render_pass.set_viewport(
-            clip_bounds.x as f32,
-            clip_bounds.y as f32,
-            clip_bounds.width as f32,
-            clip_bounds.height as f32,
+            image_x as f32,
+            image_y as f32,
+            image_w as f32,
+            image_h as f32,
             0.0,
             1.0,
         );
-        render_pass.set_scissor_rect(
-            clip_bounds.x,
-            clip_bounds.y,
-            clip_bounds.width,
-            clip_bounds.height,
-        );
+        render_pass.set_scissor_rect(image_x, image_y, image_w, image_h);
         render_pass.set_pipeline(&entry.image.pipeline);
         render_pass.set_bind_group(0, &entry.image.bind_group, &[]);
         render_pass.draw(0..3, 0..1);
+        drop(render_pass);
+
+        if let Some(bind) = &entry.image_bind {
+            let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("v1vid stage image upscale"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            blit_pass.set_viewport(
+                clip_bounds.x as f32,
+                clip_bounds.y as f32,
+                clip_bounds.width as f32,
+                clip_bounds.height as f32,
+                0.0,
+                1.0,
+            );
+            blit_pass.set_scissor_rect(
+                clip_bounds.x,
+                clip_bounds.y,
+                clip_bounds.width,
+                clip_bounds.height,
+            );
+            blit_pass.set_pipeline(&pipeline.blit.pipeline);
+            blit_pass.set_bind_group(0, bind, &[]);
+            blit_pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -1138,13 +1222,144 @@ impl Primitive for BackgroundPrimitive {
 pub struct BackgroundPipeline {
     format: wgpu::TextureFormat,
     entries: HashMap<u64, Entry>,
+    blit: Blit,
+}
+
+/// Upscales the offscreen image pass onto the surface with linear filtering.
+struct Blit {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+}
+
+const BLIT_WGSL: &str = r#"
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> VsOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    var uvs = array<vec2<f32>, 3>(
+        vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0),
+    );
+    var out: VsOut;
+    out.position = vec4<f32>(positions[index], 0.0, 1.0);
+    out.uv = uvs[index];
+    return out;
+}
+
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var source_sampler: sampler;
+
+@fragment
+fn fs(input: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(source, source_sampler, input.uv);
+}
+"#;
+
+impl Blit {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("v1vid stage blit bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("v1vid stage blit"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+        });
+        // The offscreen holds premultiplied colour: the image pass blends onto
+        // transparent with `SrcAlpha`, so compositing it with `One` lands the
+        // same pixels on the surface as the direct path.
+        let blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("v1vid stage blit pipeline"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("v1vid stage blit layout"),
+                    bind_group_layouts: &[&layout],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("v1vid stage blit sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+
+        Self {
+            layout,
+            pipeline,
+            sampler,
+        }
+    }
 }
 
 impl Pipeline for BackgroundPipeline {
-    fn new(_device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
             format,
             entries: HashMap::new(),
+            blit: Blit::new(device, format),
         }
     }
 }
@@ -1179,11 +1394,18 @@ struct BufferTarget {
 
 struct Entry {
     format: wgpu::TextureFormat,
-    /// Window size in physical pixels; the image pass draws at this size.
+    /// Window size in physical pixels.
     size: (u32, u32),
     /// Offscreen size after `buffer_scale`.
     buffer_size: (u32, u32),
     buffer_scale: f32,
+    /// Image pass size after `image_scale`; the window size at 1.0.
+    image_size: (u32, u32),
+    image_scale: f32,
+    /// Offscreen image target and its upscale bind group. `None` at 1.0, where
+    /// the pass draws straight to the surface.
+    image_target: Option<(wgpu::Texture, wgpu::TextureView)>,
+    image_bind: Option<wgpu::BindGroup>,
     buffers: [Option<PassRuntime>; 4],
     image: PassRuntime,
     targets: [Option<BufferTarget>; 4],
@@ -1209,8 +1431,25 @@ fn buffer_extent((width, height): (u32, u32), scale: f32) -> (u32, u32) {
     )
 }
 
+/// The smallest image scale the workbench offers.
+pub const MIN_IMAGE_SCALE: f32 = 0.25;
+
+/// Render size of the image pass for a window size and scale.
+fn image_extent((width, height): (u32, u32), scale: f32) -> (u32, u32) {
+    let scale = scale.clamp(MIN_IMAGE_SCALE, 1.0);
+    (
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    )
+}
+
 impl Entry {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, spec: &ShaderSpec) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        spec: &ShaderSpec,
+        blit: &Blit,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("v1vid stage shader bindings"),
             entries: &bind_group_entries(),
@@ -1233,6 +1472,10 @@ impl Entry {
             size: (0, 0),
             buffer_size: (0, 0),
             buffer_scale: spec.buffer_scale,
+            image_size: (0, 0),
+            image_scale: spec.image_scale,
+            image_target: None,
+            image_bind: None,
             buffers,
             image,
             targets: [None, None, None, None],
@@ -1241,24 +1484,35 @@ impl Entry {
             last_buffer_inputs: None,
             skip_buffers: false,
         };
-        entry.resize(device, (1, 1), spec.buffer_scale);
+        entry.resize(device, (1, 1), spec.buffer_scale, spec.image_scale, blit);
         entry
     }
 
     /// Recreates the offscreen textures; bind groups are rebuilt in
     /// `prepare_passes`.
-    fn resize(&mut self, device: &wgpu::Device, size: (u32, u32), scale: f32) {
+    fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        scale: f32,
+        image_scale: f32,
+        blit: &Blit,
+    ) {
         let buffer_size = buffer_extent(size, scale);
-        if self.size == size && self.buffer_size == buffer_size {
+        let image_size = image_extent(size, image_scale);
+        if self.size == size && self.buffer_size == buffer_size && self.image_size == image_size {
             // Two scales can round to the same extent; remember the new one
             // so `prepare` does not ask for this resize on every frame.
             self.buffer_scale = scale;
+            self.image_scale = image_scale;
             return;
         }
 
         self.size = size;
         self.buffer_size = buffer_size;
         self.buffer_scale = scale;
+        self.image_size = image_size;
+        self.image_scale = image_scale;
 
         for slot in 0..4 {
             if self.buffers[slot].is_none() {
@@ -1288,6 +1542,35 @@ impl Entry {
                 view,
                 scratch,
             });
+        }
+
+        if image_scale < 1.0 {
+            let texture = buffer_texture(
+                device,
+                self.format,
+                image_size,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("v1vid stage image upscale"),
+                layout: &blit.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                    },
+                ],
+            });
+            self.image_target = Some((texture, view));
+            self.image_bind = Some(bind);
+        } else {
+            self.image_target = None;
+            self.image_bind = None;
         }
 
         // Fresh textures are empty, so the chain has to run once more even if
@@ -1341,6 +1624,9 @@ impl Entry {
         }
 
         let mut image_globals = *globals;
+        if spec.image_scale < 1.0 {
+            image_globals.resolution = [self.image_size.0 as f32, self.image_size.1 as f32];
+        }
         self.image.prepare(
             device,
             queue,
@@ -1894,5 +2180,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     #[test]
     fn a_common_source_compiles_without_a_main() {
         assert!(compile_common("float twice(float x) { return 2.0 * x; }\n").is_ok());
+    }
+
+    #[test]
+    fn the_image_scale_sizes_the_offscreen_and_changes_the_key() {
+        let a = BackgroundShader::new("// wgsl".into());
+        let b = BackgroundShader::new("// wgsl".into()).with_image_scale(0.5);
+
+        assert_ne!(a.spec.key, b.spec.key);
+        assert_eq!(image_extent((100, 50), 1.0), (100, 50));
+        assert_eq!(image_extent((100, 50), 0.5), (50, 25));
+        // Below the floor it clamps rather than collapsing to invisible.
+        assert_eq!(image_extent((100, 50), 0.01), (25, 13));
+        assert_eq!(b.spec.image_scale, 0.5);
+        // The default path is untouched.
+        assert_eq!(a.spec.image_scale, 1.0);
     }
 }

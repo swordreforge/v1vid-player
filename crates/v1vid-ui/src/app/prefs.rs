@@ -271,6 +271,40 @@ pub(crate) fn save_shader_scale(scale: f32) {
     write_prefs(&prefs);
 }
 
+/// The image pass renders at this fraction of the window. 1.0 keeps the
+/// direct-to-surface path; below it the pass renders offscreen and is upscaled.
+pub(crate) const MIN_IMAGE_SCALE: f32 = 0.25;
+
+pub(crate) fn load_image_scale() -> f32 {
+    read_prefs()
+        .get("image_scale")
+        .and_then(Value::as_f64)
+        .map(|value| value as f32)
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(MIN_IMAGE_SCALE, 1.0))
+        .unwrap_or(1.0)
+}
+
+pub(crate) fn save_image_scale(scale: f32) {
+    let mut prefs = read_prefs();
+    prefs["image_scale"] = json!(scale.clamp(MIN_IMAGE_SCALE, 1.0));
+    write_prefs(&prefs);
+}
+
+/// Whether the buffer scale follows the measured frame time.
+pub(crate) fn load_auto_scale() -> bool {
+    read_prefs()
+        .get("auto_scale")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(crate) fn save_auto_scale(on: bool) {
+    let mut prefs = read_prefs();
+    prefs["auto_scale"] = json!(on);
+    write_prefs(&prefs);
+}
+
 /// Cover of the last track whose artwork was prepared.
 ///
 /// Kept beside the idle palette so a window with nothing playing still has a

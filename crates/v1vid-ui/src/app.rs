@@ -229,6 +229,14 @@ impl Default for App {
             stage_shader_issues: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
+            image_scale: prefs::load_image_scale(),
+            auto_scale: prefs::load_auto_scale(),
+            stage_auto_scale: prefs::load_shader_scale(),
+            stage_frame_ema: 0.0,
+            stage_last_frame: None,
+            stage_scale_changed: None,
+            stage_scale_ceiling: prefs::load_shader_scale(),
+            stage_last_raise: None,
             loudness: 0.0,
             default_view: load_default_view(),
             natural_scroll: load_natural_scroll(),
@@ -345,6 +353,20 @@ pub struct App {
     shader_edit: Option<ShaderEditor>,
     /// Fraction of the window the offscreen shader passes render at.
     shader_scale: f32,
+    /// Fraction of the window the image pass renders at.
+    image_scale: f32,
+    /// Whether `shader_scale` is automatically lowered to hold the frame time.
+    auto_scale: bool,
+    /// Buffer scale currently in use when `auto_scale` is on.
+    stage_auto_scale: f32,
+    /// Smoothed frame interval in milliseconds.
+    stage_frame_ema: f32,
+    stage_last_frame: Option<std::time::Instant>,
+    stage_scale_changed: Option<std::time::Instant>,
+    /// Highest scale a raise may try. A raise that is followed by a reduction
+    /// lowers this, so DRS does not oscillate every few seconds.
+    stage_scale_ceiling: f32,
+    stage_last_raise: Option<std::time::Instant>,
     /// Smoothed output peak, 0..1, for the stage's effect elements.
     loudness: f32,
     /// Cold-start page chosen on the settings page; `None` follows the last one.

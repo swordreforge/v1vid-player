@@ -208,8 +208,11 @@ The workspace has three crates:
   view is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
   `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); `ui.json` holds
-  `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5) and `last_cover`
-  (artwork fallback). Caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
+  `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5), `image_scale`
+  (image pass ratio, default 1.0; below it the pass renders offscreen and a linear
+  premultiplied blit upscales it), `auto_scale` (auto DRS, default off; lowers
+  `shader_scale` on long frames, never above it) and `last_cover` (artwork fallback).
+  Caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
 - **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most
   once per playlist, missing files keep their stored path, and `我的喜欢` is seeded once.
 

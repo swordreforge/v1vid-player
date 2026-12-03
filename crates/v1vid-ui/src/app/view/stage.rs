@@ -110,10 +110,18 @@ impl App {
                     }
                 }
 
+                // Auto DRS only lowers the buffer scale; the image pass has
+                // its own fixed ratio so its softness does not drift.
+                let buffer_scale = if self.auto_scale {
+                    self.stage_auto_scale
+                } else {
+                    self.shader_scale
+                };
                 let program = program
                     .clone()
                     .with_pass_channels(image_channels, buffer_channels)
-                    .with_buffer_scale(self.shader_scale)
+                    .with_buffer_scale(buffer_scale)
+                    .with_image_scale(self.image_scale)
                     .with_clock(self.stage.clock(), self.loudness);
                 layers.push(
                     iced::widget::shader::Shader::new(program)

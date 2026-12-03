@@ -95,6 +95,10 @@ pub enum ShaderEditMessage {
     Revert,
     /// Buffer resolution as a fraction of the window.
     SetScale(f32),
+    /// Image pass resolution as a fraction of the window.
+    SetImageScale(f32),
+    /// Whether the buffer scale follows the frame time.
+    ToggleAutoScale,
     /// Delete a buffer pass, from the tab's `×` or the action row. The first
     /// press arms, the second deletes the pass and its file when nothing else
     /// uses it.
