@@ -22,9 +22,14 @@ const MAX_ZOOM: f32 = 4.0;
 const DEFAULT_ZOOM: f32 = 1.0;
 const DEFAULT_LINE_ADVANCE: f32 = 120.0;
 const MAX_ANCHOR_OFFSET: f32 = 4_000.0;
+/// The only schema version this build understands. A missing field means 1.
+const SCENE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Scene {
+    /// Schema version. Missing in older files, where it reads as 1; a newer
+    /// version is rejected instead of loaded with fields silently missing.
+    pub version: u32,
     pub background: Background,
     /// Pixels the camera advances per line; `camera_dy = -line × this`.
     pub line_advance: f32,
@@ -42,6 +47,7 @@ pub struct Scene {
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SceneFile {
+    version: u32,
     background: Background,
     line_advance: f32,
     background_parallax: Option<f32>,
@@ -52,6 +58,7 @@ impl Default for SceneFile {
     fn default() -> Self {
         let scene = Scene::default();
         Self {
+            version: scene.version,
             background: scene.background,
             line_advance: scene.line_advance,
             background_parallax: None,
@@ -63,12 +70,19 @@ impl Default for SceneFile {
 impl<'de> Deserialize<'de> for Scene {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let file = SceneFile::deserialize(deserializer)?;
+        if file.version != SCENE_VERSION {
+            return Err(<D::Error as serde::de::Error>::custom(format!(
+                "unsupported scene version {} (this build reads {SCENE_VERSION})",
+                file.version
+            )));
+        }
         let background_parallax = file.background_parallax.unwrap_or_else(|| {
             file.layers
                 .first()
                 .map_or(default_background_parallax(), |layer| layer.parallax)
         });
         Ok(Self {
+            version: file.version,
             background: file.background,
             line_advance: file.line_advance,
             background_parallax,
@@ -80,6 +94,7 @@ impl<'de> Deserialize<'de> for Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            version: SCENE_VERSION,
             background: Background::default(),
             line_advance: DEFAULT_LINE_ADVANCE,
             background_parallax: default_background_parallax(),
@@ -145,6 +160,13 @@ impl Scene {
     /// element cannot draw is already rejected by serde; `exit` is accepted
     /// but not drawn, so the scene check reports it instead.
     pub fn validate(&self) -> Result<(), String> {
+        if self.version != SCENE_VERSION {
+            return Err(format!(
+                "unsupported scene version {} (this build reads {SCENE_VERSION})",
+                self.version
+            ));
+        }
+
         if let Background::Shader {
             source,
             channels,
@@ -1055,6 +1077,15 @@ mod tests {
         let parsed: Scene = serde_json::from_str("{}").unwrap();
 
         assert_eq!(parsed, Scene::default());
+        assert_eq!(parsed.version, SCENE_VERSION);
+    }
+
+    #[test]
+    fn a_future_version_is_rejected_with_a_clear_message() {
+        let error = serde_json::from_str::<Scene>(r#"{"version":2}"#).unwrap_err();
+
+        assert!(error.to_string().contains("version 2"), "{error}");
+        assert!(error.to_string().contains("reads 1"), "{error}");
     }
 
     #[test]

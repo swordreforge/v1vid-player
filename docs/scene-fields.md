@@ -23,10 +23,11 @@
 
 | 字段 | 类型 | 默认 | 范围 / 说明 | 生效 |
 |---|---|---|---|---|
+| `version` | `u32` | `1` | 目前只支持 1；缺字段按 1，读到更高版本直接拒绝 | — |
 | `background` | `Background` | `{ "kind": "frost", "dim": 0.45 }` | 见第 2 节 | 是 |
 | `line_advance` | `f32` | `120` | 钳 `0..=400`；每行推进的像素，相机位移 = 行号 × 该值 | 是 |
 | `background_parallax` | `f32` | `0.15` | 钳 `-2..=2`；背景层跟随相机的比例。旧文件没有该字段时取 `layers[0].parallax`，再没有层则 0.15 | 是 |
-| `layers` | `Vec<Layer>` | 4 层，见下 | 从下到上；层数没有硬上限，但每层一个 canvas | 是 |
+| `layers` | `Vec<Layer>` | 4 层，见下 | 从下到上；层数没有硬上限，超过 4 层时「校验场景」警告 | 是 |
 
 默认 `layers`：
 
@@ -153,6 +154,10 @@ Shader 通道 `ShaderChannel`：
 
 `ColorSpec`：`accent` / `text`（默认）/ `muted` / `{ "rgba": [r, g, b, a] }`。
 
+**颜色的两种写法。** `ColorSpec` 用于元素、字体和 token 样式，可以写命名色或 `{"rgba": [...]}`；
+`Background::Color` 的 `rgba` 是裸数组 `[r, g, b, a]`，没有调色板语义，不能写 `"accent"`。
+两者都是 0–1 的 f32，加载/写回时按通道钳制。
+
 `TokenLayout`：
 
 | 字段 | 类型 | 默认 | 范围 | 说明 |
@@ -193,7 +198,7 @@ Shader 通道 `ShaderChannel`：
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `bind` | `TextBind` | `line` | `line` 或 `{ "token": { "index": N } }` |
+| `bind` | `TextBind` | `line` | `line` 或 `{ "token": { "index": N } }`；当前行没有该索引时不绘制，面板会提示 |
 | `anchor` | `Anchor` | 居中 | 位置 |
 | `font` | `FontSpec` | 34 / 500 / text | 字号、字重、颜色 |
 | `enter` | `Motion` | `none` | 当前行进入 |
@@ -284,6 +289,7 @@ Shader 通道 `ShaderChannel`：
 
 - `background_parallax`（2026-12-03）：旧文件没有该字段时取 `layers[0].parallax`；第一次类型化写回
   会把该值物化为显式字段。新文件始终写 `background_parallax`。
+- `version`（2026-12-03）：缺字段按 1；类型化写回写入 `"version": 1`；读到 2 及以上直接拒绝。
 - `Bind` → `TextBind` / `TokensBind`（2026-12-03）：`tokens` 只能是 `line_tokens`，`text` 只能是
   `line` / `token`；旧文件里的其他绑定现在在反序列化时报错。
 - 场景写回自 2026-12-03 起走类型化 `Scene`：第一次编辑会把紧凑手写文件展开为完整字段。

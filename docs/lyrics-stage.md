@@ -126,7 +126,7 @@ LineTimeline { start_ms, end_ms, tokens: Vec<LyricToken> }
 字段、默认值、钳制范围和生效状态的完整清单见 `docs/scene-fields.md`；本节只保留结构。
 
 ```text
-Scene   = background + line_advance + background_parallax + layers
+Scene   = version + background + line_advance + background_parallax + layers
 Layer   = parallax + elements
 Element = text | tokens | image | effect
 Motion  = none | spring | tween
@@ -144,6 +144,7 @@ Bind    = TextBind(line | token) 或 TokensBind(line_tokens)
 
 ```json
 {
+  "version": 1,
   "background": { "kind": "frost", "dim": 0.45 },
   "line_advance": 120.0,
   "background_parallax": 0.15,
@@ -181,7 +182,7 @@ Bind    = TextBind(line | token) 或 TokensBind(line_tokens)
   不是层间混合。
 - 所有字段都有 serde 默认值；未知字段报错；数值越界由 `sanitize` 钳制。
 - `validate` 拒绝渲染器根本无法兑现的组合：空图片 `source`、空 shader `source`、通道同时写
-  `source` 和 `builtin`、引用未定义的 buffer。
+  `source` 和 `builtin`、引用未定义的 buffer；高于当前 `version` 的场记也直接拒绝。
 - `exit` 加载接受但不绘制；图片文件缺失不阻止加载，元素跳过绘制。两者都由「校验场景」报告。
 - 每层/每个元素各自一个 canvas；默认场景 4 层，层数没有硬上限。
 - 字段的默认值、范围、生效状态和界面覆盖范围见 `docs/scene-fields.md`。

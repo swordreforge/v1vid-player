@@ -256,6 +256,18 @@ pub fn scene_file_issues(
 ) -> Vec<StageIssue> {
     let mut issues = Vec::new();
 
+    if scene.layers.len() > 4 {
+        issues.push(StageIssue {
+            level: StageIssueLevel::Warning,
+            label: "scene".into(),
+            path: scene_path.to_path_buf(),
+            message: format!(
+                "场景有 {} 层；每层/每个元素都是独立 canvas，建议不超过 4 层",
+                scene.layers.len()
+            ),
+        });
+    }
+
     for (layer_index, layer) in scene.layers.iter().enumerate() {
         let label = format!("layer {layer_index}");
         for element in &layer.elements {
@@ -990,6 +1002,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         directory
+    }
+
+    #[test]
+    fn a_scene_with_many_layers_is_warned_about() {
+        let mut scene = Scene::default();
+        scene.layers = vec![scene.layers[0].clone(); 5];
+
+        let issues = scene_file_issues(&scene, Path::new("scene.json"), None);
+
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.level == StageIssueLevel::Warning
+                    && issue.message.contains("5 层")),
+            "{issues:?}"
+        );
     }
 
     #[test]

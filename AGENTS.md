@@ -160,12 +160,13 @@ The workspace has three crates:
   Key constraints: layers are bottom-to-top and the backdrop is separate
   (`background_parallax`; an old file without it falls back to `layers[0].parallax`);
   `text`/`tokens` use `TextBind`/`TokensBind`, so an illegal binding fails at load; `exit`
-  is accepted but not drawn and the scene check warns. `stage/shader.rs` converts Shadertoy
-  GLSL to WGSL with the `glsl_fix` AST pass and a naga compat prelude, supports iChannel0–3
-  and four feedback-capable buffers, and renders offscreen passes at `shader_scale` /
-  `image_scale` with optional auto DRS. The scene panel edits through typed `scene_edit`
-  (load, change, sanitize, validate, rewrite), keeps a 32-step undo, refuses edits/undo when
-  the file changed underneath, and checks missing images, `exit` and shaders. The workbench
+  is accepted but not drawn and the scene check warns; `version` rejects newer schemas.
+  `stage/shader.rs` converts Shadertoy GLSL to WGSL with the `glsl_fix` AST pass and a naga
+  compat prelude, supports iChannel0–3 and four feedback-capable buffers, and renders
+  offscreen passes at `shader_scale` / `image_scale` with optional auto DRS. The scene panel
+  edits through typed `scene_edit` (load, change, sanitize, validate, rewrite), keeps a
+  32-step undo, refuses edits/undo when the file changed underneath, and checks missing
+  images, `exit` and shaders. The workbench
   (`app/shader_edit.rs`, `app/view/shader_edit.rs`) edits one GLSL file per pass, compiles
   before writing and reloads the scene. `stage` is a leaf below `App`, shared with the
   `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.

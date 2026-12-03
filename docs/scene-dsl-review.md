@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D4、D6、D7、D10、D14、D15、D16、D17、D18、D19、D20、D21、D24，D3、D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D3、D4、D5、D6、D7、D8、D9、D10、D14、D15、D16、D17、D18、D19、D20、D21、D24，D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -43,8 +43,8 @@
 - 位置：`stage/render.rs:521`。
 - 现象：`line.tokens.get(*index)` 越界时返回 `None`，文字直接不绘制，没有任何错误。
 - 建议：加载时无法知道行内 token 数，因此应在渲染时记录一次警告，或在面板中提示"该元素没有可显示的内容"。
-- 状态：**部分修复**。「校验场景」用当前歌词每行的最大 token 数判断，索引超过上限时给出警告；
-  只对部分行越界（换一首歌或换一行）的情况仍是运行时静默。
+- 状态：**已修复**。「校验场景」用当前歌词每行的最大 token 数判断；元素下方的只读说明还会对照
+  当前行，索引越界时显示「当前行只有 N 个 token，索引 M 不绘制」并用警示色。
 
 ### D4 图片缺失只写 stderr　〔中〕
 
@@ -59,6 +59,8 @@
 - 位置：`Scene::validate()`。
 - 现象：`lyrics-stage.md` 写"层数控制在 4 以内"，代码中没有任何检查。
 - 建议：要么校验，要么把它改写成"建议"，并说明超过后的开销。
+- 状态：**已修复**。不设硬上限；「校验场景」在层数超过 4 时给警告，文档也说明每层/元素都是独立
+  canvas。
 
 ### D6 背景视差藏在 `layers[0]` 里　〔高〕
 
@@ -94,11 +96,15 @@
 - 位置：`ColorSpec`（约 693 行）与 `Background::Color`。
 - 现象：`ColorSpec` 用字符串（`"accent"`）表示命名色，用 `{"rgba":[...]}` 表示自定义色；`Background::Color` 直接是 `rgba` 数组字段。
 - 建议：统一为一种写法，或至少在文档中并列给出两种的规则。
+- 状态：**已修复（文档）**。`docs/scene-fields.md` 明确 `ColorSpec`（命名色或 RGB​A）与
+  `Background::Color` 的裸 `rgba` 是两种语义，后者不能写 `"accent"`。
 
 ### D9 没有 schema 版本号　〔低〕
 
 - 现象：目前依赖 serde 默认值兼容旧文件。但 `deny_unknown_fields` 下，任何字段重命名都会让旧文件直接加载失败。
 - 建议：加一个可选的 `"version": 1`（缺省视为 1），为将来的迁移留出入口。
+- 状态：**已修复**。`Scene.version` 缺省 1，类型化写回写入 1；读到 2 及以上直接拒绝并给出
+  「unsupported scene version」；字段参考和示例已同步。
 
 ## 二、编辑路径
 
@@ -249,11 +255,14 @@
 |---|---|---|
 | D1 `Bind` 过宽 | 已修复 | 拆成 `TextBind` / `TokensBind`，删除未实现变体 |
 | D2 `exit` 不绘制 | 已修复（警告） | 场景检查对非 `none` 的 `exit` 给出警告 |
-| D3 token 索引越界 | 部分修复 | 按当前歌词的最大 token 数警告；逐行越界仍是运行时条件 |
+| D3 token 越界 | 已修复 | 校验场景按歌词上限警告，面板按当前行提示 |
 | D4 图片缺失静默 | 已修复 | 场景检查报告缺失、无法解码、零尺寸的图片 |
+| D5 层数无上限 | 已修复 | 不设硬上限；超过 4 层时校验场景警告 |
 | D6 背景视差耦合 | 已修复 | 顶层 `background_parallax`，旧文件回退到 `layers[0].parallax` |
 | D7 默认值重复 | 已修复 | 默认值集中到常量/`Default`，`sanitize` 回退引用同一来源 |
 | D10 两套写入方式 | 已修复 | `scene_edit` 统一为 `Scene` 加载、修改、校验后整体写回 |
+| D8 颜色两种写法 | 已修复（文档） | 字段参考明确 ColorSpec 与 Background::Color 的语义 |
+| D9 无 schema 版本 | 已修复 | `version` 缺省 1，未来版本拒绝 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
 | D13 无撤销/冲突 | 部分修复 | 32 步面板撤销；编辑前比对加载文本，撤销前比对编辑后文本；工作台编辑清空历史 |
 | D14 文档矛盾 | 已修复 | 0/1/6/7/11/12/14/15 节按当前实现重写，字段细节移出 |
@@ -270,7 +279,8 @@
 
 实现位置：
 
-- `stage/scene.rs`：`TextBind` / `TokensBind` 取代 `Bind`；`SceneFile` 手写反序列化，在缺少
+- `stage/scene.rs`：`version` 字段（缺省 1，未来版本拒绝）；`TextBind` / `TokensBind` 取代
+  `Bind`；`SceneFile` 手写反序列化，在缺少
   `background_parallax` 时回退到 `layers[0].parallax`；`sanitize` 钳制背景视差；默认值收敛到常量与
   `Default`，`sanitize` 不再重复字面量；`ShaderBuffers::slot_mut` 与 `ShaderBuffer::pass_mut`
   供类型化编辑使用。
@@ -302,12 +312,13 @@
 - 测试：`stage/mod.rs` 新增坏文件、缺失图片 + 无效动画 + 越界索引、干净场景、token 上限四个用例；
   `stage/scene.rs` 新增绑定拒绝、背景视差迁移/优先级/钳制五个用例；`stage/scene_edit.rs` 新增背景
   视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例，视差下拉语义一个，背景参数写回一个；
-  `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式
-  六个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值写回/钳制、
-  元素/层新增两个用例；`app/services/stage.rs` 新增撤销/外部修改保护一个用例；最短十进制由类型化
-  写回覆盖；无头测试跟随类型改名。
+  `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式、
+  当前行 token 越界七个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值
+  写回/钳制、元素/层新增两个用例；`stage/mod.rs` 新增层数警告一个用例；`stage/scene.rs` 新增版本拒绝
+  一个用例；`app/services/stage.rs` 新增撤销/外部修改保护一个用例；最短十进制由类型化写回覆盖；
+  无头测试跟随类型改名。
 
-验证：UI 218 通过（相对首次修复前的 193，新增 27 个、替换 2 个），无头 23 通过，core 201，
+验证：UI 221 通过（相对首次修复前的 193，新增 30 个、替换 2 个），无头 23 通过，core 201，
 `cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。文档改动不改变测试；字段参考与
 `scene.rs` 的默认值/范围已人工核对。没有重新构建 release 二进制，也没有实机点击面板。
 

@@ -15,7 +15,7 @@ use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
-    Motion, Scene, ShaderChannel, Vertical,
+    Motion, Scene, ShaderChannel, TextBind, Vertical,
 };
 use crate::stage::scene_edit::{self, ElementEdit, ElementKind, OffsetAxis, Parallax, StageNumber};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
@@ -327,6 +327,7 @@ impl App {
         layer: usize,
         index: usize,
         element: &SceneElement,
+        line_tokens: Option<usize>,
     ) -> Element<'_, Message> {
         let accent = self.accent();
         let muted = self.muted();
@@ -445,7 +446,7 @@ impl App {
 
         let mut body: Vec<Element<'_, Message>> =
             vec![row(top).spacing(4).align_y(Alignment::Center).into()];
-        for (line, warning) in detail_lines(element) {
+        for (line, warning) in detail_lines(element, line_tokens) {
             body.push(
                 text(line)
                     .font(typography::ui_font())
@@ -956,6 +957,11 @@ impl App {
                     .into(),
             );
 
+            let line_tokens = self
+                .stage
+                .cursor()
+                .and_then(|cursor| self.stage.line(cursor.line_index))
+                .map(|line| line.tokens.len());
             for (layer_index, layer) in scene.layers.iter().enumerate() {
                 let options = scene_edit::parallax_options(layer.parallax);
                 let position = if layer_index == 0 {
@@ -1011,7 +1017,12 @@ impl App {
                 );
 
                 for (element_index, element) in layer.elements.iter().enumerate() {
-                    overlay_rows.push(self.overlay_row(layer_index, element_index, element));
+                    overlay_rows.push(self.overlay_row(
+                        layer_index,
+                        element_index,
+                        element,
+                        line_tokens,
+                    ));
                 }
 
                 let mut add_row: Vec<Element<'_, Message>> = vec![
@@ -1297,8 +1308,8 @@ impl App {
 /// A read-only caption line under an element row. The picker cannot edit these
 /// values, but hiding them made the scene file the only place to discover
 /// font, spacing, opacity and motion settings.
-fn detail_lines(element: &SceneElement) -> Vec<(String, bool)> {
-    match element {
+fn detail_lines(element: &SceneElement, line_tokens: Option<usize>) -> Vec<(String, bool)> {
+    let mut lines = match element {
         SceneElement::Text(text) => {
             let dead_exit = !matches!(text.exit, Motion::None);
             vec![
@@ -1354,7 +1365,19 @@ fn detail_lines(element: &SceneElement) -> Vec<(String, bool)> {
                 false,
             ),
         ],
+    };
+
+    if let SceneElement::Text(text) = element
+        && let TextBind::Token { index } = text.bind
+        && let Some(count) = line_tokens
+        && index >= count
+    {
+        lines.push((
+            format!("当前行只有 {count} 个 token，索引 {index} 不绘制"),
+            true,
+        ));
     }
+    lines
 }
 
 /// The scene file's motion settings, short enough for a caption. Spring
@@ -1421,7 +1444,7 @@ mod tests {
             ..TextElement::default()
         });
 
-        let lines = detail_lines(&element);
+        let lines = detail_lines(&element, None);
 
         assert!(
             lines
@@ -1435,7 +1458,7 @@ mod tests {
     fn a_tokens_element_shows_style_and_motion() {
         let element = SceneElement::Tokens(TokensElement::default());
 
-        let lines = detail_lines(&element);
+        let lines = detail_lines(&element, None);
 
         assert!(
             lines.iter().any(|(line, _)| line.contains("间距")),
@@ -1454,7 +1477,7 @@ mod tests {
             ..ImageElement::default()
         });
 
-        let lines = detail_lines(&element);
+        let lines = detail_lines(&element, None);
 
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].0.contains("不透明度"), "{lines:?}");
@@ -1465,6 +1488,29 @@ mod tests {
         assert_eq!(format_number(120.0), "120");
         assert_eq!(format_number(-30.0), "-30");
         assert_eq!(format_number(0.18), "0.18");
+    }
+
+    #[test]
+    fn a_token_index_past_the_current_line_is_flagged() {
+        let element = SceneElement::Text(TextElement {
+            bind: TextBind::Token { index: 3 },
+            ..TextElement::default()
+        });
+
+        let lines = detail_lines(&element, Some(2));
+
+        assert!(
+            lines
+                .iter()
+                .any(|(line, warning)| *warning && line.contains("当前行只有 2 个 token")),
+            "{lines:?}"
+        );
+        assert!(
+            detail_lines(&element, Some(5))
+                .iter()
+                .all(|(_, warning)| !*warning),
+            "a valid index is not a warning"
+        );
     }
 
     #[test]
