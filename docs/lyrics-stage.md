@@ -715,8 +715,14 @@ widget 模拟，不需要 Wayland、X11 或合成器：
 - 断言保持粗粒度：两个位置生成的像素必须不同，且进入歌词后强调色像素显著增加。
   不做逐像素黄金图——canvas 文字不在 widget 树里，字体 shaping 也随机器变化。
 
+- 兼容性语料额外做一层 WGSL 回读：`compile` 的结果交给 naga 的 WGSL 前端再解析、校验。
+  GLSL 前端可能输出「IR 合法、文本非法」的 WGSL（`out` 参数取分量地址就真实发生过一次），
+  这一层不需要 GPU，普通的 `cargo test` 就能拦住。
+- 4 个 shader 测试走真实的 wgpu 管线渲染并读回像素，覆盖通道绑定、buffer 反馈、Image 合成和
+  `textureLod` 经 sampler 参数。
+
 覆盖不到的部分：整窗布局（tab 是否挤掉状态文字）、exwlshell 的 layer surface、
-真实帧率。这些用 `scripts/stage-shot.sh` 补：
+真实帧率、shader 的视觉正确性（只验证「非全黑」，不做逐像素对照）。这些用 `scripts/stage-shot.sh` 补：
 
 ```bash
 scripts/stage-shot.sh                 # 私有 sway headless，2/5/9 秒各截一张
