@@ -3,9 +3,27 @@
 //! Each file starts with `// expect: pass` or `// expect: fail`, so naga's
 //! limits are documented next to the shader that hits them. A shader that
 //! changes outcome fails the test instead of silently drifting.
+//!
+//! A shader that compiles is also fed back through naga's WGSL front-end: the
+//! GLSL front-end can produce IR that validates but prints as WGSL wgpu
+//! rejects, and that has happened with an `out` parameter whose component was
+//! addressed.
 
 use std::fs;
 use std::path::Path;
+
+use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+/// The last stage wgpu performs: the WGSL text has to parse and validate on
+/// its own. Naga's GLSL front-end can emit invalid WGSL without noticing.
+fn check_wgsl(wgsl: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.to_string())?;
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .map_err(|error| error.to_string())?;
+
+    Ok(())
+}
 
 #[test]
 fn the_shadertoy_corpus_matches_its_expectations() {
@@ -38,13 +56,18 @@ fn the_shadertoy_corpus_matches_its_expectations() {
             .to_string_lossy()
             .into_owned();
 
-        match (&result, expected_pass) {
-            (Ok(_), true) => passing += 1,
-            (Err(_), false) => failing += 1,
-            (Ok(_), false) => {
+        let wgsl_error = result.as_ref().ok().and_then(|wgsl| check_wgsl(wgsl).err());
+
+        match (&result, expected_pass, &wgsl_error) {
+            (Ok(_), true, None) => passing += 1,
+            (Err(_), false, _) => failing += 1,
+            (Ok(_), true, Some(error)) => {
+                mismatches.push(format!("{name}: generated WGSL is not valid: {error}"))
+            }
+            (Ok(_), false, _) => {
                 mismatches.push(format!("{name}: expected fail, but it compiles now"))
             }
-            (Err(error), true) => {
+            (Err(error), true, _) => {
                 let first = error.lines().next().unwrap_or_default();
                 mismatches.push(format!("{name}: expected pass, but {first}"))
             }
