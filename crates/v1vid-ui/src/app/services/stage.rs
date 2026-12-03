@@ -129,6 +129,7 @@ impl App {
         };
 
         self.stage.set_scene(scene);
+        self.reconcile_shader_edit();
         match crate::stage::compile_background(self.stage.scene()) {
             Ok(shader) => {
                 self.shader = shader;

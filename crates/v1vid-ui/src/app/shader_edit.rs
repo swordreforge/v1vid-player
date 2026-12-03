@@ -154,23 +154,41 @@ impl ShaderEditor {
         self.armed_delete = false;
     }
 
-    /// Drops the tab of a pass that was deleted from the scene. The other
-    /// drafts keep their edits; if the removed tab was active, the image takes
-    /// over.
-    pub(crate) fn remove_pass(&mut self, pass: ShaderPass) {
-        self.drafts.retain(|draft| draft.pass != pass);
-        self.armed_delete = false;
-        if self.pass != pass {
-            return;
-        }
-
-        let Some(first) = self.drafts.first() else {
-            return;
+    /// Brings the tabs in line with a scene that was just loaded. A pass whose
+    /// file is unchanged keeps its draft, so unsaved edits survive a reload; a
+    /// new or moved pass is read from disk and a removed one is dropped. Returns
+    /// `false` when the scene has no shader any more, so the workbench closes.
+    pub(crate) fn reconcile(&mut self, scene: &Scene) -> bool {
+        let Some(fresh) = Self::new(scene) else {
+            return false;
         };
-        self.pass = first.pass;
-        self.content = text_editor::Content::with_text(&first.text);
-        self.cursor = (1, 1);
-        self.status = EditStatus::Idle;
+
+        self.sync();
+        let mut kept = std::mem::take(&mut self.drafts);
+        self.drafts = fresh
+            .drafts
+            .into_iter()
+            .map(|draft| {
+                match kept
+                    .iter()
+                    .position(|old| old.pass == draft.pass && old.path == draft.path)
+                {
+                    Some(index) => kept.swap_remove(index),
+                    None => draft,
+                }
+            })
+            .collect();
+
+        if !self.drafts.iter().any(|draft| draft.pass == self.pass)
+            && let Some(first) = self.drafts.first()
+        {
+            self.pass = first.pass;
+            self.content = text_editor::Content::with_text(&first.text);
+            self.cursor = (1, 1);
+            self.status = EditStatus::Idle;
+            self.armed_delete = false;
+        }
+        true
     }
 
     pub(crate) fn revert(&mut self) {
@@ -385,8 +403,18 @@ impl App {
 
         self.apply_stage_scene(&scene_path);
         if let Some(editor) = self.shader_edit.as_mut() {
-            editor.remove_pass(ShaderPass::Buffer(slot));
             editor.status = EditStatus::Notice(notice);
+        }
+    }
+
+    /// Keeps an open workbench in step with the scene that was just loaded,
+    /// and closes it when the scene no longer has a shader.
+    pub(crate) fn reconcile_shader_edit(&mut self) {
+        let Some(editor) = self.shader_edit.as_mut() else {
+            return;
+        };
+        if !editor.reconcile(self.stage.scene()) {
+            self.shader_edit = None;
         }
     }
 
@@ -591,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_pass_keeps_the_other_drafts() {
+    fn a_reload_drops_a_removed_pass_and_keeps_the_others() {
         let directory = temp_scene_dir("remove-pass");
         let image = directory.join("image.glsl");
         let buffer_a = directory.join("a.glsl");
@@ -618,12 +646,43 @@ mod tests {
 
         let mut editor = ShaderEditor::new(&scene).expect("the scene has shader background");
         editor.select(ShaderPass::Buffer(0));
-        editor.remove_pass(ShaderPass::Buffer(0));
+
+        let mut without_a = scene.clone();
+        if let Background::Shader { buffers, .. } = &mut without_a.background {
+            buffers.a = None;
+        }
+        assert!(editor.reconcile(&without_a));
 
         // The removed tab was active, so the image takes over; C keeps its tab.
         assert_eq!(editor.pass, ShaderPass::Image);
         let passes: Vec<ShaderPass> = editor.drafts().iter().map(|draft| draft.pass).collect();
         assert_eq!(passes, [ShaderPass::Image, ShaderPass::Buffer(2)]);
+
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn unsaved_edits_survive_a_reload() {
+        let directory = temp_scene_dir("reload-edits");
+        let image = directory.join("image.glsl");
+        std::fs::write(
+            &image,
+            "void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+        )
+        .unwrap();
+        let scene = scene_with(&image, ShaderBuffers::default());
+
+        let mut editor = ShaderEditor::new(&scene).expect("the scene has shader background");
+        editor.content = text_editor::Content::with_text("// unsaved\n");
+        assert!(editor.reconcile(&scene));
+
+        let draft = editor.active().expect("the image tab is active");
+        assert_eq!(draft.text, "// unsaved\n");
+        assert!(draft.dirty());
+
+        let mut no_shader = scene.clone();
+        no_shader.background = Background::Frost { dim: 0.45 };
+        assert!(!editor.reconcile(&no_shader));
 
         std::fs::remove_dir_all(&directory).unwrap();
     }
