@@ -98,6 +98,12 @@ pub enum ShaderEditMessage {
     /// Delete the active buffer pass. The first press arms, the second deletes
     /// the pass and its file when nothing else uses it.
     DeletePass,
+    /// Bind `iChannel{index}` of the active pass. Writes the scene file and
+    /// reloads it.
+    Channel {
+        index: usize,
+        choice: crate::stage::scene_edit::ChannelSource,
+    },
     /// Vertical offset and visible height of the code scroller.
     Scrolled(f32, f32),
     Close,

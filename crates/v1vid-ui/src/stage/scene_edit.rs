@@ -43,6 +43,102 @@ pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
     write_document(&path, &document)
 }
 
+/// What one `iChannelN` of a pass samples, as the workbench offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelSource {
+    Undeclared,
+    Cover,
+    Noise,
+    /// Buffer A–D, as 0–3. Only offered for buffers the scene defines.
+    Buffer(usize),
+    /// A plain image file. Shown for an existing binding; there is no file
+    /// dialog, so it is never written by the picker.
+    File(String),
+}
+
+/// Sets `iChannel{index}` of a pass: the image when `buffer` is `None`, else
+/// buffer `buffer` (0 = A). The scene file is edited in place, so unrelated
+/// keys keep their layout.
+pub fn set_channel(
+    scene_path: &Path,
+    buffer: Option<usize>,
+    index: usize,
+    source: &ChannelSource,
+) -> Result<(), String> {
+    let (builtin, source_path) = match source {
+        ChannelSource::Undeclared => (Value::Null, Value::Null),
+        ChannelSource::Cover => (Value::from("cover"), Value::Null),
+        ChannelSource::Noise => (Value::from("noise"), Value::Null),
+        ChannelSource::Buffer(slot) => (
+            Value::from(format!("buffer_{}", BUFFER_NAMES[*slot])),
+            Value::Null,
+        ),
+        ChannelSource::File(_) => return Err("文件通道不能在这里改，请直接编辑场景文件".into()),
+    };
+
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+    let background = document
+        .get_mut("background")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("{}: 场景没有 background", path.display()))?;
+    let channels = pass_channels_value(background, buffer)?;
+
+    // An empty list means channel 0 is the cover. Writing it out first keeps
+    // that binding when a later channel is set.
+    if channels.is_empty() {
+        channels.push(serde_json::json!({ "builtin": "cover" }));
+    }
+    while channels.len() <= index {
+        channels.push(serde_json::json!({}));
+    }
+    let channel = channels[index]
+        .as_object_mut()
+        .ok_or_else(|| format!("iChannel{index} 不是对象"))?;
+    channel.insert("source".into(), source_path);
+    channel.insert("builtin".into(), builtin);
+
+    write_document(&path, &document)
+}
+
+/// The `channels` list of the image or of one buffer. A buffer written as a
+/// bare path is upgraded to `{ source, channels }` so it can hold channels.
+fn pass_channels_value(
+    background: &mut serde_json::Map<String, Value>,
+    buffer: Option<usize>,
+) -> Result<&mut Vec<Value>, String> {
+    let Some(slot) = buffer else {
+        let channels = background
+            .entry("channels")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        return channels
+            .as_array_mut()
+            .ok_or_else(|| "channels 不是数组".to_string());
+    };
+
+    let name = BUFFER_NAMES[slot];
+    let missing = || format!("场景里没有 Buffer {}", name.to_uppercase());
+    let buffers = background
+        .get_mut("buffers")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(missing)?;
+    let entry = buffers
+        .get_mut(name)
+        .filter(|value| !value.is_null())
+        .ok_or_else(missing)?;
+
+    if let Some(source) = entry.as_str().map(str::to_owned) {
+        *entry = serde_json::json!({ "source": source, "channels": [] });
+    }
+    let pass = entry
+        .as_object_mut()
+        .ok_or_else(|| format!("Buffer {} 不是对象", name.to_uppercase()))?;
+    pass.entry("channels")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| "channels 不是数组".to_string())
+}
+
 /// The first scene file in `scenes` that still uses `shader`, if any.
 ///
 /// A scene that cannot be read might use the shader too, so that is an error
@@ -141,6 +237,7 @@ fn write_document(path: &Path, document: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::scene::{Background, ChannelBuiltin};
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory =
@@ -183,6 +280,64 @@ mod tests {
 
         let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(scene.validate().is_ok());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn setting_channel_one_keeps_the_implicit_cover_on_channel_zero() {
+        let directory = temp_dir("channel-implicit");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl"}}"#,
+        )
+        .unwrap();
+
+        set_channel(&path, None, 1, &ChannelSource::Noise).unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Shader { channels, .. } = scene.background else {
+            panic!("the scene is a shader");
+        };
+        assert_eq!(channels[0].builtin, Some(ChannelBuiltin::Cover));
+        assert_eq!(channels[1].builtin, Some(ChannelBuiltin::Noise));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_bare_buffer_path_gains_channels_when_bound() {
+        let directory = temp_dir("channel-buffer");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"shader","source":"shaders/image.glsl",
+                "channels":[{"builtin":"buffer_a"}],
+                "buffers":{"a":"shaders/a.glsl"}}}"#,
+        )
+        .unwrap();
+
+        set_channel(&path, Some(0), 0, &ChannelSource::Noise).unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Shader { buffers, .. } = scene.background else {
+            panic!("the scene is a shader");
+        };
+        let pass = buffers.a.expect("buffer A stays defined").pass();
+        assert_eq!(pass.source, "shaders/a.glsl");
+        assert_eq!(pass.channels[0].builtin, Some(ChannelBuiltin::Noise));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_file_channel_is_not_written_from_the_picker() {
+        let directory = temp_dir("channel-file");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, SCENE).unwrap();
+
+        let result = set_channel(&path, None, 0, &ChannelSource::File("x.png".into()));
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SCENE);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

@@ -13,8 +13,9 @@ use std::time::Instant;
 use iced::widget::text_editor;
 
 use super::{App, Message, ShaderEditMessage};
-use crate::stage::scene::{Background, Scene, ShaderBuffer, ShaderChannel};
-use crate::stage::{scene_edit, shader};
+use crate::stage::scene::{Background, ChannelBuiltin, Scene, ShaderBuffer, ShaderChannel};
+use crate::stage::scene_edit::{self, ChannelSource};
+use crate::stage::shader;
 use crate::typography;
 
 /// Line height factor shared by the code editor and the line-number gutter.
@@ -287,6 +288,10 @@ impl App {
                 self.delete_shader_pass();
                 return iced::Task::none();
             }
+            ShaderEditMessage::Channel { index, choice } => {
+                self.set_shader_channel(index, choice);
+                return iced::Task::none();
+            }
             ShaderEditMessage::SetScale(scale) => {
                 self.shader_scale = scale.clamp(crate::app::prefs::MIN_SHADER_SCALE, 1.0);
                 crate::app::prefs::save_shader_scale(self.shader_scale);
@@ -352,6 +357,7 @@ impl App {
             | ShaderEditMessage::Close
             | ShaderEditMessage::Apply
             | ShaderEditMessage::DeletePass
+            | ShaderEditMessage::Channel { .. }
             | ShaderEditMessage::SetScale(_) => unreachable!(),
         }
     }
@@ -407,6 +413,30 @@ impl App {
         }
     }
 
+    /// Binds one `iChannel` of the active pass: rewrites the scene file, then
+    /// reloads it so the stage shows the new binding.
+    fn set_shader_channel(&mut self, index: usize, choice: ChannelSource) {
+        let Some(scene_path) = self.stage_scene.clone() else {
+            return;
+        };
+        let Some(editor) = self.shader_edit.as_mut() else {
+            return;
+        };
+        let buffer = match editor.pass {
+            ShaderPass::Image => None,
+            ShaderPass::Buffer(slot) => Some(slot),
+        };
+        if let Err(error) = scene_edit::set_channel(&scene_path, buffer, index, &choice) {
+            editor.status = EditStatus::Failed(error);
+            return;
+        }
+
+        self.apply_stage_scene(&scene_path);
+        if let Some(editor) = self.shader_edit.as_mut() {
+            editor.status = EditStatus::Notice(format!("iChannel{index} · {choice}"));
+        }
+    }
+
     /// Keeps an open workbench in step with the scene that was just loaded,
     /// and closes it when the scene no longer has a shader.
     pub(crate) fn reconcile_shader_edit(&mut self) {
@@ -451,6 +481,68 @@ impl App {
 
 /// Scrolls the code view the smallest amount that brings the cursor back
 /// into view, with one line of margin.
+/// What one `iChannel` of a pass is bound to. Mirrors the runtime: a pass
+/// with no `channels` list has the cover on channel 0.
+pub(crate) fn channel_source(channels: &[ShaderChannel], index: usize) -> ChannelSource {
+    if channels.is_empty() {
+        return if index == 0 {
+            ChannelSource::Cover
+        } else {
+            ChannelSource::Undeclared
+        };
+    }
+
+    let Some(channel) = channels.get(index) else {
+        return ChannelSource::Undeclared;
+    };
+    if let Some(path) = &channel.source {
+        return ChannelSource::File(path.clone());
+    }
+
+    match channel.builtin {
+        Some(ChannelBuiltin::Cover) => ChannelSource::Cover,
+        Some(ChannelBuiltin::Noise) => ChannelSource::Noise,
+        Some(ChannelBuiltin::BufferA) => ChannelSource::Buffer(0),
+        Some(ChannelBuiltin::BufferB) => ChannelSource::Buffer(1),
+        Some(ChannelBuiltin::BufferC) => ChannelSource::Buffer(2),
+        Some(ChannelBuiltin::BufferD) => ChannelSource::Buffer(3),
+        None => ChannelSource::Undeclared,
+    }
+}
+
+/// The sources the picker offers: the cover, noise, and the buffers the scene
+/// defines. A buffer that is not defined cannot be sampled, so it is left out.
+pub(crate) fn channel_options(scene: &Scene) -> Vec<ChannelSource> {
+    let mut options = vec![
+        ChannelSource::Undeclared,
+        ChannelSource::Cover,
+        ChannelSource::Noise,
+    ];
+    if let Background::Shader { buffers, .. } = &scene.background {
+        options.extend(
+            buffers
+                .iter()
+                .iter()
+                .enumerate()
+                .filter(|(_, buffer)| buffer.is_some())
+                .map(|(slot, _)| ChannelSource::Buffer(slot)),
+        );
+    }
+    options
+}
+
+impl std::fmt::Display for ChannelSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Undeclared => write!(formatter, "未绑定"),
+            Self::Cover => write!(formatter, "封面"),
+            Self::Noise => write!(formatter, "噪声"),
+            Self::Buffer(slot) => write!(formatter, "Buffer {}", ["A", "B", "C", "D"][*slot]),
+            Self::File(path) => write!(formatter, "文件 {}", file_label(Path::new(path))),
+        }
+    }
+}
+
 fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -685,6 +777,44 @@ mod tests {
         assert!(!editor.reconcile(&no_shader));
 
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_picker_shows_the_declared_source() {
+        let channels = vec![
+            ShaderChannel::default(),
+            ShaderChannel {
+                builtin: Some(ChannelBuiltin::Noise),
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(channel_source(&channels, 0), ChannelSource::Undeclared);
+        assert_eq!(channel_source(&channels, 1), ChannelSource::Noise);
+        // An empty list still means channel 0 is the cover.
+        assert_eq!(channel_source(&[], 0), ChannelSource::Cover);
+        assert_eq!(channel_source(&[], 2), ChannelSource::Undeclared);
+    }
+
+    #[test]
+    fn the_picker_offers_only_the_buffers_the_scene_defines() {
+        let scene = scene_with(
+            Path::new("image.glsl"),
+            ShaderBuffers {
+                b: Some(ShaderBuffer::Source("b.glsl".into())),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            channel_options(&scene),
+            [
+                ChannelSource::Undeclared,
+                ChannelSource::Cover,
+                ChannelSource::Noise,
+                ChannelSource::Buffer(1),
+            ]
+        );
     }
 
     #[test]

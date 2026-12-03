@@ -6,14 +6,13 @@
 //! two cannot drift apart; the scroll offset is mirrored into the editor state
 //! to keep the cursor on screen.
 
-use iced::widget::{button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage};
 use crate::app::shader_edit::{
     CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, ShaderPass, pass_channels,
 };
-use crate::stage::scene::ChannelBuiltin;
 use crate::typography;
 
 impl App {
@@ -278,12 +277,14 @@ impl App {
             .into(),
         );
 
-        // Channels are read from the scene rather than edited here for now:
-        // deciding where a file channel points is a scene edit, and this
-        // panel only owns the GLSL files.
+        // Each iChannel is a picker over what the scene can bind. A choice is
+        // written to the scene file and the scene reloads, so the stage shows
+        // it straight away.
         let declared = pass_channels(self.stage.scene(), editor.pass);
+        let options = crate::app::shader_edit::channel_options(self.stage.scene());
         let mut channel_boxes: Vec<Element<'_, Message>> = Vec::new();
         for index in 0..4 {
+            let selected = crate::app::shader_edit::channel_source(declared, index);
             channel_boxes.push(
                 container(
                     column![
@@ -291,12 +292,15 @@ impl App {
                             .font(typography::ui_font())
                             .size(self.px(typography::CAPTION))
                             .color(accent),
-                        text(channel_label(declared, index))
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                            .color(muted),
+                        pick_list(options.clone(), Some(selected), move |choice| {
+                            Message::ShaderEdit(ShaderEditMessage::Channel { index, choice })
+                        })
+                        .font(typography::ui_font())
+                        .text_size(self.px(typography::CAPTION))
+                        .padding(4)
+                        .width(Length::Fill),
                     ]
-                    .spacing(2),
+                    .spacing(4),
                 )
                 .width(Length::FillPortion(1))
                 .padding(6)
@@ -335,38 +339,4 @@ fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (String, Col
         EditStatus::Failed(_) => ("编译失败".to_string(), Color::from_rgb(0.95, 0.55, 0.45)),
         EditStatus::Notice(message) => (message.clone(), accent),
     }
-}
-
-/// What the runtime would bind for one `iChannel`, as a short label.
-fn channel_label(channels: &[crate::stage::scene::ShaderChannel], index: usize) -> String {
-    if channels.is_empty() {
-        return if index == 0 {
-            "封面（隐式）".to_string()
-        } else {
-            "未声明".to_string()
-        };
-    }
-
-    let Some(channel) = channels.get(index) else {
-        return "未声明".to_string();
-    };
-
-    if let Some(source) = &channel.source {
-        let name = std::path::Path::new(source).file_name().map_or_else(
-            || source.clone(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        return format!("文件 {name}");
-    }
-
-    match channel.builtin {
-        Some(ChannelBuiltin::Cover) => "封面",
-        Some(ChannelBuiltin::Noise) => "噪声",
-        Some(ChannelBuiltin::BufferA) => "Buffer A",
-        Some(ChannelBuiltin::BufferB) => "Buffer B",
-        Some(ChannelBuiltin::BufferC) => "Buffer C",
-        Some(ChannelBuiltin::BufferD) => "Buffer D",
-        None => "未声明",
-    }
-    .to_string()
 }
