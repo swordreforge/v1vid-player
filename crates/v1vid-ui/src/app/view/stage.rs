@@ -17,7 +17,9 @@ use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
     Motion, Scene, ShaderChannel, TextBind, Vertical,
 };
-use crate::stage::scene_edit::{self, ElementEdit, ElementKind, OffsetAxis, Parallax, StageNumber};
+use crate::stage::scene_edit::{
+    self, ElementEdit, ElementKind, MotionField, MotionSlot, OffsetAxis, Parallax, StageNumber,
+};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
 
@@ -493,26 +495,138 @@ impl App {
             .into(),
         );
         match element {
-            SceneElement::Text(text) => body.push(self.number_row(
-                "字号",
-                StageNumber::FontSize {
+            SceneElement::Text(text) => {
+                body.push(self.number_row(
+                    "字号",
+                    StageNumber::FontSize {
+                        layer,
+                        element: index,
+                    },
+                    text.font.size,
+                    "px",
+                    muted,
+                ));
+                body.push(self.number_row(
+                    "字重",
+                    StageNumber::FontWeight {
+                        layer,
+                        element: index,
+                    },
+                    f32::from(text.font.weight),
+                    "",
+                    muted,
+                ));
+                body.extend(self.motion_rows(
                     layer,
-                    element: index,
-                },
-                text.font.size,
-                "px",
-                muted,
-            )),
-            SceneElement::Tokens(tokens) => body.push(self.number_row(
-                "字号",
-                StageNumber::FontSize {
+                    index,
+                    MotionSlot::Enter,
+                    "入",
+                    &text.enter,
+                    muted,
+                ));
+                body.extend(self.motion_rows(
                     layer,
-                    element: index,
-                },
-                tokens.font.size,
-                "px",
-                muted,
-            )),
+                    index,
+                    MotionSlot::Exit,
+                    "出",
+                    &text.exit,
+                    muted,
+                ));
+            }
+            SceneElement::Tokens(tokens) => {
+                body.push(self.number_row(
+                    "字号",
+                    StageNumber::FontSize {
+                        layer,
+                        element: index,
+                    },
+                    tokens.font.size,
+                    "px",
+                    muted,
+                ));
+                body.push(self.number_row(
+                    "字重",
+                    StageNumber::FontWeight {
+                        layer,
+                        element: index,
+                    },
+                    f32::from(tokens.font.weight),
+                    "",
+                    muted,
+                ));
+                body.push(self.number_row(
+                    "间距",
+                    StageNumber::TokenSpace {
+                        layer,
+                        element: index,
+                    },
+                    tokens.layout.space,
+                    "",
+                    muted,
+                ));
+                body.push(self.number_row(
+                    "宽度",
+                    StageNumber::TokenMaxWidth {
+                        layer,
+                        element: index,
+                    },
+                    tokens.layout.max_width,
+                    "",
+                    muted,
+                ));
+                for (label, number, value) in [
+                    (
+                        "透明·已",
+                        StageNumber::TokenPast {
+                            layer,
+                            element: index,
+                        },
+                        tokens.style.past,
+                    ),
+                    (
+                        "透明·当",
+                        StageNumber::TokenActive {
+                            layer,
+                            element: index,
+                        },
+                        tokens.style.active,
+                    ),
+                    (
+                        "透明·未",
+                        StageNumber::TokenFuture {
+                            layer,
+                            element: index,
+                        },
+                        tokens.style.future,
+                    ),
+                ] {
+                    body.push(self.number_row(label, number, value, "", muted));
+                }
+                body.extend(self.motion_rows(
+                    layer,
+                    index,
+                    MotionSlot::Enter,
+                    "入",
+                    &tokens.enter,
+                    muted,
+                ));
+                body.extend(self.motion_rows(
+                    layer,
+                    index,
+                    MotionSlot::Rise,
+                    "升",
+                    &tokens.rise,
+                    muted,
+                ));
+                body.extend(self.motion_rows(
+                    layer,
+                    index,
+                    MotionSlot::Exit,
+                    "出",
+                    &tokens.exit,
+                    muted,
+                ));
+            }
             SceneElement::Image(image) => body.push(self.number_row(
                 "透明度",
                 StageNumber::Opacity {
@@ -544,6 +658,82 @@ impl App {
                     "px",
                     muted,
                 ));
+                for (label, number, value) in [
+                    (
+                        "摆动",
+                        StageNumber::EffectWobble {
+                            layer,
+                            element: index,
+                        },
+                        effect.wobble,
+                    ),
+                    (
+                        "响应",
+                        StageNumber::EffectResponse {
+                            layer,
+                            element: index,
+                        },
+                        effect.response,
+                    ),
+                    (
+                        "刻度",
+                        StageNumber::EffectTicks {
+                            layer,
+                            element: index,
+                        },
+                        effect.ticks as f32,
+                    ),
+                    (
+                        "刻度长",
+                        StageNumber::EffectTickLength {
+                            layer,
+                            element: index,
+                        },
+                        effect.tick_length,
+                    ),
+                    (
+                        "自转",
+                        StageNumber::EffectSpin {
+                            layer,
+                            element: index,
+                        },
+                        effect.spin,
+                    ),
+                    (
+                        "呼吸",
+                        StageNumber::EffectPulse {
+                            layer,
+                            element: index,
+                        },
+                        effect.pulse,
+                    ),
+                    (
+                        "频率",
+                        StageNumber::EffectPulseHz {
+                            layer,
+                            element: index,
+                        },
+                        effect.pulse_hz,
+                    ),
+                    (
+                        "光晕",
+                        StageNumber::EffectGlow {
+                            layer,
+                            element: index,
+                        },
+                        effect.glow,
+                    ),
+                    (
+                        "相位",
+                        StageNumber::EffectPhase {
+                            layer,
+                            element: index,
+                        },
+                        effect.phase,
+                    ),
+                ] {
+                    body.push(self.number_row(label, number, value, "", muted));
+                }
             }
         }
         column(body).spacing(2).into()
@@ -602,18 +792,19 @@ impl App {
 
     fn number_row(
         &self,
-        label: &'static str,
+        label: impl ToString,
         number: StageNumber,
         value: f32,
         unit: &'static str,
         muted: Color,
     ) -> Element<'_, Message> {
+        let label = label.to_string();
         let mut items: Vec<Element<'_, Message>> = vec![
             text(label)
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
-                .width(Length::Fixed(self.px(40.0)))
+                .width(Length::Fixed(self.px(56.0)))
                 .into(),
             self.number_input(number, value),
         ];
@@ -627,6 +818,96 @@ impl App {
             );
         }
         row(items).spacing(4).align_y(Alignment::Center).into()
+    }
+
+    /// One row per numeric field of a motion. The type itself is not editable;
+    /// only the values of the current spring or tween are.
+    fn motion_rows(
+        &self,
+        layer: usize,
+        element: usize,
+        slot: MotionSlot,
+        label: &'static str,
+        motion: &Motion,
+        muted: Color,
+    ) -> Vec<Element<'_, Message>> {
+        let mut rows = Vec::new();
+        let number = |field| StageNumber::Motion {
+            layer,
+            element,
+            slot,
+            field,
+        };
+        match motion {
+            Motion::None => {}
+            Motion::Spring {
+                stiffness,
+                damping,
+                mass,
+                from,
+                ..
+            } => {
+                rows.push(self.number_row(
+                    format!("{label}·刚"),
+                    number(MotionField::Stiffness),
+                    *stiffness,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·阻"),
+                    number(MotionField::Damping),
+                    *damping,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·质"),
+                    number(MotionField::Mass),
+                    *mass,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·起y"),
+                    number(MotionField::FromDy),
+                    from.dy,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·起α"),
+                    number(MotionField::FromOpacity),
+                    from.opacity,
+                    "",
+                    muted,
+                ));
+            }
+            Motion::Tween { ms, to, .. } => {
+                rows.push(self.number_row(
+                    format!("{label}·ms"),
+                    number(MotionField::Ms),
+                    *ms as f32,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·到y"),
+                    number(MotionField::ToDy),
+                    to.dy,
+                    "",
+                    muted,
+                ));
+                rows.push(self.number_row(
+                    format!("{label}·到α"),
+                    number(MotionField::ToOpacity),
+                    to.opacity,
+                    "",
+                    muted,
+                ));
+            }
+        }
+        rows
     }
 
     /// Scene file picker.
@@ -873,6 +1154,7 @@ impl App {
                     .text_size(self.px(typography::CAPTION))
                     .padding(4)
                     .width(Length::Fill),
+                    self.number_input(StageNumber::BackgroundParallax, scene.background_parallax,),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -1005,6 +1287,10 @@ impl App {
                         .text_size(self.px(typography::CAPTION))
                         .padding(4)
                         .width(Length::Fill),
+                        self.number_input(
+                            StageNumber::LayerParallax { layer: layer_index },
+                            layer.parallax,
+                        ),
                         text(note)
                             .font(typography::ui_font())
                             .size(self.px(typography::CAPTION))
@@ -1141,7 +1427,7 @@ impl App {
                 + scene
                     .layers
                     .iter()
-                    .map(|layer| layer.elements.len() as f32 * 120.0)
+                    .map(|layer| layer.elements.len() as f32 * 300.0)
                     .sum::<f32>())
             .clamp(220.0, 380.0);
             rows.push(
@@ -1199,9 +1485,31 @@ impl App {
         } else {
             undo
         };
+        let redo_enabled = !self.stage_redo.is_empty();
+        let redo = button(
+            text("重做")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION)),
+        )
+        .padding(6)
+        .style(crate::glass::glass(
+            accent,
+            if redo_enabled {
+                self.text_color()
+            } else {
+                muted
+            },
+            6.0,
+        ));
+        let redo = if redo_enabled {
+            redo.on_press(Message::Stage(StageMessage::Redo))
+        } else {
+            redo
+        };
         rows.push(
             row![
                 undo,
+                redo,
                 button(
                     text("重新加载")
                         .font(typography::ui_font())
@@ -1289,7 +1597,7 @@ impl App {
         }
 
         rows.push(
-            text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。面板编辑可撤销（最多 32 步）；切换场景或重新加载会清空撤销记录，外部修改未重新加载时编辑会被拒绝。场景放在 ~/.local/share/v1vid/scenes/。")
+            text("选中即应用并写入 ui.json；解析失败时保留当前画面，改完文件按「重新加载」。面板与工作台编辑可撤销/重做（最多 32 步）；切换场景或重新加载会清空记录，外部修改未重新加载时编辑会被拒绝。场景放在 ~/.local/share/v1vid/scenes/。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)

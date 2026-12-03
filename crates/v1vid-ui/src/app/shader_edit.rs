@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use iced::widget::text_editor;
 
+use super::types::StageFileEdit;
 use super::{App, Message, ShaderEditMessage};
 use crate::stage::scene::{Background, ChannelBuiltin, Scene, ShaderBuffer, ShaderChannel};
 use crate::stage::scene_edit::{self, ChannelSource};
@@ -480,6 +481,8 @@ impl App {
         let Some(scene_path) = self.stage_scene.clone() else {
             return;
         };
+        let before_scene = std::fs::read_to_string(&scene_path).ok();
+        let before_file = std::fs::read_to_string(&shader_path).ok();
         if let Err(error) = remove_pass_from_scene(&scene_path, pass) {
             editor.status = EditStatus::Failed(error);
             return;
@@ -503,6 +506,23 @@ impl App {
             Err(error) => format!("保留 {name}：{error}"),
         };
 
+        let after_scene = std::fs::read_to_string(&scene_path).ok();
+        let after_file = std::fs::read_to_string(&shader_path).ok();
+        self.remember_stage_files(
+            &scene_path,
+            vec![
+                StageFileEdit {
+                    path: scene_path.clone(),
+                    before: before_scene,
+                    after: after_scene,
+                },
+                StageFileEdit {
+                    path: shader_path,
+                    before: before_file,
+                    after: after_file,
+                },
+            ],
+        );
         self.apply_stage_scene(&scene_path);
         if let Some(editor) = self.shader_edit.as_mut() {
             // Dropped here as well, so the tab goes even if the reload did not
@@ -519,14 +539,33 @@ impl App {
             return;
         };
         let data_dir = v1vid_core::paths::data_dir();
+        let before_scene = std::fs::read_to_string(&scene_path).ok();
         // The first `+` adds Common; after that it adds the next buffer.
-        let added = if scene_has_common(self.stage.scene()) {
-            scene_edit::add_buffer(&scene_path, &data_dir).map(ShaderPass::Buffer)
+        let added: Result<(ShaderPass, PathBuf), String> = if scene_has_common(self.stage.scene()) {
+            scene_edit::add_buffer(&scene_path, &data_dir)
+                .map(|(slot, file)| (ShaderPass::Buffer(slot), file))
         } else {
-            scene_edit::add_common(&scene_path, &data_dir).map(|()| ShaderPass::Common)
+            scene_edit::add_common(&scene_path, &data_dir).map(|file| (ShaderPass::Common, file))
         };
         match added {
-            Ok(pass) => {
+            Ok((pass, file)) => {
+                let after_scene = std::fs::read_to_string(&scene_path).ok();
+                let after_file = std::fs::read_to_string(&file).ok();
+                self.remember_stage_files(
+                    &scene_path,
+                    vec![
+                        StageFileEdit {
+                            path: scene_path.clone(),
+                            before: before_scene,
+                            after: after_scene,
+                        },
+                        StageFileEdit {
+                            path: file,
+                            before: None,
+                            after: after_file,
+                        },
+                    ],
+                );
                 self.apply_stage_scene(&scene_path);
                 if let Some(editor) = self.shader_edit.as_mut() {
                     editor.select(pass);
@@ -556,10 +595,20 @@ impl App {
             // Common has no channels.
             ShaderPass::Common => return,
         };
+        let before = std::fs::read_to_string(&scene_path).ok();
         if let Err(error) = scene_edit::set_channel(&scene_path, buffer, index, &choice) {
             editor.status = EditStatus::Failed(error);
             return;
         }
+        let after = std::fs::read_to_string(&scene_path).ok();
+        self.remember_stage_files(
+            &scene_path,
+            vec![StageFileEdit {
+                path: scene_path.clone(),
+                before,
+                after,
+            }],
+        );
 
         self.apply_stage_scene(&scene_path);
         if let Some(editor) = self.shader_edit.as_mut() {
@@ -593,10 +642,20 @@ impl App {
 
         let path = draft.path.clone();
         let text = draft.text.clone();
+        let before = std::fs::read_to_string(&path).ok();
+        // Refuse to overwrite an external change since the draft was read.
+        // A missing file with an empty saved text is the one exception: the
+        // Image tab uses Apply to create a file that was never there.
+        let missing_new = !path.exists() && draft.saved.is_empty();
+        if !missing_new && before.as_deref() != Some(draft.saved.as_str()) {
+            editor.status = EditStatus::Failed("文件已在外部修改，先按「还原」再应用".into());
+            return;
+        }
         if let Err(error) = std::fs::write(&path, text) {
             editor.status = EditStatus::Failed(format!("{}: {error}", path.display()));
             return;
         }
+        let after = std::fs::read_to_string(&path).ok();
 
         let millis = started.elapsed().as_millis();
         editor.mark_saved();
@@ -604,6 +663,14 @@ impl App {
 
         let scene = self.stage_scene.clone();
         if let Some(scene) = scene {
+            self.remember_stage_files(
+                &scene,
+                vec![StageFileEdit {
+                    path,
+                    before,
+                    after,
+                }],
+            );
             self.apply_stage_scene(&scene);
         }
     }

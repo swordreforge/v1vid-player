@@ -5,7 +5,7 @@
 - 范围：场景 JSON schema（`crates/v1vid-ui/src/stage/scene.rs`）、场景编辑路径（`stage/scene_edit.rs`）、
   演出页与工作台的设置界面（`app/view/stage.rs`、`app/view/shader_edit.rs`），以及 `docs/lyrics-stage.md`。
 - 方法：初检只读代码与现有场景文件；修复记录中的改动已跑测试与 clippy（见文末）。行号以基线为准。
-- 状态：2026-12-03 已修复 D1、D2、D3、D4、D5、D6、D7、D8、D9、D10、D14、D15、D16、D17、D18、D19、D20、D21、D24，D13、D22、D23 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
+- 状态：2026-12-03 已修复 D1、D2、D3、D4、D5、D6、D7、D8、D9、D10、D13、D14、D15、D16、D17、D18、D19、D20、D21、D23、D24，D22 部分修复，D11 顺带修复；其余未修复。修复记录见文末。
 
 ## 总体评价
 
@@ -140,10 +140,10 @@
   - 叠加层下拉改动直接落盘，点错了没有撤销。
   - 面板与外部编辑器同时修改同一文件时，后写入者覆盖前者，没有任何提示。
 - 建议：写入前比对文件修改时间或内容哈希；叠加层编辑至少提供一步撤销，或在保存前给出确认。
-- 状态：**部分修复**。场景面板的编辑维护最多 32 步撤销（保存文件的前/后文本），面板底部有「撤销」；
-  每次编辑前把当前文件文本与上次成功加载的文本比较，外部修改未重新加载时拒绝编辑并提示先
-  「重新加载」；撤销时要求文件仍等于编辑后的文本，否则拒绝，避免覆盖外部修改。着色器工作台的
-  pass/通道编辑不进入撤销栈（它们会让历史失效并清空）；没有 redo，也不做多用户合并。
+- 状态：**已修复**。场景面板和着色器工作台共用一个多文件快照栈：面板写场景，工作台的代码应用写
+  GLSL，增删 pass/Common 同时记录场景和文件，通道选择写场景；最多 32 步撤销/重做。任何新编辑清空
+  redo；撤销/重做前逐个文件比对当前内容，外部修改或文件缺失不匹配时拒绝并提示重新加载；切换场景或
+  重新加载清空两侧。未保存的工作台草稿不进入撤销栈，也没有多用户合并。
 
 ## 三、文档
 
@@ -227,9 +227,10 @@
 - 现象：字号、`dx`/`dy`、半径、透明度、`line_advance`、弹簧参数、token 样式 alpha、tick 数、自转速度，界面上都不能改。
 - 影响：结构可以改、参数改不了；想做一个非 shader 的新场景，必须手改 JSON。
 - 建议：按优先级逐步补数值输入，先做 `line_advance`、字号、`dx`/`dy`、透明度。
-- 状态：**部分修复**。已支持行距、元素 `dx`/`dy`、文字/词行字号、图片/效果透明度、效果半径；
-  输入后回车应用，越界值由写回时的 `sanitize` 钳制。层的自定义视差、字重、token 间距/各状态
-  alpha、弹簧/补间参数、效果其余参数仍在 JSON 中。
+- 状态：**已修复**。数值输入覆盖所有数值字段：行距、背景/层视差、偏移、字号/字重、图片/效果透明度、
+  效果半径与其余参数、token 间距/最大宽度/三档 alpha、弹簧刚度/阻尼/质量与 `from`、补间的 `ms` 与
+  `to`。输入后回车应用，越界值由写回时的 `sanitize` 钳制。仍非数值的项（颜色、动画类型、换行开关、
+  图片路径、重排）另列。
 
 ### D24 无法在界面中新增元素或层　〔中〕
 
@@ -264,7 +265,7 @@
 | D8 颜色两种写法 | 已修复（文档） | 字段参考明确 ColorSpec 与 Background::Color 的语义 |
 | D9 无 schema 版本 | 已修复 | `version` 缺省 1，未来版本拒绝 |
 | D11 浮点噪声 | 已修复（顺带） | 视差按 f32 最短表示写出 |
-| D13 无撤销/冲突 | 部分修复 | 32 步面板撤销；编辑前比对加载文本，撤销前比对编辑后文本；工作台编辑清空历史 |
+| D13 无撤销/冲突 | 已修复 | 面板 + 工作台多文件快照；32 步撤销/重做；编辑/撤销前比对文件；外部修改拒绝 |
 | D14 文档矛盾 | 已修复 | 0/1/6/7/11/12/14/15 节按当前实现重写，字段细节移出 |
 | D15 知识分散 | 已修复 | AGENTS 只留架构/约束，指向字段参考与设计文档 |
 | D16 缺字段参考 | 已修复 | 新增 `docs/scene-fields.md` |
@@ -273,7 +274,7 @@
 | D19 层没有名字 | 已修复（派生） | 层行显示底/顶、派生用途与元素数，说明从下往上、空层不绘制 |
 | D22 背景参数不可编辑 | 部分修复 | dim/zoom/rgba 滑块，拖动预览、松开写回；类型切换未做 |
 | D20 动画不可见 | 已修复 | 元素行下显示字重/间距/alpha 与入出抬升，`exit` 标「未绘制」 |
-| D23 数值不可编辑 | 部分修复 | 行距、偏移、字号、透明度、半径输入框，回车写回；其余仍在 JSON |
+| D23 数值不可编辑 | 已修复 | 所有数值字段输入：视差、字重、token 布局/alpha、效果与动画参数 |
 | D21 校验只覆盖 shader | 已修复 | 「校验着色器」改为「校验场景」，应用场景时也跑文件检查 |
 | D24 无法新增元素/层 | 已修复 | 每层添加四种元素（图片要路径），列表末尾添加层；新值用类型默认 |
 
@@ -286,17 +287,21 @@
   供类型化编辑使用。
 - `stage/scene_edit.rs`：全部改为 `edit_scene` + `write_scene` 的类型化写回；`set_parallax`
   通过加载时物化 `background_parallax` 自动冻结旧背景视差；新增 `set_background_dim` /
-  `set_background_cover` / `set_background_color`、`StageNumber` / `OffsetAxis` 与 `set_number`、
-  `ElementKind` / `add_element` / `add_layer`；删除 `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
+  `set_background_cover` / `set_background_color`、`StageNumber` / `OffsetAxis` / `MotionSlot` /
+  `MotionField` 与 `set_number`、`ElementKind` / `add_element` / `add_layer`；删除
+  `ElementEdit::Bind` 与所有手写 JSON 键的辅助函数。
 - `stage/render.rs`、`stage/mod.rs`、`tests/stage_headless.rs`：跟随 `TextBind` 改名。
 - `app/types.rs`：`BackgroundDraft`（dim/zoom/rgba 的滑块草稿，含 `differs_from` 避免空写回）、
-  `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）、`StageUndo`
-  （文件前后文本）。
+  `StageNumberDraft`（数值输入框的文本草稿）、`StageImageDraft`（图片路径输入）、`StageUndo` /
+  `StageFileEdit`（多文件前后快照）。
 - 文档：`docs/scene-fields.md` 作为字段单一来源；`docs/lyrics-stage.md` 只保留设计/约束并链接它；
   `AGENTS.md` 只保留进程模型、模块边界与关键约束。
-- `app/services/stage.rs`：`edit_stage_scene` 在写前比对 `stage_loaded_text`、写后把前后文本压入
-  32 步撤销栈；`restore_stage_undo` 在恢复前要求文件仍等于 `after`；`apply_stage_scene` 更新加载文本，
-  并清空被工作台编辑弄失效的历史；`undo_stage_scene` 恢复一步。
+- `app/shader_edit.rs`：代码应用、通道、增删 pass/Common 都把场景/GLSL 文件的前后内容记入
+  `StageUndo`；代码应用写盘前比对外部修改，缺失的新 Image 文件例外。
+- `app/services/stage.rs`：`edit_stage_scene` 在写前比对 `stage_loaded_text`、写后记录多文件快照；
+  `restore_stage_undo` / `restore_stage_redo` 先校验所有文件再恢复；`apply_stage_scene` 更新加载文本，
+  并清空失效的历史；`undo_stage_scene` / `redo_stage_scene` 维护两侧栈。工作台的代码应用、通道、
+  增删 pass/Common 也调用 `remember_stage_files`。
 - `app/message.rs`、`app/services/stage.rs`、`app/view/stage.rs`：`BackgroundParallax` 消息与
   「背景视差」下拉；渲染读取 `scene.background_parallax`。叠加层新增说明行与只读参数行（字号、字重、
   间距、三档 alpha、入/出/抬升；`exit` 标「未绘制」），`detail_lines` 负责生成文案。背景区块按类型显示
@@ -314,13 +319,13 @@
   视差写回、旧文件冻结、无效场景不重写、写回值被钳制四个用例，视差下拉语义一个，背景参数写回一个；
   `app/view/stage.rs` 新增 `exit` 标记、词行样式/动画、图片无动画行、背景类型标签、层用途、数值格式、
   当前行 token 越界七个用例；`app/types.rs` 新增草稿取值/差异两个用例；`stage/scene_edit.rs` 新增数值
-  写回/钳制、元素/层新增两个用例；`stage/mod.rs` 新增层数警告一个用例；`stage/scene.rs` 新增版本拒绝
-  一个用例；`app/services/stage.rs` 新增撤销/外部修改保护一个用例；最短十进制由类型化写回覆盖；
-  无头测试跟随类型改名。
+  写回/钳制、元素/层新增、其余数值字段三个用例；`stage/mod.rs` 新增层数警告一个用例；`stage/scene.rs`
+  新增版本拒绝一个用例；`app/services/stage.rs` 新增文件撤销/外部修改保护、创建文件撤销/重做两个用例；
+  最短十进制由类型化写回覆盖；无头测试跟随类型改名。
 
-验证：UI 221 通过（相对首次修复前的 193，新增 30 个、替换 2 个），无头 23 通过，core 201，
-`cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。文档改动不改变测试；字段参考与
-`scene.rs` 的默认值/范围已人工核对。没有重新构建 release 二进制，也没有实机点击面板。
+验证：UI 223 通过（相对首次修复前的 193，新增 32 个、替换 2 个），无头 23 通过，core 201，
+`cargo fmt` 与 `cargo clippy --workspace --all-targets` 干净。字段参考与 `scene.rs` 的默认值/范围已
+人工核对。没有重新构建 release 二进制，也没有实机点击面板。
 
 ## 七、未覆盖的部分
 

@@ -7,7 +7,7 @@ use std::time::Instant;
 use v1vid_core::api;
 use v1vid_core::model::PlaybackStatus;
 
-use super::super::types::StageUndo;
+use super::super::types::{StageFileEdit, StageUndo};
 use super::super::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
 use crate::stage::scene_edit::{self, ElementKind, StageNumber};
@@ -15,17 +15,60 @@ use crate::stage::scene_edit::{self, ElementKind, StageNumber};
 /// How many panel edits the undo stack keeps.
 const MAX_STAGE_UNDO: usize = 32;
 
-/// Restores one snapshot, refusing if the file no longer matches what the
-/// edit wrote. That check keeps undo from discarding an external edit made
-/// between the panel edit and the undo.
-pub(crate) fn restore_stage_undo(entry: &StageUndo) -> Result<(), String> {
-    let current = std::fs::read_to_string(&entry.path)
-        .map_err(|error| format!("{}: {error}", entry.path.display()))?;
-    if current != entry.after {
-        return Err("场景文件在编辑后又被修改，未撤销；先按「重新加载」".into());
+fn read_optional(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
-    std::fs::write(&entry.path, &entry.before)
-        .map_err(|error| format!("{}: {error}", entry.path.display()))
+}
+
+/// Whether every file in the entry is still in the state the edit left it.
+/// A shader edit and a scene edit are checked the same way.
+fn stage_entry_matches(entry: &StageUndo) -> bool {
+    entry.edits.iter().all(|edit| {
+        read_optional(&edit.path).is_ok_and(|current| current.as_ref() == edit.after.as_ref())
+    })
+}
+
+fn restore_stage_entry(entry: &StageUndo, redo: bool) -> Result<(), String> {
+    // Verify every file before touching any of them, so a conflicting file
+    // cannot leave a half-restored edit.
+    for edit in &entry.edits {
+        let expected = if redo { &edit.before } else { &edit.after };
+        let current = read_optional(&edit.path)?;
+        if current.as_ref() != expected.as_ref() {
+            return Err(if redo {
+                "文件在撤销后又被修改，未重做；先按「重新加载」".into()
+            } else {
+                "文件在编辑后又被修改，未撤销；先按「重新加载」".into()
+            });
+        }
+    }
+
+    for edit in &entry.edits {
+        let target = if redo { &edit.after } else { &edit.before };
+        match target {
+            Some(text) => std::fs::write(&edit.path, text)
+                .map_err(|error| format!("{}: {error}", edit.path.display()))?,
+            None => match std::fs::remove_file(&edit.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", edit.path.display())),
+            },
+        }
+    }
+    Ok(())
+}
+
+/// Restores the `before` side of an entry.
+pub(crate) fn restore_stage_undo(entry: &StageUndo) -> Result<(), String> {
+    restore_stage_entry(entry, false)
+}
+
+/// Restores the `after` side of an entry.
+pub(crate) fn restore_stage_redo(entry: &StageUndo) -> Result<(), String> {
+    restore_stage_entry(entry, true)
 }
 
 impl App {
@@ -124,6 +167,7 @@ impl App {
                 let path = self.stage_scene.clone();
                 if let Some(path) = path {
                     self.stage_undo.clear();
+                    self.stage_redo.clear();
                     self.apply_stage_scene(&path);
                 }
             }
@@ -155,6 +199,7 @@ impl App {
                 self.edit_stage_scene(|path| scene_edit::add_layer(path).map(|_| ()));
             }
             StageMessage::Undo => self.undo_stage_scene(),
+            StageMessage::Redo => self.redo_stage_scene(),
             StageMessage::ElementEdit {
                 layer,
                 element,
@@ -196,17 +241,64 @@ impl App {
         let Some(entry) = self.stage_undo.last().cloned() else {
             return;
         };
-        if self.stage_scene.as_deref() != Some(entry.path.as_path()) {
+        if self.stage_scene.as_deref() != Some(entry.scene.as_path()) {
             self.stage_undo.clear();
+            self.stage_redo.clear();
             return;
         }
         match restore_stage_undo(&entry) {
             Ok(()) => {
                 self.stage_undo.pop();
-                self.apply_stage_scene(&entry.path);
+                if self.stage_redo.len() == MAX_STAGE_UNDO {
+                    self.stage_redo.remove(0);
+                }
+                self.stage_redo.push(entry.clone());
+                self.apply_stage_scene(&entry.scene);
             }
             Err(error) => self.stage_editor_error = Some(error),
         }
+    }
+
+    fn redo_stage_scene(&mut self) {
+        let Some(entry) = self.stage_redo.last().cloned() else {
+            return;
+        };
+        if self.stage_scene.as_deref() != Some(entry.scene.as_path()) {
+            self.stage_undo.clear();
+            self.stage_redo.clear();
+            return;
+        }
+        match restore_stage_redo(&entry) {
+            Ok(()) => {
+                self.stage_redo.pop();
+                if self.stage_undo.len() == MAX_STAGE_UNDO {
+                    self.stage_undo.remove(0);
+                }
+                self.stage_undo.push(entry.clone());
+                self.apply_stage_scene(&entry.scene);
+            }
+            Err(error) => self.stage_editor_error = Some(error),
+        }
+    }
+
+    /// Records one edit and clears the redo side. Files whose two sides are
+    /// equal are dropped, so a no-op write is not an undo step.
+    pub(crate) fn remember_stage_files(&mut self, scene: &Path, edits: Vec<StageFileEdit>) {
+        let edits: Vec<StageFileEdit> = edits
+            .into_iter()
+            .filter(|edit| edit.before != edit.after)
+            .collect();
+        if edits.is_empty() {
+            return;
+        }
+        if self.stage_undo.len() == MAX_STAGE_UNDO {
+            self.stage_undo.remove(0);
+        }
+        self.stage_undo.push(StageUndo {
+            scene: scene.to_path_buf(),
+            edits,
+        });
+        self.stage_redo.clear();
     }
 
     /// Adds the image element whose path is in the draft. The draft stays on
@@ -328,7 +420,7 @@ impl App {
             self.stage_editor_error = Some("当前是内置默认场景，先新建或选择一个场景文件".into());
             return;
         };
-        let before = std::fs::read_to_string(&path).ok();
+        let before = read_optional(&path).ok().flatten();
         if let (Some(loaded), Some(current)) =
             (self.stage_loaded_text.as_deref(), before.as_deref())
             && loaded != current
@@ -339,17 +431,19 @@ impl App {
 
         match edit(&path) {
             Ok(()) => {
-                if let (Some(before), Ok(after)) = (before, std::fs::read_to_string(&path))
-                    && after != before
-                {
-                    if self.stage_undo.len() == MAX_STAGE_UNDO {
-                        self.stage_undo.remove(0);
-                    }
-                    self.stage_undo.push(StageUndo {
-                        path: path.clone(),
-                        before,
-                        after,
-                    });
+                let after = read_optional(&path).ok().flatten();
+                // A panel edit only ever rewrites the scene, so a missing
+                // `after` means the read failed; do not record an undo that
+                // would delete the file.
+                if after.is_some() {
+                    self.remember_stage_files(
+                        &path,
+                        vec![StageFileEdit {
+                            path: path.clone(),
+                            before,
+                            after,
+                        }],
+                    );
                 }
                 self.apply_stage_scene(&path);
             }
@@ -417,6 +511,7 @@ impl App {
         let path = Scene::resolve_path(path);
         if self.stage_scene.as_deref() != Some(path.as_path()) {
             self.stage_undo.clear();
+            self.stage_redo.clear();
         }
         // The report describes the scene that was checked, not the one about
         // to be loaded.
@@ -455,15 +550,16 @@ impl App {
         }
 
         let loaded_text = std::fs::read_to_string(&path).ok();
-        // A scene edit made outside the panel (the shader workbench) leaves
-        // the newest snapshot's `after` stale; drop the history rather than
-        // offer an undo that would refuse.
+        // An edit made outside the recorded actions leaves the newest
+        // snapshot's files stale; drop both histories rather than offer an
+        // undo/redo that would refuse.
         if self
             .stage_undo
             .last()
-            .is_some_and(|entry| loaded_text.as_deref() != Some(entry.after.as_str()))
+            .is_some_and(|entry| !stage_entry_matches(entry))
         {
             self.stage_undo.clear();
+            self.stage_redo.clear();
         }
         self.stage_loaded_text = loaded_text;
         self.stage_scene = Some(path.clone());
@@ -486,21 +582,47 @@ mod tests {
         std::fs::write(&path, "after").unwrap();
 
         let entry = StageUndo {
-            path: path.clone(),
-            before: "before".into(),
-            after: "after".into(),
+            scene: path.clone(),
+            edits: vec![StageFileEdit {
+                path: path.clone(),
+                before: Some("before".into()),
+                after: Some("after".into()),
+            }],
         };
         restore_stage_undo(&entry).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
+        restore_stage_redo(&entry).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
 
         std::fs::write(&path, "external").unwrap();
-        let entry = StageUndo {
-            path: path.clone(),
-            before: "before".into(),
-            after: "after".into(),
-        };
         assert!(restore_stage_undo(&entry).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn undo_deletes_a_created_shader_and_redo_recreates_it() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-undo-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let scene = directory.join("scene.json");
+        let shader = directory.join("a.glsl");
+        std::fs::write(&scene, "scene").unwrap();
+        std::fs::write(&shader, "new").unwrap();
+
+        let entry = StageUndo {
+            scene,
+            edits: vec![StageFileEdit {
+                path: shader.clone(),
+                before: None,
+                after: Some("new".into()),
+            }],
+        };
+        restore_stage_undo(&entry).unwrap();
+        assert!(!shader.exists());
+        restore_stage_redo(&entry).unwrap();
+        assert_eq!(std::fs::read_to_string(&shader).unwrap(), "new");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

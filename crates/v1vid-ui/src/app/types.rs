@@ -192,13 +192,20 @@ pub struct StageImageDraft {
     pub(crate) text: String,
 }
 
-/// One panel edit's before/after text. `after` is compared before restoring,
-/// so an external change made since the edit is never overwritten by undo.
+/// One undoable edit: the scene it belongs to, plus every file it touched.
+/// A file's `None` means it did not exist on that side (a created/removed
+/// shader), so undo and redo can recreate or delete it.
 #[derive(Debug, Clone)]
 pub(crate) struct StageUndo {
+    pub(crate) scene: PathBuf,
+    pub(crate) edits: Vec<StageFileEdit>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StageFileEdit {
     pub(crate) path: PathBuf,
-    pub(crate) before: String,
-    pub(crate) after: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
 }
 
 #[cfg(test)]

@@ -241,6 +241,7 @@ impl Default for App {
             stage_scene: scene_path,
             stage_loaded_text,
             stage_undo: Vec::new(),
+            stage_redo: Vec::new(),
             stage_scenes: Vec::new(),
             stage_scene_delete: None,
             stage_new_scene: String::new(),
@@ -362,8 +363,11 @@ pub struct App {
     stage_scene: Option<std::path::PathBuf>,
     /// Scene file text at the last successful load, for external-edit checks.
     stage_loaded_text: Option<String>,
-    /// Panel edits newest last; each entry holds the file before and after.
+    /// Panel/workbench edits newest last; each entry holds the files before
+    /// and after.
     stage_undo: Vec<types::StageUndo>,
+    /// Undone edits newest last; any new edit clears it.
+    stage_redo: Vec<types::StageUndo>,
     /// `.json` files under `scenes/`, refreshed when the picker opens.
     stage_scenes: Vec<std::path::PathBuf>,
     /// Element armed for deletion, as (layer, element).

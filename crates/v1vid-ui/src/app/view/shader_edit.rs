@@ -9,7 +9,7 @@
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
-use super::super::{App, Message, ShaderEditMessage};
+use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::app::shader_edit::{
     CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, ShaderPass, pass_channels,
 };
@@ -141,8 +141,47 @@ impl App {
         .style(crate::glass::glass(accent, muted, 6.0));
 
         let (status, status_color) = status_line(editor, accent);
-        let mut actions: Vec<Element<'_, Message>> =
-            vec![compile.into(), apply.into(), revert.into()];
+        let undo_enabled = !self.stage_undo.is_empty();
+        let redo_enabled = !self.stage_redo.is_empty();
+        let undo = button(
+            text("撤销")
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL)),
+        )
+        .padding([5, 8])
+        .style(crate::glass::glass(
+            accent,
+            if undo_enabled { text_color } else { muted },
+            6.0,
+        ));
+        let undo = if undo_enabled {
+            undo.on_press(Message::Stage(StageMessage::Undo))
+        } else {
+            undo
+        };
+        let redo = button(
+            text("重做")
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL)),
+        )
+        .padding([5, 8])
+        .style(crate::glass::glass(
+            accent,
+            if redo_enabled { text_color } else { muted },
+            6.0,
+        ));
+        let redo = if redo_enabled {
+            redo.on_press(Message::Stage(StageMessage::Redo))
+        } else {
+            redo
+        };
+        let mut actions: Vec<Element<'_, Message>> = vec![
+            undo.into(),
+            redo.into(),
+            compile.into(),
+            apply.into(),
+            revert.into(),
+        ];
         if editor.pass != ShaderPass::Image {
             let danger = Color::from_rgb(0.95, 0.55, 0.45);
             let (label, style_color) = if editor.armed_delete == Some(editor.pass) {

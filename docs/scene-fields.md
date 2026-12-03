@@ -271,18 +271,20 @@ Shader 通道 `ShaderChannel`：
 | 字段 | 界面 |
 |---|---|
 | `line_advance` | 数值输入（回车） |
-| `background_parallax` | 下拉（常用值 + 当前值） |
+| `background_parallax` | 下拉（常用值）+ 数值输入 |
 | `background` 的 `dim` / `zoom` / `rgba` | 滑块；`shader` 只提示去工作台 |
 | 背景 `kind` 切换 | 仍需 JSON |
-| `Layer.parallax` | 下拉（常用值 + 当前值） |
+| `Layer.parallax` | 下拉（常用值）+ 数值输入 |
 | 元素 `anchor` 的 `h` / `v` | 下拉 |
 | 元素 `anchor.dx` / `dy` | 数值输入（回车） |
-| `text` / `tokens` 的 `font.size` | 数值输入（回车） |
+| `text` / `tokens` 的 `font.size` / `font.weight` | 数值输入（回车） |
 | `image` / `effect` 的 `opacity` | 数值输入（回车） |
-| `effect.radius` | 数值输入（回车） |
+| `effect` 的 `radius` / `wobble` / `response` / `ticks` / `tick_length` / `spin` / `pulse` / `pulse_hz` / `glow` / `phase` | 数值输入（回车） |
+| `tokens` 的 `layout.space` / `max_width`、`style.past/active/future` | 数值输入（回车） |
+| `enter` / `exit` / `rise` 的 `stiffness` / `damping` / `mass` / `from` / `ms` / `to` | 数值输入（回车） |
 | 元素颜色、`effect.preset` | 下拉 |
 | 新增/删除元素、新增层 | 每层「添加」行 / 「＋ 添加层」 |
-| `font.weight`、`layout`、`style`、`line_colors`、`enter`/`exit`/`rise`、`effect` 其余参数、图片路径（新增后修改） | 仍需 JSON |
+| `layout.wrap`、`line_colors`、动画类型/缓动、图片路径（新增后修改） | 仍需 JSON |
 | 层/元素重排 | 仍需 JSON |
 
 ## 7. 迁移记录

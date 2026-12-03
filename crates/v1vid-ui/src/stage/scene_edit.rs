@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::scene::{
     Anchor, Background, ChannelBuiltin, ColorSpec, EffectElement, EffectPreset, Element,
-    Horizontal, ImageElement, Layer, Scene, ShaderBuffer, ShaderChannel, TextElement,
+    Horizontal, ImageElement, Layer, Motion, Scene, ShaderBuffer, ShaderChannel, TextElement,
     TokensElement, Vertical,
 };
 
@@ -117,7 +117,7 @@ pub fn remove_buffer(scene_path: &Path, slot: usize) -> Result<(), String> {
 /// Adds the first undefined buffer. Writes a minimal pass to
 /// `shaders/<scene name>/buffer_<x>.glsl` under `data_dir`, points the slot at
 /// it and returns the slot.
-pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
+pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<(usize, PathBuf), String> {
     let path = Scene::resolve_path(scene_path);
     let mut scene = Scene::load(&path)?;
 
@@ -143,12 +143,12 @@ pub fn add_buffer(scene_path: &Path, data_dir: &Path) -> Result<usize, String> {
         let _ = std::fs::remove_file(&file);
         return Err(error);
     }
-    Ok(slot)
+    Ok((slot, file))
 }
 
 /// Adds the Common source as `shaders/<scene name>/common.glsl`. A scene has
 /// at most one.
-pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<(), String> {
+pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<PathBuf, String> {
     let path = Scene::resolve_path(scene_path);
     let mut scene = Scene::load(&path)?;
 
@@ -166,7 +166,7 @@ pub fn add_common(scene_path: &Path, data_dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&file);
         return Err(error);
     }
-    Ok(())
+    Ok(file)
 }
 
 /// Removes the Common source from the scene. Its file is the caller's to
@@ -310,6 +310,10 @@ pub fn color_options(current: ColorSpec) -> Vec<ColorSpec> {
 pub enum StageNumber {
     /// Pixels the camera advances per line.
     LineAdvance,
+    BackgroundParallax,
+    LayerParallax {
+        layer: usize,
+    },
     /// One anchor offset, in pixels.
     Offset {
         layer: usize,
@@ -317,6 +321,10 @@ pub enum StageNumber {
         axis: OffsetAxis,
     },
     FontSize {
+        layer: usize,
+        element: usize,
+    },
+    FontWeight {
         layer: usize,
         element: usize,
     },
@@ -330,6 +338,87 @@ pub enum StageNumber {
         layer: usize,
         element: usize,
     },
+    TokenSpace {
+        layer: usize,
+        element: usize,
+    },
+    TokenMaxWidth {
+        layer: usize,
+        element: usize,
+    },
+    TokenPast {
+        layer: usize,
+        element: usize,
+    },
+    TokenActive {
+        layer: usize,
+        element: usize,
+    },
+    TokenFuture {
+        layer: usize,
+        element: usize,
+    },
+    EffectWobble {
+        layer: usize,
+        element: usize,
+    },
+    EffectResponse {
+        layer: usize,
+        element: usize,
+    },
+    EffectTicks {
+        layer: usize,
+        element: usize,
+    },
+    EffectTickLength {
+        layer: usize,
+        element: usize,
+    },
+    EffectSpin {
+        layer: usize,
+        element: usize,
+    },
+    EffectPulse {
+        layer: usize,
+        element: usize,
+    },
+    EffectPulseHz {
+        layer: usize,
+        element: usize,
+    },
+    EffectGlow {
+        layer: usize,
+        element: usize,
+    },
+    EffectPhase {
+        layer: usize,
+        element: usize,
+    },
+    Motion {
+        layer: usize,
+        element: usize,
+        slot: MotionSlot,
+        field: MotionField,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MotionSlot {
+    Enter,
+    Exit,
+    Rise,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MotionField {
+    Stiffness,
+    Damping,
+    Mass,
+    FromDy,
+    FromOpacity,
+    Ms,
+    ToDy,
+    ToOpacity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -404,6 +493,14 @@ pub fn set_number(scene_path: &Path, number: StageNumber, value: f32) -> Result<
     edit_scene(scene_path, |scene| {
         match number {
             StageNumber::LineAdvance => scene.line_advance = value,
+            StageNumber::BackgroundParallax => scene.background_parallax = value,
+            StageNumber::LayerParallax { layer } => {
+                scene
+                    .layers
+                    .get_mut(layer)
+                    .ok_or_else(|| "找不到这一层".to_string())?
+                    .parallax = value;
+            }
             StageNumber::Offset {
                 layer,
                 element,
@@ -420,6 +517,14 @@ pub fn set_number(scene_path: &Path, number: StageNumber, value: f32) -> Result<
                 Element::Tokens(tokens) => tokens.font.size = value,
                 _ => return Err("这个元素没有字号".into()),
             },
+            StageNumber::FontWeight { layer, element } => {
+                let weight = value.round().clamp(100.0, 900.0) as u16;
+                match element_mut(scene, layer, element)? {
+                    Element::Text(text) => text.font.weight = weight,
+                    Element::Tokens(tokens) => tokens.font.weight = weight,
+                    _ => return Err("这个元素没有字重".into()),
+                }
+            }
             StageNumber::Opacity { layer, element } => match element_mut(scene, layer, element)? {
                 Element::Image(image) => image.opacity = value,
                 Element::Effect(effect) => effect.opacity = value,
@@ -429,6 +534,138 @@ pub fn set_number(scene_path: &Path, number: StageNumber, value: f32) -> Result<
                 Element::Effect(effect) => effect.radius = value,
                 _ => return Err("只有效果元素有半径".into()),
             },
+            StageNumber::TokenSpace { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Tokens(tokens) => tokens.layout.space = value,
+                    _ => return Err("只有词行元素有间距".into()),
+                }
+            }
+            StageNumber::TokenMaxWidth { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Tokens(tokens) => tokens.layout.max_width = value,
+                    _ => return Err("只有词行元素有最大宽度".into()),
+                }
+            }
+            StageNumber::TokenPast { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Tokens(tokens) => tokens.style.past = value,
+                    _ => return Err("只有词行元素有扫色 alpha".into()),
+                }
+            }
+            StageNumber::TokenActive { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Tokens(tokens) => tokens.style.active = value,
+                    _ => return Err("只有词行元素有扫色 alpha".into()),
+                }
+            }
+            StageNumber::TokenFuture { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Tokens(tokens) => tokens.style.future = value,
+                    _ => return Err("只有词行元素有扫色 alpha".into()),
+                }
+            }
+            StageNumber::EffectWobble { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.wobble = value,
+                    _ => return Err("只有效果元素有摆动".into()),
+                }
+            }
+            StageNumber::EffectResponse { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.response = value,
+                    _ => return Err("只有效果元素有响度响应".into()),
+                }
+            }
+            StageNumber::EffectTicks { layer, element } => {
+                let ticks = value.max(0.0).round() as u32;
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.ticks = ticks,
+                    _ => return Err("只有效果元素有刻度".into()),
+                }
+            }
+            StageNumber::EffectTickLength { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.tick_length = value,
+                    _ => return Err("只有效果元素有刻度长度".into()),
+                }
+            }
+            StageNumber::EffectSpin { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.spin = value,
+                    _ => return Err("只有效果元素有自转".into()),
+                }
+            }
+            StageNumber::EffectPulse { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.pulse = value,
+                    _ => return Err("只有效果元素有呼吸".into()),
+                }
+            }
+            StageNumber::EffectPulseHz { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.pulse_hz = value,
+                    _ => return Err("只有效果元素有呼吸频率".into()),
+                }
+            }
+            StageNumber::EffectGlow { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.glow = value,
+                    _ => return Err("只有效果元素有光晕".into()),
+                }
+            }
+            StageNumber::EffectPhase { layer, element } => {
+                match element_mut(scene, layer, element)? {
+                    Element::Effect(effect) => effect.phase = value,
+                    _ => return Err("只有效果元素有相位".into()),
+                }
+            }
+            StageNumber::Motion {
+                layer,
+                element,
+                slot,
+                field,
+            } => {
+                let motion = match element_mut(scene, layer, element)? {
+                    Element::Text(text) => match slot {
+                        MotionSlot::Enter => &mut text.enter,
+                        MotionSlot::Exit => &mut text.exit,
+                        MotionSlot::Rise => return Err("文字元素没有抬升动画".into()),
+                    },
+                    Element::Tokens(tokens) => match slot {
+                        MotionSlot::Enter => &mut tokens.enter,
+                        MotionSlot::Exit => &mut tokens.exit,
+                        MotionSlot::Rise => &mut tokens.rise,
+                    },
+                    _ => return Err("这个元素没有动画".into()),
+                };
+                match (motion, field) {
+                    (Motion::Spring { stiffness, .. }, MotionField::Stiffness) => {
+                        *stiffness = value;
+                    }
+                    (Motion::Spring { damping, .. }, MotionField::Damping) => {
+                        *damping = value;
+                    }
+                    (Motion::Spring { mass, .. }, MotionField::Mass) => {
+                        *mass = value;
+                    }
+                    (Motion::Spring { from, .. }, MotionField::FromDy) => {
+                        from.dy = value;
+                    }
+                    (Motion::Spring { from, .. }, MotionField::FromOpacity) => {
+                        from.opacity = value;
+                    }
+                    (Motion::Tween { ms, .. }, MotionField::Ms) => {
+                        *ms = value.max(0.0).round() as u32;
+                    }
+                    (Motion::Tween { to, .. }, MotionField::ToDy) => {
+                        to.dy = value;
+                    }
+                    (Motion::Tween { to, .. }, MotionField::ToOpacity) => {
+                        to.opacity = value;
+                    }
+                    _ => return Err("当前动画类型没有这个参数".into()),
+                }
+            }
         }
         Ok(())
     })
@@ -853,8 +1090,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(add_buffer(&scene, &data).unwrap(), 0);
-        assert_eq!(add_buffer(&scene, &data).unwrap(), 1);
+        assert_eq!(add_buffer(&scene, &data).unwrap().0, 0);
+        assert_eq!(add_buffer(&scene, &data).unwrap().0, 1);
 
         let template = std::fs::read_to_string(data.join("shaders/night/buffer_a.glsl")).unwrap();
         assert_eq!(template, BUFFER_TEMPLATE);
@@ -1258,6 +1495,180 @@ mod tests {
             panic!("the third element is an effect");
         };
         assert_eq!(effect.radius, 8.0);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_remaining_numeric_fields_are_written() {
+        let directory = temp_dir("numeric-rest");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "background_parallax": 0.15,
+                "layers": [{
+                    "parallax": 0.35,
+                    "elements": [
+                        {
+                            "kind": "text",
+                            "bind": "line",
+                            "font": { "weight": 500 },
+                            "enter": { "kind": "spring", "stiffness": 160,
+                                       "damping": 24, "mass": 1,
+                                       "from": { "dy": 18, "opacity": 0 } },
+                            "exit": { "kind": "tween", "ms": 240,
+                                      "to": { "dy": 0, "opacity": 1 } }
+                        },
+                        {
+                            "kind": "tokens",
+                            "layout": { "space": 0.28, "max_width": 0.78 },
+                            "style": { "past": 1, "active": 1, "future": 0.35 },
+                            "rise": { "kind": "spring", "stiffness": 420,
+                                      "damping": 26, "mass": 1,
+                                      "from": { "dy": 6, "opacity": 1 } }
+                        },
+                        { "kind": "effect" }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let set = |number, value| set_number(&path, number, value).unwrap();
+        set(StageNumber::BackgroundParallax, 0.4);
+        set(StageNumber::LayerParallax { layer: 0 }, 0.55);
+        set(
+            StageNumber::FontWeight {
+                layer: 0,
+                element: 0,
+            },
+            700.0,
+        );
+        set(
+            StageNumber::FontWeight {
+                layer: 0,
+                element: 1,
+            },
+            600.0,
+        );
+        set(
+            StageNumber::TokenSpace {
+                layer: 0,
+                element: 1,
+            },
+            0.3,
+        );
+        set(
+            StageNumber::TokenMaxWidth {
+                layer: 0,
+                element: 1,
+            },
+            0.9,
+        );
+        for (number, value) in [
+            (
+                StageNumber::TokenPast {
+                    layer: 0,
+                    element: 1,
+                },
+                0.9,
+            ),
+            (
+                StageNumber::TokenActive {
+                    layer: 0,
+                    element: 1,
+                },
+                0.8,
+            ),
+            (
+                StageNumber::TokenFuture {
+                    layer: 0,
+                    element: 1,
+                },
+                0.2,
+            ),
+        ] {
+            set(number, value);
+        }
+        set(
+            StageNumber::EffectTicks {
+                layer: 0,
+                element: 2,
+            },
+            12.0,
+        );
+        set(
+            StageNumber::EffectSpin {
+                layer: 0,
+                element: 2,
+            },
+            0.5,
+        );
+        set(
+            StageNumber::Motion {
+                layer: 0,
+                element: 0,
+                slot: MotionSlot::Enter,
+                field: MotionField::Stiffness,
+            },
+            300.0,
+        );
+        set(
+            StageNumber::Motion {
+                layer: 0,
+                element: 0,
+                slot: MotionSlot::Exit,
+                field: MotionField::Ms,
+            },
+            500.0,
+        );
+        set(
+            StageNumber::Motion {
+                layer: 0,
+                element: 1,
+                slot: MotionSlot::Rise,
+                field: MotionField::Damping,
+            },
+            30.0,
+        );
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.background_parallax, 0.4);
+        assert_eq!(scene.layers[0].parallax, 0.55);
+        let Element::Text(text) = &scene.layers[0].elements[0] else {
+            panic!("text first");
+        };
+        assert_eq!(text.font.weight, 700);
+        let Motion::Spring {
+            stiffness, from, ..
+        } = &text.enter
+        else {
+            panic!("text enters with a spring");
+        };
+        assert_eq!(*stiffness, 300.0);
+        assert_eq!(from.dy, 18.0);
+        let Motion::Tween { ms, .. } = &text.exit else {
+            panic!("text exits with a tween");
+        };
+        assert_eq!(*ms, 500);
+        let Element::Tokens(tokens) = &scene.layers[0].elements[1] else {
+            panic!("tokens second");
+        };
+        assert_eq!(tokens.font.weight, 600);
+        assert_eq!(tokens.layout.space, 0.3);
+        assert_eq!(tokens.layout.max_width, 0.9);
+        assert_eq!(tokens.style.past, 0.9);
+        assert_eq!(tokens.style.active, 0.8);
+        assert_eq!(tokens.style.future, 0.2);
+        let Motion::Spring { damping, .. } = &tokens.rise else {
+            panic!("tokens rise with a spring");
+        };
+        assert_eq!(*damping, 30.0);
+        let Element::Effect(effect) = &scene.layers[0].elements[2] else {
+            panic!("effect third");
+        };
+        assert_eq!(effect.ticks, 12);
+        assert_eq!(effect.spin, 0.5);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
