@@ -602,6 +602,39 @@ impl App {
                 ] {
                     body.push(self.number_row(label, number, value, "", muted));
                 }
+                let wrap = tokens.layout.wrap;
+                body.push(
+                    row![
+                        text("换行")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted)
+                            .width(Length::Fixed(self.px(56.0))),
+                        button(
+                            text(if wrap { "开" } else { "关" })
+                                .font(typography::ui_font())
+                                .size(self.px(typography::CAPTION)),
+                        )
+                        .on_press(Message::Stage(StageMessage::ElementEdit {
+                            layer,
+                            element: index,
+                            edit: ElementEdit::Wrap(!wrap),
+                        }))
+                        .padding([3, 8])
+                        .style(crate::glass::glass(accent, muted, 5.0)),
+                        text(if wrap {
+                            "超过宽度时换行"
+                        } else {
+                            "单行不换行"
+                        })
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
                 body.extend(self.motion_rows(
                     layer,
                     index,

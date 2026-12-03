@@ -1499,6 +1499,29 @@ mod tests {
     }
 
     #[test]
+    fn the_wrap_toggle_only_applies_to_tokens() {
+        let directory = temp_dir("wrap");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"layers":[{"elements":[
+                {"kind":"tokens"},
+                {"kind":"text","bind":"line"}
+            ]}]}"#,
+        )
+        .unwrap();
+
+        edit_element(&path, 0, 0, &ElementEdit::Wrap(false)).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Element::Tokens(tokens) = &scene.layers[0].elements[0] else {
+            panic!("the first element is tokens");
+        };
+        assert!(!tokens.layout.wrap);
+        assert!(edit_element(&path, 0, 1, &ElementEdit::Wrap(false)).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn the_remaining_numeric_fields_are_written() {
         let directory = temp_dir("numeric-rest");
         let path = directory.join("scene.json");

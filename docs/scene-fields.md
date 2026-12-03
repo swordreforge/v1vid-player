@@ -281,10 +281,11 @@ Shader 通道 `ShaderChannel`：
 | `image` / `effect` 的 `opacity` | 数值输入（回车） |
 | `effect` 的 `radius` / `wobble` / `response` / `ticks` / `tick_length` / `spin` / `pulse` / `pulse_hz` / `glow` / `phase` | 数值输入（回车） |
 | `tokens` 的 `layout.space` / `max_width`、`style.past/active/future` | 数值输入（回车） |
+| `tokens` 的 `layout.wrap` | 开/关按钮 |
 | `enter` / `exit` / `rise` 的 `stiffness` / `damping` / `mass` / `from` / `ms` / `to` | 数值输入（回车） |
 | 元素颜色、`effect.preset` | 下拉 |
 | 新增/删除元素、新增层 | 每层「添加」行 / 「＋ 添加层」 |
-| `layout.wrap`、`line_colors`、动画类型/缓动、图片路径（新增后修改） | 仍需 JSON |
+| `line_colors`、动画类型/缓动、图片路径（新增后修改） | 仍需 JSON |
 | 层/元素重排 | 仍需 JSON |
 
 ## 7. 迁移记录
