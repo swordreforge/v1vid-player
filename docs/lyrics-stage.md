@@ -583,6 +583,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
+| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景 JSON 的局部修改：删 pass/场景、加 Common/Buffer、改通道、按场景名建着色器目录 |
 | `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
@@ -590,8 +591,8 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
 | `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配、场景面板与入口 |
 | `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表与应用/重载 |
-| `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译、应用、滚动与行号定位 |
-| `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签、编辑器、行号、通道条 |
+| `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
+| `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签（`+` / `×`）、编辑器、行号、通道下拉 |
 
 设计约束：`stage` 模块不引用 `App`，只接收调用方传入的参数，并依赖 `v1vid_core::lyrics` 与 iced 类型。
 这样 `App` 与 `lyrics` 进程都能使用它。该约束在 M3 落地时用模块可见性检查。
@@ -654,7 +655,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-03）：core 199 通过 + 2 ignored；UI 156 通过；无头集成测试 20。
+当前（2026-12-03）：core 199 通过 + 2 ignored；UI 181 通过；无头集成测试 21。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -684,6 +685,7 @@ if state.view == View::Stage
 | 内建函数参数错误的提示 | 本轮 | UI 156 |
 | 3D 值噪声语料 | 本轮 | 31 / 31 语料 |
 | 语义渲染断言 + glslang oracle | 本轮 | 无头 20，oracle 29 一致 |
+| 场景错误定位到字段、通道下拉、pass/场景删除、`+`、Common | 本轮 | UI 181，无头 21 |
 | 整窗截图脚本 | `79fea93`、`60fa008` | `scripts/stage-shot.sh` |
 | M6 | — | M6-0 / M6-1 完成，其余未开始 |
 

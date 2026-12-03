@@ -162,7 +162,14 @@ The workspace has three crates:
   and survives a lyrics re-sync (a track without lyrics re-syncs every poll). The scene panel
   picks `scenes/*.json` and checks shaders; the workbench (`app/shader_edit.rs`,
   `app/view/shader_edit.rs`) edits one file per pass, compiles before writing, then reloads
-  the scene. `ui.json.last_cover` is the artwork fallback for a `cover` channel with no track.
+  the scene. Its tabs are Common, the defined buffers, then Image: `+` adds Common first and
+  then the next buffer, and a buffer or Common tab's `×` deletes it after a second press.
+  Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene.
+  A `common` source is prepended to every pass, and an error inside it reads as
+  `Common line L:C`. New passes and Common land in `shaders/<scene name>/`, so scenes do
+  not collide; an existing file is never overwritten. `stage/scene_edit.rs` holds those
+  JSON edits and the buffer/scene deletes. `ui.json.last_cover` is the artwork fallback for
+  a `cover` channel with no track.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in
