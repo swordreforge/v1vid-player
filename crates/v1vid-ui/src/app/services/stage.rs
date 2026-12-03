@@ -48,6 +48,19 @@ impl App {
             StageMessage::SceneDelete(path) => self.delete_stage_scene(path),
             StageMessage::NewSceneName(name) => self.stage_new_scene = name,
             StageMessage::SceneCreate => self.create_stage_scene(),
+            StageMessage::LayerParallax { layer, parallax } => {
+                self.edit_stage_scene(|path| scene_edit::set_parallax(path, layer, parallax));
+            }
+            StageMessage::ElementEdit {
+                layer,
+                element,
+                edit,
+            } => {
+                self.edit_stage_scene(|path| scene_edit::edit_element(path, layer, element, &edit));
+            }
+            StageMessage::ElementDelete { layer, element } => {
+                self.delete_stage_element(layer, element);
+            }
             StageMessage::CheckShaders => self.check_stage_shaders(),
         }
     }
@@ -82,6 +95,29 @@ impl App {
             }
             Err(error) => self.stage_editor_error = Some(error),
         }
+    }
+
+    /// Writes one scene edit and reloads. A failed write leaves the stage on
+    /// the current scene and shows the reason in the panel.
+    fn edit_stage_scene(&mut self, edit: impl FnOnce(&Path) -> Result<(), String>) {
+        let Some(path) = self.stage_scene.clone() else {
+            return;
+        };
+        match edit(&path) {
+            Ok(()) => self.apply_stage_scene(&path),
+            Err(error) => self.stage_editor_error = Some(error),
+        }
+    }
+
+    /// Removes one element from the current scene. Two presses, like the other
+    /// deletes in the panel.
+    fn delete_stage_element(&mut self, layer: usize, element: usize) {
+        if self.stage_element_delete != Some((layer, element)) {
+            self.stage_element_delete = Some((layer, element));
+            return;
+        }
+        self.stage_element_delete = None;
+        self.edit_stage_scene(|path| scene_edit::remove_element(path, layer, element));
     }
 
     /// Deletes a scene file from the picker. The first press arms the row and
@@ -135,6 +171,7 @@ impl App {
         // to be loaded.
         self.stage_shader_issues = None;
         self.stage_scene_delete = None;
+        self.stage_element_delete = None;
         let scene = match Scene::load(&path) {
             Ok(scene) => scene,
             Err(error) => {

@@ -4,14 +4,18 @@
 //! camera by its layer's parallax, the second by 1.0. Splitting them is what
 //! makes the speed difference possible without sampling the layer below.
 
-use iced::widget::{button, canvas, column, container, row, scrollable, text, text_input};
+use iced::widget::{
+    button, canvas, column, container, pick_list, row, scrollable, text, text_input,
+};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::ShaderIssueLevel;
 use crate::stage::scene::{
-    Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Scene, ShaderChannel,
+    Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
+    Scene, ShaderChannel, Vertical,
 };
+use crate::stage::scene_edit::{self, ElementEdit, Parallax};
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
 
@@ -305,6 +309,132 @@ impl App {
         .into()
     }
 
+    /// One element of an overlay layer: its type, anchors, colour, and the
+    /// effect preset, plus a two-press delete.
+    fn overlay_row(
+        &self,
+        layer: usize,
+        index: usize,
+        element: &SceneElement,
+    ) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let danger = Color::from_rgb(0.95, 0.55, 0.45);
+
+        let (label, anchor, color, preset) = match element {
+            SceneElement::Text(text) => ("文字", text.anchor, Some(text.font.color.clone()), None),
+            SceneElement::Tokens(tokens) => {
+                ("词行", tokens.anchor, Some(tokens.font.color.clone()), None)
+            }
+            SceneElement::Image(image) => ("图片", image.anchor, None, None),
+            SceneElement::Effect(effect) => (
+                "效果",
+                effect.anchor,
+                Some(effect.color.clone()),
+                Some(effect.preset),
+            ),
+        };
+
+        let horizontal = pick_list(
+            vec![Horizontal::Left, Horizontal::Center, Horizontal::Right],
+            Some(anchor.h),
+            move |value| {
+                Message::Stage(StageMessage::ElementEdit {
+                    layer,
+                    element: index,
+                    edit: ElementEdit::Horizontal(value),
+                })
+            },
+        )
+        .font(typography::ui_font())
+        .text_size(self.px(typography::CAPTION))
+        .padding(4)
+        .width(Length::Fixed(self.px(66.0)));
+        let vertical = pick_list(
+            vec![Vertical::Top, Vertical::Center, Vertical::Bottom],
+            Some(anchor.v),
+            move |value| {
+                Message::Stage(StageMessage::ElementEdit {
+                    layer,
+                    element: index,
+                    edit: ElementEdit::Vertical(value),
+                })
+            },
+        )
+        .font(typography::ui_font())
+        .text_size(self.px(typography::CAPTION))
+        .padding(4)
+        .width(Length::Fixed(self.px(66.0)));
+
+        let armed = self.stage_element_delete == Some((layer, index));
+        let delete = button(
+            text(if armed { "确认" } else { "×" })
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION)),
+        )
+        .on_press(Message::Stage(StageMessage::ElementDelete {
+            layer,
+            element: index,
+        }))
+        .padding([4, 6])
+        .style(crate::glass::glass(
+            accent,
+            if armed { danger } else { muted },
+            6.0,
+        ));
+
+        let mut top: Vec<Element<'_, Message>> = vec![
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(self.px(32.0)))
+                .into(),
+            horizontal.into(),
+            vertical.into(),
+            delete.into(),
+        ];
+
+        if let Some(color) = color {
+            top.push(
+                pick_list(
+                    scene_edit::color_options(color.clone()),
+                    Some(color),
+                    move |value| {
+                        Message::Stage(StageMessage::ElementEdit {
+                            layer,
+                            element: index,
+                            edit: ElementEdit::Color(value),
+                        })
+                    },
+                )
+                .font(typography::ui_font())
+                .text_size(self.px(typography::CAPTION))
+                .padding(4)
+                .width(Length::FillPortion(1))
+                .into(),
+            );
+        }
+        if let Some(preset) = preset {
+            top.push(
+                pick_list(vec![preset], Some(preset), move |value| {
+                    Message::Stage(StageMessage::ElementEdit {
+                        layer,
+                        element: index,
+                        edit: ElementEdit::Preset(value),
+                    })
+                })
+                .font(typography::ui_font())
+                .text_size(self.px(typography::CAPTION))
+                .padding(4)
+                .width(Length::Fixed(self.px(58.0)))
+                .into(),
+            );
+        }
+
+        row(top).spacing(4).align_y(Alignment::Center).into()
+    }
+
     /// Scene file picker.
     ///
     /// Only the file is chosen here: layers, parallax and channels are still
@@ -450,6 +580,67 @@ impl App {
                 .height(Length::Fixed(self.px(220.0)))
                 .into(),
         );
+
+        // Non-shader overlays. Only the enum fields a picker can offer are
+        // editable here; numeric knobs stay in the scene JSON.
+        let scene = self.stage.scene();
+        if !scene.layers.is_empty() {
+            rows.push(
+                row![
+                    text("叠加层")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE))
+                        .color(accent),
+                    text(format!("{} 层", scene.layers.len()))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+
+            let mut overlay_rows: Vec<Element<'_, Message>> = Vec::new();
+            for (layer_index, layer) in scene.layers.iter().enumerate() {
+                let options = scene_edit::parallax_options(layer.parallax);
+                overlay_rows.push(
+                    row![
+                        text(format!("层 {}", layer_index + 1))
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(accent)
+                            .width(Length::Fixed(self.px(52.0))),
+                        pick_list(
+                            options,
+                            Some(Parallax(layer.parallax)),
+                            move |choice: Parallax| {
+                                Message::Stage(StageMessage::LayerParallax {
+                                    layer: layer_index,
+                                    parallax: choice.0,
+                                })
+                            }
+                        )
+                        .font(typography::ui_font())
+                        .text_size(self.px(typography::CAPTION))
+                        .padding(4)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+
+                for (element_index, element) in layer.elements.iter().enumerate() {
+                    overlay_rows.push(self.overlay_row(layer_index, element_index, element));
+                }
+            }
+            rows.push(
+                scrollable(column(overlay_rows).spacing(6))
+                    .height(Length::Fixed(self.px(240.0)))
+                    .into(),
+            );
+        }
 
         if shader_passes.is_some() {
             rows.push(

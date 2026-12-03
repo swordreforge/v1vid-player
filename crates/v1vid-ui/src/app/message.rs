@@ -132,6 +132,16 @@ pub enum StageMessage {
     NewSceneName(String),
     /// Create the scene named in the field and switch to it.
     SceneCreate,
+    /// Set a layer's parallax.
+    LayerParallax { layer: usize, parallax: f32 },
+    /// Change one dropdown field of an element.
+    ElementEdit {
+        layer: usize,
+        element: usize,
+        edit: crate::stage::scene_edit::ElementEdit,
+    },
+    /// Remove an element. The first press arms the row, the second deletes.
+    ElementDelete { layer: usize, element: usize },
     /// Compile every pass of the current scene and report what failed.
     CheckShaders,
 }

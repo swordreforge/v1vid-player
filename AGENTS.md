@@ -167,6 +167,8 @@ The workspace has three crates:
   missing has no tab (the image pass keeps one, so Apply can create it).
   Each iChannel is a picker (unbound/cover/noise/defined buffers) that rewrites the scene;
   the panel's name field creates a default scene under `scenes/` and switches to it.
+  Its overlay section edits each layer's parallax and each element's anchor, colour and
+  effect preset as dropdowns; numeric knobs stay in the JSON.
   A `common` source is prepended to every pass, and an error inside it reads as
   `Common line L:C`. New passes and Common land in `shaders/<scene name>/`, so scenes do
   not collide; an existing file is never overwritten. `stage/scene_edit.rs` holds those

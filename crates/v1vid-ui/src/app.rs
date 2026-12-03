@@ -225,6 +225,7 @@ impl Default for App {
             stage_scenes: Vec::new(),
             stage_scene_delete: None,
             stage_new_scene: String::new(),
+            stage_element_delete: None,
             stage_shader_issues: None,
             shader_edit: None,
             shader_scale: prefs::load_shader_scale(),
@@ -331,6 +332,8 @@ pub struct App {
     stage_scene: Option<std::path::PathBuf>,
     /// `.json` files under `scenes/`, refreshed when the picker opens.
     stage_scenes: Vec<std::path::PathBuf>,
+    /// Element armed for deletion, as (layer, element).
+    stage_element_delete: Option<(usize, usize)>,
     /// Text of the new-scene field in the picker.
     stage_new_scene: String,
     /// Scene file whose row is armed for deletion; the next press deletes it.

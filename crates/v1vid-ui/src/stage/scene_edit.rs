@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::scene::Scene;
+use super::scene::{Bind, ColorSpec, EffectPreset, Horizontal, Scene, Vertical};
 
 const BUFFER_NAMES: [&str; 4] = ["a", "b", "c", "d"];
 
@@ -161,6 +161,215 @@ fn create_workspace_file(
         .to_string_lossy()
         .into_owned();
     Ok((file, relative))
+}
+
+/// Layer parallax, as the picker offers it. A value not in the offered list is
+/// still shown, so a hand-written number is not silently replaced.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Parallax(pub f32);
+
+impl std::fmt::Display for Parallax {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:.2}×", self.0)
+    }
+}
+
+/// The common parallax values, plus `current` when it is not one of them.
+pub fn parallax_options(current: f32) -> Vec<Parallax> {
+    let mut options: Vec<Parallax> = [0.0, 0.12, 0.15, 0.25, 0.35, 0.5, 1.0]
+        .into_iter()
+        .map(Parallax)
+        .collect();
+    if !options
+        .iter()
+        .any(|option| (option.0 - current).abs() < f32::EPSILON)
+    {
+        options.push(Parallax(current));
+    }
+    options
+}
+
+impl std::fmt::Display for Horizontal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Left => "左",
+            Self::Center => "居中",
+            Self::Right => "右",
+        })
+    }
+}
+
+impl std::fmt::Display for Vertical {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Top => "顶",
+            Self::Center => "居中",
+            Self::Bottom => "底",
+        })
+    }
+}
+
+impl std::fmt::Display for ColorSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accent => formatter.write_str("强调色"),
+            Self::Text => formatter.write_str("文字色"),
+            Self::Muted => formatter.write_str("柔和色"),
+            Self::Rgba(rgba) => write!(
+                formatter,
+                "#{:02x}{:02x}{:02x}",
+                (rgba[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (rgba[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (rgba[2].clamp(0.0, 1.0) * 255.0) as u8
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for EffectPreset {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Orb => "球体",
+        })
+    }
+}
+
+/// The named colours, plus `current` when it is a custom RGBA so the picker
+/// still shows what the scene has.
+pub fn color_options(current: ColorSpec) -> Vec<ColorSpec> {
+    let mut options = vec![ColorSpec::Accent, ColorSpec::Text, ColorSpec::Muted];
+    if !options.contains(&current) {
+        options.push(current);
+    }
+    options
+}
+
+/// One dropdown edit of an element. Numeric fields are left to the file; these
+/// are the enums a picker can offer without inventing a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementEdit {
+    Horizontal(Horizontal),
+    Vertical(Vertical),
+    /// The effect's colour, or the text/tokens font colour.
+    Color(ColorSpec),
+    Preset(EffectPreset),
+    Bind(Bind),
+    Wrap(bool),
+}
+
+/// Sets one layer's parallax in the scene file.
+pub fn set_parallax(scene_path: &Path, layer: usize, parallax: f32) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+    let layer = layer_value(&mut document, layer)?;
+    layer.insert("parallax".to_owned(), Value::from(f64::from(parallax)));
+    write_document(&path, &document)
+}
+
+/// Applies one dropdown edit to `layers[layer].elements[element]`.
+pub fn edit_element(
+    scene_path: &Path,
+    layer: usize,
+    element: usize,
+    edit: &ElementEdit,
+) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+    let element = element_value(&mut document, layer, element)?;
+
+    match edit {
+        ElementEdit::Horizontal(value) => {
+            nested_object(element, "anchor")?.insert("h".into(), value_value(value));
+        }
+        ElementEdit::Vertical(value) => {
+            nested_object(element, "anchor")?.insert("v".into(), value_value(value));
+        }
+        ElementEdit::Color(value) => {
+            let key = if kind(element) == "effect" {
+                "color"
+            } else {
+                "font"
+            };
+            if key == "color" {
+                element.insert("color".into(), value_value(value));
+            } else {
+                nested_object(element, "font")?.insert("color".into(), value_value(value));
+            }
+        }
+        ElementEdit::Preset(value) => {
+            element.insert("preset".into(), value_value(value));
+        }
+        ElementEdit::Bind(value) => {
+            element.insert("bind".into(), value_value(value));
+        }
+        ElementEdit::Wrap(value) => {
+            nested_object(element, "layout")?.insert("wrap".into(), Value::Bool(*value));
+        }
+    }
+
+    write_document(&path, &document)
+}
+
+/// Removes one element from a layer.
+pub fn remove_element(scene_path: &Path, layer: usize, element: usize) -> Result<(), String> {
+    let path = Scene::resolve_path(scene_path);
+    let mut document = read_document(&path)?;
+    let elements = document
+        .get_mut("layers")
+        .and_then(Value::as_array_mut)
+        .and_then(|layers| layers.get_mut(layer))
+        .and_then(|layer| layer.get_mut("elements"))
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| "找不到这一层的元素".to_string())?;
+    if element >= elements.len() {
+        return Err("找不到这个元素".into());
+    }
+    elements.remove(element);
+    write_document(&path, &document)
+}
+
+fn layer_value(
+    document: &mut Value,
+    layer: usize,
+) -> Result<&mut serde_json::Map<String, Value>, String> {
+    document
+        .get_mut("layers")
+        .and_then(Value::as_array_mut)
+        .and_then(|layers| layers.get_mut(layer))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "找不到这一层".to_string())
+}
+
+fn element_value(
+    document: &mut Value,
+    layer: usize,
+    element: usize,
+) -> Result<&mut serde_json::Map<String, Value>, String> {
+    layer_value(document, layer)?
+        .get_mut("elements")
+        .and_then(Value::as_array_mut)
+        .and_then(|elements| elements.get_mut(element))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "找不到这个元素".to_string())
+}
+
+fn nested_object<'a>(
+    object: &'a mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    object
+        .entry(key)
+        .or_insert_with(|| Value::Object(serde_json::Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("{key} 不是对象"))
+}
+
+fn kind(element: &serde_json::Map<String, Value>) -> &str {
+    element.get("kind").and_then(Value::as_str).unwrap_or("")
+}
+
+fn value_value<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
 /// What one `iChannelN` of a pass samples, as the workbench offers it.
@@ -402,7 +611,9 @@ fn write_document(path: &Path, document: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stage::scene::{Background, ChannelBuiltin};
+    use crate::stage::scene::{
+        Background, ChannelBuiltin, ColorSpec, Element, Horizontal, Vertical,
+    };
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory =
@@ -716,6 +927,79 @@ mod tests {
             "{}"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    const OVERLAY: &str = r#"{
+      "layers": [
+        {
+          "parallax": 0.35,
+          "elements": [
+            { "kind": "effect", "color": "muted", "radius": 200.0 },
+            { "kind": "text", "font": { "color": "text", "size": 40.0 } }
+          ]
+        }
+      ]
+    }"#;
+
+    #[test]
+    fn dropdown_edits_touch_only_their_field() {
+        let directory = temp_dir("overlay-edit");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, OVERLAY).unwrap();
+
+        edit_element(&path, 0, 0, &ElementEdit::Color(ColorSpec::Accent)).unwrap();
+        edit_element(&path, 0, 0, &ElementEdit::Horizontal(Horizontal::Right)).unwrap();
+        edit_element(&path, 0, 0, &ElementEdit::Vertical(Vertical::Bottom)).unwrap();
+        edit_element(&path, 0, 1, &ElementEdit::Color(ColorSpec::Muted)).unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Element::Effect(effect) = &scene.layers[0].elements[0] else {
+            panic!("the first element is an effect");
+        };
+        assert_eq!(effect.color, ColorSpec::Accent);
+        assert_eq!(effect.anchor.h, Horizontal::Right);
+        assert_eq!(effect.anchor.v, Vertical::Bottom);
+        // A numeric field the picker does not own is untouched.
+        assert_eq!(effect.radius, 200.0);
+
+        let Element::Text(text) = &scene.layers[0].elements[1] else {
+            panic!("the second element is text");
+        };
+        assert_eq!(text.font.color, ColorSpec::Muted);
+        assert_eq!(text.font.size, 40.0);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn parallax_and_element_removal_are_file_edits() {
+        let directory = temp_dir("overlay-layer");
+        let path = directory.join("scene.json");
+        std::fs::write(&path, OVERLAY).unwrap();
+
+        set_parallax(&path, 0, 1.0).unwrap();
+        remove_element(&path, 0, 0).unwrap();
+
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.layers[0].parallax, 1.0);
+        assert_eq!(scene.layers[0].elements.len(), 1);
+        assert!(matches!(scene.layers[0].elements[0], Element::Text(_)));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_parallax_options_keep_an_unlisted_value() {
+        let options = parallax_options(0.42);
+
+        assert!(
+            options
+                .iter()
+                .any(|option| (option.0 - 0.35).abs() < f32::EPSILON)
+        );
+        assert!(
+            options
+                .iter()
+                .any(|option| (option.0 - 0.42).abs() < f32::EPSILON)
+        );
     }
 
     #[test]
