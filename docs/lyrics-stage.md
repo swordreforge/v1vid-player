@@ -732,8 +732,9 @@ widget 模拟，不需要 Wayland、X11 或合成器：
   cargo test -p v1vid-ui --test shadertoy_oracle -- --ignored --nocapture
   ```
 
-  当前：29 一致、0 个 naga 缺口、2 个有意的宽松（`sampler2D` 局部拷贝与 `texture2D` 别名，
-  严格 GLSL 认为非法）。
+  当前：29 一致、0 个 naga 缺口、2 个有意的宽松：`sampler2D` 局部拷贝（严格 GLSL 认为非法，
+  我们的改写器接受）；以及预置的 `frexp` / `texture2D`（ES 3.0 没有这两个名字，glslang 会拒绝，
+  我们为了让桌面写法能跑而补上）。
 
 覆盖不到的部分：整窗布局（tab 是否挤掉状态文字）、exwlshell 的 layer surface、
 真实帧率、shader 的视觉正确性（只验证「非全黑」，不做逐像素对照）。这些用 `scripts/stage-shot.sh` 补：

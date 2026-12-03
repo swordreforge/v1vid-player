@@ -244,6 +244,12 @@ it *and* add a deterministic `#[test]` for that input, so plain `cargo test`
 keeps covering it without a nightly toolchain. The existing regression tests in
 `decode/dsd.rs`, `lyrics.rs` and `cue.rs` came from this loop.
 
+The shader sources have their own layer: `crates/v1vid-ui/tests/shaders/` is
+a compile corpus (each result is also re-validated as WGSL),
+`tests/stage_headless.rs` renders a few of them on wgpu and asserts pixels,
+and `tests/shadertoy_oracle.rs` (ignored by default) compares the corpus
+with `glslangValidator` to separate naga gaps from shaders that are wrong.
+
 Two rules learned the hard way:
 
 * Parsers must treat every length/count field in the file as hostile. Use
