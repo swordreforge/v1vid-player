@@ -742,6 +742,82 @@ pub fn set_background_parallax(scene_path: &Path, parallax: f32) -> Result<(), S
     })
 }
 
+/// The background variants the panel can switch between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackgroundKind {
+    Frost,
+    Cover,
+    Color,
+    Shader,
+}
+
+impl BackgroundKind {
+    pub const ALL: [Self; 4] = [Self::Frost, Self::Cover, Self::Color, Self::Shader];
+
+    pub fn of(background: &Background) -> Self {
+        match background {
+            Background::Frost { .. } => Self::Frost,
+            Background::Cover { .. } => Self::Cover,
+            Background::Color { .. } => Self::Color,
+            Background::Shader { .. } => Self::Shader,
+        }
+    }
+}
+
+impl std::fmt::Display for BackgroundKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Frost => "模糊封面",
+            Self::Cover => "封面",
+            Self::Color => "纯色",
+            Self::Shader => "着色器",
+        })
+    }
+}
+
+/// Switches the background variant. Frost and cover keep the current dim;
+/// cover also keeps its zoom when it was already a cover. Shader needs a
+/// source path and starts with no channels, buffers or Common.
+pub fn set_background_kind(
+    scene_path: &Path,
+    kind: BackgroundKind,
+    source: Option<&str>,
+) -> Result<(), String> {
+    edit_scene(scene_path, |scene| {
+        if BackgroundKind::of(&scene.background) == kind {
+            return Ok(());
+        }
+        let dim = match &scene.background {
+            Background::Frost { dim } | Background::Cover { dim, .. } => *dim,
+            _ => Background::default().dim(),
+        };
+        let zoom = match &scene.background {
+            Background::Cover { zoom, .. } => *zoom,
+            _ => 1.0,
+        };
+        scene.background = match kind {
+            BackgroundKind::Frost => Background::Frost { dim },
+            BackgroundKind::Cover => Background::Cover { dim, zoom },
+            BackgroundKind::Color => Background::Color {
+                rgba: [0.0, 0.0, 0.0, 1.0],
+            },
+            BackgroundKind::Shader => {
+                let source = source.unwrap_or_default().trim();
+                if source.is_empty() {
+                    return Err("着色器背景需要一个文件路径".into());
+                }
+                Background::Shader {
+                    source: source.to_owned(),
+                    channels: Vec::new(),
+                    buffers: Default::default(),
+                    common: None,
+                }
+            }
+        };
+        Ok(())
+    })
+}
+
 /// Sets the dim of a frost or cover background.
 pub fn set_background_dim(scene_path: &Path, dim: f32) -> Result<(), String> {
     edit_scene(scene_path, |scene| match &mut scene.background {
@@ -1761,6 +1837,90 @@ mod tests {
         assert_eq!(effect.ticks, 12);
         assert_eq!(effect.spin, 0.5);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_background_kind_can_be_switched() {
+        let directory = temp_dir("background-kind");
+        let path = directory.join("scene.json");
+        std::fs::write(
+            &path,
+            r#"{"background":{"kind":"cover","dim":0.6,"zoom":1.4},"layers":[]}"#,
+        )
+        .unwrap();
+
+        set_background_kind(&path, BackgroundKind::Frost, None).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(scene.background, Background::Frost { dim: 0.6 });
+
+        set_background_kind(&path, BackgroundKind::Cover, None).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            scene.background,
+            Background::Cover {
+                dim: 0.6,
+                zoom: 1.0
+            }
+        );
+
+        set_background_kind(&path, BackgroundKind::Color, None).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            scene.background,
+            Background::Color {
+                rgba: [0.0, 0.0, 0.0, 1.0]
+            }
+        );
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(set_background_kind(&path, BackgroundKind::Shader, Some("  ")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        set_background_kind(&path, BackgroundKind::Shader, Some("shaders/a.glsl")).unwrap();
+        let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let Background::Shader {
+            source,
+            channels,
+            common,
+            ..
+        } = scene.background
+        else {
+            panic!("the background is a shader");
+        };
+        assert_eq!(source, "shaders/a.glsl");
+        assert!(channels.is_empty());
+        assert!(common.is_none());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn background_kinds_are_labelled() {
+        assert_eq!(
+            BackgroundKind::of(&Background::Frost { dim: 0.4 }).to_string(),
+            "模糊封面"
+        );
+        assert_eq!(
+            BackgroundKind::of(&Background::Cover {
+                dim: 0.4,
+                zoom: 1.0
+            })
+            .to_string(),
+            "封面"
+        );
+        assert_eq!(
+            BackgroundKind::of(&Background::Color { rgba: [0.0; 4] }).to_string(),
+            "纯色"
+        );
+        assert_eq!(
+            BackgroundKind::of(&Background::Shader {
+                source: "x.glsl".into(),
+                channels: Vec::new(),
+                buffers: Default::default(),
+                common: None,
+            })
+            .to_string(),
+            "着色器"
+        );
     }
 
     #[test]

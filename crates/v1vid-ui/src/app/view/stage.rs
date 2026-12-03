@@ -18,7 +18,8 @@ use crate::stage::scene::{
     Motion, Scene, ShaderChannel, TextBind, Vertical,
 };
 use crate::stage::scene_edit::{
-    self, ElementEdit, ElementKind, MotionField, MotionSlot, OffsetAxis, Parallax, StageNumber,
+    self, BackgroundKind, ElementEdit, ElementKind, MotionField, MotionSlot, OffsetAxis, Parallax,
+    StageNumber,
 };
 use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
@@ -1226,12 +1227,74 @@ impl App {
                 .stage_background_draft
                 .unwrap_or_else(|| BackgroundDraft::from_background(&scene.background));
             overlay_rows.push(
-                text(format!("背景 · {}", background_kind(&scene.background)))
+                text(format!("背景 · {}", BackgroundKind::of(&scene.background)))
                     .font(typography::ui_font())
                     .size(self.px(typography::TITLE))
                     .color(accent)
                     .into(),
             );
+            overlay_rows.push(
+                row![
+                    text("类型")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .width(Length::Fixed(self.px(52.0))),
+                    pick_list(
+                        BackgroundKind::ALL,
+                        Some(BackgroundKind::of(&scene.background)),
+                        move |kind: BackgroundKind| {
+                            Message::Stage(StageMessage::BackgroundKind(kind))
+                        },
+                    )
+                    .font(typography::ui_font())
+                    .text_size(self.px(typography::CAPTION))
+                    .padding(4)
+                    .width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            if let Some(source) = self.stage_background_source.as_deref() {
+                overlay_rows.push(
+                    row![
+                        text("文件")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted)
+                            .width(Length::Fixed(self.px(52.0))),
+                        text_input("shaders/foo.glsl（相对数据目录）", source)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .on_input(move |text| {
+                                Message::Stage(StageMessage::BackgroundSource(text))
+                            })
+                            .on_submit(Message::Stage(StageMessage::BackgroundSourceCommit))
+                            .padding(4)
+                            .width(Length::Fill),
+                        button(
+                            text("应用")
+                                .font(typography::ui_font())
+                                .size(self.px(typography::CAPTION)),
+                        )
+                        .on_press(Message::Stage(StageMessage::BackgroundSourceCommit))
+                        .padding([3, 6])
+                        .style(crate::glass::glass(accent, muted, 5.0)),
+                        button(
+                            text("×")
+                                .font(typography::ui_font())
+                                .size(self.px(typography::CAPTION)),
+                        )
+                        .on_press(Message::Stage(StageMessage::BackgroundSourceCancel))
+                        .padding([3, 6])
+                        .style(crate::glass::glass(accent, muted, 5.0)),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
             overlay_rows.push(
                 row![
                     text("视差")
@@ -1538,9 +1601,11 @@ impl App {
                 Background::Shader { .. } => 1,
             };
             let image_rows = usize::from(self.stage_image_draft.is_some()) as f32 * 30.0;
+            let source_rows = usize::from(self.stage_background_source.is_some()) as f32 * 30.0;
             let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
                 + scene.layers.len() as f32 * 50.0
-                + (background_rows + 3) as f32 * 30.0
+                + (background_rows + 4) as f32 * 30.0
+                + source_rows
                 + image_rows
                 + 30.0
                 + scene
@@ -1829,16 +1894,6 @@ fn format_number(value: f32) -> String {
     }
 }
 
-/// The background's kind, for the panel's section header.
-fn background_kind(background: &Background) -> &'static str {
-    match background {
-        Background::Frost { .. } => "模糊封面",
-        Background::Cover { .. } => "封面",
-        Background::Color { .. } => "纯色",
-        Background::Shader { .. } => "着色器",
-    }
-}
-
 /// What a layer contains, derived rather than stored. Tokens win over other
 /// elements because they are what the line sweep draws.
 fn layer_role(elements: &[SceneElement]) -> &'static str {
@@ -1937,31 +1992,6 @@ mod tests {
                 .iter()
                 .all(|(_, warning)| !*warning),
             "a valid index is not a warning"
-        );
-    }
-
-    #[test]
-    fn background_kinds_are_labelled() {
-        assert_eq!(background_kind(&Background::Frost { dim: 0.4 }), "模糊封面");
-        assert_eq!(
-            background_kind(&Background::Cover {
-                dim: 0.4,
-                zoom: 1.0
-            }),
-            "封面"
-        );
-        assert_eq!(
-            background_kind(&Background::Color { rgba: [0.0; 4] }),
-            "纯色"
-        );
-        assert_eq!(
-            background_kind(&Background::Shader {
-                source: "x.glsl".into(),
-                channels: Vec::new(),
-                buffers: Default::default(),
-                common: None,
-            }),
-            "着色器"
         );
     }
 

@@ -10,7 +10,7 @@ use v1vid_core::model::PlaybackStatus;
 use super::super::types::{StageFileEdit, StageUndo};
 use super::super::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
-use crate::stage::scene_edit::{self, ElementKind, StageNumber};
+use crate::stage::scene_edit::{self, BackgroundKind, ElementKind, StageNumber};
 
 /// How many panel edits the undo stack keeps.
 const MAX_STAGE_UNDO: usize = 32;
@@ -181,6 +181,14 @@ impl App {
             StageMessage::LayerMove { from, to } => {
                 self.edit_stage_scene(|path| scene_edit::move_layer(path, from, to));
             }
+            StageMessage::BackgroundKind(kind) => self.choose_background_kind(kind),
+            StageMessage::BackgroundSource(text) => {
+                if self.stage_background_source.is_some() {
+                    self.stage_background_source = Some(text);
+                }
+            }
+            StageMessage::BackgroundSourceCommit => self.commit_background_source(),
+            StageMessage::BackgroundSourceCancel => self.stage_background_source = None,
             StageMessage::BackgroundParallax(parallax) => {
                 self.edit_stage_scene(|path| scene_edit::set_background_parallax(path, parallax));
             }
@@ -218,6 +226,35 @@ impl App {
             }
             StageMessage::CheckScene => self.check_stage_scene(),
         }
+    }
+
+    /// Switches the background kind immediately, except for shader, which
+    /// needs a file path first.
+    fn choose_background_kind(&mut self, kind: BackgroundKind) {
+        if BackgroundKind::of(&self.stage.scene().background) == kind {
+            self.stage_background_source = None;
+            return;
+        }
+        if kind == BackgroundKind::Shader {
+            self.stage_background_source = Some(String::new());
+            return;
+        }
+        self.stage_background_source = None;
+        self.edit_stage_scene(|path| scene_edit::set_background_kind(path, kind, None));
+    }
+
+    fn commit_background_source(&mut self) {
+        let Some(source) = self.stage_background_source.as_ref() else {
+            return;
+        };
+        let source = source.trim().to_string();
+        if source.is_empty() {
+            self.stage_editor_error = Some("先填着色器文件路径".into());
+            return;
+        }
+        self.edit_stage_scene(|path| {
+            scene_edit::set_background_kind(path, BackgroundKind::Shader, Some(&source))
+        });
     }
 
     /// Writes the slider preview once the user lets go. A no-op release does
@@ -394,6 +431,7 @@ impl App {
         self.stage_editor = !self.stage_editor;
         if !self.stage_editor {
             self.stage_background_draft = None;
+            self.stage_background_source = None;
             self.stage_number = None;
             self.stage_image_draft = None;
         }
@@ -523,6 +561,7 @@ impl App {
         // to be loaded.
         self.stage_issues = None;
         self.stage_background_draft = None;
+        self.stage_background_source = None;
         self.stage_number = None;
         self.stage_image_draft = None;
         self.stage_scene_delete = None;
