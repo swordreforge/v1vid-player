@@ -312,6 +312,7 @@ mod tests {
     #[test]
     fn turning_auto_off_restores_the_chosen_scale() {
         let mut app = App {
+            auto_scale: false,
             shader_scale: 0.75,
             stage_auto_scale: 0.25,
             ..App::default()

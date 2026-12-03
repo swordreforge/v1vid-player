@@ -583,9 +583,12 @@ impl App {
             );
         }
 
+        // Shrink to the files there are; a fixed 220 left a blank block under a
+        // short list, which read as if the panel had lost its content.
+        let list_height = (entries.len() as f32 * 32.0).clamp(36.0, 220.0);
         rows.push(
             scrollable(column(entries).spacing(4))
-                .height(Length::Fixed(self.px(220.0)))
+                .height(Length::Fixed(self.px(list_height)))
                 .into(),
         );
 
@@ -593,18 +596,33 @@ impl App {
         // editable here; numeric knobs stay in the scene JSON.
         let scene = self.stage.scene();
         if !scene.layers.is_empty() {
+            // The picker lists files; this section edits the one that is open.
+            // Say so, or it reads like the layers belong to the whole list.
+            let active = self.stage_scene.as_ref().map_or_else(
+                || "内置默认场景".to_string(),
+                |path| {
+                    path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                },
+            );
             rows.push(
                 row![
                     text("叠加层")
                         .font(typography::ui_font())
                         .size(self.px(typography::TITLE))
                         .color(accent),
+                    text(format!("当前 · {active}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
                     text(format!("{} 层", scene.layers.len()))
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
                         .color(muted),
                 ]
-                .spacing(8)
+                .spacing(6)
                 .align_y(Alignment::Center)
                 .into(),
             );
@@ -643,9 +661,16 @@ impl App {
                     overlay_rows.push(self.overlay_row(layer_index, element_index, element));
                 }
             }
+            let overlay_height = (scene.layers.len() as f32 * 30.0
+                + scene
+                    .layers
+                    .iter()
+                    .map(|layer| layer.elements.len() as f32 * 34.0)
+                    .sum::<f32>())
+            .clamp(70.0, 240.0);
             rows.push(
                 scrollable(column(overlay_rows).spacing(6))
-                    .height(Length::Fixed(self.px(240.0)))
+                    .height(Length::Fixed(self.px(overlay_height)))
                     .into(),
             );
         }
