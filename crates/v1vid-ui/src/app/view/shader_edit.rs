@@ -7,6 +7,8 @@
 //! state to keep the cursor on screen. The pane's own surface draws the fill
 //! and border, because on a short file the editor box would end mid-pane.
 
+use std::path::Path;
+
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
@@ -68,10 +70,20 @@ impl App {
         for draft in editor.drafts() {
             let selected = editor.pass == draft.pass;
             let mark = if draft.dirty() { " *" } else { "" };
+            // The role is fixed (Image, Buffer A…); the file is what tells two
+            // scenes and two custom names apart, so it gets its own line.
             let select = button(
-                text(format!("{}{mark}", draft.pass.label()))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL)),
+                column![
+                    text(format!("{}{mark}", draft.pass.label()))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL)),
+                    text(self.draft_file_label(&draft.path))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                ]
+                .spacing(1),
             )
             .on_press(Message::ShaderEdit(ShaderEditMessage::SelectPass(
                 draft.pass,
@@ -166,7 +178,7 @@ impl App {
 
         let path = editor
             .active()
-            .map(|draft| draft.path.display().to_string())
+            .map(|draft| self.draft_path_label(&draft.path))
             .unwrap_or_default();
         let dirty = editor.active().is_some_and(|draft| draft.dirty());
 
@@ -456,45 +468,70 @@ impl App {
         } else {
             "关".to_string()
         };
-        rows.push(
-            row![
-                text("缓冲")
+        // Three groups on one row in a wide window. Below that they reflow:
+        // squeezing them into one row pushed the DRS button into three lines
+        // and out of the pane, which is what the old fixed row did at 760 px.
+        let scale_group = row![
+            text("缓冲")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            row(scale_buttons).spacing(3),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let image_group = row![
+            text("Image 比例")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            row(image_buttons).spacing(3),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let drs_group = row![
+            text("自动 DRS")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            button(
+                text(auto_label)
                     .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted),
-                row(scale_buttons).spacing(3),
-                text("Image 比例")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted),
-                row(image_buttons).spacing(3),
-                text("自动 DRS")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted),
-                button(
-                    text(auto_label)
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CAPTION)),
-                )
-                .on_press(Message::ShaderEdit(ShaderEditMessage::ToggleAutoScale))
-                .padding([3, 8])
-                .style(crate::glass::glass_selected(
-                    accent,
-                    muted,
-                    5.0,
-                    self.auto_scale,
-                )),
-                text("A–D 的比例，只降不超")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted)
-                    .width(Length::Fill),
+                    .size(self.px(typography::CAPTION)),
+            )
+            .on_press(Message::ShaderEdit(ShaderEditMessage::ToggleAutoScale))
+            .padding([3, 8])
+            .style(crate::glass::glass_selected(
+                accent,
+                muted,
+                5.0,
+                self.auto_scale,
+            )),
+            text("A–D 的比例，只降不超")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let settings: Element<'_, Message> = if self.window_width >= 1000.0 {
+            row![scale_group, image_group, drs_group]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![
+                row![scale_group, image_group]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                drs_group,
             ]
             .spacing(6)
-            .align_y(Alignment::Center)
-            .into(),
-        );
+            .into()
+        };
+        rows.push(settings);
 
         // Each iChannel is a picker over what the scene can bind. A choice is
         // written to the scene file and the scene reloads, so the stage shows
@@ -550,6 +587,88 @@ impl App {
     }
 }
 
+impl App {
+    /// The file name of a pass, plus its folder when the pass lives outside
+    /// the scene's own `shaders/<scene>/`. The sidebar is too narrow for a
+    /// full path, and the scene workbench already names the scene above.
+    fn draft_file_label(&self, path: &Path) -> String {
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let workspace = self
+            .stage_scene
+            .as_ref()
+            .and_then(|scene| scene.file_stem())
+            .map(|stem| v1vid_core::paths::data_dir().join("shaders").join(stem));
+        let label = if workspace.as_deref() == path.parent() {
+            file
+        } else {
+            match path
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+            {
+                Some(parent) => format!("{parent}/{file}"),
+                None => file,
+            }
+        };
+        // The list column is about 130 px wide next to the delete button, and a
+        // wrapped label turns one row into three. Fold the folder instead and
+        // keep the line single: the file name is what the row is for.
+        let budget = (19.0 / self.text_scale.factor().max(0.1)).floor() as usize;
+        elide_middle(&label, budget.max(8))
+    }
+
+    /// The header path: relative to the data directory when it is inside it,
+    /// folded in the middle to the width the header has room for. Paths read
+    /// left to right, so clipping the tail would drop the file name.
+    fn draft_path_label(&self, path: &Path) -> String {
+        let shown = relative_to_data_dir(path, &v1vid_core::paths::data_dir());
+        // Rough glyph width for the caption font, and the row's fixed parts:
+        // the sidebar, the pass name in front and the close button. Over-
+        // estimating the glyphs only folds a path a little early.
+        let room = self.px(typography::CAPTION).max(1.0);
+        let available = (self.window_width - 184.0 - 110.0).max(160.0);
+        let budget = (available / (room * 0.68)).floor().max(24.0) as usize;
+        elide_middle(&shown, budget)
+    }
+}
+
+/// `path` without the data directory prefix, so the header does not spend its
+/// width on `/home/<user>/.local/share/v1vid/` on every pass.
+fn relative_to_data_dir(path: &Path, data_dir: &Path) -> String {
+    path.strip_prefix(data_dir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+/// Folds a path down to `width` characters, keeping the file name whole:
+/// `shaders/aurora…main.glsl`. Gluing an ellipsis into the name itself would
+/// drop the end of the one part that says which file this is, so only the
+/// folder in front of it is cut.
+fn elide_middle(text: &str, width: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= width {
+        return text.to_owned();
+    }
+    let file = text.rsplit('/').next().unwrap_or(text);
+    let file_len = file.chars().count();
+    if width <= 1 {
+        return "…".to_owned();
+    }
+    if file_len + 1 >= width {
+        // Even the name alone does not fit; keep its end, where the extension
+        // and the distinguishing part usually are.
+        let tail: String = chars[chars.len() - (width - 1)..].iter().collect();
+        return format!("…{tail}");
+    }
+    let head_len = width - file_len - 1;
+    let head: String = chars[..head_len].iter().collect();
+    format!("{head}…{file}")
+}
+
 fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (String, Color) {
     use crate::app::shader_edit::EditStatus;
 
@@ -570,8 +689,10 @@ mod tests {
 
     /// Two passes on disk, so the sidebar has something to list and the editor
     /// is not empty.
-    fn workbench_app() -> (App, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("v1vid-workbench-{}", std::process::id()));
+    /// `tag` keeps parallel tests off each other's directory.
+    fn workbench_app(tag: &str) -> (App, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("v1vid-workbench-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("image.glsl");
         std::fs::write(
@@ -606,12 +727,76 @@ mod tests {
         (app, dir)
     }
 
+    #[test]
+    fn a_long_path_keeps_its_file_name_when_it_is_folded() {
+        let path = "shaders/aurora-night-final-v2/vendor/imported-from-elsewhere/main.glsl";
+
+        let folded = elide_middle(path, 24);
+
+        assert!(folded.chars().count() <= 24, "{folded}");
+        assert!(folded.ends_with("main.glsl"), "{folded}");
+        assert!(folded.contains('…'), "{folded}");
+        assert_eq!(elide_middle("shaders/a.glsl", 24), "shaders/a.glsl");
+
+        // The folder is what gets folded, never the name.
+        assert_eq!(
+            elide_middle("v1vid-workbench-123/buffer_a.glsl", 19),
+            "v1vid…buffer_a.glsl"
+        );
+        // A name that cannot fit at all keeps its end.
+        assert_eq!(elide_middle("a/very-long-file-name.glsl", 10), "…name.glsl");
+    }
+
+    #[test]
+    fn the_header_drops_the_data_directory_prefix() {
+        let data = Path::new("/home/someone/.local/share/v1vid");
+
+        assert_eq!(
+            relative_to_data_dir(&data.join("shaders").join("demo").join("main.glsl"), data),
+            "shaders/demo/main.glsl"
+        );
+        assert_eq!(
+            relative_to_data_dir(Path::new("/opt/shared/main.glsl"), data),
+            "/opt/shared/main.glsl"
+        );
+    }
+
+    /// The list has to say which file a pass is, and say when it is not the
+    /// scene's own: two scenes' workbenches otherwise look identical.
+    #[test]
+    fn a_pass_shows_its_file_name_and_flags_one_from_another_folder() {
+        let data = v1vid_core::paths::data_dir();
+        let app = App {
+            stage_scene: Some(data.join("scenes").join("demo.json")),
+            ..App::default()
+        };
+
+        assert_eq!(
+            app.draft_file_label(&data.join("shaders").join("demo").join("main.glsl")),
+            "main.glsl"
+        );
+        assert_eq!(
+            app.draft_file_label(
+                &data
+                    .join("shaders")
+                    .join("demo")
+                    .join("parts")
+                    .join("noise.glsl")
+            ),
+            "parts/noise.glsl"
+        );
+        assert_eq!(
+            app.draft_file_label(&data.join("shaders").join("shared").join("image.glsl")),
+            "shared/image.glsl"
+        );
+    }
+
     /// The workbench is a centred window like the scene editor, not the 720 px
     /// panel that used to hang off the right edge. It is also the only test
     /// that renders the editor widget with the GLSL highlighter in it.
     #[test]
     fn the_workbench_is_a_centred_pane() {
-        let (app, dir) = workbench_app();
+        let (app, dir) = workbench_app("pane");
 
         let overlay = app.shader_editor_overlay().expect("workbench");
         let element: Element<'_, Message> = container(overlay)
