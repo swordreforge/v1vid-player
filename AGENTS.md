@@ -168,7 +168,9 @@ The workspace has three crates:
   32-step undo/redo (panel and workbench file edits), refuses edits/undo/redo when a file
   changed underneath, and checks missing images, `exit` and shaders. The workbench
   (`app/shader_edit.rs`, `app/view/shader_edit.rs`) edits one GLSL file per pass, compiles
-  before writing and reloads the scene. `stage` is a leaf below `App`, shared with the
+  before writing and reloads the scene; the editor is colourised by a local GLSL lexer
+  (`app/glsl_highlight.rs`, `text_editor`'s `highlight_with`) so no syntax-highlighting
+  dependency was added. `stage` is a leaf below `App`, shared with the
   `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
 - **UI**: the main window is transparent and tinted from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass

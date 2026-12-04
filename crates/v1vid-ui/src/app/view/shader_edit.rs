@@ -9,6 +9,7 @@
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
+use super::super::glsl_highlight::{self, GlslHighlighter};
 use super::super::{App, Message, ShaderEditMessage, StageMessage};
 use crate::app::shader_edit::{
     CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, ShaderPass, pass_channels,
@@ -364,6 +365,7 @@ impl App {
         });
 
         let code = text_editor(&editor.content)
+            .highlight_with::<GlslHighlighter>((), glsl_highlight::format)
             .on_action(|action| Message::ShaderEdit(ShaderEditMessage::Action(action)))
             .font(Font::MONOSPACE)
             .size(self.px(typography::BODY))

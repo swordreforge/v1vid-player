@@ -290,6 +290,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 - 行号槽和代码区放在**同一个 `scrollable`** 里：编辑器按内容高度撑开（`Length::Shrink`），行号是
   同样字号/行高的右对齐文本，所以两者不可能各自滚动。滚轮事件由外层滚动容器处理（编辑器在无限
   高度下不拦截），光标移出可视区时用 `scroll_to` 把外层滚到最小必要位置。
+- 代码按 GLSL 词法着色（`app/glsl_highlight.rs`）：注释、`#` 预处理行、数字、关键字、内建类型、
+  Shadertoy uniform（`iTime`、`iChannel0..3` 等）和带括号的调用各一色，普通标点保持默认前景色。
+  着色器是自己写的行内词法器，不引 syntect/onig，所以没有新的第三方依赖；只有块注释的状态跨行
+  保持，`text_editor` 改行后只重算变化的行及其后已渲染的部分。
 - 工具栏下面有「缓冲分辨率」25/50/75/100%，立即生效并写入 `ui.json`；只影响 A–D，不影响 Image。
 - 通道条是四个下拉框：`未绑定 / 封面 / 噪声 / Buffer A–D`，只列出场景里已定义的 buffer（采样未定义的
   buffer 会被校验拒绝）。选择后写回当前 pass 的 `channels` 并重载场景；写之前若 `channels` 为空，先把
@@ -515,6 +519,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
 | `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
 | `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签（`+` / `×`）、编辑器、行号、通道下拉 |
+| `crates/v1vid-ui/src/app/glsl_highlight.rs` | 编辑器用的行内 GLSL 词法着色器（`text_editor` 的 `highlight_with`），块注释状态跨行 |
 
 设计约束：`stage` 模块不引用 `App`，只接收调用方传入的参数，并依赖 `v1vid_core::lyrics` 与 iced 类型。
 这样 `App` 与 `lyrics` 进程都能使用它。该约束在 M3 落地时用模块可见性检查。
@@ -577,7 +582,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-04）：core 201 通过 + 2 ignored；UI 226 通过；无头集成测试 26。
+当前（2026-12-04）：core 201 通过 + 2 ignored；UI 235 通过；无头集成测试 26。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|

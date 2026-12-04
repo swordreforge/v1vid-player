@@ -18,6 +18,7 @@ pub(crate) use crate::typography::{FontEntry, TextScale};
 
 mod eq;
 mod format;
+mod glsl_highlight;
 mod message;
 mod prefs;
 mod services;
