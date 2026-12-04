@@ -71,6 +71,28 @@ pub(crate) fn restore_stage_redo(entry: &StageUndo) -> Result<(), String> {
     restore_stage_entry(entry, true)
 }
 
+/// Switches a scene to a shader background. `image` is `source` already
+/// resolved, because the scene stores a path relative to the data directory
+/// and the switch has to create that file.
+///
+/// The template is reported as an edit even though only the scene changed:
+/// `before` is `None` when the file did not exist, so undoing the switch
+/// deletes it instead of leaving an orphan pass behind.
+fn switch_to_shader(
+    scene_path: &Path,
+    source: &str,
+    image: &Path,
+) -> Result<Vec<StageFileEdit>, String> {
+    let before = read_optional(image).ok().flatten();
+    scene_edit::set_background_kind(scene_path, BackgroundKind::Shader, Some(source))?;
+    let after = read_optional(image).ok().flatten();
+    Ok(vec![StageFileEdit {
+        path: image.to_path_buf(),
+        before,
+        after,
+    }])
+}
+
 impl App {
     pub(crate) fn stage_frame(&mut self) {
         let now = Instant::now();
@@ -229,9 +251,9 @@ impl App {
             return;
         }
         if kind == BackgroundKind::Shader {
-            self.edit_stage_scene(|path| {
+            self.edit_stage_scene_files(|path| {
                 let source = scene_edit::default_shader_source(path)?;
-                scene_edit::set_background_kind(path, BackgroundKind::Shader, Some(&source))
+                switch_to_shader(path, &source, &Scene::resolve_path(Path::new(&source)))
             });
             return;
         }
@@ -440,6 +462,16 @@ impl App {
     /// Writes one scene edit and reloads. A failed write leaves the stage on
     /// the current scene and shows the reason in the panel.
     fn edit_stage_scene(&mut self, edit: impl FnOnce(&Path) -> Result<(), String>) {
+        self.edit_stage_scene_files(|path| edit(path).map(|()| Vec::new()));
+    }
+
+    /// `edit_stage_scene` for an edit that also touches another file, such as
+    /// the image pass a switch to a shader background creates. The extra files
+    /// go into the same undo entry, so undoing the edit removes them again.
+    fn edit_stage_scene_files(
+        &mut self,
+        edit: impl FnOnce(&Path) -> Result<Vec<StageFileEdit>, String>,
+    ) {
         let Some(path) = self.stage_scene.clone() else {
             self.stage_editor_error = Some("当前是内置默认场景，先新建或选择一个场景文件".into());
             return;
@@ -454,20 +486,19 @@ impl App {
         }
 
         match edit(&path) {
-            Ok(()) => {
+            Ok(extra) => {
                 let after = read_optional(&path).ok().flatten();
                 // A panel edit only ever rewrites the scene, so a missing
                 // `after` means the read failed; do not record an undo that
                 // would delete the file.
                 if after.is_some() {
-                    self.remember_stage_files(
-                        &path,
-                        vec![StageFileEdit {
-                            path: path.clone(),
-                            before,
-                            after,
-                        }],
-                    );
+                    let mut edits = vec![StageFileEdit {
+                        path: path.clone(),
+                        before,
+                        after,
+                    }];
+                    edits.extend(extra);
+                    self.remember_stage_files(&path, edits);
                 }
                 self.apply_stage_scene(&path);
             }
@@ -621,6 +652,74 @@ mod tests {
         std::fs::write(&path, "external").unwrap();
         assert!(restore_stage_undo(&entry).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    fn temp_scene(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!("v1vid-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let scene = directory.join("scene.json");
+        let text = serde_json::to_string_pretty(&Scene::default()).unwrap();
+        std::fs::write(&scene, text).unwrap();
+        (directory, scene)
+    }
+
+    /// The switch itself creates the image pass. It has to ride in the same
+    /// entry as the scene edit, or undo restores the background and leaves an
+    /// orphan `image.glsl` behind.
+    #[test]
+    fn undoing_a_switch_to_shader_removes_the_template_it_created() {
+        let (directory, scene) = temp_scene("undo-switch");
+        // An absolute source keeps `resolve_path` on the temporary file while
+        // storing the same string; the relative form is the production case.
+        let image = directory.join("shaders").join("demo").join("image.glsl");
+        let source = image.display().to_string();
+
+        let edits = switch_to_shader(&scene, &source, &image).unwrap();
+        assert!(image.exists(), "the template is written");
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].before.is_none(), "the file was not there before");
+        assert!(
+            edits[0]
+                .after
+                .as_deref()
+                .is_some_and(|text| text.contains("mainImage"))
+        );
+
+        let mut app = App::default();
+        app.remember_stage_files(&scene, edits);
+        assert_eq!(app.stage_undo.len(), 1);
+
+        let entry = app.stage_undo[0].clone();
+        restore_stage_undo(&entry).unwrap();
+        assert!(!image.exists(), "undo removes the template again");
+        restore_stage_redo(&entry).unwrap();
+        assert!(image.exists(), "redo puts it back");
+
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Switching when the file is already there changes only the scene, so the
+    /// file must not become part of the entry (undo would delete the work).
+    #[test]
+    fn switching_to_shader_keeps_an_existing_file_out_of_the_undo_entry() {
+        let (directory, scene) = temp_scene("undo-switch-existing");
+        let image = directory.join("shaders").join("demo").join("image.glsl");
+        std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+        std::fs::write(&image, "// mine\n").unwrap();
+        let source = image.display().to_string();
+
+        let edits = switch_to_shader(&scene, &source, &image).unwrap();
+        assert_eq!(std::fs::read_to_string(&image).unwrap(), "// mine\n");
+
+        let mut app = App::default();
+        app.remember_stage_files(&scene, edits);
+        assert!(
+            app.stage_undo.is_empty(),
+            "an unchanged file is not an undo target"
+        );
+
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
