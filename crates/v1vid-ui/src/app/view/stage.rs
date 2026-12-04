@@ -1341,45 +1341,6 @@ impl App {
                 .align_y(Alignment::Center)
                 .into(),
             );
-            if let Some(source) = self.stage_background_source.as_deref() {
-                overlay_rows.push(
-                    row![
-                        text("文件")
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                            .color(muted)
-                            .width(Length::Fixed(self.px(52.0))),
-                        text_input("shaders/foo.glsl（相对数据目录）", source)
-                            .font(typography::ui_font())
-                            .size(self.px(typography::CAPTION))
-                            .on_input(move |text| {
-                                Message::Stage(StageMessage::BackgroundSource(text))
-                            })
-                            .on_submit(Message::Stage(StageMessage::BackgroundSourceCommit))
-                            .padding(4)
-                            .width(Length::Fill),
-                        button(
-                            text("应用")
-                                .font(typography::ui_font())
-                                .size(self.px(typography::CAPTION)),
-                        )
-                        .on_press(Message::Stage(StageMessage::BackgroundSourceCommit))
-                        .padding([3, 6])
-                        .style(crate::glass::glass(accent, muted, 5.0)),
-                        button(
-                            text("×")
-                                .font(typography::ui_font())
-                                .size(self.px(typography::CAPTION)),
-                        )
-                        .on_press(Message::Stage(StageMessage::BackgroundSourceCancel))
-                        .padding([3, 6])
-                        .style(crate::glass::glass(accent, muted, 5.0)),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                    .into(),
-                );
-            }
             overlay_rows.push(
                 row![
                     text("视差")

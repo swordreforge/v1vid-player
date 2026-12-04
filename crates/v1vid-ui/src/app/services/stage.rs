@@ -182,13 +182,6 @@ impl App {
                 self.edit_stage_scene(|path| scene_edit::move_layer(path, from, to));
             }
             StageMessage::BackgroundKind(kind) => self.choose_background_kind(kind),
-            StageMessage::BackgroundSource(text) => {
-                if self.stage_background_source.is_some() {
-                    self.stage_background_source = Some(text);
-                }
-            }
-            StageMessage::BackgroundSourceCommit => self.commit_background_source(),
-            StageMessage::BackgroundSourceCancel => self.stage_background_source = None,
             StageMessage::BackgroundParallax(parallax) => {
                 self.edit_stage_scene(|path| scene_edit::set_background_parallax(path, parallax));
             }
@@ -228,33 +221,21 @@ impl App {
         }
     }
 
-    /// Switches the background kind immediately, except for shader, which
-    /// needs a file path first.
+    /// Switches the background kind. Shader creates its image pass in the
+    /// scene's workspace (`shaders/<scene>/image.glsl`) from a template, so the
+    /// switch shows a working shader straight away.
     fn choose_background_kind(&mut self, kind: BackgroundKind) {
         if BackgroundKind::of(&self.stage.scene().background) == kind {
-            self.stage_background_source = None;
             return;
         }
         if kind == BackgroundKind::Shader {
-            self.stage_background_source = Some(String::new());
+            self.edit_stage_scene(|path| {
+                let source = scene_edit::default_shader_source(path)?;
+                scene_edit::set_background_kind(path, BackgroundKind::Shader, Some(&source))
+            });
             return;
         }
-        self.stage_background_source = None;
         self.edit_stage_scene(|path| scene_edit::set_background_kind(path, kind, None));
-    }
-
-    fn commit_background_source(&mut self) {
-        let Some(source) = self.stage_background_source.as_ref() else {
-            return;
-        };
-        let source = source.trim().to_string();
-        if source.is_empty() {
-            self.stage_editor_error = Some("先填着色器文件路径".into());
-            return;
-        }
-        self.edit_stage_scene(|path| {
-            scene_edit::set_background_kind(path, BackgroundKind::Shader, Some(&source))
-        });
     }
 
     /// Writes the slider preview once the user lets go. A no-op release does
@@ -431,7 +412,6 @@ impl App {
         self.stage_editor = !self.stage_editor;
         if !self.stage_editor {
             self.stage_background_draft = None;
-            self.stage_background_source = None;
             self.stage_number = None;
             self.stage_image_draft = None;
         }
@@ -561,7 +541,6 @@ impl App {
         // to be loaded.
         self.stage_issues = None;
         self.stage_background_draft = None;
-        self.stage_background_source = None;
         self.stage_number = None;
         self.stage_image_draft = None;
         self.stage_scene_delete = None;

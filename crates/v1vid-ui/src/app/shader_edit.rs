@@ -303,6 +303,15 @@ pub(crate) fn pass_channels(scene: &Scene, pass: ShaderPass) -> &[ShaderChannel]
 /// workbench edits files, so a tab over a deleted file is only a leftover. The
 /// scene check still reports the missing file. `keep_missing` is for the image
 /// pass, which keeps a draft so the workbench opens and Apply can create it.
+/// Writes a pass file, creating its folder first: a new scene's
+/// `shaders/<scene>/` does not exist until something writes into it.
+fn write_shader_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
+}
+
 fn read_draft(pass: ShaderPass, source: &str, keep_missing: bool) -> Option<ShaderDraft> {
     let path = Scene::resolve_path(Path::new(source));
     let (text, load_error) = match std::fs::read_to_string(&path) {
@@ -651,7 +660,7 @@ impl App {
             editor.status = EditStatus::Failed("文件已在外部修改，先按「还原」再应用".into());
             return;
         }
-        if let Err(error) = std::fs::write(&path, text) {
+        if let Err(error) = write_shader_file(&path, &text) {
             editor.status = EditStatus::Failed(format!("{}: {error}", path.display()));
             return;
         }
@@ -817,6 +826,25 @@ fn scroll_to(offset: f32) -> iced::Task<Message> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pass_file_is_written_into_a_folder_that_does_not_exist_yet() {
+        let directory = std::env::temp_dir().join(format!("v1vid-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let file = directory
+            .join("shaders")
+            .join("new-scene")
+            .join("image.glsl");
+
+        write_shader_file(&file, "void mainImage(out vec4 o, vec2 f) {}\n").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "void mainImage(out vec4 o, vec2 f) {}\n"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     use super::*;
     use crate::stage::scene::{ShaderBuffer, ShaderBuffers};
 

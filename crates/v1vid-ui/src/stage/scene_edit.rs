@@ -24,6 +24,10 @@ const BUFFER_TEMPLATE: &str =
 const COMMON_TEMPLATE: &str =
     "// Shared helpers for every pass. mainImage belongs in the passes.\n";
 
+/// The image pass of a new shader background. It draws a gradient that moves
+/// with time, so a fresh scene visibly shows a shader rather than a flat fill.
+const IMAGE_TEMPLATE: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    vec2 uv = fragCoord / iResolution.xy;\n    fragColor = vec4(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}\n";
+
 /// Loads, edits and writes a scene. A failing closure leaves the file alone.
 fn edit_scene<T>(
     scene_path: &Path,
@@ -182,6 +186,30 @@ pub fn remove_common(scene_path: &Path) -> Result<(), String> {
         *common = None;
         Ok(())
     })
+}
+
+/// The source a new shader background uses when the scene does not name one:
+/// `shaders/<scene name>/image.glsl`, relative to the data directory.
+pub fn default_shader_source(scene_path: &Path) -> Result<String, String> {
+    let scene_name = scene_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{}: 场景名无效", scene_path.display()))?;
+    Ok(format!("shaders/{scene_name}/image.glsl"))
+}
+
+/// Writes `template` to `path` when nothing is there yet. An existing file is
+/// left alone: switching back to a shader background must not reset the work
+/// that was saved in it.
+fn ensure_shader_file(path: &Path, template: &str) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    std::fs::write(path, template).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Creates `shaders/<scene name>/<file_name>` under `data_dir` from a
@@ -777,7 +805,8 @@ impl std::fmt::Display for BackgroundKind {
 
 /// Switches the background variant. Frost and cover keep the current dim;
 /// cover also keeps its zoom when it was already a cover. Shader needs a
-/// source path and starts with no channels, buffers or Common.
+/// source path, creates it from the image template when it is missing, and
+/// starts with no channels, buffers or Common.
 pub fn set_background_kind(
     scene_path: &Path,
     kind: BackgroundKind,
@@ -806,6 +835,9 @@ pub fn set_background_kind(
                 if source.is_empty() {
                     return Err("着色器背景需要一个文件路径".into());
                 }
+                // The scene must never point at a file that is not there: the
+                // stage would fail to load and the editor could not open it.
+                ensure_shader_file(&Scene::resolve_path(Path::new(source)), IMAGE_TEMPLATE)?;
                 Background::Shader {
                     source: source.to_owned(),
                     channels: Vec::new(),
@@ -1876,7 +1908,14 @@ mod tests {
         assert!(set_background_kind(&path, BackgroundKind::Shader, Some("  ")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
-        set_background_kind(&path, BackgroundKind::Shader, Some("shaders/a.glsl")).unwrap();
+        let shader_file = directory.join("shaders").join("a.glsl");
+        let shader_source = shader_file.display().to_string();
+        set_background_kind(&path, BackgroundKind::Shader, Some(&shader_source)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shader_file).unwrap(),
+            IMAGE_TEMPLATE,
+            "a missing shader file is created from the template"
+        );
         let scene: Scene = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let Background::Shader {
             source,
@@ -1887,9 +1926,15 @@ mod tests {
         else {
             panic!("the background is a shader");
         };
-        assert_eq!(source, "shaders/a.glsl");
+        assert_eq!(source, shader_source);
         assert!(channels.is_empty());
         assert!(common.is_none());
+
+        // Frost and back again: the saved shader is reused, not reset.
+        set_background_kind(&path, BackgroundKind::Frost, None).unwrap();
+        std::fs::write(&shader_file, "// kept\n").unwrap();
+        set_background_kind(&path, BackgroundKind::Shader, Some(&shader_source)).unwrap();
+        assert_eq!(std::fs::read_to_string(&shader_file).unwrap(), "// kept\n");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

@@ -142,12 +142,6 @@ pub enum StageMessage {
     LayerMove { from: usize, to: usize },
     /// Switch the backdrop variant.
     BackgroundKind(crate::stage::scene_edit::BackgroundKind),
-    /// Text typed into the shader-source field.
-    BackgroundSource(String),
-    /// Switch to a shader background with the draft source.
-    BackgroundSourceCommit,
-    /// Close the shader-source field.
-    BackgroundSourceCancel,
     /// Set the backdrop's parallax.
     BackgroundParallax(f32),
     /// Preview a background dim/zoom/colour while a slider moves.

@@ -249,7 +249,6 @@ impl Default for App {
             stage_element_delete: None,
             stage_issues: None,
             stage_background_draft: None,
-            stage_background_source: None,
             stage_number: None,
             stage_image_draft: None,
             shader_edit: None,
@@ -383,8 +382,6 @@ pub struct App {
     stage_issues: Option<Vec<crate::stage::StageIssue>>,
     /// Background slider preview; `None` means the scene's own values.
     stage_background_draft: Option<types::BackgroundDraft>,
-    /// Shader-source field opened by switching the background to shader.
-    stage_background_source: Option<String>,
     /// Numeric field being typed into; committed on Enter.
     stage_number: Option<types::StageNumberDraft>,
     /// Image-source field opened by a layer's 图片 button.

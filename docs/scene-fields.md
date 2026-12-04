@@ -273,7 +273,7 @@ Shader 通道 `ShaderChannel`：
 | `line_advance` | 数值输入（回车） |
 | `background_parallax` | 下拉（常用值）+ 数值输入 |
 | `background` 的 `dim` / `zoom` / `rgba` | 滑块；`shader` 只提示去工作台 |
-| 背景 `kind` 切换 | 「类型」下拉；选 `shader` 后填文件路径 |
+| 背景 `kind` 切换 | 「类型」下拉；选 `shader` 时在 `shaders/<场景名>/image.glsl` 用模板创建图像 pass（已有则沿用，不覆盖），立即可用 |
 | `Layer.parallax` | 下拉（常用值）+ 数值输入 |
 | 元素 `anchor` 的 `h` / `v` | 下拉 |
 | 元素 `anchor.dx` / `dy` | 数值输入（回车） |
