@@ -254,19 +254,44 @@ impl App {
         // on that row when nothing is hovered.
         let inset = self.safe_top_inset();
         if self.shader_edit.is_some() {
-            // The workbench covers the right side of the stage; the picker
-            // would sit underneath it.
+            // The workbench is a modal as well: while it is open the scene
+            // picker stays hidden, and the dim behind it closes the editor.
             if let Some(overlay) = self.shader_editor_overlay() {
+                let scrim = mouse_area(
+                    container(text(""))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_theme| container::Style {
+                            background: Some(iced::Background::Color(Color::from_rgba(
+                                0.0, 0.0, 0.0, 0.55,
+                            ))),
+                            ..container::Style::default()
+                        }),
+                );
+                // Closing drops the drafts, and a stray press on the dim is too
+                // easy a way to lose an edit that was never written. With
+                // something pending only `×` closes, which says so.
+                let pending = self
+                    .shader_edit
+                    .as_ref()
+                    .is_some_and(|editor| editor.drafts().iter().any(|draft| draft.dirty()));
+                let scrim = if pending {
+                    scrim
+                } else {
+                    scrim.on_press(Message::ShaderEdit(ShaderEditMessage::Close))
+                };
+                layers.push(scrim.into());
                 layers.push(
                     container(overlay)
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .align_x(Alignment::End)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
                         .padding(Padding {
-                            top: inset + 8.0,
-                            right: 12.0,
-                            bottom: 12.0,
-                            left: 12.0,
+                            top: inset + 12.0,
+                            right: 16.0,
+                            bottom: 16.0,
+                            left: 16.0,
                         })
                         .into(),
                 );
@@ -2135,8 +2160,10 @@ mod tests {
             .expect("right border");
         let pane = right - left;
 
+        // `iced_test` renders a 1024x768 window, and the pane's maximum is
+        // wider than the margins leave; the old 320 px card failed this.
         assert!(
-            pane > width * 3 / 5,
+            pane > width * 4 / 5,
             "the pane should fill the window up to its maximum, got {left}..{right} of {width}"
         );
         let centre_offset = (left + right) as i64 / 2 - width as i64 / 2;
