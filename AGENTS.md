@@ -164,7 +164,9 @@ The workspace has three crates:
   `stage/shader.rs` converts Shadertoy GLSL to WGSL with the `glsl_fix` AST pass and a naga
   compat prelude, supports iChannel0–3 and four feedback-capable buffers, and renders
   offscreen passes at `shader_scale` / `image_scale` with optional auto DRS. The scene panel
-  edits through typed `scene_edit` (load, change, sanitize, validate, rewrite), keeps a
+  opens as a centred modal (scene list in a left column, the open scene's settings in one
+  scrolling column on the right, dimmed stage behind) and edits through typed `scene_edit`
+  (load, change, sanitize, validate, rewrite), keeps a
   32-step undo/redo (panel and workbench file edits), refuses edits/undo/redo when a file
   changed underneath, and checks missing images, `exit` and shaders. The workbench
   (`app/shader_edit.rs`, `app/view/shader_edit.rs`) edits one GLSL file per pass, compiles

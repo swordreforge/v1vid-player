@@ -610,3 +610,4 @@ cargo build
 | 2026-12-03 | 背景类型切换：「类型」下拉在 frost/cover/color/shader 间切换；frost/cover 保留压暗，shader 先填路径并创建空通道/缓冲；类型化写回可撤销 |
 | 2026-12-04 | 着色器方向与 Shadertoy 对齐：文件通道倒序上传（`v = 0` 为底边），仅直出屏幕的 Image pass 把 `fragCoord` 翻到左下原点（uniform `v1vid_flip`），Buffer 不翻转；三条非对称无头用例 |
 | 2026-12-04 | 着色器工作台加 GLSL 语法高亮：自写行内词法器（`app/glsl_highlight.rs`，`text_editor::highlight_with`），注释/预处理/数字/关键字/类型/uniform/调用分色，无新依赖；9 条单元测试 |
+| 2026-12-04 | 场景配置窗改为居中大窗：左列场景列表/新建，右列当前场景设置且只滚动一次；舞台加暗色遮罩，点遮罩或 `×` 关闭；去掉三处嵌套固定高度滚动区和右下角贴边的 320px 卡片 |

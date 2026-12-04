@@ -6,7 +6,8 @@
 //! without sampling the layer below.
 
 use iced::widget::{
-    button, canvas, column, container, pick_list, row, scrollable, slider, text, text_input,
+    button, canvas, column, container, mouse_area, pick_list, row, scrollable, slider, text,
+    text_input,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
@@ -285,16 +286,37 @@ impl App {
                     .into(),
             );
             if self.stage_editor {
+                // The scene editor is a modal, not a card on the edge: a
+                // dimmed stage behind it separates editing from playing, and a
+                // click on the dim closes it. `Fill` plus a maximum size keeps
+                // it usable in a small window and roomy in a large one; the
+                // padding is the margin it never grows past.
+                layers.push(
+                    mouse_area(
+                        container(text(""))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(|_theme| container::Style {
+                                background: Some(iced::Background::Color(Color::from_rgba(
+                                    0.0, 0.0, 0.0, 0.55,
+                                ))),
+                                ..container::Style::default()
+                            }),
+                    )
+                    .on_press(Message::Stage(StageMessage::ToggleEditor))
+                    .into(),
+                );
                 layers.push(
                     container(self.stage_editor_panel())
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .align_x(Alignment::End)
-                        .align_y(Alignment::Start)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
                         .padding(Padding {
-                            top: inset + 92.0,
+                            top: inset + 12.0,
                             right: 16.0,
-                            ..Padding::default()
+                            bottom: 16.0,
+                            left: 16.0,
                         })
                         .into(),
                 );
@@ -1007,74 +1029,45 @@ impl App {
         rows
     }
 
-    /// Scene file picker.
+    /// The scene editor: a centred modal with the scene list on the left and
+    /// the open scene's settings on the right.
     ///
-    /// Only the file is chosen here: layers, parallax and channels are still
-    /// authored in the scene JSON. The panel exists so switching and reloading
-    /// no longer means editing `ui.json` and restarting the window.
+    /// It used to be a 320 px card pinned under the top bar, which left the
+    /// layer rows cramped and made three nested scrollables fight over the
+    /// same gesture. The list keeps its own column, so the settings beside it
+    /// have the full height of the pane and scroll exactly once.
     fn stage_editor_panel(&self) -> Element<'_, Message> {
         let accent = self.accent();
+        let (base, alpha) = self.panel_fill();
+
+        container(
+            row![
+                self.stage_editor_sidebar(),
+                container(text(""))
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fill)
+                    .style(move |_theme| container::Style {
+                        background: Some(iced::Background::Color(Color { a: 0.22, ..accent })),
+                        ..container::Style::default()
+                    }),
+                self.stage_editor_content(),
+            ]
+            .height(Length::Fill)
+            .spacing(0),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .max_width(self.px(920.0))
+        .max_height(self.px(760.0))
+        .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+        .into()
+    }
+
+    /// Scene list, kept out of the scrolling content: it is the one part of
+    /// the panel that stays put while the open scene's settings move.
+    fn stage_editor_sidebar(&self) -> Element<'_, Message> {
+        let accent = self.accent();
         let muted = self.muted();
-
-        // Only a shader background has passes to check; a colour or cover
-        // scene would make the button a no-op.
-        let shader_passes = match &self.stage.scene().background {
-            Background::Shader {
-                buffers, common, ..
-            } => Some(1 + usize::from(common.is_some()) + buffers.iter().iter().flatten().count()),
-            _ => None,
-        };
-
-        let mut rows: Vec<Element<'_, Message>> = vec![
-            row![
-                text("演出场景")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::TITLE))
-                    .color(accent),
-                text(format!("{} 个", self.stage_scenes.len()))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-        ];
-
-        if let Some(error) = &self.stage_editor_error {
-            // Same error tint as the device page, so failures read the same
-            // way across the window.
-            rows.push(
-                text(error.as_str())
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(Color::from_rgb(0.95, 0.55, 0.45))
-                    .into(),
-            );
-        }
-
-        rows.push(
-            row![
-                text_input("新场景名称", &self.stage_new_scene)
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL))
-                    .on_input(|name| Message::Stage(StageMessage::NewSceneName(name)))
-                    .on_submit(Message::Stage(StageMessage::SceneCreate))
-                    .padding(6)
-                    .width(Length::Fill),
-                button(
-                    text("新建")
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CAPTION))
-                )
-                .on_press(Message::Stage(StageMessage::SceneCreate))
-                .padding(6)
-                .style(crate::glass::glass(accent, self.text_color(), 6.0)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into(),
-        );
 
         let mut entries: Vec<Element<'_, Message>> = Vec::new();
         for path in &self.stage_scenes {
@@ -1117,7 +1110,7 @@ impl App {
                         .size(self.px(typography::CAPTION)),
                 )
                 .on_press(Message::Stage(StageMessage::SceneDelete(path.clone())))
-                .padding(6)
+                .padding([6, 4])
                 .style(crate::glass::glass(
                     accent,
                     Color::from_rgb(0.95, 0.55, 0.45),
@@ -1126,7 +1119,7 @@ impl App {
             } else {
                 button(crate::icons::trash(muted, 15.0))
                     .on_press(Message::Stage(StageMessage::SceneDelete(path.clone())))
-                    .padding(6)
+                    .padding([6, 4])
                     .style(crate::glass::glass(accent, muted, 6.0))
             };
             entries.push(
@@ -1147,37 +1140,104 @@ impl App {
             );
         }
 
-        // Shrink to the files there are; a fixed 220 left a blank block under a
-        // short list, which read as if the panel had lost its content.
-        let list_height = (entries.len() as f32 * 32.0).clamp(36.0, 220.0);
-        rows.push(
-            scrollable(column(entries).spacing(4))
-                .height(Length::Fixed(self.px(list_height)))
-                .into(),
+        container(
+            column![
+                row![
+                    text("场景")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE))
+                        .color(accent),
+                    text(format!("{} 个", self.stage_scenes.len()))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    text_input("新场景名称", &self.stage_new_scene)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .on_input(|name| Message::Stage(StageMessage::NewSceneName(name)))
+                        .on_submit(Message::Stage(StageMessage::SceneCreate))
+                        .padding(6)
+                        .width(Length::Fill),
+                    button(
+                        text("新建")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                    )
+                    .on_press(Message::Stage(StageMessage::SceneCreate))
+                    .padding([6, 4])
+                    .style(crate::glass::glass(accent, self.text_color(), 6.0)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+                scrollable(column(entries).spacing(4)).height(Length::Fill),
+            ]
+            .spacing(8)
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(self.px(210.0)))
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 14.0,
+            right: 8.0,
+            bottom: 14.0,
+            left: 12.0,
+        })
+        .into()
+    }
+
+    /// The open scene's settings: one scrollable column beside the list.
+    fn stage_editor_content(&self) -> Element<'_, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+
+        let scene_label = self.stage_scene.as_ref().map_or_else(
+            || "内置默认场景".to_string(),
+            |path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            },
         );
+
+        // Only a shader background has passes to check; a colour or cover
+        // scene would make the button a no-op.
+        let shader_passes = match &self.stage.scene().background {
+            Background::Shader {
+                buffers, common, ..
+            } => Some(1 + usize::from(common.is_some()) + buffers.iter().iter().flatten().count()),
+            _ => None,
+        };
+
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+
+        if let Some(error) = &self.stage_editor_error {
+            // Same error tint as the device page, so failures read the same
+            // way across the window.
+            rows.push(
+                text(error.as_str())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(Color::from_rgb(0.95, 0.55, 0.45))
+                    .into(),
+            );
+        }
 
         // Non-shader overlays. Only the enum fields a picker can offer are
         // editable here; numeric knobs stay in the scene JSON.
         let scene = self.stage.scene();
         if !scene.layers.is_empty() {
-            // The picker lists files; this section edits the one that is open.
-            // Say so, or it reads like the layers belong to the whole list.
-            let active = self.stage_scene.as_ref().map_or_else(
-                || "内置默认场景".to_string(),
-                |path| {
-                    path.file_name().map_or_else(
-                        || path.display().to_string(),
-                        |name| name.to_string_lossy().into_owned(),
-                    )
-                },
-            );
             rows.push(
                 row![
                     text("叠加层")
                         .font(typography::ui_font())
                         .size(self.px(typography::TITLE))
                         .color(accent),
-                    text(format!("当前 · {active}"))
+                    text(format!("当前 · {scene_label}"))
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
                         .color(muted),
@@ -1594,31 +1654,10 @@ impl App {
                 .style(crate::glass::glass(accent, muted, 6.0))
                 .into(),
             );
-            let background_rows = match &scene.background {
-                Background::Frost { .. } => 1,
-                Background::Cover { .. } => 2,
-                Background::Color { .. } => 4,
-                Background::Shader { .. } => 1,
-            };
-            let image_rows = usize::from(self.stage_image_draft.is_some()) as f32 * 30.0;
-            let source_rows = usize::from(self.stage_background_source.is_some()) as f32 * 30.0;
-            let overlay_height = ((scene.layers.len() as f32 + 1.0) * 30.0
-                + scene.layers.len() as f32 * 50.0
-                + (background_rows + 4) as f32 * 30.0
-                + source_rows
-                + image_rows
-                + 30.0
-                + scene
-                    .layers
-                    .iter()
-                    .map(|layer| layer.elements.len() as f32 * 300.0)
-                    .sum::<f32>())
-            .clamp(220.0, 380.0);
-            rows.push(
-                scrollable(column(overlay_rows).spacing(6))
-                    .height(Length::Fixed(self.px(overlay_height)))
-                    .into(),
-            );
+            // One scrollable for the whole pane now, so the settings are not
+            // stacked in a second one with a guessed height; the rows flow and
+            // the pane scrolls.
+            rows.extend(overlay_rows);
         }
 
         let mut actions: Vec<Element<'_, Message>> = Vec::new();
@@ -1710,14 +1749,6 @@ impl App {
                 .on_press(Message::Stage(StageMessage::ScenesRefresh))
                 .padding(6)
                 .style(crate::glass::glass(accent, muted, 6.0)),
-                button(
-                    text("关闭")
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CAPTION))
-                )
-                .on_press(Message::Stage(StageMessage::ToggleEditor))
-                .padding(6)
-                .style(crate::glass::glass(accent, muted, 6.0)),
             ]
             .spacing(6)
             .into(),
@@ -1788,12 +1819,49 @@ impl App {
                 .into(),
         );
 
-        let (base, alpha) = self.panel_fill();
-        container(column(rows).spacing(8))
-            .width(Length::Fixed(320.0))
-            .padding(12)
-            .style(crate::glass::glass_panel(base, accent, 8.0, alpha))
-            .into()
+        column![
+            row![
+                text(scene_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent)
+                    .width(Length::Fill),
+                text("场景配置")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+                button(
+                    text("×")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .color(muted)
+                )
+                .on_press(Message::Stage(StageMessage::ToggleEditor))
+                .padding([2, 9])
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            scrollable(
+                container(column(rows).spacing(8))
+                    .width(Length::Fill)
+                    .max_width(self.px(640.0))
+                    .padding(Padding {
+                        right: 10.0,
+                        ..Padding::default()
+                    }),
+            )
+            .height(Length::Fill),
+        ]
+        .height(Length::Fill)
+        .spacing(10)
+        .padding(Padding {
+            top: 14.0,
+            right: 16.0,
+            bottom: 14.0,
+            left: 16.0,
+        })
+        .into()
     }
 }
 
@@ -2008,6 +2076,73 @@ mod tests {
                 ..ImageElement::default()
             })]),
             "元素"
+        );
+    }
+
+    /// The editor is a centred window, not the 320 px card pinned to the right
+    /// edge it used to be. The pane's own fill matches the theme background, so
+    /// the test measures its accent border, which is the only edge that shows.
+    #[test]
+    fn the_scene_editor_is_a_centred_pane() {
+        let app = App::default();
+        let theme = app.theme();
+        let element: Element<'_, Message> = container(app.stage_editor_panel())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .padding(16)
+            .into();
+
+        let mut ui = iced_test::simulator(element);
+        let snapshot = ui.snapshot(&theme).unwrap();
+
+        // `matches_image` names the file after the renderer, so read the
+        // directory back instead of assuming the path.
+        let dir = std::env::temp_dir().join(format!("v1vid-scene-pane-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("pane.png");
+        assert!(snapshot.matches_image(&target).unwrap());
+        let written = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "png"))
+            .expect("iced_test writes the snapshot");
+        let image = image::open(written).unwrap().to_rgba8();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // `iced_test` renders at scale 2, and the element carries no safe
+        // inset, so one physical pixel row is outside the pane.
+        let (width, height) = image.dimensions();
+        let outside = *image.get_pixel(width / 2, 1);
+        let row = height / 2;
+        let differs = |x: u32| {
+            let pixel = image.get_pixel(x, row);
+            pixel
+                .0
+                .iter()
+                .zip(outside.0.iter())
+                .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                .sum::<u32>()
+                > 8
+        };
+
+        let left = (0..width).find(|x| differs(*x)).expect("left border");
+        let right = (0..width)
+            .rev()
+            .find(|x| differs(*x))
+            .expect("right border");
+        let pane = right - left;
+
+        assert!(
+            pane > width * 3 / 5,
+            "the pane should fill the window up to its maximum, got {left}..{right} of {width}"
+        );
+        let centre_offset = (left + right) as i64 / 2 - width as i64 / 2;
+        assert!(
+            centre_offset.abs() < width as i64 / 10,
+            "the pane should be centred, off by {centre_offset}px"
         );
     }
 }
