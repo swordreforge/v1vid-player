@@ -12,9 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use v1vid_ui::app::{App, Message, StageMessage};
-use v1vid_ui::stage::scene::Scene;
-use v1vid_ui::stage::scene_edit::{BackgroundKind, ElementKind};
+use v1vid_ui::app::{App, BackgroundDraft, Message, StageMessage, StageNumberDraft};
+use v1vid_ui::stage::scene::{Background, Scene};
+use v1vid_ui::stage::scene_edit::{BackgroundKind, ElementKind, StageNumber};
 
 fn data_dir() -> PathBuf {
     v1vid_core::paths::data_dir()
@@ -69,6 +69,26 @@ fn the_scene_panel_writes_files_like_a_click_would() {
         "the active scene is saved: {ui}"
     );
     assert_eq!(kind(&demo), BackgroundKind::Frost);
+
+    // A slider drag previews, and the release commits the value to the file.
+    send(
+        &mut app,
+        StageMessage::BackgroundPreview(BackgroundDraft {
+            dim: 0.7,
+            zoom: 1.0,
+            rgba: [0.0, 0.0, 0.0, 1.0],
+        }),
+    );
+    send(&mut app, StageMessage::BackgroundCommit);
+    match load(&demo).background {
+        Background::Frost { dim } => assert!((dim - 0.7).abs() < 1e-6, "dim is {dim}"),
+        other => panic!("the background changed kind: {other:?}"),
+    }
+    send(&mut app, StageMessage::Undo);
+    match load(&demo).background {
+        Background::Frost { dim } => assert!(dim < 0.7, "undo restores the old dim: {dim}"),
+        other => panic!("the background changed kind: {other:?}"),
+    }
 
     // 类型 → 着色器: the image pass is created and the scene compiles.
     send(
@@ -162,6 +182,71 @@ fn the_scene_panel_writes_files_like_a_click_would() {
     assert_eq!(load(&demo).layers[0].elements.len(), before + 1);
     send(&mut app, StageMessage::Undo);
     assert_eq!(load(&demo).layers[0].elements.len(), before);
+
+    // A numeric field commits on Enter, and the commit is undoable.
+    send(
+        &mut app,
+        StageMessage::NumberInput(StageNumberDraft {
+            number: StageNumber::LineAdvance,
+            text: "160".into(),
+        }),
+    );
+    send(
+        &mut app,
+        StageMessage::NumberCommit(StageNumber::LineAdvance),
+    );
+    assert!((load(&demo).line_advance - 160.0).abs() < 1e-6);
+    send(&mut app, StageMessage::Undo);
+    assert!(
+        (load(&demo).line_advance - 140.0).abs() < 1e-6,
+        "undo restores the value from before the commit"
+    );
+
+    // Removing an element is the two-press delete, like the scene rows.
+    send(
+        &mut app,
+        StageMessage::ElementAdd {
+            layer: 0,
+            kind: ElementKind::Text,
+        },
+    );
+    let with_element = load(&demo).layers[0].elements.len();
+    send(
+        &mut app,
+        StageMessage::ElementDelete {
+            layer: 0,
+            element: 0,
+        },
+    );
+    assert_eq!(
+        load(&demo).layers[0].elements.len(),
+        with_element,
+        "one press only arms the delete"
+    );
+    send(
+        &mut app,
+        StageMessage::ElementDelete {
+            layer: 0,
+            element: 0,
+        },
+    );
+    assert_eq!(load(&demo).layers[0].elements.len(), with_element - 1);
+    send(&mut app, StageMessage::Undo);
+    assert_eq!(load(&demo).layers[0].elements.len(), with_element);
+
+    // An image element goes in from its draft path, and back out with undo.
+    let current = load(&demo).layers[0].elements.len();
+    send(
+        &mut app,
+        StageMessage::ImageDraft {
+            layer: 0,
+            text: "missing.png".into(),
+        },
+    );
+    send(&mut app, StageMessage::ImageAdd { layer: 0 });
+    assert_eq!(load(&demo).layers[0].elements.len(), current + 1);
+    send(&mut app, StageMessage::Undo);
+    assert_eq!(load(&demo).layers[0].elements.len(), current);
 
     // A scene that does not parse does not replace what the stage is drawing.
     let broken = scene_file("broken.json");

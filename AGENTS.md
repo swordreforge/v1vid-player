@@ -262,6 +262,11 @@ Run them with `./scripts/fuzz.sh [seconds]`; it needs nightly and
 `cargo install cargo-fuzz`. A crash, hang or OOM fails the run and leaves the
 input in `fuzz/artifacts/<target>/`.
 
+Coverage and mutation testing are todo generators, not gates: `./scripts/coverage.sh`
+prints the files with the most uncovered lines, and `cargo mutants -f <file>`
+finds assertions that do not bite. `docs/testing.md` records the current
+baselines and what each test layer can catch.
+
 Seeds live in `fuzz/corpus/` and are tracked. When fuzzing turns up a bug, fix
 it *and* add a deterministic `#[test]` for that input, so plain `cargo test`
 keeps covering it without a nightly toolchain. The existing regression tests in

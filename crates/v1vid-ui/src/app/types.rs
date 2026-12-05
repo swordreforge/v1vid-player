@@ -132,9 +132,9 @@ pub struct DeviceUpdate {
 /// meaningful; the others are placeholders so the sliders can share one draft.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackgroundDraft {
-    pub(crate) dim: f32,
-    pub(crate) zoom: f32,
-    pub(crate) rgba: [f32; 4],
+    pub dim: f32,
+    pub zoom: f32,
+    pub rgba: [f32; 4],
 }
 
 impl BackgroundDraft {
@@ -181,8 +181,8 @@ impl BackgroundDraft {
 /// happen per keystroke.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageNumberDraft {
-    pub(crate) number: StageNumber,
-    pub(crate) text: String,
+    pub number: StageNumber,
+    pub text: String,
 }
 
 /// The image-source field opened by a layer's 图片 button.

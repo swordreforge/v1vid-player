@@ -38,6 +38,7 @@ pub(crate) use prefs::{
     save_safe_inset, save_text_scale, save_view, save_window_mode, startup_view,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
+pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 

@@ -1,0 +1,94 @@
+# Testing
+
+The player has no interactive test loop: everything below runs under
+`cargo test` or a dedicated script. This page says what each layer can catch,
+what it cannot, and where the current gaps are so they can be picked up as
+work items.
+
+## Layers
+
+| Layer | Command | Catches |
+|---|---|---|
+| Unit tests | `cargo test -p v1vid-ui --lib` | pure functions, scene/schema rules, EQ maths, timeline, `glsl_fix` rewrites |
+| Scene flow | `cargo test -p v1vid-ui --test stage_scene_flow` | `scene_edit`'s typed writes end to end, in an isolated `XDG_DATA_HOME` |
+| Panel flow | `cargo test -p v1vid-ui --test stage_app_flow` | the real message loop: create/switch/undo/delete, external-edit refusal, broken scene |
+| Shader corpus | `cargo test -p v1vid-ui --test shadertoy_compat` | which Shadertoy constructs compile; each file states `// expect: pass\|fail` and optional `// channels: 3d,2d` |
+| Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
+| Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
+| Fuzz | `./scripts/fuzz.sh [s]` | panics/OOM/hangs in container parsers and the scene JSON |
+
+Two habits keep the set honest:
+
+- **A bug gets a deterministic test.** The fuzz loop already requires it for
+  crashes; the same applies to a bug found by hand, so `cargo test` alone
+  keeps covering it.
+- **An unsupported construct gets an `expect: fail` corpus entry.** When it
+  starts working the corpus test fails, which is the reminder to flip the
+  expectation.
+
+## Coverage
+
+```bash
+cargo install cargo-llvm-cov          # once
+rustup component add llvm-tools-preview
+./scripts/coverage.sh                 # v1vid-ui; `core` or `all` for more
+```
+
+The script sorts by **uncovered lines**, not by percentage: a small file at
+40% matters less than a page nobody ever opened. The full annotated report is
+under `target/llvm-cov/`.
+
+Baseline (2026-12-05, `v1vid-ui`, lib + integration tests): **62.9% lines**
+(7023 uncovered). The largest gaps:
+
+| Uncovered | File | Why |
+|---|---|---|
+| 578 | `app/view/stage.rs` | the scene panel and modal are only exercised through their state, not laid out |
+| 577 | `app/view/shell.rs` | page shell; no test builds the widget tree |
+| 480 | `app/view/settings.rs` | form page |
+| 469 | `app/view/eq/curve.rs` | curve canvas program |
+| 305 | `app/shader_edit.rs` | workbench drafts and apply loop |
+| 298 | `app/services/eq/mod.rs` | EQ messages, only the DSP is tested |
+| 271 | `app/view/device.rs` | form page |
+| 245 | `app/view/drawer.rs` | queue drawer |
+| 242 | `app/view/wall.rs` | cover wall layout |
+| 237 | `app/update.rs` | only the `Stage` arms are driven by the panel-flow test |
+| 236 | `app/services/stage.rs` | remaining scene actions (elements, numbers, image drafts) |
+
+Reading it: the stage engine (`stage/*`) is 87–98%, so the uncovered lines are
+mostly **view code and message arms**. The cheapest next wins are building the
+widget tree in tests (`App::view` is not public yet, `App::update` is) and
+sending the settings/device/EQ messages the same way `stage_app_flow.rs` sends
+stage ones.
+
+## Mutation testing
+
+```bash
+cargo install cargo-mutants          # once, slow to build
+cargo mutants -f crates/v1vid-ui/src/app/services/stage.rs \
+    --jobs 4 --timeout 90 --output target/mutants
+```
+
+Mutants answer a different question than coverage: coverage says a line ran,
+mutants say **whether a test would notice if it changed**. A `MISSED` mutant is
+either an untested branch or an equivalent mutation; triage it as one of the
+two and write the test or a note.
+
+Baseline (2026-12-05, `app/services/stage.rs`): **114 mutants, 91 caught, 19
+missed, 4 unviable** in 13 minutes. Triage of the 19:
+
+| Kind | Count | Why it is not a gap |
+|---|---|---|
+| `io::ErrorKind::NotFound` guards in `restore_stage_entry` | 3 | unreachable: the verification loop refuses first when a file changed |
+| `adapt_stage_scale` boundary comparisons (22 ms budget, 10 ms raise, ceiling) | 3 | boundary-equivalent; a step one frame earlier or later is not a behaviour |
+| `follow_loudness` `>` vs `>=` | 1 | `target == current` changes neither rate: the step is zero |
+| `stage_frame` | 1 | per-frame driver; it needs a window clock, not a unit test |
+| `toggle_stage_editor`, `check_stage_scene`, `refresh_stage_scenes` | 6 | UI state only (panel open/closed, issue list, scene list); no file or stage effect |
+| `commit_stage_number`, `delete_stage_element` | 4 | were untested during that run; both got panel-flow tests afterwards |
+
+Practical note: cargo-mutants copies the whole tree to `TMPDIR`, `target/`
+included. Keep `target/` and `fuzz/target/` out of the copy (or point `TMPDIR`
+at a disk) or it fills a tmpfs before finishing.
+
+Mutation runs are slow (a build and a test per mutant), so use `-f` to pick one
+file and `--in-diff` to mutate only a patch in progress.

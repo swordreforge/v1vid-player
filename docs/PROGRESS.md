@@ -620,3 +620,4 @@ cargo build
 | 2026-12-05 | 覆盖扩容：语料支持 `// channels: 3d` 并补 7 条（体积、sampler3D 参数、SDF、cube 已知失败、同通道 texture/textureLod/texelFetch、2D+3D 混用、iChannelResolution.z）；无头加体积矩阵（深度×缩放）、片数上报、体积 buffer 被另一个 buffer 采样 |
 | 2026-12-05 | 场景 JSON 的 libFuzzer 目标：反序列化 → sanitize → validate → 写回 → 再解析，断言往返一致与通道/buffer 片数落在 1..=128；种子 3 个（默认、token、shader+体积）；`scripts/fuzz.sh` 加入 scene |
 | 2026-12-05 | 面板级端到端：`App::update`/`Message` 公开，新增 `stage_app_flow.rs` 在隔离数据目录里发真实消息（新建/非法名、切背景、撤销重做、元素增删、外部修改拒绝与重载、删除场景、损坏场景不替换）；两处变异验证能抓住回归 |
+| 2026-12-05 | 覆盖率/变异基线：`scripts/coverage.sh`（v1vid-ui 62.9% 行，按未覆盖行排序）、`docs/testing.md` 记录各层与缺口；对 `app/services/stage.rs` 跑 114 个变异体（91 抓 19 漏 4 不可编译），按漏网清单补了 DRS/响度跟随时序、背景滑条提交、数字输入、元素两步删除等测试；顺带把 `App::update`/`Message`/两个 draft 类型公开给集成测试 |
