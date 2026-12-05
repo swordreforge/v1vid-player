@@ -233,12 +233,22 @@ const CASES: &[Case] = &[
     case(
         "imulExtended",
         "int a; int b; imulExtended(1, 1, a, b); o = vec4(a);",
-        false,
+        true,
+    ),
+    case(
+        "imulExtendedVec",
+        "ivec3 a; ivec3 b; imulExtended(ivec3(-1), ivec3(2), a, b); o = vec4(vec3(a), 1.0);",
+        true,
     ),
     case(
         "umulExtended",
         "uint a; uint b; umulExtended(1u, 1u, a, b); o = vec4(a);",
-        false,
+        true,
+    ),
+    case(
+        "umulExtendedVec",
+        "uvec3 a; uvec3 b; umulExtended(uvec3(2u), uvec3(3u), a, b); o = vec4(vec3(a), 1.0);",
+        true,
     ),
     case(
         "interpolateAtCentroid",

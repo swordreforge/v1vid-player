@@ -69,7 +69,6 @@ Not supported, with the error a user sees:
 | `sampler2DShadow` parameters | `Expected RightParen, found Identifier("sampler2DShadow")` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
 | cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
-| `imulExtended`, `umulExtended` | `Unknown function '…'` | builtin matrix |
 | `interpolateAtCentroid` | `Unknown function '…'` | builtin matrix |
 | `void main()` as the entry | `Function already defined` | - |
 | any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
@@ -81,12 +80,17 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 
 ## Builtins
 
-`tests/shader_builtins.rs` lists one case per function: **85 compile, 3 known
-gaps** (`imulExtended`, `umulExtended`, `interpolateAtCentroid`). The prelude
-(`HEADER_HELPERS` in `stage/shader.rs`) adds shims for what naga lacks but
-Shadertoy uses: `modf`, `frexp`, `matrixCompMult`, `outerProduct`, `isnan`,
-`isinf`, `mix` with a bool selector, and `texture2D` as an alias of
+`tests/shader_builtins.rs` lists one case per function: **89 compile, 1 known
+gap** (`interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in
+`stage/shader.rs`) adds shims for what naga lacks but Shadertoy uses: `modf`,
+`frexp`, `matrixCompMult`, `outerProduct`, `isnan`, `isinf`, `mix` with a bool
+selector, `imulExtended`/`umulExtended`, and `texture2D` as an alias of
 `texture`.
+
+`imulExtended` and `umulExtended` return the high and low words of the full
+32x32-bit product. The prelude splits each operand into 16-bit halves; the
+signed high word subtracts the magnitude of each negative operand, then the
+result is converted back without an out-of-range int/uint conversion.
 
 `textureGather` and `textureGatherOffset` are emulated for 2D channels: the
 shim samples the four texels of the 2x2 footprint at their centers with

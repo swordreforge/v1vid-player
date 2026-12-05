@@ -453,6 +453,55 @@ void mainImage(out vec4 o, vec2 F) {
 }
 
 #[test]
+fn the_extended_multiply_returns_both_halves() {
+    // The high and low words of the full 64-bit product, including values
+    // whose high bit is set (where a plain int/uint conversion would be
+    // out of range) and the vector overloads.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    uint uhi;
+    uint ulo;
+    umulExtended(0xFFFFFFFFu, 0xFFFFFFFFu, uhi, ulo);
+    bool ok = uhi == 0xFFFFFFFEu && ulo == 1u;
+
+    int ihi;
+    int ilo;
+    imulExtended(-1, -1, ihi, ilo);
+    ok = ok && ihi == 0 && ilo == 1;
+    imulExtended(-1, 1, ihi, ilo);
+    ok = ok && ihi == -1 && ilo == -1;
+    imulExtended(0x40000000, 4, ihi, ilo);
+    ok = ok && ihi == 1 && ilo == 0;
+
+    uvec2 vhi;
+    uvec2 vlo;
+    umulExtended(uvec2(0x10000u, 0xFFFFFFFFu), uvec2(0x10000u, 0xFFFFFFFFu), vhi, vlo);
+    ok = ok && vhi.x == 1u && vhi.y == 0xFFFFFFFEu && vlo.x == 0u && vlo.y == 1u;
+
+    ivec3 shi;
+    ivec3 slo;
+    imulExtended(ivec3(-1, 0x40000000, 7), ivec3(1, 4, -3), shi, slo);
+    ok = ok && shi.x == -1 && shi.y == 1 && shi.z == -1
+        && slo.x == -1 && slo.y == 0 && slo.z == -21;
+
+    o = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "shader-extended-mul.png",
+    );
+    assert_green(
+        &image,
+        "imulExtended/umulExtended should return both halves",
+    );
+}
+
+#[test]
 fn a_shader_channel_binds_a_texture() {
     use v1vid_ui::stage::shader::{ChannelKey, ChannelSpec, empty_channels};
 
