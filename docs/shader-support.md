@@ -69,7 +69,7 @@ Not supported, with the error a user sees:
 | `sampler2DShadow` parameters | `Expected RightParen, found Identifier("sampler2DShadow")` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
 | cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
-| `interpolateAtCentroid` | `Unknown function '…'` | builtin matrix |
+| `interpolateAtCentroid` | `Unknown function 'interpolateAtCentroid' (needs an interpolated fragment input; this pipeline has no varyings)` | `stage/shader.rs` test |
 | `void main()` as the entry | `Function already defined` | - |
 | any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
 | a user `uniform`/`buffer` block | `user-declared uniforms are not supported; …` (or the `layout(binding = N)` wording) | `43_user_uniform.glsl` |
@@ -80,12 +80,15 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 
 ## Builtins
 
-`tests/shader_builtins.rs` lists one case per function: **89 compile, 1 known
-gap** (`interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in
-`stage/shader.rs`) adds shims for what naga lacks but Shadertoy uses: `modf`,
-`frexp`, `matrixCompMult`, `outerProduct`, `isnan`, `isinf`, `mix` with a bool
-selector, `imulExtended`/`umulExtended`, and `texture2D` as an alias of
-`texture`.
+`tests/shader_builtins.rs` lists one case per function: **89 compile, 0 known
+gaps**. The prelude (`HEADER_HELPERS` in `stage/shader.rs`) adds shims for what
+naga lacks but Shadertoy uses: `modf`, `frexp`, `matrixCompMult`,
+`outerProduct`, `isnan`, `isinf`, `mix` with a bool selector,
+`imulExtended`/`umulExtended`, and `texture2D` as an alias of `texture`.
+
+`interpolateAtCentroid` is not in the matrix: it takes an interpolated fragment
+input, and this pipeline supplies no varyings. It is rejected with a dedicated
+message rather than counted as a missing function.
 
 `imulExtended` and `umulExtended` return the high and low words of the full
 32x32-bit product. The prelude splits each operand into 16-bit halves; the

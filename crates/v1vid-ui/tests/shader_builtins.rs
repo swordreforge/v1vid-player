@@ -229,7 +229,6 @@ const CASES: &[Case] = &[
         true,
     ),
     case("dFdxFine", "o = vec4(dFdxFine(0.5));", true),
-    // Known gaps, kept so the boundary is a test rather than a rumour.
     case(
         "imulExtended",
         "int a; int b; imulExtended(1, 1, a, b); o = vec4(a);",
@@ -249,11 +248,6 @@ const CASES: &[Case] = &[
         "umulExtendedVec",
         "uvec3 a; uvec3 b; umulExtended(uvec3(2u), uvec3(3u), a, b); o = vec4(vec3(a), 1.0);",
         true,
-    ),
-    case(
-        "interpolateAtCentroid",
-        "o = vec4(interpolateAtCentroid(0.5));",
-        false,
     ),
     // The prelude's own shims.
     case("modf", "float whole; o = vec4(modf(1.5, whole));", true),

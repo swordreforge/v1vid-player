@@ -1070,6 +1070,11 @@ fn builtin_hint(kind: &naga::front::glsl::ErrorKind) -> &'static str {
         return "";
     };
 
+    if name == "interpolateAtCentroid" {
+        return " (interpolateAtCentroid needs an interpolated fragment input; this pipeline has no \
+                varyings, so use gl_FragCoord or F / iResolution)";
+    }
+
     if name.starts_with("v1vid_") || BUILTINS.contains(&name) {
         " (a builtin called with the wrong argument types is reported this way)"
     } else {
@@ -2992,6 +2997,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(buffer_extent((3, 2), 0.25), (1, 1));
         // Out-of-range values are clamped rather than trusted.
         assert_eq!(buffer_extent((100, 100), 0.0), (25, 25));
+    }
+
+    #[test]
+    fn interpolate_at_centroid_explains_the_missing_varyings() {
+        // The full-screen vertex stage supplies no interpolated inputs, so
+        // there is nothing for centroid sampling to read.
+        let error = compile(
+            "void mainImage(out vec4 o, vec2 F) { o = vec4(interpolateAtCentroid(0.5)); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("interpolateAtCentroid"), "{error}");
+        assert!(error.contains("no varyings"), "{error}");
     }
 
     #[test]
