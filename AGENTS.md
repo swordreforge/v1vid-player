@@ -178,7 +178,10 @@ The workspace has three crates:
   (`app/glsl_highlight.rs`, `text_editor`'s `highlight_with`) so no syntax-highlighting
   dependency was added. `stage` is a leaf below `App`, shared with the
   `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
-- **UI**: the main window is transparent and tinted from the current cover. The cover
+- **UI**: `App::update(Message)` and the `Message`/`StageMessage` enums are public so
+  `tests/stage_app_flow.rs` can drive the real panel actions in an isolated data directory;
+  everything else in the window stays crate-private. The main window is transparent and tinted
+  from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/

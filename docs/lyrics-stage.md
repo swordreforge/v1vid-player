@@ -606,7 +606,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-05）：core 201 通过 + 2 ignored；UI 250 通过；无头集成测试 31。
+当前（2026-12-05）：core 201 通过 + 2 ignored；UI 250 通过；无头集成测试 31；场景流程 2。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -700,6 +700,11 @@ widget 模拟，不需要 Wayland、X11 或合成器：
 - 走真实 wgpu 管线并读回像素的测试覆盖：通道绑定、buffer 反馈、Image 合成、`textureLod` 经
   sampler 参数、文件体积（上下颠倒与片序）、体积 buffer 的逐片渲染，以及体积矩阵
   （深度 2/3/17 × Image 比例 1.0/0.5，读回首/中/末片）。
+- 面板本身有两个集成测试：`stage_scene_flow.rs` 走 `scene_edit` 的写回（新建 → 着色器 →
+  Common → Buffer → 通道）；`stage_app_flow.rs` 走真实消息循环（`App::update`），在隔离的
+  `XDG_DATA_HOME` 里发与控件相同的事件——新建/非法名、切换背景、撤销与重做、元素增删、
+  外部修改拒绝与重载、删除场景（含当前场景不能删）、损坏场景不替换当前舞台。断言落在磁盘上的
+  场景文件与 `ui.json`，也就是用户真正看到的东西。
 - 语义测试把计算结果编码成颜色再断言中心像素：`mat2(vec4)` 的列主序，以及预置函数的
   `modf` / `frexp` / `matrixCompMult` / `outerProduct` 返回值。编译通过但算错时这些会失败。
 - `tests/shadertoy_oracle.rs` 是**手动**的差分判据：用 `glslangValidator`（ES 300 包装）编同一批

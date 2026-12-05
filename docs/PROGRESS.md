@@ -619,3 +619,4 @@ cargo build
 | 2026-12-05 | 程序化体积目标：buffer 的 `depth > 1` 渲染成 3D 纹理，每片一次 pass（`depth_slice` + `iSlice` 动态 uniform 偏移），通道自动按 3D 采样；校验通道深度必须等于 buffer 片数；无头测试覆盖两片不同内容 |
 | 2026-12-05 | 覆盖扩容：语料支持 `// channels: 3d` 并补 7 条（体积、sampler3D 参数、SDF、cube 已知失败、同通道 texture/textureLod/texelFetch、2D+3D 混用、iChannelResolution.z）；无头加体积矩阵（深度×缩放）、片数上报、体积 buffer 被另一个 buffer 采样 |
 | 2026-12-05 | 场景 JSON 的 libFuzzer 目标：反序列化 → sanitize → validate → 写回 → 再解析，断言往返一致与通道/buffer 片数落在 1..=128；种子 3 个（默认、token、shader+体积）；`scripts/fuzz.sh` 加入 scene |
+| 2026-12-05 | 面板级端到端：`App::update`/`Message` 公开，新增 `stage_app_flow.rs` 在隔离数据目录里发真实消息（新建/非法名、切背景、撤销重做、元素增删、外部修改拒绝与重载、删除场景、损坏场景不替换）；两处变异验证能抓住回归 |

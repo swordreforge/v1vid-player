@@ -31,7 +31,7 @@ mod view;
 
 pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
-pub(crate) use message::{EqMessage, Message, ShaderEditMessage, StageMessage};
+pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage};
 pub(crate) use prefs::{
     MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll, load_text_scale,
     save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,
@@ -178,6 +178,17 @@ impl App {
             .find(|entry| entry.name == name)
             .map(|entry| entry.font)
             .unwrap_or(iced::Font::DEFAULT)
+    }
+}
+
+impl App {
+    /// Routes one message, exactly as the window loop does.
+    ///
+    /// Public so an integration test can drive the real panel actions - create
+    /// a scene, switch the background, undo - without a compositor. The window
+    /// itself goes through the same function.
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        update::update(self, message)
     }
 }
 
