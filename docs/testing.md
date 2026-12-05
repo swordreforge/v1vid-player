@@ -41,8 +41,9 @@ on disk, outside the repository.
 
 `--oracle` runs `glslangValidator` on a wrapper with combined sampler uniforms
 and `#version 320 es`, so a failure is marked `gap` (glslang accepts, we reject)
-or `shader` (both reject). A deliberate rejection of a binding the pipeline
-does not provide is marked `policy` instead of `gap`. Two caveats: legacy
+or `shader` (both reject). A deliberate rejection of a declaration the
+pipeline cannot satisfy (a binding it does not create, or a shadow sampler) is
+marked `policy` instead of `gap`. Two caveats: legacy
 `texture2D` calls are defined by our prelude but not by any ES 3.x profile, so
 they can look like `shader` errors; and a `// channels: 3d` header is passed to
 the oracle as `sampler3D`.

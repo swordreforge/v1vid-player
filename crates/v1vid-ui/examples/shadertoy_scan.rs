@@ -204,8 +204,8 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) {
 enum Verdict {
     /// Our pipeline accepted it.
     Pass,
-    /// We rejected a declaration the runtime cannot bind. glslang accepting it
-    /// is intentional, so this is not a naga gap.
+    /// We rejected a declaration the runtime cannot satisfy. glslang accepting
+    /// it is intentional, so this is not a naga gap.
     Policy,
     /// Both we and glslang rejected it: the shader itself is wrong for this
     /// wrapper.
@@ -304,7 +304,7 @@ fn main() {
     println!();
     println!("scanned {total} files: {passed} compile, {failed} fail");
     if policy > 0 {
-        println!("  {policy} rejected by design (bindings the pipeline does not create)");
+        println!("  {policy} rejected by design (declarations the pipeline cannot satisfy)");
     }
     if options.oracle {
         println!("  {gap} naga gaps, {shader} shader errors, {unknown} unclassified");

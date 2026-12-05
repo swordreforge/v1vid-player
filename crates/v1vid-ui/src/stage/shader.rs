@@ -631,17 +631,20 @@ fn sanitize_source(source: &str) -> String {
     cleaned
 }
 
-/// A global declaration the pass pipeline cannot satisfy.
+/// A declaration the pass pipeline cannot satisfy.
 #[derive(Clone, Copy)]
-enum UnsupportedGlobal {
+enum UnsupportedDeclaration {
     /// A fragment output other than the wrapper's `v1vid_color`.
     Output,
     /// A uniform or storage block; `binding` says whether it carried a
     /// `layout(binding = N)` qualifier.
     Uniform { binding: bool },
+    /// A shadow sampler type, which needs a depth texture and a comparison
+    /// sampler. A channel is a colour texture.
+    ShadowSampler,
 }
 
-impl UnsupportedGlobal {
+impl UnsupportedDeclaration {
     fn message(self) -> &'static str {
         match self {
             Self::Output => {
@@ -655,6 +658,10 @@ impl UnsupportedGlobal {
             Self::Uniform { binding: false } => {
                 "user-declared uniforms are not supported; use the globals (iTime, iResolution, \
                  ...) and iChannel0-3"
+            }
+            Self::ShadowSampler => {
+                "shadow samplers need a depth texture and a comparison sampler; a channel is a \
+                 colour texture, so sample the depth channel and compare manually"
             }
         }
     }
@@ -754,15 +761,68 @@ fn mask_non_code(source: &str) -> Vec<u8> {
     masked
 }
 
-/// Finds the first global `out`, `uniform` or `buffer` declaration.
+/// Finds a shadow-sampler type name in the masked source.
+///
+/// A bare `uniform sampler2DShadow` reaches the `uniform` keyword before the
+/// type, so this runs first and gives the type its own message.
+fn find_shadow_sampler(masked: &[u8]) -> Option<(u32, u32)> {
+    let mut line = 1u32;
+    let mut column = 1u32;
+    let mut index = 0;
+
+    while index < masked.len() {
+        let byte = masked[index];
+        if byte == b'\n' {
+            line += 1;
+            column = 1;
+            index += 1;
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            column += 1;
+            index += 1;
+            continue;
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = index;
+            let start_column = column;
+            while index < masked.len()
+                && (masked[index].is_ascii_alphanumeric() || masked[index] == b'_')
+            {
+                index += 1;
+                column += 1;
+            }
+            let word = &masked[start..index];
+            if word == b"sampler1DShadow"
+                || word == b"sampler2DShadow"
+                || word == b"samplerCubeShadow"
+                || word == b"sampler2DArrayShadow"
+                || word == b"samplerCubeArrayShadow"
+            {
+                return Some((line, start_column));
+            }
+            continue;
+        }
+        column += 1;
+        index += 1;
+    }
+
+    None
+}
+
+/// Finds the first global `out`, `uniform` or `buffer` declaration, or a
+/// shadow sampler.
 ///
 /// Naga accepts both an extra output at `location = 1` and a user uniform at
 /// `binding = 9`; the IR even validates, and the failure only appears when the
 /// pipeline is built against bindings that do not exist. Compiling is the
 /// right place to say so, because that is where the shader's file and line are
 /// still known.
-fn unsupported_global(source: &str) -> Option<(u32, u32, UnsupportedGlobal)> {
+fn unsupported_declaration(source: &str) -> Option<(u32, u32, UnsupportedDeclaration)> {
     let masked = mask_non_code(source);
+    if let Some((line, column)) = find_shadow_sampler(&masked) {
+        return Some((line, column, UnsupportedDeclaration::ShadowSampler));
+    }
     let mut line = 1u32;
     let mut column = 1u32;
     let mut paren = 0i32;
@@ -839,13 +899,13 @@ fn unsupported_global(source: &str) -> Option<(u32, u32, UnsupportedGlobal)> {
                 if paren == 0 && brace == 0 {
                     match word {
                         b"out" => {
-                            return Some((line, start_column, UnsupportedGlobal::Output));
+                            return Some((line, start_column, UnsupportedDeclaration::Output));
                         }
                         b"uniform" | b"buffer" => {
                             return Some((
                                 line,
                                 start_column,
-                                UnsupportedGlobal::Uniform {
+                                UnsupportedDeclaration::Uniform {
                                     binding: pending_binding,
                                 },
                             ));
@@ -879,8 +939,8 @@ pub fn is_unsupported_declaration(error: &str) -> bool {
 
 /// Rejects the global declarations the pass pipeline cannot bind, before naga
 /// is asked to compile them.
-fn reject_unsupported_globals(source: &str) -> Result<(), String> {
-    match unsupported_global(source) {
+fn reject_unsupported_declarations(source: &str) -> Result<(), String> {
+    match unsupported_declaration(source) {
         Some((line, column, kind)) => Err(format!(
             "{UNSUPPORTED_DECLARATION}line {line}:{column}: {}",
             kind.message()
@@ -1307,7 +1367,7 @@ pub fn compile_with_depths(source: &str, depths: &[u32; 4]) -> Result<String, St
     let source = sanitize_source(source);
     // Reject global bindings the runtime does not create before naga accepts
     // them: they validate, and only pipeline creation notices.
-    reject_unsupported_globals(&source)?;
+    reject_unsupported_declarations(&source)?;
     // The helpers go through the same rewriter as the source: the gather shim
     // takes a `sampler2D` parameter, which naga cannot parse until the
     // rewriter has specialised it per channel. Naga cannot parse sampler2D
@@ -2997,6 +3057,45 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(buffer_extent((3, 2), 0.25), (1, 1));
         // Out-of-range values are clamped rather than trusted.
         assert_eq!(buffer_extent((100, 100), 0.0), (25, 25));
+    }
+
+    #[test]
+    fn a_shadow_sampler_explains_the_missing_depth_binding() {
+        // A uniform is reached before the type by a plain scan, so the shadow
+        // check has to run first.
+        let error = compile(
+            "uniform sampler2DShadow shadowMap;\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(texture(shadowMap, vec3(F, 0.5))); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("depth texture"), "{error}");
+        assert!(error.contains("comparison sampler"), "{error}");
+    }
+
+    #[test]
+    fn a_shadow_sampler_parameter_is_rejected_too() {
+        let error = compile(
+            "float shadowDepth(sampler2DShadow map, vec3 p) { return texture(map, p); }\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("depth texture"), "{error}");
+    }
+
+    #[test]
+    fn a_shadow_sampler_in_a_comment_or_macro_is_not_a_declaration() {
+        let wgsl = compile(
+            "// sampler2DShadow is not available\n\
+             #define SHADOW sampler2DShadow\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+        )
+        .expect("compiles");
+
+        assert!(wgsl.contains("@fragment"), "{wgsl}");
     }
 
     #[test]

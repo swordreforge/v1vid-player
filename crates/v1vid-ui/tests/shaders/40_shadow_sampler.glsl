@@ -1,10 +1,9 @@
 // expect: fail
-// Naga has no shadow sampler types, and no channel can bind one: the
-// comparison samplers are `sampler` with a comparison in WGSL.
-float shadowDepth(sampler2DShadow map, vec3 p) {
-    return texture(map, p);
-}
+// A shadow sampler needs a depth texture and a comparison sampler. A channel
+// is a colour texture, so there is nothing to bind it to; sample the depth
+// channel and compare manually instead.
+uniform sampler2DShadow shadowMap;
 
 void mainImage(out vec4 o, vec2 F) {
-    o = vec4(shadowDepth(iChannel0, vec3(F, 0.5)));
+    o = vec4(texture(shadowMap, vec3(F / iResolution.xy, 0.5)));
 }

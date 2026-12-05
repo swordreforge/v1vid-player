@@ -632,3 +632,4 @@ cargo build
 | 2026-12-05 | 补 `textureGather`：naga GLSL 前端不认识、WGSL 又无法从 GLSL 直接调用，改为在 `HEADER_GATHER` 里用 `textureLod(..., 0)` 采 2x2 footprint 的四个 texel 中心（通道无 mip 链，LOD 0 正确；保留 sampler wrap），`glsl_fix` 按参数个数把 `textureGather`/`textureGatherOffset` 改到 `v1vid_gather2/3/3o/4` 并特化 sampler 参数，未用到的 sampler 函数会被删掉；内建矩阵 85 通过 / 3 缺口，语料 `45_texture_gather.glsl`，无头测试与 `texelFetch` 对拍 |
 | 2026-12-05 | 补 `imulExtended`/`umulExtended`：把 32 位操作数拆成 16 位半字做完整 64 位乘积，标量 + ivec/uvec 2/3/4 重载；有符号高字按负数操作数减去其幅值，并避免越界 int/uint 转换；内建矩阵 89 通过 / 1 缺口（`interpolateAtCentroid`），语料 `46_extended_mul.glsl`，无头测试覆盖高位/负数/向量结果 |
 | 2026-12-05 | `interpolateAtCentroid` 改为阶段模型缺口：管线无 varying，给它专用报错；从内建矩阵移除无效用例（参数必须是 fragment input，`0.5` 本身非法），矩阵变为 89 通过 / 0 缺口；文档注明它是输入模型限制，不是缺函数 |
+| 2026-12-05 | `sampler2DShadow` 改为输入模型缺口：通道是颜色纹理，没有深度纹理/比较采样器可绑；新增源码预扫描（`find_shadow_sampler`，识别 2D/cube/array shadow 类型）在 naga 前给出 `unsupported declaration` 消息，扫描器标为 policy；语料 40 改成真实的 uniform shadow 用法，文档同步 |
