@@ -7,7 +7,7 @@ workspace and profiles. Detailed design notes and history live in @docs/PROGRESS
 schema reference is in @docs/scene-fields.md and its design in @docs/lyrics-stage.md;
 the module-splitting proposal is in @docs/refactor-plan.md. What a background shader may
 contain is in @docs/shader-support.md: entry and stages, globals, language constructs,
-the builtin inventory, channel types, and the constructs that compile but cannot run.
+the builtin inventory, channel types, and the declarations rejected at compile time.
 
 The workspace has three crates:
 

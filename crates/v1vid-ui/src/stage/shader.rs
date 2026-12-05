@@ -400,6 +400,251 @@ fn sanitize_source(source: &str) -> String {
     cleaned
 }
 
+/// A global declaration the pass pipeline cannot satisfy.
+#[derive(Clone, Copy)]
+enum UnsupportedGlobal {
+    /// A fragment output other than the wrapper's `v1vid_color`.
+    Output,
+    /// A uniform or storage block; `binding` says whether it carried a
+    /// `layout(binding = N)` qualifier.
+    Uniform { binding: bool },
+}
+
+impl UnsupportedGlobal {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Output => {
+                "only one fragment output is supported; write through mainImage's `fragColor` \
+                 parameter instead of declaring `out` variables"
+            }
+            Self::Uniform { binding: true } => {
+                "`layout(binding = N)` is not supported; the runtime binds Globals at 0 and \
+                 iChannel0-3 at 1-8"
+            }
+            Self::Uniform { binding: false } => {
+                "user-declared uniforms are not supported; use the globals (iTime, iResolution, \
+                 ...) and iChannel0-3"
+            }
+        }
+    }
+}
+
+/// Blanks comments, string literals and preprocessor directives, keeping the
+/// source length and its newlines so positions stay valid.
+///
+/// A macro definition can name a keyword (`#define OUT out`) and a comment can
+/// contain anything; scanning the raw text would reject both. The lines that
+/// start with `#` are blanked including backslash continuations.
+fn mask_non_code(source: &str) -> Vec<u8> {
+    let bytes = source.as_bytes();
+    let mut masked = bytes.to_vec();
+    let mut index = 0;
+    let mut line_start = true;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                line_start = true;
+                index += 1;
+            }
+            b' ' | b'\t' | b'\r' => index += 1,
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    masked[index] = b' ';
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                masked[index] = b' ';
+                masked[index + 1] = b' ';
+                index += 2;
+                while index < bytes.len() {
+                    if bytes[index] == b'\n' {
+                        line_start = true;
+                        index += 1;
+                        continue;
+                    }
+                    let closing = bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/');
+                    masked[index] = b' ';
+                    index += 1;
+                    if closing {
+                        masked[index] = b' ';
+                        index += 1;
+                        break;
+                    }
+                }
+            }
+            b'"' => {
+                masked[index] = b' ';
+                index += 1;
+                while index < bytes.len() && bytes[index] != b'"' && bytes[index] != b'\n' {
+                    masked[index] = b' ';
+                    index += 1;
+                    if bytes[index - 1] == b'\\' && index < bytes.len() && bytes[index] != b'\n' {
+                        masked[index] = b' ';
+                        index += 1;
+                    }
+                }
+                if index < bytes.len() && bytes[index] == b'"' {
+                    masked[index] = b' ';
+                    index += 1;
+                }
+                line_start = false;
+            }
+            b'#' if line_start => loop {
+                if index >= bytes.len() {
+                    break;
+                }
+                if bytes[index] == b'\n' {
+                    // A trailing backslash continues the directive on the
+                    // next line; the newline itself has to stay.
+                    let mut last = index;
+                    while last > 0 && matches!(bytes[last - 1], b' ' | b'\t' | b'\r') {
+                        last -= 1;
+                    }
+                    let continued = last > 0 && bytes[last - 1] == b'\\';
+                    index += 1;
+                    line_start = true;
+                    if !continued {
+                        break;
+                    }
+                    continue;
+                }
+                masked[index] = b' ';
+                index += 1;
+            },
+            _ => {
+                line_start = false;
+                index += 1;
+            }
+        }
+    }
+
+    masked
+}
+
+/// Finds the first global `out`, `uniform` or `buffer` declaration.
+///
+/// Naga accepts both an extra output at `location = 1` and a user uniform at
+/// `binding = 9`; the IR even validates, and the failure only appears when the
+/// pipeline is built against bindings that do not exist. Compiling is the
+/// right place to say so, because that is where the shader's file and line are
+/// still known.
+fn unsupported_global(source: &str) -> Option<(u32, u32, UnsupportedGlobal)> {
+    let masked = mask_non_code(source);
+    let mut line = 1u32;
+    let mut column = 1u32;
+    let mut paren = 0i32;
+    let mut brace = 0i32;
+    let mut layout_open = false;
+    let mut layout_depth = 0i32;
+    let mut pending_binding = false;
+    let mut index = 0;
+
+    while index < masked.len() {
+        let byte = masked[index];
+        if byte == b'\n' {
+            line += 1;
+            column = 1;
+            index += 1;
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            column += 1;
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'(' => {
+                paren += 1;
+                if layout_open {
+                    layout_depth = paren;
+                    layout_open = false;
+                }
+                column += 1;
+                index += 1;
+            }
+            b')' => {
+                if layout_depth != 0 && paren == layout_depth {
+                    layout_depth = 0;
+                }
+                paren -= 1;
+                column += 1;
+                index += 1;
+            }
+            b'{' => {
+                brace += 1;
+                column += 1;
+                index += 1;
+            }
+            b'}' => {
+                brace -= 1;
+                if paren == 0 && brace == 0 {
+                    pending_binding = false;
+                }
+                column += 1;
+                index += 1;
+            }
+            b';' => {
+                if paren == 0 && brace == 0 {
+                    pending_binding = false;
+                }
+                column += 1;
+                index += 1;
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let start = index;
+                let start_column = column;
+                while index < masked.len()
+                    && (masked[index].is_ascii_alphanumeric() || masked[index] == b'_')
+                {
+                    index += 1;
+                    column += 1;
+                }
+                let word = &masked[start..index];
+                if word == b"binding" && layout_depth != 0 {
+                    pending_binding = true;
+                }
+                if paren == 0 && brace == 0 {
+                    match word {
+                        b"out" => {
+                            return Some((line, start_column, UnsupportedGlobal::Output));
+                        }
+                        b"uniform" | b"buffer" => {
+                            return Some((
+                                line,
+                                start_column,
+                                UnsupportedGlobal::Uniform {
+                                    binding: pending_binding,
+                                },
+                            ));
+                        }
+                        b"layout" => layout_open = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                column += 1;
+                index += 1;
+            }
+        }
+    }
+
+    None
+}
+
+/// Rejects the global declarations the pass pipeline cannot bind, before naga
+/// is asked to compile them.
+fn reject_unsupported_globals(source: &str) -> Result<(), String> {
+    match unsupported_global(source) {
+        Some((line, column, kind)) => {
+            Err(format!("GLSL: line {line}:{column}: {}", kind.message()))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Finds the source spans of `mat2(vec4)` constructions.
 ///
 /// naga's GLSL front-end lowers a matrix built from one vector to a matrix
@@ -811,6 +1056,9 @@ pub fn compile(source: &str) -> Result<String, String> {
 /// texture so `texture(iChannelN, vec3)` is a 3D lookup.
 pub fn compile_with_depths(source: &str, depths: &[u32; 4]) -> Result<String, String> {
     let source = sanitize_source(source);
+    // Reject global bindings the runtime does not create before naga accepts
+    // them: they validate, and only pipeline creation notices.
+    reject_unsupported_globals(&source)?;
     // Naga cannot parse sampler2D parameters or locals; rewrite those away
     // first. A source the rewriter does not understand is passed through
     // unchanged, so the error still comes from naga. A rewritten source is
@@ -2341,6 +2589,82 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let error = compile("float unused = 1.0;\n").unwrap_err();
 
         assert!(!error.contains("line "), "{error}");
+    }
+
+    #[test]
+    fn a_user_output_is_rejected_before_the_pipeline() {
+        // Naga accepts this and prints a second colour target; the pipeline
+        // has one, so the failure would only show up at draw time.
+        let error = compile(
+            "layout(location = 1) out vec4 extra;\n\
+             void mainImage(out vec4 o, vec2 F) { extra = vec4(1.0); o = vec4(1.0); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("one fragment output"), "{error}");
+    }
+
+    #[test]
+    fn a_bare_output_is_rejected_too() {
+        let error = compile(
+            "out vec4 extra;\n\
+             void mainImage(out vec4 o, vec2 F) { extra = vec4(1.0); o = vec4(1.0); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("one fragment output"), "{error}");
+    }
+
+    #[test]
+    fn a_user_uniform_is_rejected_with_its_binding() {
+        let error = compile(
+            "layout(std140, binding = 9) uniform Extra { vec4 v; };\n\
+             void mainImage(out vec4 o, vec2 F) { o = v; }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("layout(binding = N)"), "{error}");
+    }
+
+    #[test]
+    fn a_bare_uniform_gets_the_same_explanation() {
+        let error = compile(
+            "uniform vec4 tint;\n\
+             void mainImage(out vec4 o, vec2 F) { o = tint; }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("user-declared uniforms"), "{error}");
+    }
+
+    #[test]
+    fn comments_macros_and_parameters_are_not_declarations() {
+        // Blanking comments and `#` lines keeps their text out of the scan,
+        // and the `out` parameters of mainImage are not globals.
+        let wgsl = compile(
+            "// layout(location = 1) out vec4 nope;\n\
+             /* uniform vec4 nope; */\n\
+             #define TWICE(x) ((x) * 2.0)\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(TWICE(F.x), 0.0, 0.0, 1.0); }\n",
+        )
+        .expect("compiles");
+
+        assert!(wgsl.contains("@fragment"), "{wgsl}");
+    }
+
+    #[test]
+    fn a_rejected_declaration_in_common_names_common() {
+        let error = compile_with_common(
+            Some("layout(binding = 9) uniform Extra { vec4 v; };"),
+            "void mainImage(out vec4 o, vec2 F) { o = v; }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("Common line 1:"), "{error}");
     }
 
     #[test]

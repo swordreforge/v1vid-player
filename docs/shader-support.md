@@ -68,6 +68,8 @@ Not supported, with the error a user sees:
 | `mix` with a `bvec` selector | `Unknown function 'mix'` | builtin matrix |
 | `interpolateAtCentroid` | `Unknown function '…'` | builtin matrix |
 | `void main()` as the entry | `Function already defined` | - |
+| any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
+| a user `uniform`/`buffer` block | `user-declared uniforms are not supported; …` (or the `layout(binding = N)` wording) | `43_user_uniform.glsl` |
 | a custom vertex stage | not compiled at all | - |
 
 Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
@@ -95,19 +97,22 @@ Not available: cube maps, shadow/comparison samplers, integer or unsigned
 sampler types, storage images. A channel binds exactly one sampled texture; see
 `docs/scene-fields.md` for how to stack slices into a volume.
 
-## Compiles but cannot run
+## Rejected at compile time
 
-Compilation does not know the pipeline layout, so two constructs pass naga's
-module validation and fail later, at pipeline creation:
+Compilation knows which bindings the pipeline creates, so a declaration the
+runtime cannot satisfy fails at load time instead of at the first draw:
 
-- a user-declared uniform buffer with `layout(binding = N)`: the runtime builds
-  bindings 0–8 only;
-- an extra `layout(location = 1) out` variable: the pipeline has one colour
-  target.
+- any global `out` variable, with or without `layout(location = …)`: the
+  pipeline has one colour target and `mainImage` writes it;
+- a user `uniform` or `buffer` block, with or without `layout(binding = …)`:
+  the runtime builds bindings 0–8 only.
 
-A plain `uniform vec4 u;` does not even parse (`uniform/buffer blocks require
-layout(binding=X)`). These should be rejected by the compiler with a clear
-message rather than at draw time; until then, do not declare your own bindings.
+An extra output at `location = 1` and a uniform at `binding = 9` both produce
+naga modules that validate and would only fail when the pipeline is built. The
+check runs on the source before parsing, so it also covers the forms naga
+rejects with its own wording, and it names the file line. `42_user_output.glsl`
+and `43_user_uniform.glsl` pin the messages. Use the provided globals and
+`iChannel0..3` instead of declaring your own bindings.
 
 ## Keeping this page true
 

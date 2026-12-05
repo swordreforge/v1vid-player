@@ -28,7 +28,7 @@ compiling.
 ### Known gaps
 
 The supported and missing GLSL surface - language constructs, builtins, globals,
-stages, and the constructs that compile but cannot run - lives in
+stages, and the declarations rejected at compile time - lives in
 `docs/shader-support.md`. Every row there is pinned by a corpus case or the
 builtin matrix.
 
