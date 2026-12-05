@@ -14,6 +14,21 @@ use std::path::Path;
 
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+/// Channel dimensions from a `// channels:` header line: `3d` marks a volume
+/// channel, anything else is a 2D image. `3d,2d` mixes them.
+fn channel_depths(source: &str) -> [u32; 4] {
+    let mut depths = [1; 4];
+    for line in source.lines().take(4) {
+        let Some(list) = line.trim().strip_prefix("// channels:") else {
+            continue;
+        };
+        for (index, entry) in list.split(',').take(4).enumerate() {
+            depths[index] = if entry.trim() == "3d" { 2 } else { 1 };
+        }
+    }
+    depths
+}
+
 /// The last stage wgpu performs: the WGSL text has to parse and validate on
 /// its own. Naga's GLSL front-end can emit invalid WGSL without noticing.
 fn check_wgsl(wgsl: &str) -> Result<(), String> {
@@ -49,7 +64,8 @@ fn the_shadertoy_corpus_matches_its_expectations() {
             .lines()
             .next()
             .is_some_and(|line| line.trim() == "// expect: pass");
-        let result = v1vid_ui::stage::shader::compile(&source);
+        let result =
+            v1vid_ui::stage::shader::compile_with_depths(&source, &channel_depths(&source));
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -82,6 +98,12 @@ fn the_shadertoy_corpus_matches_its_expectations() {
     println!(
         "shadertoy corpus: {passing} compile, {failing} known failures, {} total",
         passing + failing
+    );
+    // A corpus that silently loses files still "passes"; the totals make that
+    // visible. `1` known failure is the cube map, which has no data source.
+    assert!(
+        passing >= 30 && failing >= 1,
+        "the corpus lost coverage: {passing} compile, {failing} known failures"
     );
     assert!(
         mismatches.is_empty(),

@@ -617,3 +617,4 @@ cargo build
 | 2026-12-05 | 工作台 pass 列表区分文件：每项第二行显示文件名（外部文件带目录），标题行改用相对数据目录的路径并在超宽时折叠中间、保留文件名；渲染设置在窄窗折成两行，修掉竖直溢出 |
 | 2026-12-05 | 着色器体积通道（路线 A）：`channels[].depth` 切片数 → 头部按维度声明 `texture3D`/`sampler3D`、绑定布局按 pass 生成、竖排图集上传为 3D 纹理；`glsl_fix` 特化 `sampler3D` 参数；校验整除；无头测试覆盖 3D 采样 |
 | 2026-12-05 | 程序化体积目标：buffer 的 `depth > 1` 渲染成 3D 纹理，每片一次 pass（`depth_slice` + `iSlice` 动态 uniform 偏移），通道自动按 3D 采样；校验通道深度必须等于 buffer 片数；无头测试覆盖两片不同内容 |
+| 2026-12-05 | 覆盖扩容：语料支持 `// channels: 3d` 并补 7 条（体积、sampler3D 参数、SDF、cube 已知失败、同通道 texture/textureLod/texelFetch、2D+3D 混用、iChannelResolution.z）；无头加体积矩阵（深度×缩放）、片数上报、体积 buffer 被另一个 buffer 采样 |

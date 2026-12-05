@@ -606,7 +606,7 @@ if state.view == View::Stage
 ### 执行记录
 
 基线：core 181 通过 + 2 ignored，UI 58 通过。
-当前（2026-12-04）：core 201 通过 + 2 ignored；UI 235 通过；无头集成测试 26。
+当前（2026-12-05）：core 201 通过 + 2 ignored；UI 250 通过；无头集成测试 31。
 
 | 里程碑 | 提交 | 结果 |
 |---|---|---|
@@ -691,11 +691,15 @@ widget 模拟，不需要 Wayland、X11 或合成器：
 - 断言保持粗粒度：两个位置生成的像素必须不同，且进入歌词后强调色像素显著增加。
   不做逐像素黄金图——canvas 文字不在 widget 树里，字体 shaping 也随机器变化。
 
+- 语料首行可以写 `// channels: 3d,2d` 指定通道维度：`3d` 的通道按体积编译（头部是
+  `texture3D`），这样体积采样、`sampler3D` 参数、2D/3D 混用也能进语料。已知不支持的写法
+  （目前是 cube）标 `// expect: fail`，支持之后测试会失败，提醒翻转。
 - 兼容性语料额外做一层 WGSL 回读：`compile` 的结果交给 naga 的 WGSL 前端再解析、校验。
   GLSL 前端可能输出「IR 合法、文本非法」的 WGSL（`out` 参数取分量地址就真实发生过一次），
   这一层不需要 GPU，普通的 `cargo test` 就能拦住。
-- 4 个 shader 测试走真实的 wgpu 管线渲染并读回像素，覆盖通道绑定、buffer 反馈、Image 合成和
-  `textureLod` 经 sampler 参数。
+- 走真实 wgpu 管线并读回像素的测试覆盖：通道绑定、buffer 反馈、Image 合成、`textureLod` 经
+  sampler 参数、文件体积（上下颠倒与片序）、体积 buffer 的逐片渲染，以及体积矩阵
+  （深度 2/3/17 × Image 比例 1.0/0.5，读回首/中/末片）。
 - 语义测试把计算结果编码成颜色再断言中心像素：`mat2(vec4)` 的列主序，以及预置函数的
   `modf` / `frexp` / `matrixCompMult` / `outerProduct` 返回值。编译通过但算错时这些会失败。
 - `tests/shadertoy_oracle.rs` 是**手动**的差分判据：用 `glslangValidator`（ES 300 包装）编同一批

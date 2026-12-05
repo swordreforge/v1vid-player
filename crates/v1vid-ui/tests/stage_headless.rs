@@ -681,6 +681,183 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
 }
 
+/// sRGB-encoded 8-bit value of a linear intensity, which is how the atlas is
+/// painted: the channel texture is `Rgba8UnormSrgb`, so sampling decodes it
+/// back to the linear value the shader writes.
+fn srgb8(value: f32) -> f32 {
+    let encoded = if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    encoded * 255.0
+}
+
+/// The surface is a plain 8-bit target, so a linear intensity lands on this
+/// byte.
+fn linear8(value: f32) -> f32 {
+    value * 255.0
+}
+
+/// How far an 8-bit channel may be from its expected value: the 8-bit
+/// intermediate, filtering and the offscreen blit all round a little.
+const VOLUME_TOLERANCE: f32 = 12.0;
+
+/// A volume atlas whose slice `k` is grey `k / (depth - 1)`, so a shader can
+/// tell not just how many slices there are but their order.
+fn volume_atlas(path: &std::path::Path, depth: u32) {
+    let slice_height = 8u32;
+    image::RgbaImage::from_fn(8, slice_height * depth, |_, y| {
+        let slice = y / slice_height;
+        let value = if depth > 1 {
+            slice as f32 / (depth - 1) as f32
+        } else {
+            0.0
+        };
+        let byte = srgb8(value).round() as u8;
+        image::Rgba([byte, byte, byte, 255])
+    })
+    .save(path)
+    .unwrap();
+}
+
+/// Every slice of a volume is reachable, in order, whatever the depth and the
+/// image scale. The shader reads the first, middle and last slice into R, G and
+/// B, so a wrong slice count, a flipped order or a 2D upload changes the
+/// pixels.
+#[test]
+fn a_volume_samples_its_first_middle_and_last_slice() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    for scale in [1.0, 0.5] {
+        for depth in [2, 3, 17] {
+            // No dot in the name: `matches_image` rewrites the extension and a
+            // `0.5` would be cut off.
+            let percent = (scale * 100.0) as u32;
+            let atlas = snapshot_dir().join(format!("volume-atlas-{depth}-{percent}.png"));
+            volume_atlas(&atlas, depth);
+
+            let wgsl = v1vid_ui::stage::shader::compile_with_depths(
+                "void mainImage(out vec4 o, vec2 f) {\n    float n = iChannelResolution[0].z;\n    vec4 first = texture(iChannel0, vec3(0.5, 0.5, 0.5 / n));\n    vec4 middle = texture(iChannel0, vec3(0.5, 0.5, floor(n * 0.5) / n + 0.5 / n));\n    vec4 last = texture(iChannel0, vec3(0.5, 0.5, 1.0 - 0.5 / n));\n    o = vec4(first.r, middle.r, last.r, 1.0);\n}\n",
+                &[2, 1, 1, 1],
+            )
+            .expect("the volume pass compiles");
+
+            let mut channels = empty_channels();
+            channels[0] = ChannelSpec {
+                key: ChannelKey::File(atlas.clone()),
+                repeat: false,
+                linear: false,
+                depth,
+            };
+            let program = BackgroundShader::new(wgsl)
+                .with_channels(channels)
+                .with_image_scale(scale);
+            let image = render_shader(program, &format!("volume-matrix-{depth}-{percent}.png"));
+
+            let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+            let middle = (depth / 2) as f32 / (depth - 1) as f32;
+            let expected = [linear8(0.0), linear8(middle), linear8(1.0)];
+            for (index, want) in expected.iter().enumerate() {
+                let got = f32::from(centre.0[index]);
+                assert!(
+                    (got - want).abs() <= VOLUME_TOLERANCE,
+                    "depth {depth} at scale {scale}: channel {index} is {got}, want {want:.0} ({centre:?})"
+                );
+            }
+        }
+    }
+}
+
+/// `iChannelResolution.z` is the slice count, not 1.
+#[test]
+fn a_volume_reports_its_slice_count() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    let atlas = snapshot_dir().join("volume-resolution.png");
+    volume_atlas(&atlas, 17);
+    let wgsl = v1vid_ui::stage::shader::compile_with_depths(
+        "void mainImage(out vec4 o, vec2 f) {\n    float v = iChannelResolution[0].z / 32.0;\n    o = vec4(v, v, v, 1.0);\n}\n",
+        &[2, 1, 1, 1],
+    )
+    .expect("the pass compiles");
+
+    let mut channels = empty_channels();
+    channels[0] = ChannelSpec {
+        key: ChannelKey::File(atlas),
+        repeat: false,
+        linear: false,
+        depth: 17,
+    };
+    let image = render_shader(
+        BackgroundShader::new(wgsl).with_channels(channels),
+        "volume-resolution-render.png",
+    );
+
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    let want = linear8(17.0 / 32.0);
+    let got = f32::from(centre.0[0]);
+    assert!(
+        (got - want).abs() <= VOLUME_TOLERANCE,
+        "iChannelResolution.z is {got}, want {want:.0} (17 slices of 32)"
+    );
+}
+
+/// A buffer can sample a volume buffer: the 3D view and the per-slice render
+/// have to work inside the buffer chain too, not only for the image pass.
+#[test]
+fn a_buffer_samples_a_volume_buffer() {
+    use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
+
+    let volume = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 f) {\n    o = vec4(iSlice, 0.0, 0.0, 1.0);\n}\n",
+    )
+    .expect("the volume pass compiles");
+    let reshape = v1vid_ui::stage::shader::compile_with_depths(
+        "void mainImage(out vec4 o, vec2 f) {\n    vec4 low = texture(iChannel0, vec3(0.5, 0.5, 0.25));\n    vec4 high = texture(iChannel0, vec3(0.5, 0.5, 0.75));\n    o = vec4(low.r, high.r, 0.0, 1.0);\n}\n",
+        &[2, 1, 1, 1],
+    )
+    .expect("the reshape pass compiles");
+    let image = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 f) {\n    o = texture(iChannel0, f / iResolution.xy);\n}\n",
+    )
+    .expect("the image pass compiles");
+
+    let mut reshape_channels = empty_channels();
+    reshape_channels[0] = ChannelSpec::buffer(0).with_depth(2);
+    let mut image_channels = empty_channels();
+    image_channels[0] = ChannelSpec::buffer(1);
+    image_channels[0].depth = 1;
+
+    let program = BackgroundShader::new(image)
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: volume,
+                channels: empty_channels(),
+                depth: 2,
+            }),
+            Some(BufferPass {
+                wgsl: reshape,
+                channels: reshape_channels,
+                depth: 1,
+            }),
+            None,
+            None,
+        ])
+        .with_pass_channels(image_channels, [None, None, None, None]);
+
+    let image = render_shader(program, "chain-volume-buffer.png");
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        centre.0[0] < 40,
+        "buffer B should read black from volume slice 0, got {centre:?}"
+    );
+    assert!(
+        centre.0[1] > 210,
+        "buffer B should read white from volume slice 1, got {centre:?}"
+    );
+}
+
 #[test]
 fn a_volume_buffer_renders_every_slice() {
     use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
