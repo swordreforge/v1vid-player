@@ -1,11 +1,8 @@
 // expect: fail
-// A cube map needs six faces, and one channel binds one texture, so there is
-// no cube view to sample. The `samplerCube` parameter itself is specialised
-// away; the failure is that the substituted channel is a 2D sampler.
-vec4 face(samplerCube cube, vec3 direction) {
-    return texture(cube, direction);
-}
+// A cube sampler needs six faces. A channel is one 2D image, so there is no
+// cube view to bind; sample an equirectangular image and convert manually.
+uniform samplerCube environment;
 
 void mainImage(out vec4 o, vec2 F) {
-    o = face(iChannel0, vec3(F, 1.0));
+    o = vec4(texture(environment, normalize(vec3(F, 1.0))));
 }

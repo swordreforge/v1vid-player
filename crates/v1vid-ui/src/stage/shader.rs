@@ -642,6 +642,8 @@ enum UnsupportedDeclaration {
     /// A shadow sampler type, which needs a depth texture and a comparison
     /// sampler. A channel is a colour texture.
     ShadowSampler,
+    /// A cube sampler type, which needs six faces. A channel is one 2D image.
+    CubeSampler,
 }
 
 impl UnsupportedDeclaration {
@@ -662,6 +664,10 @@ impl UnsupportedDeclaration {
             Self::ShadowSampler => {
                 "shadow samplers need a depth texture and a comparison sampler; a channel is a \
                  colour texture, so sample the depth channel and compare manually"
+            }
+            Self::CubeSampler => {
+                "cube samplers need six faces; a channel is one 2D image, so sample an \
+                 equirectangular image or provide the faces explicitly"
             }
         }
     }
@@ -761,11 +767,11 @@ fn mask_non_code(source: &str) -> Vec<u8> {
     masked
 }
 
-/// Finds a shadow-sampler type name in the masked source.
+/// Finds a sampler type the channel model cannot bind in the masked source.
 ///
 /// A bare `uniform sampler2DShadow` reaches the `uniform` keyword before the
 /// type, so this runs first and gives the type its own message.
-fn find_shadow_sampler(masked: &[u8]) -> Option<(u32, u32)> {
+fn find_sampler_type(masked: &[u8]) -> Option<(u32, u32, UnsupportedDeclaration)> {
     let mut line = 1u32;
     let mut column = 1u32;
     let mut index = 0;
@@ -799,7 +805,14 @@ fn find_shadow_sampler(masked: &[u8]) -> Option<(u32, u32)> {
                 || word == b"sampler2DArrayShadow"
                 || word == b"samplerCubeArrayShadow"
             {
-                return Some((line, start_column));
+                return Some((line, start_column, UnsupportedDeclaration::ShadowSampler));
+            }
+            if word == b"samplerCube"
+                || word == b"samplerCubeArray"
+                || word == b"textureCube"
+                || word == b"textureCubeArray"
+            {
+                return Some((line, start_column, UnsupportedDeclaration::CubeSampler));
             }
             continue;
         }
@@ -820,8 +833,8 @@ fn find_shadow_sampler(masked: &[u8]) -> Option<(u32, u32)> {
 /// still known.
 fn unsupported_declaration(source: &str) -> Option<(u32, u32, UnsupportedDeclaration)> {
     let masked = mask_non_code(source);
-    if let Some((line, column)) = find_shadow_sampler(&masked) {
-        return Some((line, column, UnsupportedDeclaration::ShadowSampler));
+    if let Some((line, column, kind)) = find_sampler_type(&masked) {
+        return Some((line, column, kind));
     }
     let mut line = 1u32;
     let mut column = 1u32;
@@ -3084,6 +3097,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
         assert!(error.contains("line 1:"), "{error}");
         assert!(error.contains("depth texture"), "{error}");
+    }
+
+    #[test]
+    fn a_cube_sampler_explains_the_missing_faces() {
+        let error = compile(
+            "uniform samplerCube environment;\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(texture(environment, vec3(F, 1.0))); }\n",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("line 1:"), "{error}");
+        assert!(error.contains("six faces"), "{error}");
     }
 
     #[test]

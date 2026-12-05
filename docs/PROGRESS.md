@@ -633,3 +633,4 @@ cargo build
 | 2026-12-05 | 补 `imulExtended`/`umulExtended`：把 32 位操作数拆成 16 位半字做完整 64 位乘积，标量 + ivec/uvec 2/3/4 重载；有符号高字按负数操作数减去其幅值，并避免越界 int/uint 转换；内建矩阵 89 通过 / 1 缺口（`interpolateAtCentroid`），语料 `46_extended_mul.glsl`，无头测试覆盖高位/负数/向量结果 |
 | 2026-12-05 | `interpolateAtCentroid` 改为阶段模型缺口：管线无 varying，给它专用报错；从内建矩阵移除无效用例（参数必须是 fragment input，`0.5` 本身非法），矩阵变为 89 通过 / 0 缺口；文档注明它是输入模型限制，不是缺函数 |
 | 2026-12-05 | `sampler2DShadow` 改为输入模型缺口：通道是颜色纹理，没有深度纹理/比较采样器可绑；新增源码预扫描（`find_shadow_sampler`，识别 2D/cube/array shadow 类型）在 naga 前给出 `unsupported declaration` 消息，扫描器标为 policy；语料 40 改成真实的 uniform shadow 用法，文档同步 |
+| 2026-12-05 | `cube` 改为数据模型缺口：通道是一张 2D 图，没有六面 cube view；`find_sampler_type` 识别 `samplerCube`/`samplerCubeArray`/`textureCube` 等类型，在 naga 前给出 `unsupported declaration` 消息并标为 policy；语料 35 改成真实 uniform samplerCube 用法，文档注明可用 equirectangular 图手动转换 |

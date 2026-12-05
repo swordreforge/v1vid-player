@@ -68,7 +68,7 @@ Not supported, with the error a user sees:
 |---|---|---|
 | `sampler2DShadow` and cube/array shadow samplers | `shadow samplers need a depth texture and a comparison sampler; …` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
-| cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
+| cube samplers/data | `cube samplers need six faces; a channel is one 2D image, …` | `35_cube.glsl` |
 | `interpolateAtCentroid` | `Unknown function 'interpolateAtCentroid' (needs an interpolated fragment input; this pipeline has no varyings)` | `stage/shader.rs` test |
 | `void main()` as the entry | `Function already defined` | - |
 | any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
@@ -117,7 +117,9 @@ Not available: cube maps, shadow/comparison samplers, integer or unsigned
 sampler types, storage images. A channel binds exactly one sampled texture; see
 `docs/scene-fields.md` for how to stack slices into a volume. A shadow sampler
 would need a depth texture and a comparison sampler, so `sampler2DShadow` is
-rejected at load time; read the depth channel and compare it manually.
+rejected at load time; read the depth channel and compare it manually. A cube
+sampler needs six faces, so `samplerCube` is rejected too; an equirectangular
+channel can be converted in the shader.
 
 ## Rejected at compile time
 
@@ -130,7 +132,9 @@ runtime cannot satisfy fails at load time instead of at the first draw:
   the runtime builds bindings 0–8 only;
 - a shadow sampler type (`sampler2DShadow`, `samplerCubeShadow`, …): a channel
   is a colour texture, so there is no depth texture or comparison sampler to
-  bind.
+  bind;
+- a cube sampler type (`samplerCube`, `samplerCubeArray`, …): a cube needs six
+  faces and a channel is one 2D image.
 
 An extra output at `location = 1` and a uniform at `binding = 9` both produce
 naga modules that validate and would only fail when the pipeline is built. The
