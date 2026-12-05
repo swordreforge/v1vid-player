@@ -414,6 +414,45 @@ void mainImage(out vec4 o, vec2 F) {
 }
 
 #[test]
+fn texture_gather_matches_the_four_texels() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    // Compare the shim with the texels it claims to gather. The coordinate is
+    // fixed inside the texture so the footprint does not wrap; a wrong base,
+    // order or component shows up as red.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    vec2 uv = vec2(0.5);
+    ivec2 size = textureSize(iChannel0, 0);
+    ivec2 base = ivec2(floor(uv * vec2(size) - 0.5));
+    vec4 g = textureGather(iChannel0, uv, 1);
+    vec4 r = vec4(
+        texelFetch(iChannel0, base, 0).y,
+        texelFetch(iChannel0, base + ivec2(1, 0), 0).y,
+        texelFetch(iChannel0, base + ivec2(0, 1), 0).y,
+        texelFetch(iChannel0, base + ivec2(1, 1), 0).y);
+    o = all(equal(g, r)) ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let mut channels = empty_channels();
+    channels[0] = ChannelSpec {
+        key: ChannelKey::Noise,
+        repeat: true,
+        linear: false,
+        depth: 1,
+    };
+    let image = render_shader(
+        BackgroundShader::new(wgsl).with_channels(channels),
+        "shader-texture-gather.png",
+    );
+    assert_green(&image, "textureGather should match its four texels");
+}
+
+#[test]
 fn a_shader_channel_binds_a_texture() {
     use v1vid_ui::stage::shader::{ChannelKey, ChannelSpec, empty_channels};
 

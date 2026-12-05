@@ -56,7 +56,16 @@ pub fn rewrite(source: &str) -> Option<String> {
     }
 
     let functions = sampler_functions(&unit);
+    // The prelude defines these shims; when it does, the builtins naga lacks
+    // are renamed onto them so the specializer below can see the call.
+    if functions.contains_key("v1vid_gather4") {
+        let mut gather = GatherCalls { changed: false };
+        unit.visit_mut(&mut gather);
+        changed |= gather.changed;
+    }
+
     if !functions.is_empty() {
+        let sampler_names: HashSet<String> = functions.keys().cloned().collect();
         let mut specializer = Specializer {
             functions,
             created: Vec::new(),
@@ -88,6 +97,16 @@ pub fn rewrite(source: &str) -> Option<String> {
                 .content
                 .0
                 .to_string();
+            if sampler_names.contains(&name)
+                && !specializer.used.contains(&name)
+                && !specializer.failed.contains(&name)
+            {
+                // Naga cannot parse a function with a sampler parameter, and
+                // no call was rewritten to reach this one, so it is dead. Drop
+                // it instead of leaving an unparsable definition behind.
+                changed = true;
+                continue;
+            }
             if specializer.used.contains(&name) && !specializer.failed.contains(&name) {
                 for (original, specialized) in &specializer.created {
                     if *original == name {
@@ -237,6 +256,43 @@ fn sampler_parameters(function: &FunctionDefinition) -> Vec<(usize, String)> {
             Some((index, name))
         })
         .collect()
+}
+
+/// Renames `textureGather`/`textureGatherOffset` to the prelude shims.
+///
+/// Arity picks the shim: the gather builtins have two or three arguments, the
+/// offset form three or four. The shims are ordinary GLSL functions, so the
+/// specializer below can remove their sampler parameter per call site.
+struct GatherCalls {
+    changed: bool,
+}
+
+impl VisitorMut for GatherCalls {
+    fn visit_expr(&mut self, expr: &mut Expr) -> Visit {
+        let ExprData::FunCall(callee, args) = &mut expr.content else {
+            return Visit::Children;
+        };
+        let FunIdentifierData::Expr(callee) = &mut callee.content else {
+            return Visit::Children;
+        };
+        let ExprData::Variable(name) = &callee.content else {
+            return Visit::Children;
+        };
+        let name = name.content.0.to_string();
+        let renamed = match (name.as_str(), args.len()) {
+            ("textureGather", 2) => Some("v1vid_gather2"),
+            ("textureGather", 3) => Some("v1vid_gather3"),
+            ("textureGatherOffset", 3) => Some("v1vid_gather3o"),
+            ("textureGatherOffset", 4) => Some("v1vid_gather4"),
+            _ => None,
+        };
+        if let Some(renamed) = renamed {
+            callee.content = ExprData::Variable(Node::new(IdentifierData(renamed.into()), None));
+            self.changed = true;
+        }
+
+        Visit::Children
+    }
 }
 
 struct Specializer {

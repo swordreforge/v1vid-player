@@ -213,13 +213,23 @@ const CASES: &[Case] = &[
         "o = textureProj(iChannel0, vec3(0.5));",
         true,
     ),
-    case("dFdxFine", "o = vec4(dFdxFine(0.5));", true),
-    // Known gaps, kept so the boundary is a test rather than a rumour.
     case(
         "textureGather",
         "o = textureGather(iChannel0, vec2(0.5), 0);",
-        false,
+        true,
     ),
+    case(
+        "textureGather2",
+        "o = textureGather(iChannel0, vec2(0.5));",
+        true,
+    ),
+    case(
+        "textureGatherOffset",
+        "o = textureGatherOffset(iChannel0, vec2(0.5), ivec2(1, 0));",
+        true,
+    ),
+    case("dFdxFine", "o = vec4(dFdxFine(0.5));", true),
+    // Known gaps, kept so the boundary is a test rather than a rumour.
     case(
         "imulExtended",
         "int a; int b; imulExtended(1, 1, a, b); o = vec4(a);",

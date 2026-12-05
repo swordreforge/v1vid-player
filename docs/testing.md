@@ -13,16 +13,16 @@ work items.
 | Scene flow | `cargo test -p v1vid-ui --test stage_scene_flow` | `scene_edit`'s typed writes end to end, in an isolated `XDG_DATA_HOME` |
 | Panel flow | `cargo test -p v1vid-ui --test stage_app_flow` | the real message loop: create/switch/undo/delete, external-edit refusal, broken scene |
 | Shader corpus | `cargo test -p v1vid-ui --test shadertoy_compat` | which Shadertoy constructs compile; each file states `// expect: pass\|fail` and optional `// channels: 3d,2d` |
-| Builtin matrix | `cargo test -p v1vid-ui --test shader_builtins` | which GLSL functions a shader may call: **82 supported, 4 known gaps** |
+| Builtin matrix | `cargo test -p v1vid-ui --test shader_builtins` | which GLSL functions a shader may call: **85 supported, 3 known gaps** |
 | Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Fuzz | `./scripts/fuzz.sh [s]` | panics/OOM/hangs in container parsers and the scene JSON |
 | Real-shader scan | `cargo run -p v1vid-ui --example shadertoy_scan -- --summary --oracle <dir>` | support rate and failure inventory over local Shadertoy exports |
 
 The builtin matrix is the function-coverage number: one case per builtin, with
-a `supported` flag. The four gaps are `textureGather`, `imulExtended`,
-`umulExtended` and `interpolateAtCentroid`; they are marked `false` so the
-boundary is a test, and the case fails if one starts compiling.
+a `supported` flag. The three gaps are `imulExtended`, `umulExtended` and
+`interpolateAtCentroid`; they are marked `false` so the boundary is a test, and
+the case fails if one starts compiling.
 
 ### Known gaps
 

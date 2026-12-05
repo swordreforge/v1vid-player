@@ -149,11 +149,48 @@ bvec4 v1vid_isinf(vec4 x) { return greaterThan(abs(x), vec4(3.402823466e38)); }
 #define texture2D texture
 "#;
 
+/// Sampler-parameter shims, appended only when the source mentions gather.
+/// naga cannot parse a function with a sampler parameter, so an unused shim
+/// would break every other shader.
+const HEADER_GATHER: &str = r#"
+// naga's GLSL front-end does not know textureGather, and WGSL's gather cannot
+// be reached from GLSL. Sample the four texels of the 2x2 footprint at their
+// centers instead. Channel textures have no mip chain, so LOD 0 is the level
+// a gather would use, and textureLod keeps the sampler's wrap mode. The order
+// is GLSL's: (i0,j0), (i1,j0), (i0,j1), (i1,j1) in x, y, z, w. The rewriter
+// maps textureGather/textureGatherOffset onto these names and specialises the
+// sampler parameter per channel.
+vec4 v1vid_gather4(sampler2D t, vec2 p, ivec2 offset, int comp) {
+    ivec2 size = textureSize(t, 0);
+    vec2 texel = p * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(texel)) + offset;
+    vec2 size_f = vec2(size);
+    vec4 x0y0 = textureLod(t, (vec2(base) + vec2(0.5, 0.5)) / size_f, 0.0);
+    vec4 x1y0 = textureLod(t, (vec2(base) + vec2(1.5, 0.5)) / size_f, 0.0);
+    vec4 x0y1 = textureLod(t, (vec2(base) + vec2(0.5, 1.5)) / size_f, 0.0);
+    vec4 x1y1 = textureLod(t, (vec2(base) + vec2(1.5, 1.5)) / size_f, 0.0);
+    if (comp == 0) return vec4(x0y0.x, x1y0.x, x0y1.x, x1y1.x);
+    if (comp == 1) return vec4(x0y0.y, x1y0.y, x0y1.y, x1y1.y);
+    if (comp == 2) return vec4(x0y0.z, x1y0.z, x0y1.z, x1y1.z);
+    return vec4(x0y0.w, x1y0.w, x0y1.w, x1y1.w);
+}
+vec4 v1vid_gather3(sampler2D t, vec2 p, int comp) {
+    return v1vid_gather4(t, p, ivec2(0), comp);
+}
+vec4 v1vid_gather2(sampler2D t, vec2 p) {
+    return v1vid_gather4(t, p, ivec2(0), 0);
+}
+vec4 v1vid_gather3o(sampler2D t, vec2 p, ivec2 offset) {
+    return v1vid_gather4(t, p, offset, 0);
+}
+
+"#;
+
 /// The header for one pass. A channel with `depth > 1` is a volume: it is
 /// declared as a 3D texture and its macro builds a `sampler3D`, which is what
 /// makes `texture(iChannelN, vec3)` a 3D lookup. `sampler3D` is not a type
 /// naga accepts, so the type never appears in the source - only this call.
-fn header(depths: &[u32; 4]) -> String {
+fn header_prefix(depths: &[u32; 4]) -> String {
     let mut channels = String::new();
     for (index, depth) in depths.iter().enumerate() {
         let texture = if *depth > 1 { "texture3D" } else { "texture2D" };
@@ -172,7 +209,7 @@ fn header(depths: &[u32; 4]) -> String {
             "#define iChannel{index} {sampler}(iChannel{index}_texture, iChannel{index}_sampler)\n"
         ));
     }
-    format!("{HEADER_TOP}{channels}{HEADER_HELPERS}")
+    format!("{HEADER_TOP}{channels}")
 }
 
 const FOOTER: &str = r#"
@@ -1135,10 +1172,10 @@ struct Wrapper {
 }
 
 impl Wrapper {
-    fn new(header: &str) -> Self {
+    fn new(header: &str, body_prefix: &str) -> Self {
         Self {
             start: header.len(),
-            lines: header.matches('\n').count() as u32,
+            lines: (header.matches('\n').count() + body_prefix.matches('\n').count()) as u32,
         }
     }
 }
@@ -1193,18 +1230,30 @@ pub fn compile_with_depths(source: &str, depths: &[u32; 4]) -> Result<String, St
     // Reject global bindings the runtime does not create before naga accepts
     // them: they validate, and only pipeline creation notices.
     reject_unsupported_globals(&source)?;
-    // Naga cannot parse sampler2D parameters or locals; rewrite those away
-    // first. A source the rewriter does not understand is passed through
-    // unchanged, so the error still comes from naga. A rewritten source is
-    // printed afresh, so its line numbers no longer match the file and errors
-    // from it are reported without a position.
-    let (source, rewritten) = match super::glsl_fix::rewrite(&source) {
-        Some(rewritten) => (rewritten, true),
-        None => (source, false),
+    // The helpers go through the same rewriter as the source: the gather shim
+    // takes a `sampler2D` parameter, which naga cannot parse until the
+    // rewriter has specialised it per channel. Naga cannot parse sampler2D
+    // parameters or locals; rewrite those away first. A source the rewriter
+    // does not understand is passed through unchanged, so the error still
+    // comes from naga. A rewritten source is printed afresh, so its line
+    // numbers no longer match the file and errors from it are reported without
+    // a position.
+    // A function with a sampler parameter cannot be parsed by naga until it is
+    // specialised, so the gather shims are only present when the source
+    // actually mentions gather. An unused one would break every other shader.
+    let helpers = if source.contains("textureGather") {
+        format!("{HEADER_HELPERS}{HEADER_GATHER}")
+    } else {
+        HEADER_HELPERS.to_owned()
     };
-    let header = header(depths);
-    let wrapper = Wrapper::new(&header);
-    let mut wrapped = format!("{header}{source}{FOOTER}");
+    let body = format!("{helpers}{source}");
+    let (body, rewritten) = match super::glsl_fix::rewrite(&body) {
+        Some(rewritten) => (rewritten, true),
+        None => (body, false),
+    };
+    let header = header_prefix(depths);
+    let wrapper = Wrapper::new(&header, &helpers);
+    let mut wrapped = format!("{header}{body}{FOOTER}");
     // Rewrites keep the line count unless the argument itself spans lines, so
     // later errors keep pointing at the right line as long as this stays
     // false. Columns after an edit may shift on the same line.
@@ -2735,6 +2784,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
 
     #[test]
+    fn an_unused_sampler_helper_is_dropped() {
+        // Naga cannot parse a function with a sampler parameter. The rewriter
+        // specialises called ones; an uncalled one has to disappear instead of
+        // breaking the whole pass.
+        let wgsl = compile(
+            "vec4 unused(sampler2D t, vec2 uv) { return texture(t, uv); }\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(1.0); }\n",
+        )
+        .expect("the unused helper is dropped");
+
+        assert!(wgsl.contains("@fragment"), "{wgsl}");
+    }
+
+    #[test]
     fn a_user_output_is_rejected_before_the_pipeline() {
         // Naga accepts this and prints a second colour target; the pipeline
         // has one, so the failure would only show up at draw time.
@@ -3062,5 +3125,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(b.spec.image_scale, 0.5);
         // The default path is untouched.
         assert_eq!(a.spec.image_scale, 1.0);
+    }
+
+    #[test]
+    fn dump_gather_rewrite() {
+        let src = "void mainImage(out vec4 o, vec2 F) { o = textureGather(iChannel0, F / iResolution.xy, 1); }";
+        let body = format!("{HEADER_HELPERS}{src}");
+        match crate::stage::glsl_fix::rewrite(&body) {
+            Some(out) => println!("REWRITTEN:\n{out}"),
+            None => println!("NONE"),
+        }
     }
 }

@@ -69,7 +69,6 @@ Not supported, with the error a user sees:
 | `sampler2DShadow` parameters | `Expected RightParen, found Identifier("sampler2DShadow")` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
 | cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
-| `textureGather` | `Unknown function 'textureGather'` | builtin matrix |
 | `imulExtended`, `umulExtended` | `Unknown function '…'` | builtin matrix |
 | `interpolateAtCentroid` | `Unknown function '…'` | builtin matrix |
 | `void main()` as the entry | `Function already defined` | - |
@@ -82,12 +81,20 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 
 ## Builtins
 
-`tests/shader_builtins.rs` lists one case per function: **82 compile, 4 known
-gaps** (`textureGather`, `imulExtended`, `umulExtended`,
-`interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in `stage/shader.rs`)
-adds shims for what naga lacks but Shadertoy uses: `modf`, `frexp`,
-`matrixCompMult`, `outerProduct`, `isnan`, `isinf`, `mix` with a bool selector,
-and `texture2D` as an alias of `texture`. A new shim belongs there, with a semantic case in
+`tests/shader_builtins.rs` lists one case per function: **85 compile, 3 known
+gaps** (`imulExtended`, `umulExtended`, `interpolateAtCentroid`). The prelude
+(`HEADER_HELPERS` in `stage/shader.rs`) adds shims for what naga lacks but
+Shadertoy uses: `modf`, `frexp`, `matrixCompMult`, `outerProduct`, `isnan`,
+`isinf`, `mix` with a bool selector, and `texture2D` as an alias of
+`texture`.
+
+`textureGather` and `textureGatherOffset` are emulated for 2D channels: the
+shim samples the four texels of the 2x2 footprint at their centers with
+`textureLod(..., 0)`. Channel textures have no mip chain, so LOD 0 is the level
+a gather would use, and `textureLod` keeps the sampler's wrap mode. Component
+order is GLSL's `(i0,j0), (i1,j0), (i0,j1), (i1,j1)`. `textureGatherOffsets`,
+gather on cube/array samplers and shadow gathers are not supported; an
+unsupported sampler type fails with the shim's argument mismatch. A new shim belongs there, with a semantic case in
 `tests/shaders/` that checks the value, not just that it compiles.
 
 ## Channels
