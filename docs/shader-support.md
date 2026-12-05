@@ -33,7 +33,7 @@ Provided by the header:
 | `float iTime` | playback seconds, frozen while paused |
 | `float iTimeDelta` | seconds since the previous redraw; 0 on the first frame or when the clock is frozen |
 | `float iFrameRate` | `1 / iTimeDelta`, or 0 when nothing elapsed |
-| `float iFrame` | `iTime * 60` |
+| `int iFrame` | `iTime * 60`; an `int`, as on Shadertoy |
 | `vec4 iDate` | UTC year, zero-based month, day of month, seconds of day |
 | `float iSampleRate` | 44100; no channel carries audio samples yet |
 | `float iChannelTime[4]` | playback seconds for each channel; all `iTime` without audio channels |
@@ -130,6 +130,7 @@ Every row above is a test:
   is the reminder to flip the expectation and update this page.
 - `tests/shader_builtins.rs` is the function inventory.
 - `examples/shadertoy_scan.rs --summary --oracle <dir>` reports the support rate
-  and failure kinds over a local directory of real exports. Those files stay out
-  of the repository (most are not MIT); each distinct failure becomes a minimal
-  case here, and this page gains a row.
+  and failure kinds over a local directory of real exports. A declaration this
+  page lists as rejected at compile time is reported as `policy`, not as a naga
+  gap. Those files stay out of the repository (most are not MIT); each distinct
+  failure becomes a minimal case here, and this page gains a row.

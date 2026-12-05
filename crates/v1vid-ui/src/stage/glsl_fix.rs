@@ -431,7 +431,7 @@ layout(location = 0) out vec4 v1vid_color;
 layout(binding = 0, std140) uniform Globals {
     vec3 iResolution;
     float iTime;
-    float iFrame;
+    int iFrame;
     float iLevel;
     float v1vid_flip;
     vec4 iMouse;

@@ -33,7 +33,7 @@ layout(location = 0) out vec4 v1vid_color;
 layout(binding = 0, std140) uniform Globals {
     vec3 iResolution;
     float iTime;
-    float iFrame;
+    int iFrame;
     float iLevel;
     float v1vid_flip;
     float iSlice;
@@ -199,7 +199,8 @@ fn v1vid_vs(@builtin(vertex_index) index: u32) -> V1vidVertexOut {
 pub struct Globals {
     pub resolution: [f32; 2],
     pub time: f32,
-    pub frame: f32,
+    /// `iFrame`, an `int` on Shadertoy: sources use it in integer contexts.
+    pub frame: i32,
     pub level: f32,
     /// 1.0 on the screen pass, which flips `fragCoord` to Shadertoy's
     /// bottom-left origin. Buffers leave it at 0.
@@ -227,7 +228,7 @@ impl Default for Globals {
         Self {
             resolution: [0.0; 2],
             time: 0.0,
-            frame: 0.0,
+            frame: 0,
             level: 0.0,
             flip: 0.0,
             slice: 0.0,
@@ -251,7 +252,6 @@ impl Globals {
         values[1] = self.resolution[1];
         values[2] = 1.0;
         values[3] = self.time;
-        values[4] = self.frame;
         values[5] = self.level;
         values[6] = self.flip;
         values[7] = self.slice;
@@ -268,6 +268,9 @@ impl Globals {
         for (index, value) in values.iter().enumerate() {
             bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
+        // `iFrame` is an `int`, so its slot cannot go through the f32 array.
+        // It sits at offset 16: after `vec3 iResolution` and `float iTime`.
+        bytes[16..20].copy_from_slice(&self.frame.to_le_bytes());
         bytes
     }
 }
@@ -736,13 +739,26 @@ fn unsupported_global(source: &str) -> Option<(u32, u32, UnsupportedGlobal)> {
     None
 }
 
+/// Prefix of the errors produced for declarations the pipeline cannot bind.
+const UNSUPPORTED_DECLARATION: &str = "GLSL: unsupported declaration: ";
+
+/// True when `error` is a compile-time rejection of a declaration the pass
+/// pipeline cannot provide, rather than a GLSL or naga error.
+///
+/// The oracle and the corpus scanner use this to keep a deliberate rejection
+/// out of the "glslang accepts, we reject" gap count.
+pub fn is_unsupported_declaration(error: &str) -> bool {
+    error.starts_with(UNSUPPORTED_DECLARATION)
+}
+
 /// Rejects the global declarations the pass pipeline cannot bind, before naga
 /// is asked to compile them.
 fn reject_unsupported_globals(source: &str) -> Result<(), String> {
     match unsupported_global(source) {
-        Some((line, column, kind)) => {
-            Err(format!("GLSL: line {line}:{column}: {}", kind.message()))
-        }
+        Some((line, column, kind)) => Err(format!(
+            "{UNSUPPORTED_DECLARATION}line {line}:{column}: {}",
+            kind.message()
+        )),
         None => Ok(()),
     }
 }
@@ -2081,7 +2097,7 @@ impl Entry {
         globals: &mut Globals,
     ) {
         globals.resolution = [self.size.0 as f32, self.size.1 as f32];
-        globals.frame = globals.time * 60.0;
+        globals.frame = (globals.time * 60.0) as i32;
 
         let (delta, rate) = clock_delta(self.last_clock, globals.time);
         self.last_clock = Some(globals.time);
@@ -2794,11 +2810,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
 
     #[test]
+    fn iframe_is_an_integer_like_shadertoy() {
+        // Real exports write `min(iFrame, 0)`; with a float iFrame naga
+        // rejects that as a float-to-int assignment.
+        let wgsl = compile(
+            "void mainImage(out vec4 o, vec2 F) { int i = min(iFrame, 0); o = vec4(float(i)); }\n",
+        )
+        .expect("iFrame is an int");
+        assert!(wgsl.contains("iFrame: i32"), "{wgsl}");
+    }
+
+    #[test]
     fn a_store_type_mismatch_reports_the_assignment_line() {
-        // naga types `min(float, int)` as float and then stores it into an
-        // `int`; the only place it points at is the pointer expression.
+        // A float expression stored into an `int`; naga points at the store.
         let error = compile(
-            "void mainImage(out vec4 o, vec2 F) {\n    int i = min(iFrame, 0);\n    o = vec4(float(i));\n}\n",
+            "void mainImage(out vec4 o, vec2 F) {\n    int i = F.x;\n    o = vec4(float(i));\n}\n",
         )
         .unwrap_err();
 
@@ -2843,6 +2869,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     #[test]
     fn the_shadertoy_clock_is_packed_at_std140_offsets() {
         let globals = Globals {
+            frame: 90,
             time_delta: 0.25,
             frame_rate: 4.0,
             date: [2026.0, 11.0, 5.0, 3_600.0],
@@ -2853,6 +2880,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let bytes = globals.bytes();
         let read =
             |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+
+        // `iFrame` is an int and shares the block with floats.
+        let frame = i32::from_le_bytes(bytes[16..20].try_into().unwrap());
+        assert_eq!(frame, 90);
 
         assert_eq!(
             [read(112), read(116), read(120), read(124)],

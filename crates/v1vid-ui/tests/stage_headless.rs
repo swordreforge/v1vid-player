@@ -365,7 +365,9 @@ void mainImage(out vec4 o, vec2 F) {
     bool rate_ok = iSampleRate == 44100.0
         && iTimeDelta == 0.0
         && iFrameRate == 0.0;
-    o = date_ok && channel_ok && rate_ok
+    // `with_clock(12.5)` makes iFrame 12.5 * 60; the field is an int.
+    bool frame_ok = iFrame == 750;
+    o = date_ok && channel_ok && rate_ok && frame_ok
         ? vec4(0.0, 1.0, 0.0, 1.0)
         : vec4(1.0, 0.0, 0.0, 1.0);
 }

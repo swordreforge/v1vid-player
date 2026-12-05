@@ -29,12 +29,19 @@ fn glslang_wrapper(source: &str) -> String {
         .join("\n");
 
     format!(
-        r#"#version 300 es
+        // 320 es has the ES 3.1 functions (textureGather, ...); 300 es
+        // rejected them, which read as a bad shader instead of a gap.
+        r#"#version 320 es
 precision highp float;
 layout(location = 0) out vec4 v1vid_color;
 uniform vec3 iResolution;
 uniform float iTime;
-uniform float iFrame;
+uniform float iTimeDelta;
+uniform int iFrame;
+uniform float iFrameRate;
+uniform vec4 iDate;
+uniform float iSampleRate;
+uniform float iChannelTime[4];
 uniform float iLevel;
 uniform vec4 iMouse;
 uniform vec4 iChannelResolution[4];
@@ -112,13 +119,25 @@ fn the_corpus_agrees_with_glslang() {
 
     for path in files {
         let source = fs::read_to_string(&path).expect("the shader reads");
-        let ours = v1vid_ui::stage::shader::compile(&source).is_ok();
+        let result = v1vid_ui::stage::shader::compile(&source);
+        let ours = result.is_ok();
+        let policy = result
+            .as_ref()
+            .err()
+            .is_some_and(|error| v1vid_ui::stage::shader::is_unsupported_declaration(error));
         let glslang = glslang_accepts(&path, &source);
         let name = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+
+        // A declaration the runtime cannot bind is rejected on purpose;
+        // glslang accepting it is not a naga gap.
+        if policy {
+            agree += 1;
+            continue;
+        }
 
         match (ours, glslang) {
             (true, Ok(())) | (false, Err(_)) => agree += 1,

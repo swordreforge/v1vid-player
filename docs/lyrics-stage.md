@@ -224,7 +224,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 - 自动提供这些全局量：
   - `vec3 iResolution`：物理像素尺寸。
   - `float iTime`：播放秒数（暂停时冻结）。
-  - `float iFrame`：`iTime × 60`。
+  - `int iFrame`：`iTime × 60`。
   - `float iLevel`：实时响度 0–1（v1vid 扩展，非 Shadertoy）。
   - `float iSlice`：体积 buffer 当前渲染的片号（v1vid 扩展）；其他 pass 是 0。
   - `vec4 iMouse`：暂为 0。

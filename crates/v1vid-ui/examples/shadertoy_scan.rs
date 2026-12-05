@@ -6,7 +6,8 @@
 //!
 //! * `--summary` only prints the totals and the most common failures.
 //! * `--oracle` also runs `glslangValidator`, so a failure is marked as a naga
-//!   gap (glslang accepts it) or a shader error (both reject it).
+//!   gap (glslang accepts it), a shader error (both reject it), or `policy`
+//!   (a declaration the runtime cannot bind is rejected on purpose).
 //! * `--top N` lists N failure kinds instead of 10.
 //!
 //! The point is discovery, not a gate: run it over a directory of real
@@ -87,7 +88,12 @@ precision highp float;
 layout(location = 0) out vec4 v1vid_color;
 uniform vec3 iResolution;
 uniform float iTime;
-uniform float iFrame;
+uniform float iTimeDelta;
+uniform int iFrame;
+uniform float iFrameRate;
+uniform vec4 iDate;
+uniform float iSampleRate;
+uniform float iChannelTime[4];
 uniform float iLevel;
 uniform vec4 iMouse;
 uniform vec4 iChannelResolution[4];
@@ -198,6 +204,9 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) {
 enum Verdict {
     /// Our pipeline accepted it.
     Pass,
+    /// We rejected a declaration the runtime cannot bind. glslang accepting it
+    /// is intentional, so this is not a naga gap.
+    Policy,
     /// Both we and glslang rejected it: the shader itself is wrong for this
     /// wrapper.
     ShaderError,
@@ -211,6 +220,7 @@ impl Verdict {
     fn label(self) -> &'static str {
         match self {
             Self::Pass => "pass",
+            Self::Policy => "policy",
             Self::ShaderError => "shader",
             Self::Gap => "gap",
             Self::Unclassified => "unknown",
@@ -255,6 +265,9 @@ fn main() {
 
         let verdict = match &result {
             Ok(_) => Verdict::Pass,
+            Err(error) if v1vid_ui::stage::shader::is_unsupported_declaration(error) => {
+                Verdict::Policy
+            }
             Err(_) if !oracle_available => Verdict::Unclassified,
             Err(_) => match glslang_accepts(&source, &depths, path) {
                 Ok(()) => Verdict::Gap,
@@ -285,10 +298,14 @@ fn main() {
     let failed = total - passed;
     let gap = counts.get(&Verdict::Gap).copied().unwrap_or(0);
     let shader = counts.get(&Verdict::ShaderError).copied().unwrap_or(0);
+    let policy = counts.get(&Verdict::Policy).copied().unwrap_or(0);
     let unknown = counts.get(&Verdict::Unclassified).copied().unwrap_or(0);
 
     println!();
     println!("scanned {total} files: {passed} compile, {failed} fail");
+    if policy > 0 {
+        println!("  {policy} rejected by design (bindings the pipeline does not create)");
+    }
     if options.oracle {
         println!("  {gap} naga gaps, {shader} shader errors, {unknown} unclassified");
     }
