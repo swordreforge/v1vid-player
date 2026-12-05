@@ -624,3 +624,4 @@ cargo build
 | 2026-12-05 | 内建函数矩阵：`shader_builtins.rs` 每个 GLSL 内建一条最小用例（含 prelude 的 7 个 shim），80 支持、5 已知缺口（textureGather / imulExtended / umulExtended / mix+bvec / interpolateAtCentroid）；支持数下降或缺口开始编译都会失败 |
 | 2026-12-05 | 扫描器升级：`shadertoy_scan` 支持 `// channels:`、`--summary`、`--top`、`--oracle`（glslang 对照，320 es，标注 naga 缺口 / shader 错）；对语料跑出 37/38 通过、cube 为 shader 错；真实样例只作发现，不提交 |
 | 2026-12-05 | 语法支持面盘点：struct/数组/循环/switch/位运算/矩形矩阵/out-inout/重载/宏/#if/discard/gl_FragDepth 等都支持；把 `iTimeDelta` 等全局量、`sampler2DShadow`、`imageLoad/Store` 三条缺口固化成语料 `expect: fail`；记录「能编译但不能跑」的两类（用户 UBO binding、额外 out） |
+| 2026-12-05 | 支持面落成文档：新增 `docs/shader-support.md`（入口/阶段、全局量、语法、内建 80+5、通道类型、能编译但不能跑的两类、如何用测试与扫描器保持更新），`testing.md` 改为指引，`AGENTS.md` 与 `lyrics-stage.md` 加链接 |
