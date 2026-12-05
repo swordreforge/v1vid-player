@@ -623,3 +623,4 @@ cargo build
 | 2026-12-05 | 覆盖率/变异基线：`scripts/coverage.sh`（v1vid-ui 62.9% 行，按未覆盖行排序）、`docs/testing.md` 记录各层与缺口；对 `app/services/stage.rs` 跑 114 个变异体（91 抓 19 漏 4 不可编译），按漏网清单补了 DRS/响度跟随时序、背景滑条提交、数字输入、元素两步删除等测试；顺带把 `App::update`/`Message`/两个 draft 类型公开给集成测试 |
 | 2026-12-05 | 内建函数矩阵：`shader_builtins.rs` 每个 GLSL 内建一条最小用例（含 prelude 的 7 个 shim），80 支持、5 已知缺口（textureGather / imulExtended / umulExtended / mix+bvec / interpolateAtCentroid）；支持数下降或缺口开始编译都会失败 |
 | 2026-12-05 | 扫描器升级：`shadertoy_scan` 支持 `// channels:`、`--summary`、`--top`、`--oracle`（glslang 对照，320 es，标注 naga 缺口 / shader 错）；对语料跑出 37/38 通过、cube 为 shader 错；真实样例只作发现，不提交 |
+| 2026-12-05 | 语法支持面盘点：struct/数组/循环/switch/位运算/矩形矩阵/out-inout/重载/宏/#if/discard/gl_FragDepth 等都支持；把 `iTimeDelta` 等全局量、`sampler2DShadow`、`imageLoad/Store` 三条缺口固化成语料 `expect: fail`；记录「能编译但不能跑」的两类（用户 UBO binding、额外 out） |

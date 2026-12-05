@@ -25,6 +25,35 @@ a `supported` flag. The five gaps are `textureGather`, `imulExtended`,
 are marked `false` so the boundary is a test, and the case fails if one starts
 compiling.
 
+### Known gaps
+
+Supported and covered by the corpus: structs (and arrays of them), local and
+const arrays with `.length()`, `for`/`while`/`do-while` with `break`/`continue`,
+`switch`, bitwise and `%`, rectangular matrices, `out`/`inout` parameters,
+overloads, function-like macros, `#if`, `#extension`, `discard`, `gl_FragDepth`,
+struct returns and the comma operator.
+
+Not supported, each one pinned by a corpus case where it compiles to an error:
+
+| Gap | Case | Note |
+|---|---|---|
+| `iTimeDelta`, `iFrameRate`, `iDate`, `iSampleRate`, `iChannelTime` | `39_itime_delta.glsl` | the header has `iTime`/`iFrame` only |
+| `sampler2DShadow` parameters | `40_shadow_sampler.glsl` | naga has no shadow sampler types, and no channel could bind one |
+| `imageLoad`/`imageStore` | `41_image_store.glsl` | channels are sampled textures, not storage images |
+| cube map data | `35_cube.glsl` | one channel binds one texture; no cube view exists |
+| `textureGather`, `imulExtended`, `umulExtended`, `mix`+`bvec`, `interpolateAtCentroid` | builtin matrix | see above |
+| a custom vertex stage | - | the vertex shader is a fixed full-screen triangle |
+| `void main()` as the entry | - | we append our own `main`; the entry must be `mainImage` |
+| recursion | - | GLSL itself forbids it, so this is not a gap |
+
+`#include` is not GLSL either; the scene's `common` file is the equivalent.
+
+Two constructs **compile but cannot run**, because compilation does not know the
+pipeline layout: a user-declared UBO with `layout(binding = N)` (the runtime only
+builds bindings 0–8) and an extra `layout(location = 1) out` (the pipeline has a
+single colour target). Both would fail at pipeline creation. Reject them in the
+compiler rather than at draw time.
+
 ### Scanning real shaders
 
 Shadertoy exports are too large, too licence-encumbered and too dependent on
