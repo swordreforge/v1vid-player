@@ -17,12 +17,27 @@ work items.
 | Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Fuzz | `./scripts/fuzz.sh [s]` | panics/OOM/hangs in container parsers and the scene JSON |
+| Real-shader scan | `cargo run -p v1vid-ui --example shadertoy_scan -- --summary --oracle <dir>` | support rate and failure inventory over local Shadertoy exports |
 
 The builtin matrix is the function-coverage number: one case per builtin, with
 a `supported` flag. The five gaps are `textureGather`, `imulExtended`,
 `umulExtended`, `mix` with a `bvec` selector and `interpolateAtCentroid`; they
 are marked `false` so the boundary is a test, and the case fails if one starts
 compiling.
+
+### Scanning real shaders
+
+Shadertoy exports are too large, too licence-encumbered and too dependent on
+specific textures to commit, so they are a **discovery** input, not a fixture:
+the scanner reports the support rate and the most common failures, and each
+distinct failure becomes a minimal case in `tests/shaders/`. The originals stay
+on disk, outside the repository.
+
+`--oracle` runs `glslangValidator` on a wrapper with combined sampler uniforms
+and `#version 320 es`, so a failure is marked `gap` (glslang accepts, we reject)
+or `shader` (both reject). Two caveats: legacy `texture2D` calls are defined by
+our prelude but not by any ES 3.x profile, so they can look like `shader`
+errors; and a `// channels: 3d` header is passed to the oracle as `sampler3D`.
 
 Two habits keep the set honest:
 

@@ -277,6 +277,9 @@ a compile corpus (each result is also re-validated as WGSL),
 `tests/stage_headless.rs` renders a few of them on wgpu and asserts pixels,
 and `tests/shadertoy_oracle.rs` (ignored by default) compares the corpus
 with `glslangValidator` to separate naga gaps from shaders that are wrong.
+`examples/shadertoy_scan.rs` runs the same comparison over any directory of real
+Shadertoy exports (`--summary`, `--oracle`); the files are discovery input and
+stay out of the tree, each distinct failure becomes a minimal corpus case.
 
 Two rules learned the hard way:
 
