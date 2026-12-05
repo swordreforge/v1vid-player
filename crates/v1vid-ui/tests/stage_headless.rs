@@ -346,6 +346,44 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn the_shadertoy_clock_globals_reach_the_shader() {
+    // The first frame has no previous clock, so iTimeDelta and iFrameRate are
+    // zero; iDate is UTC, iSampleRate is the Shadertoy constant, and every
+    // channel's time is iTime because no channel carries audio. A wrong std140
+    // offset or a missed footer unpack turns the centre red.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    bool date_ok = iDate.x >= 2024.0
+        && iDate.y >= 0.0 && iDate.y < 12.0
+        && iDate.z >= 1.0 && iDate.z <= 31.0
+        && iDate.w >= 0.0 && iDate.w < 86400.0;
+    bool channel_ok = iChannelTime[0] == iTime
+        && iChannelTime[1] == iTime
+        && iChannelTime[2] == iTime
+        && iChannelTime[3] == iTime;
+    bool rate_ok = iSampleRate == 44100.0
+        && iTimeDelta == 0.0
+        && iFrameRate == 0.0;
+    o = date_ok && channel_ok && rate_ok
+        ? vec4(0.0, 1.0, 0.0, 1.0)
+        : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl).with_clock(12.5, 0.0),
+        "shader-clock-globals.png",
+    );
+    assert_green(
+        &image,
+        "the Shadertoy clock globals should reach the shader",
+    );
+}
+
+#[test]
 fn a_shader_channel_binds_a_texture() {
     use v1vid_ui::stage::shader::{ChannelKey, ChannelSpec, empty_channels};
 

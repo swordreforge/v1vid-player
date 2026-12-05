@@ -25,7 +25,7 @@ use iced::widget::shader::{self, Pipeline, Primitive};
 use iced::{Rectangle, Size};
 
 /// Bytes of the uniform block below; std140 layout.
-const GLOBALS_BYTES: usize = 112;
+const GLOBALS_BYTES: usize = 160;
 
 /// Header prepended to a Shadertoy source, up to the channel declarations.
 const HEADER_TOP: &str = r#"#version 450
@@ -39,7 +39,17 @@ layout(binding = 0, std140) uniform Globals {
     float iSlice;
     vec4 iMouse;
     vec4 iChannelResolution[4];
+    vec4 iDate;
+    vec4 v1vid_channel_time;
+    float iTimeDelta;
+    float iFrameRate;
+    float iSampleRate;
 };
+
+// Shadertoy declares this inside the uniform block, but WGSL uniform layout
+// cannot express a 4-byte-stride array. The values arrive in one vec4 and are
+// unpacked into this private global before mainImage runs.
+float iChannelTime[4];
 "#;
 
 /// The helpers after the channels: Shadertoy builtins naga's GLSL front-end
@@ -152,6 +162,10 @@ fn header(depths: &[u32; 4]) -> String {
 const FOOTER: &str = r#"
 void main() {
     vec4 v1vid_result = vec4(0.0);
+    iChannelTime[0] = v1vid_channel_time.x;
+    iChannelTime[1] = v1vid_channel_time.y;
+    iChannelTime[2] = v1vid_channel_time.z;
+    iChannelTime[3] = v1vid_channel_time.w;
     // Shadertoy's fragCoord starts at the bottom-left, wgpu's at the top-left.
     // Only the screen pass is flipped: buffers are read back at the coordinates
     // they were written with, so their rows stay in wgpu's order.
@@ -181,7 +195,7 @@ fn v1vid_vs(@builtin(vertex_index) index: u32) -> V1vidVertexOut {
 "#;
 
 /// Uniforms handed to one pass each frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Globals {
     pub resolution: [f32; 2],
     pub time: f32,
@@ -192,14 +206,46 @@ pub struct Globals {
     pub flip: f32,
     /// Slice a volume buffer pass is writing, as `iSlice`. 0 elsewhere.
     pub slice: f32,
-    /// `iChannelResolution[0..4]`, each `(width, height, 1, 0)`.
+    /// `iChannelResolution[0..4]`, each `(width, height, slices, 0)`.
     pub channels: [[f32; 4]; 4],
+    /// Seconds since the previous redraw. 0 on the first frame or when the
+    /// clock did not advance (a paused shader still redraws on UI events).
+    pub time_delta: f32,
+    /// `1 / time_delta`, or 0 when nothing elapsed.
+    pub frame_rate: f32,
+    /// `iDate`: UTC year, zero-based month, day of month, seconds of day.
+    pub date: [f32; 4],
+    /// `iChannelTime[0..4]`. There are no audio channels, so each entry is
+    /// `iTime`.
+    pub channel_time: [f32; 4],
+    /// `iSampleRate`. A constant: no channel carries audio samples yet.
+    pub sample_rate: f32,
+}
+
+impl Default for Globals {
+    fn default() -> Self {
+        Self {
+            resolution: [0.0; 2],
+            time: 0.0,
+            frame: 0.0,
+            level: 0.0,
+            flip: 0.0,
+            slice: 0.0,
+            channels: [[0.0; 4]; 4],
+            time_delta: 0.0,
+            frame_rate: 0.0,
+            date: utc_date(),
+            channel_time: [0.0; 4],
+            sample_rate: 44_100.0,
+        }
+    }
 }
 
 impl Globals {
     fn bytes(&self) -> [u8; GLOBALS_BYTES] {
         // std140: vec3 at 0, floats at 12/16/20/24/28, vec4 at 32,
-        // vec4[4] at 48.
+        // vec4[4] at 48, vec4 at 112, vec4 at 128, floats at 144/148/152
+        // and four bytes of tail padding.
         let mut values = [0.0f32; GLOBALS_BYTES / 4];
         values[0] = self.resolution[0];
         values[1] = self.resolution[1];
@@ -212,6 +258,11 @@ impl Globals {
         for (index, channel) in self.channels.iter().enumerate() {
             values[12 + index * 4..16 + index * 4].copy_from_slice(channel);
         }
+        values[28..32].copy_from_slice(&self.date);
+        values[32..36].copy_from_slice(&self.channel_time);
+        values[36] = self.time_delta;
+        values[37] = self.frame_rate;
+        values[38] = self.sample_rate;
 
         let mut bytes = [0u8; GLOBALS_BYTES];
         for (index, value) in values.iter().enumerate() {
@@ -219,6 +270,57 @@ impl Globals {
         }
         bytes
     }
+}
+
+/// Seconds between two shader clock readings, and the rate they imply.
+fn clock_delta(previous: Option<f32>, now: f32) -> (f32, f32) {
+    let delta = match previous {
+        Some(previous) if now > previous => now - previous,
+        _ => 0.0,
+    };
+    (delta, if delta > 0.0 { 1.0 / delta } else { 0.0 })
+}
+
+/// `iDate` in UTC: year, zero-based month, day of month, seconds of day.
+///
+/// Shadertoy fills this from the browser's local date. The UI has no time-zone
+/// database, so this is UTC; for a background effect the difference is the
+/// hour.
+fn utc_date() -> [f32; 4] {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let total = now.as_secs();
+    let (year, month, day) = civil_from_days((total / 86_400) as i64);
+    [
+        year as f32,
+        month as f32,
+        day as f32,
+        (total % 86_400) as f32 + now.subsec_nanos() as f32 / 1_000_000_000.0,
+    ]
+}
+
+/// Proleptic Gregorian date for a day count since 1970-01-01, month zero-based.
+///
+/// Howard Hinnant's `civil_from_days`; `chrono` is not a dependency for the one
+/// value a shader needs.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, (month - 1) as u32, day as u32)
 }
 
 /// What a channel samples.
@@ -1800,6 +1902,8 @@ struct Entry {
     /// channels and the size are fixed until a resize, so equal values mean
     /// A–D would produce the same pixels again.
     last_buffer_inputs: Option<(f32, f32)>,
+    /// Previous `iTime`, for `iTimeDelta` and `iFrameRate`.
+    last_clock: Option<f32>,
     /// Set by `prepare_passes` and read by `render`: A–D can be left as they
     /// are this frame. The image pass always runs, because the surface it
     /// blends into is cleared every frame.
@@ -1867,6 +1971,7 @@ impl Entry {
             targets: [None, None, None, None],
             feedback,
             last_buffer_inputs: None,
+            last_clock: None,
             skip_buffers: false,
         };
         entry.resize(device, (1, 1), spec.buffer_scale, spec.image_scale, blit);
@@ -1977,6 +2082,12 @@ impl Entry {
     ) {
         globals.resolution = [self.size.0 as f32, self.size.1 as f32];
         globals.frame = globals.time * 60.0;
+
+        let (delta, rate) = clock_delta(self.last_clock, globals.time);
+        self.last_clock = Some(globals.time);
+        globals.time_delta = delta;
+        globals.frame_rate = rate;
+        globals.channel_time = [globals.time; 4];
 
         // Buffers see their own size in `iResolution` and in the channel
         // resolution of the passes that sample them; the image pass keeps the
@@ -2727,6 +2838,58 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         let width = f32::from_le_bytes(bytes[48..52].try_into().unwrap());
         let height = f32::from_le_bytes(bytes[52..56].try_into().unwrap());
         assert_eq!((width, height), (512.0, 256.0));
+    }
+
+    #[test]
+    fn the_shadertoy_clock_is_packed_at_std140_offsets() {
+        let globals = Globals {
+            time_delta: 0.25,
+            frame_rate: 4.0,
+            date: [2026.0, 11.0, 5.0, 3_600.0],
+            channel_time: [1.0, 2.0, 3.0, 4.0],
+            sample_rate: 44_100.0,
+            ..Globals::default()
+        };
+        let bytes = globals.bytes();
+        let read =
+            |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+
+        assert_eq!(
+            [read(112), read(116), read(120), read(124)],
+            [2026.0, 11.0, 5.0, 3_600.0]
+        );
+        assert_eq!(
+            [read(128), read(132), read(136), read(140)],
+            [1.0, 2.0, 3.0, 4.0]
+        );
+        assert_eq!(read(144), 0.25);
+        assert_eq!(read(148), 4.0);
+        assert_eq!(read(152), 44_100.0);
+        assert_eq!(GLOBALS_BYTES, 160);
+    }
+
+    #[test]
+    fn the_time_delta_follows_the_clock() {
+        assert_eq!(clock_delta(None, 1.0), (0.0, 0.0));
+        assert_eq!(clock_delta(Some(1.0), 1.0), (0.0, 0.0));
+        // A seek backwards is not a frame; report no elapsed time.
+        assert_eq!(clock_delta(Some(2.0), 1.0), (0.0, 0.0));
+
+        let (delta, rate) = clock_delta(Some(1.0), 1.5);
+        assert!((delta - 0.5).abs() < 1e-6, "delta {delta}");
+        assert!((rate - 2.0).abs() < 1e-6, "rate {rate}");
+    }
+
+    #[test]
+    fn the_utc_date_counts_from_the_epoch() {
+        assert_eq!(civil_from_days(0), (1970, 0, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 0, 1));
+
+        let date = utc_date();
+        assert!(date[0] >= 2024.0, "year {}", date[0]);
+        assert!((0.0..12.0).contains(&date[1]), "month {}", date[1]);
+        assert!((1.0..=31.0).contains(&date[2]), "day {}", date[2]);
+        assert!((0.0..86_400.0).contains(&date[3]), "seconds {}", date[3]);
     }
 
     const MAIN: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    fragColor = vec4(twice(0.5), 0.0, 0.0, 1.0);\n}\n";

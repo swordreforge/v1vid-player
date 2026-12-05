@@ -31,15 +31,22 @@ Provided by the header:
 |---|---|
 | `vec3 iResolution` | pass size in pixels; a buffer's own size, not the window's |
 | `float iTime` | playback seconds, frozen while paused |
+| `float iTimeDelta` | seconds since the previous redraw; 0 on the first frame or when the clock is frozen |
+| `float iFrameRate` | `1 / iTimeDelta`, or 0 when nothing elapsed |
 | `float iFrame` | `iTime * 60` |
+| `vec4 iDate` | UTC year, zero-based month, day of month, seconds of day |
+| `float iSampleRate` | 44100; no channel carries audio samples yet |
+| `float iChannelTime[4]` | playback seconds for each channel; all `iTime` without audio channels |
 | `float iLevel` | output loudness 0–1 (v1vid extension) |
 | `float iSlice` | slice a volume buffer is writing (v1vid extension) |
 | `vec4 iMouse` | always 0 for now |
 | `vec4 iChannelResolution[4]` | each channel's size; `z` is the slice count |
 | `sampler2D`/`sampler3D` `iChannel0..3` | bound from the scene's `channels` |
 
-Missing (Shadertoy declares them; `39_itime_delta.glsl` pins the failure):
-`iTimeDelta`, `iFrameRate`, `iDate`, `iSampleRate`, `iChannelTime`.
+`iChannelTime` is not a uniform field: WGSL's uniform layout cannot express a
+4-byte-stride `float[4]` (it requires 16-byte array stride). The values arrive
+packed in a `vec4` and the wrapper unpacks them into a private global before
+`mainImage` runs, so the Shadertoy spelling still works.
 
 ## Language
 
@@ -59,7 +66,6 @@ Not supported, with the error a user sees:
 
 | Construct | Error | Pinned by |
 |---|---|---|
-| `iTimeDelta`, `iFrameRate`, `iDate`, `iSampleRate`, `iChannelTime` | `Unknown variable: …` | `39_itime_delta.glsl` |
 | `sampler2DShadow` parameters | `Expected RightParen, found Identifier("sampler2DShadow")` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
 | cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
@@ -78,7 +84,8 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 ## Builtins
 
 `tests/shader_builtins.rs` lists one case per function: **80 compile, 5 known
-gaps** (the last five rows of the table above). The prelude (`HEADER_HELPERS` in
+gaps** (`textureGather`, `imulExtended`, `umulExtended`, `mix` with a `bvec`
+selector, `interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in
 `stage/shader.rs`) adds shims for what naga lacks but Shadertoy uses: `modf`,
 `frexp`, `matrixCompMult`, `outerProduct`, `isnan`, `isinf`, and `texture2D` as
 an alias of `texture`. A new shim belongs there, with a semantic case in

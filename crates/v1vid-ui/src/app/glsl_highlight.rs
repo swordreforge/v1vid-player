@@ -177,6 +177,7 @@ fn is_uniform(word: &str) -> bool {
             | "iFrameRate"
             | "iMouse"
             | "iSampleRate"
+            | "iDate"
             | "iChannelTime"
             | "iChannelResolution"
             | "iLevel"
@@ -372,6 +373,15 @@ mod tests {
             None,
             "only the four channels exist"
         );
+
+        let clock = "o = vec4(iTimeDelta, iFrameRate, iSampleRate, iDate.x);";
+        for uniform in ["iTimeDelta", "iFrameRate", "iSampleRate", "iDate"] {
+            assert_eq!(
+                class_of_token(clock, 0, uniform),
+                Some(Highlight::Builtin),
+                "{uniform} should be a builtin"
+            );
+        }
     }
 
     #[test]
