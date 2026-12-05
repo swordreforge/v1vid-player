@@ -381,6 +381,19 @@ pub struct ShaderChannel {
     pub builtin: Option<ChannelBuiltin>,
     pub wrap: ChannelWrap,
     pub filter: ChannelFilter,
+    /// Slices in the file. `1` is a plain image; more than one makes the
+    /// channel a volume whose slices are stacked top to bottom, sampled with
+    /// `texture(iChannelN, vec3)`.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub depth: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(value: &u32) -> bool {
+    *value <= 1
 }
 
 impl ShaderBuffer {
@@ -425,6 +438,7 @@ impl Default for ShaderChannel {
             builtin: None,
             wrap: ChannelWrap::Repeat,
             filter: ChannelFilter::Linear,
+            depth: 1,
         }
     }
 }
@@ -986,6 +1000,20 @@ fn buffer_slot(builtin: Option<ChannelBuiltin>) -> Option<usize> {
 }
 
 /// A channel has exactly one source and at most four channels per pass.
+/// A channel's slice count, clamped to something a texture can hold.
+pub fn channel_depth(channel: &ShaderChannel) -> u32 {
+    channel.depth.clamp(1, 256)
+}
+
+/// Slices per channel of a pass, for the shader header and bind group.
+pub fn channel_depths(channels: &[ShaderChannel]) -> [u32; 4] {
+    let mut depths = [1; 4];
+    for (index, channel) in channels.iter().take(4).enumerate() {
+        depths[index] = channel_depth(channel);
+    }
+    depths
+}
+
 fn validate_channels(name: &str, channels: &[ShaderChannel]) -> Result<(), String> {
     if channels.len() > 4 {
         return Err(format!(
@@ -997,6 +1025,13 @@ fn validate_channels(name: &str, channels: &[ShaderChannel]) -> Result<(), Strin
         if channel.source.is_some() && channel.builtin.is_some() {
             return Err(format!(
                 "{name} channel {index} sets both source and builtin"
+            ));
+        }
+        // Only a file can carry slices: the builtins are 2D images, and a
+        // buffer pass renders to a 2D target.
+        if channel_depth(channel) > 1 && channel.source.is_none() {
+            return Err(format!(
+                "{name} channel {index} sets depth without a source file"
             ));
         }
     }
@@ -1157,6 +1192,48 @@ mod tests {
             other => panic!("expected an effect, got {other:?}"),
         }
         assert!(scene.validate().is_ok());
+    }
+
+    #[test]
+    fn a_volume_channel_needs_a_file() {
+        let scene = Scene {
+            background: Background::Shader {
+                source: "image.glsl".into(),
+                channels: vec![ShaderChannel {
+                    depth: 4,
+                    ..ShaderChannel::default()
+                }],
+                buffers: Default::default(),
+                common: None,
+            },
+            ..Scene::default()
+        };
+
+        let error = scene.validate().expect_err("a depth needs a source");
+        assert!(error.contains("depth"), "{error}");
+    }
+
+    #[test]
+    fn a_volume_depth_is_written_only_when_it_is_not_one() {
+        let plain = ShaderChannel::default();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("depth"));
+
+        let volume = ShaderChannel {
+            source: Some("volumes/fog.png".into()),
+            depth: 4,
+            ..ShaderChannel::default()
+        };
+        assert!(
+            serde_json::to_string(&volume)
+                .unwrap()
+                .contains("\"depth\":4")
+        );
+
+        let parsed: ShaderChannel = serde_json::from_str(r#"{"source":"v.png"}"#).unwrap();
+        assert_eq!(parsed.depth, 1, "an older scene has no depth field");
+        let parsed: ShaderChannel =
+            serde_json::from_str(r#"{"source":"v.png","depth":8}"#).unwrap();
+        assert_eq!(parsed.depth, 8);
     }
 
     #[test]

@@ -58,10 +58,12 @@ fn resolve_channels(declared: &[ShaderChannel], cover: &Option<std::path::PathBu
             }
         };
 
-        channels[index] = spec.with_sampling(
-            matches!(channel.wrap, ChannelWrap::Repeat),
-            matches!(channel.filter, ChannelFilter::Linear),
-        );
+        channels[index] = spec
+            .with_sampling(
+                matches!(channel.wrap, ChannelWrap::Repeat),
+                matches!(channel.filter, ChannelFilter::Linear),
+            )
+            .with_depth(crate::stage::scene::channel_depth(channel));
     }
 
     channels

@@ -362,6 +362,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         key: ChannelKey::Noise,
         repeat: true,
         linear: false,
+        depth: 1,
     };
     let program = v1vid_ui::stage::shader::BackgroundShader::new(wgsl).with_channels(channels);
     let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
@@ -424,6 +425,7 @@ void mainImage(out vec4 o, vec2 F) {
         key: ChannelKey::Noise,
         repeat: true,
         linear: false,
+        depth: 1,
     };
     let program = BackgroundShader::new(wgsl).with_channels(channels);
     let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
@@ -679,6 +681,50 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 
 #[test]
+fn a_volume_channel_is_sampled_across_its_slices() {
+    use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
+
+    // Two 4x4 slices stacked in one file: red on top, blue below. Slice 0 is
+    // the top of the atlas, and `w = 0.25` samples inside it.
+    let path = snapshot_dir().join("volume-atlas.png");
+    image::RgbaImage::from_fn(4, 8, |_, y| {
+        if y < 4 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 255])
+        }
+    })
+    .save(&path)
+    .unwrap();
+
+    let wgsl = v1vid_ui::stage::shader::compile_with_depths(
+        "void mainImage(out vec4 o, vec2 f) {\n    vec4 first = texture(iChannel0, vec3(0.5, 0.5, 0.25));\n    vec4 second = texture(iChannel0, vec3(0.5, 0.5, 0.75));\n    o = vec4(first.r, 0.0, second.b, 1.0);\n}\n",
+        &[2, 1, 1, 1],
+    )
+    .expect("a volume channel compiles");
+
+    let mut channels = empty_channels();
+    channels[0] = ChannelSpec {
+        key: ChannelKey::File(path),
+        repeat: false,
+        linear: false,
+        depth: 2,
+    };
+    let image = render_shader(
+        BackgroundShader::new(wgsl).with_channels(channels),
+        "volume-render.png",
+    );
+
+    // Red came from the first slice and blue from the second: a 2D upload, a
+    // flipped slice order or a 2D layout would not produce both.
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        centre.0[0] > 200 && centre.0[1] < 60 && centre.0[2] > 200,
+        "w = 0.25 should read the red slice and w = 0.75 the blue one, got {centre:?}"
+    );
+}
+
+#[test]
 fn a_file_channel_is_sampled_bottom_up_like_shadertoy() {
     use v1vid_ui::stage::shader::{BackgroundShader, ChannelKey, ChannelSpec, empty_channels};
 
@@ -703,6 +749,7 @@ fn a_file_channel_is_sampled_bottom_up_like_shadertoy() {
         key: ChannelKey::File(path),
         repeat: true,
         linear: false,
+        depth: 1,
     };
     let image = render_shader(
         BackgroundShader::new(wgsl).with_channels(channels),

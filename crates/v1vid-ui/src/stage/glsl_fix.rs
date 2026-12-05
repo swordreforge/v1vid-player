@@ -167,7 +167,14 @@ fn propagate_locals(function: &mut CompoundStatement) -> bool {
 }
 
 fn is_sampler(ty: &TypeSpecifier) -> bool {
-    matches!(ty.content.ty.content, TypeSpecifierNonArrayData::Sampler2D)
+    matches!(
+        ty.content.ty.content,
+        TypeSpecifierNonArrayData::Sampler2D
+            | TypeSpecifierNonArrayData::Sampler3D
+            | TypeSpecifierNonArrayData::SamplerCube
+            | TypeSpecifierNonArrayData::Sampler2DArray
+            | TypeSpecifierNonArrayData::SamplerCubeArray
+    )
 }
 
 struct Substitute<'a> {

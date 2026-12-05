@@ -143,14 +143,22 @@ impl ShaderEditor {
     }
 
     /// Compiles the active tab the way the runtime will: a pass with Common in
-    /// front of it, and Common on its own with a stub `mainImage`.
-    pub(crate) fn compile_active(&self) -> Result<(), String> {
+    /// front of it, and Common on its own with a stub `mainImage`. The scene
+    /// supplies the channel dimensions, because a volume changes the header.
+    pub(crate) fn compile_active(&self, scene: &Scene) -> Result<(), String> {
         let Some(draft) = self.active() else {
             return Ok(());
         };
+        // Common has no channels of its own; it is checked against the image
+        // pass, which is where a helper is most likely to be called from.
+        let channel_pass = match draft.pass {
+            ShaderPass::Common => ShaderPass::Image,
+            pass => pass,
+        };
+        let depths = crate::stage::scene::channel_depths(pass_channels(scene, channel_pass));
         let result = match draft.pass {
-            ShaderPass::Common => shader::compile_common(&draft.text),
-            _ => shader::compile_with_common(self.common_text(), &draft.text),
+            ShaderPass::Common => shader::compile_common_depths(&draft.text, &depths),
+            _ => shader::compile_with_common_depths(self.common_text(), &draft.text, &depths),
         };
         result.map(|_| ())
     }
@@ -434,7 +442,8 @@ impl App {
             ShaderEditMessage::Compile => {
                 editor.sync();
                 let started = Instant::now();
-                editor.status = match editor.compile_active() {
+                let scene = self.stage.scene();
+                editor.status = match editor.compile_active(scene) {
                     Ok(_) => EditStatus::Compiled {
                         millis: started.elapsed().as_millis(),
                     },
@@ -644,7 +653,8 @@ impl App {
         let Some(draft) = editor.active() else { return };
 
         let started = Instant::now();
-        if let Err(error) = editor.compile_active() {
+        let scene = self.stage.scene();
+        if let Err(error) = editor.compile_active(scene) {
             editor.status = EditStatus::Failed(error);
             return;
         }

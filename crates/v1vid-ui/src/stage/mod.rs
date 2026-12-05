@@ -97,6 +97,7 @@ pub fn load_scene(path: Option<&Path>) -> (StageState, Option<String>) {
 pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, String> {
     let Background::Shader {
         source,
+        channels,
         buffers,
         common,
         ..
@@ -106,20 +107,25 @@ pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, Str
     };
 
     let common = read_common(common.as_deref())?;
-    let compile = |source: &str| -> Result<String, String> {
+    let compile = |source: &str, depths: &[u32; 4]| -> Result<String, String> {
         let path = Scene::resolve_path(Path::new(source));
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        shader::compile_with_common(common.as_deref(), &text)
+        shader::compile_with_common_depths(common.as_deref(), &text, depths)
             .map_err(|error| format!("{}: {error}", path.display()))
     };
 
-    let image = compile(source)?;
+    // A volume channel changes the header, so each pass compiles against the
+    // dimensions it will be bound with.
+    let image = compile(source, &scene::channel_depths(channels))?;
     let mut compiled: [Option<BufferPass>; 4] = [None, None, None, None];
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
         compiled[slot] = Some(BufferPass {
-            wgsl: compile(buffer.source())?,
+            wgsl: compile(
+                buffer.source(),
+                &scene::channel_depths(&buffer.pass().channels),
+            )?,
             channels: empty_channels(),
         });
     }
@@ -187,7 +193,20 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<StageIssue> 
     };
 
     let mut issues = Vec::new();
-    let common_text = check_common(common.as_deref(), &mut issues);
+    check_volumes("image", channels, &mut issues);
+    for (slot, buffer) in buffers.iter().iter().enumerate() {
+        let Some(buffer) = buffer else { continue };
+        check_volumes(BUFFER_NAMES[slot], &buffer.pass().channels, &mut issues);
+    }
+
+    // Common is checked once, against the image pass's channels: a pass that
+    // binds different dimensions still gets the same helpers, and the error
+    // would be reported again per pass.
+    let common_text = check_common(
+        common.as_deref(),
+        &scene::channel_depths(channels),
+        &mut issues,
+    );
     let common_text = common_text.as_deref();
     check_pass("image", source, channels, cover, common_text, &mut issues);
     for (slot, buffer) in buffers.iter().iter().enumerate() {
@@ -337,7 +356,11 @@ pub fn scene_file_issues(
 
 /// Checks the Common source on its own and returns its text, so the passes
 /// are checked with the same helpers the runtime will see.
-fn check_common(common: Option<&str>, issues: &mut Vec<StageIssue>) -> Option<String> {
+fn check_common(
+    common: Option<&str>,
+    depths: &[u32; 4],
+    issues: &mut Vec<StageIssue>,
+) -> Option<String> {
     let source = common?;
     let path = Scene::resolve_path(Path::new(source));
     let text = match std::fs::read_to_string(&path) {
@@ -353,7 +376,7 @@ fn check_common(common: Option<&str>, issues: &mut Vec<StageIssue>) -> Option<St
         }
     };
 
-    if let Err(message) = shader::compile_common(&text) {
+    if let Err(message) = shader::compile_common_depths(&text, depths) {
         issues.push(StageIssue {
             level: StageIssueLevel::Error,
             label: "common".into(),
@@ -362,6 +385,38 @@ fn check_common(common: Option<&str>, issues: &mut Vec<StageIssue>) -> Option<St
         });
     }
     Some(text)
+}
+
+/// A volume channel stacks its slices in one image, so the height has to
+/// divide evenly. A mismatch would upload a 1x1 placeholder and the pass would
+/// sample black, which is worth an error rather than silence.
+fn check_volumes(pass: &str, channels: &[scene::ShaderChannel], issues: &mut Vec<StageIssue>) {
+    for (index, channel) in channels.iter().enumerate() {
+        let depth = scene::channel_depth(channel);
+        let Some(source) = channel.source.as_deref() else {
+            continue;
+        };
+        if depth <= 1 {
+            continue;
+        }
+        let path = Scene::resolve_path(Path::new(source));
+        let label = format!("{pass} iChannel{index}");
+        match image::image_dimensions(&path) {
+            Ok((_, height)) if height % depth == 0 && height / depth > 0 => {}
+            Ok((_, height)) => issues.push(StageIssue {
+                level: StageIssueLevel::Error,
+                label,
+                path,
+                message: format!("{height} 行不能均分成 {depth} 片"),
+            }),
+            Err(error) => issues.push(StageIssue {
+                level: StageIssueLevel::Error,
+                label,
+                path,
+                message: error.to_string(),
+            }),
+        }
+    }
 }
 
 fn check_pass(
@@ -386,7 +441,8 @@ fn check_pass(
         }
     };
 
-    if let Err(message) = shader::compile_with_common(common, &text) {
+    let depths = scene::channel_depths(declared);
+    if let Err(message) = shader::compile_with_common_depths(common, &text, &depths) {
         issues.push(StageIssue {
             level: StageIssueLevel::Error,
             label: pass.into(),

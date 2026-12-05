@@ -27,8 +27,8 @@ use iced::{Rectangle, Size};
 /// Bytes of the uniform block below; std140 layout.
 const GLOBALS_BYTES: usize = 112;
 
-/// Header prepended to a Shadertoy source. Four channels, all optional.
-const HEADER: &str = r#"#version 450
+/// Header prepended to a Shadertoy source, up to the channel declarations.
+const HEADER_TOP: &str = r#"#version 450
 layout(location = 0) out vec4 v1vid_color;
 layout(binding = 0, std140) uniform Globals {
     vec3 iResolution;
@@ -39,19 +39,11 @@ layout(binding = 0, std140) uniform Globals {
     vec4 iMouse;
     vec4 iChannelResolution[4];
 };
-layout(binding = 1) uniform texture2D iChannel0_texture;
-layout(binding = 2) uniform sampler iChannel0_sampler;
-layout(binding = 3) uniform texture2D iChannel1_texture;
-layout(binding = 4) uniform sampler iChannel1_sampler;
-layout(binding = 5) uniform texture2D iChannel2_texture;
-layout(binding = 6) uniform sampler iChannel2_sampler;
-layout(binding = 7) uniform texture2D iChannel3_texture;
-layout(binding = 8) uniform sampler iChannel3_sampler;
-#define iChannel0 sampler2D(iChannel0_texture, iChannel0_sampler)
-#define iChannel1 sampler2D(iChannel1_texture, iChannel1_sampler)
-#define iChannel2 sampler2D(iChannel2_texture, iChannel2_sampler)
-#define iChannel3 sampler2D(iChannel3_texture, iChannel3_sampler)
+"#;
 
+/// The helpers after the channels: Shadertoy builtins naga's GLSL front-end
+/// does not provide, or cannot lower to WGSL.
+const HEADER_HELPERS: &str = r#"
 // Shadertoy shaders use a few builtins naga's GLSL front-end does not
 // provide, or cannot lower to WGSL. They are implemented here and mapped to
 // their GLSL names so an unmodified Shadertoy source compiles. Each helper is
@@ -129,6 +121,32 @@ bvec4 v1vid_isinf(vec4 x) { return greaterThan(abs(x), vec4(3.402823466e38)); }
 // GLSL ES 1.0 spelling; Shadertoy accepts it too, and copied shaders use it.
 #define texture2D texture
 "#;
+
+/// The header for one pass. A channel with `depth > 1` is a volume: it is
+/// declared as a 3D texture and its macro builds a `sampler3D`, which is what
+/// makes `texture(iChannelN, vec3)` a 3D lookup. `sampler3D` is not a type
+/// naga accepts, so the type never appears in the source - only this call.
+fn header(depths: &[u32; 4]) -> String {
+    let mut channels = String::new();
+    for (index, depth) in depths.iter().enumerate() {
+        let texture = if *depth > 1 { "texture3D" } else { "texture2D" };
+        channels.push_str(&format!(
+            "layout(binding = {}) uniform {texture} iChannel{index}_texture;\n",
+            1 + index * 2
+        ));
+        channels.push_str(&format!(
+            "layout(binding = {}) uniform sampler iChannel{index}_sampler;\n",
+            2 + index * 2
+        ));
+    }
+    for (index, depth) in depths.iter().enumerate() {
+        let sampler = if *depth > 1 { "sampler3D" } else { "sampler2D" };
+        channels.push_str(&format!(
+            "#define iChannel{index} {sampler}(iChannel{index}_texture, iChannel{index}_sampler)\n"
+        ));
+    }
+    format!("{HEADER_TOP}{channels}{HEADER_HELPERS}")
+}
 
 const FOOTER: &str = r#"
 void main() {
@@ -217,6 +235,9 @@ pub struct ChannelSpec {
     pub key: ChannelKey,
     pub repeat: bool,
     pub linear: bool,
+    /// Slices in the file. `1` is an ordinary 2D texture; more than one makes
+    /// the channel a volume, sampled with `texture(iChannelN, vec3)`.
+    pub depth: u32,
 }
 
 impl ChannelSpec {
@@ -225,6 +246,7 @@ impl ChannelSpec {
             key: ChannelKey::None,
             repeat: true,
             linear: true,
+            depth: 1,
         }
     }
 
@@ -233,6 +255,7 @@ impl ChannelSpec {
             key: ChannelKey::File(path.into()),
             repeat: true,
             linear: true,
+            depth: 1,
         }
     }
 
@@ -241,7 +264,13 @@ impl ChannelSpec {
             key: ChannelKey::Buffer(slot),
             repeat: false,
             linear: true,
+            depth: 1,
         }
+    }
+
+    pub fn with_depth(mut self, depth: u32) -> Self {
+        self.depth = depth.max(1);
+        self
     }
 
     pub fn with_sampling(mut self, repeat: bool, linear: bool) -> Self {
@@ -469,7 +498,7 @@ fn has_top_level_comma(text: &str) -> bool {
     false
 }
 
-fn parse_glsl(wrapped: &str, rewritten: bool) -> Result<naga::Module, String> {
+fn parse_glsl(wrapped: &str, rewritten: bool, wrapper: Wrapper) -> Result<naga::Module, String> {
     let mut frontend = naga::front::glsl::Frontend::default();
     frontend
         .parse(
@@ -482,7 +511,7 @@ fn parse_glsl(wrapped: &str, rewritten: bool) -> Result<naga::Module, String> {
         .map_err(|errors| {
             format!(
                 "GLSL: {}",
-                describe_parse_errors(&errors, wrapped, rewritten)
+                describe_parse_errors(&errors, wrapped, rewritten, wrapper)
             )
         })
 }
@@ -545,6 +574,7 @@ fn describe_validation_error(
     module: &naga::Module,
     wrapped: &str,
     positions: bool,
+    wrapper: Wrapper,
 ) -> String {
     let mut message = error.to_string();
     let mut cause = std::error::Error::source(error);
@@ -559,7 +589,7 @@ fn describe_validation_error(
     }
 
     let position = positions
-        .then(|| validation_position(error, module, wrapped))
+        .then(|| validation_position(error, module, wrapped, wrapper))
         .flatten();
 
     match position {
@@ -649,15 +679,16 @@ fn validation_position(
     error: &naga::WithSpan<naga::valid::ValidationError>,
     module: &naga::Module,
     wrapped: &str,
+    wrapper: Wrapper,
 ) -> Option<String> {
     // The expression span is more specific than the function span that
     // `WithSpan` may carry, so it wins when both exist.
     inner_span(error.as_inner(), module)
-        .and_then(|span| span_position(span, wrapped))
+        .and_then(|span| span_position(span, wrapped, wrapper))
         .or_else(|| {
             error
                 .spans()
-                .find_map(|(span, _context)| span_position(*span, wrapped))
+                .find_map(|(span, _context)| span_position(*span, wrapped, wrapper))
         })
 }
 
@@ -677,21 +708,36 @@ fn inner_span(error: &naga::valid::ValidationError, module: &naga::Module) -> Op
 
 /// A span translated to a `line:column` in the user's file, if it points
 /// inside the source rather than the generated wrapper.
-fn span_position(span: naga::Span, wrapped: &str) -> Option<String> {
-    let header_lines = HEADER.matches('\n').count() as u32;
-    let source_start = HEADER.len();
+fn span_position(span: naga::Span, wrapped: &str, wrapper: Wrapper) -> Option<String> {
     let source_end = wrapped.len() - FOOTER.len();
 
     let location = span.location(wrapped);
-    (source_start..source_end)
+    (wrapper.start..source_end)
         .contains(&(location.offset as usize))
         .then(|| {
             format!(
                 "{}:{}",
-                location.line_number - header_lines,
+                location.line_number - wrapper.lines,
                 location.line_position
             )
         })
+}
+
+/// Where the user's source starts inside the wrapped text. The header depends
+/// on the pass's channel dimensions, so its length is not a constant.
+#[derive(Debug, Clone, Copy)]
+struct Wrapper {
+    start: usize,
+    lines: u32,
+}
+
+impl Wrapper {
+    fn new(header: &str) -> Self {
+        Self {
+            start: header.len(),
+            lines: header.matches('\n').count() as u32,
+        }
+    }
 }
 
 /// Turns naga's byte spans into `line:column` positions in the user's file.
@@ -705,9 +751,9 @@ fn describe_parse_errors(
     errors: &naga::front::glsl::ParseErrors,
     wrapped: &str,
     rewritten: bool,
+    wrapper: Wrapper,
 ) -> String {
-    let header_lines = HEADER.matches('\n').count() as u32;
-    let source_start = HEADER.len();
+    let source_start = wrapper.start;
     let source_end = wrapped.len() - FOOTER.len();
 
     errors
@@ -723,7 +769,7 @@ fn describe_parse_errors(
 
             format!(
                 "line {}:{}: {kind}{hint}",
-                location.line_number - header_lines,
+                location.line_number - wrapper.lines,
                 location.line_position
             )
         })
@@ -731,8 +777,15 @@ fn describe_parse_errors(
         .join("; ")
 }
 
-/// Wraps a Shadertoy source and transpiles it to WGSL.
+/// Wraps a Shadertoy source and transpiles it to WGSL. Every channel is 2D;
+/// a pass that binds a volume uses [`compile_with_depths`].
 pub fn compile(source: &str) -> Result<String, String> {
+    compile_with_depths(source, &[1; 4])
+}
+
+/// `depths[i] > 1` makes channel `i` a volume: the header declares it as a 3D
+/// texture so `texture(iChannelN, vec3)` is a 3D lookup.
+pub fn compile_with_depths(source: &str, depths: &[u32; 4]) -> Result<String, String> {
     let source = sanitize_source(source);
     // Naga cannot parse sampler2D parameters or locals; rewrite those away
     // first. A source the rewriter does not understand is passed through
@@ -743,12 +796,14 @@ pub fn compile(source: &str) -> Result<String, String> {
         Some(rewritten) => (rewritten, true),
         None => (source, false),
     };
-    let mut wrapped = format!("{HEADER}{source}{FOOTER}");
+    let header = header(depths);
+    let wrapper = Wrapper::new(&header);
+    let mut wrapped = format!("{header}{source}{FOOTER}");
     // Rewrites keep the line count unless the argument itself spans lines, so
     // later errors keep pointing at the right line as long as this stays
     // false. Columns after an edit may shift on the same line.
     let mut lines_shifted = false;
-    let mut module = parse_glsl(&wrapped, rewritten)?;
+    let mut module = parse_glsl(&wrapped, rewritten, wrapper)?;
 
     // `mat2(vec4)` is legal GLSL that naga cannot lower. The module knows
     // which calls those are and where they start, so the source is repaired
@@ -783,7 +838,7 @@ pub fn compile(source: &str) -> Result<String, String> {
             break;
         }
 
-        module = parse_glsl(&wrapped, rewritten || lines_shifted)?;
+        module = parse_glsl(&wrapped, rewritten || lines_shifted, wrapper)?;
     }
 
     let info = naga::valid::Validator::new(
@@ -794,7 +849,13 @@ pub fn compile(source: &str) -> Result<String, String> {
     .map_err(|error| {
         format!(
             "GLSL: {}",
-            describe_validation_error(&error, &module, &wrapped, !(rewritten || lines_shifted))
+            describe_validation_error(
+                &error,
+                &module,
+                &wrapped,
+                !(rewritten || lines_shifted),
+                wrapper,
+            )
         )
     })?;
 
@@ -814,20 +875,35 @@ const COMMON_STUB: &str =
 /// defined there are visible to every pass. A position inside Common is
 /// reported as `Common line L:C`; a position in the pass keeps its own line.
 pub fn compile_with_common(common: Option<&str>, source: &str) -> Result<String, String> {
+    compile_with_common_depths(common, source, &[1; 4])
+}
+
+/// `compile_with_common` for a pass whose channels are not all 2D.
+pub fn compile_with_common_depths(
+    common: Option<&str>,
+    source: &str,
+    depths: &[u32; 4],
+) -> Result<String, String> {
     let Some(common) = common.filter(|common| !common.trim().is_empty()) else {
-        return compile(source);
+        return compile_with_depths(source, depths);
     };
 
     // Common's lines, then one separator line, come before the pass: the
     // pass's line 1 is line `common_lines + 1` of the combined text.
     let common_lines = common.matches('\n').count() as u32 + 1;
     let combined = format!("{common}\n{source}");
-    compile(&combined).map_err(|error| relocate_positions(&error, common_lines))
+    compile_with_depths(&combined, depths).map_err(|error| relocate_positions(&error, common_lines))
 }
 
 /// Compiles a Common source by itself, with a stub `mainImage` after it.
 pub fn compile_common(common: &str) -> Result<String, String> {
-    compile(&format!("{common}{COMMON_STUB}"))
+    compile_common_depths(common, &[1; 4])
+}
+
+/// `compile_common` with the channel dimensions the passes use, so a Common
+/// that samples a volume is checked against the right header.
+pub fn compile_common_depths(common: &str, depths: &[u32; 4]) -> Result<String, String> {
+    compile_with_depths(&format!("{common}{COMMON_STUB}"), depths)
 }
 
 /// Rewrites the `line L:C` positions of a compile error from the combined text
@@ -1387,6 +1463,8 @@ struct ChannelTexture {
 
 struct PassRuntime {
     pipeline: wgpu::RenderPipeline,
+    /// Built from this pass's channel dimensions; a volume binds as a 3D view.
+    layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     channels: Vec<ChannelTexture>,
     bind_group: wgpu::BindGroup,
@@ -1420,7 +1498,6 @@ struct Entry {
     targets: [Option<BufferTarget>; 4],
     /// A buffer that samples itself keeps the previous frame and blends.
     feedback: [bool; 4],
-    layout: wgpu::BindGroupLayout,
     /// `(iTime, iLevel)` the buffer chain last ran with. Within one entry the
     /// channels and the size are fixed until a resize, so equal values mean
     /// A–D would produce the same pixels again.
@@ -1459,11 +1536,6 @@ impl Entry {
         spec: &ShaderSpec,
         blit: &Blit,
     ) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("v1vid stage shader bindings"),
-            entries: &bind_group_entries(),
-        });
-
         let mut buffers: [Option<PassRuntime>; 4] = [None, None, None, None];
         let mut feedback = [false; 4];
         for (slot, pass) in spec.buffers.iter().enumerate() {
@@ -1471,10 +1543,10 @@ impl Entry {
                 feedback[slot] = pass.channels.iter().any(
                     |channel| matches!(channel.key, ChannelKey::Buffer(sampled) if sampled == slot),
                 );
-                buffers[slot] = Some(PassRuntime::new(device, format, &layout, pass, Some(slot)));
+                buffers[slot] = Some(PassRuntime::new(device, format, pass, Some(slot)));
             }
         }
-        let image = PassRuntime::new(device, format, &layout, &spec.image, None);
+        let image = PassRuntime::new(device, format, &spec.image, None);
 
         let mut entry = Self {
             format,
@@ -1489,7 +1561,6 @@ impl Entry {
             image,
             targets: [None, None, None, None],
             feedback,
-            layout,
             last_buffer_inputs: None,
             skip_buffers: false,
         };
@@ -1622,7 +1693,6 @@ impl Entry {
                 runtime.prepare(
                     device,
                     queue,
-                    &self.layout,
                     pass,
                     &mut pass_globals,
                     &self.targets,
@@ -1640,7 +1710,6 @@ impl Entry {
         self.image.prepare(
             device,
             queue,
-            &self.layout,
             &spec.image,
             &mut image_globals,
             &self.targets,
@@ -1653,10 +1722,14 @@ impl PassRuntime {
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        layout: &wgpu::BindGroupLayout,
         pass: &PassSpec,
         slot: Option<usize>,
     ) -> Self {
+        let depths = channel_depths(&pass.channels);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("v1vid stage shader bindings"),
+            entries: &bind_group_entries(&depths),
+        });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("v1vid stage shader pass"),
             source: wgpu::ShaderSource::Wgsl(pass.wgsl.as_str().into()),
@@ -1671,7 +1744,7 @@ impl PassRuntime {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("v1vid stage shader layout"),
-            bind_group_layouts: &[layout],
+            bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
 
@@ -1711,7 +1784,7 @@ impl PassRuntime {
             .collect::<Vec<_>>();
         let bind_group = make_bind_group(
             device,
-            layout,
+            &layout,
             &uniform,
             &channels,
             &[None, None, None, None],
@@ -1720,6 +1793,7 @@ impl PassRuntime {
 
         Self {
             pipeline,
+            layout,
             uniform,
             channels,
             bind_group,
@@ -1732,7 +1806,6 @@ impl PassRuntime {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
         pass: &PassSpec,
         globals: &mut Globals,
         targets: &[Option<BufferTarget>; 4],
@@ -1757,7 +1830,7 @@ impl PassRuntime {
         // is rebuilt every frame. It is cheap next to the passes themselves.
         self.bind_group = make_bind_group(
             device,
-            layout,
+            &self.layout,
             &self.uniform,
             &self.channels,
             targets,
@@ -1813,28 +1886,34 @@ fn make_bind_group(
 
 impl ChannelTexture {
     fn from_spec(device: &wgpu::Device, queue: Option<&wgpu::Queue>, spec: &ChannelSpec) -> Self {
-        let (texture, data) = match &spec.key {
-            ChannelKey::File(path) => match read_image(path) {
-                Some((size, data)) => (
-                    texture_of(device, size.width, size.height),
-                    Some((size, data)),
-                ),
-                None => (texture_of(device, 1, 1), None),
-            },
+        let texels = match &spec.key {
+            // A volume is one image holding its slices stacked top to bottom,
+            // so the scene only needs a depth next to an ordinary file.
+            ChannelKey::File(path) if spec.depth > 1 => read_volume(path, spec.depth),
+            ChannelKey::File(path) => read_image(path),
             ChannelKey::Noise => {
                 let (size, data) = noise_texture();
-                (
-                    texture_of(device, size.width, size.height),
-                    Some((*size, data.clone())),
-                )
+                Some(Texels {
+                    width: size.width,
+                    height: size.height,
+                    depth: 1,
+                    data: data.clone(),
+                })
             }
             // Buffer channels bind the buffer target; the placeholder keeps
             // the slot's texture valid if the target is missing.
-            ChannelKey::None | ChannelKey::Buffer(_) => (texture_of(device, 1, 1), None),
+            ChannelKey::None | ChannelKey::Buffer(_) => None,
         };
 
-        let uploaded = data.is_none() || queue.is_some();
-        if let (Some(queue), Some((size, data))) = (queue, data) {
+        let (width, height, depth) = texels.as_ref().map_or((1, 1, spec.depth.max(1)), |texels| {
+            (texels.width, texels.height, texels.depth)
+        });
+        let texture = texture_of(device, width, height, depth);
+
+        // Without a queue the texture stays a placeholder; `prepare` sees the
+        // flag and rebuilds the channel with one.
+        let uploaded = texels.is_none() || queue.is_some();
+        if let (Some(queue), Some(texels)) = (queue, texels) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
@@ -1842,16 +1921,18 @@ impl ChannelTexture {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &data,
+                &texels.data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(4 * size.width),
-                    rows_per_image: Some(size.height),
+                    bytes_per_row: Some(4 * texels.width),
+                    // One slice, not the whole atlas: the upload walks the
+                    // buffer slice by slice.
+                    rows_per_image: Some(texels.height),
                 },
                 wgpu::Extent3d {
-                    width: size.width,
-                    height: size.height,
-                    depth_or_array_layers: 1,
+                    width: texels.width,
+                    height: texels.height,
+                    depth_or_array_layers: texels.depth,
                 },
             );
         }
@@ -1862,6 +1943,7 @@ impl ChannelTexture {
             label: Some("v1vid stage shader sampler"),
             address_mode_u: address_mode(spec.repeat),
             address_mode_v: address_mode(spec.repeat),
+            address_mode_w: address_mode(spec.repeat),
             mag_filter: filter(spec.linear),
             min_filter: filter(spec.linear),
             ..wgpu::SamplerDescriptor::default()
@@ -1872,10 +1954,23 @@ impl ChannelTexture {
             _texture: texture,
             view,
             sampler,
-            size: [size.width as f32, size.height as f32, 1.0, 0.0],
+            size: [
+                size.width as f32,
+                size.height as f32,
+                size.depth_or_array_layers as f32,
+                0.0,
+            ],
             uploaded,
         }
     }
+}
+
+/// Decoded texels for one channel: `depth` slices of `width x height`.
+struct Texels {
+    width: u32,
+    height: u32,
+    depth: u32,
+    data: Vec<u8>,
 }
 
 fn address_mode(repeat: bool) -> wgpu::AddressMode {
@@ -1894,7 +1989,19 @@ fn filter(linear: bool) -> wgpu::FilterMode {
     }
 }
 
-fn bind_group_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+/// Slices per channel, which is what decides 2D or 3D for both the header and
+/// the bind group layout.
+fn channel_depths(channels: &Channels) -> [u32; 4] {
+    let mut depths = [1; 4];
+    for (index, channel) in channels.iter().enumerate() {
+        depths[index] = channel.depth.max(1);
+    }
+    depths
+}
+
+/// One layout per pass: a volume channel is bound as a 3D view, and the
+/// layout has to say so or the pipeline is rejected.
+fn bind_group_entries(depths: &[u32; 4]) -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut entries = vec![wgpu::BindGroupLayoutEntry {
         binding: 0,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1906,13 +2013,18 @@ fn bind_group_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     }];
 
-    for channel in 0..4u32 {
+    for (channel, depth) in depths.iter().enumerate() {
+        let channel = channel as u32;
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: 1 + channel * 2,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: if *depth > 1 {
+                    wgpu::TextureViewDimension::D3
+                } else {
+                    wgpu::TextureViewDimension::D2
+                },
                 multisampled: false,
             },
             count: None,
@@ -1950,30 +2062,63 @@ fn buffer_texture(
     })
 }
 
-fn texture_of(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+fn texture_of(device: &wgpu::Device, width: u32, height: u32, depth: u32) -> wgpu::Texture {
+    let depth = depth.max(1);
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("v1vid stage shader channel"),
         size: wgpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
-            depth_or_array_layers: 1,
+            depth_or_array_layers: depth,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: if depth > 1 {
+            wgpu::TextureDimension::D3
+        } else {
+            wgpu::TextureDimension::D2
+        },
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
 
+/// Decodes a volume: one image whose rows are `depth` slices stacked top to
+/// bottom, each `height / depth` rows tall. Rows are reversed inside each
+/// slice, so `v = 0` is the bottom of a slice as in 2D; slices keep the file's
+/// order, so `w = 0` is the first one.
+fn read_volume(path: &Path, depth: u32) -> Option<Texels> {
+    let image = image::open(path).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    let depth = depth.max(2);
+    if height % depth != 0 {
+        return None;
+    }
+    let slice = height / depth;
+    let row_bytes = 4 * width as usize;
+    let raw = image.as_raw();
+    let mut data = Vec::with_capacity(raw.len());
+    for index in 0..depth as usize {
+        let first = index * slice as usize * row_bytes;
+        let rows = raw.get(first..first + slice as usize * row_bytes)?;
+        data.extend(rows.chunks_exact(row_bytes).rev().flatten());
+    }
+    Some(Texels {
+        width,
+        height: slice,
+        depth,
+        data,
+    })
+}
+
 /// Decodes an image channel with its rows reversed. Shadertoy samples a
 /// texture with `v = 0` at the bottom row, and the first row of an upload is
 /// the top, so an unflipped file reads upside down.
-fn read_image(path: &Path) -> Option<(Size<u32>, Vec<u8>)> {
+fn read_image(path: &Path) -> Option<Texels> {
     let image = image::open(path).ok()?.to_rgba8();
-    let size = Size::new(image.width(), image.height());
-    let row_bytes = 4 * size.width as usize;
+    let (width, height) = image.dimensions();
+    let row_bytes = 4 * width as usize;
     let data = image
         .as_raw()
         .chunks_exact(row_bytes.max(1))
@@ -1981,11 +2126,14 @@ fn read_image(path: &Path) -> Option<(Size<u32>, Vec<u8>)> {
         .flatten()
         .copied()
         .collect();
-    Some((size, data))
+    Some(Texels {
+        width,
+        height,
+        depth: 1,
+        data,
+    })
 }
 
-/// Deterministic 256×256 noise, generated once per process. It is white
-/// noise, not a byte-identical copy of Shadertoy's texture.
 fn noise_texture() -> &'static (Size<u32>, Vec<u8>) {
     static NOISE: OnceLock<(Size<u32>, Vec<u8>)> = OnceLock::new();
     NOISE.get_or_init(|| {
@@ -2197,6 +2345,65 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             "no position here"
         );
         assert_eq!(relocate_positions("line x: not one", 2), "line x: not one");
+    }
+
+    #[test]
+    fn a_volume_channel_samples_with_three_coordinates() {
+        let source = "void mainImage(out vec4 o, vec2 f) {\n    o = texture(iChannel0, vec3(f / iResolution.xy, 0.5));\n}\n";
+
+        assert!(
+            compile_with_depths(source, &[2, 1, 1, 1]).is_ok(),
+            "a 3D channel takes a vec3 coordinate"
+        );
+        assert!(
+            compile(source).is_err(),
+            "the same lookup against a 2D channel is still an error"
+        );
+    }
+
+    #[test]
+    fn a_function_taking_sampler3d_is_specialised() {
+        // naga has no `sampler3D` type, so the parameter has to disappear the
+        // same way a `sampler2D` one does.
+        let source = "vec4 vol(sampler3D s, vec3 p) { return texture(s, p); }\nvoid mainImage(out vec4 o, vec2 f) {\n    o = vol(iChannel0, vec3(f, 0.5));\n}\n";
+
+        match compile_with_depths(source, &[2, 1, 1, 1]) {
+            Ok(_) => {}
+            Err(error) => panic!("a sampler3D parameter should compile: {error}"),
+        }
+    }
+
+    #[test]
+    fn a_volume_decodes_its_slices_in_order() {
+        let directory = std::env::temp_dir().join(format!("v1vid-volume-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("volume.png");
+        // Two slices of two rows: the first slice is red over green, the second
+        // blue over white.
+        let image = image::RgbaImage::from_fn(2, 4, |_, y| match y {
+            0 => image::Rgba([255, 0, 0, 255]),
+            1 => image::Rgba([0, 255, 0, 255]),
+            2 => image::Rgba([0, 0, 255, 255]),
+            _ => image::Rgba([255, 255, 255, 255]),
+        });
+        image.save(&path).unwrap();
+
+        let volume = read_volume(&path, 2).expect("two slices");
+
+        assert_eq!((volume.width, volume.height, volume.depth), (2, 2, 2));
+        assert_eq!(volume.data.len(), 2 * 2 * 2 * 4);
+        // Each row is two pixels. Rows are reversed inside a slice, so the
+        // green row comes first, and the slices keep the file's order.
+        let green = [0, 255, 0, 255, 0, 255, 0, 255];
+        let red = [255, 0, 0, 255, 255, 0, 0, 255];
+        let white = [255, 255, 255, 255, 255, 255, 255, 255];
+        let blue = [0, 0, 255, 255, 0, 0, 255, 255];
+        assert_eq!(&volume.data[0..8], &green);
+        assert_eq!(&volume.data[8..16], &red);
+        assert_eq!(&volume.data[16..24], &white);
+        assert_eq!(&volume.data[24..32], &blue);
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

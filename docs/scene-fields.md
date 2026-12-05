@@ -100,11 +100,15 @@ Shader 通道 `ShaderChannel`：
 | `builtin` | `Option<ChannelBuiltin>` | `null` | `noise` / `cover` / `buffer_a`–`buffer_d` |
 | `wrap` | `ChannelWrap` | `repeat` | `repeat` / `clamp` |
 | `filter` | `ChannelFilter` | `linear` | `linear` / `nearest` |
+| `depth` | `u32` | `1` | 切片数。`1` 是普通 2D 图；大于 1 时该通道是体积纹理，`texture(iChannelN, vec3)` 采样，见下 |
 
 - 一个通道不能同时写 `source` 和 `builtin`；两者都不写等于未绑定（1×1 占位纹理）。
 - 每个 pass 最多 4 个通道。
 - `builtin` 引用未定义的 buffer 会被 `validate` 拒绝。
 - `buffer_a`–`buffer_d` 采样的是对应 pass 的上一帧结果。
+- `depth > 1` 只能用 `source`：内置纹理和 buffer 目标都是 2D，写了会在 `validate` 报错。
+- 体积图是一张竖排图集：从上到下 `depth` 片，每片高 `height / depth`，不能整除时「校验场景」报错。
+  第 0 片是图集最上面那片，`w = 0` 从它开始；`v = 0` 仍是每片的底边。`iChannelResolution.z` 是片数。
 
 `ShaderBuffers` / `ShaderPass`：
 

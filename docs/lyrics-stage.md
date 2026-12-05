@@ -229,6 +229,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   - `vec4 iMouse`：暂为 0。
   - `vec4 iChannelResolution[4]`：每个通道的真实尺寸；未提供的是 0。
   - `sampler2D iChannel0..3`：由 `channels` 配置，见下。
+- 3D 通道（体积纹理）：`channels` 里给某个 `source` 加 `depth`（切片数），该通道在头部声明成
+  `texture3D`，宏展开为 `sampler3D(...)`，所以 `texture(iChannelN, vec3)` 是 3D 采样。naga 没有
+  `sampler3D` 类型，带 `sampler3D` 参数的函数由 `glsl_fix` 按调用点特化，和 `sampler2D` 一样。
+  数据是一张竖排图集：`depth` 片、每片 `height / depth` 行，第 0 片在最上面。绑定布局按 pass 的
+  通道维度生成（`D3` / `D2`），所以同一场景里 2D 和 3D 通道可以混用。
 - 通道配置（`channels`，最多 4 个）：
   - `source`：相对数据目录的图片路径；`builtin`：`noise`（256×256 确定性噪声，非 Shadertoy 原图）
     或 `cover`（当前曲目封面）。没有曲目时 `cover` 用上一次准备好的封面，和空闲配色同源；

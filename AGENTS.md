@@ -162,7 +162,9 @@ The workspace has three crates:
   `text`/`tokens` use `TextBind`/`TokensBind`, so an illegal binding fails at load; `exit`
   is accepted but not drawn and the scene check warns; `version` rejects newer schemas.
   `stage/shader.rs` converts Shadertoy GLSL to WGSL with the `glsl_fix` AST pass and a naga
-  compat prelude, supports iChannel0–3 and four feedback-capable buffers, and renders
+  compat prelude, supports iChannel0–3 (a channel with `depth` is a volume: the header declares
+  `texture3D` and the bind group layout is built per pass from the channel dimensions) and four
+  feedback-capable buffers, and renders
   offscreen passes at `shader_scale` / `image_scale` with optional auto DRS. The scene panel
   opens as a centred modal (scene list in a left column, the open scene's settings in one
   scrolling column on the right, dimmed stage behind) and edits through typed `scene_edit`
