@@ -71,7 +71,6 @@ Not supported, with the error a user sees:
 | cube map data | `Unknown function 'texture'` (the channel is a 2D sampler) | `35_cube.glsl` |
 | `textureGather` | `Unknown function 'textureGather'` | builtin matrix |
 | `imulExtended`, `umulExtended` | `Unknown function '…'` | builtin matrix |
-| `mix` with a `bvec` selector | `Unknown function 'mix'` | builtin matrix |
 | `interpolateAtCentroid` | `Unknown function '…'` | builtin matrix |
 | `void main()` as the entry | `Function already defined` | - |
 | any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
@@ -83,12 +82,12 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 
 ## Builtins
 
-`tests/shader_builtins.rs` lists one case per function: **80 compile, 5 known
-gaps** (`textureGather`, `imulExtended`, `umulExtended`, `mix` with a `bvec`
-selector, `interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in
-`stage/shader.rs`) adds shims for what naga lacks but Shadertoy uses: `modf`,
-`frexp`, `matrixCompMult`, `outerProduct`, `isnan`, `isinf`, and `texture2D` as
-an alias of `texture`. A new shim belongs there, with a semantic case in
+`tests/shader_builtins.rs` lists one case per function: **82 compile, 4 known
+gaps** (`textureGather`, `imulExtended`, `umulExtended`,
+`interpolateAtCentroid`). The prelude (`HEADER_HELPERS` in `stage/shader.rs`)
+adds shims for what naga lacks but Shadertoy uses: `modf`, `frexp`,
+`matrixCompMult`, `outerProduct`, `isnan`, `isinf`, `mix` with a bool selector,
+and `texture2D` as an alias of `texture`. A new shim belongs there, with a semantic case in
 `tests/shaders/` that checks the value, not just that it compiles.
 
 ## Channels

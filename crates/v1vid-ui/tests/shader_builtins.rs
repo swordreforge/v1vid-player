@@ -46,6 +46,12 @@ const CASES: &[Case] = &[
     case("max", "o = vec4(max(1.0, 2.0));", true),
     case("clamp", "o = vec4(clamp(1.5, 0.0, 1.0));", true),
     case("mix", "o = vec4(mix(0.0, 1.0, 0.5));", true),
+    case("mix_bool", "o = vec4(mix(0.0, 1.0, true));", true),
+    case(
+        "mix_bvec",
+        "o = mix(vec4(0.0), vec4(1.0), bvec4(true, false, true, false));",
+        true,
+    ),
     case("step", "o = vec4(step(0.5, 1.0));", true),
     case("smoothstep", "o = vec4(smoothstep(0.0, 1.0, 0.5));", true),
     // Exponential.
@@ -224,8 +230,6 @@ const CASES: &[Case] = &[
         "uint a; uint b; umulExtended(1u, 1u, a, b); o = vec4(a);",
         false,
     ),
-    // `mix` with a bvec selector is GLSL 4.5; naga has the float forms only.
-    case("mix_bvec", "o = vec4(mix(0.0, 1.0, bvec4(true)));", false),
     case(
         "interpolateAtCentroid",
         "o = vec4(interpolateAtCentroid(0.5));",

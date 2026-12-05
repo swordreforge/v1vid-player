@@ -59,6 +59,22 @@ const HEADER_HELPERS: &str = r#"
 // provide, or cannot lower to WGSL. They are implemented here and mapped to
 // their GLSL names so an unmodified Shadertoy source compiles. Each helper is
 // plain GLSL that naga already understands.
+
+// GLSL 4.5's bool-selector `mix` is unknown to naga's front-end. Route every
+// `mix` through `v1vid_mix` and provide both selector forms. The float forms
+// delegate to the builtin; their bodies sit before the macro, so the builtin
+// name is not rewritten (a user function literally named `mix` would shadow
+// the builtin in the emitted WGSL and break the generated `mix` calls).
+float v1vid_mix(float x, float y, float a) { return mix(x, y, a); }
+vec2 v1vid_mix(vec2 x, vec2 y, float a) { return mix(x, y, a); }
+vec3 v1vid_mix(vec3 x, vec3 y, float a) { return mix(x, y, a); }
+vec4 v1vid_mix(vec4 x, vec4 y, float a) { return mix(x, y, a); }
+float v1vid_mix(float x, float y, bool a) { return a ? y : x; }
+vec2 v1vid_mix(vec2 x, vec2 y, bvec2 a) { return mix(x, y, vec2(a)); }
+vec3 v1vid_mix(vec3 x, vec3 y, bvec3 a) { return mix(x, y, vec3(a)); }
+vec4 v1vid_mix(vec4 x, vec4 y, bvec4 a) { return mix(x, y, vec4(a)); }
+#define mix v1vid_mix
+
 float v1vid_modf(float x, out float i) { i = trunc(x); return x - i; }
 vec2 v1vid_modf(vec2 x, out vec2 i) { i = trunc(x); return x - i; }
 vec3 v1vid_modf(vec3 x, out vec3 i) { i = trunc(x); return x - i; }

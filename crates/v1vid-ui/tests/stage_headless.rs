@@ -386,6 +386,34 @@ void mainImage(out vec4 o, vec2 F) {
 }
 
 #[test]
+fn the_bool_mix_shim_selects_components() {
+    // The shim mixes with a bool vector; a swapped x/y or a wrong
+    // true/false direction turns the centre red.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        r#"
+void mainImage(out vec4 o, vec2 F) {
+    float s = mix(0.0, 1.0, true);
+    vec2 a = mix(vec2(0.0), vec2(1.0), bvec2(true, false));
+    vec3 b = mix(vec3(0.0), vec3(1.0), bvec3(false, true, false));
+    vec4 c = mix(vec4(0.0), vec4(1.0), bvec4(true, false, true, false));
+    bool ok = s == 1.0
+        && all(equal(a, vec2(1.0, 0.0)))
+        && all(equal(b, vec3(0.0, 1.0, 0.0)))
+        && all(equal(c, vec4(1.0, 0.0, 1.0, 0.0)));
+    o = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+}
+"#,
+    )
+    .expect("the shader compiles");
+
+    let image = render_shader(
+        v1vid_ui::stage::shader::BackgroundShader::new(wgsl),
+        "shader-mix-bvec.png",
+    );
+    assert_green(&image, "mix with a bool selector should pick y where true");
+}
+
+#[test]
 fn a_shader_channel_binds_a_texture() {
     use v1vid_ui::stage::shader::{ChannelKey, ChannelSpec, empty_channels};
 
