@@ -117,16 +117,18 @@ pub fn compile_background(scene: &Scene) -> Result<Option<BackgroundShader>, Str
 
     // A volume channel changes the header, so each pass compiles against the
     // dimensions it will be bound with.
-    let image = compile(source, &scene::channel_depths(channels))?;
+    let background = &scene.background;
+    let image = compile(source, &scene::pass_channel_depths(background, channels))?;
     let mut compiled: [Option<BufferPass>; 4] = [None, None, None, None];
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
         compiled[slot] = Some(BufferPass {
             wgsl: compile(
                 buffer.source(),
-                &scene::channel_depths(&buffer.pass().channels),
+                &scene::pass_channel_depths(background, &buffer.pass().channels),
             )?,
             channels: empty_channels(),
+            depth: buffer.pass().depth.clamp(1, shader::MAX_VOLUME_SLICES),
         });
     }
 
@@ -204,11 +206,19 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<StageIssue> 
     // would be reported again per pass.
     let common_text = check_common(
         common.as_deref(),
-        &scene::channel_depths(channels),
+        &scene::pass_channel_depths(&scene.background, channels),
         &mut issues,
     );
     let common_text = common_text.as_deref();
-    check_pass("image", source, channels, cover, common_text, &mut issues);
+    check_pass(
+        "image",
+        source,
+        channels,
+        &scene::pass_channel_depths(&scene.background, channels),
+        cover,
+        common_text,
+        &mut issues,
+    );
     for (slot, buffer) in buffers.iter().iter().enumerate() {
         let Some(buffer) = buffer else { continue };
         let pass_spec = buffer.pass();
@@ -216,6 +226,7 @@ pub fn check_background(scene: &Scene, cover: Option<&Path>) -> Vec<StageIssue> 
             BUFFER_NAMES[slot],
             buffer.source(),
             &pass_spec.channels,
+            &scene::pass_channel_depths(&scene.background, &pass_spec.channels),
             cover,
             common_text,
             &mut issues,
@@ -423,6 +434,7 @@ fn check_pass(
     pass: &'static str,
     source: &str,
     declared: &[scene::ShaderChannel],
+    depths: &[u32; 4],
     cover: Option<&Path>,
     common: Option<&str>,
     issues: &mut Vec<StageIssue>,
@@ -441,8 +453,7 @@ fn check_pass(
         }
     };
 
-    let depths = scene::channel_depths(declared);
-    if let Err(message) = shader::compile_with_common_depths(common, &text, &depths) {
+    if let Err(message) = shader::compile_with_common_depths(common, &text, depths) {
         issues.push(StageIssue {
             level: StageIssueLevel::Error,
             label: pass.into(),

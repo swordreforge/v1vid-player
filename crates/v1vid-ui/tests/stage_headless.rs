@@ -643,6 +643,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             Some(BufferPass {
                 wgsl: buffer,
                 channels: empty_channels(),
+                depth: 1,
             }),
             None,
             None,
@@ -677,6 +678,49 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     assert!(
         centre.0[0] > 200 && centre.0[1] < 60,
         "the image should sample the red buffer, got {centre:?}"
+    );
+}
+
+#[test]
+fn a_volume_buffer_renders_every_slice() {
+    use v1vid_ui::stage::shader::{BackgroundShader, BufferPass, ChannelSpec, empty_channels};
+
+    // Each slice writes its own index, so slice 0 is black and slice 1 white.
+    let buffer = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 f) {\n    o = vec4(iSlice, 0.0, 0.0, 1.0);\n}\n",
+    )
+    .expect("the buffer compiles");
+    let image = v1vid_ui::stage::shader::compile_with_depths(
+        "void mainImage(out vec4 o, vec2 f) {\n    vec4 low = texture(iChannel0, vec3(0.5, 0.5, 0.25));\n    vec4 high = texture(iChannel0, vec3(0.5, 0.5, 0.75));\n    o = vec4(low.r, high.r, 0.0, 1.0);\n}\n",
+        &[2, 1, 1, 1],
+    )
+    .expect("the image compiles");
+
+    let mut image_channels = empty_channels();
+    image_channels[0] = ChannelSpec::buffer(0).with_depth(2);
+
+    let program = BackgroundShader::new(image)
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: buffer,
+                channels: empty_channels(),
+                depth: 2,
+            }),
+            None,
+            None,
+            None,
+        ])
+        .with_pass_channels(image_channels, [None, None, None, None]);
+
+    let image = render_shader(program, "volume-buffer.png");
+    let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert!(
+        centre.0[0] < 40,
+        "slice 0 should be black, got {centre:?} (iSlice was the same for both slices?)"
+    );
+    assert!(
+        centre.0[1] > 210,
+        "slice 1 should be white, got {centre:?} (the second slice was not rendered)"
     );
 }
 
@@ -807,6 +851,7 @@ fn a_buffer_is_read_at_the_rows_it_was_written() {
             Some(BufferPass {
                 wgsl: buffer,
                 channels: empty_channels(),
+                depth: 1,
             }),
             None,
             None,
@@ -842,6 +887,7 @@ fn a_buffer_still_feeds_the_image_pass_at_a_lower_scale() {
             Some(BufferPass {
                 wgsl: buffer,
                 channels: empty_channels(),
+                depth: 1,
             }),
             None,
             None,
@@ -893,6 +939,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             Some(BufferPass {
                 wgsl: buffer,
                 channels: buffer_channels.clone(),
+                depth: 1,
             }),
             None,
             None,

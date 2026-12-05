@@ -36,6 +36,7 @@ layout(binding = 0, std140) uniform Globals {
     float iFrame;
     float iLevel;
     float v1vid_flip;
+    float iSlice;
     vec4 iMouse;
     vec4 iChannelResolution[4];
 };
@@ -189,13 +190,15 @@ pub struct Globals {
     /// 1.0 on the screen pass, which flips `fragCoord` to Shadertoy's
     /// bottom-left origin. Buffers leave it at 0.
     pub flip: f32,
+    /// Slice a volume buffer pass is writing, as `iSlice`. 0 elsewhere.
+    pub slice: f32,
     /// `iChannelResolution[0..4]`, each `(width, height, 1, 0)`.
     pub channels: [[f32; 4]; 4],
 }
 
 impl Globals {
     fn bytes(&self) -> [u8; GLOBALS_BYTES] {
-        // std140: vec3 at 0, four floats at 12/16/20/24, vec4 at 32,
+        // std140: vec3 at 0, floats at 12/16/20/24/28, vec4 at 32,
         // vec4[4] at 48.
         let mut values = [0.0f32; GLOBALS_BYTES / 4];
         values[0] = self.resolution[0];
@@ -205,6 +208,7 @@ impl Globals {
         values[4] = self.frame;
         values[5] = self.level;
         values[6] = self.flip;
+        values[7] = self.slice;
         for (index, channel) in self.channels.iter().enumerate() {
             values[12 + index * 4..16 + index * 4].copy_from_slice(channel);
         }
@@ -280,6 +284,10 @@ impl ChannelSpec {
     }
 }
 
+/// The most slices a volume pass renders. Each one is a draw call, so this is
+/// a guard against a typo turning into thousands of them per frame.
+pub const MAX_VOLUME_SLICES: u32 = 128;
+
 /// The four channels, defaulting to empty.
 pub type Channels = [ChannelSpec; 4];
 
@@ -297,6 +305,20 @@ pub fn empty_channels() -> Channels {
 pub struct BufferPass {
     pub wgsl: String,
     pub channels: Channels,
+    /// Slices the pass renders into. More than one makes the target a volume
+    /// that channels sample with `texture(iChannelN, vec3)`.
+    pub depth: u32,
+}
+
+impl BufferPass {
+    /// A 2D pass, which is what a buffer is unless the scene says otherwise.
+    pub fn flat(wgsl: String) -> Self {
+        Self {
+            wgsl,
+            channels: empty_channels(),
+            depth: 1,
+        }
+    }
 }
 
 /// One compiled pass: its WGSL, a cache key and its channels.
@@ -332,6 +354,8 @@ struct ShaderSpec {
     image: PassSpec,
     /// A → D; `None` skips the pass.
     buffers: [Option<PassSpec>; 4],
+    /// Slices each buffer renders into; 1 is a plain 2D target.
+    buffer_depths: [u32; 4],
     /// Offscreen passes render at this fraction of the window. They are
     /// sampled back at full size, so a heavy raymarch can run below native
     /// resolution without changing the image pass.
@@ -955,6 +979,7 @@ impl BackgroundShader {
                 key: image.key,
                 image,
                 buffers: [None, None, None, None],
+                buffer_depths: [1; 4],
                 buffer_scale: 1.0,
                 image_scale: 1.0,
             }),
@@ -981,7 +1006,13 @@ impl BackgroundShader {
     /// Adds the offscreen passes. `None` skips that slot.
     pub fn with_buffers(self, buffers: [Option<BufferPass>; 4]) -> Self {
         let mut spec = (*self.spec).clone();
-        spec.buffers = buffers.map(|pass| pass.map(|pass| PassSpec::new(pass.wgsl, pass.channels)));
+        let mut depths = [1; 4];
+        for (slot, pass) in buffers.into_iter().enumerate() {
+            let Some(pass) = pass else { continue };
+            depths[slot] = pass.depth.clamp(1, MAX_VOLUME_SLICES);
+            spec.buffers[slot] = Some(PassSpec::new(pass.wgsl, pass.channels));
+        }
+        spec.buffer_depths = depths;
         spec.key = combine_key(&spec);
         Self {
             spec: Arc::new(spec),
@@ -1057,8 +1088,11 @@ fn combine_key(spec: &ShaderSpec) -> u64 {
     let mut key = spec.image.key
         ^ u64::from(spec.buffer_scale.to_bits()).rotate_left(7)
         ^ u64::from(spec.image_scale.to_bits()).rotate_left(29);
-    for pass in spec.buffers.iter().flatten() {
-        key = key.rotate_left(13) ^ pass.key;
+    for (slot, pass) in spec.buffers.iter().enumerate() {
+        key = key.rotate_left(13) ^ u64::from(spec.buffer_depths[slot]).rotate_left(3);
+        if let Some(pass) = pass {
+            key = key.rotate_left(7) ^ pass.key;
+        }
     }
     key
 }
@@ -1183,7 +1217,7 @@ impl Primitive for BackgroundPrimitive {
                         wgpu::Extent3d {
                             width: entry.buffer_size.0,
                             height: entry.buffer_size.1,
-                            depth_or_array_layers: 1,
+                            depth_or_array_layers: target.depth,
                         },
                     );
                     true
@@ -1197,24 +1231,29 @@ impl Primitive for BackgroundPrimitive {
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                 };
 
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("v1vid stage shader buffer"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                render_pass.set_pipeline(&pass.pipeline);
-                render_pass.set_bind_group(0, &pass.bind_group, &[]);
-                render_pass.draw(0..3, 0..1);
+                // A volume target renders one slice per pass: the attachment
+                // names the slice, and the uniform offset carries `iSlice`.
+                for slice in 0..target.depth {
+                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("v1vid stage shader buffer"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target.view,
+                            resolve_target: None,
+                            depth_slice: (target.depth > 1).then_some(slice),
+                            ops: wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    render_pass.set_pipeline(&pass.pipeline);
+                    let offset = (u64::from(slice) * pass.slice_stride) as u32;
+                    render_pass.set_bind_group(0, &pass.bind_group, &[offset]);
+                    render_pass.draw(0..3, 0..1);
+                }
             }
         }
 
@@ -1262,7 +1301,7 @@ impl Primitive for BackgroundPrimitive {
         );
         render_pass.set_scissor_rect(image_x, image_y, image_w, image_h);
         render_pass.set_pipeline(&entry.image.pipeline);
-        render_pass.set_bind_group(0, &entry.image.bind_group, &[]);
+        render_pass.set_bind_group(0, &entry.image.bind_group, &[0]);
         render_pass.draw(0..3, 0..1);
         drop(render_pass);
 
@@ -1466,6 +1505,10 @@ struct PassRuntime {
     /// Built from this pass's channel dimensions; a volume binds as a 3D view.
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
+    /// Slices this pass writes; 1 for the image pass and 2D buffers.
+    depth: u32,
+    /// Byte offset between two slices' globals, from the device's alignment.
+    slice_stride: u64,
     channels: Vec<ChannelTexture>,
     bind_group: wgpu::BindGroup,
     /// Buffer slot this pass renders to, if it is a buffer.
@@ -1473,9 +1516,14 @@ struct PassRuntime {
 }
 
 /// A buffer's render target, plus a scratch copy when it samples itself.
+///
+/// A volume target is a 3D texture. Its slices are rendered one at a time by
+/// attaching the 3D view with `depth_slice`, since a 3D texture cannot have a
+/// 2D view of a single layer.
 struct BufferTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    depth: u32,
     scratch: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
@@ -1494,6 +1542,8 @@ struct Entry {
     image_target: Option<(wgpu::Texture, wgpu::TextureView)>,
     image_bind: Option<wgpu::BindGroup>,
     buffers: [Option<PassRuntime>; 4],
+    /// Slices each buffer renders into, from the spec.
+    buffer_depths: [u32; 4],
     image: PassRuntime,
     targets: [Option<BufferTarget>; 4],
     /// A buffer that samples itself keeps the previous frame and blends.
@@ -1543,10 +1593,16 @@ impl Entry {
                 feedback[slot] = pass.channels.iter().any(
                     |channel| matches!(channel.key, ChannelKey::Buffer(sampled) if sampled == slot),
                 );
-                buffers[slot] = Some(PassRuntime::new(device, format, pass, Some(slot)));
+                buffers[slot] = Some(PassRuntime::new(
+                    device,
+                    format,
+                    pass,
+                    Some(slot),
+                    spec.buffer_depths[slot],
+                ));
             }
         }
-        let image = PassRuntime::new(device, format, &spec.image, None);
+        let image = PassRuntime::new(device, format, &spec.image, None, 1);
 
         let mut entry = Self {
             format,
@@ -1558,6 +1614,7 @@ impl Entry {
             image_target: None,
             image_bind: None,
             buffers,
+            buffer_depths: spec.buffer_depths,
             image,
             targets: [None, None, None, None],
             feedback,
@@ -1598,10 +1655,12 @@ impl Entry {
             if self.buffers[slot].is_none() {
                 continue;
             }
+            let depth = self.buffer_depths[slot].max(1);
             let texture = buffer_texture(
                 device,
                 self.format,
                 buffer_size,
+                depth,
                 wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
@@ -1612,6 +1671,7 @@ impl Entry {
                     device,
                     self.format,
                     buffer_size,
+                    depth,
                     wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 );
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1620,6 +1680,7 @@ impl Entry {
             self.targets[slot] = Some(BufferTarget {
                 texture,
                 view,
+                depth,
                 scratch,
             });
         }
@@ -1629,6 +1690,7 @@ impl Entry {
                 device,
                 self.format,
                 image_size,
+                1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1697,6 +1759,7 @@ impl Entry {
                     &mut pass_globals,
                     &self.targets,
                     buffer_size,
+                    &self.buffer_depths,
                 );
             }
             self.last_buffer_inputs = Some(inputs);
@@ -1714,6 +1777,7 @@ impl Entry {
             &mut image_globals,
             &self.targets,
             buffer_size,
+            &self.buffer_depths,
         );
     }
 }
@@ -1724,7 +1788,17 @@ impl PassRuntime {
         format: wgpu::TextureFormat,
         pass: &PassSpec,
         slot: Option<usize>,
+        depth: u32,
     ) -> Self {
+        let depth = depth.max(1);
+        // Each slice needs its own `iSlice`, and a dynamic offset has to be a
+        // multiple of the device's uniform alignment.
+        let slice_stride = u64::from(
+            device
+                .limits()
+                .min_uniform_buffer_offset_alignment
+                .max(GLOBALS_BYTES as u32),
+        );
         let depths = channel_depths(&pass.channels);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("v1vid stage shader bindings"),
@@ -1737,7 +1811,7 @@ impl PassRuntime {
 
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("v1vid stage shader uniforms"),
-            size: GLOBALS_BYTES as u64,
+            size: u64::from(depth) * slice_stride,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1795,6 +1869,8 @@ impl PassRuntime {
             pipeline,
             layout,
             uniform,
+            depth,
+            slice_stride,
             channels,
             bind_group,
             slot,
@@ -1810,6 +1886,7 @@ impl PassRuntime {
         globals: &mut Globals,
         targets: &[Option<BufferTarget>; 4],
         buffer_size: [f32; 4],
+        buffer_depths: &[u32; 4],
     ) {
         for (index, spec) in pass.channels.iter().enumerate() {
             let channel = &self.channels[index];
@@ -1820,11 +1897,26 @@ impl PassRuntime {
 
         for (index, spec) in pass.channels.iter().enumerate() {
             globals.channels[index] = match spec.key {
-                ChannelKey::Buffer(_) => buffer_size,
+                ChannelKey::Buffer(slot) => [
+                    buffer_size[0],
+                    buffer_size[1],
+                    buffer_depths[slot].max(1) as f32,
+                    0.0,
+                ],
                 _ => self.channels[index].size,
             };
         }
-        queue.write_buffer(&self.uniform, 0, &globals.bytes());
+        // One globals block per slice, so the render loop can hand each slice
+        // its own `iSlice` through a dynamic offset.
+        for slice in 0..self.depth {
+            let mut per_slice = *globals;
+            per_slice.slice = slice as f32;
+            queue.write_buffer(
+                &self.uniform,
+                u64::from(slice) * self.slice_stride,
+                &per_slice.bytes(),
+            );
+        }
 
         // Buffer views can change when the target is resized, so the bind group
         // is rebuilt every frame. It is cheap next to the passes themselves.
@@ -1849,7 +1941,11 @@ fn make_bind_group(
 ) -> wgpu::BindGroup {
     let mut entries = vec![wgpu::BindGroupEntry {
         binding: 0,
-        resource: uniform.as_entire_binding(),
+        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: uniform,
+            offset: 0,
+            size: wgpu::BufferSize::new(GLOBALS_BYTES as u64),
+        }),
     }];
 
     for (index, channel) in channels.iter().enumerate() {
@@ -2007,8 +2103,10 @@ fn bind_group_entries(depths: &[u32; 4]) -> Vec<wgpu::BindGroupLayoutEntry> {
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
+            // A volume pass renders one slice at a time, and each slice needs
+            // its own `iSlice`. The offsets let one buffer hold them all.
+            has_dynamic_offset: true,
+            min_binding_size: wgpu::BufferSize::new(GLOBALS_BYTES as u64),
         },
         count: None,
     }];
@@ -2044,18 +2142,24 @@ fn buffer_texture(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     size: (u32, u32),
+    depth: u32,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
+    let depth = depth.max(1);
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("v1vid stage shader buffer target"),
         size: wgpu::Extent3d {
             width: size.0,
             height: size.1,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: depth,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: if depth > 1 {
+            wgpu::TextureDimension::D3
+        } else {
+            wgpu::TextureDimension::D2
+        },
         format,
         usage,
         view_formats: &[],

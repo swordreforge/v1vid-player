@@ -118,10 +118,14 @@ Shader 通道 `ShaderChannel`：
 | buffer 的简写 | `String` | — | 等价于 `{ "source": "...", "channels": [] }` |
 | pass 的 `source` | `String` | 通常必填 | GLSL 文件；空路径不会被 `validate` 拒绝，运行时会读取失败 |
 | pass 的 `channels` | `Vec<ShaderChannel>` | `[]` | 规则同 Image |
+| pass 的 `depth` | `u32` | `1` | 大于 1 时该 buffer 是体积目标：每片渲染一次，`iSlice` 是当前片；采样它的通道自动按 3D 读 |
 
 - 自采样（buffer 采样自己）进入反馈模式；渲染前复制上一帧到 scratch。
 - 不自采样的 buffer 每帧以透明清空；采样后面的 buffer 读到的是它上一帧的内容。
 - Buffer 的 `iResolution` / `iChannelResolution` 是 buffer 自己的尺寸；Image 是窗口尺寸。
+- 体积 buffer（`depth > 1`）每片一次 draw，`iSlice` 从 0 到 `depth - 1`；采样它的通道用
+  `texture(iChannelN, vec3)`，`iChannelResolution.z` 是片数。通道自己写的 `depth` 必须等于
+  buffer 的片数（不写则跟随 buffer）。每帧重跑整个体积，片数越多越贵。
 - `shader_scale` / `image_scale` / `auto_scale` 属于 `ui.json`，不是场景字段。
 
 ## 3. `Layer`

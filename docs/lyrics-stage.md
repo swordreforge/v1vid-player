@@ -226,6 +226,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   - `float iTime`：播放秒数（暂停时冻结）。
   - `float iFrame`：`iTime × 60`。
   - `float iLevel`：实时响度 0–1（v1vid 扩展，非 Shadertoy）。
+  - `float iSlice`：体积 buffer 当前渲染的片号（v1vid 扩展）；其他 pass 是 0。
   - `vec4 iMouse`：暂为 0。
   - `vec4 iChannelResolution[4]`：每个通道的真实尺寸；未提供的是 0。
   - `sampler2D iChannel0..3`：由 `channels` 配置，见下。
@@ -234,6 +235,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   `sampler3D` 类型，带 `sampler3D` 参数的函数由 `glsl_fix` 按调用点特化，和 `sampler2D` 一样。
   数据是一张竖排图集：`depth` 片、每片 `height / depth` 行，第 0 片在最上面。绑定布局按 pass 的
   通道维度生成（`D3` / `D2`），所以同一场景里 2D 和 3D 通道可以混用。
+- 程序化体积：给某个 buffer 的 `depth`（切片数）大于 1，它就成了 3D 渲染目标。每帧对每一片跑一次
+  pass（`depth_slice` 指定片号），uniform 用动态偏移带上 `iSlice`，所以同一份 `mainImage` 能按片
+  生成数据。采样它的通道自动按 3D 读，不需要再写 `depth`。片数是每帧的 draw 次数，超过 128 会被夹住；
+  静态体积更适合做成文件通道。
 - 通道配置（`channels`，最多 4 个）：
   - `source`：相对数据目录的图片路径；`builtin`：`noise`（256×256 确定性噪声，非 Shadertoy 原图）
     或 `cover`（当前曲目封面）。没有曲目时 `cover` 用上一次准备好的封面，和空闲配色同源；

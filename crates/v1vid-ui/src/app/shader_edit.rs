@@ -155,7 +155,10 @@ impl ShaderEditor {
             ShaderPass::Common => ShaderPass::Image,
             pass => pass,
         };
-        let depths = crate::stage::scene::channel_depths(pass_channels(scene, channel_pass));
+        let depths = crate::stage::scene::pass_channel_depths(
+            &scene.background,
+            pass_channels(scene, channel_pass),
+        );
         let result = match draft.pass {
             ShaderPass::Common => shader::compile_common_depths(&draft.text, &depths),
             _ => shader::compile_with_common_depths(self.common_text(), &draft.text, &depths),
@@ -909,6 +912,7 @@ mod tests {
                     a: Some(ShaderBuffer::Pass(ScenePass {
                         source: "shaders/a.glsl".into(),
                         channels: vec![channel(ChannelBuiltin::BufferA)],
+                        depth: 1,
                     })),
                     ..Default::default()
                 },

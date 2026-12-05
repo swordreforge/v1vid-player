@@ -28,7 +28,11 @@ use crate::typography;
 /// Resolves declared channels against the current cover. With no channels
 /// declared, channel 0 stays the album cover, which is what scenes written
 /// before the channel system expect.
-fn resolve_channels(declared: &[ShaderChannel], cover: &Option<std::path::PathBuf>) -> Channels {
+fn resolve_channels(
+    declared: &[ShaderChannel],
+    cover: &Option<std::path::PathBuf>,
+    buffers: &crate::stage::scene::ShaderBuffers,
+) -> Channels {
     let mut channels = empty_channels();
 
     if declared.is_empty() {
@@ -58,12 +62,25 @@ fn resolve_channels(declared: &[ShaderChannel], cover: &Option<std::path::PathBu
             }
         };
 
+        // A channel sampling a buffer takes the buffer's slice count: that
+        // is what the target actually holds.
+        let depth = crate::stage::scene::buffer_slot(channel.builtin)
+            .and_then(|slot| buffers.iter()[slot])
+            .map_or_else(
+                || crate::stage::scene::channel_depth(channel),
+                |buffer| {
+                    buffer
+                        .pass()
+                        .depth
+                        .clamp(1, crate::stage::shader::MAX_VOLUME_SLICES)
+                },
+            );
         channels[index] = spec
             .with_sampling(
                 matches!(channel.wrap, ChannelWrap::Repeat),
                 matches!(channel.filter, ChannelFilter::Linear),
             )
-            .with_depth(crate::stage::scene::channel_depth(channel));
+            .with_depth(depth);
     }
 
     channels
@@ -110,12 +127,12 @@ impl App {
                 channels, buffers, ..
             } = &scene.background
             {
-                let image_channels = resolve_channels(channels, &cover);
+                let image_channels = resolve_channels(channels, &cover, buffers);
                 let mut buffer_channels: [Option<Channels>; 4] = [None, None, None, None];
                 for (slot, buffer) in buffers.iter().iter().enumerate() {
                     if let Some(buffer) = buffer {
                         buffer_channels[slot] =
-                            Some(resolve_channels(&buffer.pass().channels, &cover));
+                            Some(resolve_channels(&buffer.pass().channels, &cover, buffers));
                     }
                 }
 

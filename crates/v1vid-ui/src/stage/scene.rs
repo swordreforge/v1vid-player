@@ -179,13 +179,13 @@ impl Scene {
             }
 
             let slots = buffers.iter();
-            validate_channels("image", channels)?;
+            validate_channels("image", channels, buffers)?;
 
             for (slot, buffer) in slots.iter().enumerate() {
                 let Some(buffer) = buffer else { continue };
                 let pass = buffer.pass();
                 let name = ["buffer a", "buffer b", "buffer c", "buffer d"][slot];
-                validate_channels(name, &pass.channels)?;
+                validate_channels(name, &pass.channels, buffers)?;
 
                 for channel in &pass.channels {
                     let Some(referenced) = buffer_slot(channel.builtin) else {
@@ -370,6 +370,11 @@ pub struct ShaderPass {
     pub source: String,
     #[serde(default)]
     pub channels: Vec<ShaderChannel>,
+    /// Slices this pass renders into. More than one makes it a volume: the
+    /// pass runs once per slice with `iSlice`, and channels sampling it read
+    /// it as a 3D texture.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub depth: u32,
 }
 
 /// One `iChannel` of a background shader. `source` is a file relative to the
@@ -409,6 +414,7 @@ impl ShaderBuffer {
             Self::Source(source) => ShaderPass {
                 source: source.clone(),
                 channels: Vec::new(),
+                depth: 1,
             },
             Self::Pass(pass) => pass.clone(),
         }
@@ -422,6 +428,7 @@ impl ShaderBuffer {
             *self = Self::Pass(ShaderPass {
                 source,
                 channels: Vec::new(),
+                depth: 1,
             });
         }
         match self {
@@ -500,7 +507,18 @@ impl Background {
                     *channel = clamp(*channel, 0.0, 1.0, defaults[index]);
                 }
             }
-            Self::Shader { .. } => {}
+            Self::Shader {
+                channels, buffers, ..
+            } => {
+                for channel in channels.iter_mut() {
+                    channel.depth = channel.depth.clamp(1, MAX_VOLUME_SLICES);
+                }
+                for buffer in buffers.iter_mut().into_iter().flatten() {
+                    if let ShaderBuffer::Pass(pass) = buffer {
+                        pass.depth = pass.depth.clamp(1, MAX_VOLUME_SLICES);
+                    }
+                }
+            }
         }
     }
 }
@@ -989,7 +1007,7 @@ pub enum TokensBind {
 }
 
 /// The buffer a channel references, if any.
-fn buffer_slot(builtin: Option<ChannelBuiltin>) -> Option<usize> {
+pub fn buffer_slot(builtin: Option<ChannelBuiltin>) -> Option<usize> {
     match builtin {
         Some(ChannelBuiltin::BufferA) => Some(0),
         Some(ChannelBuiltin::BufferB) => Some(1),
@@ -999,22 +1017,41 @@ fn buffer_slot(builtin: Option<ChannelBuiltin>) -> Option<usize> {
     }
 }
 
-/// A channel has exactly one source and at most four channels per pass.
+/// The most slices a volume can have, matching the shader runtime's clamp.
+pub const MAX_VOLUME_SLICES: u32 = 128;
+
 /// A channel's slice count, clamped to something a texture can hold.
 pub fn channel_depth(channel: &ShaderChannel) -> u32 {
     channel.depth.clamp(1, 256)
 }
 
 /// Slices per channel of a pass, for the shader header and bind group.
-pub fn channel_depths(channels: &[ShaderChannel]) -> [u32; 4] {
+///
+/// A channel that samples a buffer takes the buffer's depth: the target is
+/// what decides whether the lookup is 2D or 3D, and repeating it on the
+/// channel would only be a second place to get wrong.
+pub fn pass_channel_depths(background: &Background, channels: &[ShaderChannel]) -> [u32; 4] {
+    let Background::Shader { buffers, .. } = background else {
+        return [1; 4];
+    };
     let mut depths = [1; 4];
     for (index, channel) in channels.iter().take(4).enumerate() {
-        depths[index] = channel_depth(channel);
+        depths[index] = match buffer_slot(channel.builtin) {
+            Some(slot) => {
+                buffers.iter()[slot].map_or(1, |buffer| buffer.pass().depth.clamp(1, 128))
+            }
+            None => channel_depth(channel),
+        };
     }
     depths
 }
 
-fn validate_channels(name: &str, channels: &[ShaderChannel]) -> Result<(), String> {
+/// A channel has exactly one source and at most four channels per pass.
+fn validate_channels(
+    name: &str,
+    channels: &[ShaderChannel],
+    buffers: &ShaderBuffers,
+) -> Result<(), String> {
     if channels.len() > 4 {
         return Err(format!(
             "{name} has at most 4 channels, got {}",
@@ -1027,9 +1064,19 @@ fn validate_channels(name: &str, channels: &[ShaderChannel]) -> Result<(), Strin
                 "{name} channel {index} sets both source and builtin"
             ));
         }
-        // Only a file can carry slices: the builtins are 2D images, and a
-        // buffer pass renders to a 2D target.
-        if channel_depth(channel) > 1 && channel.source.is_none() {
+        // A channel takes its slices from the file, or from the buffer it
+        // samples. Anything else has nothing to stack.
+        let buffer_depth = buffer_slot(channel.builtin)
+            .and_then(|slot| buffers.iter()[slot])
+            .map(|buffer| buffer.pass().depth.clamp(1, 128));
+        if let Some(buffer_depth) = buffer_depth {
+            let depth = channel_depth(channel);
+            if depth > 1 && depth != buffer_depth {
+                return Err(format!(
+                    "{name} channel {index} sets depth {depth} but its buffer has {buffer_depth} slices"
+                ));
+            }
+        } else if channel_depth(channel) > 1 && channel.source.is_none() {
             return Err(format!(
                 "{name} channel {index} sets depth without a source file"
             ));
@@ -1194,6 +1241,72 @@ mod tests {
         assert!(scene.validate().is_ok());
     }
 
+    fn volume_scene(buffer_depth: u32, channel_depth: u32) -> Scene {
+        Scene {
+            background: Background::Shader {
+                source: "image.glsl".into(),
+                channels: vec![ShaderChannel {
+                    builtin: Some(ChannelBuiltin::BufferA),
+                    depth: channel_depth,
+                    ..ShaderChannel::default()
+                }],
+                buffers: ShaderBuffers {
+                    a: Some(ShaderBuffer::Pass(ShaderPass {
+                        source: "a.glsl".into(),
+                        channels: Vec::new(),
+                        depth: buffer_depth,
+                    })),
+                    ..ShaderBuffers::default()
+                },
+                common: None,
+            },
+            ..Scene::default()
+        }
+    }
+
+    /// The buffer decides how many slices a channel sees; a different number
+    /// on the channel is a scene that cannot mean what it says.
+    #[test]
+    fn a_channel_depth_has_to_match_its_buffer() {
+        assert!(volume_scene(4, 4).validate().is_ok());
+        assert!(
+            volume_scene(4, 1).validate().is_ok(),
+            "1 means 2D, not a mismatch"
+        );
+
+        let error = volume_scene(4, 2).validate().expect_err("2 of 4 slices");
+        assert!(error.contains("depth"), "{error}");
+
+        let depths = pass_channel_depths(
+            &volume_scene(4, 1).background,
+            &[ShaderChannel {
+                builtin: Some(ChannelBuiltin::BufferA),
+                ..ShaderChannel::default()
+            }],
+        );
+        assert_eq!(depths, [4, 1, 1, 1], "the buffer's slices are what counts");
+    }
+
+    #[test]
+    fn a_buffer_depth_is_written_only_when_it_is_not_one() {
+        let flat = ShaderPass {
+            source: "a.glsl".into(),
+            ..ShaderPass::default()
+        };
+        assert!(!serde_json::to_string(&flat).unwrap().contains("depth"));
+
+        let volume = ShaderPass {
+            source: "a.glsl".into(),
+            depth: 32,
+            ..ShaderPass::default()
+        };
+        assert!(
+            serde_json::to_string(&volume)
+                .unwrap()
+                .contains("\"depth\":32")
+        );
+    }
+
     #[test]
     fn a_volume_channel_needs_a_file() {
         let scene = Scene {
@@ -1289,6 +1402,7 @@ mod tests {
                             builtin: Some(ChannelBuiltin::BufferA),
                             ..ShaderChannel::default()
                         }],
+                        depth: 1,
                     })),
                     ..ShaderBuffers::default()
                 },
