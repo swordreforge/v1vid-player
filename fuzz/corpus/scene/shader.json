@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "background": {
+    "kind": "shader",
+    "source": "shaders/demo/image.glsl",
+    "channels": [
+      { "source": "volumes/fog.png", "depth": 32 },
+      { "builtin": "buffer_a" }
+    ],
+    "buffers": {
+      "a": { "source": "shaders/demo/volume.glsl", "depth": 16 }
+    }
+  },
+  "layers": []
+}

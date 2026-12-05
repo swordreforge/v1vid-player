@@ -13,9 +13,13 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 
 [dependencies.v1vid-core]
 path = "../crates/v1vid-core"
+
+[dependencies.v1vid-ui]
+path = "../crates/v1vid-ui"
 
 [[bin]]
 name = "dst_frame"
@@ -76,6 +80,13 @@ bench = false
 [[bin]]
 name = "pipeline"
 path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scene"
+path = "fuzz_targets/scene.rs"
 test = false
 doc = false
 bench = false

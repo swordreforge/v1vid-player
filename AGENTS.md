@@ -252,7 +252,9 @@ migration to `Db::migrate` and a regression test in `db.rs`.
 
 ## Robustness testing
 
-Every container parser has a libFuzzer target in `fuzz/` (see `fuzz/README.md`).
+Every container parser has a libFuzzer target in `fuzz/` (see `fuzz/README.md`), and so
+does the scene JSON (`scene`: parse, sanitize, validate, write back, parse again). That
+target is the only one linking `v1vid-ui`.
 Run them with `./scripts/fuzz.sh [seconds]`; it needs nightly and
 `cargo install cargo-fuzz`. A crash, hang or OOM fails the run and leaves the
 input in `fuzz/artifacts/<target>/`.

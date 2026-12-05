@@ -1,8 +1,14 @@
 # Fuzz targets
 
-Coverage-guided robustness testing for every audio container the player opens.
-libFuzzer mutates the seed corpus in `corpus/` and reports any panic, abort,
-out-of-bounds read, hang or OOM with the exact input that caused it.
+Coverage-guided robustness testing for every audio container the player opens,
+plus the scene JSON the stage editor rewrites (`scene`). libFuzzer mutates the
+seed corpus in `corpus/` and reports any panic, abort, out-of-bounds read, hang
+or OOM with the exact input that caused it.
+
+The `scene` target keeps to the schema: deserialize, sanitize, validate, write
+back and deserialize again, with the round trip asserted. It does not compile
+shaders (that needs files, and `tests/shadertoy_compat.rs` covers it). Because
+the schema lives in `v1vid-ui`, that target is the only one that links iced.
 
 ## Running
 

@@ -618,3 +618,4 @@ cargo build
 | 2026-12-05 | 着色器体积通道（路线 A）：`channels[].depth` 切片数 → 头部按维度声明 `texture3D`/`sampler3D`、绑定布局按 pass 生成、竖排图集上传为 3D 纹理；`glsl_fix` 特化 `sampler3D` 参数；校验整除；无头测试覆盖 3D 采样 |
 | 2026-12-05 | 程序化体积目标：buffer 的 `depth > 1` 渲染成 3D 纹理，每片一次 pass（`depth_slice` + `iSlice` 动态 uniform 偏移），通道自动按 3D 采样；校验通道深度必须等于 buffer 片数；无头测试覆盖两片不同内容 |
 | 2026-12-05 | 覆盖扩容：语料支持 `// channels: 3d` 并补 7 条（体积、sampler3D 参数、SDF、cube 已知失败、同通道 texture/textureLod/texelFetch、2D+3D 混用、iChannelResolution.z）；无头加体积矩阵（深度×缩放）、片数上报、体积 buffer 被另一个 buffer 采样 |
+| 2026-12-05 | 场景 JSON 的 libFuzzer 目标：反序列化 → sanitize → validate → 写回 → 再解析，断言往返一致与通道/buffer 片数落在 1..=128；种子 3 个（默认、token、shader+体积）；`scripts/fuzz.sh` 加入 scene |
