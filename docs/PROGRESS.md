@@ -621,3 +621,4 @@ cargo build
 | 2026-12-05 | 场景 JSON 的 libFuzzer 目标：反序列化 → sanitize → validate → 写回 → 再解析，断言往返一致与通道/buffer 片数落在 1..=128；种子 3 个（默认、token、shader+体积）；`scripts/fuzz.sh` 加入 scene |
 | 2026-12-05 | 面板级端到端：`App::update`/`Message` 公开，新增 `stage_app_flow.rs` 在隔离数据目录里发真实消息（新建/非法名、切背景、撤销重做、元素增删、外部修改拒绝与重载、删除场景、损坏场景不替换）；两处变异验证能抓住回归 |
 | 2026-12-05 | 覆盖率/变异基线：`scripts/coverage.sh`（v1vid-ui 62.9% 行，按未覆盖行排序）、`docs/testing.md` 记录各层与缺口；对 `app/services/stage.rs` 跑 114 个变异体（91 抓 19 漏 4 不可编译），按漏网清单补了 DRS/响度跟随时序、背景滑条提交、数字输入、元素两步删除等测试；顺带把 `App::update`/`Message`/两个 draft 类型公开给集成测试 |
+| 2026-12-05 | 内建函数矩阵：`shader_builtins.rs` 每个 GLSL 内建一条最小用例（含 prelude 的 7 个 shim），80 支持、5 已知缺口（textureGather / imulExtended / umulExtended / mix+bvec / interpolateAtCentroid）；支持数下降或缺口开始编译都会失败 |
