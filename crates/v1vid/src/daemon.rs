@@ -11,6 +11,7 @@ use v1vid_core::engine::Engine;
 use v1vid_core::supervisor::{self, Supervisor};
 use v1vid_core::{ipc, paths};
 
+#[cfg(target_os = "linux")]
 use crate::tray;
 
 pub fn run() -> anyhow::Result<()> {
@@ -104,6 +105,7 @@ pub fn run() -> anyhow::Result<()> {
             })?;
     }
 
+    #[cfg(target_os = "linux")]
     let tray_handle = tray::spawn(desired.clone(), shutdown.clone());
 
     let scan_engine = engine.clone();
@@ -119,6 +121,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut supervisor = Supervisor::new(desired, shutdown.clone())?;
     supervisor.run();
 
+    #[cfg(target_os = "linux")]
     drop(tray_handle);
     let _ = shutdown.swap(true, Ordering::Relaxed);
     Ok(())

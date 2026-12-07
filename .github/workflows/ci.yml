@@ -70,6 +70,23 @@ jobs:
             fontconfig fonts-dejavu-core
       - run: cargo test --workspace
 
+  # Compile gate for the first non-Linux backend. The Linux-only crates are
+  # target-gated and the output/IPC/tray/lyrics paths have stubs, so this
+  # type-checks the whole workspace (tests included) without linking. It is
+  # not a playable Windows build yet: WASAPI lands with the platform port.
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+      - run: cargo check --workspace --all-targets --target x86_64-pc-windows-msvc
+
   # Fast source-portability gate for the third architecture. This is a
   # `cargo check`, not a build: the C dependencies compile for riscv64 with the
   # cross gcc, but bindgen is pointed at the host target so it can read the

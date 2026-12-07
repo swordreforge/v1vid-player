@@ -1,6 +1,7 @@
 //! Settings-page actions: persisting UI-only preferences.
 
 use iced::Task;
+#[cfg(target_os = "linux")]
 use iced_exwlshell::actions::{
     ExWlShellCustomAction, ExWlShellCustomActionWithId, InputRegion, RegionActionCB,
 };
@@ -17,6 +18,7 @@ use crate::typography;
 
 /// Height of the toolbar's hidden hairline in `view/shell.rs::floating_bar`.
 /// It is the only part of the bar that takes input while the toolbar is hidden.
+#[cfg(target_os = "linux")]
 const TOOLBAR_HAIRLINE: i32 = 3;
 
 fn audio_mode_label(mode: AudioMode) -> &'static str {
@@ -197,27 +199,36 @@ impl App {
     /// because the bar's height comes from layout and a fixed rectangle would
     /// drift out of sync with it.
     pub(crate) fn wallpaper_input_task(&self) -> Task<Message> {
-        if self.window_mode != WindowMode::Wallpaper {
-            return Task::none();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = self;
+            Task::none()
         }
 
-        let restricted = self.wallpaper_disguised() && self.bar_hover.is_none();
-        let top_inset = self.safe_inset as i32;
-        let action = ExWlShellCustomAction::SetInputRegion(RegionActionCB::new(
-            move |region: &mut InputRegion| {
-                let (width, height) = region.surface_size();
-                let (width, height) = (width as i32, height as i32);
-                let _ = if restricted {
-                    region.add(0, top_inset, width, TOOLBAR_HAIRLINE)
-                } else {
-                    region.add(0, 0, width, height)
-                };
-            },
-        ));
+        #[cfg(target_os = "linux")]
+        {
+            if self.window_mode != WindowMode::Wallpaper {
+                return Task::none();
+            }
 
-        Task::done(Message::ShellAction(ExWlShellCustomActionWithId::new(
-            None, action,
-        )))
+            let restricted = self.wallpaper_disguised() && self.bar_hover.is_none();
+            let top_inset = self.safe_inset as i32;
+            let action = ExWlShellCustomAction::SetInputRegion(RegionActionCB::new(
+                move |region: &mut InputRegion| {
+                    let (width, height) = region.surface_size();
+                    let (width, height) = (width as i32, height as i32);
+                    let _ = if restricted {
+                        region.add(0, top_inset, width, TOOLBAR_HAIRLINE)
+                    } else {
+                        region.add(0, 0, width, height)
+                    };
+                },
+            ));
+
+            Task::done(Message::ShellAction(ExWlShellCustomActionWithId::new(
+                None, action,
+            )))
+        }
     }
 
     /// Asks the daemon to respawn the UI and the lyrics overlay; the supervisor

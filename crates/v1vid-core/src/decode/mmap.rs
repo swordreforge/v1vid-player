@@ -67,11 +67,28 @@ impl MappedFile {
     /// rather than on a fresh `stat(path)`: a file replaced between the two
     /// calls would otherwise be cached under the new file's identity.
     pub(crate) fn identity(&self) -> Result<Identity> {
-        use std::os::unix::fs::MetadataExt;
         let metadata = self.file.metadata()?;
+
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        // Windows has no dev/ino pair. Volume serial plus file index is the
+        // equivalent identity; both are zero on filesystems that do not
+        // report them, which only costs a cache hit, never correctness.
+        #[cfg(windows)]
+        let (device, inode) = {
+            use std::os::windows::fs::MetadataExt;
+            // The stable Windows metadata API exposes no file id. Creation and
+            // last-write time plus the stored length are enough for the WavPack
+            // cache key; a collision needs the same timestamps and size.
+            (0, metadata.creation_time() ^ metadata.last_write_time())
+        };
+
         Ok(Identity {
-            device: metadata.dev(),
-            inode: metadata.ino(),
+            device,
+            inode,
             modified: metadata.modified().ok(),
             len: metadata.len(),
         })

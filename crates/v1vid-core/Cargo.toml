@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-alsa = "0.9"
 biquad = "0.6"
 chardetng = "1.0.0"
 fdk-aac-rs = { version = "0.1", default-features = false, features = ["decoder"] }
@@ -14,13 +13,11 @@ crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
 encoding_rs = "0.8.44"
 id3 = "1.17.3"
-libc = "0.2"
 lofty = "0.24.0"
 memmap2 = "0.9.12"
 nusb = "0.2"
 oxideav-ape = { version = "0.0.5", default-features = false }
 oxideav-wavpack = "0.0.5"
-pipewire = "0.10.1"
 rtrb = "0.4.1"
 rubato = "0.16.2"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
@@ -32,3 +29,8 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 ureq = { version = "3.5", features = ["json"] }
 walkdir = "2.5.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+alsa = "0.9"
+pipewire = "0.10.1"

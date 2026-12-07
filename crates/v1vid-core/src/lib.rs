@@ -10,7 +10,17 @@ pub mod engine;
 pub mod eq;
 pub mod equal_loudness;
 pub mod error;
+#[cfg(target_os = "linux")]
+#[path = "hardware_volume/linux.rs"]
 pub mod hardware_volume;
+#[cfg(not(target_os = "linux"))]
+#[path = "hardware_volume/stub.rs"]
+pub mod hardware_volume;
+#[cfg(unix)]
+#[path = "ipc/unix.rs"]
+pub mod ipc;
+#[cfg(not(unix))]
+#[path = "ipc/stub.rs"]
 pub mod ipc;
 pub mod loudness;
 pub mod lyrics;

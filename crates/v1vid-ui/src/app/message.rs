@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
@@ -234,6 +235,7 @@ pub enum Message {
     ShiftHeld(bool),
     /// Layer-shell request, such as the wallpaper input region. Produced only by
     /// `App::wallpaper_input_task`; `update` never sees it.
+    #[cfg(target_os = "linux")]
     ShellAction(ExWlShellCustomActionWithId),
     RefreshDevice,
     DeviceRefreshed(DeviceUpdate),
@@ -290,6 +292,7 @@ pub enum Message {
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the
 // layer shell; every other message is an application message.
+#[cfg(target_os = "linux")]
 impl TryFrom<Message> for ExWlShellCustomActionWithId {
     type Error = Message;
 

@@ -7,6 +7,7 @@ mod frost;
 mod glass;
 mod icons;
 mod library;
+#[cfg(target_os = "linux")]
 pub mod lyrics;
 mod palette;
 pub mod stage;
@@ -23,7 +24,15 @@ pub fn run_ui() -> Result<(), Box<dyn std::error::Error>> {
     app::run()
 }
 
-pub fn run_lyrics() -> iced_exwlshell::Result {
+pub fn run_lyrics() -> Result<(), Box<dyn std::error::Error>> {
     v1vid_core::api::set_request_timeout(UI_REQUEST_TIMEOUT);
-    lyrics::run()
+
+    #[cfg(target_os = "linux")]
+    {
+        lyrics::run().map_err(Into::into)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("the desktop lyrics overlay needs a Wayland layer-shell surface".into())
+    }
 }

@@ -1,5 +1,6 @@
 mod ctl;
 mod daemon;
+#[cfg(target_os = "linux")]
 mod tray;
 
 use tracing_subscriber::EnvFilter;

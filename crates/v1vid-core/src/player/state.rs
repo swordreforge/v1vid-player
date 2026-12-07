@@ -14,6 +14,7 @@ use super::MAX_RATE;
 use crate::decode::SAMPLE_RATE;
 
 #[derive(Clone)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) struct Shared {
     pub(super) state: Arc<Mutex<PlayerState>>,
     pub(super) queue_tracks: Arc<Mutex<Vec<Track>>>,
@@ -44,6 +45,7 @@ pub(super) struct Shared {
     pub(super) clock_forced: Arc<AtomicBool>,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl Shared {
     pub(super) fn begin(&self, track: &Track) {
         self.flush();

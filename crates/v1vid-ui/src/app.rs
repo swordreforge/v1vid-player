@@ -43,7 +43,12 @@ pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowM
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Wallpaper mode is a layer-shell surface. Other platforms load the same
+    // preference file but always open a normal window.
+    #[cfg(target_os = "linux")]
     let mode = prefs::launch_window_mode();
+    #[cfg(not(target_os = "linux"))]
+    let mode = WindowMode::Window;
     // A tray-requested surface becomes the preference too, so a later manual
     // start matches what the user last chose.
     if std::env::var_os("V1VID_SURFACE").is_some() {
@@ -59,7 +64,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match mode {
         WindowMode::Window => run_window().map_err(Into::into),
+        #[cfg(target_os = "linux")]
         WindowMode::Wallpaper => run_wallpaper().map_err(Into::into),
+        #[cfg(not(target_os = "linux"))]
+        WindowMode::Wallpaper => run_window().map_err(Into::into),
     }
 }
 
@@ -71,10 +79,13 @@ fn run_window() -> iced::Result {
     // implement it simply shows a translucent window instead.
     // Wayland derives the app-id from here; an empty one makes compositor
     // window rules (blur, opacity, floating) impossible to match.
+    #[cfg(target_os = "linux")]
     let platform = iced::window::settings::PlatformSpecific {
         application_id: "v1vid".to_string(),
         ..iced::window::settings::PlatformSpecific::default()
     };
+    #[cfg(not(target_os = "linux"))]
+    let platform = iced::window::settings::PlatformSpecific::default();
 
     let window = iced::window::Settings {
         size: iced::Size::new(1100.0, 720.0),
@@ -99,6 +110,7 @@ fn run_window() -> iced::Result {
 /// Wallpaper mode: the same main window rendered into a layer-shell background
 /// surface. It sits below normal windows, receives on-demand keyboard focus and
 /// keeps the namespace "v1vid" so niri layer rules can match it.
+#[cfg(target_os = "linux")]
 fn run_wallpaper() -> iced_exwlshell::Result {
     use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer};
     use iced_exwlshell::settings::{

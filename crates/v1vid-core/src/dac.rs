@@ -1,6 +1,9 @@
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::time::Duration;
 
 use nusb::MaybeFuture;
+#[cfg(not(windows))]
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
 use serde::{Deserialize, Serialize};
 
@@ -85,59 +88,78 @@ pub fn read_status() -> Result<DacStatus> {
         ..DacStatus::default()
     };
 
-    let device = match info.open().wait() {
-        Ok(device) => device,
-        Err(error) => {
-            status.error = Some(format!("USB 控制不可用（需要 udev 权限）：{error}"));
-            return Ok(status);
+    #[cfg(windows)]
+    {
+        status.error = Some("USB 控制传输尚未在 Windows 上实现".into());
+        return Ok(status);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let device = match info.open().wait() {
+            Ok(device) => device,
+            Err(error) => {
+                status.error = Some(format!("USB 控制不可用（需要 udev 权限）：{error}"));
+                return Ok(status);
+            }
+        };
+        status.permission = true;
+
+        let version = match query(&device, 0xa0) {
+            Ok(reply) => reply,
+            Err(error) => {
+                status.error = Some(error);
+                return Ok(status);
+            }
+        };
+        status.firmware = Some(format!("{:x}.{}.{}", version[3], version[4], version[5]));
+
+        if let Ok(reply) = query(&device, 0xa1) {
+            status.sample_rate = Some(
+                reply[3..]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+            );
         }
-    };
-    status.permission = true;
 
-    let version = match query(&device, 0xa0) {
-        Ok(reply) => reply,
-        Err(error) => {
-            status.error = Some(error);
-            return Ok(status);
+        if let Ok(reply) = query(&device, 0xa2) {
+            status.volume = Some(decode_volume(reply[4]));
+            status.balance = Some(format!("L{}  R{}", reply[5], reply[6]));
+            status.balance_left = Some(reply[5]);
+            status.balance_right = Some(reply[6]);
         }
-    };
-    status.firmware = Some(format!("{:x}.{}.{}", version[3], version[4], version[5]));
 
-    if let Ok(reply) = query(&device, 0xa1) {
-        status.sample_rate = Some(
-            reply[3..]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        );
+        if let Ok(reply) = query(&device, 0xa3) {
+            status.filter = Some(label(&FILTERS, reply[3]));
+            status.filter_code = Some(reply[3]);
+            status.output = Some(label(&OUTPUTS, reply[4]));
+            status.output_code = Some(reply[4]);
+            status.led = Some(label(&LEDS, reply[5]));
+            status.led_code = Some(reply[5]);
+        }
+
+        if let Ok(reply) = query(&device, 0xa4) {
+            status.dac_class = Some(label(&DACS, reply[3]));
+            status.dac_class_code = Some(reply[3]);
+            status.hvc = Some(on_off(reply[4]).to_string());
+            status.hvc_code = Some(reply[4]);
+        }
     }
 
-    if let Ok(reply) = query(&device, 0xa2) {
-        status.volume = Some(decode_volume(reply[4]));
-        status.balance = Some(format!("L{}  R{}", reply[5], reply[6]));
-        status.balance_left = Some(reply[5]);
-        status.balance_right = Some(reply[6]);
-    }
-
-    if let Ok(reply) = query(&device, 0xa3) {
-        status.filter = Some(label(&FILTERS, reply[3]));
-        status.filter_code = Some(reply[3]);
-        status.output = Some(label(&OUTPUTS, reply[4]));
-        status.output_code = Some(reply[4]);
-        status.led = Some(label(&LEDS, reply[5]));
-        status.led_code = Some(reply[5]);
-    }
-
-    if let Ok(reply) = query(&device, 0xa4) {
-        status.dac_class = Some(label(&DACS, reply[3]));
-        status.dac_class_code = Some(reply[3]);
-        status.hvc = Some(on_off(reply[4]).to_string());
-        status.hvc_code = Some(reply[4]);
-    }
-
+    #[cfg(not(windows))]
     Ok(status)
 }
 
+#[cfg(windows)]
+pub fn write(field: &str, value: u8) -> Result<DacStatus> {
+    let _ = (field, value);
+    Err(Error::Other(
+        "USB control transfers are not implemented on Windows yet".into(),
+    ))
+}
+
+#[cfg(not(windows))]
 pub fn write(field: &str, value: u8) -> Result<DacStatus> {
     let (command, max) = match field {
         "filter" => (0x01, 4),
@@ -185,6 +207,15 @@ pub fn write(field: &str, value: u8) -> Result<DacStatus> {
     read_status()
 }
 
+#[cfg(windows)]
+pub fn write_balance(left: u8, right: u8) -> Result<DacStatus> {
+    let _ = (left, right);
+    Err(Error::Other(
+        "USB control transfers are not implemented on Windows yet".into(),
+    ))
+}
+
+#[cfg(not(windows))]
 pub fn write_balance(left: u8, right: u8) -> Result<DacStatus> {
     if left > BALANCE_MAX || right > BALANCE_MAX {
         return Err(Error::Other(format!(
@@ -213,6 +244,7 @@ pub fn write_balance(left: u8, right: u8) -> Result<DacStatus> {
     read_status()
 }
 
+#[cfg(not(windows))]
 fn open_device() -> Result<nusb::Device> {
     let devices = nusb::list_devices()
         .wait()
@@ -228,6 +260,7 @@ fn open_device() -> Result<nusb::Device> {
         .map_err(|error| Error::Other(format!("USB 控制不可用：{error}")))
 }
 
+#[cfg(not(windows))]
 fn query(device: &nusb::Device, command: u8) -> std::result::Result<[u8; 7], String> {
     let frame = frame(command);
     device

@@ -81,6 +81,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::Eq(message) => return state.update_eq(message),
         Message::ShiftHeld(held) => state.shift_held = held,
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
+        #[cfg(target_os = "linux")]
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
         Message::SelectFont(family) => state.set_font(family),

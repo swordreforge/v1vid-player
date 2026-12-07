@@ -182,16 +182,34 @@ problem, so it is not tracked separately yet.
 
 ## Port phases
 
-Only P0 is implemented. The rest is the order to do it in, not a promise.
+P0 and the Windows compile gate are implemented. The rest is the order to do
+it in, not a promise.
 
 | Phase | Work | Exit criterion |
 |---|---|---|
 | **P0** | Linux gnu/musl matrix (this page) | four artifacts on every push |
-| **P1** | Platform seams: paths, IPC transport, tray, process supervision | Linux tests unchanged; `ctl` transport swapped behind a trait |
+| **P1** | Platform seams: paths, IPC transport, tray, process supervision | Linux tests unchanged; Windows `cargo check --all-targets` green; `ctl` transport swapped behind a trait |
 | **P2** | `AudioBackend` trait + capability model + DoP encoder | `NullBackend` renders deterministic blocks; DoP marker test |
 | **P3** | Windows: WASAPI shared + exclusive, endpoint volume, device notifications | `fixed48`, `follow`, `bitperfect`, DSD-over-DoP |
 | **P4** | macOS: CoreAudio, hog mode, device volume | same four modes |
 | **P5** | Packaging, signing, per-platform notices | installable artifacts |
+
+### Windows compile gate
+
+`ci.yml`'s `check-windows` runs `cargo check --workspace --all-targets` for
+`x86_64-pc-windows-msvc` on `windows-latest`. Making that meaningful needed
+the first round of gating:
+
+- `pipewire`, `alsa` and `libc` (core), `ksni` (bin) and `iced_exwlshell` (ui)
+  are `cfg(target_os = "linux")` dependencies;
+- `player/output`, `player/hotplug`, `hardware_volume` and `ipc` select a
+  Linux implementation or a stub with `#[path]`;
+- `dac` keeps USB enumeration on Windows but reports control transfers as not
+  implemented; `mmap` keys on creation/write time instead of dev/inode;
+- wallpaper input regions and the lyrics overlay are `cfg`-gated.
+
+The stubs report "not implemented" at runtime. This is a type-check gate, not
+a playable build: WASAPI is P3.
 
 ### Seams
 

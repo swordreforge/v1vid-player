@@ -15,6 +15,7 @@ use crate::replaygain;
 
 use super::PlayerCommand;
 use super::mix::{crossfade_mix, pending_frames, push_blocking, ring_limit, used_samples};
+#[cfg(target_os = "linux")]
 use super::native_dsd::play_native_dsd;
 use super::queue::QueueState;
 use super::state::Shared;
@@ -252,6 +253,7 @@ struct PlaybackContext<'a> {
 /// Only whole files qualify: passthrough streams the file from its first
 /// block, so a CUE span of a DSD file has to stay on the PCM path where its
 /// start and end are honoured.
+#[cfg(target_os = "linux")]
 fn native_candidate(track: &Track) -> bool {
     track.cue_span().is_none()
         && Path::new(track.media())
@@ -270,6 +272,7 @@ fn play_file(
     auto: bool,
     incoming_tail: Vec<f32>,
 ) -> Result<Flow> {
+    #[cfg(target_os = "linux")]
     if native_candidate(track)
         && let Some(flow) = play_native_dsd(track, rx, shared)?
     {

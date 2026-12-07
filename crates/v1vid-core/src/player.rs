@@ -14,9 +14,11 @@ use crate::model::{
 use crate::replaygain;
 use crate::sink::OutputPreference;
 
+#[cfg(target_os = "linux")]
 mod cpu;
 mod hotplug;
 mod mix;
+#[cfg(target_os = "linux")]
 mod native_dsd;
 mod output;
 mod playback;
