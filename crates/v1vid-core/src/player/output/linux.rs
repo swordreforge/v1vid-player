@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pipewire as pw;
@@ -10,50 +10,15 @@ use pipewire::properties::properties;
 use pipewire::spa;
 use pipewire::spa::pod::Pod;
 
-use crate::crossfeed::Crossfeed;
-use crate::eq::{EqControl, EqProcessor, soft_limit};
-use crate::equal_loudness::{EqualLoudness, EqualLoudnessControl};
 use crate::error::{Error, Result};
-use crate::model::CrossfeedMode;
 
 use super::super::CHANNELS;
 use super::super::cpu::{isolated_cpus, pin_current_thread};
+use super::process::{AudioControl, Processor};
 
 struct OutputData {
-    consumer: rtrb::Consumer<f32>,
-    paused: Arc<AtomicBool>,
-    volume: Arc<AtomicU32>,
-    position: Arc<AtomicU64>,
-    flush_epoch: Arc<AtomicU64>,
-    flush_ack: Arc<AtomicU64>,
-    seen_epoch: u64,
-    eq: EqProcessor,
-    eq_control: Arc<EqControl>,
-    seen_eq_version: u64,
-    seen_eq_rate: f32,
-    equal_loudness: EqualLoudness,
-    equal_loudness_control: Arc<EqualLoudnessControl>,
-    stream_rate: Arc<AtomicU32>,
-    crossfeed: Crossfeed,
-    crossfeed_mode: Arc<AtomicU8>,
-}
-
-pub(crate) struct AudioControl {
-    pub(crate) paused: Arc<AtomicBool>,
-    pub(crate) volume: Arc<AtomicU32>,
-    pub(crate) position: Arc<AtomicU64>,
-    pub(crate) flush_epoch: Arc<AtomicU64>,
-    pub(crate) flush_ack: Arc<AtomicU64>,
-    pub(crate) native_active: Arc<AtomicBool>,
-    pub(crate) level: Arc<AtomicU32>,
-    pub(crate) pcm_connected: Arc<AtomicBool>,
-    pub(crate) eq: Arc<EqControl>,
-    pub(crate) equal_loudness: Arc<EqualLoudnessControl>,
-    pub(crate) crossfeed: Arc<AtomicU8>,
-    pub(crate) audio_mode: Arc<AtomicU8>,
-    pub(crate) requested_rate: Arc<AtomicU32>,
-    pub(crate) stream_rate: Arc<AtomicU32>,
-    pub(crate) output_epoch: Arc<AtomicU64>,
+    processor: Processor,
+    native_active: Arc<AtomicBool>,
 }
 
 /// x86 denormals are an order of magnitude slower than normal floats, and
@@ -90,22 +55,14 @@ fn enable_flush_to_zero() {
 fn enable_flush_to_zero() {}
 
 pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
+    let processor = Processor::new(consumer, &control);
     let AudioControl {
-        paused,
-        volume,
-        position,
-        flush_epoch,
-        flush_ack,
         native_active,
-        level,
         pcm_connected,
-        eq,
-        equal_loudness,
-        crossfeed,
-        audio_mode,
         requested_rate,
         stream_rate,
         output_epoch,
+        ..
     } = control;
 
     pw::init();
@@ -133,26 +90,10 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     .map_err(|error| Error::Audio(format!("stream: {error}")))?;
 
     let data = OutputData {
-        consumer,
-        paused,
-        volume,
-        position,
-        flush_epoch,
-        flush_ack,
-        seen_epoch: 0,
-        eq: EqProcessor::default(),
-        eq_control: eq,
-        seen_eq_version: 0,
-        seen_eq_rate: 0.0,
-        equal_loudness: EqualLoudness::default(),
-        equal_loudness_control: equal_loudness,
-        stream_rate: stream_rate.clone(),
-        crossfeed: Crossfeed::new(),
-        crossfeed_mode: crossfeed,
+        processor,
+        native_active: native_active.clone(),
     };
 
-    let process_native = native_active.clone();
-    let process_mode = audio_mode.clone();
     let pin_cpus = isolated_cpus();
     let pinned = AtomicBool::new(false);
     let _listener = stream
@@ -177,128 +118,28 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             let output = &mut datas[0];
             let stride = std::mem::size_of::<f32>() * CHANNELS;
 
-            if process_native.load(Ordering::Relaxed) {
-                level.store(0.0f32.to_bits(), Ordering::Relaxed);
-                let length = output.data().map(|data| data.len()).unwrap_or(0);
+            if data.native_active.load(Ordering::Relaxed) {
+                let length = output.data().map(|slice| slice.len()).unwrap_or(0);
                 if let Some(slice) = output.data() {
                     slice.fill(0);
                 }
+                data.processor.native_silence();
                 let chunk = output.chunk_mut();
                 *chunk.offset_mut() = 0;
                 *chunk.stride_mut() = stride as _;
                 *chunk.size_mut() = length as _;
-                data.eq.reset();
-                data.crossfeed.reset();
-                data.equal_loudness.reset();
                 return;
             }
 
-            let epoch = data.flush_epoch.load(Ordering::Acquire);
-            if epoch != data.seen_epoch {
-                while data.consumer.pop().is_ok() {}
-                data.eq.reset();
-                data.crossfeed.reset();
-                data.equal_loudness.reset();
-                data.seen_epoch = epoch;
-                data.flush_ack.store(epoch, Ordering::Release);
-            }
-
-            let paused = data.paused.load(Ordering::Relaxed);
-            // Bit-perfect output must not modify the samples at all.
-            let bitperfect = crate::model::AudioMode::from_u8(process_mode.load(Ordering::Relaxed))
-                == crate::model::AudioMode::Bitperfect;
-            let gain = if bitperfect {
-                1.0
-            } else {
-                f32::from_bits(data.volume.load(Ordering::Relaxed))
-            };
-            let eq_enabled = !bitperfect && data.eq_control.enabled();
-            let crossfeed_mode = if bitperfect {
-                CrossfeedMode::Off
-            } else {
-                CrossfeedMode::from_u8(data.crossfeed_mode.load(Ordering::Relaxed))
-            };
-            data.crossfeed.set_mode(crossfeed_mode);
-            // `follow` reconnects at the track rate without bumping the preset
-            // version, so pass the connected rate and let `apply` rebuild.
-            let sample_rate = data.stream_rate.load(Ordering::Relaxed).max(1) as f32;
-            data.eq_control.apply(
-                &mut data.eq,
-                &mut data.seen_eq_version,
-                sample_rate,
-                &mut data.seen_eq_rate,
-            );
-            if bitperfect {
-                // Bit-perfect must not touch the samples, including the
-                // loudness shelves' state.
-                data.equal_loudness.reset();
-            } else {
-                data.equal_loudness_control
-                    .apply(&mut data.equal_loudness, sample_rate, gain);
-            }
-            // The processor stays active while it fades out after the switch
-            // is turned off; `process` becomes a passthrough once it settles.
-            let loudness_enabled = !bitperfect && data.equal_loudness.active();
-            let effects_enabled =
-                eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
-
-            let mut frames = 0usize;
-            let mut peak = 0.0f32;
-
+            let frames = output.data().map(|slice| slice.len() / stride).unwrap_or(0);
             if let Some(slice) = output.data() {
-                frames = slice.len() / stride;
-
-                for frame in 0..frames {
-                    if paused {
-                        let offset = frame * stride;
-                        slice[offset..offset + stride].fill(0);
-                        continue;
-                    }
-
-                    let left = data.consumer.pop().unwrap_or(0.0);
-                    let right = data.consumer.pop().unwrap_or(0.0);
-                    let (left, right) = if eq_enabled {
-                        data.eq.process(left, right)
-                    } else {
-                        (left, right)
-                    };
-                    let (left, right) = if crossfeed_mode != CrossfeedMode::Off {
-                        data.crossfeed.process(left, right)
-                    } else {
-                        (left, right)
-                    };
-                    let (left, right) = if loudness_enabled {
-                        data.equal_loudness.process(left, right)
-                    } else {
-                        (left, right)
-                    };
-
-                    let left = if effects_enabled {
-                        soft_limit(left * gain)
-                    } else {
-                        (left * gain).clamp(-1.0, 1.0)
-                    };
-                    let right = if effects_enabled {
-                        soft_limit(right * gain)
-                    } else {
-                        (right * gain).clamp(-1.0, 1.0)
-                    };
-
-                    peak = peak.max(left.abs()).max(right.abs());
-
+                data.processor.process(frames, |frame, left, right| {
                     let offset = frame * stride;
                     slice[offset..offset + 4].copy_from_slice(&left.to_le_bytes());
                     slice[offset + 4..offset + 8].copy_from_slice(&right.to_le_bytes());
-                }
-            }
-
-            level.store(
-                if paused { 0.0f32 } else { peak }.to_bits(),
-                Ordering::Relaxed,
-            );
-
-            if !paused {
-                data.position.fetch_add(frames as u64, Ordering::Relaxed);
+                });
+            } else {
+                data.processor.process(0, |_, _, _| {});
             }
 
             let chunk = output.chunk_mut();

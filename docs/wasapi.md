@@ -1,8 +1,9 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **not implemented**. The workspace
-already type-checks for `x86_64-pc-windows-msvc`; `player/output/windows.rs`
-does not exist yet and the non-Linux output is a stub.
+Design for the Windows audio path. Status: **P2a done, WASAPI not implemented**.
+The block processor is extracted to `output/process.rs`; the workspace
+type-checks for `x86_64-pc-windows-msvc`, `player/output/windows.rs` does not
+exist yet, and the non-Linux output is still a stub.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -269,7 +270,7 @@ cannot run in hosted CI.
 
 | Step | Work | Exit criterion |
 |---|---|---|
-| **P2a** | extract `output/process.rs`; Linux uses it | Linux tests unchanged |
+| **P2a** | extract `output/process.rs`; Linux uses it | **done**: Linux tests unchanged, processor unit tests added |
 | **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | unit tests for the pure parts; `cargo check` green |
 | **P3a** | shared `fixed48`, event-driven render loop | audio plays on real hardware |
 | **P3b** | exclusive `follow`, format probe and fallback | rate changes work; fallback is visible |

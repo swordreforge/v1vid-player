@@ -38,15 +38,17 @@ The workspace has three crates:
   `crates/v1vid/src/daemon.rs` because it mutates supervisor state. When adding a
   method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
   reachable from the CLI.
-- **Audio path**: decoder thread → `rtrb` f32 ring → PipeWire callback. EQ (static and
-  dynamic bands), crossfeed and volume-dependent loudness compensation run in the
-  callback before volume; the callback pins itself to isolated CPUs and enables x86
+- **Audio path**: decoder thread → `rtrb` f32 ring → backend callback (PipeWire today).
+  EQ (static and dynamic bands), crossfeed and volume-dependent loudness compensation
+  run in the backend-neutral `output/process.rs` processor before volume; the callback
+  pins itself to isolated CPUs and enables x86
   FTZ/DAZ on first run. EQ coefficients are designed at the connected stream rate, so
   `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
   path that bypasses software DSP. The ring is filled to three seconds at the connected
   rate (`mix::ring_limit`), not three seconds at `MAX_RATE`.
-  `player/` is split into `decode`, `playback`, `output`, `native_dsd`, `state`,
-  `queue`, `mix` and `cpu`.
+  `player/` is split into `decode`, `playback`, `output`, `process`, `native_dsd`,
+  `state`, `queue`, `mix` and `cpu`; `output/process.rs` is the block processor both
+  PipeWire and the future WASAPI backend call.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so

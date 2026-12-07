@@ -1,0 +1,320 @@
+//! Backend-neutral PCM block processing.
+//!
+//! Every output backend pulls interleaved f32 from the ring and needs the same
+//! flush, pause, bit-perfect bypass, EQ, crossfeed, loudness and limiter chain.
+//! Keeping it here means a backend only owns its stream and its byte layout.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use crate::crossfeed::Crossfeed;
+use crate::eq::{EqControl, EqProcessor, soft_limit};
+use crate::equal_loudness::{EqualLoudness, EqualLoudnessControl};
+use crate::model::{AudioMode, CrossfeedMode};
+
+/// Values shared between the engine, the UI and the audio thread.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct AudioControl {
+    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) volume: Arc<AtomicU32>,
+    pub(crate) position: Arc<AtomicU64>,
+    pub(crate) flush_epoch: Arc<AtomicU64>,
+    pub(crate) flush_ack: Arc<AtomicU64>,
+    pub(crate) native_active: Arc<AtomicBool>,
+    pub(crate) level: Arc<AtomicU32>,
+    pub(crate) pcm_connected: Arc<AtomicBool>,
+    pub(crate) eq: Arc<EqControl>,
+    pub(crate) equal_loudness: Arc<EqualLoudnessControl>,
+    pub(crate) crossfeed: Arc<AtomicU8>,
+    pub(crate) audio_mode: Arc<AtomicU8>,
+    pub(crate) requested_rate: Arc<AtomicU32>,
+    pub(crate) stream_rate: Arc<AtomicU32>,
+    pub(crate) output_epoch: Arc<AtomicU64>,
+}
+
+/// DSP state for one stream.
+///
+/// The backend owns the ring consumer and the output buffer. `process` fills a
+/// block through a callback so PipeWire can write bytes and WASAPI can write
+/// its native sample format without sharing an unsafe slice cast.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct Processor {
+    consumer: rtrb::Consumer<f32>,
+    paused: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    position: Arc<AtomicU64>,
+    flush_epoch: Arc<AtomicU64>,
+    flush_ack: Arc<AtomicU64>,
+    level: Arc<AtomicU32>,
+    audio_mode: Arc<AtomicU8>,
+    stream_rate: Arc<AtomicU32>,
+    eq: EqProcessor,
+    eq_control: Arc<EqControl>,
+    seen_eq_version: u64,
+    seen_eq_rate: f32,
+    equal_loudness: EqualLoudness,
+    equal_loudness_control: Arc<EqualLoudnessControl>,
+    crossfeed: Crossfeed,
+    crossfeed_mode: Arc<AtomicU8>,
+    seen_epoch: u64,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Processor {
+    pub(crate) fn new(consumer: rtrb::Consumer<f32>, control: &AudioControl) -> Self {
+        Self {
+            consumer,
+            paused: control.paused.clone(),
+            volume: control.volume.clone(),
+            position: control.position.clone(),
+            flush_epoch: control.flush_epoch.clone(),
+            flush_ack: control.flush_ack.clone(),
+            level: control.level.clone(),
+            audio_mode: control.audio_mode.clone(),
+            stream_rate: control.stream_rate.clone(),
+            eq: EqProcessor::default(),
+            eq_control: control.eq.clone(),
+            seen_eq_version: 0,
+            seen_eq_rate: 0.0,
+            equal_loudness: EqualLoudness::default(),
+            equal_loudness_control: control.equal_loudness.clone(),
+            crossfeed: Crossfeed::new(),
+            crossfeed_mode: control.crossfeed.clone(),
+            seen_epoch: 0,
+        }
+    }
+
+    /// Clears the filters and reports silence. The native-DSD path calls this
+    /// instead of `process` so it does not read the ring or move the position.
+    pub(crate) fn native_silence(&mut self) {
+        self.eq.reset();
+        self.crossfeed.reset();
+        self.equal_loudness.reset();
+        self.level.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Pulls `frames` stereo frames, applies the chain, and hands each frame to
+    /// `write`. Underruns become silence and still advance the position, which
+    /// is what the PipeWire callback did.
+    pub(crate) fn process(&mut self, frames: usize, mut write: impl FnMut(usize, f32, f32)) {
+        let epoch = self.flush_epoch.load(Ordering::Acquire);
+        if epoch != self.seen_epoch {
+            while self.consumer.pop().is_ok() {}
+            self.eq.reset();
+            self.crossfeed.reset();
+            self.equal_loudness.reset();
+            self.seen_epoch = epoch;
+            self.flush_ack.store(epoch, Ordering::Release);
+        }
+
+        let paused = self.paused.load(Ordering::Relaxed);
+        // Bit-perfect output must not modify the samples at all.
+        let bitperfect =
+            AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed)) == AudioMode::Bitperfect;
+        let gain = if bitperfect {
+            1.0
+        } else {
+            f32::from_bits(self.volume.load(Ordering::Relaxed))
+        };
+        let eq_enabled = !bitperfect && self.eq_control.enabled();
+        let crossfeed_mode = if bitperfect {
+            CrossfeedMode::Off
+        } else {
+            CrossfeedMode::from_u8(self.crossfeed_mode.load(Ordering::Relaxed))
+        };
+        self.crossfeed.set_mode(crossfeed_mode);
+        // `follow` reconnects at the track rate without bumping the preset
+        // version, so pass the connected rate and let `apply` rebuild.
+        let sample_rate = self.stream_rate.load(Ordering::Relaxed).max(1) as f32;
+        self.eq_control.apply(
+            &mut self.eq,
+            &mut self.seen_eq_version,
+            sample_rate,
+            &mut self.seen_eq_rate,
+        );
+        if bitperfect {
+            // Bit-perfect must not touch the samples, including the loudness
+            // shelves' state.
+            self.equal_loudness.reset();
+        } else {
+            self.equal_loudness_control
+                .apply(&mut self.equal_loudness, sample_rate, gain);
+        }
+        // The processor stays active while it fades out after the switch is
+        // turned off; `process` becomes a passthrough once it settles.
+        let loudness_enabled = !bitperfect && self.equal_loudness.active();
+        let effects_enabled =
+            eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
+
+        let mut peak = 0.0f32;
+
+        for frame in 0..frames {
+            if paused {
+                write(frame, 0.0, 0.0);
+                continue;
+            }
+
+            let left = self.consumer.pop().unwrap_or(0.0);
+            let right = self.consumer.pop().unwrap_or(0.0);
+            let (left, right) = if eq_enabled {
+                self.eq.process(left, right)
+            } else {
+                (left, right)
+            };
+            let (left, right) = if crossfeed_mode != CrossfeedMode::Off {
+                self.crossfeed.process(left, right)
+            } else {
+                (left, right)
+            };
+            let (left, right) = if loudness_enabled {
+                self.equal_loudness.process(left, right)
+            } else {
+                (left, right)
+            };
+
+            let left = if effects_enabled {
+                soft_limit(left * gain)
+            } else {
+                (left * gain).clamp(-1.0, 1.0)
+            };
+            let right = if effects_enabled {
+                soft_limit(right * gain)
+            } else {
+                (right * gain).clamp(-1.0, 1.0)
+            };
+
+            peak = peak.max(left.abs()).max(right.abs());
+            write(frame, left, right);
+        }
+
+        self.level.store(
+            if paused { 0.0f32 } else { peak }.to_bits(),
+            Ordering::Relaxed,
+        );
+
+        if !paused {
+            self.position.fetch_add(frames as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eq::EqPreset;
+    use crate::equal_loudness::EqualLoudnessConfig;
+
+    fn control() -> AudioControl {
+        AudioControl {
+            paused: Arc::new(AtomicBool::new(false)),
+            volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            position: Arc::new(AtomicU64::new(0)),
+            flush_epoch: Arc::new(AtomicU64::new(0)),
+            flush_ack: Arc::new(AtomicU64::new(0)),
+            native_active: Arc::new(AtomicBool::new(false)),
+            level: Arc::new(AtomicU32::new(0)),
+            pcm_connected: Arc::new(AtomicBool::new(true)),
+            eq: Arc::new(EqControl::new(EqPreset::default())),
+            equal_loudness: Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default())),
+            crossfeed: Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8())),
+            audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
+            requested_rate: Arc::new(AtomicU32::new(48_000)),
+            stream_rate: Arc::new(AtomicU32::new(48_000)),
+            output_epoch: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Runs one block and returns the written frames plus the processor.
+    fn run(
+        control: &AudioControl,
+        samples: &[(f32, f32)],
+        frames: usize,
+    ) -> (Vec<(f32, f32)>, Processor) {
+        let (mut producer, consumer) = rtrb::RingBuffer::new(samples.len() * 2 + 2);
+        for (left, right) in samples {
+            producer.push(*left).unwrap();
+            producer.push(*right).unwrap();
+        }
+
+        let mut processor = Processor::new(consumer, control);
+        let mut out = vec![(0.0, 0.0); frames];
+        processor.process(frames, |frame, left, right| out[frame] = (left, right));
+        (out, processor)
+    }
+
+    #[test]
+    fn bitperfect_bypasses_volume_and_effects() {
+        let control = control();
+        control
+            .audio_mode
+            .store(AudioMode::Bitperfect.as_u8(), Ordering::Relaxed);
+        control.volume.store(0.25f32.to_bits(), Ordering::Relaxed);
+
+        let (out, _) = run(&control, &[(1.0, -1.0)], 1);
+
+        assert_eq!(out[0], (1.0, -1.0));
+    }
+
+    #[test]
+    fn software_volume_scales_the_block() {
+        let control = control();
+        control.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+
+        let (out, _) = run(&control, &[(0.5, -0.5)], 1);
+
+        assert!((out[0].0 - 0.25).abs() < 1e-6, "got {:?}", out[0]);
+        assert!((out[0].1 + 0.25).abs() < 1e-6, "got {:?}", out[0]);
+    }
+
+    #[test]
+    fn paused_writes_silence_and_does_not_advance() {
+        let control = control();
+        control.paused.store(true, Ordering::Relaxed);
+
+        let (out, _) = run(&control, &[(0.5, 0.5)], 2);
+
+        assert_eq!(out, vec![(0.0, 0.0); 2]);
+        assert_eq!(control.position.load(Ordering::Relaxed), 0);
+        assert_eq!(f32::from_bits(control.level.load(Ordering::Relaxed)), 0.0);
+    }
+
+    #[test]
+    fn underrun_becomes_silence_and_advances_the_position() {
+        let control = control();
+
+        let (out, _) = run(&control, &[], 2);
+
+        assert_eq!(out, vec![(0.0, 0.0); 2]);
+        assert_eq!(control.position.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_flush_drains_the_ring_and_acknowledges() {
+        let control = control();
+        let (mut producer, consumer) = rtrb::RingBuffer::new(8);
+        producer.push(0.5).unwrap();
+        producer.push(0.5).unwrap();
+        let mut processor = Processor::new(consumer, &control);
+
+        control.flush_epoch.store(7, Ordering::Release);
+        processor.process(0, |_, _, _| {});
+
+        assert_eq!(control.flush_ack.load(Ordering::Acquire), 7);
+        assert_eq!(processor.consumer.slots(), 0);
+    }
+
+    #[test]
+    fn native_silence_resets_the_level_without_moving_the_ring() {
+        let control = control();
+        let (mut producer, consumer) = rtrb::RingBuffer::new(8);
+        producer.push(0.5).unwrap();
+        producer.push(0.5).unwrap();
+        let mut processor = Processor::new(consumer, &control);
+        control.level.store(1.0f32.to_bits(), Ordering::Relaxed);
+
+        processor.native_silence();
+
+        assert_eq!(f32::from_bits(control.level.load(Ordering::Relaxed)), 0.0);
+        assert_eq!(processor.consumer.slots(), 2);
+    }
+}
