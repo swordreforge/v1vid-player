@@ -49,6 +49,10 @@ The workspace has three crates:
   `player/` is split into `decode`, `playback`, `output`, `process`, `native_dsd`,
   `state`, `queue`, `mix` and `cpu`; `output/process.rs` is the block processor both
   PipeWire and the future WASAPI backend call.
+- **Windows audio**: `platform/format.rs` is the pure WASAPI format
+  negotiation (shared/exclusive/DoP candidates); `platform/windows/audio.rs`
+  enumerates endpoints, maps the PKEYs and builds `WAVEFORMATEXTENSIBLE`. The
+  stream backend is still a stub; see @docs/wasapi.md.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so

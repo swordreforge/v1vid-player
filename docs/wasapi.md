@@ -1,8 +1,10 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P2a done, WASAPI not implemented**.
-The block processor is extracted to `output/process.rs`; the workspace
-type-checks for `x86_64-pc-windows-msvc`, `player/output/windows.rs` does not
+Design for the Windows audio path. Status: **P2a/P2b done, WASAPI not
+implemented**. The block processor is in `output/process.rs`; endpoint
+enumeration, properties and format negotiation are in
+`platform/windows/audio.rs` plus the pure `platform/format.rs`. The workspace
+type-checks for `x86_64-pc-windows-msvc`; `player/output/windows.rs` does not
 exist yet, and the non-Linux output is still a stub.
 
 The goal is to keep the existing player state machine and DSP chain and replace
@@ -110,10 +112,11 @@ crates/v1vid-core/src/player/
   output/windows.rs      WASAPI run_audio
   output/stub.rs         other platforms
   output/process.rs      backend-neutral block processing (new)
-crates/v1vid-core/src/platform/windows/
-  audio.rs               COM setup, enumeration, format negotiation
-  notify.rs              IMMNotificationClient -> policy tick (later)
-  volume.rs              IAudioEndpointVolume
+crates/v1vid-core/src/platform/
+  format.rs              pure PcmFormat selection, shared/exclusive/DoP
+  windows/audio.rs       COM setup, endpoint enumeration, PKEY mapping, WAVEFORMATEX
+  windows/notify.rs      IMMNotificationClient -> policy tick (later)
+  windows/volume.rs      IAudioEndpointVolume
 ```
 
 Use the `windows` crate directly. `cpal` hides exclusive mode and its format
@@ -271,7 +274,7 @@ cannot run in hosted CI.
 | Step | Work | Exit criterion |
 |---|---|---|
 | **P2a** | extract `output/process.rs`; Linux uses it | **done**: Linux tests unchanged, processor unit tests added |
-| **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | unit tests for the pure parts; `cargo check` green |
+| **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | **done**: endpoint IDs/names mapped, format candidates and DoP rates unit-tested on Linux, Windows `cargo check` green |
 | **P3a** | shared `fixed48`, event-driven render loop | audio plays on real hardware |
 | **P3b** | exclusive `follow`, format probe and fallback | rate changes work; fallback is visible |
 | **P3c** | `bitperfect` + `IAudioEndpointVolume` | software DSP bypassed; volume reaches the DAC |

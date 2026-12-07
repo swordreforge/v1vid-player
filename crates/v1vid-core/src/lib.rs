@@ -29,6 +29,8 @@ pub mod meting;
 pub mod model;
 pub mod online_lyrics;
 pub mod paths;
+#[cfg(any(windows, test))]
+pub mod platform;
 pub mod player;
 pub mod replaygain;
 pub mod resample;
