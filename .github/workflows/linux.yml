@@ -1,0 +1,133 @@
+name: linux-build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev \
+            fontconfig fonts-dejavu-core
+      - run: cargo test --workspace
+
+  # Native runners rather than `cross`: pipewire-sys and libspa-sys run
+  # bindgen against the target headers and link the target libraries, so a
+  # maintained aarch64 sysroot buys nothing over an arm runner.
+  build-gnu:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev
+      - run: cargo build --release --locked
+      - name: Smoke test
+        run: ./target/release/v1vid nope || test $? -eq 2
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/v1vid dist/
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
+          tar -czf "v1vid-${{ matrix.target }}.tar.gz" -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1vid-${{ matrix.target }}
+          path: v1vid-${{ matrix.target }}.tar.gz
+
+  # Alpine instead of the default static-musl target: rustup's static toolchain
+  # cannot dlopen libclang, which pipewire-sys needs for bindgen. Alpine's apk
+  # rust/cargo are dynamically linked musl, and the resulting binary is the
+  # normal dynamic Alpine build (libpipewire + libasound at runtime).
+  #
+  # Node actions do not run inside Alpine, so the container is started from the
+  # glibc runner and the action steps stay on the host.
+  build-musl:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in Alpine
+        run: |
+          docker build -f .github/alpine-musl.Dockerfile -t v1vid-musl-ci .github
+          docker run --rm \
+            -v "$PWD:/src" -w /src \
+            -e CARGO_TARGET_DIR=/src/target/musl-ci \
+            v1vid-musl-ci \
+            sh -c 'cargo build --release --locked && ./target/musl-ci/release/v1vid nope; status=$?; test "$status" -eq 2'
+          sudo chown -R "$(id -u):$(id -g)" target/musl-ci
+      - name: Inspect
+        run: |
+          file target/musl-ci/release/v1vid
+          readelf -d target/musl-ci/release/v1vid | grep -E 'NEEDED|interpreter' || true
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/musl-ci/release/v1vid dist/
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
+          tar -czf "v1vid-${{ matrix.target }}.tar.gz" -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1vid-${{ matrix.target }}
+          path: v1vid-${{ matrix.target }}.tar.gz

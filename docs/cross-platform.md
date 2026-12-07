@@ -1,0 +1,187 @@
+# Cross-platform builds and ports
+
+This page records the build matrix that exists today and the contracts a port
+has to keep. It is deliberately narrower than "runs everywhere": the player is
+built around PipeWire and a Wayland layer-shell surface, and the expensive
+parts are the audio backend and the device policy, not the UI toolkit.
+
+## Decisions (2026-12-07)
+
+1. **Linux first.** Ship `x86_64`/`aarch64` for glibc and musl before starting
+   a Windows or macOS backend. The build matrix below is the current work.
+2. **`bitperfect` and DSD are required on every platform we ship.** They are
+   part of the product, not Linux extras, so the audio backend must expose them
+   as capabilities instead of hiding them behind `cfg(target_os = "linux")`.
+   Off Linux, DSD is delivered with DoP (see below).
+3. **Wallpaper mode and the desktop lyrics overlay are not core.** Both depend
+   on `wlr-layer-shell`; they stay Linux/Wayland-only. No port and no parity
+   promise. On other platforms `WindowMode::Wallpaper` is hidden and the
+   `lyrics` role reports that the surface is unavailable.
+
+## Linux build matrix
+
+`.github/workflows/linux.yml` produces four artifacts:
+
+| Target | Runner | libc | Output |
+|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | glibc | dynamic, distro packages |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | glibc | dynamic, distro packages |
+| `x86_64-unknown-linux-musl` | `ubuntu-24.04` + Alpine container | musl | Alpine 3.24 package set |
+| `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` + Alpine container | musl | Alpine 3.24 package set |
+
+The gnu jobs build on the host. The musl jobs build inside `alpine:3.24`
+(`.github/alpine-musl.Dockerfile`) and produce a dynamically linked musl
+binary, not a fully static one.
+
+### Why native runners instead of `cross`
+
+`pipewire-sys` and `libspa-sys` run `bindgen` against the target headers and
+link the target libraries. A `cross` image would still need a maintained
+aarch64 sysroot with PipeWire, ALSA and Clang. `ubuntu-24.04-arm` is the
+supported arm64 runner and removes that sysroot from the equation. Use `cross`
+only for a local one-off; the CI path is native.
+
+### Why the musl artifact is dynamic
+
+Rust's default `*-unknown-linux-musl` target links statically. A static binary
+cannot `dlopen`, and `bindgen` loads `libclang` that way, so `pipewire-sys`'
+build script panics with `Dynamic loading not supported`. Alpine's `apk`
+`rust`/`cargo` are dynamically linked musl, `libclang.so` is available, and the
+result is the normal Alpine linkage. A genuinely static binary would require
+static PipeWire/ALSA archives; that is a separate project and buys little for
+an application that talks to a running sound server.
+
+Artifacts therefore declare `libpipewire-0.3` and `libasound` as runtime
+dependencies (`libgcc` and `libintl` come with the Alpine base). Output
+selection also shells out to `pactl` and the `pw-*` tools, so an Alpine install
+needs a running PipeWire plus its PulseAudio compatibility layer; `readelf -d`
+lists the exact shared libraries of an artifact.
+
+The `ubuntu-24.04-arm` label is GitHub's public arm64 runner. A private
+repository without arm runner access should drop that matrix entry rather than
+fall back to an unpinned cross sysroot.
+
+### Reproduce locally
+
+glibc, the normal path:
+
+```bash
+sudo apt install pkg-config clang libclang-dev \
+  libpipewire-0.3-dev libasound2-dev libwayland-dev libxkbcommon-dev
+cargo build --release
+```
+
+musl on an x86_64 host:
+
+```bash
+podman build -f .github/alpine-musl.Dockerfile -t v1vid-musl-ci .github
+podman run --rm -v "$PWD:/src" -w /src \
+  -e CARGO_TARGET_DIR=/src/target/musl-ci \
+  v1vid-musl-ci \
+  sh -c 'cargo build --release --locked && ./target/musl-ci/release/v1vid nope; test $? -eq 2'
+```
+
+The cross-architecture variants need an arm64 host or qemu `binfmt_misc`; CI
+runs them on `ubuntu-24.04-arm`.
+
+### Toolchain floor
+
+`oxideav-wavpack` and `oxideav-ape` require Rust 1.95. The workspace manifest
+still says `rust-version = "1.88"`, which is the compiler floor of the code
+itself, so CI uses nightly on gnu and Alpine 3.24's Rust 1.96 on musl. The
+release profile uses `panic = "abort"`, which stable accepts; the older
+`panic-immediate-abort` nightly note in `README.md` is stale.
+
+## Port phases
+
+Only P0 is implemented. The rest is the order to do it in, not a promise.
+
+| Phase | Work | Exit criterion |
+|---|---|---|
+| **P0** | Linux gnu/musl matrix (this page) | four artifacts on every push |
+| **P1** | Platform seams: paths, IPC transport, tray, process supervision | Linux tests unchanged; `ctl` transport swapped behind a trait |
+| **P2** | `AudioBackend` trait + capability model + DoP encoder | `NullBackend` renders deterministic blocks; DoP marker test |
+| **P3** | Windows: WASAPI shared + exclusive, endpoint volume, device notifications | `fixed48`, `follow`, `bitperfect`, DSD-over-DoP |
+| **P4** | macOS: CoreAudio, hog mode, device volume | same four modes |
+| **P5** | Packaging, signing, per-platform notices | installable artifacts |
+
+### Seams
+
+New code goes under `crates/v1vid-core/src/platform/`. The Linux implementation
+moves the existing code without changing behaviour, so the current tests remain
+the regression net.
+
+- `AudioBackend`: enumerate devices, open a stream for a `StreamSpec`, report
+  the negotiated rate and disconnects. The realtime callback stays a plain
+  `FnMut(&mut [f32])` chain; no trait object and no allocation per block.
+- `DeviceControl`: default device, change it, watch for appearance/removal.
+  The existing `claim_step` policy is reused; only the mechanism is replaced.
+- `HardwareVolume`: platform mixer.
+- `Transport`: Unix socket vs named pipe.
+- `Tray`: `ksni` on Linux, `tray-icon` (or native) elsewhere.
+
+`native_dsd.rs` is split first: `dsd/native_pipewire.rs` keeps the raw
+passthrough, and `dsd/dop.rs` holds a platform-neutral DoP packer that can be
+tested on Linux.
+
+## The audio contract
+
+`bitperfect` keeps its current meaning on every backend:
+
+- the stream runs at the track rate;
+- software volume, EQ, loudness compensation, crossfeed, ReplayGain and
+  crossfade are bypassed;
+- volume goes to the device mixer (`HardwareVolume`).
+
+Capabilities live in the backend, for example:
+
+```rust
+pub struct AudioCaps {
+    pub exclusive_rate: bool,
+    pub native_dsd: bool,
+    pub dop_rates: &'static [u32],
+}
+```
+
+Call sites ask the backend, not `cfg`.
+
+**DSD off Linux is DoP.** Standard Windows/macOS audio APIs do not expose a raw
+DSD endpoint. DoP packs DSD bits into 24-bit PCM frames at 176.4 or 352.8 kHz,
+with alternating `0x05`/`0xFA` markers in the top byte, and the DAC unwraps
+them. The packer is pure Rust and lives in `dsd/dop.rs`; the backend only has
+to open the right integer format. If the endpoint does not advertise the rate,
+fall back to the existing FIR-to-PCM path, exactly as the PipeWire DSD path
+does today.
+
+Windows maps `bitperfect` to WASAPI exclusive mode; macOS maps it to hog mode
+plus an integer stream format. Shared mode is `fixed48`. A format change needs
+a new exclusive client, so gapless across rates is not guaranteed there; the
+existing gapless promise only covers same-rate transitions.
+
+## Non-core surfaces
+
+- `app.rs::run_wallpaper` and `lyrics.rs` become `cfg(target_os = "linux")`.
+- `iced_exwlshell` becomes a Linux-only dependency, so a Windows/macOS build
+  does not need Wayland headers.
+- `WindowMode::Wallpaper` is rejected when loading `ui.json` off Linux, and the
+  settings page hides it.
+- The desktop lyrics overlay remains experimental on Linux too; it is not part
+  of the parity table.
+
+`transparent: true` and the cover-derived tint work on all three platforms.
+`blur: true` and the niri/nyxuri palette readers are Linux-only; the built-in
+cover palette is the fallback.
+
+## Risks
+
+- **Rate forcing is not portable.** PipeWire's `clock.force-rate` + reconnect
+  has no direct equivalent; exclusive-mode initialisation is per format.
+- **DoP depends on the DAC.** Not every DSD-capable DAC accepts DoP; the
+  fallback must be visible in the UI rather than a silent PCM stream.
+- **Windows process model.** `child.kill()` is `TerminateProcess`, and a single
+  binary with a `ctl` console role needs `FreeConsole`/`AttachConsole` plus a
+  Job Object so children die with the daemon.
+- **File identity.** The WavPack cache keys on inode; Windows needs volume
+  serial + file index, and case-insensitive path comparison.
+- **Alpine artifacts are not portable to glibc.** Ship them as separate
+  artifacts; do not call them "static".

@@ -64,19 +64,21 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 
 ```bash
 cargo build            # debug
-cargo build --release  # release binary, needs nightly
+cargo build --release  # release binary
 ```
 
-Toolchain: the workspace manifest declares `cargo-features = ["panic-immediate-abort"]`
-and `panic = "immediate-abort"` in `[profile.release]`, a binary-size choice that only
-nightly accepts. On a stable toolchain delete those two declarations and use
-`panic = "abort"`, or build once with `CARGO_PROFILE_RELEASE_PANIC=abort`. The codec
-crates also require Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape`).
+Toolchain: the release profile uses `panic = "abort"`, which stable accepts. The
+codec crates require Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape`); the workspace
+manifest's `rust-version = "1.88"` is the floor of the player code itself.
 
 System requirements: PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
 also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`); the font
 picker lists installed families through fontconfig (`fc-list`).
+
+Prebuilt Linux artifacts cover x86_64/aarch64 on glibc and Alpine musl; see
+`docs/cross-platform.md` for the build matrix, runtime dependencies and the
+local musl commands.
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`
