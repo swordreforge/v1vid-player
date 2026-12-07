@@ -47,6 +47,39 @@ jobs:
             fontconfig fonts-dejavu-core
       - run: cargo test --workspace
 
+  # Fast source-portability gate for the third architecture. This is a
+  # `cargo check`, not a build: the C dependencies compile for riscv64 with the
+  # cross gcc, but bindgen is pointed at the host target so it can read the
+  # host headers. LP64 layouts match, and the real linked artifact comes from
+  # the manual QEMU workflow or a board. It catches cfg/pointer-width mistakes
+  # in the Rust code without a riscv64 runner.
+  check-riscv64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: riscv64gc-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: riscv64gc-unknown-linux-gnu-check
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev \
+            gcc-riscv64-linux-gnu g++-riscv64-linux-gnu
+      - name: cargo check
+        env:
+          CC_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-gcc
+          CXX_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-g++
+          AR_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-ar
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          BINDGEN_EXTRA_CLANG_ARGS_riscv64gc_unknown_linux_gnu: "--target=x86_64-unknown-linux-gnu"
+        run: cargo check --workspace --target riscv64gc-unknown-linux-gnu
+
   # Native runners rather than `cross`: pipewire-sys and libspa-sys run
   # bindgen against the target headers and link the target libraries, so a
   # maintained aarch64 sysroot buys nothing over an arm runner.

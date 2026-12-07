@@ -115,13 +115,20 @@ runtime dispatch is a separate performance decision.
 
 ### Build capacity
 
-GitHub has no hosted riscv64 runner. Three paths:
+GitHub has no hosted riscv64 runner. Four paths:
 
 | Path | Wall clock | Runs the app | Cost |
 |---|---|---|---|
-| QEMU user mode in CI | 1.5–5 h cold | no (no GPU, no sound server) | free, slow |
+| cross `cargo check` (per push) | ~1 min | no (host bindings, no link) | host headers; cfg/pointer-width only |
 | cross/zig + riscv64 sysroot | 10–20 min | only a qemu smoke test | sysroot upkeep |
+| QEMU user mode in CI | 1.5–5 h cold | no (no GPU, no sound server) | free, slow |
 | self-hosted board | native | yes, including audio and GPU | hardware |
+
+`linux.yml`'s `check-riscv64` job is the per-push gate. It is a `cargo check`:
+the C dependencies compile for riscv64 with the cross gcc, but bindgen is
+pointed at the host target so it can read the host headers. LP64 layouts match,
+and the check catches cfg and pointer-width mistakes in the Rust code. It does
+not link and cannot run.
 
 `.github/workflows/riscv64.yml` is the manual QEMU spike: Ubuntu 22.04 riscv64
 with a native rustup toolchain, produce one glibc artifact, `continue-on-error`

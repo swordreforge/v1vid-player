@@ -176,12 +176,19 @@ impl App {
     /// Samples the output peak. Fast attack, slower release, so the orb
     /// follows hits instead of hovering at an average.
     pub(crate) fn stage_level(&mut self) {
+        self.stage_level_from(api::player_level().ok());
+    }
+
+    /// Applies one sampled level. `None` means the daemon did not answer, which
+    /// is silence rather than stale data. Kept separate so the follower can be
+    /// tested without a running daemon.
+    fn stage_level_from(&mut self, sample: Option<f32>) {
         if self.player.status != PlaybackStatus::Playing {
             self.loudness = 0.0;
             return;
         }
 
-        let target = api::player_level().unwrap_or(0.0).clamp(0.0, 1.0);
+        let target = sample.unwrap_or(0.0).clamp(0.0, 1.0);
         self.loudness = follow_loudness(self.loudness, target);
     }
 
@@ -884,7 +891,7 @@ mod tests {
         assert_eq!(app.loudness, 0.0, "paused means quiet, not a slow decay");
     }
 
-    /// With no daemon the sample is 0, so a playing app decays to silence.
+    /// With no daemon the sample is `None`, so a playing app decays to silence.
     #[test]
     fn a_missing_level_sample_decays_toward_silence() {
         let mut app = App {
@@ -893,9 +900,23 @@ mod tests {
         };
         app.player.status = PlaybackStatus::Playing;
 
-        app.stage_level();
+        app.stage_level_from(None);
 
         assert!((app.loudness - 0.88).abs() < 1e-6, "got {}", app.loudness);
+    }
+
+    #[test]
+    fn a_sampled_level_is_followed() {
+        let mut app = App {
+            loudness: 0.0,
+            ..App::default()
+        };
+        app.player.status = PlaybackStatus::Playing;
+
+        app.stage_level_from(Some(2.0));
+
+        // Clamped to 1.0, then the attack step from silence.
+        assert!((app.loudness - 0.55).abs() < 1e-6, "got {}", app.loudness);
     }
 
     #[test]
