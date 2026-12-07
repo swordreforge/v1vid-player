@@ -1,30 +1,37 @@
-//! WASAPI shared-mode output.
+//! WASAPI output: shared `fixed48` and exclusive `follow`.
 //!
-//! P3a: one shared-mode client at the fixed 48 kHz f32 format. The engine
-//! converts to the endpoint mix format with `AUTOCONVERTPCM`, so the DSP chain
-//! and the ring stay unchanged. Exclusive mode, bit-perfect and DoP come later.
+//! `fixed48` keeps a shared-mode client at 48 kHz f32 and lets the audio
+//! engine convert. `follow` probes exclusive-mode formats at the track rate,
+//! so WASAPI does not resample; a rejected format falls back to shared 48 kHz
+//! and reports why in the player state. `bitperfect` and DoP come later.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-    IAudioRenderClient,
+    IAudioRenderClient, IMMDevice,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use crate::error::{Error, Result};
 use crate::model::AudioMode;
-use crate::platform::format::shared_format;
+use crate::platform::format::{
+    PcmFormat, SHARED_RATE, follow_candidates, shared_format, write_stereo_frame,
+};
 use crate::platform::windows::audio::{ComApartment, default_device, enumerator, wave_format};
 
 use super::process::{AudioControl, Processor};
 
 /// Buffer duration in 100 ns units: 100 ms. The decoder ring is still the
 /// multi-second buffer; this only covers the engine's callback.
-const BUFFER_HNS: i64 = 1_000_000;
+const SHARED_BUFFER_HNS: i64 = 1_000_000;
+
+/// Poll interval for rate/mode changes while the event stream is idle.
+const TIMER_MS: u32 = 20;
 
 /// Close the event on every exit path.
 struct EventHandle(HANDLE);
@@ -37,102 +44,157 @@ impl Drop for EventHandle {
     }
 }
 
+/// Engine mode this backend can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamMode {
+    Shared,
+    Follow,
+}
+
+impl StreamMode {
+    fn from_audio_mode(mode: AudioMode) -> Result<Self> {
+        match mode {
+            AudioMode::Fixed48 => Ok(Self::Shared),
+            AudioMode::Follow => Ok(Self::Follow),
+            // Shared mode cannot be bit-perfect, and exclusive mode alone is
+            // not enough: the DSP bypass and endpoint volume are P3c.
+            AudioMode::Bitperfect => Err(Error::Audio(
+                "Windows output does not implement bitperfect yet; follow keeps the track rate"
+                    .into(),
+            )),
+        }
+    }
+}
+
+/// One initialized Wasapi client plus the format it was opened with.
+struct Stream {
+    client: IAudioClient,
+    render: IAudioRenderClient,
+    format: PcmFormat,
+    buffer_frames: u32,
+    /// Engine mode this client was opened for. A shared fallback keeps
+    /// `Follow` here so the loop does not immediately retry exclusive mode.
+    desired_mode: StreamMode,
+    /// Engine rate this client was opened for. A fallback rewrites it to the
+    /// shared rate, matching the value the audio thread writes back.
+    desired_rate: u32,
+}
+
+impl Stream {
+    fn stop(&self) {
+        let _ = unsafe { self.client.Stop() };
+    }
+}
+
 pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
     let mut processor = Processor::new(consumer, &control);
-    let native_active = control.native_active.clone();
-    let pcm_connected = control.pcm_connected.clone();
-    let stream_rate = control.stream_rate.clone();
-
-    // P3a only implements the default fixed48 path. Claiming follow or
-    // bit-perfect in shared mode would silently resample and process.
-    let mode = AudioMode::from_u8(control.audio_mode.load(Ordering::Relaxed));
-    if mode != AudioMode::Fixed48 {
-        return Err(Error::Audio(
-            "Windows output currently supports only fixed48; follow/bitperfect land with exclusive mode"
-                .into(),
-        ));
-    }
+    let AudioControl {
+        native_active,
+        pcm_connected,
+        requested_rate,
+        stream_rate,
+        audio_mode,
+        backend_note,
+        ..
+    } = control;
 
     let _apartment = ComApartment::initialize()?;
     let enumerator = enumerator()?;
     let device = default_device(&enumerator)?;
-
-    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|error| Error::Audio(format!("IAudioClient: {error}")))?;
-
-    let format = shared_format();
-    let wave = wave_format(format);
-    let wave_format = wave.Format;
-    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-
-    unsafe {
-        client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            flags,
-            BUFFER_HNS,
-            0,
-            &wave_format,
-            None,
-        )
-    }
-    .map_err(|error| Error::Audio(format!("IAudioClient::Initialize: {error}")))?;
-
-    let buffer_frames = unsafe { client.GetBufferSize() }
-        .map_err(|error| Error::Audio(format!("GetBufferSize: {error}")))?;
     let event = unsafe { CreateEventW(None, false, false, None) }
         .map_err(|error| Error::Audio(format!("CreateEventW: {error}")))?;
     let _event = EventHandle(event);
-    unsafe { client.SetEventHandle(event) }
-        .map_err(|error| Error::Audio(format!("SetEventHandle: {error}")))?;
 
-    let render: IAudioRenderClient = unsafe { client.GetService() }
-        .map_err(|error| Error::Audio(format!("IAudioRenderClient: {error}")))?;
-
-    stream_rate.store(format.rate, Ordering::Relaxed);
-
-    // Fill one buffer before Start so the first event does not underrun.
-    let padding = unsafe { client.GetCurrentPadding() }
-        .map_err(|error| Error::Audio(format!("GetCurrentPadding: {error}")))?;
-    let available = buffer_frames.saturating_sub(padding);
-    fill(
+    let mut stream = match open_from_engine(
+        &device,
+        &audio_mode,
+        &requested_rate,
+        &stream_rate,
+        &backend_note,
+        event,
+    ) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_failure(&backend_note, &error);
+            return Err(error);
+        }
+    };
+    if let Err(error) = start_stream(
         &mut processor,
-        &render,
-        available,
-        native_active.load(Ordering::Relaxed),
-    )?;
-
-    unsafe { client.Start() }
-        .map_err(|error| Error::Audio(format!("IAudioClient::Start: {error}")))?;
-    pcm_connected.store(true, Ordering::Release);
+        &stream,
+        &native_active,
+        &pcm_connected,
+        &stream_rate,
+    ) {
+        note_failure(&backend_note, &error);
+        return Err(error);
+    }
 
     let result = loop {
-        let wait = unsafe { WaitForSingleObject(event, 2_000) };
-
-        if wait == WAIT_TIMEOUT {
-            continue;
-        }
-        if wait != WAIT_OBJECT_0 {
+        let wait = unsafe { WaitForSingleObject(event, TIMER_MS) };
+        if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
             break Err(Error::Audio(format!(
                 "WaitForSingleObject returned {wait:?}"
             )));
         }
 
-        let padding = match unsafe { client.GetCurrentPadding() } {
+        let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
+        let desired = match StreamMode::from_audio_mode(mode) {
+            Ok(desired) => desired,
+            Err(error) => break Err(error),
+        };
+        let requested = requested_rate.load(Ordering::Relaxed).max(1);
+        let desired_rate = if desired == StreamMode::Shared {
+            SHARED_RATE
+        } else {
+            requested
+        };
+
+        if stream.desired_mode != desired || stream.desired_rate != desired_rate {
+            pcm_connected.store(false, Ordering::Release);
+            stream.stop();
+            match open_from_engine(
+                &device,
+                &audio_mode,
+                &requested_rate,
+                &stream_rate,
+                &backend_note,
+                event,
+            ) {
+                Ok(next) => stream = next,
+                Err(error) => break Err(error),
+            }
+            if let Err(error) = start_stream(
+                &mut processor,
+                &stream,
+                &native_active,
+                &pcm_connected,
+                &stream_rate,
+            ) {
+                break Err(error);
+            }
+            continue;
+        }
+
+        if wait == WAIT_TIMEOUT {
+            continue;
+        }
+
+        let padding = match unsafe { stream.client.GetCurrentPadding() } {
             Ok(padding) => padding,
             Err(error) => {
                 break Err(Error::Audio(format!("GetCurrentPadding: {error}")));
             }
         };
-        let available = buffer_frames.saturating_sub(padding);
+        let available = stream.buffer_frames.saturating_sub(padding);
         if available == 0 {
             continue;
         }
 
         if let Err(error) = fill(
             &mut processor,
-            &render,
+            &stream.render,
+            stream.format,
             available,
             native_active.load(Ordering::Relaxed),
         ) {
@@ -141,13 +203,232 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
     };
 
     pcm_connected.store(false, Ordering::Release);
-    let _ = unsafe { client.Stop() };
+    stream.stop();
+    if let Err(error) = &result {
+        note_failure(&backend_note, error);
+    }
     result
+}
+
+/// Puts a backend failure where `Player::state` merges it into the visible
+/// notice. The audio thread has no route to the player state itself.
+fn note_failure(slot: &Arc<Mutex<Option<String>>>, error: &Error) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = Some(format!("音频输出不可用：{error}"));
+    }
+}
+
+/// Opens the stream the engine currently asks for and reports why a fallback
+/// happened. A `follow` rejection rewrites `requested_rate` so the decoder
+/// resamples instead of waiting for a rate the endpoint never reaches.
+fn open_from_engine(
+    device: &IMMDevice,
+    audio_mode: &Arc<AtomicU8>,
+    requested_rate: &Arc<AtomicU32>,
+    stream_rate: &Arc<AtomicU32>,
+    backend_note: &Arc<Mutex<Option<String>>>,
+    event: HANDLE,
+) -> Result<Stream> {
+    let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
+    let desired = match StreamMode::from_audio_mode(mode) {
+        Ok(desired) => desired,
+        Err(error) => {
+            note_failure(backend_note, &error);
+            return Err(error);
+        }
+    };
+    let requested = requested_rate.load(Ordering::Relaxed).max(1);
+    let (stream, note) = match open_stream(device, desired, requested, event) {
+        Ok(opened) => opened,
+        Err(error) => {
+            note_failure(backend_note, &error);
+            return Err(error);
+        }
+    };
+
+    if note.is_some() {
+        requested_rate.store(SHARED_RATE, Ordering::Relaxed);
+        stream_rate.store(SHARED_RATE, Ordering::Relaxed);
+    }
+    if let Ok(mut slot) = backend_note.lock() {
+        *slot = note;
+    }
+
+    Ok(stream)
+}
+
+fn open_stream(
+    device: &IMMDevice,
+    mode: StreamMode,
+    rate: u32,
+    event: HANDLE,
+) -> Result<(Stream, Option<String>)> {
+    match mode {
+        StreamMode::Shared => Ok((open_client(device, shared_format(), event)?, None)),
+        StreamMode::Follow => match open_follow(device, rate, event) {
+            Ok(stream) => {
+                tracing::info!("WASAPI exclusive output at {rate} Hz");
+                Ok((stream, None))
+            }
+            Err(reason) => {
+                tracing::warn!("exclusive follow at {rate} Hz unavailable: {reason}");
+                let mut stream = open_client(device, shared_format(), event)?;
+                stream.desired_mode = StreamMode::Follow;
+                stream.desired_rate = SHARED_RATE;
+                Ok((
+                    stream,
+                    Some(format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz")),
+                ))
+            }
+        },
+    }
+}
+
+/// Probes every follow candidate in order and keeps the first one that both
+/// `IsFormatSupported` and `Initialize` accept.
+fn open_follow(
+    device: &IMMDevice,
+    rate: u32,
+    event: HANDLE,
+) -> std::result::Result<Stream, String> {
+    let mut reasons = Vec::new();
+
+    for format in follow_candidates(rate) {
+        let client: IAudioClient = match unsafe { device.Activate(CLSCTX_ALL, None) } {
+            Ok(client) => client,
+            Err(error) => return Err(format!("IAudioClient: {error}")),
+        };
+        let wave = wave_format(format);
+        let wave_ex = wave.Format;
+        let supported =
+            unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wave_ex, None) };
+        if !supported.is_ok() {
+            reasons.push(format!("{format:?}: 0x{:08x}", supported.0 as u32));
+            continue;
+        }
+
+        match initialize_exclusive(client, format, rate, event) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => reasons.push(format!("{format:?}: {error}")),
+        }
+    }
+
+    Err(reasons.join("; "))
+}
+
+fn initialize_exclusive(
+    client: IAudioClient,
+    format: PcmFormat,
+    rate: u32,
+    event: HANDLE,
+) -> Result<Stream> {
+    let mut default_period = 0i64;
+    unsafe { client.GetDevicePeriod(Some(&mut default_period), None) }
+        .map_err(|error| Error::Audio(format!("GetDevicePeriod: {error}")))?;
+
+    let wave = wave_format(format);
+    let wave_ex = wave.Format;
+    unsafe {
+        client.Initialize(
+            AUDCLNT_SHAREMODE_EXCLUSIVE,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            default_period.saturating_mul(4).max(1),
+            0,
+            &wave_ex,
+            None,
+        )
+    }
+    .map_err(|error| Error::Audio(format!("Initialize: {error}")))?;
+
+    let buffer_frames = unsafe { client.GetBufferSize() }
+        .map_err(|error| Error::Audio(format!("GetBufferSize: {error}")))?;
+    unsafe { client.SetEventHandle(event) }
+        .map_err(|error| Error::Audio(format!("SetEventHandle: {error}")))?;
+    let render: IAudioRenderClient = unsafe { client.GetService() }
+        .map_err(|error| Error::Audio(format!("IAudioRenderClient: {error}")))?;
+
+    Ok(Stream {
+        client,
+        render,
+        format,
+        buffer_frames,
+        desired_mode: StreamMode::Follow,
+        desired_rate: rate,
+    })
+}
+
+/// Opens a shared client. `fixed48` and the `follow` fallback share this path;
+/// the only difference is what the caller records as the desired mode.
+fn open_client(device: &IMMDevice, format: PcmFormat, event: HANDLE) -> Result<Stream> {
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
+        .map_err(|error| Error::Audio(format!("IAudioClient: {error}")))?;
+    let wave = wave_format(format);
+    let wave_ex = wave.Format;
+
+    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+    unsafe {
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            SHARED_BUFFER_HNS,
+            0,
+            &wave_ex,
+            None,
+        )
+    }
+    .map_err(|error| Error::Audio(format!("IAudioClient::Initialize: {error}")))?;
+
+    let buffer_frames = unsafe { client.GetBufferSize() }
+        .map_err(|error| Error::Audio(format!("GetBufferSize: {error}")))?;
+    unsafe { client.SetEventHandle(event) }
+        .map_err(|error| Error::Audio(format!("SetEventHandle: {error}")))?;
+    let render: IAudioRenderClient = unsafe { client.GetService() }
+        .map_err(|error| Error::Audio(format!("IAudioRenderClient: {error}")))?;
+
+    Ok(Stream {
+        client,
+        render,
+        format,
+        buffer_frames,
+        desired_mode: StreamMode::Shared,
+        desired_rate: format.rate,
+    })
+}
+
+fn start_stream(
+    processor: &mut Processor,
+    stream: &Stream,
+    native_active: &Arc<AtomicBool>,
+    pcm_connected: &Arc<AtomicBool>,
+    stream_rate: &Arc<AtomicU32>,
+) -> Result<()> {
+    stream_rate.store(stream.format.rate, Ordering::Relaxed);
+
+    // Fill one buffer before Start so the first event does not underrun.
+    let padding = unsafe { stream.client.GetCurrentPadding() }
+        .map_err(|error| Error::Audio(format!("GetCurrentPadding: {error}")))?;
+    let available = stream.buffer_frames.saturating_sub(padding);
+    fill(
+        processor,
+        &stream.render,
+        stream.format,
+        available,
+        native_active.load(Ordering::Relaxed),
+    )?;
+
+    unsafe { stream.client.Start() }
+        .map_err(|error| Error::Audio(format!("IAudioClient::Start: {error}")))?;
+    pcm_connected.store(true, Ordering::Release);
+    Ok(())
 }
 
 fn fill(
     processor: &mut Processor,
     render: &IAudioRenderClient,
+    format: PcmFormat,
     frames: u32,
     native: bool,
 ) -> Result<()> {
@@ -158,18 +439,16 @@ fn fill(
     let data = unsafe { render.GetBuffer(frames) }
         .map_err(|error| Error::Audio(format!("IAudioRenderClient::GetBuffer: {error}")))?;
 
-    // The client was initialized as f32 stereo, so WASAPI hands back a
-    // sample-aligned buffer of `frames * 2` floats.
-    let samples = frames as usize * 2;
-    let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), samples) };
+    let stride = format.block_align() as usize;
+    let bytes = unsafe { std::slice::from_raw_parts_mut(data, frames as usize * stride) };
 
     if native {
-        out.fill(0.0);
+        bytes.fill(0);
         processor.native_silence();
     } else {
         processor.process(frames as usize, |frame, left, right| {
-            out[frame * 2] = left;
-            out[frame * 2 + 1] = right;
+            let offset = frame * stride;
+            write_stereo_frame(format, &mut bytes[offset..offset + stride], left, right);
         });
     }
 

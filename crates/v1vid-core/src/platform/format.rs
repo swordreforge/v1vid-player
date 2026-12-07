@@ -92,6 +92,24 @@ pub const fn shared_format() -> PcmFormat {
     PcmFormat::new(SHARED_RATE, 2, SampleEncoding::F32)
 }
 
+/// Exclusive-mode candidates for `follow`.
+///
+/// The DSP chain already produced f32, so float is the lossless choice and
+/// comes first. Integer containers are only there because some drivers reject
+/// float in exclusive mode; the quantiser is then the only conversion.
+pub fn follow_candidates(rate: u32) -> Vec<PcmFormat> {
+    [
+        SampleEncoding::F32,
+        SampleEncoding::I24In32,
+        SampleEncoding::I24Packed,
+        SampleEncoding::I32,
+        SampleEncoding::I16,
+    ]
+    .into_iter()
+    .map(|encoding| PcmFormat::new(rate, 2, encoding))
+    .collect()
+}
+
 /// Exclusive-mode candidates, most faithful to the source first.
 ///
 /// A source wider than 24 bits only has the 32-bit integer form; trying to
@@ -139,6 +157,54 @@ pub fn dop_candidates(dsd_rate: u32) -> Option<Vec<PcmFormat>> {
         PcmFormat::new(rate, 2, SampleEncoding::I24In32),
         PcmFormat::new(rate, 2, SampleEncoding::I24Packed),
     ])
+}
+
+/// Clamps one f32 sample to [-1, 1] and scales it to `bits` signed integer
+/// range. Rust's float-to-integer cast saturates, so full scale on the
+/// positive end lands on the largest representable integer.
+fn quantize(sample: f32, bits: u32) -> i32 {
+    let sample = if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let scale = (1i64 << (bits - 1)) as f32;
+    let max = ((1i64 << (bits - 1)) - 1) as f32;
+    (sample * scale).round().clamp(-scale, max) as i32
+}
+
+/// Writes one interleaved stereo frame into `out`.
+///
+/// `out` must be at least [`PcmFormat::block_align`] bytes long. Integer
+/// samples are left-aligned in their container, as `WAVEFORMATEXTENSIBLE`
+/// requires: a 24-in-32 sample keeps its low byte zero.
+pub fn write_stereo_frame(format: PcmFormat, out: &mut [u8], left: f32, right: f32) {
+    debug_assert!(out.len() >= format.block_align() as usize);
+
+    match format.encoding {
+        SampleEncoding::F32 => {
+            out[0..4].copy_from_slice(&left.to_le_bytes());
+            out[4..8].copy_from_slice(&right.to_le_bytes());
+        }
+        SampleEncoding::I16 => {
+            out[0..2].copy_from_slice(&(quantize(left, 16) as i16).to_le_bytes());
+            out[2..4].copy_from_slice(&(quantize(right, 16) as i16).to_le_bytes());
+        }
+        SampleEncoding::I24Packed => {
+            out[0..3].copy_from_slice(&(quantize(left, 24) as u32).to_le_bytes()[0..3]);
+            out[3..6].copy_from_slice(&(quantize(right, 24) as u32).to_le_bytes()[0..3]);
+        }
+        SampleEncoding::I24In32 => {
+            let left = (quantize(left, 24) as u32) << 8;
+            let right = (quantize(right, 24) as u32) << 8;
+            out[0..4].copy_from_slice(&left.to_le_bytes());
+            out[4..8].copy_from_slice(&right.to_le_bytes());
+        }
+        SampleEncoding::I32 => {
+            out[0..4].copy_from_slice(&quantize(left, 32).to_le_bytes());
+            out[4..8].copy_from_slice(&quantize(right, 32).to_le_bytes());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -221,5 +287,64 @@ mod tests {
         assert_eq!(candidates[0].rate, 176_400);
         assert_eq!(candidates.len(), 2);
         assert_ne!(candidates[0].encoding, candidates[1].encoding);
+    }
+
+    #[test]
+    fn follow_prefers_float_and_keeps_the_rate() {
+        let candidates = follow_candidates(96_000);
+        assert_eq!(candidates[0].encoding, SampleEncoding::F32);
+        assert!(candidates.iter().all(|format| format.rate == 96_000));
+        assert_eq!(candidates.len(), 5);
+    }
+
+    #[test]
+    fn f32_frames_are_little_endian() {
+        let mut out = [0u8; 8];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::F32);
+        write_stereo_frame(format, &mut out, 0.5, -0.5);
+        assert_eq!(out, [0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0xbf]);
+    }
+
+    #[test]
+    fn i16_frames_saturate_to_the_integer_range() {
+        let mut out = [0u8; 4];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::I16);
+        write_stereo_frame(format, &mut out, 1.0, -1.0);
+        assert_eq!(out, [0xff, 0x7f, 0x00, 0x80]);
+
+        write_stereo_frame(format, &mut out, 0.5, 0.0);
+        assert_eq!(out, [0x00, 0x40, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn packed_24_frames_use_three_bytes() {
+        let mut out = [0u8; 6];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::I24Packed);
+        write_stereo_frame(format, &mut out, 1.0, -1.0);
+        assert_eq!(out, [0xff, 0xff, 0x7f, 0x00, 0x00, 0x80]);
+    }
+
+    #[test]
+    fn twenty_four_in_32_is_left_aligned() {
+        let mut out = [0u8; 8];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::I24In32);
+        write_stereo_frame(format, &mut out, 0.5, -1.0);
+        assert_eq!(out, [0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x80]);
+    }
+
+    #[test]
+    fn i32_full_scale_uses_the_largest_integer() {
+        let mut out = [0u8; 8];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::I32);
+        write_stereo_frame(format, &mut out, 1.0, -1.0);
+        assert_eq!(out, [0xff, 0xff, 0xff, 0x7f, 0x00, 0x00, 0x00, 0x80]);
+    }
+
+    #[test]
+    fn non_finite_samples_become_silence() {
+        let mut out = [0u8; 4];
+        let format = PcmFormat::new(48_000, 2, SampleEncoding::I16);
+        write_stereo_frame(format, &mut out, f32::NAN, f32::INFINITY);
+        assert_eq!(out, [0x00, 0x00, 0x00, 0x00]);
     }
 }

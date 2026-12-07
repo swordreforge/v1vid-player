@@ -78,9 +78,10 @@ picker lists installed families through fontconfig (`fc-list`).
 
 Prebuilt Linux artifacts cover x86_64/aarch64 on glibc and Alpine musl; a
 riscv64 glibc artifact is a manual QEMU spike. Windows builds type-check for
-`x86_64-pc-windows-msvc`, and the shared-mode fixed48 output is implemented in
-`player/output/windows.rs`; `follow`/`bitperfect`, DSD and packaging are still
-pending, and it has not been tested on Windows hardware here. See
+`x86_64-pc-windows-msvc`, and `player/output/windows.rs` implements shared
+fixed48 plus exclusive follow (with a shared fallback when the endpoint
+rejects the track rate); `bitperfect`, DSD and packaging are still pending, and
+it has not been tested on Windows hardware here. See
 `docs/cross-platform.md` for the build matrix, runtime dependencies and the
 local musl commands.
 

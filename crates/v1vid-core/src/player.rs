@@ -92,6 +92,8 @@ pub struct Player {
     output_epoch: Arc<AtomicU64>,
     output_watch: Arc<Mutex<OutputWatch>>,
     monitor_shutdown: Arc<AtomicBool>,
+    /// Backend fallback reason, currently WASAPI exclusive -> shared.
+    backend_note: Arc<Mutex<Option<String>>>,
 }
 
 impl Player {
@@ -131,6 +133,7 @@ impl Player {
         let clock_forced = Arc::new(AtomicBool::new(false));
         let requested_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let stream_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
+        let backend_note = Arc::new(Mutex::new(None));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
@@ -206,6 +209,7 @@ impl Player {
         let audio_mode = audio_mode.clone();
         let audio_requested_rate = requested_rate.clone();
         let audio_stream_rate = stream_rate.clone();
+        let audio_backend_note = backend_note.clone();
         let stored_audio_mode = audio_mode.clone();
 
         std::thread::Builder::new()
@@ -229,6 +233,7 @@ impl Player {
                         requested_rate: audio_requested_rate,
                         stream_rate: audio_stream_rate,
                         output_epoch: audio_output_epoch,
+                        backend_note: audio_backend_note,
                     },
                 ) {
                     tracing::error!("audio output stopped: {error}");
@@ -268,6 +273,7 @@ impl Player {
             output_epoch,
             output_watch,
             monitor_shutdown,
+            backend_note,
         })
     }
 
@@ -396,6 +402,14 @@ impl Player {
         } else {
             f32::from_bits(self.volume.load(Ordering::Relaxed))
         };
+        // A backend fallback (for example WASAPI exclusive -> shared) is a
+        // status note, not an output loss: playback keeps running.
+        if state.output_notice.is_none()
+            && let Ok(note) = self.backend_note.lock()
+            && let Some(note) = note.as_deref()
+        {
+            state.output_notice = Some(note.to_string());
+        }
         state
     }
 

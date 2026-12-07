@@ -91,7 +91,7 @@ pub fn read_status() -> Result<DacStatus> {
     #[cfg(windows)]
     {
         status.error = Some("USB 控制传输尚未在 Windows 上实现".into());
-        return Ok(status);
+        Ok(status)
     }
 
     #[cfg(not(windows))]

@@ -1,11 +1,12 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P3a done, not hardware-tested**.
-The block processor is in `output/process.rs`; endpoint enumeration,
-properties and format negotiation are in `platform/windows/audio.rs` plus the
-pure `platform/format.rs`; `player/output/windows.rs` opens a shared-mode
-client at 48 kHz f32 and renders through the existing processor. `follow` and
-`bitperfect` return an explicit error until exclusive mode lands.
+Design for the Windows audio path. Status: **P3b code done, not
+hardware-tested**. The block processor is in `output/process.rs`; endpoint
+enumeration, properties and format negotiation are in
+`platform/windows/audio.rs` plus the pure `platform/format.rs`;
+`player/output/windows.rs` opens a shared client at 48 kHz f32 for `fixed48`
+and probes exclusive formats at the track rate for `follow`, with a visible
+shared fallback. `bitperfect` still returns an explicit error until P3c.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -49,7 +50,7 @@ The backend needs four capabilities:
 | v1vid mode | WASAPI |
 |---|---|
 | `fixed48` | shared mode, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` + `SRC_DEFAULT_QUALITY`, 48 kHz f32 input |
-| `follow` | exclusive mode at the track rate and native PCM format; shared fallback if `IsFormatSupported` rejects it |
+| `follow` | exclusive mode at the track rate, f32 first and integer fallbacks; shared 48 kHz fallback with a status note if every candidate is rejected |
 | `bitperfect` | exclusive mode, no software volume/EQ/loudness/crossfeed/ReplayGain; volume goes to `IAudioEndpointVolume` |
 | DSD | DoP over exclusive PCM, 176.4 or 352.8 kHz, 24-bit; WASAPI has no raw DSD endpoint |
 
@@ -66,7 +67,16 @@ Exclusive mode constructs a `WAVEFORMATEXTENSIBLE`:
 
 24-bit has two common layouts: packed 3-byte frames, and 24 valid bits in a
 32-bit container (`wValidBitsPerSample = 24`). Some drivers accept only one;
-the opening code must try both before falling back.
+the opening code must try both before falling back. The valid bits are
+left-aligned in the container, so a 24-in-32 sample keeps its low byte clear.
+
+`follow` starts at f32 because the DSP chain already produces f32: that is the
+only conversion-free choice. If the endpoint refuses float, the candidates
+fall back to 24-in-32, packed 24, 32-bit and 16-bit PCM, quantised by
+`format.rs::write_stereo_frame`. The first format that both
+`IsFormatSupported(EXCLUSIVE)` and `Initialize` accept wins. The integer
+fallback rounds to nearest without dither; it is a compatibility path, not a
+bit-perfect one.
 
 ## Thread and data flow
 
@@ -180,8 +190,19 @@ Exclusive mode:
   `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`, fall back to shared `fixed48` and
   surface the reason in the player state.
 
-A rate change is not gapless: `Stop` -> `Reset` -> `Initialize` with the new
-format -> `Start`. This matches the existing PipeWire rate-change behaviour.
+A rate change is not gapless: `Stop`, drop the initialized client, activate a
+fresh `IAudioClient` from the same `IMMDevice`, `Initialize` with the new
+format, refill one buffer, then `Start`. WASAPI rejects a second `Initialize`
+on the same client (`AUDCLNT_E_ALREADY_INITIALIZED`), so the client must be
+re-created rather than reused. This matches the existing PipeWire rate-change
+behaviour.
+
+If the exclusive candidates are all rejected, the backend opens shared 48 kHz
+again, writes `requested_rate = 48 kHz` so the decoder resamples to what the
+stream actually runs at, and exposes a short note in `output_notice`
+("设备不支持独占 N Hz，已回退到共享 48 kHz"). The note is a status line, not
+an output loss: playback keeps running. The full per-format HRESULT list is
+logged at `warn`.
 
 ## Device identity and policy
 
@@ -262,7 +283,8 @@ GitHub's `windows-latest` has no audio endpoint, so WASAPI integration tests
 cannot run in hosted CI.
 
 - CI: `cargo check --workspace --all-targets` for MSVC, plus pure unit tests
-  for format selection, DoP packing and property mapping;
+  for format selection, DoP packing, property mapping and `write_stereo_frame`
+  byte layout;
 - `NullBackend`: exercises the processor, ring, flush and level logic without
   a device;
 - real hardware: a Windows machine with a DAC, checking shared, exclusive,
@@ -276,7 +298,7 @@ cannot run in hosted CI.
 | **P2a** | extract `output/process.rs`; Linux uses it | **done**: Linux tests unchanged, processor unit tests added |
 | **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | **done**: endpoint IDs/names mapped, format candidates and DoP rates unit-tested on Linux, Windows `cargo check` green |
 | **P3a** | shared `fixed48`, event-driven render loop | **code done**: shared client, event loop, ring prefill; `follow`/`bitperfect` rejected; hardware check still pending |
-| **P3b** | exclusive `follow`, format probe and fallback | rate changes work; fallback is visible |
+| **P3b** | exclusive `follow`, format probe and fallback | **code done**: exclusive candidates, client re-creation on rate change, shared fallback with a status note; hardware check still pending |
 | **P3c** | `bitperfect` + `IAudioEndpointVolume` | software DSP bypassed; volume reaches the DAC |
 | **P3d** | DoP | opt-in DSD over 24-bit PCM, PCM fallback |
 | **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | hotplug and claim policy match Linux |

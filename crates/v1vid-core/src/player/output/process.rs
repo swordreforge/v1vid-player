@@ -5,6 +5,7 @@
 //! Keeping it here means a backend only owns its stream and its byte layout.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::crossfeed::Crossfeed;
@@ -30,6 +31,9 @@ pub(crate) struct AudioControl {
     pub(crate) requested_rate: Arc<AtomicU32>,
     pub(crate) stream_rate: Arc<AtomicU32>,
     pub(crate) output_epoch: Arc<AtomicU64>,
+    /// Backend-specific fallback reason shown next to the player status.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) backend_note: Arc<Mutex<Option<String>>>,
 }
 
 /// DSP state for one stream.
@@ -221,6 +225,7 @@ mod tests {
             requested_rate: Arc::new(AtomicU32::new(48_000)),
             stream_rate: Arc::new(AtomicU32::new(48_000)),
             output_epoch: Arc::new(AtomicU64::new(0)),
+            backend_note: Arc::new(Mutex::new(None)),
         }
     }
 
