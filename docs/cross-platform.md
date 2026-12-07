@@ -22,7 +22,8 @@ parts are the audio backend and the device policy, not the UI toolkit.
 
 ## Linux build matrix
 
-`.github/workflows/linux.yml` produces four artifacts:
+`.github/workflows/release.yml` produces four artifacts on a `v*` tag or a
+manual run:
 
 | Target | Runner | libc | Output |
 |---|---|---|---|
@@ -34,6 +35,12 @@ parts are the audio backend and the device policy, not the UI toolkit.
 The gnu jobs build on the host. The musl jobs build inside `alpine:3.24`
 (`.github/alpine-musl.Dockerfile`) and produce a dynamically linked musl
 binary, not a fully static one.
+
+`ci.yml` is the fast loop: on a push to `main` or a pull request that touches
+code, it runs format, clippy, tests and the riscv64 check, and uploads nothing.
+`release.yml` is the slow loop: tags and manual runs only, artifacts kept for
+7 days. A docs-only pull request runs neither; do not make these jobs required
+checks for docs-only changes unless a no-op workflow is added.
 
 ### Why native runners instead of `cross`
 
@@ -124,7 +131,7 @@ GitHub has no hosted riscv64 runner. Four paths:
 | QEMU user mode in CI | 1.5–5 h cold | no (no GPU, no sound server) | free, slow |
 | self-hosted board | native | yes, including audio and GPU | hardware |
 
-`linux.yml`'s `check-riscv64` job is the per-push gate. It is a `cargo check`:
+`ci.yml`'s `check-riscv64` job is the per-push gate. It is a `cargo check`:
 the C dependencies compile for riscv64 with the cross gcc, but bindgen is
 pointed at the host target so it can read the host headers. LP64 layouts match,
 and the check catches cfg and pointer-width mistakes in the Rust code. It does
