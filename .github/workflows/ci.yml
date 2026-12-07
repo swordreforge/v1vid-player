@@ -67,8 +67,13 @@ jobs:
             pkg-config clang libclang-dev \
             libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
             libwayland-dev libxkbcommon-dev \
-            fontconfig fonts-dejavu-core
+            fontconfig fonts-dejavu-core \
+            mesa-vulkan-drivers vulkan-tools
+      - name: Vulkan adapter
+        run: vulkaninfo --summary
       - run: cargo test --workspace
+        env:
+          WGPU_BACKEND: vulkan
 
   # Compile gate for the first non-Linux backend. The Linux-only crates are
   # target-gated and the output/IPC/tray/lyrics paths have stubs, so this
