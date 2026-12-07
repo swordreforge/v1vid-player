@@ -1,0 +1,47 @@
+name: riscv64-spike
+
+# Manual only. There is no GitHub-hosted riscv64 runner, so this builds the
+# native riscv64 toolchain under QEMU user emulation. A cold run is measured
+# in hours and cannot test audio or a GPU; it is a compile gate, not a
+# release build. Do not add `push` to this trigger.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: riscv64-spike
+  cancel-in-progress: true
+
+jobs:
+  build-glibc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+      - name: Build in Ubuntu 22.04 riscv64
+        run: |
+          docker build --platform linux/riscv64 \
+            -f .github/riscv64-glibc.Dockerfile -t v1vid-riscv64 .github
+          docker run --rm --platform linux/riscv64 \
+            -v "$PWD:/src" -w /src \
+            -e CARGO_TARGET_DIR=/src/target/riscv64 \
+            v1vid-riscv64 \
+            sh -c 'cargo build --release --locked'
+          sudo chown -R "$(id -u):$(id -g)" target/riscv64
+      - name: Inspect
+        run: |
+          file target/riscv64/release/v1vid
+          readelf -d target/riscv64/release/v1vid | grep -E 'NEEDED' || true
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/riscv64/release/v1vid dist/
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
+          tar -czf v1vid-riscv64gc-unknown-linux-gnu.tar.gz -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1vid-riscv64gc-unknown-linux-gnu
+          path: v1vid-riscv64gc-unknown-linux-gnu.tar.gz

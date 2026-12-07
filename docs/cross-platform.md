@@ -7,8 +7,10 @@ parts are the audio backend and the device policy, not the UI toolkit.
 
 ## Decisions (2026-12-07)
 
-1. **Linux first.** Ship `x86_64`/`aarch64` for glibc and musl before starting
-   a Windows or macOS backend. The build matrix below is the current work.
+1. **Linux first.** Ship `x86_64`, `aarch64` and `riscv64` for Linux before
+   starting a Windows or macOS backend. gnu and musl are in the main matrix;
+   riscv64 has a manual compile spike until a runner exists. The build matrix
+   below is the current work.
 2. **`bitperfect` and DSD are required on every platform we ship.** They are
    part of the product, not Linux extras, so the audio backend must expose them
    as capabilities instead of hiding them behind `cfg(target_os = "linux")`.
@@ -91,6 +93,78 @@ still says `rust-version = "1.88"`, which is the compiler floor of the code
 itself, so CI uses nightly on gnu and Alpine 3.24's Rust 1.96 on musl. The
 release profile uses `panic = "abort"`, which stable accepts; the older
 `panic-immediate-abort` nightly note in `README.md` is stale.
+
+## RISC-V
+
+RISC-V needs no API port. It runs the same Linux + Wayland + PipeWire + ALSA
+stack as aarch64, so the source tree is the easy part. The constraints are
+build capacity, glibc compatibility and the GPU.
+
+Targets:
+
+| Triple | libc | Boards / distros |
+|---|---|---|
+| `riscv64gc-unknown-linux-gnu` | glibc 2.29 floor (artifact built on 22.04 uses 2.35) | Debian/Ubuntu ports, openEuler, Fedora, Deepin |
+| `riscv64gc-unknown-linux-musl` | musl 1.2.5 | Alpine riscv64 |
+| `riscv64a23-unknown-linux-gnu` | glibc 2.39 | RVA23 boards only; not a default |
+
+Both `gc` triples are Tier 2 with host tools, so rustup can install a native
+riscv64 compiler and cargo. Build `gc` (RV64IMAFDC): JH7110 and TH1520 have no
+V extension, and the K1/P550 vector support is not uniform. A `+v` build or
+runtime dispatch is a separate performance decision.
+
+### Build capacity
+
+GitHub has no hosted riscv64 runner. Three paths:
+
+| Path | Wall clock | Runs the app | Cost |
+|---|---|---|---|
+| QEMU user mode in CI | 1.5–5 h cold | no (no GPU, no sound server) | free, slow |
+| cross/zig + riscv64 sysroot | 10–20 min | only a qemu smoke test | sysroot upkeep |
+| self-hosted board | native | yes, including audio and GPU | hardware |
+
+`.github/workflows/riscv64.yml` is the manual QEMU spike: Ubuntu 22.04 riscv64
+with a native rustup toolchain, produce one glibc artifact, `continue-on-error`
+and `workflow_dispatch` only. Do not move it onto `push`; a cold run is hours.
+
+For release artifacts, use a board or a maintained cross sysroot. Emulated
+builds validate that the dependency graph compiles; they say nothing about
+runtime.
+
+### Runtime gates
+
+1. **Vulkan.** wgpu needs an adapter. Mesa lavapipe (software) works and is
+   slow; Imagination BXE has no usable Vulkan; AMD cards over PCIe work.
+   Validate the adapter before claiming support, and consider lowering
+   `shader_scale` or disabling shader scenes when the adapter is lavapipe.
+2. **PipeWire/ALSA.** Packages exist for Debian/Ubuntu ports and Alpine;
+   `pactl` and the `pw-*` tools are the same scripts Linux x86_64 uses.
+3. **DSD and bitperfect.** These depend on the DAC and PipeWire endpoint, not
+   the ISA. Native DSD works if PipeWire exposes a DSD sink; otherwise DoP
+   works exactly as it will on Windows/macOS.
+4. **No FTZ/DAZ.** The x86 helper is a no-op on RISC-V. Cheap cores can show
+   slow subnormal filter tails; profile the audio callback before adding a
+   denormal guard to the DSP.
+5. **CPU affinity.** `/sys/devices/system/cpu/isolated` and
+   `sched_setaffinity` exist on Linux riscv64, so `player/cpu.rs` needs no
+   change (unlike Windows).
+6. **TLS.** `ring` has no riscv64 perlasm and builds from its generic C; online
+   lyrics work, just slower.
+
+### Acceptance for claiming support
+
+A compile artifact is not support. The gate is a real board:
+
+- UI opens with a Vulkan adapter (hardware or lavapipe) and the cover wall is
+  usable;
+- `fixed48`, `follow` and `bitperfect` play;
+- DSD via native PipeWire or DoP;
+- USB DAC hotplug and the claim policy work;
+- one hour of playback without xruns.
+
+LoongArch64 (`loongarch64-unknown-linux-gnu`, also Tier 2 with host tools) is
+the fourth domestic option. It follows the same plan and has the same runner
+problem, so it is not tracked separately yet.
 
 ## Port phases
 
