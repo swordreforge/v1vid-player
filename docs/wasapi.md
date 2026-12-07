@@ -1,11 +1,11 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P2a/P2b done, WASAPI not
-implemented**. The block processor is in `output/process.rs`; endpoint
-enumeration, properties and format negotiation are in
-`platform/windows/audio.rs` plus the pure `platform/format.rs`. The workspace
-type-checks for `x86_64-pc-windows-msvc`; `player/output/windows.rs` does not
-exist yet, and the non-Linux output is still a stub.
+Design for the Windows audio path. Status: **P3a done, not hardware-tested**.
+The block processor is in `output/process.rs`; endpoint enumeration,
+properties and format negotiation are in `platform/windows/audio.rs` plus the
+pure `platform/format.rs`; `player/output/windows.rs` opens a shared-mode
+client at 48 kHz f32 and renders through the existing processor. `follow` and
+`bitperfect` return an explicit error until exclusive mode lands.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -275,7 +275,7 @@ cannot run in hosted CI.
 |---|---|---|
 | **P2a** | extract `output/process.rs`; Linux uses it | **done**: Linux tests unchanged, processor unit tests added |
 | **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | **done**: endpoint IDs/names mapped, format candidates and DoP rates unit-tested on Linux, Windows `cargo check` green |
-| **P3a** | shared `fixed48`, event-driven render loop | audio plays on real hardware |
+| **P3a** | shared `fixed48`, event-driven render loop | **code done**: shared client, event loop, ring prefill; `follow`/`bitperfect` rejected; hardware check still pending |
 | **P3b** | exclusive `follow`, format probe and fallback | rate changes work; fallback is visible |
 | **P3c** | `bitperfect` + `IAudioEndpointVolume` | software DSP bypassed; volume reaches the DAC |
 | **P3d** | DoP | opt-in DSD over 24-bit PCM, PCM fallback |

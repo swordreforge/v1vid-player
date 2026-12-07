@@ -18,6 +18,13 @@ pub enum SampleEncoding {
     I32,
 }
 
+/// GUID family the extensible format declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubFormat {
+    Pcm,
+    IeeeFloat,
+}
+
 /// A PCM stream format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcmFormat {
@@ -65,6 +72,15 @@ impl PcmFormat {
 
     pub const fn avg_bytes_per_sec(self) -> u32 {
         self.rate * self.block_align() as u32
+    }
+
+    /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` for f32, PCM otherwise. Mixing the
+    /// two would make the endpoint reject the shared-mode format.
+    pub const fn sub_format(self) -> SubFormat {
+        match self.encoding {
+            SampleEncoding::F32 => SubFormat::IeeeFloat,
+            _ => SubFormat::Pcm,
+        }
     }
 }
 
@@ -146,6 +162,15 @@ mod tests {
         assert_eq!(format.valid_bits(), 24);
         assert_eq!(format.block_align(), 8);
         assert_eq!(format.avg_bytes_per_sec(), 384_000);
+    }
+
+    #[test]
+    fn only_f32_uses_the_float_subtype() {
+        assert_eq!(shared_format().sub_format(), SubFormat::IeeeFloat);
+        assert_eq!(
+            PcmFormat::new(48_000, 2, SampleEncoding::I24In32).sub_format(),
+            SubFormat::Pcm
+        );
     }
 
     #[test]

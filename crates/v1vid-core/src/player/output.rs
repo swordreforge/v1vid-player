@@ -15,9 +15,16 @@ mod imp;
 #[cfg(target_os = "linux")]
 pub(super) use imp::run_audio;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[path = "output/windows.rs"]
+mod imp;
+
+#[cfg(windows)]
+pub(super) use imp::run_audio;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "output/stub.rs"]
 mod imp;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) use imp::run_audio;

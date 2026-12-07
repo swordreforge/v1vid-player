@@ -11,6 +11,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE,
 };
+use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -18,7 +19,7 @@ use windows::Win32::System::Com::{
 };
 
 use crate::error::{Error, Result};
-use crate::platform::format::PcmFormat;
+use crate::platform::format::{PcmFormat, SubFormat};
 
 /// One active render endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +80,7 @@ impl Drop for ComApartment {
     }
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
         .map_err(|error| Error::Audio(format!("IMMDeviceEnumerator: {error}")))
 }
@@ -124,6 +125,11 @@ fn device_info(device: &IMMDevice) -> Result<DeviceInfo> {
         interface,
         is_default: false,
     })
+}
+
+pub(crate) fn default_device(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice> {
+    unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }
+        .map_err(|error| Error::Audio(format!("GetDefaultAudioEndpoint: {error}")))
 }
 
 fn default_endpoint_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
@@ -196,6 +202,9 @@ pub fn wave_format(format: PcmFormat) -> WAVEFORMATEXTENSIBLE {
             wValidBitsPerSample: format.valid_bits(),
         },
         dwChannelMask: SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
-        SubFormat: KSDATAFORMAT_SUBTYPE_PCM,
+        SubFormat: match format.sub_format() {
+            SubFormat::IeeeFloat => KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+            SubFormat::Pcm => KSDATAFORMAT_SUBTYPE_PCM,
+        },
     }
 }

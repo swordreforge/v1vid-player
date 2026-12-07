@@ -77,10 +77,12 @@ also use the PipeWire CLI tools (`pactl`, `pw-dump`, `pw-cli`, `pw-link`); the f
 picker lists installed families through fontconfig (`fc-list`).
 
 Prebuilt Linux artifacts cover x86_64/aarch64 on glibc and Alpine musl; a
-riscv64 glibc artifact is a manual QEMU spike. Windows is a compile-only
-target for now: the workspace type-checks for `x86_64-pc-windows-msvc`, but
-playback awaits the WASAPI backend. See `docs/cross-platform.md` for the build
-matrix, runtime dependencies and the local musl commands.
+riscv64 glibc artifact is a manual QEMU spike. Windows builds type-check for
+`x86_64-pc-windows-msvc`, and the shared-mode fixed48 output is implemented in
+`player/output/windows.rs`; `follow`/`bitperfect`, DSD and packaging are still
+pending, and it has not been tested on Windows hardware here. See
+`docs/cross-platform.md` for the build matrix, runtime dependencies and the
+local musl commands.
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`
