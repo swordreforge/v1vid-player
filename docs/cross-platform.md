@@ -190,7 +190,7 @@ it in, not a promise.
 | **P0** | Linux gnu/musl matrix (this page) | four artifacts on every push |
 | **P1** | Platform seams: paths, IPC transport, tray, process supervision | Linux tests unchanged; Windows `cargo check --all-targets` green; `ctl` transport swapped behind a trait |
 | **P2** | `AudioBackend` trait + capability model + DoP encoder | `NullBackend` renders deterministic blocks; DoP marker test |
-| **P3** | Windows: WASAPI shared + exclusive, endpoint volume, device notifications | `fixed48`, `follow`, `bitperfect`, DSD-over-DoP |
+| **P3** | Windows: WASAPI shared + exclusive, endpoint volume, device notifications; design in `docs/wasapi.md` | `fixed48`, `follow`, `bitperfect`, DSD-over-DoP |
 | **P4** | macOS: CoreAudio, hog mode, device volume | same four modes |
 | **P5** | Packaging, signing, per-platform notices | installable artifacts |
 

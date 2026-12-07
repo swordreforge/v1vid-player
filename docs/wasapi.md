@@ -1,0 +1,289 @@
+# WASAPI backend
+
+Design for the Windows audio path. Status: **not implemented**. The workspace
+already type-checks for `x86_64-pc-windows-msvc`; `player/output/windows.rs`
+does not exist yet and the non-Linux output is a stub.
+
+The goal is to keep the existing player state machine and DSP chain and replace
+only the three platform pieces: opening a stream, filling its buffer, and
+watching the device. Queueing, gapless mixing, the ring, EQ, loudness
+compensation, crossfeed and ReplayGain stay where they are.
+
+## Object graph
+
+WASAPI is a COM interface chain, not an audio graph:
+
+```text
+IMMDeviceEnumerator
+  |- EnumAudioEndpoints(eRender) -> IMMDevice
+  |    |- OpenPropertyStore -> IPropertyStore
+  |    |- Activate -> IAudioEndpointVolume
+  |- GetDefaultAudioEndpoint(eRender, eMultimedia) -> IMMDevice
+  |- RegisterEndpointNotificationCallback -> IMMNotificationClient
+
+IMMDevice -> Activate(IID_IAudioClient) -> IAudioClient
+  |- GetMixFormat / IsFormatSupported
+  |- Initialize(share_mode, flags, format, buffer, period)
+  |- SetEventHandle(event)
+  |- GetService(IID_IAudioRenderClient)
+  |- Start / Stop / Reset
+
+IAudioRenderClient
+  |- GetBuffer(frames) -> *mut u8
+  |- ReleaseBuffer(frames, flags)
+```
+
+The backend needs four capabilities:
+
+1. enumerate render endpoints, read the default, report changes;
+2. open a stream from a `StreamSpec`;
+3. run one render thread that fills `IAudioRenderClient` from the ring;
+4. report device loss so the existing policy pauses playback and shows a
+   notice.
+
+## Mode mapping
+
+| v1vid mode | WASAPI |
+|---|---|
+| `fixed48` | shared mode, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` + `SRC_DEFAULT_QUALITY`, 48 kHz f32 input |
+| `follow` | exclusive mode at the track rate and native PCM format; shared fallback if `IsFormatSupported` rejects it |
+| `bitperfect` | exclusive mode, no software volume/EQ/loudness/crossfeed/ReplayGain; volume goes to `IAudioEndpointVolume` |
+| DSD | DoP over exclusive PCM, 176.4 or 352.8 kHz, 24-bit; WASAPI has no raw DSD endpoint |
+
+Shared mode must not assume the mix format. `GetMixFormat` can return 44.1 kHz
+or 16-bit; `fixed48` asks the engine to convert from our 48 kHz f32 stream
+instead of resampling in two places.
+
+Exclusive mode constructs a `WAVEFORMATEXTENSIBLE`:
+
+- `wFormatTag = WAVE_FORMAT_EXTENSIBLE`;
+- `SubFormat = KSDATAFORMAT_SUBTYPE_PCM`;
+- stereo `dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT`;
+- 16/24/32-bit according to the source.
+
+24-bit has two common layouts: packed 3-byte frames, and 24 valid bits in a
+32-bit container (`wValidBitsPerSample = 24`). Some drivers accept only one;
+the opening code must try both before falling back.
+
+## Thread and data flow
+
+```text
+decoder thread -- rtrb ring --> WASAPI render thread
+                                   |- WaitForSingleObject(event)
+                                   |- GetCurrentPadding
+                                   |- GetBuffer(available)
+                                   |- process block (EQ, loudness, ...)
+                                   |- ReleaseBuffer
+
+UI / engine -- AudioControl atomics --> render thread
+```
+
+The render thread owns every COM interface it creates. It calls
+`CoInitializeEx(COINIT_MULTITHREADED)` first (tolerating
+`RPC_E_CHANGED_MODE`), enters MMCSS with `AvSetMmThreadCharacteristicsW`
+(`"Pro Audio"`), and reverts on exit. `IAudioClient`, `IAudioRenderClient` and
+`IMMDevice` are not sent to another thread.
+
+Startup:
+
+1. create an auto-reset event and pass it to `SetEventHandle`;
+2. fill one buffer before `Start` so the first wait does not underrun;
+3. `Start`, then loop on the event.
+
+Each iteration:
+
+1. `GetCurrentPadding` -> writable frames = buffer size - padding;
+2. take that many frames from the ring;
+3. if the ring is short, fill silence and remember the underrun;
+4. `ReleaseBuffer` with `AUDCLNT_BUFFERFLAGS_SILENT` when the block is silent;
+5. observe `flush_epoch` / `flush_ack`: a seek drops the stale ring content,
+   exactly like the PipeWire callback;
+6. on device loss, leave the loop and let the policy reconnect.
+
+## Module layout
+
+```text
+crates/v1vid-core/src/player/
+  output.rs              dispatcher: linux / windows / stub
+  output/linux.rs        PipeWire (existing)
+  output/windows.rs      WASAPI run_audio
+  output/stub.rs         other platforms
+  output/process.rs      backend-neutral block processing (new)
+crates/v1vid-core/src/platform/windows/
+  audio.rs               COM setup, enumeration, format negotiation
+  notify.rs              IMMNotificationClient -> policy tick (later)
+  volume.rs              IAudioEndpointVolume
+```
+
+Use the `windows` crate directly. `cpal` hides exclusive mode and its format
+conversion; the `wasapi` wrapper has its own callback model that does not fit
+the existing ring and `AudioControl` state. The raw interfaces are the smaller
+abstraction here.
+
+## Prerequisite: extract the block processor
+
+`output/linux.rs` currently mixes the PipeWire callback with the DSP chain.
+Copying that into a Windows backend would duplicate EQ, loudness, crossfeed,
+the limiter and the level meter, and the two copies would drift.
+
+Before WASAPI, move the per-block work into `output/process.rs`:
+
+```rust
+pub(super) struct Processor {
+    eq: EqProcessor,
+    eq_control: Arc<EqControl>,
+    equal_loudness: EqualLoudness,
+    crossfeed: Crossfeed,
+    // volume, soft_limit, level, rate tracking
+}
+
+impl Processor {
+    fn process(&mut self, block: &mut [f32], rate: u32, control: &AudioControl);
+}
+```
+
+Both backends then do the same thing: take interleaved f32, call `process`,
+write the result. The Linux tests are the regression net for this move.
+
+## COM and threading rules
+
+- One COM apartment per thread that touches WASAPI. The render thread is MTA.
+- Do not share `IAudioClient` across threads, even if a wrapper claims `Send`.
+- Device enumeration can run on its own MTA thread; send only plain
+  `DeviceInfo` values back through a channel.
+- Releasing the last interface must happen on the thread that created it, or
+  after a deliberate marshal. Keep ownership on the render thread.
+- MMCSS is per-thread. `AvRevertMmThreadCharacteristics` runs on every exit
+  path, including errors.
+
+## Format negotiation
+
+Shared mode:
+
+- `GetMixFormat` returns memory owned by the caller; free it with
+  `CoTaskMemFree`.
+- For `fixed48`, initialize with a 48 kHz f32 `WAVEFORMATEXTENSIBLE` and
+  `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`.
+- Buffer duration is a few mix periods; the 3-second ring stays the decoder
+  buffer, not the WASAPI buffer.
+
+Exclusive mode:
+
+- `IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, format)` first;
+- `GetDevicePeriod` gives the default and minimum periods; use the default
+  period for the initial buffer and let the event drive the loop;
+- on `AUDCLNT_E_UNSUPPORTED_FORMAT` or
+  `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`, fall back to shared `fixed48` and
+  surface the reason in the player state.
+
+A rate change is not gapless: `Stop` -> `Reset` -> `Initialize` with the new
+format -> `Start`. This matches the existing PipeWire rate-change behaviour.
+
+## Device identity and policy
+
+Windows' stable key is the endpoint ID returned by `IMMDevice::GetId`; node
+names are not unique and friendly names change with the UI language.
+
+Map into the existing `OutputPreference`:
+
+| Field | Windows source |
+|---|---|
+| `node_name` | endpoint ID |
+| `description` | `PKEY_Device_FriendlyName` |
+| `card_name` | `PKEY_DeviceInterface_FriendlyName` |
+
+The first version polls `GetDefaultAudioEndpoint(eRender, eMultimedia)` once a
+second and feeds the existing `claim_step` policy. `IMMNotificationClient` can
+replace the poll later without changing the policy.
+
+Setting the system default has no public API. The practical option is the
+undocumented `IPolicyConfig::SetDefaultEndpoint`, with console, multimedia and
+communications roles. Keep that out of the first slice: until it exists,
+Windows follows the system default and the UI says so. Claiming is a separate
+commit with its own fallback when the interface is missing.
+
+## Volume
+
+Two different controls:
+
+- `ISimpleAudioVolume`: this process' session, meaningful in shared mode;
+- `IAudioEndpointVolume`: the device, system-wide.
+
+Mapping:
+
+- `fixed48` / `follow`: keep the software volume in the DSP, as on PipeWire;
+- `bitperfect`: bypass the DSP volume and write `IAudioEndpointVolume`;
+- the hardware-volume control in the settings page writes the endpoint volume.
+
+The endpoint volume is global, not per application. In exclusive mode whether
+the driver applies it in hardware is device-dependent; the UI must not promise
+otherwise.
+
+## DSD and DoP
+
+WASAPI exposes no raw DSD endpoint. DSD is delivered with DoP:
+
+- exclusive mode, 24-bit PCM, 176.4 or 352.8 kHz;
+- every 16 DSD bits become one 24-bit sample, with the top byte alternating
+  `0x05` / `0xFA`;
+- the DAC unwraps the markers.
+
+Use `dsd/dop.rs` for the packer. Two constraints:
+
+1. Windows cannot detect DoP support; `IsFormatSupported` only proves the
+   sample rate and format. A DAC that accepts the format but does not decode
+   DoP outputs noise.
+2. Therefore DoP is an explicit opt-in with a warning, not the automatic
+   meaning of `DsdMode::Native`. On rejection or opt-out, use the existing
+   FIR-to-PCM path.
+
+## Errors and recovery
+
+| HRESULT | Handling |
+|---|---|
+| `AUDCLNT_E_DEVICE_INVALIDATED` | stop the loop, `output_lost`, reconnect on the next policy tick |
+| `AUDCLNT_E_BUFFER_ERROR` | rebuild the client |
+| `AUDCLNT_E_BUFFER_SIZE_ERROR` | clamp to `GetBufferSize` and rebuild |
+| `AUDCLNT_E_UNSUPPORTED_FORMAT` | exclusive -> shared fallback |
+| `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED` | shared fallback, keep the notice |
+| `AUDCLNT_E_DEVICE_IN_USE` | shared fallback, keep the notice |
+| `AUDCLNT_S_BUFFER_EMPTY` | normal underrun path |
+
+Recovery never resumes playback automatically; it sets a "press play" notice,
+matching the PipeWire behaviour.
+
+## Testing
+
+GitHub's `windows-latest` has no audio endpoint, so WASAPI integration tests
+cannot run in hosted CI.
+
+- CI: `cargo check --workspace --all-targets` for MSVC, plus pure unit tests
+  for format selection, DoP packing and property mapping;
+- `NullBackend`: exercises the processor, ring, flush and level logic without
+  a device;
+- real hardware: a Windows machine with a DAC, checking shared, exclusive,
+  bitperfect, DoP and hotplug;
+- device tests are `#[ignore]`d and run locally.
+
+## Implementation order
+
+| Step | Work | Exit criterion |
+|---|---|---|
+| **P2a** | extract `output/process.rs`; Linux uses it | Linux tests unchanged |
+| **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | unit tests for the pure parts; `cargo check` green |
+| **P3a** | shared `fixed48`, event-driven render loop | audio plays on real hardware |
+| **P3b** | exclusive `follow`, format probe and fallback | rate changes work; fallback is visible |
+| **P3c** | `bitperfect` + `IAudioEndpointVolume` | software DSP bypassed; volume reaches the DAC |
+| **P3d** | DoP | opt-in DSD over 24-bit PCM, PCM fallback |
+| **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | hotplug and claim policy match Linux |
+
+## Open questions
+
+- Which common drivers accept packed 24-bit versus 32-bit containers; test on
+  at least one USB DAC and one motherboard codec.
+- Whether `IAudioEndpointVolume` is applied by the driver in exclusive mode on
+  the target DACs.
+- Whether `IPolicyConfig` still works on Windows 11 24H2 and later; keep the
+  claim path optional.
+- Shared-mode APOs: `fixed48` goes through the Windows audio engine, so it is
+  not bit-perfect by definition. The UI must keep that distinction clear.
