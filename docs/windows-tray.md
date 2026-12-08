@@ -30,7 +30,8 @@ grow items that cannot work there.
 ### Audio quality is not a tray concern
 
 `fixed48` / `follow` / `bit-perfect` are chosen on the settings page
-(`View::Settings`), and DoP is the DSD button in the player toolbar. They
+(`View::Settings`), and DoP is the 音质 → DSD 输出 row there (the player
+toolbar's DSD button cycles the same state). They
 renegotiate the output stream and, for bit-perfect, bypass software volume, EQ,
 crossfeed, ReplayGain and crossfade. Putting them behind a tray checkbox would
 add a second control surface for a destructive audio change and duplicate the

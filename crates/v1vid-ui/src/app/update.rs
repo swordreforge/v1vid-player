@@ -78,6 +78,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
         Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
+        Message::SetDsdMode(mode) => return state.set_dsd_mode(mode),
         Message::Eq(message) => return state.update_eq(message),
         Message::ShiftHeld(held) => state.shift_held = held,
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.

@@ -177,8 +177,8 @@ The workspace has three crates:
   verifies against the sink with `pactl` (`wait_for_sink_rate`) because this PipeWire
   version does not refresh `clock.rate`; on mismatch the stream falls back to the
   sink's rate. A rate change flushes the ring, so it is not gapless. Stop/finish clears
-  the forced rate. `ctl quality [fixed48|follow|bitperfect]` and the settings page
-  drive it.
+  the forced rate. `ctl quality [fixed48|follow|bitperfect]` and the settings page's
+  「输出质量」row drive it.
 - **Output routing**: `core/src/sink.rs` enumerates PipeWire sinks via `pw-dump` and
   switches the system default via `pactl set-default-sink`. Selecting a sink also
   stores `Config.output_preferred` (`node_name`, `card_name`, `description`); matching
@@ -229,7 +229,10 @@ The workspace has three crates:
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
   `ui.json.text_scale`, main-window mode `ui.json.window_mode`) is a form page like the
-  device page. `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
+  device page. Its 音质 section owns 输出质量 (`AudioMode`) and DSD 输出 (`DsdMode`):
+  Windows shows 自动/DoP/PCM, Linux shows 自动/原生/PCM, and the player toolbar's
+  DSD button cycles the same `player.dsd` state.
+  `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
   entry) is a form page with a cached canvas response curve: total static response, a
   dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
   wheel zooms the frequency axis around the cursor. A left press on empty plot creates a

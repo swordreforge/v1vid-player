@@ -7,7 +7,7 @@ use iced_exwlshell::actions::{
 };
 
 use v1vid_core::api;
-use v1vid_core::model::AudioMode;
+use v1vid_core::model::{AudioMode, DsdMode};
 
 use super::super::{
     App, DeviceUpdate, MAX_SAFE_INSET, Message, TextScale, View, WindowMode, save_bar_hint,
@@ -29,6 +29,15 @@ fn audio_mode_label(mode: AudioMode) -> &'static str {
     }
 }
 
+fn dsd_mode_label(mode: DsdMode) -> &'static str {
+    match mode {
+        DsdMode::Auto => "自动",
+        DsdMode::Pcm => "PCM",
+        DsdMode::Native => "原生 DSD",
+        DsdMode::Dop => "DoP",
+    }
+}
+
 impl App {
     /// Changes how the output rate is chosen (and whether the DSP path is
     /// bypassed). The daemon owns the setting, so it is persisted there.
@@ -44,6 +53,28 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("输出质量：{error}")),
+                    ..DeviceUpdate::default()
+                },
+            },
+            Message::DeviceChanged,
+        )
+    }
+
+    /// Chooses how DSD sources reach the output. The toolbar's DSD button and
+    /// this page read the same daemon state, so only one of them needs to write
+    /// it; the other picks it up on the next poll.
+    pub(crate) fn set_dsd_mode(&mut self, mode: DsdMode) -> Task<Message> {
+        self.player.dsd_mode = mode;
+        self.status = format!("DSD 输出：{}", dsd_mode_label(mode));
+
+        crate::background::task(
+            move || match api::player_dsd(mode) {
+                Ok(()) => DeviceUpdate {
+                    status: Some(format!("DSD 输出：{}", dsd_mode_label(mode))),
+                    ..DeviceUpdate::default()
+                },
+                Err(error) => DeviceUpdate {
+                    status: Some(format!("DSD 输出：{error}")),
                     ..DeviceUpdate::default()
                 },
             },

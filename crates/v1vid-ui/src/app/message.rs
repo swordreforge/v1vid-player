@@ -230,6 +230,7 @@ pub enum Message {
     RestartUi,
     SetWindowMode(crate::app::WindowMode),
     SetAudioMode(v1vid_core::model::AudioMode),
+    SetDsdMode(v1vid_core::model::DsdMode),
     Eq(EqMessage),
     /// Shift is held down; canvas wheel events carry no modifiers.
     ShiftHeld(bool),

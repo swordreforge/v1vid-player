@@ -6,7 +6,7 @@
 use iced::widget::{button, column, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
-use v1vid_core::model::AudioMode;
+use v1vid_core::model::{AudioMode, DsdMode};
 
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
 use crate::typography;
@@ -284,6 +284,59 @@ impl App {
         );
         rows.push(note(
             "跟随会把系统输出频率切到当前曲目的采样率（全局生效，切歌瞬间可能有一下中断；切不动时回落到设备支持的值）。bit-perfect 另外关闭软件音量、EQ、crossfeed、ReplayGain 和交叉淡化，音量改用 DAC 的硬件音量。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        rows.push(label_row(
+            "DSD 输出",
+            "原生 DSD、DoP，或转成 PCM",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        let mut dsd_options = vec![option(
+            "自动",
+            self.player.dsd_mode == DsdMode::Auto,
+            Message::SetDsdMode(DsdMode::Auto),
+            accent,
+            muted,
+            self.px(typography::LABEL),
+        )];
+        if cfg!(windows) {
+            dsd_options.push(option(
+                "DoP",
+                self.player.dsd_mode == DsdMode::Dop,
+                Message::SetDsdMode(DsdMode::Dop),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ));
+        } else {
+            dsd_options.push(option(
+                "原生",
+                self.player.dsd_mode == DsdMode::Native,
+                Message::SetDsdMode(DsdMode::Native),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ));
+        }
+        dsd_options.push(option(
+            "PCM",
+            self.player.dsd_mode == DsdMode::Pcm,
+            Message::SetDsdMode(DsdMode::Pcm),
+            accent,
+            muted,
+            self.px(typography::LABEL),
+        ));
+        rows.push(row(dsd_options).spacing(6).into());
+        rows.push(note(
+            if cfg!(windows) {
+                "DoP 把 DSD 打包进 24-bit PCM 送给 DAC，需要 DAC 支持 DoP；不支持时会回落到 PCM 并提示。自动与 PCM 都走软件 FIR。DoP 会关闭软件音量、EQ 和响度补偿。"
+            } else {
+                "原生 DSD 走独占 passthrough，需要输出端支持；自动在不可用时回落到 PCM，「原生」则直接报错。原生 DSD 会关闭软件音量、EQ 和响度补偿。"
+            },
             self.px(typography::CAPTION),
             muted,
         ));

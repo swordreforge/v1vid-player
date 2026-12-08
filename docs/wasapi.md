@@ -307,10 +307,10 @@ WASAPI exposes no raw DSD endpoint. DSD is delivered with DoP:
   `0x05` / `0xFA`;
 - the DAC unwraps the markers.
 
-`DsdMode::Dop` is the explicit opt-in (`ctl dsd dop`, or the DSD button on
-Windows). `Auto` keeps the FIR-to-PCM path so a DAC without DoP support is
-never fed markers by accident; `Native` is a Linux/PipeWire concept and also
-uses PCM here.
+`DsdMode::Dop` is the explicit opt-in (`ctl dsd dop`, or 设置 → 音质 →
+DSD 输出 → DoP; the player toolbar's DSD button cycles the same state). `Auto`
+keeps the FIR-to-PCM path so a DAC without DoP support is never fed markers by
+accident; `Native` is a Linux/PipeWire concept and also uses PCM here.
 
 The implementation splits into a pure packer and a thin reader:
 
