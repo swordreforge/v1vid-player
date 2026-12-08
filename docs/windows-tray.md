@@ -28,10 +28,10 @@ grow items that cannot work there.
 
 ## T1 shape
 
-`crates/v1vid/src/tray.rs` becomes a platform dispatcher like `hotplug.rs`:
+`crates/v1vid/src/tray/mod.rs` is the platform dispatcher, like `hotplug.rs`:
 
 ```text
-tray.rs            `#[cfg(target_os = "linux")] mod linux;`
+tray/mod.rs        `#[cfg(target_os = "linux")] mod linux;`
                    `#[cfg(windows)] mod windows;`
 tray/linux.rs      the existing ksni implementation
 tray/windows.rs    Shell_NotifyIcon implementation
