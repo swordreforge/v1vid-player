@@ -241,17 +241,9 @@ fn run_action(engine: &Engine, action: TrayAction) {
             let Some(current) = now_playing(engine) else {
                 return;
             };
-            // `resume` marks the player playing even with an empty queue, so
-            // stop here instead of turning the icon into a lie.
-            if !current.has_track {
-                return;
+            if let Some(method) = status::play_pause_method(&current.status, current.has_track) {
+                dispatch(engine, method);
             }
-            let method = if current.status == "playing" {
-                "player.pause"
-            } else {
-                "player.resume"
-            };
-            dispatch(engine, method);
         }
         TrayAction::Previous => dispatch(engine, "player.previous"),
         TrayAction::Next => dispatch(engine, "player.next"),

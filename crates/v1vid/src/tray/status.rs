@@ -44,6 +44,21 @@ pub fn action_label(status: &str) -> &'static str {
     }
 }
 
+/// The `player.*` method a tray play/pause click should dispatch.
+///
+/// `None` when there is no track: `Player::resume` sends `Play` into an empty
+/// queue and nothing happens, so the icon would otherwise offer a button that
+/// cannot change anything.
+pub fn play_pause_method(status: &str, has_track: bool) -> Option<&'static str> {
+    if !has_track {
+        None
+    } else if status == "playing" {
+        Some("player.pause")
+    } else {
+        Some("player.resume")
+    }
+}
+
 fn truncate(text: &mut String) {
     if text.encode_utf16().count() <= TIP_LIMIT {
         return;
@@ -91,6 +106,15 @@ mod tests {
         assert_eq!(action_label("playing"), "暂停");
         assert_eq!(action_label("paused"), "播放");
         assert_eq!(action_label("stopped"), "播放");
+    }
+
+    #[test]
+    fn play_pause_needs_a_track_and_follows_the_status() {
+        assert_eq!(play_pause_method("playing", false), None);
+        assert_eq!(play_pause_method("stopped", false), None);
+        assert_eq!(play_pause_method("playing", true), Some("player.pause"));
+        assert_eq!(play_pause_method("paused", true), Some("player.resume"));
+        assert_eq!(play_pause_method("stopped", true), Some("player.resume"));
     }
 
     #[test]
