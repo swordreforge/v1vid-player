@@ -56,9 +56,15 @@ fn default_volume() -> f32 {
 }
 
 fn default_music_root() -> PathBuf {
-    dirs::home_dir()
-        .map(|home| home.join("音乐"))
-        .unwrap_or_else(|| PathBuf::from("音乐"))
+    // The platform's music folder: `XDG_MUSIC_DIR` on Linux (normally
+    // `~/音乐` on a Chinese desktop, `~/Music` elsewhere) and
+    // `%USERPROFILE%\Music` on Windows. The old unconditional `~/音乐` guess
+    // only worked where a directory with that exact name existed.
+    dirs::audio_dir().unwrap_or_else(|| {
+        dirs::home_dir()
+            .map(|home| home.join("音乐"))
+            .unwrap_or_else(|| PathBuf::from("音乐"))
+    })
 }
 
 fn default_music_roots() -> Vec<PathBuf> {
@@ -114,10 +120,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_music_root_is_chinese_music_dir() {
+    fn the_default_music_root_is_one_absolute_directory() {
         let config = Config::default();
         assert_eq!(config.music_roots.len(), 1);
-        assert!(config.music_roots[0].ends_with("音乐"));
+        assert!(config.music_roots[0].is_absolute());
     }
 
     #[test]

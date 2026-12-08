@@ -74,6 +74,69 @@ impl App {
             muted,
         ));
 
+        rows.push(scope("曲库", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "扫描目录",
+            "曲库只索引这些目录下的音频与 CUE",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        if self.music_roots.is_empty() && self.daemon_online {
+            rows.push(note(
+                "当前没有扫描目录，曲库会保持为空。至少添加一个目录。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+        for root in &self.music_roots {
+            rows.push(
+                row![
+                    text(root)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .width(Length::Fill),
+                    button(
+                        text("移除")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL))
+                    )
+                    .on_press(Message::RootRemove(root.clone()))
+                    .padding(6)
+                    .style(crate::glass::glass(accent, muted, 6.0)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
+        rows.push(
+            row![
+                text_input("D:\\Music 或 /home/me/Music", &self.root_draft)
+                    .font(typography::ui_font())
+                    .on_input(Message::RootDraftChanged)
+                    .on_submit(Message::RootAdd)
+                    .padding(8)
+                    .width(Length::Fill),
+                button(
+                    text("添加")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE))
+                )
+                .on_press(Message::RootAdd)
+                .padding(8)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "添加后立即扫描。移除只停止后续扫描，已经入库的曲目仍然保留；路径必须是一个存在的目录。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(scope("顶栏", accent, self.px(typography::TITLE)));
         rows.push(label_row(
             "悬停提示线",

@@ -399,6 +399,17 @@ pub fn run() -> anyhow::Result<()> {
             let status = api::library_scan_wait().map_err(ctl_err)?;
             show!(status);
         }
+        ("roots", Some("add")) => {
+            let path = third.ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl roots add <path>"))?;
+            let roots = api::library_roots_add(path).map_err(ctl_err)?;
+            show!(roots);
+        }
+        ("roots", Some("remove")) => {
+            let path =
+                third.ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl roots remove <path>"))?;
+            let roots = api::library_roots_remove(path).map_err(ctl_err)?;
+            show!(roots);
+        }
         ("roots", _) => {
             let roots = api::library_roots().map_err(ctl_err)?;
             show!(roots);
@@ -491,7 +502,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|dop|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|dop|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

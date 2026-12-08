@@ -307,6 +307,16 @@ pub fn library_roots() -> Result<Vec<String>> {
     get("library.roots", json!({}))
 }
 
+/// Adds a scan root, persists it and starts a scan. Returns the full list.
+pub fn library_roots_add(path: &str) -> Result<Vec<String>> {
+    get("library.roots.add", json!({ "path": path }))
+}
+
+/// Stops scanning a root. Already indexed rows are kept.
+pub fn library_roots_remove(path: &str) -> Result<Vec<String>> {
+    get("library.roots.remove", json!({ "path": path }))
+}
+
 pub fn library_analyze(force: bool) -> Result<()> {
     send("library.analyze", json!({ "force": force }))
 }

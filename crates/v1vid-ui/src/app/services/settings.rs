@@ -164,6 +164,44 @@ impl App {
         }
     }
 
+    /// Loads the scan roots when the settings page is shown. A daemon that is
+    /// offline leaves the previous list in place rather than clearing it.
+    pub(crate) fn load_roots(&mut self) {
+        if let Ok(roots) = api::library_roots() {
+            self.music_roots = roots;
+        }
+    }
+
+    /// Adds the typed directory, saves it and starts a scan. The daemon rejects
+    /// paths that are not directories, so a typo never enters `config.json`.
+    pub(crate) fn add_root(&mut self) {
+        let path = self.root_draft.trim().to_string();
+        if path.is_empty() {
+            self.status = "曲库目录：请先填写路径".into();
+            return;
+        }
+
+        match api::library_roots_add(&path) {
+            Ok(roots) => {
+                self.music_roots = roots;
+                self.root_draft.clear();
+                self.status = format!("曲库目录：已添加 {path}，正在扫描");
+            }
+            Err(error) => self.note_error("添加曲库目录失败", error),
+        }
+    }
+
+    /// Stops scanning a root. Indexed tracks stay in the library.
+    pub(crate) fn remove_root(&mut self, path: &str) {
+        match api::library_roots_remove(path) {
+            Ok(roots) => {
+                self.music_roots = roots;
+                self.status = format!("曲库目录：已移除 {path}");
+            }
+            Err(error) => self.note_error("移除曲库目录失败", error),
+        }
+    }
+
     /// `-1.0` when the custom gestures should follow the fingers.
     pub(crate) fn scroll_sign(&self) -> f32 {
         if self.natural_scroll { -1.0 } else { 1.0 }

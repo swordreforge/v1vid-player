@@ -258,7 +258,12 @@ The workspace has three crates:
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active
   view is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
-  `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); `ui.json` holds
+  `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); on Windows the same
+  files live under `%APPDATA%\v1vid` and caches under `%LOCALAPPDATA%\v1vid`.
+  `config.json.music_roots` defaults to `dirs::audio_dir()` (XDG music dir on Linux,
+  `%USERPROFILE%\Music` on Windows) and is edited through `library.roots.add/remove`
+  (settings page or `ctl roots add|remove`), which saves config and starts a scan;
+  removing a root stops future scans but keeps indexed rows. `ui.json` holds
   `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5), `image_scale`
   (image pass ratio, default 1.0; below it the pass renders offscreen and a linear
   premultiplied blit upscales it), `auto_scale` (auto DRS, default off; lowers

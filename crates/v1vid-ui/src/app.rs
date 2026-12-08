@@ -312,6 +312,8 @@ impl Default for App {
             lyrics_browse_at: None,
             lyric_hover: None,
             meting_url: String::new(),
+            music_roots: Vec::new(),
+            root_draft: String::new(),
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
@@ -477,6 +479,10 @@ pub struct App {
     /// Meting endpoint being edited on the settings page. Applied on submit, so
     /// a half-typed URL is never saved and then used by a background lookup.
     meting_url: String,
+    /// Scan roots shown on the settings page; loaded on entry from the daemon.
+    music_roots: Vec<String>,
+    /// Path being typed into the "add root" field.
+    root_draft: String,
     wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,

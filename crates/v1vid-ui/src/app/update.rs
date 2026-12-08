@@ -112,9 +112,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             };
             let fonts = if view == View::Settings {
-                // Reading the stored endpoint on entry keeps the field honest
-                // even if `ctl` changed it while the page was closed.
+                // Reading the stored state on entry keeps the fields honest
+                // even if `ctl` changed them while the page was closed.
                 state.load_meting_url();
+                state.load_roots();
                 state.ensure_fonts()
             } else {
                 Task::none()
@@ -270,6 +271,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::MetingUrlChanged(url) => state.meting_url = url,
         Message::MetingUrlCommit => state.commit_meting_url(),
+        Message::RootDraftChanged(path) => state.root_draft = path,
+        Message::RootAdd => state.add_root(),
+        Message::RootRemove(path) => state.remove_root(&path),
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),

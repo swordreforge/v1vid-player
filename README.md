@@ -149,6 +149,9 @@ v1vid ctl output preferred    # show the preferred sink and whether it is plugge
 v1vid ctl output preferred off
 v1vid ctl list
 v1vid ctl scan
+v1vid ctl roots                  # list scan roots
+v1vid ctl roots add /music/extra # save and scan immediately
+v1vid ctl roots remove /music/extra
 v1vid ctl play /path/to/song.flac
 v1vid ctl queue 0 /path/a.flac /path/b.flac
 v1vid ctl pause
@@ -199,7 +202,9 @@ State and config:
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
 - `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/loudness/ReplayGain modes,
   preferred output sink (node name, ALSA card name, description)
-- 默认曲库：`~/音乐`（如果 `config.json` 已显式配置 `music_roots`，以配置为准）
+- 默认曲库：系统音乐目录（Linux 的 XDG 音乐目录，通常是 `~/音乐` 或 `~/Music`；Windows 的
+  `%USERPROFILE%\Music`）。`config.json` 显式写了 `music_roots` 后以配置为准；用设置页或
+  `v1vid ctl roots add <path>` 修改，daemon 会写回配置并立即扫描
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
   wheel direction, UI font family, text scale, stage scene `stage_scene`, shader buffer
@@ -208,6 +213,8 @@ State and config:
 - `~/.local/share/v1vid/shaders/` — Shadertoy-style GLSL used by a scene background
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
 - `~/.cache/v1vid/` — cache（歌词、内嵌封面、墙缩略图 `thumbs-v2/`、毛玻璃底图 `frost/`）
+- Windows：同样的数据和配置在 `%APPDATA%\v1vid\`，缓存在 `%LOCALAPPDATA%\v1vid\`；
+  IPC 是每用户命名管道，不是 `control.sock`
 
 ## Verified so far
 
