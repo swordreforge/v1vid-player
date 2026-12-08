@@ -270,6 +270,36 @@ the transport synchronous while preserving the Unix client's timeout. The
 client reports "the v1vid daemon is not running" when the pipe does not exist
 rather than hanging until the timeout.
 
+### Windows manual test checklist
+
+Wine covers the transport and the fallback paths: with the packaged zip,
+`v1vid.exe daemon` logs no IPC error, `ctl status` returns the live player
+state over the pipe, `ctl ui off` round-trips the supervisor state, `ctl quit`
+stops the daemon, and a second `v1vid.exe daemon` exits with "another v1vid
+daemon is already running". Wine cannot exercise WASAPI, endpoint volume or
+device notifications, so a real Windows machine still has to confirm:
+
+1. `v1vid.exe daemon` in one terminal, `v1vid.exe ctl status` in another;
+   `ctl ui off` / `ctl ui on` restarts only the UI child.
+2. `ctl quality fixed48` and `ctl quality follow` on the same track; `status`
+   shows the matching `output_rate`. `ctl quality bitperfect` must report
+   `bitperfect: true` and `hardware_volume` non-null, and the main volume slider
+   must show "硬件音量".
+3. With a DoP-capable DAC, `ctl dsd dop` then play a DSF/DFF file. The DAC
+   should show 176.4 or 352.8 kHz and the status should keep `native_dsd:
+   false`; `ctl dsd pcm` must fall back to FIR PCM with the notice. A DAC
+   without DoP support must produce the same PCM fallback instead of noise.
+4. Unplug and re-plug the DAC while playing. Playback pauses with an
+   `output_notice`, the monitor re-acquires the default endpoint after the
+   re-plug, and a default chosen in Windows' own sound settings is respected
+   instead of being switched back.
+5. Tray: the icon appears, right-click "主界面" toggles the window, "退出" stops
+   the daemon. Restart Explorer and confirm the icon returns
+   (`TaskbarCreated`).
+6. The zip is unsigned, so SmartScreen warns on first launch. Signing needs a
+   certificate outside this repository; self-signing only removes the warning
+   on machines that installed the certificate.
+
 ### Seams
 
 New code goes under `crates/v1vid-core/src/platform/`. The Linux implementation
