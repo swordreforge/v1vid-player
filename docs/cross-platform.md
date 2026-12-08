@@ -50,6 +50,9 @@ The release build sets `-C target-feature=+crt-static` so the zip does not
 require the Visual C++ redistributable. The workflow prints `dumpbin
 /dependents` and runs `v1vid.exe nope` (expected exit 2) before packaging, so a
 missing DLL or a broken release link fails the job instead of shipping a zip.
+The first artifact is about 11 MB zipped (23 MB exe) and, per `dumpbin`, imports
+only Windows system DLLs (`kernel32`, `combase`, `ole32`, `user32`, `opengl32`,
+`bcrypt`, ...), no `vcruntime*`.
 
 The artifact is a console executable on purpose: the same binary implements
 `daemon`, `ui`, `lyrics` and `ctl`, and `ctl` needs stdout. Run
