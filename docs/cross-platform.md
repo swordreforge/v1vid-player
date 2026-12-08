@@ -36,6 +36,28 @@ The gnu jobs build on the host. The musl jobs build inside `alpine:3.24`
 (`.github/alpine-musl.Dockerfile`) and produce a dynamically linked musl
 binary, not a fully static one.
 
+### Windows artifact
+
+`.github/workflows/windows.yml` is a separate manual/tag workflow so trying
+Windows packaging does not rebuild the Linux matrix. It produces
+`v1vid-x86_64-pc-windows-msvc.zip` on `windows-latest` with:
+
+- `v1vid.exe` built by `cargo build --release --target
+  x86_64-pc-windows-msvc`;
+- `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`.
+
+The release build sets `-C target-feature=+crt-static` so the zip does not
+require the Visual C++ redistributable. The workflow prints `dumpbin
+/dependents` and runs `v1vid.exe nope` (expected exit 2) before packaging, so a
+missing DLL or a broken release link fails the job instead of shipping a zip.
+
+The artifact is a console executable on purpose: the same binary implements
+`daemon`, `ui`, `lyrics` and `ctl`, and `ctl` needs stdout. Run
+`v1vid.exe daemon` and `v1vid.exe ui` from a terminal. The tray icon, wallpaper
+mode and desktop lyrics remain Linux-only; output selection, bit-perfect, DoP
+and volume are implemented on Windows but have not been tested on real
+hardware in this repository. The zip is not code-signed.
+
 `ci.yml` is the fast loop: on a push to `main` or a pull request that touches
 code, it runs format, clippy, tests and the riscv64 check, and uploads nothing.
 `release.yml` is the slow loop: tags and manual runs only, artifacts kept for

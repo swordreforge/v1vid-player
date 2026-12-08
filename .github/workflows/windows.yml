@@ -1,0 +1,70 @@
+name: windows
+
+# Windows artifact packaging. Kept separate from release.yml so a manual run
+# does not rebuild the full Linux gnu/musl matrix. Tags publish both.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc-release
+
+      # Static CRT: the zip should not require the VC++ redistributable.
+      - name: Build
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/v1vid.exe"
+          & $exe nope
+          if ($LASTEXITCODE -ne 2) {
+            throw "expected exit 2 from 'v1vid nope', got $LASTEXITCODE"
+          }
+
+      - name: Inspect imported DLLs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $root = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$root\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+            Select-Object -First 1 -ExpandProperty FullName
+          & $dumpbin /dependents target/x86_64-pc-windows-msvc/release/v1vid.exe
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/v1vid.exe dist/
+          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md dist/
+          Compress-Archive -Path dist\* -DestinationPath v1vid-x86_64-pc-windows-msvc.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1vid-x86_64-pc-windows-msvc
+          path: v1vid-x86_64-pc-windows-msvc.zip
+          retention-days: 7
