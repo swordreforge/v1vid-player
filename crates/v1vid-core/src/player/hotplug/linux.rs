@@ -23,9 +23,10 @@ use std::time::{Duration, Instant};
 use pipewire as pw;
 
 use crate::error::{Error, Result};
-use crate::sink::{self, OutputPreference};
+use crate::sink::{self};
 
 use super::super::state::Shared;
+use super::watch::{ClaimStep, OutputWatch, claim_step};
 
 /// A failed `pactl set-default-sink` is retried at most this often.
 const CLAIM_RETRY: Duration = Duration::from_secs(5);
@@ -103,121 +104,12 @@ fn bind_default_metadata(
     });
 }
 
-/// Whether the preferred sink takes over the system default.
-///
-/// It is claimed at startup, when it (re)appears, and when the current default
-/// is unusable. A real default chosen by the user or another application is
-/// respected instead of being fought over.
-fn should_claim(claim_pending: bool, already_default: bool, default_usable: bool) -> bool {
-    !already_default && (claim_pending || !default_usable)
-}
-
-/// Whether the default we saw after a claim is still the default.
-///
-/// `overridden_by` is `Some(value)` once a claim failed to become the default,
-/// where `value` is what took its place (`None` = no default at all). While
-/// that value is unchanged, claiming again would only start a fight with
-/// whatever policy currently owns the default — Sunshine's virtual sink, for
-/// one, re-asserts itself after every `pactl set-default-sink`.
-fn still_overridden(overridden_by: Option<&Option<String>>, default: Option<&str>) -> bool {
-    match overridden_by {
-        Some(held) => held.as_deref() == default,
-        None => false,
-    }
-}
-
-/// What the monitor should do about the default on one tick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClaimStep {
-    /// The preferred sink already is the default.
-    Settled,
-    /// Make the preferred sink the default.
-    Claim,
-    /// Leave the default alone (someone else owns it, or policy says so).
-    Blocked,
-}
-
-/// The claim state machine, split out so the "never claim every second" rule
-/// can be tested without PipeWire.
-fn claim_step(
-    watch: &mut OutputWatch,
-    preferred_name: &str,
-    default: Option<&str>,
-    default_usable: bool,
-    retry_ready: bool,
-    native: bool,
-) -> ClaimStep {
-    if default == Some(preferred_name) {
-        if watch.overridden_by.is_some() {
-            tracing::info!("preferred output is the default again: {preferred_name}");
-        }
-        watch.claim_pending = false;
-        watch.claim_attempt = None;
-        watch.overridden_by = None;
-        return ClaimStep::Settled;
-    }
-
-    // Judge the claim we sent on the previous tick. A claim that another policy
-    // immediately undoes must not be repeated: Sunshine's virtual sink, for
-    // one, rewrites the default after every `pactl set-default-sink`, so
-    // re-claiming once per second both floods the log and pops the DAC on
-    // every switch.
-    if let Some(attempt) = watch.claim_attempt.take() {
-        tracing::info!(
-            "preferred output did not stay default: claimed {attempt}, default is {default:?}"
-        );
-        watch.overridden_by = Some(default.map(str::to_string));
-    }
-
-    if still_overridden(watch.overridden_by.as_ref(), default) {
-        return ClaimStep::Blocked;
-    }
-
-    // Whatever held the default is gone; policy decides afresh.
-    watch.overridden_by = None;
-
-    if native || !retry_ready || !should_claim(watch.claim_pending, false, default_usable) {
-        return ClaimStep::Blocked;
-    }
-
-    // Record the attempt before returning, so the next tick can judge it even
-    // if the caller fails to report the outcome back.
-    watch.claim_pending = false;
-    watch.claim_attempt = Some(preferred_name.to_string());
-    ClaimStep::Claim
-}
-
 /// Everything the monitor knows about one `Audio/Sink` global.
 #[derive(Debug, Clone)]
 struct SinkNode {
     name: String,
     card_name: Option<String>,
     description: Option<String>,
-}
-
-#[derive(Default)]
-pub(crate) struct OutputWatch {
-    /// Sink currently carrying audio; removal of this node pauses playback.
-    pub(crate) watched: Option<String>,
-    pub(crate) preferred: Option<OutputPreference>,
-    /// Node name the preference matched on the previous tick.
-    pub(crate) preferred_name: Option<String>,
-    /// Claim the preferred sink on the next tick even if another real sink is
-    /// the default (startup, appearance, explicit selection).
-    pub(crate) claim_pending: bool,
-    /// A loss notice is showing, so it is not re-issued every second.
-    pub(crate) notice_active: bool,
-    pub(crate) last_claim_failure: Option<Instant>,
-    pub(crate) seen_default: Option<String>,
-    /// Sink we made the default on the last successful claim, until the next
-    /// tick confirms whether the default actually moved to it.
-    pub(crate) claim_attempt: Option<String>,
-    /// What held the default right after a claim that did not stick. While it
-    /// stays the same, claiming again is pointless.
-    pub(crate) overridden_by: Option<Option<String>>,
-    /// The registry has delivered at least one snapshot; an empty map before
-    /// that is startup noise, not an unplugged system.
-    pub(crate) seen_sinks: bool,
 }
 
 pub(crate) fn spawn(
@@ -400,7 +292,7 @@ fn run(
                     let retry_ready = watch
                         .last_claim_failure
                         .is_none_or(|at| at.elapsed() >= CLAIM_RETRY);
-                    let native = timer_shared.native_active.load(Ordering::Relaxed);
+                    let blocked = timer_shared.native_active.load(Ordering::Relaxed);
 
                     let mut step = claim_step(
                         &mut watch,
@@ -408,7 +300,7 @@ fn run(
                         default.as_deref(),
                         default_usable,
                         retry_ready,
-                        native,
+                        blocked,
                     );
 
                     if step == ClaimStep::Claim {
@@ -506,171 +398,6 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn claims_when_starting_or_appearing() {
-        assert!(should_claim(true, false, true));
-        assert!(should_claim(true, false, false));
-    }
-
-    #[test]
-    fn claims_when_the_default_broke() {
-        assert!(should_claim(false, false, false));
-    }
-
-    #[test]
-    fn leaves_a_working_default_alone() {
-        assert!(!should_claim(false, false, true));
-    }
-
-    #[test]
-    fn does_not_reclaim_when_already_default() {
-        assert!(!should_claim(true, true, true));
-    }
-
-    #[test]
-    fn an_overridden_claim_blocks_reclaiming_until_the_default_changes() {
-        // A claim that was undone leaves the default at the competing sink.
-        let held = Some(Some("sink-sunshine-stereo".to_string()));
-        assert!(still_overridden(
-            held.as_ref(),
-            Some("sink-sunshine-stereo")
-        ));
-        // The competing default disappearing (or being replaced) re-arms us.
-        assert!(!still_overridden(held.as_ref(), None));
-        assert!(!still_overridden(held.as_ref(), Some("alsa_output.usb-x")));
-        // Nothing was taken away, so nothing is blocked.
-        assert!(!still_overridden(None, Some("alsa_output.usb-x")));
-    }
-
-    #[test]
-    fn a_missing_default_after_a_claim_is_also_an_override() {
-        let held = Some(None);
-        assert!(still_overridden(held.as_ref(), None));
-        assert!(!still_overridden(held.as_ref(), Some("alsa_output.usb-x")));
-    }
-
-    fn watch_with_pending_claim() -> OutputWatch {
-        OutputWatch {
-            claim_pending: true,
-            ..OutputWatch::default()
-        }
-    }
-
-    #[test]
-    fn claims_at_startup_then_stops_when_the_default_is_still_missing() {
-        let mut watch = watch_with_pending_claim();
-        let name = "alsa_output.usb-dac";
-
-        // Startup: the metadata has no default yet, so claim once.
-        assert_eq!(
-            claim_step(&mut watch, name, None, false, true, false),
-            ClaimStep::Claim
-        );
-        // The claim recorded the attempt; the default metadata never shows it
-        // (missing or broken) — that must not become a 1 Hz loop.
-        assert_eq!(
-            claim_step(&mut watch, name, None, false, true, false),
-            ClaimStep::Blocked
-        );
-        for _ in 0..5 {
-            assert_eq!(
-                claim_step(&mut watch, name, None, false, true, false),
-                ClaimStep::Blocked
-            );
-        }
-    }
-
-    #[test]
-    fn a_claim_that_another_policy_undid_is_not_repeated() {
-        let mut watch = watch_with_pending_claim();
-        let name = "alsa_output.usb-dac";
-        let sunshine = Some("sink-sunshine-stereo");
-
-        assert_eq!(
-            claim_step(&mut watch, name, sunshine, false, true, false),
-            ClaimStep::Claim
-        );
-        // The competing default survived our claim: block, and keep blocking
-        // while it stays.
-        for _ in 0..5 {
-            assert_eq!(
-                claim_step(&mut watch, name, sunshine, false, true, false),
-                ClaimStep::Blocked
-            );
-        }
-
-        // Once the competing default goes away, a broken default justifies one
-        // new attempt (the old default was unusable).
-        assert_eq!(
-            claim_step(&mut watch, name, None, false, true, false),
-            ClaimStep::Claim
-        );
-    }
-
-    #[test]
-    fn a_working_default_from_another_app_is_followed_after_an_override() {
-        let mut watch = watch_with_pending_claim();
-        let name = "alsa_output.usb-dac";
-
-        assert_eq!(
-            claim_step(
-                &mut watch,
-                name,
-                Some("sink-sunshine-stereo"),
-                true,
-                true,
-                false
-            ),
-            ClaimStep::Claim
-        );
-        assert_eq!(
-            claim_step(
-                &mut watch,
-                name,
-                Some("sink-sunshine-stereo"),
-                true,
-                true,
-                false
-            ),
-            ClaimStep::Blocked
-        );
-
-        // A different, usable default: nothing to fight about.
-        assert_eq!(
-            claim_step(
-                &mut watch,
-                name,
-                Some("alsa_output.internal"),
-                true,
-                true,
-                false
-            ),
-            ClaimStep::Blocked
-        );
-    }
-
-    #[test]
-    fn settles_without_claiming_once_the_preferred_sink_is_the_default() {
-        let mut watch = watch_with_pending_claim();
-        watch.claim_attempt = Some("alsa_output.usb-dac".to_string());
-        watch.overridden_by = Some(Some("sink-sunshine-stereo".to_string()));
-
-        assert_eq!(
-            claim_step(
-                &mut watch,
-                "alsa_output.usb-dac",
-                Some("alsa_output.usb-dac"),
-                true,
-                true,
-                false
-            ),
-            ClaimStep::Settled
-        );
-        assert!(watch.overridden_by.is_none());
-        assert!(watch.claim_attempt.is_none());
-        assert!(!watch.claim_pending);
-    }
 
     #[test]
     fn reads_the_default_sink_from_metadata() {

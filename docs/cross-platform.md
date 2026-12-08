@@ -209,8 +209,9 @@ the first round of gating:
 - wallpaper input regions and the lyrics overlay are `cfg`-gated.
 
 The stubs report "not implemented" at runtime. WASAPI's shared `fixed48`,
-exclusive `follow` and `bitperfect` with endpoint volume, and opt-in DoP are
-implemented; endpoint notifications are still P3e.
+exclusive `follow` and `bitperfect` with endpoint volume, opt-in DoP, and the
+notification-driven output monitor with the optional `IPolicyConfig` claim are
+implemented.
 
 ### Seams
 

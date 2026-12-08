@@ -296,8 +296,8 @@ impl Player {
         })
     }
 
-    /// Asks the audio thread to re-create its PipeWire links on the next timer
-    /// tick. Used after the system default sink changes.
+    /// Asks the output backend to re-create its stream on the next tick. Used
+    /// after the system default output changes or an endpoint is selected.
     pub fn reconnect_output(&self) -> Result<()> {
         self.output_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())

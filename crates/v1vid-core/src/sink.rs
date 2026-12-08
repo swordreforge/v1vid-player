@@ -87,6 +87,45 @@ pub fn mark_preferred(sinks: &mut [SinkInfo], preference: Option<&OutputPreferen
     }
 }
 
+/// Active render endpoints as the UI's `SinkInfo`.
+#[cfg(windows)]
+pub fn list_sinks() -> Result<Vec<SinkInfo>> {
+    let devices = crate::platform::windows::audio::list_render_devices()?;
+
+    Ok(devices
+        .into_iter()
+        .map(|device| SinkInfo {
+            node_name: device.id,
+            description: device.description,
+            is_default: device.is_default,
+            is_virtual: false,
+            // WASAPI has no raw DSD path; DoP support is a user opt-in and not
+            // something advertised by the endpoint.
+            supports_dsd: false,
+            card_name: device.interface,
+            is_preferred: false,
+        })
+        .collect())
+}
+
+/// Makes a render endpoint the system default through `IPolicyConfig`.
+#[cfg(windows)]
+pub fn select_sink(node_name: &str) -> Result<SinkInfo> {
+    let node_name = node_name.trim();
+    if node_name.is_empty() {
+        return Err(Error::Other("missing output sink name".into()));
+    }
+
+    let sink = list_sinks()?
+        .into_iter()
+        .find(|sink| sink.node_name == node_name)
+        .ok_or_else(|| Error::Other(format!("output device not found: {node_name}")))?;
+
+    crate::platform::windows::policy::set_default_endpoint(&sink.node_name)?;
+    Ok(sink)
+}
+
+#[cfg(not(windows))]
 pub fn list_sinks() -> Result<Vec<SinkInfo>> {
     let default = default_sink_name().unwrap_or_default();
     let output = Command::new("pw-dump")
@@ -170,6 +209,7 @@ pub fn default_sink_name() -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+#[cfg(not(windows))]
 pub fn select_sink(node_name: &str) -> Result<SinkInfo> {
     let node_name = node_name.trim();
     if node_name.is_empty() {
@@ -203,10 +243,12 @@ pub fn select_sink(node_name: &str) -> Result<SinkInfo> {
     Ok(sink.clone())
 }
 
+#[cfg(not(windows))]
 fn prop_str<'a>(props: &'a Value, key: &str) -> Option<&'a str> {
     props.get(key).and_then(Value::as_str)
 }
 
+#[cfg(not(windows))]
 fn prop_bool(props: &Value, key: &str) -> Option<bool> {
     match props.get(key) {
         Some(Value::Bool(value)) => Some(*value),
@@ -317,6 +359,7 @@ fn parse_sink_rate(text: &str, node_name: &str) -> Option<u32> {
     None
 }
 
+#[cfg(not(windows))]
 fn virtual_sink(node_name: &str, props: &Value) -> bool {
     if prop_bool(props, "node.virtual").unwrap_or(false) {
         return true;
@@ -325,6 +368,7 @@ fn virtual_sink(node_name: &str, props: &Value) -> bool {
     is_virtual_name(node_name)
 }
 
+#[cfg(not(windows))]
 fn supports_dsd(info: &Value) -> bool {
     info.get("params")
         .and_then(|params| params.get("EnumFormat"))

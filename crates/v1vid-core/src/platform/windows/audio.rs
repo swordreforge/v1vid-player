@@ -141,9 +141,14 @@ fn default_endpoint_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
 pub fn list_render_devices() -> Result<Vec<DeviceInfo>> {
     let _apartment = ComApartment::initialize()?;
     let enumerator = enumerator()?;
+    render_devices(&enumerator)
+}
+
+/// Active render endpoints using an enumerator the caller already owns.
+pub(crate) fn render_devices(enumerator: &IMMDeviceEnumerator) -> Result<Vec<DeviceInfo>> {
     let collection = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
         .map_err(|error| Error::Audio(format!("EnumAudioEndpoints: {error}")))?;
-    let default_id = default_endpoint_id(&enumerator);
+    let default_id = default_endpoint_id(enumerator);
     let count = unsafe { collection.GetCount() }
         .map_err(|error| Error::Audio(format!("IMMDeviceCollection::GetCount: {error}")))?;
 
@@ -174,7 +179,11 @@ pub fn list_render_devices() -> Result<Vec<DeviceInfo>> {
 pub fn default_render_device() -> Result<Option<DeviceInfo>> {
     let _apartment = ComApartment::initialize()?;
     let enumerator = enumerator()?;
+    default_device_info(&enumerator)
+}
 
+/// The current default render endpoint using an enumerator the caller owns.
+pub(crate) fn default_device_info(enumerator: &IMMDeviceEnumerator) -> Result<Option<DeviceInfo>> {
     match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
         Ok(device) => {
             let mut info = device_info(&device)?;

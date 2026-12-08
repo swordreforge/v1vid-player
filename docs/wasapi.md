@@ -1,6 +1,6 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P3d code done, not
+Design for the Windows audio path. Status: **P3e code done, not
 hardware-tested**. The block processor is in `output/process.rs`; endpoint
 enumeration, properties and format negotiation are in
 `platform/windows/audio.rs` plus the pure `platform/format.rs`;
@@ -8,8 +8,10 @@ enumeration, properties and format negotiation are in
 probes exclusive formats at the track rate for `follow`, uses the source bit
 depth for `bitperfect`, and packs DSD into 24-bit DoP when `DsdMode::Dop` is
 selected. Volume in bit-perfect and DoP modes goes through
-`platform/windows/volume.rs` (`IAudioEndpointVolume`). Every exclusive
-rejection falls back to shared/PCM with a visible note.
+`platform/windows/volume.rs` (`IAudioEndpointVolume`). A notification-driven
+monitor in `player/hotplug/windows.rs` applies the shared claim policy, and
+the render thread re-acquires the default endpoint when it changes. Every
+exclusive rejection falls back to shared/PCM with a visible note.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -124,7 +126,9 @@ Each iteration:
 4. `ReleaseBuffer` with `AUDCLNT_BUFFERFLAGS_SILENT` when the block is silent;
 5. observe `flush_epoch` / `flush_ack`: a seek drops the stale ring content,
    exactly like the PipeWire callback;
-6. on device loss, leave the loop and let the policy reconnect.
+6. on device loss or `AUDCLNT_E_DEVICE_INVALIDATED`, close the client,
+   re-acquire the default endpoint and retry every 200 ms; the monitor pauses
+   playback with a notice and never resumes it automatically.
 
 ## Module layout
 
@@ -134,11 +138,16 @@ crates/v1vid-core/src/player/
   output/linux.rs        PipeWire (existing)
   output/windows.rs      WASAPI run_audio
   output/stub.rs         other platforms
-  output/process.rs      backend-neutral block processing (new)
+  output/process.rs      backend-neutral block processing
+  hotplug.rs             platform monitor dispatcher
+  hotplug/watch.rs       shared OutputWatch/claim_step policy
+  hotplug/linux.rs       PipeWire registry/metadata monitor
+  hotplug/windows.rs     IMMNotificationClient monitor
 crates/v1vid-core/src/platform/
-  format.rs              pure PcmFormat selection, shared/exclusive/DoP
+  format.rs              pure PcmFormat selection, shared/exclusive/DoP, DoP packer
   windows/audio.rs       COM setup, endpoint enumeration, PKEY mapping, WAVEFORMATEX
-  windows/notify.rs      IMMNotificationClient -> policy tick (later)
+  windows/notify.rs      IMMNotificationClient -> monitor wakeup
+  windows/policy.rs      optional IPolicyConfig SetDefaultEndpoint
   windows/volume.rs      IAudioEndpointVolume
 ```
 
@@ -230,15 +239,30 @@ Map into the existing `OutputPreference`:
 | `description` | `PKEY_Device_FriendlyName` |
 | `card_name` | `PKEY_DeviceInterface_FriendlyName` |
 
-The first version polls `GetDefaultAudioEndpoint(eRender, eMultimedia)` once a
-second and feeds the existing `claim_step` policy. `IMMNotificationClient` can
-replace the poll later without changing the policy.
+`player/hotplug/windows.rs` runs one MTA monitor thread. It registers an
+`IMMNotificationClient` (`platform/windows/notify.rs`) and also ticks once a
+second as a safety net. The callback only wakes the thread through a
+capacity-one channel; endpoint and default queries stay on the monitor thread.
+The monitor feeds the same `OutputWatch`/`claim_step` state machine as Linux
+(`player/hotplug/watch.rs`), so startup, appearance, broken-default and
+override handling cannot drift between the platforms.
 
-Setting the system default has no public API. The practical option is the
-undocumented `IPolicyConfig::SetDefaultEndpoint`, with console, multimedia and
-communications roles. Keep that out of the first slice: until it exists,
-Windows follows the system default and the UI says so. Claiming is a separate
-commit with its own fallback when the interface is missing.
+Setting the system default has no public API. `platform/windows/policy.rs`
+declares the undocumented `IPolicyConfig` vtable and calls
+`SetDefaultEndpoint` with the multimedia role for the `CPolicyConfigClient`
+class. The interface is probed once at startup: if it cannot be created, the
+monitor logs the fact, stops claiming, and follows the system default. The
+`output.sinks`/`output.select`/`output.preferred` engine methods use WASAPI
+enumeration and the same claim path, so the device page and `ctl output` work
+on Windows too.
+
+When the default changes, or the preferred output is claimed, the monitor bumps
+`output_epoch`. The render thread sees it, re-acquires
+`GetDefaultAudioEndpoint(eRender, eMultimedia)`, and rebuilds the client. A
+client error such as `AUDCLNT_E_DEVICE_INVALIDATED` enters a re-acquire/retry
+loop instead of killing the audio thread, so a re-plugged DAC can resume.
+Device loss still pauses playback through `PlayerState.output_notice`;
+recovery rewrites it to the "press play" hint and never resumes on its own.
 
 ## Volume
 
@@ -320,11 +344,16 @@ its marker phase at `0x05` again. DoP also changes the client format without
 necessarily changing the rate, so the decoder bumps `format_epoch` and waits
 for the render thread's `format_ack` before queueing the first DoP word.
 
+A device change in the middle of a DoP track is the one hotplug case that is
+not seamless: if the new endpoint rejects the DoP format, the decoder is still
+producing DoP words, so playback has to be stopped and restarted. The PCM,
+follow and bit-perfect paths recover through the render thread's reopen loop.
+
 ## Errors and recovery
 
 | HRESULT | Handling |
 |---|---|
-| `AUDCLNT_E_DEVICE_INVALIDATED` | stop the loop, `output_lost`, reconnect on the next policy tick |
+| `AUDCLNT_E_DEVICE_INVALIDATED` | close the client, re-acquire the default endpoint and retry; the monitor pauses playback with a notice |
 | `AUDCLNT_E_BUFFER_ERROR` | rebuild the client |
 | `AUDCLNT_E_BUFFER_SIZE_ERROR` | clamp to `GetBufferSize` and rebuild |
 | `AUDCLNT_E_UNSUPPORTED_FORMAT` | exclusive -> shared fallback |
@@ -342,8 +371,8 @@ cannot run in hosted CI.
 
 - CI: `cargo check --workspace --all-targets` for MSVC, plus pure unit tests
   for format selection, DoP marker phase and 24-bit round trip, property
-  mapping, `write_stereo_frame` byte layout and the decoder's reported source
-  width;
+  mapping, `write_stereo_frame` byte layout, the decoder's reported source
+  width and the shared claim state machine;
 - `NullBackend`: exercises the processor, ring, flush and level logic without
   a device;
 - real hardware: a Windows machine with a DAC, checking shared, exclusive,
@@ -360,7 +389,7 @@ cannot run in hosted CI.
 | **P3b** | exclusive `follow`, format probe and fallback | **code done**: exclusive candidates, client re-creation on rate change, shared fallback with a status note; hardware check still pending |
 | **P3c** | `bitperfect` + `IAudioEndpointVolume` | **code done**: exclusive source-width integer stream, DSP bypass already shared, endpoint volume via `HardwareVolume`, non-bit-perfect shared fallback; hardware check still pending |
 | **P3d** | DoP | **code done**: `DsdMode::Dop`, pure marker packer, Windows raw-DSD reader, 24-bit exclusive stream, DSP/volume bypass, PCM fallback and warning; hardware check still pending |
-| **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | hotplug and claim policy match Linux |
+| **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | **code done**: MTA monitor, shared claim policy, optional `IPolicyConfig` probe/fallback, epoch-driven client re-acquisition and retry loop; hardware check still pending |
 
 ## Open questions
 

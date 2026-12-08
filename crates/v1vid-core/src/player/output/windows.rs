@@ -7,12 +7,14 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-    IAudioRenderClient, IMMDevice,
+    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -111,6 +113,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         backend_note,
         format_epoch,
         format_ack,
+        output_epoch,
         ..
     } = control;
 
@@ -125,30 +128,59 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
 
     let _apartment = ComApartment::initialize()?;
     let enumerator = enumerator()?;
-    let device = default_device(&enumerator)?;
+    let mut device = loop {
+        match default_device(&enumerator) {
+            Ok(device) => break device,
+            Err(error) => {
+                tracing::warn!("default output: {error}");
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+    };
     let event = unsafe { CreateEventW(None, false, false, None) }
         .map_err(|error| Error::Audio(format!("CreateEventW: {error}")))?;
     let _event = EventHandle(event);
 
     let mut seen_format_epoch = format_epoch.load(Ordering::Acquire);
+    let mut seen_output_epoch = output_epoch.load(Ordering::Relaxed);
 
     let mut stream = match open_from_engine(&device, &engine, event) {
-        Ok(stream) => stream,
+        Ok(stream) => match start_stream(
+            &mut processor,
+            &stream,
+            &native_active,
+            &pcm_connected,
+            &stream_rate,
+        ) {
+            Ok(()) => stream,
+            Err(error) => {
+                tracing::warn!("audio output start: {error}");
+                note_failure(&backend_note, &error);
+                reopen(
+                    &mut device,
+                    &enumerator,
+                    &engine,
+                    event,
+                    &mut processor,
+                    &native_active,
+                    &pcm_connected,
+                )
+            }
+        },
         Err(error) => {
+            tracing::warn!("audio output: {error}");
             note_failure(&backend_note, &error);
-            return Err(error);
+            reopen(
+                &mut device,
+                &enumerator,
+                &engine,
+                event,
+                &mut processor,
+                &native_active,
+                &pcm_connected,
+            )
         }
     };
-    if let Err(error) = start_stream(
-        &mut processor,
-        &stream,
-        &native_active,
-        &pcm_connected,
-        &stream_rate,
-    ) {
-        note_failure(&backend_note, &error);
-        return Err(error);
-    }
 
     format_ack.store(seen_format_epoch, Ordering::Release);
 
@@ -162,6 +194,18 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
 
         let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
         let requested = requested_rate.load(Ordering::Relaxed).max(1);
+        let mut device_changed = false;
+        let output_epoch_now = output_epoch.load(Ordering::Relaxed);
+        if output_epoch_now != seen_output_epoch {
+            seen_output_epoch = output_epoch_now;
+            match default_device(&enumerator) {
+                Ok(next) => {
+                    device = next;
+                    device_changed = true;
+                }
+                Err(error) => tracing::warn!("default output: {error}"),
+            }
+        }
         let dop = dop_active.load(Ordering::Acquire) && is_dop_rate(requested);
         let desired = if dop {
             StreamMode::Dop
@@ -180,7 +224,8 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         };
         let epoch = format_epoch.load(Ordering::Acquire);
 
-        if epoch != seen_format_epoch
+        if device_changed
+            || epoch != seen_format_epoch
             || stream.desired_mode != desired
             || stream.desired_rate != desired_rate
             || stream.desired_bits != desired_bits
@@ -189,7 +234,21 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             stream.stop();
             match open_from_engine(&device, &engine, event) {
                 Ok(next) => stream = next,
-                Err(error) => break Err(error),
+                Err(error) => {
+                    tracing::warn!("audio output rebuild: {error}");
+                    stream = reopen(
+                        &mut device,
+                        &enumerator,
+                        &engine,
+                        event,
+                        &mut processor,
+                        &native_active,
+                        &pcm_connected,
+                    );
+                    seen_format_epoch = epoch;
+                    format_ack.store(epoch, Ordering::Release);
+                    continue;
+                }
             }
             if let Err(error) = start_stream(
                 &mut processor,
@@ -198,7 +257,16 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 &pcm_connected,
                 &stream_rate,
             ) {
-                break Err(error);
+                tracing::warn!("audio output start: {error}");
+                stream = reopen(
+                    &mut device,
+                    &enumerator,
+                    &engine,
+                    event,
+                    &mut processor,
+                    &native_active,
+                    &pcm_connected,
+                );
             }
             seen_format_epoch = epoch;
             format_ack.store(epoch, Ordering::Release);
@@ -212,7 +280,19 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         let padding = match unsafe { stream.client.GetCurrentPadding() } {
             Ok(padding) => padding,
             Err(error) => {
-                break Err(Error::Audio(format!("GetCurrentPadding: {error}")));
+                tracing::warn!("audio output lost: {error}");
+                pcm_connected.store(false, Ordering::Release);
+                stream.stop();
+                stream = reopen(
+                    &mut device,
+                    &enumerator,
+                    &engine,
+                    event,
+                    &mut processor,
+                    &native_active,
+                    &pcm_connected,
+                );
+                continue;
             }
         };
         let available = stream.buffer_frames.saturating_sub(padding);
@@ -227,7 +307,19 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             available,
             native_active.load(Ordering::Relaxed),
         ) {
-            break Err(error);
+            tracing::warn!("audio output lost: {error}");
+            pcm_connected.store(false, Ordering::Release);
+            stream.stop();
+            stream = reopen(
+                &mut device,
+                &enumerator,
+                &engine,
+                event,
+                &mut processor,
+                &native_active,
+                &pcm_connected,
+            );
+            continue;
         }
     };
 
@@ -237,6 +329,44 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         note_failure(&backend_note, error);
     }
     result
+}
+
+/// Re-acquires the default endpoint and opens a fresh stream. Device removal
+/// and invalidation must not kill the audio thread: the monitor pauses the
+/// player and shows a notice, and playback can resume once the endpoint is
+/// back.
+fn reopen(
+    device: &mut IMMDevice,
+    enumerator: &IMMDeviceEnumerator,
+    engine: &EngineState<'_>,
+    event: HANDLE,
+    processor: &mut Processor,
+    native_active: &Arc<AtomicBool>,
+    pcm_connected: &Arc<AtomicBool>,
+) -> Stream {
+    loop {
+        if let Ok(next) = default_device(enumerator) {
+            *device = next;
+        }
+
+        match open_from_engine(device, engine, event) {
+            Ok(stream) => {
+                match start_stream(
+                    processor,
+                    &stream,
+                    native_active,
+                    pcm_connected,
+                    engine.stream_rate,
+                ) {
+                    Ok(()) => return stream,
+                    Err(error) => tracing::warn!("audio output restart: {error}"),
+                }
+            }
+            Err(error) => tracing::warn!("audio output reopen: {error}"),
+        }
+
+        thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Puts a backend failure where `Player::state` merges it into the visible

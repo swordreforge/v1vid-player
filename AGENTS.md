@@ -60,8 +60,13 @@ The workspace has three crates:
   `IMMDevice` is apartment-bound. DoP (`DsdMode::Dop`) is pure-packed by
   `platform/format.rs::DopPacker` and read by Windows-only `decode/dop.rs`;
   `dop_active` makes the processor bypass all DSP and sends volume to the
-  endpoint. Rejections fall back to shared/PCM and report through
-  `AudioControl::backend_note` and `output_notice`; see @docs/wasapi.md.
+  endpoint. `player/hotplug/windows.rs` registers an `IMMNotificationClient`
+  and drives the shared `hotplug/watch.rs` claim policy; `platform/windows/policy.rs`
+  is the optional `IPolicyConfig` claim with a follow-the-default fallback.
+  `output_epoch` makes the render thread re-acquire the default endpoint, and
+  errors enter a reopen loop instead of killing the audio thread. Rejections
+  fall back to shared/PCM and report through `AudioControl::backend_note` and
+  `output_notice`; see @docs/wasapi.md.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so
