@@ -195,6 +195,12 @@ pub(crate) fn default_device_info(enumerator: &IMMDeviceEnumerator) -> Result<Op
 }
 
 /// Converts a negotiated format into the extensible WAVEFORMATEX.
+// WASAPI reads `cbSize` bytes past the 18-byte base, so the extensible tail
+// (`Samples`, `dwChannelMask`, `SubFormat`) must start exactly at offset 18.
+// Callers therefore pass `&whole.Format`, never a copy of `Format` alone.
+const _: () = assert!(std::mem::size_of::<WAVEFORMATEX>() == 18);
+const _: () = assert!(std::mem::size_of::<WAVEFORMATEXTENSIBLE>() == 40);
+
 pub fn wave_format(format: PcmFormat) -> WAVEFORMATEXTENSIBLE {
     WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {

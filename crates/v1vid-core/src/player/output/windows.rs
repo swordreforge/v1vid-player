@@ -500,9 +500,13 @@ fn open_exclusive(
             Err(error) => return Err(format!("IAudioClient: {error}")),
         };
         let wave = wave_format(format);
-        let wave_ex = wave.Format;
+        // `cbSize` tells WASAPI to read the extensible tail after the base
+        // struct, so this has to point at the whole `WAVEFORMATEXTENSIBLE`.
+        // Copying the 18-byte `Format` field would leave `Samples`,
+        // `dwChannelMask` and `SubFormat` as stack garbage and make every
+        // probe fail with `AUDCLNT_E_UNSUPPORTED_FORMAT`.
         let supported =
-            unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wave_ex, None) };
+            unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wave.Format, None) };
         if !supported.is_ok() {
             reasons.push(format!("{format:?}: 0x{:08x}", supported.0 as u32));
             continue;
@@ -530,14 +534,15 @@ fn initialize_exclusive(
         .map_err(|error| Error::Audio(format!("GetDevicePeriod: {error}")))?;
 
     let wave = wave_format(format);
-    let wave_ex = wave.Format;
+    // See `open_exclusive`: pass the full extensible struct, not a copy of
+    // its 18-byte base.
     unsafe {
         client.Initialize(
             AUDCLNT_SHAREMODE_EXCLUSIVE,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
             default_period.saturating_mul(4).max(1),
             0,
-            &wave_ex,
+            &wave.Format,
             None,
         )
     }
@@ -571,8 +576,9 @@ fn open_client(device: &IMMDevice, format: PcmFormat, event: HANDLE) -> Result<S
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|error| Error::Audio(format!("IAudioClient: {error}")))?;
     let wave = wave_format(format);
-    let wave_ex = wave.Format;
 
+    // See `open_exclusive`: pass the full extensible struct, not a copy of
+    // its 18-byte base.
     let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
         | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
         | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -583,7 +589,7 @@ fn open_client(device: &IMMDevice, format: PcmFormat, event: HANDLE) -> Result<S
             flags,
             SHARED_BUFFER_HNS,
             0,
-            &wave_ex,
+            &wave.Format,
             None,
         )
     }

@@ -212,6 +212,14 @@ Exclusive mode:
   `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`, fall back to shared `fixed48` and
   surface the reason in the player state.
 
+The `WAVEFORMATEXTENSIBLE` must stay alive and be passed whole. Its
+`WAVEFORMATEX.cbSize` is 22, so `Initialize` and `IsFormatSupported` read
+`Samples`, `dwChannelMask` and `SubFormat` from the bytes after the 18-byte
+base. Copying the `Format` field into a local `WAVEFORMATEX` and passing that
+makes every probe fail with `AUDCLNT_E_UNSUPPORTED_FORMAT` and shared
+`Initialize` fail with `E_INVALIDARG`. `platform/windows/audio.rs` asserts the
+18/40-byte layout at compile time; callers pass `&wave.Format`.
+
 A rate change is not gapless: `Stop`, drop the initialized client, activate a
 fresh `IAudioClient` from the same `IMMDevice`, `Initialize` with the new
 format, refill one buffer, then `Start`. WASAPI rejects a second `Initialize`
