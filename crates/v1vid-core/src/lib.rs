@@ -13,7 +13,10 @@ pub mod error;
 #[cfg(target_os = "linux")]
 #[path = "hardware_volume/linux.rs"]
 pub mod hardware_volume;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[path = "hardware_volume/windows.rs"]
+pub mod hardware_volume;
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "hardware_volume/stub.rs"]
 pub mod hardware_volume;
 #[cfg(unix)]

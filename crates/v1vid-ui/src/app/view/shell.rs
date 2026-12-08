@@ -390,9 +390,13 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleDrawer)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        text("PCM 音量")
-            .font(typography::ui_font())
-            .size(state.px(typography::BODY)),
+        text(if state.player.bitperfect {
+            "硬件音量"
+        } else {
+            "PCM 音量"
+        })
+        .font(typography::ui_font())
+        .size(state.px(typography::BODY)),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .step(0.01_f32)
             .width(160),

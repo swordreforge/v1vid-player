@@ -68,6 +68,10 @@ impl ApeReader {
         self.info.sample_rate
     }
 
+    pub fn bit_depth(&self) -> u8 {
+        self.bit_depth
+    }
+
     pub fn channels(&self) -> usize {
         self.channels
     }

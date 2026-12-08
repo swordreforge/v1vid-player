@@ -85,7 +85,7 @@ pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
         .map_err(|error| Error::Audio(format!("IMMDeviceEnumerator: {error}")))
 }
 
-fn device_id(device: &IMMDevice) -> Result<String> {
+pub(crate) fn device_id(device: &IMMDevice) -> Result<String> {
     let raw = unsafe { device.GetId() }
         .map_err(|error| Error::Audio(format!("IMMDevice::GetId: {error}")))?;
     let text =

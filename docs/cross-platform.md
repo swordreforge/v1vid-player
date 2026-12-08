@@ -208,9 +208,9 @@ the first round of gating:
   implemented; `mmap` keys on creation/write time instead of dev/inode;
 - wallpaper input regions and the lyrics overlay are `cfg`-gated.
 
-The stubs report "not implemented" at runtime. WASAPI's shared `fixed48` and
-exclusive `follow` are implemented in `player/output/windows.rs`; `bitperfect`,
-DoP and endpoint notifications are still P3c-P3e.
+The stubs report "not implemented" at runtime. WASAPI's shared `fixed48`,
+exclusive `follow` and `bitperfect` with endpoint volume are implemented;
+DoP and endpoint notifications are still P3d-P3e.
 
 ### Seams
 

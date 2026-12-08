@@ -1,12 +1,14 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P3b code done, not
+Design for the Windows audio path. Status: **P3c code done, not
 hardware-tested**. The block processor is in `output/process.rs`; endpoint
 enumeration, properties and format negotiation are in
 `platform/windows/audio.rs` plus the pure `platform/format.rs`;
-`player/output/windows.rs` opens a shared client at 48 kHz f32 for `fixed48`
-and probes exclusive formats at the track rate for `follow`, with a visible
-shared fallback. `bitperfect` still returns an explicit error until P3c.
+`player/output/windows.rs` opens a shared client at 48 kHz f32 for `fixed48`,
+probes exclusive formats at the track rate for `follow`, and uses the source
+bit depth for `bitperfect`. Volume in bit-perfect mode goes through
+`platform/windows/volume.rs` (`IAudioEndpointVolume`). Every exclusive
+rejection falls back to shared 48 kHz with a visible note.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -51,7 +53,7 @@ The backend needs four capabilities:
 |---|---|
 | `fixed48` | shared mode, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` + `SRC_DEFAULT_QUALITY`, 48 kHz f32 input |
 | `follow` | exclusive mode at the track rate, f32 first and integer fallbacks; shared 48 kHz fallback with a status note if every candidate is rejected |
-| `bitperfect` | exclusive mode, no software volume/EQ/loudness/crossfeed/ReplayGain; volume goes to `IAudioEndpointVolume` |
+| `bitperfect` | exclusive mode at the track rate with the source-width integer container; no software volume/EQ/loudness/crossfeed/ReplayGain; volume goes to `IAudioEndpointVolume` |
 | DSD | DoP over exclusive PCM, 176.4 or 352.8 kHz, 24-bit; WASAPI has no raw DSD endpoint |
 
 Shared mode must not assume the mix format. `GetMixFormat` can return 44.1 kHz
@@ -77,6 +79,16 @@ fall back to 24-in-32, packed 24, 32-bit and 16-bit PCM, quantised by
 `IsFormatSupported(EXCLUSIVE)` and `Initialize` accept wins. The integer
 fallback rounds to nearest without dither; it is a compatibility path, not a
 bit-perfect one.
+
+`bitperfect` uses `exclusive_candidates(rate, source_bits)` instead, so a
+16-bit source asks for a 16-bit container, a 24-bit source for 24-in-32 (then
+packed 24), and a wider source for 32-bit PCM. `decode::Reader::output_bits()`
+supplies the width; FLAC/WavPack/APE report their declared depth, Symphonia
+codecs use `bits_per_sample`, and DSD's FIR-to-PCM path reports 24. The ring
+is still f32, but 16- and 24-bit integer values are exactly representable in
+f32, so the round trip back to the same container does not change a sample.
+Sources wider than 24 bits have already been rounded by the f32 decoder
+before the writer sees them.
 
 ## Thread and data flow
 
@@ -200,9 +212,9 @@ behaviour.
 If the exclusive candidates are all rejected, the backend opens shared 48 kHz
 again, writes `requested_rate = 48 kHz` so the decoder resamples to what the
 stream actually runs at, and exposes a short note in `output_notice`
-("设备不支持独占 N Hz，已回退到共享 48 kHz"). The note is a status line, not
-an output loss: playback keeps running. The full per-format HRESULT list is
-logged at `warn`.
+("设备不支持独占 N Hz，已回退到共享 48 kHz"; `bitperfect` adds
+"（非 bit-perfect）"). The note is a status line, not an output loss: playback
+keeps running. The full per-format HRESULT list is logged at `warn`.
 
 ## Device identity and policy
 
@@ -237,12 +249,29 @@ Two different controls:
 Mapping:
 
 - `fixed48` / `follow`: keep the software volume in the DSP, as on PipeWire;
-- `bitperfect`: bypass the DSP volume and write `IAudioEndpointVolume`;
-- the hardware-volume control in the settings page writes the endpoint volume.
+- `bitperfect`: bypass the DSP volume and write `IAudioEndpointVolume`; the
+  main slider moves the endpoint level;
+- the native-DSD hardware-volume slider writes the endpoint volume as well.
+
+`platform/windows/volume.rs` implements the player's `HardwareVolume` on top of
+`IAudioEndpointVolume`. `GetMasterVolumeLevelScalar` /
+`SetMasterVolumeLevelScalar` map directly to the player's 0..1 volume, and
+mute follows the level: zero mutes, anything else unmutes. The type stores
+only the endpoint id and opens COM inside the caller's MTA on every read and
+write, keeping the apartment guard alive until the interface has been
+released. That is deliberate: `IMMDevice` is not documented as safe to move
+between apartments, and the control thread reads the level while IPC handlers
+write it. Re-opening is cheap at the status poll's cadence and falls back to
+the current default endpoint if the stored id disappeared.
 
 The endpoint volume is global, not per application. In exclusive mode whether
 the driver applies it in hardware is device-dependent; the UI must not promise
-otherwise.
+otherwise. The main slider is labelled as hardware volume while `bitperfect`
+is active so it is clear which control is moving.
+
+If every exclusive integer format is rejected, `bitperfect` falls back to
+shared 48 kHz with the DSP still bypassed and the endpoint volume still in
+charge, and the note says explicitly that the stream is not bit-perfect.
 
 ## DSD and DoP
 
@@ -283,8 +312,8 @@ GitHub's `windows-latest` has no audio endpoint, so WASAPI integration tests
 cannot run in hosted CI.
 
 - CI: `cargo check --workspace --all-targets` for MSVC, plus pure unit tests
-  for format selection, DoP packing, property mapping and `write_stereo_frame`
-  byte layout;
+  for format selection, DoP packing, property mapping, `write_stereo_frame`
+  byte layout and the decoder's reported source width;
 - `NullBackend`: exercises the processor, ring, flush and level logic without
   a device;
 - real hardware: a Windows machine with a DAC, checking shared, exclusive,
@@ -299,7 +328,7 @@ cannot run in hosted CI.
 | **P2b** | `platform/windows/audio.rs`: enumeration, properties, format selection | **done**: endpoint IDs/names mapped, format candidates and DoP rates unit-tested on Linux, Windows `cargo check` green |
 | **P3a** | shared `fixed48`, event-driven render loop | **code done**: shared client, event loop, ring prefill; `follow`/`bitperfect` rejected; hardware check still pending |
 | **P3b** | exclusive `follow`, format probe and fallback | **code done**: exclusive candidates, client re-creation on rate change, shared fallback with a status note; hardware check still pending |
-| **P3c** | `bitperfect` + `IAudioEndpointVolume` | software DSP bypassed; volume reaches the DAC |
+| **P3c** | `bitperfect` + `IAudioEndpointVolume` | **code done**: exclusive source-width integer stream, DSP bypass already shared, endpoint volume via `HardwareVolume`, non-bit-perfect shared fallback; hardware check still pending |
 | **P3d** | DoP | opt-in DSD over 24-bit PCM, PCM fallback |
 | **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | hotplug and claim policy match Linux |
 

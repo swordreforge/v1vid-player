@@ -280,6 +280,7 @@ fn play_file(
     }
 
     let mut reader = Reader::open_span(Path::new(track.media()), track.cue_span())?;
+    shared.set_source_bits(reader.output_bits());
 
     // Pick the output rate before anything is decoded: `fixed48` keeps the old
     // pipeline, `follow`/`bitperfect` take the track's own rate.

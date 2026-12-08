@@ -28,6 +28,11 @@ impl HardwareVolume {
         None
     }
 
+    /// The ALSA mixer of the current default sink's card.
+    pub fn open_default() -> Option<Self> {
+        crate::sink::default_sink_alsa_card().and_then(Self::open)
+    }
+
     pub fn read(&self) -> Option<f32> {
         let mixer = Mixer::new(&format!("hw:{}", self.card), false).ok()?;
         let selem = mixer.find_selem(&SelemId::new(&self.control, 0))?;

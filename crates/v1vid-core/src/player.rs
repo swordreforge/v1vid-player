@@ -133,6 +133,7 @@ impl Player {
         let clock_forced = Arc::new(AtomicBool::new(false));
         let requested_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let stream_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
+        let source_bits = Arc::new(AtomicU8::new(24));
         let backend_note = Arc::new(Mutex::new(None));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
@@ -168,6 +169,7 @@ impl Player {
             audio_mode: audio_mode.clone(),
             requested_rate: requested_rate.clone(),
             stream_rate: stream_rate.clone(),
+            source_bits: source_bits.clone(),
             clock_forced: clock_forced.clone(),
         };
 
@@ -209,6 +211,7 @@ impl Player {
         let audio_mode = audio_mode.clone();
         let audio_requested_rate = requested_rate.clone();
         let audio_stream_rate = stream_rate.clone();
+        let audio_source_bits = source_bits.clone();
         let audio_backend_note = backend_note.clone();
         let stored_audio_mode = audio_mode.clone();
 
@@ -233,6 +236,7 @@ impl Player {
                         requested_rate: audio_requested_rate,
                         stream_rate: audio_stream_rate,
                         output_epoch: audio_output_epoch,
+                        source_bits: audio_source_bits,
                         backend_note: audio_backend_note,
                     },
                 ) {
@@ -521,8 +525,7 @@ impl Player {
             let hardware = match cached {
                 Some(hardware) => Some(hardware),
                 None => {
-                    let opened =
-                        crate::sink::default_sink_alsa_card().and_then(HardwareVolume::open);
+                    let opened = HardwareVolume::open_default();
                     if let (Some(hardware), Ok(mut slot)) = (opened.as_ref(), self.hardware.lock())
                     {
                         *slot = Some(hardware.clone());
@@ -681,13 +684,8 @@ impl Player {
             match slot.as_ref() {
                 Some(hardware) => hardware.clone(),
                 None => {
-                    let card = crate::sink::default_sink_alsa_card().ok_or_else(|| {
-                        Error::Audio(
-                            "bit-perfect：当前输出没有可用的硬件音量，请用 DAC 自己的旋钮".into(),
-                        )
-                    })?;
-                    let hardware = HardwareVolume::open(card).ok_or_else(|| {
-                        Error::Audio("bit-perfect：DAC 没有可用的音量 mixer".into())
+                    let hardware = HardwareVolume::open_default().ok_or_else(|| {
+                        Error::Audio("bit-perfect：当前输出没有可用的硬件音量".into())
                     })?;
                     *slot = Some(hardware.clone());
                     hardware

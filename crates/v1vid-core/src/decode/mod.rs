@@ -292,6 +292,34 @@ impl Reader {
         }
     }
 
+    /// Significant bits of the PCM this reader produces. The Windows
+    /// exclusive path uses it to pick the container width; the ring itself is
+    /// always f32.
+    pub(crate) fn output_bits(&self) -> u32 {
+        match self {
+            Self::Symphonia { format, .. } => format
+                .default_track(TrackType::Audio)
+                .and_then(|track| track.codec_params.as_ref())
+                .and_then(|params| params.audio())
+                .and_then(|audio| audio.bits_per_sample)
+                .or_else(|| {
+                    format
+                        .default_track(TrackType::Audio)
+                        .and_then(|track| track.codec_params.as_ref())
+                        .and_then(|params| params.audio())
+                        .and_then(|audio| audio.bits_per_coded_sample)
+                })
+                .unwrap_or(16),
+            // DSD reaches this path only through the FIR-to-PCM conversion;
+            // raw DSD is a separate PipeWire path. 24 bits describes the
+            // converted signal well enough and is the safe exclusive width.
+            Self::Dsf(..) | Self::Dff(..) => 24,
+            Self::Wavpack(reader, _) => u32::from(reader.bit_depth()),
+            Self::Ape(reader, _) => u32::from(reader.bit_depth()),
+            Self::Span { inner, .. } => inner.output_bits(),
+        }
+    }
+
     /// Sets the rate this reader converts to. Safe to call before the first
     /// block; later calls drop the resampler (only used right after opening or
     /// seeking).
@@ -631,6 +659,47 @@ fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_wav(path: &Path, rate: u32, bits: u16) {
+        let channels = 2u16;
+        let frames = 8u32;
+        let block_align = channels * bits / 8;
+        let data_len = frames * u32::from(block_align);
+        let mut out = Vec::new();
+
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.resize(out.len() + data_len as usize, 0);
+
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn output_bits_follow_the_container_width() {
+        for bits in [16, 24] {
+            let path = std::env::temp_dir().join(format!(
+                "v1vid-source-bits-{}-{bits}.wav",
+                std::process::id()
+            ));
+            write_wav(&path, 44_100, bits);
+
+            let reader = Reader::open(&path).unwrap();
+            assert_eq!(reader.output_bits(), u32::from(bits), "bits {bits}");
+            assert_eq!(reader.rate(), 44_100);
+
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 
     #[test]
     fn unexpected_eof_is_a_clean_end() {

@@ -10,6 +10,10 @@ impl HardwareVolume {
         None
     }
 
+    pub fn open_default() -> Option<Self> {
+        None
+    }
+
     pub fn read(&self) -> Option<f32> {
         None
     }

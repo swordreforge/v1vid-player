@@ -31,6 +31,9 @@ pub(crate) struct AudioControl {
     pub(crate) requested_rate: Arc<AtomicU32>,
     pub(crate) stream_rate: Arc<AtomicU32>,
     pub(crate) output_epoch: Arc<AtomicU64>,
+    /// Significant bits of the track feeding the ring, for exclusive formats.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) source_bits: Arc<AtomicU8>,
     /// Backend-specific fallback reason shown next to the player status.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) backend_note: Arc<Mutex<Option<String>>>,
@@ -225,6 +228,7 @@ mod tests {
             requested_rate: Arc::new(AtomicU32::new(48_000)),
             stream_rate: Arc::new(AtomicU32::new(48_000)),
             output_epoch: Arc::new(AtomicU64::new(0)),
+            source_bits: Arc::new(AtomicU8::new(24)),
             backend_note: Arc::new(Mutex::new(None)),
         }
     }

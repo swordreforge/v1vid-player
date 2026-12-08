@@ -20,7 +20,8 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::error::{Error, Result};
 use crate::model::AudioMode;
 use crate::platform::format::{
-    PcmFormat, SHARED_RATE, follow_candidates, shared_format, write_stereo_frame,
+    PcmFormat, SHARED_RATE, exclusive_candidates, follow_candidates, shared_format,
+    write_stereo_frame,
 };
 use crate::platform::windows::audio::{ComApartment, default_device, enumerator, wave_format};
 
@@ -49,19 +50,15 @@ impl Drop for EventHandle {
 enum StreamMode {
     Shared,
     Follow,
+    Bitperfect,
 }
 
 impl StreamMode {
-    fn from_audio_mode(mode: AudioMode) -> Result<Self> {
+    fn from_audio_mode(mode: AudioMode) -> Self {
         match mode {
-            AudioMode::Fixed48 => Ok(Self::Shared),
-            AudioMode::Follow => Ok(Self::Follow),
-            // Shared mode cannot be bit-perfect, and exclusive mode alone is
-            // not enough: the DSP bypass and endpoint volume are P3c.
-            AudioMode::Bitperfect => Err(Error::Audio(
-                "Windows output does not implement bitperfect yet; follow keeps the track rate"
-                    .into(),
-            )),
+            AudioMode::Fixed48 => Self::Shared,
+            AudioMode::Follow => Self::Follow,
+            AudioMode::Bitperfect => Self::Bitperfect,
         }
     }
 }
@@ -78,6 +75,9 @@ struct Stream {
     /// Engine rate this client was opened for. A fallback rewrites it to the
     /// shared rate, matching the value the audio thread writes back.
     desired_rate: u32,
+    /// Source bit depth this client was opened for. Only bit-perfect compares
+    /// it, because only its format is chosen from the source width.
+    desired_bits: u8,
 }
 
 impl Stream {
@@ -93,6 +93,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         pcm_connected,
         requested_rate,
         stream_rate,
+        source_bits,
         audio_mode,
         backend_note,
         ..
@@ -110,6 +111,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         &audio_mode,
         &requested_rate,
         &stream_rate,
+        &source_bits,
         &backend_note,
         event,
     ) {
@@ -139,18 +141,23 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         }
 
         let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
-        let desired = match StreamMode::from_audio_mode(mode) {
-            Ok(desired) => desired,
-            Err(error) => break Err(error),
-        };
+        let desired = StreamMode::from_audio_mode(mode);
         let requested = requested_rate.load(Ordering::Relaxed).max(1);
         let desired_rate = if desired == StreamMode::Shared {
             SHARED_RATE
         } else {
             requested
         };
+        let desired_bits = if desired == StreamMode::Bitperfect {
+            source_bits.load(Ordering::Acquire).clamp(1, 32)
+        } else {
+            0
+        };
 
-        if stream.desired_mode != desired || stream.desired_rate != desired_rate {
+        if stream.desired_mode != desired
+            || stream.desired_rate != desired_rate
+            || stream.desired_bits != desired_bits
+        {
             pcm_connected.store(false, Ordering::Release);
             stream.stop();
             match open_from_engine(
@@ -158,6 +165,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
                 &audio_mode,
                 &requested_rate,
                 &stream_rate,
+                &source_bits,
                 &backend_note,
                 event,
             ) {
@@ -226,19 +234,19 @@ fn open_from_engine(
     audio_mode: &Arc<AtomicU8>,
     requested_rate: &Arc<AtomicU32>,
     stream_rate: &Arc<AtomicU32>,
+    source_bits: &Arc<AtomicU8>,
     backend_note: &Arc<Mutex<Option<String>>>,
     event: HANDLE,
 ) -> Result<Stream> {
     let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
-    let desired = match StreamMode::from_audio_mode(mode) {
-        Ok(desired) => desired,
-        Err(error) => {
-            note_failure(backend_note, &error);
-            return Err(error);
-        }
-    };
+    let desired = StreamMode::from_audio_mode(mode);
     let requested = requested_rate.load(Ordering::Relaxed).max(1);
-    let (stream, note) = match open_stream(device, desired, requested, event) {
+    let bits = if desired == StreamMode::Bitperfect {
+        u32::from(source_bits.load(Ordering::Acquire).clamp(1, 32))
+    } else {
+        0
+    };
+    let (stream, note) = match open_stream(device, desired, requested, bits, event) {
         Ok(opened) => opened,
         Err(error) => {
             note_failure(backend_note, &error);
@@ -261,39 +269,58 @@ fn open_stream(
     device: &IMMDevice,
     mode: StreamMode,
     rate: u32,
+    bits: u32,
     event: HANDLE,
 ) -> Result<(Stream, Option<String>)> {
-    match mode {
-        StreamMode::Shared => Ok((open_client(device, shared_format(), event)?, None)),
-        StreamMode::Follow => match open_follow(device, rate, event) {
-            Ok(stream) => {
-                tracing::info!("WASAPI exclusive output at {rate} Hz");
-                Ok((stream, None))
-            }
-            Err(reason) => {
-                tracing::warn!("exclusive follow at {rate} Hz unavailable: {reason}");
-                let mut stream = open_client(device, shared_format(), event)?;
-                stream.desired_mode = StreamMode::Follow;
-                stream.desired_rate = SHARED_RATE;
-                Ok((
-                    stream,
-                    Some(format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz")),
-                ))
-            }
-        },
+    if mode == StreamMode::Shared {
+        return Ok((open_client(device, shared_format(), event)?, None));
+    }
+
+    let (candidates, fallback_note) = if mode == StreamMode::Bitperfect {
+        (
+            exclusive_candidates(rate, bits as u16),
+            format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz（非 bit-perfect）"),
+        )
+    } else {
+        (
+            follow_candidates(rate),
+            format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz"),
+        )
+    };
+
+    match open_exclusive(device, candidates, rate, mode, bits, event) {
+        Ok(stream) => {
+            tracing::info!("WASAPI exclusive output at {rate} Hz ({mode:?})");
+            Ok((stream, None))
+        }
+        Err(reason) => {
+            tracing::warn!("exclusive {mode:?} at {rate} Hz unavailable: {reason}");
+            let mut stream = open_client(device, shared_format(), event)?;
+            stream.desired_mode = mode;
+            stream.desired_rate = SHARED_RATE;
+            stream.desired_bits = if mode == StreamMode::Bitperfect {
+                bits as u8
+            } else {
+                0
+            };
+            Ok((stream, Some(fallback_note)))
+        }
     }
 }
 
-/// Probes every follow candidate in order and keeps the first one that both
+/// Probes every candidate in order and keeps the first one that both
 /// `IsFormatSupported` and `Initialize` accept.
-fn open_follow(
+fn open_exclusive(
     device: &IMMDevice,
+    candidates: Vec<PcmFormat>,
     rate: u32,
+    mode: StreamMode,
+    bits: u32,
     event: HANDLE,
 ) -> std::result::Result<Stream, String> {
     let mut reasons = Vec::new();
 
-    for format in follow_candidates(rate) {
+    for format in candidates {
         let client: IAudioClient = match unsafe { device.Activate(CLSCTX_ALL, None) } {
             Ok(client) => client,
             Err(error) => return Err(format!("IAudioClient: {error}")),
@@ -307,7 +334,7 @@ fn open_follow(
             continue;
         }
 
-        match initialize_exclusive(client, format, rate, event) {
+        match initialize_exclusive(client, format, rate, mode, bits, event) {
             Ok(stream) => return Ok(stream),
             Err(error) => reasons.push(format!("{format:?}: {error}")),
         }
@@ -320,6 +347,8 @@ fn initialize_exclusive(
     client: IAudioClient,
     format: PcmFormat,
     rate: u32,
+    mode: StreamMode,
+    bits: u32,
     event: HANDLE,
 ) -> Result<Stream> {
     let mut default_period = 0i64;
@@ -352,8 +381,13 @@ fn initialize_exclusive(
         render,
         format,
         buffer_frames,
-        desired_mode: StreamMode::Follow,
+        desired_mode: mode,
         desired_rate: rate,
+        desired_bits: if mode == StreamMode::Bitperfect {
+            bits as u8
+        } else {
+            0
+        },
     })
 }
 
@@ -395,6 +429,7 @@ fn open_client(device: &IMMDevice, format: PcmFormat, event: HANDLE) -> Result<S
         buffer_frames,
         desired_mode: StreamMode::Shared,
         desired_rate: format.rate,
+        desired_bits: 0,
     })
 }
 

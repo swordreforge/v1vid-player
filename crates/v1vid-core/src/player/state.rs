@@ -41,6 +41,8 @@ pub(super) struct Shared {
     pub(super) requested_rate: Arc<AtomicU32>,
     /// Rate the stream is actually connected at.
     pub(super) stream_rate: Arc<AtomicU32>,
+    /// Significant bits of the PCM the decoder feeds the ring.
+    pub(super) source_bits: Arc<AtomicU8>,
     /// This process forced `clock.force-rate` and must undo it.
     pub(super) clock_forced: Arc<AtomicBool>,
 }
@@ -186,6 +188,13 @@ impl Shared {
         } else {
             target
         }
+    }
+
+    /// Records the decoder's significant bit depth before a rate change, so
+    /// the Windows exclusive backend can choose 16/24/32-bit containers.
+    pub(super) fn set_source_bits(&self, bits: u32) {
+        self.source_bits
+            .store(bits.clamp(1, 32) as u8, Ordering::Release);
     }
 
     /// Asks the audio thread for a new stream rate and waits for it.
