@@ -28,7 +28,10 @@ The workspace has three crates:
   `ui_request` (one-shot `window`/`wallpaper` for the next UI start, consumed by the
   supervisor and passed as `V1VID_SURFACE`), `ui_surface` (what the running UI
   reported) and `ui_mode` (the last chosen surface, so the tray's choice survives a
-  stop). The tray's "main window" uses the request so wallpaper mode cannot swallow it,
+  stop). On Windows the supervisor prefers `v1vid-ui.exe` next to the daemon for
+  the UI child; that binary has `windows_subsystem = "windows"` and is the
+  console-less launcher. `v1vid.exe ui` remains the fallback, and the Windows
+  tray plan is in @docs/windows-tray.md. The tray's "main window" uses the request so wallpaper mode cannot swallow it,
   its checkbox follows `ui_surface` rather than the `ui` flag, and a 主界面层级 radio
   chooses window or wallpaper. A tray-requested surface is saved as the UI preference
   when the child starts, so a later manual launch matches it.

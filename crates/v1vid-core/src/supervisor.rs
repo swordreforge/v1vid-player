@@ -125,6 +125,9 @@ pub fn save_state(path: &Path, state: &DesiredState) -> Result<()> {
 
 pub struct Supervisor {
     exe: PathBuf,
+    /// `v1vid-ui.exe` next to the daemon on Windows; `None` falls back to
+    /// `v1vid.exe ui`. The separate binary has no console subsystem.
+    ui_exe: Option<PathBuf>,
     state_path: PathBuf,
     desired: Arc<Mutex<DesiredState>>,
     children: HashMap<Role, Child>,
@@ -135,8 +138,22 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn new(desired: Arc<Mutex<DesiredState>>, shutdown: Arc<AtomicBool>) -> Result<Self> {
+        let exe = std::env::current_exe()?;
+        let ui_exe = {
+            #[cfg(windows)]
+            {
+                let candidate = exe.with_file_name("v1vid-ui.exe");
+                candidate.is_file().then_some(candidate)
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        };
+
         Ok(Self {
-            exe: std::env::current_exe()?,
+            exe,
+            ui_exe,
             state_path: paths::state_path(),
             desired,
             children: HashMap::new(),
@@ -231,9 +248,16 @@ impl Supervisor {
                     None
                 };
 
-                let mut command = Command::new(&self.exe);
+                let mut command = if role == Role::Ui
+                    && let Some(ui_exe) = &self.ui_exe
+                {
+                    Command::new(ui_exe)
+                } else {
+                    let mut command = Command::new(&self.exe);
+                    command.arg(role.arg());
+                    command
+                };
                 command
-                    .arg(role.arg())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::inherit());

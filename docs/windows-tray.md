@@ -1,0 +1,118 @@
+# Windows tray
+
+Status: **planned, not implemented**. Linux keeps `ksni`; the Windows daemon
+will own a native `Shell_NotifyIcon` tray. This page is the design, not a
+promise about the current build.
+
+## Why not `ksni`
+
+`ksni` implements the D-Bus StatusNotifierItem protocol. Windows has neither
+D-Bus nor that protocol; the native equivalent is `Shell_NotifyIconW` plus a
+hidden window that receives menu messages. The tray must also live in the
+daemon, not the UI child: the UI process can exit, be restarted for a font
+change, or be closed from the tray while the daemon keeps playing.
+
+## Phases
+
+| Phase | Work | Exit criterion |
+|---|---|---|
+| **T1** | icon, tooltip, "打开主界面", "退出" | icon appears in the notification area; open spawns `v1vid-ui.exe`; quit stops the daemon cleanly |
+| **T2** | play/pause, previous/next, now-playing tooltip | menu actions reach the engine without blocking the message loop |
+| **T3** | quick toggles (EQ, bit-perfect/DoP mode) and a settings entry | state stays in sync with the UI/`ctl` |
+| **T4** | embedded icon, autostart opt-in, single-instance guard, overflow behavior | installer/shortcut quality; no duplicate daemons |
+
+Wallpaper mode and desktop lyrics are Linux-only. The Windows menu must not
+grow items that cannot work there.
+
+## T1 shape
+
+`crates/v1vid/src/tray.rs` becomes a platform dispatcher like `hotplug.rs`:
+
+```text
+tray.rs            `#[cfg(target_os = "linux")] mod linux;`
+                   `#[cfg(windows)] mod windows;`
+tray/linux.rs      the existing ksni implementation
+tray/windows.rs    Shell_NotifyIcon implementation
+```
+
+The daemon changes its `#[cfg(target_os = "linux")]` guard to
+`#[cfg(any(target_os = "linux", windows))]` and keeps the same
+`spawn(desired, shutdown)` / `drop(handle)` lifecycle.
+
+### Thread and window
+
+The tray owns a dedicated thread with a message-only window:
+
+1. `CreateWindowExW(0, class, ..., HWND_MESSAGE, ...)`;
+2. `RegisterWindowMessageW("TaskbarCreated")` so the icon is re-added after
+   Explorer restarts;
+3. `Shell_NotifyIconW(NIM_ADD, &NOTIFYICONDATAW { hWnd, uID: 1,
+   uCallbackMessage: WM_APP + 1, hIcon, szTip: "v1vid", uFlags: NIF_MESSAGE |
+   NIF_ICON | NIF_TIP })`;
+4. `GetMessageW` / `TranslateMessage` / `DispatchMessageW` until `WM_CLOSE`.
+
+The callback is `WM_APP + 1`; `lParam` carries `WM_RBUTTONUP` /
+`WM_LBUTTONDBLCLK`. Right-click calls `SetForegroundWindow` before
+`TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON)`, otherwise the menu does not
+dismiss when clicking elsewhere (a documented Win32 quirk). `WM_COMMAND`
+dispatches the menu IDs.
+
+The handle owns the window handle and thread id, so `drop` can
+`PostMessageW(WM_CLOSE)`, `JoinHandle::join`, and remove the icon. The thread
+also checks the shared `shutdown` flag on a low-frequency timer
+(`SetTimer`/`WM_TIMER`, 500 ms) so a daemon shutdown initiated through IPC still
+removes the icon.
+
+### Menu and state
+
+Menu state is read from `Arc<Mutex<DesiredState>>`, the same state the Linux
+tray uses:
+
+- **打开主界面**: `ui = true`, `ui_request = Some(UiSurface::Window)`,
+  `ui_surface = None`, then `save_state`. `UiSurface::Wallpaper` is never set on
+  Windows. The supervisor sees `ui`/`ui_request` and starts `v1vid-ui.exe` (the
+  console-less launcher documented in `docs/cross-platform.md`).
+- **退出**: `shutdown.store(true)`, then `PostMessageW(WM_CLOSE)`.
+
+The checkbox follows `ui_surface` (what the child reported), not the desired
+latch, so a failed spawn does not leave a checked item with no window.
+
+### Icon asset
+
+T1 uses `LoadIconW(None, IDI_APPLICATION)` so there is no asset pipeline yet.
+T4 should embed a small `.ico` in the executable (a build-script resource for
+MSVC, or `include_bytes!` + `CreateIconFromResourceEx`). An external `.ico` next
+to the zip is fragile and does not survive a user moving only the exe.
+
+## T2: playback controls
+
+The message loop must never block on the engine. The daemon already has an
+`Engine` behind an `Arc`; pass a narrow control handle (a channel or a cloneable
+`PlaybackControl` that sends the same `PlayerCommand`s as `ctl`) into
+`tray::spawn`. The menu callback only enqueues; the engine thread does the work.
+Tooltip updates can be pushed from the same control handle, but must not call
+out from the audio thread.
+
+Parity first: the Linux tray currently toggles UI/lyrics and the main surface,
+not transport controls. T2 is a Windows improvement, not a requirement for T1.
+
+## Autostart and single instance
+
+- Autostart is per-user: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+  with `v1vid.exe daemon`. No elevation, no service.
+- The daemon should hold a named mutex (or use the IPC pipe's ownership) so a
+  second `v1vid.exe daemon` exits immediately and focuses the existing UI. The
+  Unix socket already gives single-instance semantics on Linux; Windows needs
+  the equivalent before autostart ships.
+
+## Testing
+
+- The menu-state mapping (which item is checked, which surface is requested) is
+  pure and can be unit-tested next to the existing supervisor tests.
+- CI compiles `tray/windows.rs` on `windows-latest`; it cannot assert that the
+  icon appears.
+- Manual check on a Windows VM: add/remove the icon, Explorer restart
+  (`TaskbarCreated`), open/close the UI, quit while playing, high-DPI scaling,
+  and the notification-area overflow menu.
+- `Shell_NotifyIcon` failures are logged and do not take the daemon down; the
+  UI and `ctl` remain usable without a tray.

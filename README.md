@@ -85,9 +85,10 @@ fixed48 plus exclusive follow and bitperfect (endpoint volume, source-width
 integer containers, shared fallback when the endpoint rejects the track rate),
 opt-in DSD-over-DoP, and a notification-driven output monitor with an optional
 `IPolicyConfig` claim. `.github/workflows/windows.yml` builds a static-CRT
-`v1vid-x86_64-pc-windows-msvc.zip`; it has not been tested on Windows hardware
-here. See `docs/cross-platform.md` for the build matrix, runtime dependencies
-and the local musl commands.
+`v1vid-x86_64-pc-windows-msvc.zip` with `v1vid.exe` and the console-less
+`v1vid-ui.exe`; it has not been tested on Windows hardware here. See
+`docs/cross-platform.md` for the build matrix, runtime dependencies and the
+local musl commands, and `docs/windows-tray.md` for the tray plan.
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`

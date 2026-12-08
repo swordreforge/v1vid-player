@@ -54,13 +54,18 @@ jobs:
           $dumpbin = Get-ChildItem "$root\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
             Where-Object { $_.FullName -match 'Hostx64\\x64' } |
             Select-Object -First 1 -ExpandProperty FullName
-          & $dumpbin /dependents target/x86_64-pc-windows-msvc/release/v1vid.exe
+          foreach ($name in "v1vid.exe", "v1vid-ui.exe") {
+            Write-Host "== $name =="
+            & $dumpbin /dependents "target/x86_64-pc-windows-msvc/release/$name"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
 
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/v1vid.exe dist/
+          Copy-Item target/x86_64-pc-windows-msvc/release/v1vid-ui.exe dist/
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md dist/
           Compress-Archive -Path dist\* -DestinationPath v1vid-x86_64-pc-windows-msvc.zip
 
