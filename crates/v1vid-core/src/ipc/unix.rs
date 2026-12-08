@@ -4,29 +4,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::protocol::{Request, Response};
 use crate::error::{Error, Result};
 use crate::paths;
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Request {
-    pub id: u64,
-    pub method: String,
-    #[serde(default)]
-    pub params: Value,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Response {
-    pub id: u64,
-    pub ok: bool,
-    #[serde(default)]
-    pub result: Value,
-    #[serde(default)]
-    pub error: Option<String>,
-}
 
 pub fn request(method: &str, params: Value) -> Result<Value> {
     request_with_timeout(method, params, Duration::from_secs(15))
@@ -132,29 +114,13 @@ fn handle_connection(stream: UnixStream, handler: Arc<Handler>) -> Result<()> {
     let request: Request = match serde_json::from_str(&line) {
         Ok(request) => request,
         Err(error) => {
-            let response = Response {
-                id: 0,
-                ok: false,
-                result: Value::Null,
-                error: Some(format!("bad request: {error}")),
-            };
-            return write_response(stream, &response);
+            return write_response(stream, &Response::error(0, format!("bad request: {error}")));
         }
     };
 
     let response = match handler(&request.method, request.params) {
-        Ok(result) => Response {
-            id: request.id,
-            ok: true,
-            result,
-            error: None,
-        },
-        Err(error) => Response {
-            id: request.id,
-            ok: false,
-            result: Value::Null,
-            error: Some(error.to_string()),
-        },
+        Ok(result) => Response::ok(request.id, result),
+        Err(error) => Response::error(request.id, error.to_string()),
     };
 
     write_response(stream, &response)

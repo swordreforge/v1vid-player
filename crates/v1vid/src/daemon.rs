@@ -15,6 +15,15 @@ use v1vid_core::{ipc, paths};
 use crate::tray;
 
 pub fn run() -> anyhow::Result<()> {
+    // The pipe namespace has no bind-exclusive step: a second daemon would just
+    // serve another pipe instance and answer the same requests. The mutex is
+    // the actual single-instance guard on Windows.
+    #[cfg(windows)]
+    let _instance = match v1vid_core::platform::windows::identity::claim_daemon()? {
+        Some(guard) => guard,
+        None => anyhow::bail!("another v1vid daemon is already running"),
+    };
+
     let engine = Arc::new(Engine::new().map_err(|error| anyhow::anyhow!(error.to_string()))?);
     let desired = Arc::new(Mutex::new(supervisor::load_state(&paths::state_path())));
     let shutdown = Arc::new(AtomicBool::new(false));

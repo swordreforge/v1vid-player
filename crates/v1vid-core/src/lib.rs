@@ -19,11 +19,6 @@ pub mod hardware_volume;
 #[cfg(not(any(target_os = "linux", windows)))]
 #[path = "hardware_volume/stub.rs"]
 pub mod hardware_volume;
-#[cfg(unix)]
-#[path = "ipc/unix.rs"]
-pub mod ipc;
-#[cfg(not(unix))]
-#[path = "ipc/stub.rs"]
 pub mod ipc;
 pub mod loudness;
 pub mod lyrics;

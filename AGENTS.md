@@ -37,7 +37,13 @@ The workspace has three crates:
   its checkbox follows `ui_surface` rather than the `ui` flag, and a 主界面层级 radio
   chooses window or wallpaper. A tray-requested surface is saved as the UI preference
   when the child starts, so a later manual launch matches it.
-- **IPC**: newline-delimited JSON over `$XDG_RUNTIME_DIR/v1vid/control.sock`. All
+- **IPC**: newline-delimited JSON, one request per connection; `ipc/protocol.rs`
+  holds the wire types, `ipc/unix.rs` serves `$XDG_RUNTIME_DIR/v1vid/control.sock`
+  and `ipc/windows.rs` serves the named pipe `\\.\pipe\v1vid-<SID>` (the name
+  comes from `platform/windows/identity.rs`; the pipe inherits the token's default
+  DACL, so other accounts cannot connect). The Windows daemon also takes the
+  `Local\v1vid-daemon-<SID>` mutex because a second daemon would otherwise serve
+  another pipe instance. All
   methods are routed through `Engine::dispatch` in `crates/v1vid-core/src/engine.rs`,
   which dispatches by prefix to `engine/handlers/*`; `frontend.set` is handled in
   `crates/v1vid/src/daemon.rs` because it mutates supervisor state. When adding a

@@ -1,0 +1,266 @@
+//! Windows IPC over a per-user named pipe.
+//!
+//! Mirrors `ipc/unix.rs`: one newline-terminated JSON request per connection,
+//! one newline-terminated response. The pipe is byte-mode and message framing
+//! comes from the newline, so a client that writes the request in pieces still
+//! works.
+//!
+//! Reads poll `PeekNamedPipe` against a deadline instead of using overlapped
+//! I/O, which keeps the transport synchronous and still gives the client the
+//! same timeout behaviour as the Unix socket.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE, HANDLE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, FlushFileBuffers, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
+    WaitNamedPipeW,
+};
+use windows::core::{Error as WinError, HRESULT, PCWSTR};
+
+use super::protocol::{Request, Response};
+use crate::error::{Error, Result};
+use crate::platform::windows::identity;
+
+const BUFFER_SIZE: u32 = 64 * 1024;
+const MAX_MESSAGE: usize = 1 << 20;
+
+pub fn request(method: &str, params: Value) -> Result<Value> {
+    request_with_timeout(method, params, Duration::from_secs(15))
+}
+
+pub fn request_with_timeout(method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    let handle = connect(&identity::pipe_name(), timeout)?;
+    let result = exchange(handle, method, params, timeout);
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
+fn exchange(handle: HANDLE, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(1);
+
+    let request = Request {
+        id,
+        method: method.to_string(),
+        params,
+    };
+
+    let mut payload = serde_json::to_vec(&request)?;
+    payload.push(b'\n');
+    write_all(handle, &payload)?;
+
+    let line = read_line(handle, timeout)?;
+    if line.is_empty() {
+        return Err(Error::Ipc("empty response from daemon".into()));
+    }
+
+    let response: Response = serde_json::from_slice(&line)?;
+    if response.ok {
+        Ok(response.result)
+    } else {
+        Err(Error::Ipc(
+            response
+                .error
+                .unwrap_or_else(|| "unknown daemon error".to_string()),
+        ))
+    }
+}
+
+fn connect(name: &str, timeout: Duration) -> Result<HANDLE> {
+    let wide = identity::wide(name);
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let millis = remaining.as_millis().min(u32::MAX as u128) as u32;
+
+        if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), millis) }.as_bool() {
+            match unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            } {
+                Ok(handle) => return Ok(handle),
+                // Another client took the instance; wait for the next one.
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_PIPE_BUSY.0) => {}
+                Err(error) => return Err(Error::Ipc(format!("open {name}: {error}"))),
+            }
+        } else {
+            let error = WinError::from_thread();
+            if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) {
+                return Err(Error::Ipc(format!(
+                    "{name}: the v1vid daemon is not running"
+                )));
+            }
+        }
+
+        if Instant::now() >= deadline {
+            return Err(Error::Ipc(format!(
+                "{name}: timed out waiting for the daemon"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+type Handler = dyn Fn(&str, Value) -> Result<Value> + Send + Sync;
+
+pub fn serve<F>(handler: F) -> Result<()>
+where
+    F: Fn(&str, Value) -> Result<Value> + Send + Sync + 'static,
+{
+    let wide = identity::wide(&identity::pipe_name());
+    let handler: Arc<Handler> = Arc::new(handler);
+
+    loop {
+        let handle = create_instance(&wide)?;
+        match unsafe { ConnectNamedPipe(handle, None) } {
+            Ok(()) => {}
+            // A client can connect between CreateNamedPipe and ConnectNamedPipe;
+            // Windows reports that race as an error although the pipe is up.
+            Err(error) if error.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) => {}
+            Err(error) => {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                tracing::warn!("ipc connect: {error}");
+                continue;
+            }
+        }
+
+        // The instance moves to exactly one thread and is closed there, so the
+        // raw handle is sound to carry across; `HANDLE` itself is not `Send`.
+        let raw = handle.0 as usize;
+        let handler = handler.clone();
+        std::thread::spawn(move || {
+            let handle = HANDLE(raw as *mut std::ffi::c_void);
+            let result = handle_connection(handle, handler);
+            unsafe {
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+            if let Err(error) = result {
+                tracing::warn!("ipc connection: {error}");
+            }
+        });
+    }
+}
+
+fn create_instance(wide: &[u16]) -> Result<HANDLE> {
+    let handle = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(wide.as_ptr()),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            BUFFER_SIZE,
+            BUFFER_SIZE,
+            0,
+            None,
+        )
+    };
+    if handle.is_invalid() {
+        return Err(Error::Ipc(format!(
+            "create the control pipe: {}",
+            WinError::from_thread()
+        )));
+    }
+    Ok(handle)
+}
+
+fn handle_connection(handle: HANDLE, handler: Arc<Handler>) -> Result<()> {
+    let line = read_line(handle, Duration::from_secs(30))?;
+    let request: Request = match serde_json::from_slice(&line) {
+        Ok(request) => request,
+        Err(error) => {
+            return write_response(handle, &Response::error(0, format!("bad request: {error}")));
+        }
+    };
+
+    let response = match handler(&request.method, request.params) {
+        Ok(result) => Response::ok(request.id, result),
+        Err(error) => Response::error(request.id, error.to_string()),
+    };
+    write_response(handle, &response)
+}
+
+fn write_response(handle: HANDLE, response: &Response) -> Result<()> {
+    let mut payload = serde_json::to_vec(response)?;
+    payload.push(b'\n');
+    write_all(handle, &payload)?;
+    // Wait until the client has read the response before the instance is
+    // disconnected, otherwise a short reply can be lost with the pipe.
+    unsafe { FlushFileBuffers(handle) }.map_err(|error| Error::Ipc(format!("flush: {error}")))
+}
+
+fn write_all(handle: HANDLE, payload: &[u8]) -> Result<()> {
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let mut written = 0u32;
+        unsafe { WriteFile(handle, Some(&payload[offset..]), Some(&mut written), None) }
+            .map_err(|error| Error::Ipc(format!("write: {error}")))?;
+        if written == 0 {
+            return Err(Error::Ipc("the daemon closed the pipe".into()));
+        }
+        offset += written as usize;
+    }
+    Ok(())
+}
+
+fn read_line(handle: HANDLE, timeout: Duration) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            line.truncate(end);
+            return Ok(line);
+        }
+
+        let mut available = 0u32;
+        unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) }
+            .map_err(|error| Error::Ipc(format!("peek: {error}")))?;
+
+        if available == 0 {
+            if Instant::now() >= deadline {
+                return Err(Error::Ipc("timed out waiting for the daemon".into()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+
+        let take = (available as usize).min(chunk.len());
+        let mut read = 0u32;
+        unsafe { ReadFile(handle, Some(&mut chunk[..take]), Some(&mut read), None) }
+            .map_err(|error| Error::Ipc(format!("read: {error}")))?;
+        if read == 0 {
+            return Err(Error::Ipc("the daemon closed the pipe".into()));
+        }
+        line.extend_from_slice(&chunk[..read as usize]);
+        if line.len() > MAX_MESSAGE {
+            return Err(Error::Ipc("request is too large".into()));
+        }
+    }
+}

@@ -61,10 +61,12 @@ with `v1vid.exe daemon`; the supervisor prefers `v1vid-ui.exe` next to it for
 the UI child, so double-clicking or a shortcut does not flash a console.
 `v1vid.exe ui` remains the development fallback. The Windows tray T1
 (`Shell_NotifyIcon` on a hidden top-level window: main-window toggle and quit)
-is implemented; T2–T4 are planned in `docs/windows-tray.md`. Wallpaper mode and
-desktop lyrics remain Linux-only. Output selection, bit-perfect, DoP and volume
-are implemented on Windows but have not been tested on real hardware in this
-repository. The zip is not code-signed.
+is implemented; T2–T4 are planned in `docs/windows-tray.md`. `ctl` and the UI
+reach the daemon over the per-user named pipe described above. Wallpaper mode
+and desktop lyrics remain Linux-only. Output selection, bit-perfect, DoP,
+volume and the control channel are implemented on Windows but have not been
+tested on real hardware in this repository; the named pipe has only been
+exercised under Wine. The zip is not code-signed.
 
 `ci.yml` is the fast loop: on a push to `main` or a pull request that touches
 code, it runs format, clippy, tests and the riscv64 check, and uploads nothing.
@@ -233,15 +235,40 @@ the first round of gating:
 - `pipewire`, `alsa` and `libc` (core), `ksni` (bin) and `iced_exwlshell` (ui)
   are `cfg(target_os = "linux")` dependencies;
 - `player/output`, `player/hotplug`, `hardware_volume` and `ipc` select a
-  Linux implementation or a stub with `#[path]`;
+  platform implementation with `#[path]`; only the neither-Unix-nor-Windows
+  case still falls back to the "not implemented" stub;
 - `dac` keeps USB enumeration on Windows but reports control transfers as not
   implemented; `mmap` keys on creation/write time instead of dev/inode;
 - wallpaper input regions and the lyrics overlay are `cfg`-gated.
 
-The stubs report "not implemented" at runtime. WASAPI's shared `fixed48`,
-exclusive `follow` and `bitperfect` with endpoint volume, opt-in DoP, and the
-notification-driven output monitor with the optional `IPolicyConfig` claim are
-implemented.
+WASAPI's shared `fixed48`, exclusive `follow` and `bitperfect` with endpoint
+volume, opt-in DoP, and the notification-driven output monitor with the optional
+`IPolicyConfig` claim are implemented. The control channel is implemented too:
+both transports speak the same newline-delimited JSON from `ipc/protocol.rs`,
+Windows uses a named pipe scoped to the user's SID, and the daemon holds a
+per-user mutex so two copies cannot both answer `ctl`. The remaining stubs are
+USB DAC control transfers (reported as unsupported on Windows) and the
+unported platforms.
+
+### Windows control channel
+
+There is no filesystem socket to bind exclusively on Windows: a second daemon
+would simply create another pipe instance and answer the same requests. So
+`platform/windows/identity.rs` owns two per-user names, both derived from the
+token SID with the account name as a fallback:
+
+- `\\.\pipe\v1vid-<SID>` for IPC. The creating token's default DACL grants
+  the user and SYSTEM, so the pipe rejects other accounts without a custom
+  `SECURITY_DESCRIPTOR`;
+- `Local\v1vid-daemon-<SID>` for a mutex claimed before the engine starts.
+  `v1vid.exe daemon` exits with "another v1vid daemon is already running" when
+  the mutex already exists.
+
+`ipc/windows.rs` is byte-mode with one thread per connection and polls
+`PeekNamedPipe` against a deadline instead of using overlapped I/O, which keeps
+the transport synchronous while preserving the Unix client's timeout. The
+client reports "the v1vid daemon is not running" when the pipe does not exist
+rather than hanging until the timeout.
 
 ### Seams
 
@@ -255,7 +282,8 @@ the regression net.
 - `DeviceControl`: default device, change it, watch for appearance/removal.
   The existing `claim_step` policy is reused; only the mechanism is replaced.
 - `HardwareVolume`: platform mixer.
-- `Transport`: Unix socket vs named pipe.
+- `Transport`: Unix socket vs named pipe. Both are implemented and share
+  `ipc/protocol.rs`; only the platform modules differ.
 - `Tray`: `ksni` on Linux, `tray-icon` (or native) elsewhere.
 
 `native_dsd.rs` keeps the raw PipeWire passthrough. The DoP packer is pure and
