@@ -41,9 +41,10 @@ jobs:
         run: |
           $exe = "target/x86_64-pc-windows-msvc/release/v1vid.exe"
           & $exe nope
-          if ($LASTEXITCODE -ne 2) {
-            throw "expected exit 2 from 'v1vid nope', got $LASTEXITCODE"
-          }
+          $code = $LASTEXITCODE
+          Write-Host "v1vid nope exit code: $code"
+          if ($code -ne 2) { exit 1 }
+          exit 0
 
       - name: Inspect imported DLLs
         shell: pwsh
