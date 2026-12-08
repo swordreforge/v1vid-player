@@ -61,8 +61,9 @@ with `v1vid.exe daemon`; the supervisor prefers `v1vid-ui.exe` next to it for
 the UI child, so double-clicking or a shortcut does not flash a console.
 `v1vid.exe ui` remains the development fallback. The Windows tray T1
 (`Shell_NotifyIcon` on a hidden top-level window: main-window toggle and quit)
-and T2 (play/pause, previous/next, now-playing tooltip) are implemented;
-T3–T4 are planned in `docs/windows-tray.md`. `ctl` and the UI
+and T2 (play/pause, previous/next, now-playing tooltip) are implemented.
+Tray-side EQ/audio-quality toggles are cancelled; T4 is limited to the embedded
+icon, see `docs/windows-tray.md`. `ctl` and the UI
 reach the daemon over the per-user named pipe described above. Wallpaper mode
 and desktop lyrics remain Linux-only. Output selection, bit-perfect, DoP,
 volume and the control channel are implemented on Windows but have not been

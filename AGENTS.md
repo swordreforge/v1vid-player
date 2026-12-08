@@ -33,7 +33,8 @@ The workspace has three crates:
   console-less launcher. `v1vid.exe ui` remains the fallback. The Windows tray
   T1 (`tray/windows.rs`: `Shell_NotifyIcon`, hidden top-level window, main-window
   toggle and quit) and T2 (play/pause, previous/next, now-playing tooltip) are
-  implemented; T3–T4 are planned in @docs/windows-tray.md. T2 keeps the engine
+  implemented; T3 is cancelled (audio quality stays in the settings page) and
+  T4 is limited to the embedded icon, see @docs/windows-tray.md. T2 keeps the engine
   off the message loop: menu clicks go through a `SyncSender` to a
   `v1vid-tray-engine` thread that owns `Arc<Engine>`, and the tooltip polls
   `player.state` once a second. The pure text mapping is `tray/status.rs`.

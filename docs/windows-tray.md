@@ -1,9 +1,10 @@
 # Windows tray
 
-Status: **T1 and T2 implemented, T3–T4 planned, not hardware-tested**. Linux
-keeps `ksni`; the Windows daemon owns a native `Shell_NotifyIcon` tray in
-`crates/v1vid/src/tray/windows.rs`. T1 covers the icon, the main-window toggle
-and quit; T2 adds play/pause, previous/next and the now-playing tooltip.
+Status: **T1 and T2 implemented, T3 cancelled, T4 narrowed, not
+hardware-tested**. Linux keeps `ksni`; the Windows daemon owns a native
+`Shell_NotifyIcon` tray in `crates/v1vid/src/tray/windows.rs`. T1 covers the
+icon, the main-window toggle and quit; T2 adds play/pause, previous/next and
+the now-playing tooltip.
 
 ## Why not `ksni`
 
@@ -20,11 +21,22 @@ playing.
 |---|---|---|
 | **T1** | icon, tooltip, "主界面" toggle, "退出" | **code done**: `tray/windows.rs` adds/removes the icon, re-adds on `TaskbarCreated`, toggles the UI through `DesiredState` and stops the daemon; manual Windows check pending |
 | **T2** | play/pause, previous/next, now-playing tooltip | **code done**: menu clicks enqueue to a worker thread that owns the `Engine`, the tooltip follows `player.state` once a second, and the label/tooltip mapping is unit-tested in `tray/status.rs`; manual Windows check pending |
-| **T3** | quick toggles (EQ, bit-perfect/DoP mode) and a settings entry | state stays in sync with the UI/`ctl` |
-| **T4** | embedded icon, autostart opt-in, single-instance guard, overflow behavior | installer/shortcut quality; no duplicate daemons |
+| ~~T3~~ | **cancelled**: EQ and audio quality (fixed48/follow/bit-perfect, DoP) stay in the settings page and player toolbar; the tray does not toggle DSP |
+| **T4** | embedded icon and overflow behavior; autostart is not a tray menu item | no placeholder system icon; single-instance already done |
 
 Wallpaper mode and desktop lyrics are Linux-only. The Windows menu must not
 grow items that cannot work there.
+
+### Audio quality is not a tray concern
+
+`fixed48` / `follow` / `bit-perfect` are chosen on the settings page
+(`View::Settings`), and DoP is the DSD button in the player toolbar. They
+renegotiate the output stream and, for bit-perfect, bypass software volume, EQ,
+crossfeed, ReplayGain and crossfade. Putting them behind a tray checkbox would
+add a second control surface for a destructive audio change and duplicate the
+settings page, so T3 was cancelled: the tray keeps transport, the main window
+and quit. A future page shortcut would only open the settings page, not change
+the mode itself.
 
 ## T1 shape
 
@@ -86,7 +98,7 @@ The checkbox follows `ui_surface` (what the child reported), not the desired
 latch, so a failed spawn does not leave a checked item with no window.
 
 Bringing an already-open window to the foreground needs a focus IPC method or
-a known window handle; that is a T2/T3 improvement. T1 deliberately keeps the
+a known window handle; that is a later improvement. T1 deliberately keeps the
 Linux toggle behaviour so both trays behave the same.
 
 ### Icon asset
