@@ -87,7 +87,8 @@ opt-in DSD-over-DoP, and a notification-driven output monitor with an optional
 `IPolicyConfig` claim. `.github/workflows/windows.yml` builds a static-CRT
 `v1vid-x86_64-pc-windows-msvc.zip` with `v1vid.exe` and the console-less
 `v1vid-ui.exe`, plus a native `Shell_NotifyIcon` tray (T1: main-window toggle
-and quit); it has not been tested on Windows hardware here. See
+and quit; T2: play/pause, previous/next and a now-playing tooltip); it has not
+been tested on Windows hardware here. See
 `docs/cross-platform.md` for the build matrix, runtime dependencies and the
 local musl commands, and `docs/windows-tray.md` for the tray phases.
 

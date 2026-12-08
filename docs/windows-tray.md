@@ -1,9 +1,9 @@
 # Windows tray
 
-Status: **T1 implemented, T2–T4 planned, not hardware-tested**. Linux keeps
-`ksni`; the Windows daemon owns a native `Shell_NotifyIcon` tray in
+Status: **T1 and T2 implemented, T3–T4 planned, not hardware-tested**. Linux
+keeps `ksni`; the Windows daemon owns a native `Shell_NotifyIcon` tray in
 `crates/v1vid/src/tray/windows.rs`. T1 covers the icon, the main-window toggle
-and quit.
+and quit; T2 adds play/pause, previous/next and the now-playing tooltip.
 
 ## Why not `ksni`
 
@@ -19,7 +19,7 @@ playing.
 | Phase | Work | Exit criterion |
 |---|---|---|
 | **T1** | icon, tooltip, "主界面" toggle, "退出" | **code done**: `tray/windows.rs` adds/removes the icon, re-adds on `TaskbarCreated`, toggles the UI through `DesiredState` and stops the daemon; manual Windows check pending |
-| **T2** | play/pause, previous/next, now-playing tooltip | menu actions reach the engine without blocking the message loop |
+| **T2** | play/pause, previous/next, now-playing tooltip | **code done**: menu clicks enqueue to a worker thread that owns the `Engine`, the tooltip follows `player.state` once a second, and the label/tooltip mapping is unit-tested in `tray/status.rs`; manual Windows check pending |
 | **T3** | quick toggles (EQ, bit-perfect/DoP mode) and a settings entry | state stays in sync with the UI/`ctl` |
 | **T4** | embedded icon, autostart opt-in, single-instance guard, overflow behavior | installer/shortcut quality; no duplicate daemons |
 
@@ -98,15 +98,29 @@ to the zip is fragile and does not survive a user moving only the exe.
 
 ## T2: playback controls
 
-The message loop must never block on the engine. The daemon already has an
-`Engine` behind an `Arc`; pass a narrow control handle (a channel or a cloneable
-`PlaybackControl` that sends the same `PlayerCommand`s as `ctl`) into
-`tray::spawn`. The menu callback only enqueues; the engine thread does the work.
-Tooltip updates can be pushed from the same control handle, but must not call
-out from the audio thread.
+`spawn` now takes the daemon's `Arc<Engine>`. The window thread never calls
+`dispatch`; it holds a `SyncSender<TrayAction>` and tries to enqueue the click.
+A dedicated `v1vid-tray-engine` thread owns the engine handle:
 
-Parity first: the Linux tray currently toggles UI/lyrics and the main surface,
-not transport controls. T2 is a Windows improvement, not a requirement for T1.
+- `播放` / `暂停` reads `player.state` and sends `player.pause` or
+  `player.resume`, matching the UI's toggle. With no track it does nothing,
+  because `resume` would otherwise mark the player playing with an empty queue;
+- `上一首` / `下一首` send `player.previous` / `player.next`;
+- the same thread polls `player.state` once a second, so a track change made
+  from the UI or `ctl` updates the icon too. It only posts `WM_TRAY_TIP` when
+  the tooltip or status changed.
+
+The queue capacity is 8 and `try_send` is deliberate: a full queue drops a
+click instead of stalling `TrackPopupMenu`'s owner. Dispatch errors are logged
+from the worker thread, never from the message loop.
+
+The tooltip is `v1vid · [已暂停/已停止 ·] title — artist`, truncated to the
+128-UTF-16 `szTip` limit at a char boundary. The mapping lives in
+`crates/v1vid/src/tray/status.rs` so its tests run on Linux too; only the
+`Shell_NotifyIcon` calls are Windows-gated.
+
+T2 is a Windows improvement: the Linux tray still only toggles UI/lyrics and
+the main surface, and parity between the two is not promised.
 
 ## Autostart and single instance
 
@@ -121,6 +135,8 @@ not transport controls. T2 is a Windows improvement, not a requirement for T1.
 
 - The menu-state mapping (which item is checked, which surface is requested) is
   pure and can be unit-tested next to the existing supervisor tests.
+- `tray/status.rs` covers the tooltip limit, truncation at a surrogate boundary,
+  the state word and the play/pause label on every host.
 - CI compiles `tray/windows.rs` on `windows-latest`; it cannot assert that the
   icon appears.
 - Manual check on a Windows VM: add/remove the icon, Explorer restart

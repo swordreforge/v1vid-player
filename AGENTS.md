@@ -32,7 +32,11 @@ The workspace has three crates:
   the UI child; that binary has `windows_subsystem = "windows"` and is the
   console-less launcher. `v1vid.exe ui` remains the fallback. The Windows tray
   T1 (`tray/windows.rs`: `Shell_NotifyIcon`, hidden top-level window, main-window
-  toggle and quit) is implemented; T2–T4 are planned in @docs/windows-tray.md.
+  toggle and quit) and T2 (play/pause, previous/next, now-playing tooltip) are
+  implemented; T3–T4 are planned in @docs/windows-tray.md. T2 keeps the engine
+  off the message loop: menu clicks go through a `SyncSender` to a
+  `v1vid-tray-engine` thread that owns `Arc<Engine>`, and the tooltip polls
+  `player.state` once a second. The pure text mapping is `tray/status.rs`.
   The tray's "main window" uses the request so wallpaper mode cannot swallow it,
   its checkbox follows `ui_surface` rather than the `ui` flag, and a 主界面层级 radio
   chooses window or wallpaper. A tray-requested surface is saved as the UI preference

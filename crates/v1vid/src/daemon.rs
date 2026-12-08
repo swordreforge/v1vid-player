@@ -114,8 +114,10 @@ pub fn run() -> anyhow::Result<()> {
             })?;
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(target_os = "linux")]
     let tray_handle = tray::spawn(desired.clone(), shutdown.clone());
+    #[cfg(windows)]
+    let tray_handle = tray::spawn(desired.clone(), shutdown.clone(), engine.clone());
 
     let scan_engine = engine.clone();
     std::thread::Builder::new()
