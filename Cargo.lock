@@ -5504,6 +5504,7 @@ dependencies = [
  "tracing-subscriber",
  "v1vid-core",
  "v1vid-ui",
+ "windows 0.62.2",
 ]
 
 [[package]]

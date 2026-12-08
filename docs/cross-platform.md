@@ -59,13 +59,12 @@ only Windows system DLLs (`kernel32`, `combase`, `ole32`, `user32`, `opengl32`,
 `daemon`, `ui`, `lyrics` and `ctl`, and `ctl` needs stdout. Start the daemon
 with `v1vid.exe daemon`; the supervisor prefers `v1vid-ui.exe` next to it for
 the UI child, so double-clicking or a shortcut does not flash a console.
-`v1vid.exe ui` remains the development fallback. The tray icon, wallpaper mode
-and desktop lyrics remain Linux-only; output selection, bit-perfect, DoP and
-volume are implemented on Windows but have not been tested on real hardware in
-this repository. The zip is not code-signed.
-
-The Windows tray is planned separately in `docs/windows-tray.md`; it will use a
-Win32 message-only window in the daemon, not `ksni`'s D-Bus/SNI model.
+`v1vid.exe ui` remains the development fallback. The Windows tray T1
+(`Shell_NotifyIcon` on a hidden top-level window: main-window toggle and quit)
+is implemented; T2–T4 are planned in `docs/windows-tray.md`. Wallpaper mode and
+desktop lyrics remain Linux-only. Output selection, bit-perfect, DoP and volume
+are implemented on Windows but have not been tested on real hardware in this
+repository. The zip is not code-signed.
 
 `ci.yml` is the fast loop: on a push to `main` or a pull request that touches
 code, it runs format, clippy, tests and the riscv64 check, and uploads nothing.

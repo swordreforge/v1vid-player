@@ -30,8 +30,10 @@ The workspace has three crates:
   reported) and `ui_mode` (the last chosen surface, so the tray's choice survives a
   stop). On Windows the supervisor prefers `v1vid-ui.exe` next to the daemon for
   the UI child; that binary has `windows_subsystem = "windows"` and is the
-  console-less launcher. `v1vid.exe ui` remains the fallback, and the Windows
-  tray plan is in @docs/windows-tray.md. The tray's "main window" uses the request so wallpaper mode cannot swallow it,
+  console-less launcher. `v1vid.exe ui` remains the fallback. The Windows tray
+  T1 (`tray/windows.rs`: `Shell_NotifyIcon`, hidden top-level window, main-window
+  toggle and quit) is implemented; T2–T4 are planned in @docs/windows-tray.md.
+  The tray's "main window" uses the request so wallpaper mode cannot swallow it,
   its checkbox follows `ui_surface` rather than the `ui` flag, and a 主界面层级 radio
   chooses window or wallpaper. A tray-requested surface is saved as the UI preference
   when the child starts, so a later manual launch matches it.

@@ -123,6 +123,22 @@ pub fn save_state(path: &Path, state: &DesiredState) -> Result<()> {
     Ok(())
 }
 
+/// Toggles the main window the way both trays' "main window" entry does.
+///
+/// An open window is closed; a closed one is requested again with a new
+/// generation so the supervisor restarts the child and the surface reaches it.
+pub fn toggle_main_window(state: &mut DesiredState) {
+    if state.ui_surface == Some(UiSurface::Window) {
+        state.ui = false;
+        state.ui_surface = None;
+        state.ui_request = None;
+    } else {
+        state.ui = true;
+        state.ui_request = Some(UiSurface::Window);
+        state.ui_generation = state.ui_generation.wrapping_add(1);
+    }
+}
+
 pub struct Supervisor {
     exe: PathBuf,
     /// `v1vid-ui.exe` next to the daemon on Windows; `None` falls back to
@@ -349,5 +365,30 @@ mod tests {
         assert_eq!(UiSurface::parse("wallpaper"), Some(UiSurface::Wallpaper));
         assert_eq!(UiSurface::parse("floating"), None);
         assert_eq!(UiSurface::Window.key(), "window");
+    }
+
+    #[test]
+    fn the_main_window_toggle_opens_and_closes_the_window() {
+        let mut state = DesiredState::default();
+
+        toggle_main_window(&mut state);
+        assert!(state.ui);
+        assert_eq!(state.ui_request, Some(UiSurface::Window));
+        assert_eq!(state.ui_generation, 1);
+
+        // The child reports the surface; the next toggle closes it.
+        state.ui_surface = Some(UiSurface::Window);
+        toggle_main_window(&mut state);
+        assert!(!state.ui);
+        assert_eq!(state.ui_surface, None);
+        assert_eq!(state.ui_request, None);
+
+        // A wallpaper surface is not "the main window", so it opens one.
+        state.ui = true;
+        state.ui_surface = Some(UiSurface::Wallpaper);
+        toggle_main_window(&mut state);
+        assert!(state.ui);
+        assert_eq!(state.ui_request, Some(UiSurface::Window));
+        assert_eq!(state.ui_generation, 2);
     }
 }

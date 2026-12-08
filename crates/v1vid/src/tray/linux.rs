@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use v1vid_core::config::Config;
 use v1vid_core::model::LyricsLayer;
 use v1vid_core::paths;
-use v1vid_core::supervisor::{DesiredState, Role, UiSurface, save_state};
+use v1vid_core::supervisor::{self, DesiredState, Role, UiSurface, save_state};
 
 pub struct V1vidTray {
     pub desired: Arc<Mutex<DesiredState>>,
@@ -145,15 +145,7 @@ impl ksni::Tray for V1vidTray {
 /// bottom layer, which is invisible behind every window.
 fn open_main_window(tray: &mut V1vidTray) {
     if let Ok(mut state) = tray.desired.lock() {
-        if state.ui_surface == Some(UiSurface::Window) {
-            state.ui = false;
-            state.ui_surface = None;
-            state.ui_request = None;
-        } else {
-            state.ui = true;
-            state.ui_request = Some(UiSurface::Window);
-            state.ui_generation = state.ui_generation.wrapping_add(1);
-        }
+        supervisor::toggle_main_window(&mut state);
         let _ = save_state(&tray.state_path, &state);
     }
 }

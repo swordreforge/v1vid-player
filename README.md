@@ -86,9 +86,10 @@ integer containers, shared fallback when the endpoint rejects the track rate),
 opt-in DSD-over-DoP, and a notification-driven output monitor with an optional
 `IPolicyConfig` claim. `.github/workflows/windows.yml` builds a static-CRT
 `v1vid-x86_64-pc-windows-msvc.zip` with `v1vid.exe` and the console-less
-`v1vid-ui.exe`; it has not been tested on Windows hardware here. See
+`v1vid-ui.exe`, plus a native `Shell_NotifyIcon` tray (T1: main-window toggle
+and quit); it has not been tested on Windows hardware here. See
 `docs/cross-platform.md` for the build matrix, runtime dependencies and the
-local musl commands, and `docs/windows-tray.md` for the tray plan.
+local musl commands, and `docs/windows-tray.md` for the tray phases.
 
 The optional `设备` tab reads LETECIEL vendor status over USB and allows stop-gated
 writes for filter/output/DAC class/HVC/LED/balance. Install `docs/70-leteciel-dac.rules`

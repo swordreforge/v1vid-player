@@ -1,22 +1,24 @@
 # Windows tray
 
-Status: **planned, not implemented**. Linux keeps `ksni`; the Windows daemon
-will own a native `Shell_NotifyIcon` tray. This page is the design, not a
-promise about the current build.
+Status: **T1 implemented, T2–T4 planned, not hardware-tested**. Linux keeps
+`ksni`; the Windows daemon owns a native `Shell_NotifyIcon` tray in
+`crates/v1vid/src/tray/windows.rs`. T1 covers the icon, the main-window toggle
+and quit.
 
 ## Why not `ksni`
 
 `ksni` implements the D-Bus StatusNotifierItem protocol. Windows has neither
 D-Bus nor that protocol; the native equivalent is `Shell_NotifyIconW` plus a
-hidden window that receives menu messages. The tray must also live in the
-daemon, not the UI child: the UI process can exit, be restarted for a font
-change, or be closed from the tray while the daemon keeps playing.
+hidden top-level window that receives menu and broadcast messages. The tray
+must also live in the daemon, not the UI child: the UI process can exit, be
+restarted for a font change, or be closed from the tray while the daemon keeps
+playing.
 
 ## Phases
 
 | Phase | Work | Exit criterion |
 |---|---|---|
-| **T1** | icon, tooltip, "打开主界面", "退出" | icon appears in the notification area; open spawns `v1vid-ui.exe`; quit stops the daemon cleanly |
+| **T1** | icon, tooltip, "主界面" toggle, "退出" | **code done**: `tray/windows.rs` adds/removes the icon, re-adds on `TaskbarCreated`, toggles the UI through `DesiredState` and stops the daemon; manual Windows check pending |
 | **T2** | play/pause, previous/next, now-playing tooltip | menu actions reach the engine without blocking the message loop |
 | **T3** | quick toggles (EQ, bit-perfect/DoP mode) and a settings entry | state stays in sync with the UI/`ctl` |
 | **T4** | embedded icon, autostart opt-in, single-instance guard, overflow behavior | installer/shortcut quality; no duplicate daemons |
@@ -41,9 +43,12 @@ The daemon changes its `#[cfg(target_os = "linux")]` guard to
 
 ### Thread and window
 
-The tray owns a dedicated thread with a message-only window:
+The tray owns a dedicated thread with a hidden top-level window. It must not
+be `HWND_MESSAGE`: message-only windows do not receive the `TaskbarCreated`
+broadcast.
 
-1. `CreateWindowExW(0, class, ..., HWND_MESSAGE, ...)`;
+1. `CreateWindowExW(0, class, ..., None /* parent */, ...)` with no
+   `WS_VISIBLE`;
 2. `RegisterWindowMessageW("TaskbarCreated")` so the icon is re-added after
    Explorer restarts;
 3. `Shell_NotifyIconW(NIM_ADD, &NOTIFYICONDATAW { hWnd, uID: 1,
