@@ -66,16 +66,23 @@ removes the icon.
 ### Menu and state
 
 Menu state is read from `Arc<Mutex<DesiredState>>`, the same state the Linux
-tray uses:
+tray uses. T1 mirrors the Linux checkbox semantics rather than inventing a
+focus protocol:
 
-- **打开主界面**: `ui = true`, `ui_request = Some(UiSurface::Window)`,
-  `ui_surface = None`, then `save_state`. `UiSurface::Wallpaper` is never set on
-  Windows. The supervisor sees `ui`/`ui_request` and starts `v1vid-ui.exe` (the
-  console-less launcher documented in `docs/cross-platform.md`).
+- **主界面** (checkmark): if `ui_surface == Some(UiSurface::Window)`, set
+  `ui = false` and clear `ui_surface`/`ui_request`; otherwise set `ui = true`,
+  `ui_request = Some(UiSurface::Window)` and bump `ui_generation`, then
+  `save_state`. `UiSurface::Wallpaper` is never set on Windows. The supervisor
+  sees `ui`/`ui_request` and starts `v1vid-ui.exe` (the console-less launcher
+  documented in `docs/cross-platform.md`).
 - **退出**: `shutdown.store(true)`, then `PostMessageW(WM_CLOSE)`.
 
 The checkbox follows `ui_surface` (what the child reported), not the desired
 latch, so a failed spawn does not leave a checked item with no window.
+
+Bringing an already-open window to the foreground needs a focus IPC method or
+a known window handle; that is a T2/T3 improvement. T1 deliberately keeps the
+Linux toggle behaviour so both trays behave the same.
 
 ### Icon asset
 
