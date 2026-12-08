@@ -295,8 +295,11 @@ device notifications, so a real Windows machine still has to confirm:
    `output_notice`, the monitor re-acquires the default endpoint after the
    re-plug, and a default chosen in Windows' own sound settings is respected
    instead of being switched back.
-5. Tray: the icon appears, right-click "主界面" toggles the window, "退出" stops
-   the daemon. Restart Explorer and confirm the icon returns
+5. Tray: the icon appears and the tooltip shows the current title/artist,
+   following play, pause and track changes made from the UI. Right-click
+   "播放/暂停"、`上一首`、`下一首` work with the main window closed; the
+   play/pause label follows the state. "主界面" toggles the window and "退出"
+   stops the daemon. Restart Explorer and confirm the icon returns
    (`TaskbarCreated`).
 6. The zip is unsigned, so SmartScreen warns on first launch. Signing needs a
    certificate outside this repository; self-signing only removes the warning
