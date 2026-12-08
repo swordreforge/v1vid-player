@@ -344,12 +344,15 @@ fn reopen(
     native_active: &Arc<AtomicBool>,
     pcm_connected: &Arc<AtomicBool>,
 ) -> Stream {
+    let mut failures = 0u32;
+    let mut delay = Duration::from_millis(200);
+
     loop {
         if let Ok(next) = default_device(enumerator) {
             *device = next;
         }
 
-        match open_from_engine(device, engine, event) {
+        let error = match open_from_engine(device, engine, event) {
             Ok(stream) => {
                 match start_stream(
                     processor,
@@ -359,13 +362,18 @@ fn reopen(
                     engine.stream_rate,
                 ) {
                     Ok(()) => return stream,
-                    Err(error) => tracing::warn!("audio output restart: {error}"),
+                    Err(error) => error,
                 }
             }
-            Err(error) => tracing::warn!("audio output reopen: {error}"),
-        }
+            Err(error) => error,
+        };
 
-        thread::sleep(Duration::from_millis(200));
+        failures += 1;
+        if failures <= 3 || failures.is_multiple_of(30) {
+            tracing::warn!("audio output reopen ({failures}): {error}");
+        }
+        thread::sleep(delay);
+        delay = delay.saturating_mul(2).min(Duration::from_secs(2));
     }
 }
 

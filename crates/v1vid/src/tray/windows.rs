@@ -134,7 +134,9 @@ fn run(
         )
     }?;
 
-    if !add_icon(hwnd, icon) {
+    if add_icon(hwnd, icon) {
+        tracing::info!("tray icon registered");
+    } else {
         tracing::warn!("Shell_NotifyIcon add failed");
     }
     unsafe { SetTimer(Some(hwnd), TIMER_ID, 500, None) };
