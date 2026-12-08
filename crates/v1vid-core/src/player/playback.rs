@@ -10,6 +10,8 @@ use crossbeam_channel::Receiver;
 use rtrb::{Producer, PushError};
 
 use crate::error::Result;
+#[cfg(windows)]
+use crate::model::DsdMode;
 use crate::model::Track;
 use crate::replaygain;
 
@@ -20,6 +22,8 @@ use super::native_dsd::play_native_dsd;
 use super::queue::QueueState;
 use super::state::Shared;
 use crate::decode::Reader;
+#[cfg(windows)]
+use crate::hardware_volume::HardwareVolume;
 
 pub(super) enum Flow {
     Done { tail: Vec<f32> },
@@ -264,6 +268,84 @@ fn native_candidate(track: &Track) -> bool {
             })
 }
 
+/// Whether this track should use DoP at all: whole DSD files while the user
+/// selected `DsdMode::Dop`.
+#[cfg(windows)]
+fn dop_candidate(track: &Track, shared: &Shared) -> bool {
+    if shared.dsd_mode() != DsdMode::Dop || track.cue_span().is_some() {
+        return false;
+    }
+
+    Path::new(track.media())
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff"))
+}
+
+/// Opens a whole DSD file for DoP, but only after the output accepted the DoP
+/// rate. A rejected rate leaves the normal FIR-to-PCM reader as the caller's
+/// fallback.
+///
+/// PCM and DoP samples cannot share the ring: a transition in either direction
+/// flushes it first. DoP-to-DoP keeps the ring, so same-rate DSD albums stay
+/// gapless apart from the packer's marker phase restarting at the new file.
+#[cfg(windows)]
+fn try_dop(track: &Track, shared: &Shared) -> Option<Reader> {
+    if !dop_candidate(track, shared) {
+        return None;
+    }
+
+    let path = Path::new(track.media());
+    let reader = match Reader::open_dop(path) {
+        Ok(reader) => reader,
+        Err(error) => {
+            tracing::warn!("DoP unavailable: {error}");
+            shared.note_output("DoP 不可用；已转 PCM");
+            return None;
+        }
+    };
+
+    let rate = reader.rate();
+    let was_active = shared.dop_is_active();
+    let was_rate = shared.rate();
+    if !was_active {
+        shared.flush();
+    }
+    shared.set_dop_active(true);
+    let actual = shared.sync_output_rate(rate);
+
+    if !shared.dop_is_active() || actual != rate {
+        // The backend may already have cleared the flag on its fallback, so
+        // `was_active` is what says whether the ring still holds DoP words.
+        if was_active {
+            shared.flush();
+        }
+        shared.set_dop_active(false);
+        shared.note_output(format!("DoP 在 {rate} Hz 不可用，已回退 PCM"));
+        tracing::warn!("DoP at {rate} Hz rejected by the output; using FIR PCM");
+        return None;
+    }
+
+    // The rate handshake only rebuilds when the rate actually changes. At the
+    // same rate a PCM client still has the wrong format for DoP, so ask for a
+    // rebuild before any DoP sample is queued. DoP-to-DoP keeps the client.
+    if was_rate == rate && !was_active {
+        shared.reconfigure_output();
+
+        // The forced rebuild may have rejected DoP even though the rate was
+        // already right; the backend then falls back to shared 48 kHz.
+        if !shared.dop_is_active() {
+            shared.set_dop_active(false);
+            shared.note_output(format!("DoP 在 {rate} Hz 不可用，已回退 PCM"));
+            tracing::warn!("DoP at {rate} Hz rejected on format rebuild; using FIR PCM");
+            return None;
+        }
+    }
+
+    shared.set_hardware(HardwareVolume::open_default());
+    Some(reader)
+}
+
 fn play_file(
     track: &Track,
     producer: &mut Producer<f32>,
@@ -279,28 +361,60 @@ fn play_file(
         return Ok(flow);
     }
 
+    let previous_rate = shared.rate();
+    #[cfg(windows)]
+    let was_dop = shared.dop_is_active();
+
+    #[cfg(windows)]
+    let mut reader = match try_dop(track, shared) {
+        Some(reader) => reader,
+        None => {
+            // Leaving DoP still has DoP words in the ring; drain them before
+            // the processor starts applying DSP again.
+            if shared.dop_is_active() {
+                shared.flush();
+            }
+            shared.set_dop_active(false);
+            Reader::open_span(Path::new(track.media()), track.cue_span())?
+        }
+    };
+    #[cfg(not(windows))]
     let mut reader = Reader::open_span(Path::new(track.media()), track.cue_span())?;
+
     shared.set_source_bits(reader.output_bits());
 
     // Pick the output rate before anything is decoded: `fixed48` keeps the old
-    // pipeline, `follow`/`bitperfect` take the track's own rate.
-    let previous_rate = shared.rate();
-    let target_rate = shared.target_rate(reader.rate());
-    reader.set_target_rate(target_rate);
-    let rate = shared.sync_output_rate(target_rate);
-    if rate != target_rate {
-        reader.set_target_rate(rate);
+    // pipeline, `follow`/`bitperfect` take the track's own rate. DoP already
+    // negotiated its PCM rate through `try_dop` and must not be resampled.
+    let rate = if reader.is_dop() {
+        reader.rate()
+    } else {
+        let target_rate = shared.target_rate(reader.rate());
+        reader.set_target_rate(target_rate);
+        let rate = shared.sync_output_rate(target_rate);
+        if rate != target_rate {
+            reader.set_target_rate(rate);
+        }
+        rate
+    };
+
+    // Leaving DoP at an unchanged rate also swaps the client format; make the
+    // backend rebuild before the first PCM block enters a DoP stream.
+    #[cfg(windows)]
+    if was_dop && !shared.dop_is_active() && rate == previous_rate {
+        shared.reconfigure_output();
     }
 
     // A rate change cannot be crossfaded (the ring holds frames of the old
-    // rate and is flushed above); the transition becomes a cut.
+    // rate and is flushed above); the transition becomes a cut. DoP words
+    // cannot be mixed with anything either.
     let mut incoming_tail = incoming_tail;
-    if rate != previous_rate {
+    if reader.is_dop() || rate != previous_rate {
         incoming_tail.clear();
     }
 
     // Crossfade mixes two signals, which is not bit-perfect by definition.
-    let fade_frames = if shared.bitperfect() {
+    let fade_frames = if shared.bypassing() {
         0
     } else {
         shared.crossfade_frames()
@@ -330,7 +444,7 @@ fn play_file(
     if !incoming_tail.is_empty() {
         let wanted_frames = incoming_tail.len() / 2;
         let (mut head, remainder) = decode_head(&mut reader, wanted_frames)?;
-        let rg_gain = if shared.bitperfect() {
+        let rg_gain = if shared.bypassing() {
             1.0
         } else {
             replaygain::gain_for_track(
@@ -474,7 +588,7 @@ fn process_pcm(
         return Ok(None);
     }
 
-    let rg_gain = if shared.bitperfect() {
+    let rg_gain = if shared.bypassing() {
         1.0
     } else {
         replaygain::gain_for_track(

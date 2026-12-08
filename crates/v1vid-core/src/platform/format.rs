@@ -1,7 +1,8 @@
 //! WASAPI format negotiation.
 //!
 //! Kept free of COM so the decisions can be unit-tested on any host. The
-//! Windows backend turns these values into `WAVEFORMATEXTENSIBLE`.
+//! Windows backend turns these values into `WAVEFORMATEXTENSIBLE`; the DoP
+//! packer lives here for the same host-independent testing.
 
 /// How samples are stored in the WASAPI buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,14 +150,76 @@ pub const fn dop_rate(dsd_rate: u32) -> Option<u32> {
     }
 }
 
-/// Exclusive-mode candidates for a DoP stream. Both 24-bit layouts are
-/// offered because drivers disagree about packed versus 32-bit containers.
+/// Exclusive-mode candidates for a DoP stream derived from the DSD rate.
 pub fn dop_candidates(dsd_rate: u32) -> Option<Vec<PcmFormat>> {
-    let rate = dop_rate(dsd_rate)?;
-    Some(vec![
+    Some(dop_pcm_candidates(dop_rate(dsd_rate)?))
+}
+
+/// Exclusive-mode candidates for a DoP stream at its PCM rate. DoP 1.0 uses
+/// 24-bit containers; f32 and 32-bit integer would put the marker in the wrong
+/// byte.
+pub fn dop_pcm_candidates(rate: u32) -> Vec<PcmFormat> {
+    vec![
         PcmFormat::new(rate, 2, SampleEncoding::I24In32),
         PcmFormat::new(rate, 2, SampleEncoding::I24Packed),
-    ])
+    ]
+}
+
+/// The two PCM rates DoP 1.0 uses.
+pub const fn is_dop_rate(rate: u32) -> bool {
+    matches!(rate, 176_400 | 352_800)
+}
+
+/// Packs native DSD into DoP 1.0 PCM words.
+///
+/// Each 24-bit sample is `[marker][16 DSD bits]`, with the marker alternating
+/// between `0x05` and `0xFA`. The packer keeps the marker phase across blocks;
+/// a seek resets it. Samples are returned as f32 words scaled by 2^-23 so the
+/// existing f32 ring and `write_stereo_frame` reproduce them bit-for-bit.
+pub struct DopPacker {
+    marker: u8,
+}
+
+impl DopPacker {
+    pub const fn new() -> Self {
+        Self { marker: 0x05 }
+    }
+
+    /// Restarts the marker sequence after a seek.
+    pub fn reset(&mut self) {
+        self.marker = 0x05;
+    }
+
+    /// Packs one `DSD_U32_BE` block: four bytes per channel in turn, MSB-first.
+    /// Partial groups at the end (which the DSD readers never produce) are
+    /// ignored.
+    pub fn pack(&mut self, raw: &[u8], channels: usize, out: &mut Vec<f32>) {
+        if channels == 0 {
+            return;
+        }
+
+        for group in raw.chunks_exact(channels * 4) {
+            for half in 0..2 {
+                let marker = self.marker;
+
+                for channel in 0..channels {
+                    let start = channel * 4 + half * 2;
+                    let word = i32::from(marker as i8) << 16
+                        | i32::from(group[start]) << 8
+                        | i32::from(group[start + 1]);
+                    out.push(word as f32 * (1.0 / 8_388_608.0));
+                }
+
+                self.marker = if self.marker == 0x05 { 0xFA } else { 0x05 };
+            }
+        }
+    }
+}
+
+impl Default for DopPacker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Clamps one f32 sample to [-1, 1] and scales it to `bits` signed integer
@@ -346,5 +409,62 @@ mod tests {
         let format = PcmFormat::new(48_000, 2, SampleEncoding::I16);
         write_stereo_frame(format, &mut out, f32::NAN, f32::INFINITY);
         assert_eq!(out, [0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn dop_packer_alternates_markers_and_keeps_the_bytes() {
+        let mut packer = DopPacker::new();
+        let mut samples = Vec::new();
+        let raw = [
+            0x12, 0x34, 0x56, 0x78, // left: two samples
+            0x9a, 0xbc, 0xde, 0xf0, // right: two samples
+        ];
+
+        packer.pack(&raw, 2, &mut samples);
+        assert_eq!(samples.len(), 4);
+
+        let word = |sample: f32| ((sample * 8_388_608.0).round() as i32) as u32 & 0x00ff_ffff;
+        assert_eq!(word(samples[0]), 0x05_12_34);
+        assert_eq!(word(samples[1]), 0x05_9a_bc);
+        assert_eq!(word(samples[2]), 0xfa_56_78);
+        assert_eq!(word(samples[3]), 0xfa_de_f0);
+
+        // The marker phase continues across blocks.
+        let mut next = Vec::new();
+        packer.pack(&raw, 2, &mut next);
+        assert_eq!(word(next[0]) >> 16, 0x05);
+        assert_eq!(word(next[2]) >> 16, 0xfa);
+    }
+
+    #[test]
+    fn dop_words_survive_the_packed_24_bit_writer() {
+        let mut packer = DopPacker::new();
+        let mut samples = Vec::new();
+        let raw = [
+            0x12, 0x34, 0x56, 0x78, // left
+            0x9a, 0xbc, 0xde, 0xf0, // right
+        ];
+        packer.pack(&raw, 2, &mut samples);
+
+        let format = PcmFormat::new(176_400, 2, SampleEncoding::I24Packed);
+        let mut bytes = [0u8; 6];
+        write_stereo_frame(format, &mut bytes, samples[0], samples[1]);
+        assert_eq!(bytes, [0x34, 0x12, 0x05, 0xbc, 0x9a, 0x05]);
+
+        write_stereo_frame(format, &mut bytes, samples[2], samples[3]);
+        assert_eq!(bytes, [0x78, 0x56, 0xfa, 0xf0, 0xde, 0xfa]);
+    }
+
+    #[test]
+    fn dop_candidates_are_24_bit_at_the_dop_rate() {
+        for (dsd, pcm) in [(2_822_400, 176_400), (5_644_800, 352_800)] {
+            let candidates = dop_candidates(dsd).unwrap();
+            assert_eq!(candidates.len(), 2);
+            assert!(
+                candidates
+                    .iter()
+                    .all(|format| format.rate == pcm && format.valid_bits() == 24)
+            );
+        }
     }
 }

@@ -105,6 +105,11 @@ pub(super) fn play_native_dsd(
     if mode == DsdMode::Pcm {
         return Ok(None);
     }
+    if mode == DsdMode::Dop {
+        tracing::warn!("DSD DoP is only implemented for WASAPI; using FIR PCM");
+        shared.note_output("DoP 仅在 Windows 可用；已转 PCM");
+        return Ok(None);
+    }
 
     // Native DSD negotiates its own rate through the passthrough link; a
     // forced graph rate from a previous PCM track would fight it.

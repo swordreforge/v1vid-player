@@ -28,6 +28,8 @@ pub(crate) struct AudioControl {
     pub(crate) equal_loudness: Arc<EqualLoudnessControl>,
     pub(crate) crossfeed: Arc<AtomicU8>,
     pub(crate) audio_mode: Arc<AtomicU8>,
+    /// A DoP stream is active: its 24-bit words must not be touched.
+    pub(crate) dop_active: Arc<AtomicBool>,
     pub(crate) requested_rate: Arc<AtomicU32>,
     pub(crate) stream_rate: Arc<AtomicU32>,
     pub(crate) output_epoch: Arc<AtomicU64>,
@@ -37,6 +39,12 @@ pub(crate) struct AudioControl {
     /// Backend-specific fallback reason shown next to the player status.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) backend_note: Arc<Mutex<Option<String>>>,
+    /// Bumped when the backend must rebuild even if the rate did not change
+    /// (DoP changes the client format at the same rate).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) format_epoch: Arc<AtomicU64>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) format_ack: Arc<AtomicU64>,
 }
 
 /// DSP state for one stream.
@@ -54,6 +62,7 @@ pub(crate) struct Processor {
     flush_ack: Arc<AtomicU64>,
     level: Arc<AtomicU32>,
     audio_mode: Arc<AtomicU8>,
+    dop_active: Arc<AtomicBool>,
     stream_rate: Arc<AtomicU32>,
     eq: EqProcessor,
     eq_control: Arc<EqControl>,
@@ -78,6 +87,7 @@ impl Processor {
             flush_ack: control.flush_ack.clone(),
             level: control.level.clone(),
             audio_mode: control.audio_mode.clone(),
+            dop_active: control.dop_active.clone(),
             stream_rate: control.stream_rate.clone(),
             eq: EqProcessor::default(),
             eq_control: control.eq.clone(),
@@ -115,16 +125,20 @@ impl Processor {
         }
 
         let paused = self.paused.load(Ordering::Relaxed);
-        // Bit-perfect output must not modify the samples at all.
+        // Bit-perfect output must not modify the samples at all, and a DoP
+        // stream is DSD data wearing a 24-bit PCM costume: any gain or filter
+        // would destroy the markers.
         let bitperfect =
             AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed)) == AudioMode::Bitperfect;
-        let gain = if bitperfect {
+        let dop = self.dop_active.load(Ordering::Relaxed);
+        let bypass = bitperfect || dop;
+        let gain = if bypass {
             1.0
         } else {
             f32::from_bits(self.volume.load(Ordering::Relaxed))
         };
-        let eq_enabled = !bitperfect && self.eq_control.enabled();
-        let crossfeed_mode = if bitperfect {
+        let eq_enabled = !bypass && self.eq_control.enabled();
+        let crossfeed_mode = if bypass {
             CrossfeedMode::Off
         } else {
             CrossfeedMode::from_u8(self.crossfeed_mode.load(Ordering::Relaxed))
@@ -139,9 +153,9 @@ impl Processor {
             sample_rate,
             &mut self.seen_eq_rate,
         );
-        if bitperfect {
-            // Bit-perfect must not touch the samples, including the loudness
-            // shelves' state.
+        if bypass {
+            // Bit-perfect and DoP must not touch the samples, including the
+            // loudness shelves' state.
             self.equal_loudness.reset();
         } else {
             self.equal_loudness_control
@@ -149,7 +163,7 @@ impl Processor {
         }
         // The processor stays active while it fades out after the switch is
         // turned off; `process` becomes a passthrough once it settles.
-        let loudness_enabled = !bitperfect && self.equal_loudness.active();
+        let loudness_enabled = !bypass && self.equal_loudness.active();
         let effects_enabled =
             eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
 
@@ -194,8 +208,10 @@ impl Processor {
             write(frame, left, right);
         }
 
+        // DoP words are tiny marker-bearing samples, not audio levels: a meter
+        // driven by them would sit at a constant ~5% and mean nothing.
         self.level.store(
-            if paused { 0.0f32 } else { peak }.to_bits(),
+            if paused || dop { 0.0f32 } else { peak }.to_bits(),
             Ordering::Relaxed,
         );
 
@@ -225,11 +241,14 @@ mod tests {
             equal_loudness: Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default())),
             crossfeed: Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8())),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
+            dop_active: Arc::new(AtomicBool::new(false)),
             requested_rate: Arc::new(AtomicU32::new(48_000)),
             stream_rate: Arc::new(AtomicU32::new(48_000)),
             output_epoch: Arc::new(AtomicU64::new(0)),
             source_bits: Arc::new(AtomicU8::new(24)),
             backend_note: Arc::new(Mutex::new(None)),
+            format_epoch: Arc::new(AtomicU64::new(0)),
+            format_ack: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -262,6 +281,18 @@ mod tests {
         let (out, _) = run(&control, &[(1.0, -1.0)], 1);
 
         assert_eq!(out[0], (1.0, -1.0));
+    }
+
+    #[test]
+    fn dop_bypasses_volume_like_bitperfect() {
+        let control = control();
+        control.dop_active.store(true, Ordering::Relaxed);
+        control.volume.store(0.25f32.to_bits(), Ordering::Relaxed);
+
+        let (out, _) = run(&control, &[(0.046875, -0.046875)], 1);
+
+        assert_eq!(out[0], (0.046875, -0.046875));
+        assert_eq!(f32::from_bits(control.level.load(Ordering::Relaxed)), 0.0);
     }
 
     #[test]

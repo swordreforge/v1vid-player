@@ -7,6 +7,8 @@
 
 pub mod aac;
 pub mod ape;
+#[cfg(windows)]
+pub(crate) mod dop;
 pub mod dsd;
 pub mod dst;
 pub(crate) mod mmap;
@@ -26,6 +28,8 @@ use symphonia::core::units::Time;
 
 use self::aac::AacDecoder;
 use self::ape::ApeReader;
+#[cfg(windows)]
+use self::dop::DopReader;
 use self::dsd::{DffReader, DsfReader};
 use self::wavpack::WavpackReader;
 use crate::error::{Error, Result};
@@ -123,6 +127,10 @@ pub(crate) enum Reader {
     Dff(Box<DffReader>, Pipeline),
     Wavpack(Box<WavpackReader>, Pipeline),
     Ape(Box<ApeReader>, Pipeline),
+    /// DoP-packed DSD, Windows only. The samples are 24-bit words scaled to
+    /// f32 and must not be resampled or processed.
+    #[cfg(windows)]
+    Dop(DopReader, Pipeline),
     /// One CUE span of a whole-file album: starts at `start_ms`, ends at
     /// `end_ms`, and reports positions relative to `start_ms`.
     Span {
@@ -271,6 +279,30 @@ impl Reader {
         Ok(reader)
     }
 
+    /// Whether this reader produces DoP words rather than ordinary PCM.
+    #[cfg(windows)]
+    pub(crate) fn is_dop(&self) -> bool {
+        matches!(self, Self::Dop(..))
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn is_dop(&self) -> bool {
+        false
+    }
+
+    /// Opens a DSD file for DoP output.
+    ///
+    /// Only whole files qualify: the raw reader starts at the first block, so a
+    /// CUE span has to stay on the FIR-to-PCM path where its start and end are
+    /// honoured.
+    #[cfg(windows)]
+    pub(crate) fn open_dop(path: &Path) -> Result<Self> {
+        let reader = DopReader::open(path)?;
+        let mut pipeline = Pipeline::new();
+        pipeline.set_target_rate(reader.pcm_rate());
+        Ok(Self::Dop(reader, pipeline))
+    }
+
     /// Rate of the audio inside this reader, before conversion.
     ///
     /// This is the container's declared rate: it decides the output stream
@@ -288,6 +320,8 @@ impl Reader {
             Self::Dff(reader, _) => reader.output_rate(),
             Self::Wavpack(reader, _) => reader.sample_rate(),
             Self::Ape(reader, _) => reader.sample_rate(),
+            #[cfg(windows)]
+            Self::Dop(reader, _) => reader.pcm_rate(),
             Self::Span { inner, .. } => inner.rate(),
         }
     }
@@ -316,6 +350,8 @@ impl Reader {
             Self::Dsf(..) | Self::Dff(..) => 24,
             Self::Wavpack(reader, _) => u32::from(reader.bit_depth()),
             Self::Ape(reader, _) => u32::from(reader.bit_depth()),
+            #[cfg(windows)]
+            Self::Dop(..) => 24,
             Self::Span { inner, .. } => inner.output_bits(),
         }
     }
@@ -330,6 +366,14 @@ impl Reader {
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.set_target_rate(rate),
+            // DoP words must not be resampled; the caller only ever asks for
+            // the rate the packer already produces.
+            #[cfg(windows)]
+            Self::Dop(reader, pipeline) => {
+                if rate == reader.pcm_rate() {
+                    pipeline.set_target_rate(rate);
+                }
+            }
             Self::Span {
                 inner,
                 start_ms,
@@ -421,6 +465,20 @@ impl Reader {
                     })
                 }))
             }
+            #[cfg(windows)]
+            Self::Dop(reader, pipeline) => {
+                let rate = reader.pcm_rate();
+                let channels = reader.channels();
+
+                Ok(reader.next_pcm()?.map(|samples| {
+                    pipeline.convert(DecodedAudio {
+                        samples,
+                        rate,
+                        channels,
+                        mono: channels == 1,
+                    })
+                }))
+            }
             Self::Span {
                 inner,
                 remaining_frames,
@@ -459,6 +517,8 @@ impl Reader {
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.finish(),
+            #[cfg(windows)]
+            Self::Dop(_, pipeline) => pipeline.finish(),
             Self::Span {
                 inner,
                 remaining_frames,
@@ -510,6 +570,12 @@ impl Reader {
                 Ok(())
             }
             Self::Ape(reader, pipeline) => {
+                reader.seek(position_ms)?;
+                pipeline.reset();
+                Ok(())
+            }
+            #[cfg(windows)]
+            Self::Dop(reader, pipeline) => {
                 reader.seek(position_ms)?;
                 pipeline.reset();
                 Ok(())

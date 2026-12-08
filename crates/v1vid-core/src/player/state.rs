@@ -43,6 +43,13 @@ pub(super) struct Shared {
     pub(super) stream_rate: Arc<AtomicU32>,
     /// Significant bits of the PCM the decoder feeds the ring.
     pub(super) source_bits: Arc<AtomicU8>,
+    /// A DoP stream is active; the DSP must pass its words through untouched.
+    pub(super) dop_active: Arc<AtomicBool>,
+    /// Rebuild request for a format change that keeps the same rate.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) format_epoch: Arc<AtomicU64>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) format_ack: Arc<AtomicU64>,
     /// This process forced `clock.force-rate` and must undo it.
     pub(super) clock_forced: Arc<AtomicBool>,
 }
@@ -132,6 +139,34 @@ impl Shared {
     /// gain, EQ, crossfeed, ReplayGain or crossfade.
     pub(super) fn bitperfect(&self) -> bool {
         self.audio_mode() == AudioMode::Bitperfect
+    }
+
+    /// Whether the current stream must bypass volume, EQ, crossfeed and
+    /// ReplayGain: bit-perfect or DoP.
+    pub(super) fn bypassing(&self) -> bool {
+        self.bitperfect() || self.dop_is_active()
+    }
+
+    pub(super) fn dop_is_active(&self) -> bool {
+        self.dop_active.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_dop_active(&self, active: bool) {
+        self.dop_active.store(active, Ordering::Release);
+    }
+
+    /// Forces the output backend to rebuild its client even when the rate is
+    /// unchanged (DoP switches between f32 and 24-bit at one rate).
+    #[cfg(windows)]
+    pub(super) fn reconfigure_output(&self) {
+        let epoch = self.format_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let start = Instant::now();
+
+        while self.format_ack.load(Ordering::Acquire) < epoch
+            && start.elapsed() < Duration::from_millis(1000)
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Rate to decode and output `source_rate` at.
@@ -245,6 +280,9 @@ impl Shared {
 
     pub(super) fn stop(&self) {
         self.paused.store(true, Ordering::Relaxed);
+        // Releasing a DoP stream lets the backend rebuild at the configured
+        // rate instead of holding an exclusive 176.4/352.8 kHz endpoint.
+        self.set_dop_active(false);
         self.clear_clock_force();
         self.flush();
         self.position.store(0, Ordering::Relaxed);
@@ -275,6 +313,16 @@ impl Shared {
     pub(super) fn clear_output_notice(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.output_notice = None;
+        }
+    }
+
+    /// Shows a non-fatal status message unless a real output-loss notice is
+    /// already present.
+    pub(super) fn note_output(&self, notice: impl Into<String>) {
+        if let Ok(mut state) = self.state.lock()
+            && state.output_notice.is_none()
+        {
+            state.output_notice = Some(notice.into());
         }
     }
 

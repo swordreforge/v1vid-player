@@ -234,6 +234,8 @@ pub enum DsdMode {
     Auto,
     Pcm,
     Native,
+    /// DSD over PCM, for platforms without a raw DSD endpoint.
+    Dop,
 }
 
 impl DsdMode {
@@ -242,6 +244,7 @@ impl DsdMode {
             DsdMode::Auto => "auto",
             DsdMode::Pcm => "pcm",
             DsdMode::Native => "native",
+            DsdMode::Dop => "dop",
         }
     }
 
@@ -250,6 +253,7 @@ impl DsdMode {
             DsdMode::Auto => 0,
             DsdMode::Pcm => 1,
             DsdMode::Native => 2,
+            DsdMode::Dop => 3,
         }
     }
 
@@ -257,6 +261,7 @@ impl DsdMode {
         match value {
             1 => DsdMode::Pcm,
             2 => DsdMode::Native,
+            3 => DsdMode::Dop,
             _ => DsdMode::Auto,
         }
     }

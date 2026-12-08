@@ -339,6 +339,7 @@ impl Engine {
                 let mode = match params.get("mode").and_then(|value| value.as_str()) {
                     Some("pcm") => DsdMode::Pcm,
                     Some("native") => DsdMode::Native,
+                    Some("dop") => DsdMode::Dop,
                     _ => DsdMode::Auto,
                 };
                 self.player.set_dsd_mode(mode)?;

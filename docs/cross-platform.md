@@ -209,8 +209,8 @@ the first round of gating:
 - wallpaper input regions and the lyrics overlay are `cfg`-gated.
 
 The stubs report "not implemented" at runtime. WASAPI's shared `fixed48`,
-exclusive `follow` and `bitperfect` with endpoint volume are implemented;
-DoP and endpoint notifications are still P3d-P3e.
+exclusive `follow` and `bitperfect` with endpoint volume, and opt-in DoP are
+implemented; endpoint notifications are still P3e.
 
 ### Seams
 
@@ -227,9 +227,10 @@ the regression net.
 - `Transport`: Unix socket vs named pipe.
 - `Tray`: `ksni` on Linux, `tray-icon` (or native) elsewhere.
 
-`native_dsd.rs` is split first: `dsd/native_pipewire.rs` keeps the raw
-passthrough, and `dsd/dop.rs` holds a platform-neutral DoP packer that can be
-tested on Linux.
+`native_dsd.rs` keeps the raw PipeWire passthrough. The DoP packer is pure and
+lives in `platform/format.rs` (`DopPacker`), so its marker and byte-layout
+tests run on Linux; the Windows-only `decode/dop.rs` reader wraps
+`DsdRawSource` and feeds the normal f32 ring.
 
 ## The audio contract
 
@@ -255,10 +256,12 @@ Call sites ask the backend, not `cfg`.
 **DSD off Linux is DoP.** Standard Windows/macOS audio APIs do not expose a raw
 DSD endpoint. DoP packs DSD bits into 24-bit PCM frames at 176.4 or 352.8 kHz,
 with alternating `0x05`/`0xFA` markers in the top byte, and the DAC unwraps
-them. The packer is pure Rust and lives in `dsd/dop.rs`; the backend only has
-to open the right integer format. If the endpoint does not advertise the rate,
-fall back to the existing FIR-to-PCM path, exactly as the PipeWire DSD path
-does today.
+them. The packer is pure Rust in `platform/format.rs` and the Windows reader is
+`decode/dop.rs`; the backend opens the right integer format and bypasses the
+DSP. DoP is an explicit `DsdMode::Dop` opt-in because Windows cannot detect
+whether the DAC understands the markers. If the endpoint does not advertise the
+rate, fall back to the existing FIR-to-PCM path, exactly as the PipeWire DSD
+path does today.
 
 Windows maps `bitperfect` to WASAPI exclusive mode; macOS maps it to hog mode
 plus an integer stream format. Shared mode is `fixed48`. A format change needs

@@ -20,8 +20,8 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::error::{Error, Result};
 use crate::model::AudioMode;
 use crate::platform::format::{
-    PcmFormat, SHARED_RATE, exclusive_candidates, follow_candidates, shared_format,
-    write_stereo_frame,
+    PcmFormat, SHARED_RATE, dop_pcm_candidates, exclusive_candidates, follow_candidates,
+    is_dop_rate, shared_format, write_stereo_frame,
 };
 use crate::platform::windows::audio::{ComApartment, default_device, enumerator, wave_format};
 
@@ -51,6 +51,7 @@ enum StreamMode {
     Shared,
     Follow,
     Bitperfect,
+    Dop,
 }
 
 impl StreamMode {
@@ -86,6 +87,17 @@ impl Stream {
     }
 }
 
+/// Engine-side values the stream opener needs. They are atomics owned by the
+/// player thread, not snapshots.
+struct EngineState<'a> {
+    audio_mode: &'a Arc<AtomicU8>,
+    dop_active: &'a Arc<AtomicBool>,
+    requested_rate: &'a Arc<AtomicU32>,
+    stream_rate: &'a Arc<AtomicU32>,
+    source_bits: &'a Arc<AtomicU8>,
+    backend_note: &'a Arc<Mutex<Option<String>>>,
+}
+
 pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
     let mut processor = Processor::new(consumer, &control);
     let AudioControl {
@@ -95,9 +107,21 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         stream_rate,
         source_bits,
         audio_mode,
+        dop_active,
         backend_note,
+        format_epoch,
+        format_ack,
         ..
     } = control;
+
+    let engine = EngineState {
+        audio_mode: &audio_mode,
+        dop_active: &dop_active,
+        requested_rate: &requested_rate,
+        stream_rate: &stream_rate,
+        source_bits: &source_bits,
+        backend_note: &backend_note,
+    };
 
     let _apartment = ComApartment::initialize()?;
     let enumerator = enumerator()?;
@@ -106,15 +130,9 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         .map_err(|error| Error::Audio(format!("CreateEventW: {error}")))?;
     let _event = EventHandle(event);
 
-    let mut stream = match open_from_engine(
-        &device,
-        &audio_mode,
-        &requested_rate,
-        &stream_rate,
-        &source_bits,
-        &backend_note,
-        event,
-    ) {
+    let mut seen_format_epoch = format_epoch.load(Ordering::Acquire);
+
+    let mut stream = match open_from_engine(&device, &engine, event) {
         Ok(stream) => stream,
         Err(error) => {
             note_failure(&backend_note, &error);
@@ -132,6 +150,8 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         return Err(error);
     }
 
+    format_ack.store(seen_format_epoch, Ordering::Release);
+
     let result = loop {
         let wait = unsafe { WaitForSingleObject(event, TIMER_MS) };
         if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
@@ -141,8 +161,13 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         }
 
         let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
-        let desired = StreamMode::from_audio_mode(mode);
         let requested = requested_rate.load(Ordering::Relaxed).max(1);
+        let dop = dop_active.load(Ordering::Acquire) && is_dop_rate(requested);
+        let desired = if dop {
+            StreamMode::Dop
+        } else {
+            StreamMode::from_audio_mode(mode)
+        };
         let desired_rate = if desired == StreamMode::Shared {
             SHARED_RATE
         } else {
@@ -153,22 +178,16 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         } else {
             0
         };
+        let epoch = format_epoch.load(Ordering::Acquire);
 
-        if stream.desired_mode != desired
+        if epoch != seen_format_epoch
+            || stream.desired_mode != desired
             || stream.desired_rate != desired_rate
             || stream.desired_bits != desired_bits
         {
             pcm_connected.store(false, Ordering::Release);
             stream.stop();
-            match open_from_engine(
-                &device,
-                &audio_mode,
-                &requested_rate,
-                &stream_rate,
-                &source_bits,
-                &backend_note,
-                event,
-            ) {
+            match open_from_engine(&device, &engine, event) {
                 Ok(next) => stream = next,
                 Err(error) => break Err(error),
             }
@@ -181,6 +200,8 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             ) {
                 break Err(error);
             }
+            seen_format_epoch = epoch;
+            format_ack.store(epoch, Ordering::Release);
             continue;
         }
 
@@ -229,36 +250,48 @@ fn note_failure(slot: &Arc<Mutex<Option<String>>>, error: &Error) {
 /// Opens the stream the engine currently asks for and reports why a fallback
 /// happened. A `follow` rejection rewrites `requested_rate` so the decoder
 /// resamples instead of waiting for a rate the endpoint never reaches.
-fn open_from_engine(
-    device: &IMMDevice,
-    audio_mode: &Arc<AtomicU8>,
-    requested_rate: &Arc<AtomicU32>,
-    stream_rate: &Arc<AtomicU32>,
-    source_bits: &Arc<AtomicU8>,
-    backend_note: &Arc<Mutex<Option<String>>>,
-    event: HANDLE,
-) -> Result<Stream> {
-    let mode = AudioMode::from_u8(audio_mode.load(Ordering::Relaxed));
-    let desired = StreamMode::from_audio_mode(mode);
-    let requested = requested_rate.load(Ordering::Relaxed).max(1);
+fn open_from_engine(device: &IMMDevice, engine: &EngineState<'_>, event: HANDLE) -> Result<Stream> {
+    let mode = AudioMode::from_u8(engine.audio_mode.load(Ordering::Relaxed));
+    let requested = engine.requested_rate.load(Ordering::Relaxed).max(1);
+    let dop = engine.dop_active.load(Ordering::Acquire) && is_dop_rate(requested);
+    let desired = if dop {
+        StreamMode::Dop
+    } else {
+        StreamMode::from_audio_mode(mode)
+    };
     let bits = if desired == StreamMode::Bitperfect {
-        u32::from(source_bits.load(Ordering::Acquire).clamp(1, 32))
+        u32::from(engine.source_bits.load(Ordering::Acquire).clamp(1, 32))
     } else {
         0
     };
     let (stream, note) = match open_stream(device, desired, requested, bits, event) {
         Ok(opened) => opened,
         Err(error) => {
-            note_failure(backend_note, &error);
+            note_failure(engine.backend_note, &error);
             return Err(error);
         }
     };
 
-    if note.is_some() {
-        requested_rate.store(SHARED_RATE, Ordering::Relaxed);
-        stream_rate.store(SHARED_RATE, Ordering::Relaxed);
+    if desired == StreamMode::Dop {
+        if note.is_some() {
+            // The endpoint rejected DoP; the decoder must stay on FIR PCM.
+            engine.dop_active.store(false, Ordering::Release);
+            engine.requested_rate.store(SHARED_RATE, Ordering::Relaxed);
+            engine.stream_rate.store(SHARED_RATE, Ordering::Relaxed);
+        }
+        if let Ok(mut slot) = engine.backend_note.lock() {
+            *slot = Some(
+                note.unwrap_or_else(|| "DoP 已启用：DAC 需支持 DoP，否则可能输出噪声".to_string()),
+            );
+        }
+        return Ok(stream);
     }
-    if let Ok(mut slot) = backend_note.lock() {
+
+    if note.is_some() {
+        engine.requested_rate.store(SHARED_RATE, Ordering::Relaxed);
+        engine.stream_rate.store(SHARED_RATE, Ordering::Relaxed);
+    }
+    if let Ok(mut slot) = engine.backend_note.lock() {
         *slot = note;
     }
 
@@ -276,16 +309,19 @@ fn open_stream(
         return Ok((open_client(device, shared_format(), event)?, None));
     }
 
-    let (candidates, fallback_note) = if mode == StreamMode::Bitperfect {
-        (
+    let (candidates, fallback_note) = match mode {
+        StreamMode::Bitperfect => (
             exclusive_candidates(rate, bits as u16),
             format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz（非 bit-perfect）"),
-        )
-    } else {
-        (
+        ),
+        StreamMode::Dop => (
+            dop_pcm_candidates(rate),
+            format!("DoP 在 {rate} Hz 不可用，已回退 PCM（共享 48 kHz）"),
+        ),
+        _ => (
             follow_candidates(rate),
             format!("设备不支持独占 {rate} Hz，已回退到共享 48 kHz"),
-        )
+        ),
     };
 
     match open_exclusive(device, candidates, rate, mode, bits, event) {

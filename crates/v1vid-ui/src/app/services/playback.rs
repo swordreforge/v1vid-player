@@ -76,8 +76,14 @@ impl App {
 
     pub(crate) fn cycle_dsd(&mut self) {
         let mode = match self.player.dsd_mode {
-            DsdMode::Auto => DsdMode::Native,
-            DsdMode::Native => DsdMode::Pcm,
+            DsdMode::Auto => {
+                if cfg!(windows) {
+                    DsdMode::Dop
+                } else {
+                    DsdMode::Native
+                }
+            }
+            DsdMode::Native | DsdMode::Dop => DsdMode::Pcm,
             DsdMode::Pcm => DsdMode::Auto,
         };
 

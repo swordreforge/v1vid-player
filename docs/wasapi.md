@@ -1,14 +1,15 @@
 # WASAPI backend
 
-Design for the Windows audio path. Status: **P3c code done, not
+Design for the Windows audio path. Status: **P3d code done, not
 hardware-tested**. The block processor is in `output/process.rs`; endpoint
 enumeration, properties and format negotiation are in
 `platform/windows/audio.rs` plus the pure `platform/format.rs`;
 `player/output/windows.rs` opens a shared client at 48 kHz f32 for `fixed48`,
-probes exclusive formats at the track rate for `follow`, and uses the source
-bit depth for `bitperfect`. Volume in bit-perfect mode goes through
+probes exclusive formats at the track rate for `follow`, uses the source bit
+depth for `bitperfect`, and packs DSD into 24-bit DoP when `DsdMode::Dop` is
+selected. Volume in bit-perfect and DoP modes goes through
 `platform/windows/volume.rs` (`IAudioEndpointVolume`). Every exclusive
-rejection falls back to shared 48 kHz with a visible note.
+rejection falls back to shared/PCM with a visible note.
 
 The goal is to keep the existing player state machine and DSP chain and replace
 only the three platform pieces: opening a stream, filling its buffer, and
@@ -54,7 +55,7 @@ The backend needs four capabilities:
 | `fixed48` | shared mode, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` + `SRC_DEFAULT_QUALITY`, 48 kHz f32 input |
 | `follow` | exclusive mode at the track rate, f32 first and integer fallbacks; shared 48 kHz fallback with a status note if every candidate is rejected |
 | `bitperfect` | exclusive mode at the track rate with the source-width integer container; no software volume/EQ/loudness/crossfeed/ReplayGain; volume goes to `IAudioEndpointVolume` |
-| DSD | DoP over exclusive PCM, 176.4 or 352.8 kHz, 24-bit; WASAPI has no raw DSD endpoint |
+| DSD | `DsdMode::Dop` opt-in: DoP over exclusive PCM, 176.4 or 352.8 kHz, 24-bit; `auto`/`native` use the FIR PCM path. WASAPI has no raw DSD endpoint |
 
 Shared mode must not assume the mix format. `GetMixFormat` can return 44.1 kHz
 or 16-bit; `fixed48` asks the engine to convert from our 48 kHz f32 stream
@@ -282,14 +283,42 @@ WASAPI exposes no raw DSD endpoint. DSD is delivered with DoP:
   `0x05` / `0xFA`;
 - the DAC unwraps the markers.
 
-Use `dsd/dop.rs` for the packer. Two constraints:
+`DsdMode::Dop` is the explicit opt-in (`ctl dsd dop`, or the DSD button on
+Windows). `Auto` keeps the FIR-to-PCM path so a DAC without DoP support is
+never fed markers by accident; `Native` is a Linux/PipeWire concept and also
+uses PCM here.
+
+The implementation splits into a pure packer and a thin reader:
+
+- `platform/format.rs::DopPacker` turns one `DSD_U32_BE` block (four bytes per
+  channel in turn, MSB-first) into 24-bit words and keeps the marker phase
+  across blocks. It emits f32 words scaled by 2^-23, so the existing f32 ring
+  and `write_stereo_frame` reproduce the 24-bit word byte-for-byte.
+- `decode/dop.rs` (Windows only) wraps `DsdRawSource` and exposes the normal
+  `Reader` API at the DoP rate. DSF (`0x96` silence / bit reversal) and DSDIFF
+  (including DST) therefore share the same path as native passthrough.
+- The Windows output opens `I24In32` first, then `I24Packed`, at 176.4 kHz for
+  DSD64 and 352.8 kHz for DSD128. The stream is marked `dop_active`; the
+  processor bypasses volume, EQ, crossfeed, loudness and ReplayGain, and the
+  player routes volume to `IAudioEndpointVolume` instead.
+
+Two constraints remain:
 
 1. Windows cannot detect DoP support; `IsFormatSupported` only proves the
    sample rate and format. A DAC that accepts the format but does not decode
-   DoP outputs noise.
-2. Therefore DoP is an explicit opt-in with a warning, not the automatic
-   meaning of `DsdMode::Native`. On rejection or opt-out, use the existing
-   FIR-to-PCM path.
+   DoP outputs noise. The backend therefore shows a persistent note while DoP
+   is active: "DoP 已启用：DAC 需支持 DoP，否则可能输出噪声".
+2. A rejected rate or format falls back to the FIR-to-PCM reader with a visible
+   note. This includes DSD256, because DoP 1.0 tops out at 352.8 kHz. CUE spans
+   of DSD files also stay on PCM: the raw reader always starts at the first
+   block and cannot honour a span.
+
+PCM and DoP words must never share one ring. The decoder flushes the ring at a
+PCM→DoP or DoP→PCM track boundary, which makes that boundary a cut; same-rate
+DoP→DoP keeps the ring and is gapless apart from the new file's packer starting
+its marker phase at `0x05` again. DoP also changes the client format without
+necessarily changing the rate, so the decoder bumps `format_epoch` and waits
+for the render thread's `format_ack` before queueing the first DoP word.
 
 ## Errors and recovery
 
@@ -312,8 +341,9 @@ GitHub's `windows-latest` has no audio endpoint, so WASAPI integration tests
 cannot run in hosted CI.
 
 - CI: `cargo check --workspace --all-targets` for MSVC, plus pure unit tests
-  for format selection, DoP packing, property mapping, `write_stereo_frame`
-  byte layout and the decoder's reported source width;
+  for format selection, DoP marker phase and 24-bit round trip, property
+  mapping, `write_stereo_frame` byte layout and the decoder's reported source
+  width;
 - `NullBackend`: exercises the processor, ring, flush and level logic without
   a device;
 - real hardware: a Windows machine with a DAC, checking shared, exclusive,
@@ -329,7 +359,7 @@ cannot run in hosted CI.
 | **P3a** | shared `fixed48`, event-driven render loop | **code done**: shared client, event loop, ring prefill; `follow`/`bitperfect` rejected; hardware check still pending |
 | **P3b** | exclusive `follow`, format probe and fallback | **code done**: exclusive candidates, client re-creation on rate change, shared fallback with a status note; hardware check still pending |
 | **P3c** | `bitperfect` + `IAudioEndpointVolume` | **code done**: exclusive source-width integer stream, DSP bypass already shared, endpoint volume via `HardwareVolume`, non-bit-perfect shared fallback; hardware check still pending |
-| **P3d** | DoP | opt-in DSD over 24-bit PCM, PCM fallback |
+| **P3d** | DoP | **code done**: `DsdMode::Dop`, pure marker packer, Windows raw-DSD reader, 24-bit exclusive stream, DSP/volume bypass, PCM fallback and warning; hardware check still pending |
 | **P3e** | `IMMNotificationClient`, optional `IPolicyConfig` claim | hotplug and claim policy match Linux |
 
 ## Open questions

@@ -81,6 +81,8 @@ pub struct Player {
     requested_rate: Arc<AtomicU32>,
     /// Rate the stream is actually running at.
     stream_rate: Arc<AtomicU32>,
+    /// A DoP stream is active.
+    dop_active: Arc<AtomicBool>,
     /// This process forced `clock.force-rate` and must undo it.
     clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
@@ -134,7 +136,10 @@ impl Player {
         let requested_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let stream_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let source_bits = Arc::new(AtomicU8::new(24));
+        let dop_active = Arc::new(AtomicBool::new(false));
         let backend_note = Arc::new(Mutex::new(None));
+        let format_epoch = Arc::new(AtomicU64::new(0));
+        let format_ack = Arc::new(AtomicU64::new(0));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
@@ -170,6 +175,9 @@ impl Player {
             requested_rate: requested_rate.clone(),
             stream_rate: stream_rate.clone(),
             source_bits: source_bits.clone(),
+            dop_active: dop_active.clone(),
+            format_epoch: format_epoch.clone(),
+            format_ack: format_ack.clone(),
             clock_forced: clock_forced.clone(),
         };
 
@@ -209,6 +217,9 @@ impl Player {
         let audio_crossfeed = crossfeed.clone();
         let audio_output_epoch = output_epoch.clone();
         let audio_mode = audio_mode.clone();
+        let audio_dop_active = dop_active.clone();
+        let audio_format_epoch = format_epoch.clone();
+        let audio_format_ack = format_ack.clone();
         let audio_requested_rate = requested_rate.clone();
         let audio_stream_rate = stream_rate.clone();
         let audio_source_bits = source_bits.clone();
@@ -233,11 +244,14 @@ impl Player {
                         equal_loudness: audio_equal_loudness,
                         crossfeed: audio_crossfeed,
                         audio_mode,
+                        dop_active: audio_dop_active,
                         requested_rate: audio_requested_rate,
                         stream_rate: audio_stream_rate,
                         output_epoch: audio_output_epoch,
                         source_bits: audio_source_bits,
                         backend_note: audio_backend_note,
+                        format_epoch: audio_format_epoch,
+                        format_ack: audio_format_ack,
                     },
                 ) {
                     tracing::error!("audio output stopped: {error}");
@@ -268,6 +282,7 @@ impl Player {
             audio_mode: stored_audio_mode,
             requested_rate,
             stream_rate,
+            dop_active,
             clock_forced,
             eq,
             equal_loudness,
@@ -389,7 +404,8 @@ impl Player {
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
         state.native_dsd = self.native_active.load(Ordering::Relaxed);
-        state.bitperfect = state.audio_mode == AudioMode::Bitperfect && !state.native_dsd;
+        state.bitperfect = (state.audio_mode == AudioMode::Bitperfect && !state.native_dsd)
+            || self.dop_active.load(Ordering::Relaxed);
         state.hardware_volume = if state.native_dsd || state.bitperfect {
             self.hardware
                 .lock()
@@ -662,9 +678,11 @@ impl Player {
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {
-        // Bit-perfect output bypasses the software gain, so the only honest
-        // volume control is the DAC's own mixer.
-        if self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8() {
+        // Bit-perfect and DoP output bypass the software gain, so the only
+        // honest volume control is the device's own mixer.
+        let bypass = self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
+            || self.dop_active.load(Ordering::Relaxed);
+        if bypass {
             return self.set_bitperfect_volume(volume);
         }
 

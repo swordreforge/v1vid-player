@@ -44,10 +44,12 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   whole-file album into virtual tracks (one row per span, tags from the sheet). The
   underlying file stops being listed on its own; multi-`FILE` "tracks+.cue" rips are
   left as individual files.
-- **DSD output**: `dsd_mode = auto|pcm|native` (default `auto`). `auto` tries native
-  PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode temporarily
-  switches the DAC to Pro Audio, creates a DSD passthrough stream, and restores the
-  previous profile/default sink afterwards.
+- **DSD output**: `dsd_mode = auto|pcm|native|dop` (default `auto`). `auto` tries
+  native PipeWire DSD passthrough and falls back to the FIR→PCM path. Native mode
+  temporarily switches the DAC to Pro Audio, creates a DSD passthrough stream, and
+  restores the previous profile/default sink afterwards. `dop` is the explicit
+  Windows opt-in: DSD64/128 are packed into 176.4/352.8 kHz 24-bit PCM for DACs that
+  understand DoP markers; unsupported rates fall back to PCM.
 - **Tags**: lofty 0.24; DSF and DSDIFF read their ID3v2 tag (DSDIFF from the `ID3 ` chunk).
 - **Lyrics**: local LRC sidecar first, then embedded tags, then an online lookup
   through `api.vkeys.cn` (search + lyric). Encoding detection covers
@@ -152,7 +154,7 @@ v1vid ctl prev
 v1vid ctl seek 42000
 v1vid ctl loop all       # off = stop after current; all = loop queue; one = repeat current
 v1vid ctl crossfade 3000
-v1vid ctl dsd auto        # auto / pcm / native
+v1vid ctl dsd auto        # auto / pcm / native / dop (dop: Windows)
 v1vid ctl quality follow  # fixed48 / follow / bitperfect (no arg: show)
 v1vid ctl eq on           # on / off
 v1vid ctl eq get          # current preset + saved presets

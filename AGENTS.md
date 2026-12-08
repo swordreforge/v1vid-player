@@ -53,13 +53,15 @@ The workspace has three crates:
   negotiation (shared/exclusive/DoP candidates and the integer frame writer);
   `platform/windows/audio.rs` enumerates endpoints, maps the PKEYs and builds
   `WAVEFORMATEXTENSIBLE`; `player/output/windows.rs` runs shared fixed48,
-  exclusive follow and exclusive bitperfect, rebuilding the client on a rate
-  or source-width change. `bitperfect` picks the container from
+  exclusive follow, exclusive bitperfect and opt-in DoP, rebuilding the client
+  on a rate, source-width or DoP change. `bitperfect` picks the container from
   `decode::Reader::output_bits()`; `platform/windows/volume.rs` is
   `HardwareVolume` over `IAudioEndpointVolume`, opened per call because
-  `IMMDevice` is apartment-bound. A rejected exclusive format falls back to
-  shared 48 kHz and reports it through `AudioControl::backend_note` (merged
-  into `output_notice`); see @docs/wasapi.md.
+  `IMMDevice` is apartment-bound. DoP (`DsdMode::Dop`) is pure-packed by
+  `platform/format.rs::DopPacker` and read by Windows-only `decode/dop.rs`;
+  `dop_active` makes the processor bypass all DSP and sends volume to the
+  endpoint. Rejections fall back to shared/PCM and report through
+  `AudioControl::backend_note` and `output_notice`; see @docs/wasapi.md.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so

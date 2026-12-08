@@ -819,6 +819,7 @@ fn dsd_label(mode: DsdMode) -> &'static str {
         DsdMode::Auto => "DSD: 自动",
         DsdMode::Pcm => "DSD: PCM",
         DsdMode::Native => "DSD: 原生",
+        DsdMode::Dop => "DSD: DoP",
     }
 }
 
