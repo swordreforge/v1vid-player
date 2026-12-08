@@ -262,7 +262,8 @@ token SID with the account name as a fallback:
   `SECURITY_DESCRIPTOR`;
 - `Local\v1vid-daemon-<SID>` for a mutex claimed before the engine starts.
   `v1vid.exe daemon` exits with "another v1vid daemon is already running" when
-  the mutex already exists.
+  the mutex already exists, so restarting means `v1vid.exe ctl quit` first. A
+  crashed daemon releases the mutex with its process.
 
 `ipc/windows.rs` is byte-mode with one thread per connection and polls
 `PeekNamedPipe` against a deadline instead of using overlapped I/O, which keeps
