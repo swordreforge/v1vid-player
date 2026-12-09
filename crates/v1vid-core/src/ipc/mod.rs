@@ -1,7 +1,7 @@
 //! The daemon control channel.
 //!
 //! Unix binds a socket under `$XDG_RUNTIME_DIR`; Windows creates a named pipe
-//! scoped to the logged-in user. Both speak the protocol in [`protocol`], so
+//! scoped to the logged-in user. Both speak the protocol in `protocol`, so
 //! callers (`ctl`, the UI, the lyrics process) never branch on the platform.
 
 pub(crate) mod protocol;

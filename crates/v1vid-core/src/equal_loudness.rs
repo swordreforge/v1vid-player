@@ -11,8 +11,8 @@
 //! by under 0.5 dB over the full 20-40 dB attenuation range), so the shelf
 //! gains scale with attenuation instead of recomputing the contour:
 //!
-//! - 20 Hz: 10.52 dB at 60 phon -> [`LOW_SLOPE`] dB per dB of attenuation
-//! - 12.5 kHz: 3.22 dB at 60 phon -> [`HIGH_SLOPE`] dB per dB of attenuation
+//! - 20 Hz: 10.52 dB at 60 phon -> `LOW_SLOPE` dB per dB of attenuation
+//! - 12.5 kHz: 3.22 dB at 60 phon -> `HIGH_SLOPE` dB per dB of attenuation
 //!
 //! A low shelf at 130 Hz (Q 0.4) and a high shelf at 10 kHz (Q 0.7) fit the
 //! target within about 0.4 dB RMS from 20 Hz to 12.5 kHz. The ISO curve's small

@@ -307,6 +307,9 @@ cargo test -p v1vid-core
 cargo test -p v1vid-ui
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
+cargo deny check                 # advisories, licences, yanked/duplicate bans (deny.toml)
+cargo machete --skip vendor      # unused dependencies
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p v1vid-core -p v1vid-ui
 
 ./target/debug/v1vid daemon      # engine + tray + supervisor
 ./target/debug/v1vid ctl status
@@ -330,7 +333,10 @@ Run them with `./scripts/fuzz.sh [seconds]`; it needs nightly and
 input in `fuzz/artifacts/<target>/`.
 
 Coverage and mutation testing are todo generators, not gates: `./scripts/coverage.sh`
-prints the files with the most uncovered lines, and `cargo mutants -f <file>`
+prints the files with the most uncovered lines, `./scripts/crap.sh` turns the same
+llvm-cov run into a complexity × coverage ranking (CRAP), which is the number the
+file-size table in `docs/code-audit-2026-12.md` was standing in for, and
+`cargo mutants -f <file>`
 finds assertions that do not bite. `docs/testing.md` records the current
 baselines and what each test layer can catch.
 
@@ -368,6 +374,11 @@ attribution in its module docs; MIT covers copyright only, so the code carries n
 patent licence either way. Every third-party notice lives in
 `THIRD_PARTY_NOTICES.md`; regenerate it from `cargo tree` (not `cargo metadata`,
 which lists unenabled optional dependencies) when the dependency set changes.
+`deny.toml` is the executable form of those rules and the CI `audit` job runs
+`cargo deny check`: the allow list covers the permissive set plus MPL-2.0 for
+symphonia, and the nine `fdk-aac-rs` crates are pinned to their `LICENSE.txt`
+through a `LicenseRef-FDK-AAC` clarification, so a version bump that changes
+that file fails the check instead of silently widening the policy.
 `biquad` (MIT OR Apache-2.0) supplies the static EQ coefficients; the dynamic
 SVF, soft-knee and envelope code in `eq.rs` is original and adds no dependency.
 `vendor/iced_wgpu` is an MIT copy of `iced_wgpu` 0.14.0 with the documented

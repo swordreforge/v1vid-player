@@ -2,7 +2,7 @@
 //!
 //! This is *not* a real-time analyser: it samples a handful of four-second
 //! windows from the file, averages their FFT power and reduces it to
-//! 1/24-octave bands. The decode cost is bounded by [`MAX_COVERAGE_MS`], not by
+//! 1/24-octave bands. The decode cost is bounded by `MAX_COVERAGE_MS`, not by
 //! the track length, so a two-hour album does not decode two hours of audio.
 //!
 //! The module is deliberately independent of the player: it opens its own
@@ -249,7 +249,7 @@ fn response_for(key: &str, entry: &Entry) -> SpectrumResponse {
 ///
 /// Short tracks are analysed whole (one window at zero). Longer tracks get
 /// `duration / 10 s` windows clamped to 8–24, spread over 5–95% of the track.
-/// Each returned position leaves room for a full [`WINDOW_MS`] window.
+/// Each returned position leaves room for a full `WINDOW_MS` window.
 pub fn sample_starts(duration_ms: u64) -> Vec<u64> {
     let duration = duration_ms.max(1);
     let count = (duration / 10_000).clamp(MIN_WINDOWS, MAX_WINDOWS);

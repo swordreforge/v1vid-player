@@ -1,6 +1,7 @@
 name: ci
 
-# Fast feedback only: format, lint, tests and the riscv64 compile check.
+# Fast feedback only: format, lint, tests, the supply-chain/doc gates and the
+# riscv64 compile check.
 # Artifacts and the full gnu/musl matrix live in release.yml, so a normal push
 # does not upload anything or build four binaries.
 on:
@@ -54,6 +55,39 @@ jobs:
             libwayland-dev libxkbcommon-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Supply chain and doc rot. `cargo deny` reads only Cargo.lock, so it is the
+  # cheapest real gate here: the advisory database, the license policy in
+  # deny.toml (MIT tree, MPL-2.0 through symphonia, LicenseRef-FDK-AAC for the
+  # fdk-aac-rs crates), duplicate/yanked bans and the allowed sources.
+  # `--skip vendor` is for the patched iced_wgpu copy, whose optional deps
+  # cargo-machete cannot see behind their features; editing that manifest to
+  # silence them would be a divergence from upstream for no benefit.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-machete
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev
+      - run: cargo deny check
+      - run: cargo machete --skip vendor
+      # Public docs link to `pub(crate)` items in a few module headers; the
+      # gate keeps those links honest instead of letting them rot silently.
+      - name: rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps -p v1vid-core -p v1vid-ui
 
   test:
     runs-on: ubuntu-24.04

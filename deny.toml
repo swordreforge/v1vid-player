@@ -1,0 +1,108 @@
+# cargo-deny policy. Run with `cargo deny check`.
+#
+# This file is the executable version of the licensing rules in AGENTS.md:
+# the tree is MIT, MPL-2.0 comes in through symphonia (file-level copyleft,
+# never patched in-tree), and the fdk-aac-rs crates carry the Fraunhofer FDK
+# AAC license, which grants no patent rights and adds obligations on binary
+# distribution (see THIRD_PARTY_NOTICES.md).
+
+[graph]
+targets = []
+all-features = true
+
+[output]
+feature-depth = 1
+
+[advisories]
+ignore = []
+
+[licenses]
+# Permissive licenses, plus MPL-2.0 because symphonia is a hard dependency and
+# AGENTS.md already accepts its file-level copyleft as long as its files stay
+# unmodified. GPL/LGPL are not listed: the two crates that offer them also
+# offer MIT or Apache-2.0, and an OR expression only needs one allowed branch.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "LicenseRef-FDK-AAC",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-aacdec"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-arith"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-drc"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-fdk"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-pcmutils"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-sacdec"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-sbrdec"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[[licenses.clarify]]
+crate = "fdk-aac-rs-tpdec"
+expression = "LicenseRef-FDK-AAC"
+license-files = [{ path = "LICENSE.txt", hash = 0x4ad4d0a6 }]
+
+[licenses.private]
+ignore = false
+registries = []
+
+[bans]
+# Duplicate major versions are visible but not a failure: iced 0.14 and the
+# exwlshell 0.21 stack pin different smithay/zbus copies we do not control.
+multiple-versions = "warn"
+# The only wildcard edges are the three workspace members' path dependencies,
+# which carry no version because nothing here is published. Cargo has no
+# per-source wildcard toggle, so this is off; the ban is still worth having in
+# the file for the day a crate is published.
+wildcards = "allow"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
