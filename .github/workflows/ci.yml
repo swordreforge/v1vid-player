@@ -1,7 +1,7 @@
 name: ci
 
-# Fast feedback only: format, lint, tests, the supply-chain/doc gates and the
-# riscv64 compile check.
+# Fast feedback only: format, lint, tests, the supply-chain/doc gates, the
+# Windows link-and-test pass and the riscv64 compile check.
 # Artifacts and the full gnu/musl matrix live in release.yml, so a normal push
 # does not upload anything or build four binaries.
 on:
@@ -110,6 +110,25 @@ jobs:
       - run: cargo test --workspace
         env:
           WGPU_BACKEND: vulkan
+
+  # The only job that links and runs on Windows. `check-windows` type-checks
+  # without linking, which cannot catch a missing import library, a `windows`
+  # crate feature that changes a link name, or the `windows_subsystem` entry
+  # point on the two binaries. Core's tests are host-independent by design --
+  # `platform/format.rs` keeps the WASAPI format decisions free of COM -- so
+  # they run here too; the unix-only supervisor tests skip themselves. The tray
+  # text mapping is the one Windows-side module with tests that need no shell.
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc-test
+      - run: cargo test -p v1vid-core -p v1vid
+      - run: cargo build --release --bins
 
   # Compile gate for the first non-Linux backend. The Linux-only crates are
   # target-gated and the output/IPC/tray/lyrics paths have stubs, so this
