@@ -18,6 +18,7 @@ work items.
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Cross target | `ci.yml`'s `check-riscv64` | cfg and pointer-width assumptions on riscv64; C deps compile for the target, bindings are host-target and nothing links |
 | Windows compile | `ci.yml`'s `check-windows` | Linux-only modules are stubbed or target-gated; the workspace type-checks for `x86_64-pc-windows-msvc`, nothing links |
+| Windows link and test | `ci.yml`'s `test-windows` | the core suite runs on `windows-latest` and both binaries link for MSVC; exclusive WASAPI, DoP and the wallpaper host still need real hardware |
 | Fuzz | `./scripts/fuzz.sh [s]` | panics/OOM/hangs in container parsers and the scene JSON |
 | Real-shader scan | `cargo run -p v1vid-ui --example shadertoy_scan -- --summary --oracle <dir>` | support rate and failure inventory over local Shadertoy exports |
 

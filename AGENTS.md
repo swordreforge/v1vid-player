@@ -87,7 +87,12 @@ The workspace has three crates:
   `output_epoch` makes the render thread re-acquire the default endpoint, and
   errors enter a reopen loop instead of killing the audio thread. Rejections
   fall back to shared/PCM and report through `AudioControl::backend_note` and
-  `output_notice`; see @docs/wasapi.md.
+  `output_notice`; see @docs/wasapi.md. `ci.yml`'s `test-windows` runs the core
+  suite on `windows-latest` and links both binaries for MSVC — the only job that
+  links them at all. That is a portability gate, not a runtime one: exclusive
+  WASAPI, DoP, endpoint volume, DirectComposition transparency and the `WorkerW`
+  host still need real hardware, because a VM only offers an RDP or virtio audio
+  endpoint and a software adapter; see @docs/cross-platform.md.
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so

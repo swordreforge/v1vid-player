@@ -76,7 +76,8 @@ tested on real hardware in this repository; the named pipe has only been
 exercised under Wine. The zip is not code-signed.
 
 `ci.yml` is the fast loop: on a push to `main` or a pull request that touches
-code, it runs format, clippy, tests and the riscv64 check, and uploads nothing.
+code, it runs format, clippy, tests, the supply-chain and rustdoc gates, the
+Windows link-and-test pass and the riscv64 check, and uploads nothing.
 `release.yml` is the slow loop: tags and manual runs only, artifacts kept for
 7 days. A docs-only pull request runs neither; do not make these jobs required
 checks for docs-only changes unless a no-op workflow is added.
@@ -256,6 +257,34 @@ Windows uses a named pipe scoped to the user's SID, and the daemon holds a
 per-user mutex so two copies cannot both answer `ctl`. The remaining stubs are
 USB DAC control transfers (reported as unsupported on Windows) and the
 unported platforms.
+
+### Windows link and test gate
+
+`check-windows` never links and `release.yml` has no Windows job, so until
+`test-windows` was added the two binaries were not linked anywhere. It runs on
+`windows-latest`:
+
+- `cargo test -p v1vid-core -p v1vid`. The core suite is host-independent by
+  design (`platform/format.rs` keeps the WASAPI format decisions free of COM),
+  the unix-only supervisor tests skip themselves, and the tray text mapping runs
+  where it is used. Making it pass took four fixes: a Windows root keeps its
+  backslashes, so `Db::paths_under_root` matched nothing and `remove_missing`
+  never pruned (`Path::starts_with` replaced the `{root}/` string prefix);
+  Windows refuses to truncate a file with a live mapping, so the `SIGBUS` test
+  is unix-only; and two spectrum tests used the harness thread name, which
+  contains `::`, as a file name.
+- `cargo build --release --bins` — the MSVC link, which `cargo check` cannot
+  reach.
+
+This is a portability gate, not a runtime one. A VM (WinBoat-style or a plain
+QEMU install) can confirm the app starts, the tray appears, the named pipe
+answers and shared-mode playback works; it cannot exercise exclusive WASAPI,
+DoP, endpoint volume or DirectComposition transparency, because the guest sees
+an RDP (or virtio) audio endpoint and a software adapter. Those, and the
+`WorkerW` wallpaper host (which needs the console session's Explorer desktop),
+still need a real machine. The cheapest way to keep this list short is to keep
+moving decisions into host-independent modules, as `platform/format.rs` and
+`tray/status.rs` already do.
 
 ### Windows control channel
 
