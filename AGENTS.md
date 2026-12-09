@@ -7,7 +7,8 @@ workspace and profiles. Detailed design notes and history live in @docs/PROGRESS
 schema reference is in @docs/scene-fields.md and its design in @docs/lyrics-stage.md;
 the module-splitting proposal is in @docs/refactor-plan.md; the Linux build matrix
 (gnu/musl, x86_64/aarch64/riscv64) and the cross-platform port phases are in
-@docs/cross-platform.md, and the Windows audio design is in @docs/wasapi.md.
+@docs/cross-platform.md, the Windows audio design is in @docs/wasapi.md, and the
+Windows wallpaper host in @docs/windows-wallpaper.md.
 What a background shader may
 contain is in @docs/shader-support.md: entry and stages, globals, language constructs,
 the builtin inventory, channel types, and the declarations rejected at compile time.
@@ -252,7 +253,12 @@ The workspace has three crates:
   `iced_exwlshell::layershell::application` on `Layer::Bottom` with
   `exclusive_zone = -1` (full-bleed under panels, like bevy_live_wallpaper) and a
   top inset via `App::safe_top_inset()` (`ui.json.safe_inset`, default 48px) on
-  every top-touching surface;
+  every top-touching surface. On Windows the same mode creates a hidden
+  borderless window and `ui/src/wallpaper.rs` re-parents it behind the desktop
+  icons: `0x052C` to Progman, then the classic `WorkerW` host or the 24H2 child
+  `WorkerW` (Progman + `WS_EX_LAYERED` only as a fallback, because layered
+  windows cannot use a flip-model DXGI swapchain). A `WH_MOUSE_LL` thread
+  forwards hover and top-strip clicks; see @docs/windows-wallpaper.md.
   `Message::ShellAction` is the only variant that converts to `ExWlShellCustomActionWithId`
   (the wallpaper input region). `View::Wallpaper` (tab 「壁纸」, wallpaper mode only) hides
   everything but the toolbar and makes the window transparent (`App::wallpaper_disguised()`).

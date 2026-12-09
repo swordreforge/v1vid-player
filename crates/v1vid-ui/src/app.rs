@@ -43,11 +43,11 @@ pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowM
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // Wallpaper mode is a layer-shell surface. Other platforms load the same
-    // preference file but always open a normal window.
-    #[cfg(target_os = "linux")]
+    // Wallpaper mode needs a layer-shell surface on Linux and the WorkerW host
+    // on Windows. Other platforms always open a normal window.
+    #[cfg(any(target_os = "linux", windows))]
     let mode = prefs::launch_window_mode();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let mode = WindowMode::Window;
     // A tray-requested surface becomes the preference too, so a later manual
     // start matches what the user last chose.
@@ -64,9 +64,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match mode {
         WindowMode::Window => run_window().map_err(Into::into),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         WindowMode::Wallpaper => run_wallpaper().map_err(Into::into),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         WindowMode::Wallpaper => run_window().map_err(Into::into),
     }
 }
@@ -154,6 +154,31 @@ fn run_wallpaper() -> iced_exwlshell::Result {
         .run()
 }
 
+/// Wallpaper mode on Windows: the same app in a hidden borderless window that
+/// `wallpaper::attach` parents behind the desktop icons once the first tick has
+/// the HWND. wgpu must stay on DX12; 24H2's Progman has no redirection bitmap
+/// for an OpenGL swapchain.
+#[cfg(windows)]
+fn run_wallpaper() -> iced::Result {
+    let default_font = typography::font(load_font_family().as_deref());
+    let window = iced::window::Settings {
+        size: iced::Size::new(1100.0, 720.0),
+        transparent: true,
+        decorations: false,
+        visible: false,
+        ..Default::default()
+    };
+
+    iced::application(App::default, update::update, view::view)
+        .title("v1vid")
+        .default_font(default_font)
+        .theme(|state: &App| state.theme())
+        .subscription(subscription::subscription)
+        .window(window)
+        .antialiasing(true)
+        .run()
+}
+
 impl App {
     /// Scales a base text size by the settings-page choice.
     pub(crate) fn px(&self, size: f32) -> f32 {
@@ -232,11 +257,12 @@ impl Default for App {
             }
         };
 
-        // Wallpaper mode needs a layer-shell surface; elsewhere the window
-        // mode is always `Window`, even if a stale `ui.json` says otherwise.
-        #[cfg(target_os = "linux")]
+        // Wallpaper mode needs a layer-shell surface on Linux or the WorkerW
+        // host on Windows; elsewhere it is always `Window`, even if a stale
+        // `ui.json` says otherwise.
+        #[cfg(any(target_os = "linux", windows))]
         let window_mode = prefs::launch_window_mode();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let window_mode = WindowMode::Window;
 
         Self {
@@ -310,6 +336,10 @@ impl Default for App {
             scan_running: false,
             daemon_online: false,
             window_mode,
+            #[cfg(windows)]
+            wallpaper_host: None,
+            #[cfg(windows)]
+            wallpaper_requested: false,
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,
@@ -474,6 +504,13 @@ pub struct App {
     daemon_online: bool,
     /// Presentation of the main window; changing it restarts the UI.
     window_mode: WindowMode,
+    /// Windows wallpaper host; `None` outside wallpaper mode or after a
+    /// failed attach.
+    #[cfg(windows)]
+    wallpaper_host: Option<crate::wallpaper::WallpaperHost>,
+    /// The one-shot HWND request has already been issued.
+    #[cfg(windows)]
+    wallpaper_requested: bool,
     dac: Option<DacStatus>,
     sinks: Vec<SinkInfo>,
     balance_drag: Option<f32>,

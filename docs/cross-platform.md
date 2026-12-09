@@ -15,10 +15,13 @@ parts are the audio backend and the device policy, not the UI toolkit.
    part of the product, not Linux extras, so the audio backend must expose them
    as capabilities instead of hiding them behind `cfg(target_os = "linux")`.
    Off Linux, DSD is delivered with DoP (see below).
-3. **Wallpaper mode and the desktop lyrics overlay are not core.** Both depend
-   on `wlr-layer-shell`; they stay Linux/Wayland-only. No port and no parity
-   promise. On other platforms `WindowMode::Wallpaper` is hidden and the
-   `lyrics` role reports that the surface is unavailable.
+3. **Desktop lyrics are Linux/Wayland-only; wallpaper mode is not.** The
+   lyrics overlay needs `wlr-layer-shell`. Wallpaper mode uses layer-shell on
+   Linux and Explorer's `WorkerW` layer on Windows (see
+   `docs/windows-wallpaper.md`), so both platforms can show it; the Windows
+   path is an unsupported API and stays experimental. Other platforms hide
+   `WindowMode::Wallpaper`, and the `lyrics` role reports that the surface is
+   unavailable.
 
 ## Linux build matrix
 
@@ -65,8 +68,10 @@ and T2 (play/pause, previous/next, now-playing tooltip) are implemented.
 Tray-side EQ/audio-quality toggles are cancelled; T4 is limited to the embedded
 icon, see `docs/windows-tray.md`. `ctl` and the UI
 reach the daemon over the per-user named pipe described above. Wallpaper mode
-and desktop lyrics remain Linux-only. Output selection, bit-perfect, DoP,
-volume and the control channel are implemented on Windows but have not been
+also runs on Windows through Explorer's `WorkerW` layer (experimental, see
+`docs/windows-wallpaper.md`); desktop lyrics remain Linux-only. Output
+selection, bit-perfect, DoP, volume and the control channel are implemented on
+Windows but have not been
 tested on real hardware in this repository; the named pipe has only been
 exercised under Wine. The zip is not code-signed.
 
@@ -298,13 +303,17 @@ device notifications, so a real Windows machine still has to confirm:
    `output_notice`, the monitor re-acquires the default endpoint after the
    re-plug, and a default chosen in Windows' own sound settings is respected
    instead of being switched back.
-5. Tray: the icon appears and the tooltip shows the current title/artist,
+5. Wallpaper mode: settings → 显示模式 → 壁纸层; icons stay on top, the
+   toolbar appears over the wall, clicking an icon still opens it and clicking
+   the toolbar reaches the app. Check `docs/windows-wallpaper.md` for the
+   24H2-specific expectations and the Explorer-restart limit.
+6. Tray: the icon appears and the tooltip shows the current title/artist,
    following play, pause and track changes made from the UI. Right-click
    "播放/暂停"、`上一首`、`下一首` work with the main window closed; the
    play/pause label follows the state. "主界面" toggles the window and "退出"
    stops the daemon. Restart Explorer and confirm the icon returns
    (`TaskbarCreated`).
-6. The zip is unsigned, so SmartScreen warns on first launch. Signing needs a
+7. The zip is unsigned, so SmartScreen warns on first launch. Signing needs a
    certificate outside this repository; self-signing only removes the warning
    on machines that installed the certificate.
 

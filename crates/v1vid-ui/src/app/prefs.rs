@@ -16,7 +16,7 @@ const LAST_VIEW: &str = "last";
 /// Window mode for this process. The supervisor's one-shot surface request
 /// (`V1VID_SURFACE`) wins over the saved preference, which is how the tray can
 /// open a normal window while the preference still says wallpaper.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn launch_window_mode() -> WindowMode {
     match std::env::var("V1VID_SURFACE").ok().as_deref() {
         Some("window") => WindowMode::Window,

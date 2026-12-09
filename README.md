@@ -383,14 +383,18 @@ State and config:
   - text scale (`text_scale`: `小` 90% / `标准` 100% / `大` 115%): every text size in
     the main window comes from `crates/v1vid-ui/src/typography.rs` and scales
     immediately; the lyric overlay uses the same base sizes;
-  - display mode (`window_mode`): `窗口` is a normal toplevel (default); `壁纸层`
-    renders the same main window into a layer-shell **bottom** surface
+  - display mode (`window_mode`): `窗口` is a normal toplevel (default); on
+    Linux `壁纸层` renders the same main window into a layer-shell **bottom** surface
     (namespace `v1vid`, `exclusive_zone = -1`, on-demand keyboard focus) that
     fills the whole output behind normal windows and behind the bar/dock.
     Switching restarts the UI only; the lyric overlay keeps its own setting.
     In niri the surface is covered by tiled windows and is interactive only
     where it is visible. Lyrics on the `background` layer sit below it; use the
     overlay layer when both should be visible.
+    On Windows the same mode parents an iced window behind the desktop icons
+    through Explorer's undocumented `WorkerW` layer; it is experimental, covers
+    the primary monitor, and forwards mouse input only over the toolbar strip.
+    See `docs/windows-wallpaper.md` for the 24H2 differences and limits.
     In wallpaper mode the toolbar has a `壁纸` tab between `设备` and `设置`.
     Selecting it hides everything except the toolbar and makes the surface
     transparent, so another program's wallpaper shows through; selecting any

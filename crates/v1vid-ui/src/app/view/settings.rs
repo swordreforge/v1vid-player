@@ -54,10 +54,10 @@ impl App {
             muted,
             self.px(typography::LABEL),
         )];
-        // Wallpaper mode is a wlroots layer-shell surface. Offering it where
-        // the UI can only open a normal window would save a preference that
-        // never takes effect.
-        if cfg!(target_os = "linux") {
+        // Wallpaper mode needs a wlroots layer-shell surface or the Windows
+        // WorkerW host. Other targets would save a preference that never takes
+        // effect.
+        if cfg!(any(target_os = "linux", windows)) {
             modes.push(option(
                 WindowMode::Wallpaper.label(),
                 self.window_mode == WindowMode::Wallpaper,
@@ -68,9 +68,9 @@ impl App {
             ));
         }
         rows.push(row(modes).spacing(6).into());
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", windows)) {
             rows.push(note(
-                "壁纸层铺满当前输出、位于普通窗口和顶栏之下；切换会重启界面，只影响主窗口。",
+                "壁纸层铺满当前输出、位于普通窗口和桌面图标之下；切换会重启界面，只影响主窗口。",
                 self.px(typography::CAPTION),
                 muted,
             ));

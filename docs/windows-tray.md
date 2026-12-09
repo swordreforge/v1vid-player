@@ -24,7 +24,9 @@ playing.
 | ~~T3~~ | **cancelled**: EQ and audio quality (fixed48/follow/bit-perfect, DoP) stay in the settings page and player toolbar; the tray does not toggle DSP |
 | **T4** | embedded icon and overflow behavior; autostart is not a tray menu item | no placeholder system icon; single-instance already done |
 
-Wallpaper mode and desktop lyrics are Linux-only. The Windows menu must not
+Desktop lyrics are Linux-only. Wallpaper mode is also available on Windows
+through the `WorkerW` layer (`docs/windows-wallpaper.md`), so the main-window
+toggle still has to respect the requested surface. The Windows menu must not
 grow items that cannot work there.
 
 ### Audio quality is not a tray concern

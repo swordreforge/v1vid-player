@@ -27,12 +27,18 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.poll();
                 // The layer surface only exists once the first tick runs, so the
                 // wallpaper input region is applied here rather than at boot.
+                // Windows also needs the HWND before it can parent the window.
+                #[cfg(windows)]
+                let wallpaper = state.request_wallpaper_attach();
+                #[cfg(not(windows))]
+                let wallpaper = Task::none();
                 return Task::batch([
                     iced::window::latest()
                         .and_then(iced::window::size)
                         .map(|size| Message::Resized(size.width)),
                     state.wallpaper_input_task(),
                     state.refresh_library(),
+                    wallpaper,
                 ]);
             }
             let device = if state.view == View::Device && state.dac.is_none() {
@@ -77,6 +83,20 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetSafeInset(inset) => return state.set_safe_inset(inset),
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
+        #[cfg(windows)]
+        Message::WallpaperWindow(hwnd) => {
+            match crate::wallpaper::attach(hwnd, state.safe_top_inset()) {
+                Some(host) => state.wallpaper_host = Some(host),
+                None => {
+                    state.status = "壁纸模式挂载失败，已切换为普通窗口".into();
+                    // Persist the fallback through the daemon and restart as a
+                    // window; a wallpaper that cannot attach must not leave the
+                    // app in a hidden borderless state.
+                    let _ = v1vid_core::api::frontend_request_surface("window");
+                    crate::wallpaper::show_as_window(hwnd);
+                }
+            }
+        }
         Message::SetAudioMode(mode) => return state.set_audio_mode(mode),
         Message::SetDsdMode(mode) => return state.set_dsd_mode(mode),
         Message::Eq(message) => return state.update_eq(message),

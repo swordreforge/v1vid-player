@@ -247,6 +247,9 @@ pub enum Message {
     BalanceCommit,
     ToggleAlbum(String),
     Resized(f32),
+    /// Raw window id (HWND) for the wallpaper host, requested once.
+    #[cfg(windows)]
+    WallpaperWindow(u64),
     LyricsWheel(iced::mouse::ScrollDelta),
     MetingUrlChanged(String),
     MetingUrlCommit,

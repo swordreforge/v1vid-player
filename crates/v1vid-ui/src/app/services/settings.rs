@@ -123,6 +123,10 @@ impl App {
         let inset = inset.clamp(0.0, MAX_SAFE_INSET);
         save_safe_inset(inset);
         self.safe_inset = inset;
+        #[cfg(windows)]
+        if let Some(host) = &self.wallpaper_host {
+            host.set_safe_inset(inset);
+        }
         self.status = format!("安全区高度：{inset:.0}px");
         self.wallpaper_input_task()
     }
@@ -200,6 +204,20 @@ impl App {
             }
             Err(error) => self.note_error("移除曲库目录失败", error),
         }
+    }
+
+    /// Asks the running window for its HWND once, so the Windows wallpaper host
+    /// can parent it behind the desktop icons. The first tick is the earliest
+    /// point where the window exists.
+    #[cfg(windows)]
+    pub(crate) fn request_wallpaper_attach(&mut self) -> Task<Message> {
+        if self.window_mode != WindowMode::Wallpaper || self.wallpaper_requested {
+            return Task::none();
+        }
+        self.wallpaper_requested = true;
+        iced::window::oldest()
+            .and_then(iced::window::raw_id::<Message>)
+            .map(Message::WallpaperWindow)
     }
 
     /// `-1.0` when the custom gestures should follow the fingers.

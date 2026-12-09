@@ -14,6 +14,8 @@ pub mod stage;
 mod system_theme;
 mod typography;
 mod wall;
+#[cfg(windows)]
+mod wallpaper;
 
 /// How long an interactive process waits for the daemon. The CLI keeps the
 /// longer default: a scripted `ctl` command may legitimately wait on a scan.
