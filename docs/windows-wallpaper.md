@@ -1,9 +1,10 @@
 # Windows wallpaper mode
 
-Status: **implemented, compile- and clippy-checked, not tested on Windows
-hardware**. Linux keeps the `wlr-layer-shell` surface; Windows parents the same
-iced window behind the desktop icons through Explorer's undocumented wallpaper
-layer. Expect this page to grow as real 24H2 machines are tested.
+Status: **implemented, with a DirectComposition transparency spike; compile-
+and clippy-checked, not tested on Windows hardware**. Linux keeps the
+`wlr-layer-shell` surface; Windows parents the same iced window behind the
+desktop icons through Explorer's undocumented wallpaper layer. Expect this page
+to grow as real 24H2 machines are tested.
 
 ## Why there is no API
 
@@ -66,6 +67,50 @@ stays on DX12.
 The generated `SetParent` wrapper reports an error when the previous parent was
 NULL, even though the call succeeded, so the code verifies with `GetParent`
 instead of trusting the result.
+
+## Transparency and the `iced_wgpu` patch
+
+A normal DX12 HWND swapchain only advertises `CompositeAlphaMode::Opaque`, so
+`transparent: true` (winit's DWM blur-behind) cannot make an iced window
+per-pixel transparent. That is why `frost = off` used to show the theme colour
+instead of the live desktop wallpaper.
+
+wgpu 27 has a second DX12 presentation path, `Dx12SwapchainKind::DxgiFromVisual`,
+which builds the swapchain from a DirectComposition visual and advertises
+`PostMultiplied`/`PreMultiplied`; iced_wgpu already prefers `PostMultiplied`
+when the surface offers it. The only missing piece was that iced_wgpu created
+its instance with `InstanceDescriptor::default()` (the HWND path) and never read
+`WGPU_DX12_PRESENTATION_SYSTEM`.
+
+`vendor/iced_wgpu` is an MIT copy of iced_wgpu 0.14.0 with one behavioural
+change (see `vendor/iced_wgpu/PATCH.md`):
+
+```rust
+backend_options: wgpu::BackendOptions::from_env_or_default(),
+```
+
+`v1vid-ui` sets, before iced creates the instance:
+
+```text
+WGPU_DX12_PRESENTATION_SYSTEM=Visual
+WGPU_BACKEND=dx12
+```
+
+so the whole UI — the normal window and the wallpaper host — can have an alpha
+channel. The theme background is already translucent (`WINDOW_OPACITY = 0.72`);
+with frost off it now shows whatever is actually behind the window, including a
+live Wallpaper Engine or video wallpaper, without reading or snapshotting it.
+
+Fallbacks and limits:
+
+- An explicit `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` or `WGPU_BACKEND=vulkan`
+  overrides the defaults and returns to the old opaque behaviour.
+- DirectComposition is unavailable on some virtual/RDP adapters; if the window
+  fails to start, set the override above. A future build should probe and fall
+  back automatically.
+- The DComp path is not supported by RenderDoc (tooling only).
+- The wallpaper window is a child of `WorkerW`; DComp on a child HWND needs
+  hardware testing. The ordinary window path is the one to check first.
 
 ## Input
 

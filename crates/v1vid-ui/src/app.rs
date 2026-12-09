@@ -173,6 +173,18 @@ fn run_wallpaper() -> iced::Result {
         .title("v1vid")
         .default_font(default_font)
         .theme(|state: &App| state.theme())
+        .style(|state: &App, theme: &Theme| {
+            use iced::theme::Base as _;
+
+            // Disguised, clear to transparent so the desktop wallpaper below
+            // the icons shows through. This needs the DirectComposition
+            // presentation path; an ordinary HWND surface is opaque.
+            let mut appearance = theme.base();
+            if state.wallpaper_disguised() {
+                appearance.background_color = iced::Color::TRANSPARENT;
+            }
+            appearance
+        })
         .subscription(subscription::subscription)
         .window(window)
         .antialiasing(true)

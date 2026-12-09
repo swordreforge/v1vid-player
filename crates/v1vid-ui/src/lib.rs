@@ -23,6 +23,20 @@ const UI_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 
 pub fn run_ui() -> Result<(), Box<dyn std::error::Error>> {
     v1vid_core::api::set_request_timeout(UI_REQUEST_TIMEOUT);
+
+    // DirectComposition is the only DX12 presentation path that can give the
+    // window per-pixel alpha. The vendored iced_wgpu reads this variable when
+    // it creates the wgpu instance; an explicit override still wins.
+    #[cfg(windows)]
+    unsafe {
+        if std::env::var_os("WGPU_DX12_PRESENTATION_SYSTEM").is_none() {
+            std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "Visual");
+        }
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            std::env::set_var("WGPU_BACKEND", "dx12");
+        }
+    }
+
     app::run()
 }
 

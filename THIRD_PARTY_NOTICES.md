@@ -16,6 +16,10 @@ which carries that crate's specific copyright line; a source build fetches
 exactly those packages, so those notices travel with the source. Where a
 license requires a notice in a binary distribution, its text is below.
 
+One exception: `iced_wgpu` 0.14.0 is vendored under `vendor/iced_wgpu` (MIT, the
+same license as upstream) with the DirectComposition patch documented in
+`vendor/iced_wgpu/PATCH.md`. Its license text travels with that directory.
+
 ---
 
 # Audio codecs

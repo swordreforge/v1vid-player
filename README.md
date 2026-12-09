@@ -394,7 +394,10 @@ State and config:
     On Windows the same mode parents an iced window behind the desktop icons
     through Explorer's undocumented `WorkerW` layer; it is experimental, covers
     the primary monitor, and forwards mouse input only over the toolbar strip.
-    See `docs/windows-wallpaper.md` for the 24H2 differences and limits.
+    A vendored `iced_wgpu` patch enables DirectComposition, so the window has
+    per-pixel alpha and the theme's translucent background shows the live
+    desktop wallpaper when frost is off. See `docs/windows-wallpaper.md` for the
+    24H2 differences, the fallback environment variables and the limits.
     In wallpaper mode the toolbar has a `壁纸` tab between `设备` and `设置`.
     Selecting it hides everything except the toolbar and makes the surface
     transparent, so another program's wallpaper shows through; selecting any
