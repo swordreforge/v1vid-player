@@ -274,9 +274,11 @@ impl DsfReader {
 }
 
 /// How the DSD payload of a DSDIFF file is stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DffCompression {
-    /// A raw `DSD ` sound chunk.
+    /// A raw `DSD ` sound chunk. The default because `CMPR` is optional in a
+    /// `PROP` set, and a missing one means the payload is not compressed.
+    #[default]
     Dsd,
     /// A `DST ` chunk: one compressed frame per 1/75 s of DSD.
     Dst,
@@ -313,83 +315,76 @@ pub struct DffHeader {
 impl DffHeader {
     pub fn read(path: &Path) -> Result<Self> {
         let mut file = BufReader::new(File::open(path)?);
-        let file_len = file.get_ref().metadata()?.len();
+        let form_end = read_form(&mut file)?;
+        let chunks = scan_chunks(&mut file, form_end)?;
 
-        let mut form = [0u8; 16];
-        file.read_exact(&mut form)
-            .map_err(|_| Error::Audio("DSDIFF: short header".into()))?;
-        if &form[0..4] != b"FRM8" || &form[12..16] != b"DSD " {
-            return Err(Error::Audio("DSDIFF: unsupported container".into()));
+        let (sample_rate, channels, compression) = chunks
+            .props
+            .ok_or_else(|| Error::Audio("DSDIFF: no PROP chunk".into()))?;
+        check_dsd_rate(sample_rate)?;
+
+        if compression == DffCompression::Dst {
+            return Self::from_dst(sample_rate, channels, chunks.dst_frames, chunks.id3_offset);
         }
 
-        let form_end = (12u64.saturating_add(u64::from_be_bytes(form[4..12].try_into().unwrap())))
-            .min(file_len);
+        Self::from_pcm(
+            sample_rate,
+            channels,
+            compression,
+            chunks.data,
+            chunks.id3_offset,
+        )
+    }
 
-        let mut props: Option<(u32, usize, DffCompression)> = None;
-        let mut data: Option<(u64, u64)> = None;
-        let mut dst_frames: Option<Vec<DstFrame>> = None;
-        let mut id3_offset = None;
-
-        let mut position = 16u64;
-        while position + 12 <= form_end {
-            let (id, size) = read_chunk_header(&mut file, position)?;
-            let body = position + 12;
-            if checked_end(body, size)? > form_end {
-                return Err(Error::Audio("DSDIFF: chunk runs past the file".into()));
-            }
-
-            match &id {
-                b"PROP" => props = Some(read_props(&mut file, body, size)?),
-                b"DSD " => data = Some((body, size)),
-                b"DST " => dst_frames = Some(read_dst_frames(&mut file, body, size)?),
-                b"ID3 " => id3_offset = Some(body),
-                _ => {}
-            }
-
-            position = checked_end(body, size)?.saturating_add(size & 1);
-        }
-
-        let (sample_rate, channels, compression) =
-            props.ok_or_else(|| Error::Audio("DSDIFF: no PROP chunk".into()))?;
-
-        if !matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
+    /// The DST branch: the sound chunk is a sequence of compressed frames, so
+    /// the byte count comes from the frame table rather than the `DSD ` size.
+    fn from_dst(
+        sample_rate: u32,
+        channels: usize,
+        dst_frames: Option<Vec<DstFrame>>,
+        id3_offset: Option<u64>,
+    ) -> Result<Self> {
+        if !(1..=6).contains(&channels) {
             return Err(Error::Audio(format!(
-                "DSDIFF: unsupported DSD rate {sample_rate}"
+                "DSDIFF: unsupported DST channel count {channels}"
             )));
         }
 
-        if compression == DffCompression::Dst {
-            if !(1..=6).contains(&channels) {
-                return Err(Error::Audio(format!(
-                    "DSDIFF: unsupported DST channel count {channels}"
-                )));
-            }
-
-            let per_channel = frame_bytes_per_channel(sample_rate)
-                .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?
-                as u64;
-            let dst_frames =
-                dst_frames.ok_or_else(|| Error::Audio("DSDIFF: no DST sound data".into()))?;
-            if dst_frames.is_empty() {
-                return Err(Error::Audio("DSDIFF: empty DST stream".into()));
-            }
-
-            return Ok(Self {
-                channels,
-                sample_rate,
-                data_offset: 0,
-                bytes_per_channel: per_channel * dst_frames.len() as u64,
-                compression,
-                dst_frames,
-                id3_offset,
-            });
+        let per_channel = frame_bytes_per_channel(sample_rate)
+            .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?
+            as u64;
+        let dst_frames =
+            dst_frames.ok_or_else(|| Error::Audio("DSDIFF: no DST sound data".into()))?;
+        if dst_frames.is_empty() {
+            return Err(Error::Audio("DSDIFF: empty DST stream".into()));
         }
 
+        Ok(Self {
+            channels,
+            sample_rate,
+            data_offset: 0,
+            bytes_per_channel: per_channel * dst_frames.len() as u64,
+            compression: DffCompression::Dst,
+            dst_frames,
+            id3_offset,
+        })
+    }
+
+    /// The uncompressed branch: one `DSD ` chunk that every channel divides
+    /// evenly, which is what makes `bytes_per_channel` a whole number.
+    fn from_pcm(
+        sample_rate: u32,
+        channels: usize,
+        compression: DffCompression,
+        data: Option<(u64, u64)>,
+        id3_offset: Option<u64>,
+    ) -> Result<Self> {
         if !(1..=2).contains(&channels) {
             return Err(Error::Audio(format!(
                 "DSDIFF: unsupported channel count {channels}"
             )));
         }
+
         let (data_offset, data_len) =
             data.ok_or_else(|| Error::Audio("DSDIFF: no sound data".into()))?;
         if data_len == 0 || data_len % channels as u64 != 0 {
@@ -453,6 +448,71 @@ fn read_dst_frames(file: &mut BufReader<File>, body: u64, size: u64) -> Result<V
 /// Both values come straight out of the container, so a forged `size` of
 /// `u64::MAX` must be an error rather than an overflow (which wraps to a small
 /// offset in release builds and can turn the chunk walk into a loop).
+/// Chunk fields collected while walking the DSDIFF container.
+struct DffChunks {
+    props: Option<(u32, usize, DffCompression)>,
+    data: Option<(u64, u64)>,
+    dst_frames: Option<Vec<DstFrame>>,
+    id3_offset: Option<u64>,
+}
+
+/// Reads the `FRM8` header, checks it is a DSDIFF/DSD container and returns
+/// the absolute end of the form, clamped to the file length so a lying size
+/// cannot make the chunk walk read past EOF.
+fn read_form(file: &mut BufReader<File>) -> Result<u64> {
+    let file_len = file.get_ref().metadata()?.len();
+
+    let mut form = [0u8; 16];
+    file.read_exact(&mut form)
+        .map_err(|_| Error::Audio("DSDIFF: short header".into()))?;
+    if &form[0..4] != b"FRM8" || &form[12..16] != b"DSD " {
+        return Err(Error::Audio("DSDIFF: unsupported container".into()));
+    }
+
+    Ok((12u64.saturating_add(u64::from_be_bytes(form[4..12].try_into().unwrap()))).min(file_len))
+}
+
+/// Walks the chunk directory once, remembering the fields the header needs.
+fn scan_chunks(file: &mut BufReader<File>, form_end: u64) -> Result<DffChunks> {
+    let mut chunks = DffChunks {
+        props: None,
+        data: None,
+        dst_frames: None,
+        id3_offset: None,
+    };
+
+    let mut position = 16u64;
+    while position + 12 <= form_end {
+        let (id, size) = read_chunk_header(file, position)?;
+        let body = position + 12;
+        if checked_end(body, size)? > form_end {
+            return Err(Error::Audio("DSDIFF: chunk runs past the file".into()));
+        }
+
+        match &id {
+            b"PROP" => chunks.props = Some(read_props(file, body, size)?),
+            b"DSD " => chunks.data = Some((body, size)),
+            b"DST " => chunks.dst_frames = Some(read_dst_frames(file, body, size)?),
+            b"ID3 " => chunks.id3_offset = Some(body),
+            _ => {}
+        }
+
+        position = checked_end(body, size)?.saturating_add(size & 1);
+    }
+
+    Ok(chunks)
+}
+
+fn check_dsd_rate(sample_rate: u32) -> Result<()> {
+    if matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
+        return Ok(());
+    }
+
+    Err(Error::Audio(format!(
+        "DSDIFF: unsupported DSD rate {sample_rate}"
+    )))
+}
+
 fn checked_end(start: u64, length: u64) -> Result<u64> {
     start
         .checked_add(length)
@@ -493,9 +553,7 @@ fn read_props(
 
     let end = checked_end(body, size)?;
     let mut position = body + 4;
-    let mut sample_rate = None;
-    let mut channels = None;
-    let mut compression = DffCompression::Dsd;
+    let mut fields = PropFields::default();
 
     while position + 12 <= end {
         let (id, length) = read_chunk_header(file, position)?;
@@ -504,40 +562,67 @@ fn read_props(
             return Err(Error::Audio("DSDIFF: PROP sub-chunk runs past PROP".into()));
         }
 
+        fields.read_field(file, id, length, inner)?;
+        position = checked_end(inner, length)?.saturating_add(length & 1);
+    }
+
+    match (fields.sample_rate, fields.channels) {
+        (Some(rate), Some(count)) => Ok((rate, count, fields.compression)),
+        _ => Err(Error::Audio("DSDIFF: PROP lacks FS or CHNL".into())),
+    }
+}
+
+/// The three sound property fields this decoder uses, in the order they are
+/// filled while walking the sub-chunks.
+#[derive(Default)]
+struct PropFields {
+    sample_rate: Option<u32>,
+    channels: Option<usize>,
+    compression: DffCompression,
+}
+
+impl PropFields {
+    /// A sub-chunk shorter than its field is skipped rather than rejected, so
+    /// the size guard belongs to the field, not to the walk.
+    fn read_field(
+        &mut self,
+        file: &mut BufReader<File>,
+        id: [u8; 4],
+        length: u64,
+        at: u64,
+    ) -> Result<()> {
         match &id {
             b"FS  " if length >= 4 => {
-                let mut value = [0u8; 4];
-                file.seek(SeekFrom::Start(inner))?;
-                file.read_exact(&mut value)?;
-                sample_rate = Some(u32::from_be_bytes(value));
+                self.sample_rate = Some(u32::from_be_bytes(read_be(file, at)?));
             }
             b"CHNL" if length >= 2 => {
-                let mut value = [0u8; 2];
-                file.seek(SeekFrom::Start(inner))?;
-                file.read_exact(&mut value)?;
-                channels = Some(u16::from_be_bytes(value) as usize);
+                self.channels = Some(u16::from_be_bytes(read_be(file, at)?) as usize);
             }
             b"CMPR" if length >= 4 => {
-                let mut value = [0u8; 4];
-                file.seek(SeekFrom::Start(inner))?;
-                file.read_exact(&mut value)?;
-                compression = match &value {
-                    b"DSD " => DffCompression::Dsd,
-                    b"DST " => DffCompression::Dst,
-                    _ => {
-                        return Err(Error::Audio("DSDIFF: unsupported sound compression".into()));
-                    }
-                };
+                self.compression = parse_compression(read_be(file, at)?)?;
             }
             _ => {}
         }
 
-        position = checked_end(inner, length)?.saturating_add(length & 1);
+        Ok(())
     }
+}
 
-    match (sample_rate, channels) {
-        (Some(rate), Some(count)) => Ok((rate, count, compression)),
-        _ => Err(Error::Audio("DSDIFF: PROP lacks FS or CHNL".into())),
+/// Reads a fixed-width big-endian field that sits inside a chunk body.
+fn read_be<const N: usize>(file: &mut BufReader<File>, at: u64) -> Result<[u8; N]> {
+    let mut value = [0u8; N];
+    file.seek(SeekFrom::Start(at))?;
+    file.read_exact(&mut value)?;
+    Ok(value)
+}
+
+/// The `CMPR` tag of a DSDIFF sound property set. Anything but raw DSD or DST
+/// is unsupported, and the tag is what the rest of the header keys off.
+fn parse_compression(tag: [u8; 4]) -> Result<DffCompression> {
+    match &tag {
+        b"DSD " => Ok(DffCompression::Dsd),
+        b"DST " => Ok(DffCompression::Dst),
+        _ => Err(Error::Audio("DSDIFF: unsupported sound compression".into())),
     }
 }
 

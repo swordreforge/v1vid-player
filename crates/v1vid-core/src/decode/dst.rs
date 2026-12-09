@@ -611,6 +611,12 @@ impl DstDecoder {
     ///
     /// `out` must be `channels * bytes_per_channel` long. Returns `false` when
     /// the frame is malformed; the caller should substitute [`DSD_SILENCE`].
+    ///
+    /// The body follows ISO/IEC 14496-3 clause 10.5 and is split along the same
+    /// seams as the specification: frame header, segment allocation, prediction
+    /// coefficients, probability tables, then the arithmetic-coded payload. Each
+    /// step is a method below, so a malformed frame points at the field that
+    /// broke instead of one 300-line function.
     pub fn decode_frame(&mut self, input: &[u8], out: &mut [u8], bytes_per_channel: usize) -> bool {
         let channels = self.channels;
         let frame_len = bytes_per_channel;
@@ -620,65 +626,15 @@ impl DstDecoder {
         out[..frame_len * channels].fill(0);
 
         let mut br = BitReader::new(input);
-        let processing_mode = br.bit();
-        if processing_mode == 0 {
-            let want = frame_len * channels;
-            if input.is_empty() || input.len() - 1 < want {
-                return false;
-            }
-            out[..want].copy_from_slice(&input[1..1 + want]);
-            return true;
+        // Processing mode 0 means the frame is stored, not predicted.
+        if br.bit() == 0 {
+            return copy_raw_frame(input, out, frame_len * channels);
         }
 
-        let mut fseg = [Seg::default(); MAX_CH + 1];
-        let mut pseg = [Seg::default(); MAX_CH + 1];
-
-        let same_seg = br.bit();
-        if same_seg == 0 {
-            read_seg_alloc(&mut br, &mut fseg, channels, frame_len as i32, 128);
-            read_seg_alloc(&mut br, &mut pseg, channels, frame_len as i32, 4);
-        } else {
-            read_seg_alloc(&mut br, &mut fseg, channels, frame_len as i32, 128);
-            pseg[1..=channels].copy_from_slice(&fseg[1..=channels]);
-        }
-
-        let (nr_filters, nr_ptables) = if br.bit() == 0 {
-            (
-                read_maps(&mut br, &mut fseg, channels),
-                read_maps(&mut br, &mut pseg, channels),
-            )
-        } else {
-            let filters = read_maps(&mut br, &mut fseg, channels);
-            for ch in 1..=channels {
-                let count = fseg[ch].nr;
-                pseg[ch].elem[..count].copy_from_slice(&fseg[ch].elem[..count]);
-            }
-            (filters, filters)
-        };
-
-        for ch in 1..=channels {
-            if fseg[ch]
-                .elem
-                .iter()
-                .take(fseg[ch].nr)
-                .any(|&elem| elem < 0 || elem >= nr_filters)
-            {
-                return false;
-            }
-            if pseg[ch]
-                .elem
-                .iter()
-                .take(pseg[ch].nr)
-                .any(|&elem| elem < 0 || elem >= nr_ptables)
-            {
-                return false;
-            }
-        }
-        if nr_filters < 1
-            || nr_filters as usize > MAX_ELEM
-            || nr_ptables < 1
-            || nr_ptables as usize > MAX_ELEM
-        {
+        let (mut fseg, mut pseg) = read_segments(&mut br, channels, frame_len);
+        let (nr_filters, nr_ptables) =
+            read_filter_and_table_maps(&mut br, &mut fseg, &mut pseg, channels);
+        if !maps_in_range(&fseg, &pseg, channels, nr_filters, nr_ptables) {
             return false;
         }
 
@@ -687,205 +643,25 @@ impl DstDecoder {
             *slot = br.bit() as i32;
         }
 
-        let mut pred_order = [0i32; MAX_ELEM];
-        for (f, order_slot) in pred_order.iter_mut().enumerate().take(nr_filters as usize) {
-            let base = f * MAX_PRED_ORDER;
-            let order = br.bits(7) as i32 + 1;
-            *order_slot = order;
-            for value in &mut self.coef[base..base + order as usize] {
-                *value = 0;
-            }
-            if br.bit() == 0 {
-                for i in 0..order as usize {
-                    let v = br.bits(9) as i32;
-                    self.coef[base + i] = if v & 0x100 != 0 { v - 512 } else { v };
-                }
-            } else {
-                let method = br.bits(2) as usize;
-                if method > 2 {
-                    return false;
-                }
-                let ccpo = CCPO[method];
-                if (order as usize) < ccpo {
-                    return false;
-                }
-                for i in 0..ccpo {
-                    let v = br.bits(9) as i32;
-                    self.coef[base + i] = if v & 0x100 != 0 { v - 512 } else { v };
-                }
-                let ccm = br.bits(3);
-                for i in ccpo..order as usize {
-                    let mut run = 0i32;
-                    while br.bit() == 0 {
-                        run += 1;
-                        if run > 1024 || br.overrun() {
-                            return false;
-                        }
-                    }
-                    let lsbs = br.bits(ccm) as i32;
-                    let mut delta = (run << ccm) + lsbs;
-                    if delta != 0 && br.bit() == 1 {
-                        delta = -delta;
-                    }
-                    let mut d8 = 0i64;
-                    for t in 0..ccpo {
-                        d8 += CCPC8[method][t] as i64 * self.coef[base + i - t - 1] as i64;
-                    }
-                    let mut c = delta as i64;
-                    if d8 >= 0 {
-                        c -= (d8 + 4) / 8;
-                    } else {
-                        c += (-d8 + 3) / 8;
-                    }
-                    self.coef[base + i] = c.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-                }
-            }
-        }
-
-        for (f, &order) in pred_order.iter().enumerate().take(nr_filters as usize) {
-            let base = f * MAX_PRED_ORDER;
-            for i in 0..order as usize {
-                let c = self.coef[base + i];
-                self.coef[base + i] = c.clamp(-256, 255);
-            }
-        }
-
-        let mut pt_len = [0usize; MAX_ELEM];
-        for (t, len_slot) in pt_len.iter_mut().enumerate().take(nr_ptables as usize) {
-            let base = t * MAX_PTABLE_LEN;
-            let len = br.bits(6) as usize + 1;
-            *len_slot = len;
-            for e in 0..len {
-                self.pone[base + e] = 128;
-            }
-            if len == 1 {
-                self.pone[base] = 128;
-                continue;
-            }
-            if br.bit() == 0 {
-                for e in 0..len {
-                    self.pone[base + e] = br.bits(7) as i32 + 1;
-                }
-            } else {
-                let method = br.bits(2) as usize;
-                if method > 2 {
-                    return false;
-                }
-                let pcpo = PCPO[method];
-                if len < pcpo {
-                    return false;
-                }
-                for e in 0..pcpo {
-                    self.pone[base + e] = br.bits(7) as i32 + 1;
-                }
-                let pcm = br.bits(3);
-                for e in pcpo..len {
-                    let mut run = 0i32;
-                    while br.bit() == 0 {
-                        run += 1;
-                        if run > 1024 || br.overrun() {
-                            return false;
-                        }
-                    }
-                    let lsbs = br.bits(pcm) as i32;
-                    let mut delta = (run << pcm) + lsbs;
-                    if delta != 0 && br.bit() == 1 {
-                        delta = -delta;
-                    }
-                    let mut value = delta;
-                    for tap in 0..pcpo {
-                        value -= PCPC[method][tap] * self.pone[base + e - tap - 1];
-                    }
-                    self.pone[base + e] = value.clamp(1, 128);
-                }
-            }
-        }
+        let Some(pred_order) = self.read_coefficients(&mut br, nr_filters) else {
+            return false;
+        };
+        let Some(pt_len) = self.read_probability_tables(&mut br, nr_ptables) else {
+            return false;
+        };
 
         if br.overrun() {
             return false;
         }
 
-        let p_dst_x = {
-            let c00 = self.coef[0] & 0x1FF;
-            let mut v = 0u32;
-            for b in 0..=6 {
-                v = (v << 1) | ((c00 >> b) & 1) as u32;
-            }
-            v + 1
+        let p_dst_x = p_dst_x(self.coef[0]);
+        let Some(c0) = read_c0(&mut br) else {
+            return false;
         };
 
-        let mut c0 = 0u32;
-        for _ in 0..=12 {
-            c0 = (c0 << 1) | br.bit();
-        }
-        if c0 >= 4095 {
-            return false;
-        }
-
-        for (t, &len) in pt_len.iter().enumerate().take(nr_ptables as usize) {
-            let base = t * MAX_PTABLE_LEN;
-            for e in 0..MAX_PTABLE_LEN {
-                self.p8[base + e] = self.pone[base + e.min(len - 1)] as u8;
-            }
-        }
-
-        let mut filters = [Filter::default(); MAX_ELEM];
-        let mut slow = false;
-        for f in 0..nr_filters as usize {
-            let base = f * MAX_PRED_ORDER;
-            let tab = &mut self.tab[f * TAB_STRIDE..(f + 1) * TAB_STRIDE];
-            build_filter(
-                tab,
-                &self.coef[base..base + MAX_PRED_ORDER],
-                pred_order[f],
-                &mut filters[f],
-            );
-            if filters[f].s > MAX_ABS_SUM {
-                slow = true;
-            }
-        }
-
-        let mut brk = [0i32; 3 + 2 * (MAX_CH + 1) * (MAX_SEG + 1)];
-        let mut nbrk = 0usize;
-        if frame_len > 0 {
-            brk[nbrk] = 0;
-            nbrk += 1;
-            brk[nbrk] = frame_len as i32;
-            nbrk += 1;
-            if MAX_PRED_ORDER / 8 < frame_len {
-                brk[nbrk] = (MAX_PRED_ORDER / 8) as i32;
-                nbrk += 1;
-            }
-            for ch in 1..=channels {
-                for &start in fseg[ch].start.iter().take(fseg[ch].nr + 1) {
-                    if start > 0 && start < frame_len as i32 {
-                        brk[nbrk] = start;
-                        nbrk += 1;
-                    }
-                }
-                for &start in pseg[ch].start.iter().take(pseg[ch].nr + 1) {
-                    if start > 0 && start < frame_len as i32 {
-                        brk[nbrk] = start;
-                        nbrk += 1;
-                    }
-                }
-            }
-            for i in 1..nbrk {
-                let mut j = i;
-                while j > 0 && brk[j - 1] > brk[j] {
-                    brk.swap(j - 1, j);
-                    j -= 1;
-                }
-            }
-            let mut unique = 1;
-            for i in 1..nbrk {
-                if brk[i] != brk[unique - 1] {
-                    brk[unique] = brk[i];
-                    unique += 1;
-                }
-            }
-            nbrk = unique;
-        }
+        self.expand_p8(&pt_len, nr_ptables);
+        let (filters, slow) = self.build_filters(nr_filters, &pred_order);
+        let brk = collect_breakpoints(&fseg, &pseg, channels, frame_len);
 
         let frame = Frame {
             channels,
@@ -898,7 +674,7 @@ impl DstDecoder {
             tab: &self.tab,
             p8: &self.p8,
             half_prob: &half_prob,
-            brk: &brk[..nbrk],
+            brk: &brk,
         };
 
         let mut arith = Arithmetic {
@@ -909,6 +685,7 @@ impl DstDecoder {
             in_bytes: input.len() as i64,
             next: 0,
         };
+        // The arithmetic decoder starts on the byte after the bit fields.
         while br.pos & 7 != 0 {
             arith.v |= (br.bit() as u64) << (50 - arith.avail);
             arith.avail += 1;
@@ -923,5 +700,388 @@ impl DstDecoder {
             reconstruct(&mut arith, &frame, out);
         }
         true
+    }
+
+    /// Reads the segment allocation and the per-filter prediction coefficients.
+    ///
+    /// A filter's coefficients are either sent as 9-bit values or predicted
+    /// from the previous ones with CCPC8; the second form is the only place a
+    /// frame can run out of input, hence the `Option`.
+    fn read_coefficients(
+        &mut self,
+        br: &mut BitReader,
+        nr_filters: i32,
+    ) -> Option<[i32; MAX_ELEM]> {
+        let mut pred_order = [0i32; MAX_ELEM];
+
+        for (f, order_slot) in pred_order.iter_mut().enumerate().take(nr_filters as usize) {
+            let base = f * MAX_PRED_ORDER;
+            let order = br.bits(7) as i32 + 1;
+            *order_slot = order;
+            self.coef[base..base + order as usize].fill(0);
+
+            if br.bit() == 0 {
+                for i in 0..order as usize {
+                    self.coef[base + i] = read_signed_9(br);
+                }
+            } else if !self.read_predicted_coefficients(br, base, order) {
+                return None;
+            }
+        }
+
+        for (f, &order) in pred_order.iter().enumerate().take(nr_filters as usize) {
+            let base = f * MAX_PRED_ORDER;
+            for i in 0..order as usize {
+                self.coef[base + i] = self.coef[base + i].clamp(-256, 255);
+            }
+        }
+
+        Some(pred_order)
+    }
+
+    /// The CCPC8 form: a short explicit prefix, then deltas against the already
+    /// decoded coefficients.
+    fn read_predicted_coefficients(&mut self, br: &mut BitReader, base: usize, order: i32) -> bool {
+        let method = br.bits(2) as usize;
+        if method > 2 {
+            return false;
+        }
+
+        let ccpo = CCPO[method];
+        if (order as usize) < ccpo {
+            return false;
+        }
+        for i in 0..ccpo {
+            self.coef[base + i] = read_signed_9(br);
+        }
+
+        let ccm = br.bits(3);
+        for i in ccpo..order as usize {
+            let Some(delta) = read_delta(br, ccm) else {
+                return false;
+            };
+
+            let mut d8 = 0i64;
+            for t in 0..ccpo {
+                d8 += CCPC8[method][t] as i64 * self.coef[base + i - t - 1] as i64;
+            }
+
+            let mut c = delta as i64;
+            if d8 >= 0 {
+                c -= (d8 + 4) / 8;
+            } else {
+                c += (-d8 + 3) / 8;
+            }
+            self.coef[base + i] = c.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        }
+
+        true
+    }
+
+    /// Reads the prediction probability tables and returns their lengths.
+    fn read_probability_tables(
+        &mut self,
+        br: &mut BitReader,
+        nr_ptables: i32,
+    ) -> Option<[usize; MAX_ELEM]> {
+        let mut pt_len = [0usize; MAX_ELEM];
+
+        for (t, len_slot) in pt_len.iter_mut().enumerate().take(nr_ptables as usize) {
+            let base = t * MAX_PTABLE_LEN;
+            let len = br.bits(6) as usize + 1;
+            *len_slot = len;
+            self.pone[base..base + len].fill(128);
+
+            // A one-entry table is the flat 128 prior; nothing follows it.
+            if len == 1 {
+                continue;
+            }
+
+            if br.bit() == 0 {
+                for e in 0..len {
+                    self.pone[base + e] = br.bits(7) as i32 + 1;
+                }
+            } else if !self.read_predicted_table(br, base, len) {
+                return None;
+            }
+        }
+
+        Some(pt_len)
+    }
+
+    /// The PCPC form of a probability table, the table counterpart of
+    /// [`Self::read_predicted_coefficients`].
+    fn read_predicted_table(&mut self, br: &mut BitReader, base: usize, len: usize) -> bool {
+        let method = br.bits(2) as usize;
+        if method > 2 {
+            return false;
+        }
+
+        let pcpo = PCPO[method];
+        if len < pcpo {
+            return false;
+        }
+        for e in 0..pcpo {
+            self.pone[base + e] = br.bits(7) as i32 + 1;
+        }
+
+        let pcm = br.bits(3);
+        for e in pcpo..len {
+            let Some(delta) = read_delta(br, pcm) else {
+                return false;
+            };
+
+            let mut value = delta;
+            for tap in 0..pcpo {
+                value -= PCPC[method][tap] * self.pone[base + e - tap - 1];
+            }
+            self.pone[base + e] = value.clamp(1, 128);
+        }
+
+        true
+    }
+
+    /// Repeats each table's last entry up to the full row width, which is what
+    /// `run_bytes` indexes without a bounds check.
+    fn expand_p8(&mut self, pt_len: &[usize], nr_ptables: i32) {
+        for (t, &len) in pt_len.iter().enumerate().take(nr_ptables as usize) {
+            let base = t * MAX_PTABLE_LEN;
+            for e in 0..MAX_PTABLE_LEN {
+                self.p8[base + e] = self.pone[base + e.min(len - 1)] as u8;
+            }
+        }
+    }
+
+    /// Builds each filter's lookup table. `slow` selects the reference
+    /// reconstructor when a coefficient sum could overflow the fast path.
+    fn build_filters(&mut self, nr_filters: i32, pred_order: &[i32]) -> ([Filter; MAX_ELEM], bool) {
+        let mut filters = [Filter::default(); MAX_ELEM];
+        let mut slow = false;
+
+        for f in 0..nr_filters as usize {
+            let base = f * MAX_PRED_ORDER;
+            let tab = &mut self.tab[f * TAB_STRIDE..(f + 1) * TAB_STRIDE];
+            build_filter(
+                tab,
+                &self.coef[base..base + MAX_PRED_ORDER],
+                pred_order[f],
+                &mut filters[f],
+            );
+            if filters[f].s > MAX_ABS_SUM {
+                slow = true;
+            }
+        }
+
+        (filters, slow)
+    }
+}
+
+/// Stored (uncompressed) frame: the payload is the DSD bytes verbatim.
+fn copy_raw_frame(input: &[u8], out: &mut [u8], want: usize) -> bool {
+    if input.is_empty() || input.len() - 1 < want {
+        return false;
+    }
+    out[..want].copy_from_slice(&input[1..1 + want]);
+    true
+}
+
+/// Segment allocation for both the filter and the probability table maps.
+fn read_segments(
+    br: &mut BitReader,
+    channels: usize,
+    frame_len: usize,
+) -> ([Seg; MAX_CH + 1], [Seg; MAX_CH + 1]) {
+    let mut fseg = [Seg::default(); MAX_CH + 1];
+    let mut pseg = [Seg::default(); MAX_CH + 1];
+
+    read_seg_alloc(br, &mut fseg, channels, frame_len as i32, 128);
+    if br.bit() == 0 {
+        read_seg_alloc(br, &mut pseg, channels, frame_len as i32, 4);
+    } else {
+        pseg[1..=channels].copy_from_slice(&fseg[1..=channels]);
+    }
+
+    (fseg, pseg)
+}
+
+/// The filter and table element maps, plus the `nr_elem` counters the spec
+/// calls `NrFilters` / `NrPtables`. One bit says whether the table map repeats
+/// the filter map.
+fn read_filter_and_table_maps(
+    br: &mut BitReader,
+    fseg: &mut [Seg],
+    pseg: &mut [Seg],
+    channels: usize,
+) -> (i32, i32) {
+    if br.bit() == 0 {
+        let filters = read_maps(br, fseg, channels);
+        let tables = read_maps(br, pseg, channels);
+        (filters, tables)
+    } else {
+        let filters = read_maps(br, fseg, channels);
+        for ch in 1..=channels {
+            let count = fseg[ch].nr;
+            pseg[ch].elem[..count].copy_from_slice(&fseg[ch].elem[..count]);
+        }
+        (filters, filters)
+    }
+}
+
+/// Element indices are used to index the filter and table arrays later, so an
+/// out-of-range one has to be rejected here rather than clamped.
+fn maps_in_range(
+    fseg: &[Seg],
+    pseg: &[Seg],
+    channels: usize,
+    nr_filters: i32,
+    nr_ptables: i32,
+) -> bool {
+    for ch in 1..=channels {
+        if fseg[ch]
+            .elem
+            .iter()
+            .take(fseg[ch].nr)
+            .any(|&elem| elem < 0 || elem >= nr_filters)
+        {
+            return false;
+        }
+        if pseg[ch]
+            .elem
+            .iter()
+            .take(pseg[ch].nr)
+            .any(|&elem| elem < 0 || elem >= nr_ptables)
+        {
+            return false;
+        }
+    }
+
+    (1..=MAX_ELEM as i32).contains(&nr_filters) && (1..=MAX_ELEM as i32).contains(&nr_ptables)
+}
+
+/// A 9-bit two's-complement coefficient or table entry.
+fn read_signed_9(br: &mut BitReader) -> i32 {
+    let v = br.bits(9) as i32;
+    if v & 0x100 != 0 { v - 512 } else { v }
+}
+
+/// The run-length + sign delta shared by coefficients and probability tables.
+fn read_delta(br: &mut BitReader, bits: u32) -> Option<i32> {
+    let mut run = 0i32;
+    while br.bit() == 0 {
+        run += 1;
+        if run > 1024 || br.overrun() {
+            return None;
+        }
+    }
+
+    let lsbs = br.bits(bits) as i32;
+    let mut delta = (run << bits) + lsbs;
+    if delta != 0 && br.bit() == 1 {
+        delta = -delta;
+    }
+    Some(delta)
+}
+
+/// The initial arithmetic-decoder probability, taken from the low 7 bits of the
+/// first coefficient.
+fn p_dst_x(coef0: i32) -> u32 {
+    let c00 = coef0 & 0x1FF;
+    let mut v = 0u32;
+    for b in 0..=6 {
+        v = (v << 1) | ((c00 >> b) & 1) as u32;
+    }
+    v + 1
+}
+
+/// The 13-bit arithmetic-decoder code word. 4095 is the reserved "invalid"
+/// value, so it is rejected rather than fed into the decoder.
+fn read_c0(br: &mut BitReader) -> Option<u32> {
+    let mut c0 = 0u32;
+    for _ in 0..=12 {
+        c0 = (c0 << 1) | br.bit();
+    }
+
+    (c0 < 4095).then_some(c0)
+}
+
+/// The byte positions where the prediction tables change, sorted and unique.
+/// Shared segment boundaries appear in both maps, so duplicates are the norm.
+fn collect_breakpoints(fseg: &[Seg], pseg: &[Seg], channels: usize, frame_len: usize) -> Vec<i32> {
+    if frame_len == 0 {
+        return Vec::new();
+    }
+
+    let mut brk = vec![0, frame_len as i32];
+    if MAX_PRED_ORDER / 8 < frame_len {
+        brk.push((MAX_PRED_ORDER / 8) as i32);
+    }
+
+    for ch in 1..=channels {
+        for seg in [&fseg[ch], &pseg[ch]] {
+            for &start in seg.start.iter().take(seg.nr + 1) {
+                if start > 0 && start < frame_len as i32 {
+                    brk.push(start);
+                }
+            }
+        }
+    }
+
+    brk.sort_unstable();
+    brk.dedup();
+    brk
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(starts: &[i32]) -> Seg {
+        let mut seg = Seg {
+            nr: starts.len().saturating_sub(1),
+            ..Seg::default()
+        };
+        seg.start[..starts.len()].copy_from_slice(starts);
+        seg
+    }
+
+    fn breakpoints(fseg_starts: &[i32], pseg_starts: &[i32], frame_len: usize) -> Vec<i32> {
+        let mut fseg = [Seg::default(); MAX_CH + 1];
+        let mut pseg = [Seg::default(); MAX_CH + 1];
+        fseg[1] = seg(fseg_starts);
+        pseg[1] = seg(pseg_starts);
+        collect_breakpoints(&fseg, &pseg, 1, frame_len)
+    }
+
+    #[test]
+    fn breakpoints_always_include_both_frame_ends() {
+        assert_eq!(breakpoints(&[0, 4], &[0, 4], 4), vec![0, 4]);
+    }
+
+    #[test]
+    fn breakpoints_are_sorted_and_deduplicated() {
+        // The filter and table maps share a boundary, and the 16-byte rule
+        // lands on top of one of them.
+        let brk = breakpoints(&[0, 16, 32], &[0, 16, 32], 64);
+        assert_eq!(brk, vec![0, 16, 32, 64]);
+
+        let mut sorted = brk.clone();
+        sorted.sort_unstable();
+        assert_eq!(brk, sorted);
+    }
+
+    #[test]
+    fn breakpoints_drop_ends_and_keep_the_prediction_prefix() {
+        // 0 and frame_len are added by the collector, not by the maps.
+        let brk = breakpoints(&[0, 8], &[0, 8], 8);
+        assert_eq!(brk, vec![0, 8]);
+
+        // A frame longer than MAX_PRED_ORDER / 8 gets that split point too.
+        let brk = breakpoints(&[0, 4], &[0, 4], 32);
+        assert_eq!(brk, vec![0, 4, 16, 32]);
+    }
+
+    #[test]
+    fn an_empty_frame_has_no_breakpoints() {
+        assert!(breakpoints(&[0, 0], &[0, 0], 0).is_empty());
     }
 }

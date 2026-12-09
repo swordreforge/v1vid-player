@@ -73,6 +73,18 @@ impl Pipeline {
         self.resampler = None;
     }
 
+    /// Wraps a PCM block from one of the container readers. They differ only in
+    /// where the rate comes from; `convert` derives `mono` from `channels`, so
+    /// the four call sites do not each need to spell that out.
+    fn convert_pcm(&mut self, samples: Vec<f32>, rate: u32, channels: usize) -> DecodedAudio {
+        self.convert(DecodedAudio {
+            samples,
+            rate,
+            channels,
+            mono: channels == 1,
+        })
+    }
+
     fn convert(&mut self, decoded: DecodedAudio) -> DecodedAudio {
         let mono = decoded.channels == 1;
         let stereo = to_stereo(&decoded.samples, decoded.channels);
@@ -417,67 +429,42 @@ impl Reader {
                 let rate = reader.output_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| {
-                    pipeline.convert(DecodedAudio {
-                        samples,
-                        rate,
-                        channels,
-                        mono: channels == 1,
-                    })
-                }))
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
             Self::Dff(reader, pipeline) => {
                 let rate = reader.output_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| {
-                    pipeline.convert(DecodedAudio {
-                        samples,
-                        rate,
-                        channels,
-                        mono: channels == 1,
-                    })
-                }))
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
             Self::Wavpack(reader, pipeline) => {
                 let rate = reader.sample_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| {
-                    pipeline.convert(DecodedAudio {
-                        samples,
-                        rate,
-                        channels,
-                        mono: channels == 1,
-                    })
-                }))
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
             Self::Ape(reader, pipeline) => {
                 let rate = reader.sample_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| {
-                    pipeline.convert(DecodedAudio {
-                        samples,
-                        rate,
-                        channels,
-                        mono: channels == 1,
-                    })
-                }))
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
             #[cfg(windows)]
             Self::Dop(reader, pipeline) => {
                 let rate = reader.pcm_rate();
                 let channels = reader.channels();
 
-                Ok(reader.next_pcm()?.map(|samples| {
-                    pipeline.convert(DecodedAudio {
-                        samples,
-                        rate,
-                        channels,
-                        mono: channels == 1,
-                    })
-                }))
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
             Self::Span {
                 inner,
