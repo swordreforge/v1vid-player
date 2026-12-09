@@ -83,6 +83,8 @@ pub struct Player {
     stream_rate: Arc<AtomicU32>,
     /// A DoP stream is active.
     dop_active: Arc<AtomicBool>,
+    /// The backend actually holds an exclusive stream.
+    exclusive_active: Arc<AtomicBool>,
     /// This process forced `clock.force-rate` and must undo it.
     clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
@@ -137,6 +139,7 @@ impl Player {
         let stream_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
         let source_bits = Arc::new(AtomicU8::new(24));
         let dop_active = Arc::new(AtomicBool::new(false));
+        let exclusive_active = Arc::new(AtomicBool::new(false));
         let backend_note = Arc::new(Mutex::new(None));
         let format_epoch = Arc::new(AtomicU64::new(0));
         let format_ack = Arc::new(AtomicU64::new(0));
@@ -218,6 +221,7 @@ impl Player {
         let audio_output_epoch = output_epoch.clone();
         let audio_mode = audio_mode.clone();
         let audio_dop_active = dop_active.clone();
+        let audio_exclusive_active = exclusive_active.clone();
         let audio_format_epoch = format_epoch.clone();
         let audio_format_ack = format_ack.clone();
         let audio_requested_rate = requested_rate.clone();
@@ -245,6 +249,7 @@ impl Player {
                         crossfeed: audio_crossfeed,
                         audio_mode,
                         dop_active: audio_dop_active,
+                        exclusive_active: audio_exclusive_active,
                         requested_rate: audio_requested_rate,
                         stream_rate: audio_stream_rate,
                         output_epoch: audio_output_epoch,
@@ -283,6 +288,7 @@ impl Player {
             requested_rate,
             stream_rate,
             dop_active,
+            exclusive_active,
             clock_forced,
             eq,
             equal_loudness,
@@ -404,9 +410,18 @@ impl Player {
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
         state.native_dsd = self.native_active.load(Ordering::Relaxed);
-        state.bitperfect = (state.audio_mode == AudioMode::Bitperfect && !state.native_dsd)
-            || self.dop_active.load(Ordering::Relaxed);
-        state.hardware_volume = if state.native_dsd || state.bitperfect {
+        state.bitperfect = bitperfect_in_effect(
+            state.audio_mode,
+            state.native_dsd,
+            self.exclusive_active.load(Ordering::Relaxed),
+            self.dop_active.load(Ordering::Relaxed),
+            cfg!(windows),
+        );
+        // The DAC mixer owns the level whenever the DSP is bypassed, including
+        // a shared fallback that is no longer bit-perfect.
+        let hardware_volume =
+            state.native_dsd || state.bitperfect || state.audio_mode == AudioMode::Bitperfect;
+        state.hardware_volume = if hardware_volume {
             self.hardware
                 .lock()
                 .ok()
@@ -417,7 +432,7 @@ impl Player {
         // In bit-perfect mode the slider drives the DAC mixer, so it reports
         // that level; the software gain stays untouched for when the mode is
         // left again.
-        state.volume = if state.bitperfect {
+        state.volume = if hardware_volume {
             state.hardware_volume.unwrap_or(1.0)
         } else {
             f32::from_bits(self.volume.load(Ordering::Relaxed))
@@ -749,5 +764,75 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.monitor_shutdown.store(true, Ordering::Relaxed);
         let _ = self.tx.send(PlayerCommand::Shutdown);
+    }
+}
+
+/// Whether bit-perfect is actually in effect, not merely requested.
+///
+/// Windows only reaches it through an exclusive stream; a shared fallback keeps
+/// the DSP bypass but cannot claim bit-exactness. Linux has no exclusive-mode
+/// concept, so the requested policy is the claim there. DoP implies the bypass
+/// on its own because the packed words must not be touched.
+fn bitperfect_in_effect(
+    mode: AudioMode,
+    native_dsd: bool,
+    exclusive: bool,
+    dop: bool,
+    requires_exclusive: bool,
+) -> bool {
+    dop || (mode == AudioMode::Bitperfect && !native_dsd && (!requires_exclusive || exclusive))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitperfect_needs_an_exclusive_stream_on_windows() {
+        assert!(bitperfect_in_effect(
+            AudioMode::Bitperfect,
+            false,
+            true,
+            false,
+            true
+        ));
+        assert!(!bitperfect_in_effect(
+            AudioMode::Bitperfect,
+            false,
+            false,
+            false,
+            true
+        ));
+        // Linux has no exclusive mode; the requested policy is the claim.
+        assert!(bitperfect_in_effect(
+            AudioMode::Bitperfect,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!bitperfect_in_effect(
+            AudioMode::Fixed48,
+            false,
+            true,
+            false,
+            true
+        ));
+        // Native DSD takes its own path and is never "bit-perfect PCM".
+        assert!(!bitperfect_in_effect(
+            AudioMode::Bitperfect,
+            true,
+            true,
+            false,
+            true
+        ));
+        // DoP is its own bypass and reports bit-perfect regardless of mode.
+        assert!(bitperfect_in_effect(
+            AudioMode::Fixed48,
+            false,
+            true,
+            true,
+            true
+        ));
     }
 }

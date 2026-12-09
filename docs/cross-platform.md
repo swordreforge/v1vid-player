@@ -287,7 +287,9 @@ device notifications, so a real Windows machine still has to confirm:
 2. `ctl quality fixed48` and `ctl quality follow` on the same track; `status`
    shows the matching `output_rate`. `ctl quality bitperfect` must report
    `bitperfect: true` and `hardware_volume` non-null, and the main volume slider
-   must show "硬件音量".
+   must show "硬件音量". If the endpoint rejects every exclusive format, the
+   same status must show `bitperfect: false` plus the fallback notice, while
+   the slider still drives the endpoint (the DSP stays bypassed).
 3. With a DoP-capable DAC, `ctl dsd dop` then play a DSF/DFF file. The DAC
    should show 176.4 or 352.8 kHz and the status should keep `native_dsd:
    false`; `ctl dsd pcm` must fall back to FIR PCM with the notice. A DAC

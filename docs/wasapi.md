@@ -305,6 +305,10 @@ is active so it is clear which control is moving.
 If every exclusive integer format is rejected, `bitperfect` falls back to
 shared 48 kHz with the DSP still bypassed and the endpoint volume still in
 charge, and the note says explicitly that the stream is not bit-perfect.
+`PlayerState.bitperfect` follows the stream, not the request: it is true only
+after an exclusive open (or active DoP) and stays false after the fallback,
+while `output_notice` explains why. `dsp_bypassed()` remains true, because the
+volume slider still drives the endpoint and EQ is still off.
 
 ## DSD and DoP
 
@@ -386,6 +390,14 @@ cannot run in hosted CI.
 - real hardware: a Windows machine with a DAC, checking shared, exclusive,
   bitperfect, DoP and hotplug;
 - device tests are `#[ignore]`d and run locally.
+
+Bit-exactness itself cannot be proven from software on the same machine:
+WASAPI loopback is shared-mode and captures the post-mixer stream, and a VM
+with a paravirtual endpoint either rejects exclusive mode or resamples in the
+host after the guest. The honest end-to-end test is hardware: play a known file
+and compare the DAC's S/PDIF or I2S output sample-for-sample. The ring is f32,
+so 16- and 24-bit inputs and DoP words round-trip exactly; a 32-bit integer
+source loses its low byte before the writer and is therefore not bit-exact.
 
 ## Implementation order
 

@@ -353,3 +353,35 @@ pub struct PlayerState {
     #[serde(default)]
     pub output_notice: Option<String>,
 }
+
+impl PlayerState {
+    /// True while the software DSP is bypassed. This stays true after a
+    /// backend falls back to shared output: `bitperfect` correctly turns
+    /// false, but volume still goes to the DAC mixer and EQ is still off.
+    pub fn dsp_bypassed(&self) -> bool {
+        self.bitperfect || self.native_dsd || self.audio_mode == AudioMode::Bitperfect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_fallback_still_counts_as_a_dsp_bypass() {
+        let state = PlayerState {
+            audio_mode: AudioMode::Bitperfect,
+            bitperfect: false,
+            ..PlayerState::default()
+        };
+        assert!(state.dsp_bypassed());
+
+        assert!(!PlayerState::default().dsp_bypassed());
+
+        let native = PlayerState {
+            native_dsd: true,
+            ..PlayerState::default()
+        };
+        assert!(native.dsp_bypassed());
+    }
+}

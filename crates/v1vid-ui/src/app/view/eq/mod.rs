@@ -59,7 +59,7 @@ impl App {
         } else {
             self.player.output_rate
         };
-        let bypassed = self.player.bitperfect || self.player.native_dsd;
+        let bypassed = self.player.dsp_bypassed();
         let loudness = LoudnessCurve {
             enabled: self.player.loudness_enabled && !bypassed,
             amount: self.player.loudness_amount,

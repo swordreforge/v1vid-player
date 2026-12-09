@@ -98,6 +98,8 @@ struct EngineState<'a> {
     stream_rate: &'a Arc<AtomicU32>,
     source_bits: &'a Arc<AtomicU8>,
     backend_note: &'a Arc<Mutex<Option<String>>>,
+    /// Set on a successful exclusive open, cleared on a shared fallback.
+    exclusive_active: &'a Arc<AtomicBool>,
 }
 
 pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) -> Result<()> {
@@ -114,6 +116,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         format_epoch,
         format_ack,
         output_epoch,
+        exclusive_active,
         ..
     } = control;
 
@@ -124,6 +127,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         stream_rate: &stream_rate,
         source_bits: &source_bits,
         backend_note: &backend_note,
+        exclusive_active: &exclusive_active,
     };
 
     let _apartment = ComApartment::initialize()?;
@@ -348,6 +352,10 @@ fn reopen(
     let mut delay = Duration::from_millis(200);
 
     loop {
+        // A failed attempt leaves no exclusive stream behind, so the status
+        // must stop claiming bit-perfect until one opens again.
+        engine.exclusive_active.store(false, Ordering::Release);
+
         if let Ok(next) = default_device(enumerator) {
             *device = next;
         }
@@ -409,6 +417,12 @@ fn open_from_engine(device: &IMMDevice, engine: &EngineState<'_>, event: HANDLE)
             return Err(error);
         }
     };
+    // A shared fallback keeps the DSP bypass but is not bit-exact, so the
+    // status must not keep claiming bit-perfect.
+    engine.exclusive_active.store(
+        desired != StreamMode::Shared && note.is_none(),
+        Ordering::Release,
+    );
 
     if desired == StreamMode::Dop {
         if note.is_some() {

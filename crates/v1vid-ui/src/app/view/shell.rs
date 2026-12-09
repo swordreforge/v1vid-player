@@ -390,7 +390,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleDrawer)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        text(if state.player.bitperfect {
+        text(if state.player.dsp_bypassed() {
             "硬件音量"
         } else {
             "PCM 音量"

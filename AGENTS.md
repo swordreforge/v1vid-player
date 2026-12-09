@@ -73,7 +73,11 @@ The workspace has three crates:
   on a rate, source-width or DoP change. `bitperfect` picks the container from
   `decode::Reader::output_bits()`; `platform/windows/volume.rs` is
   `HardwareVolume` over `IAudioEndpointVolume`, opened per call because
-  `IMMDevice` is apartment-bound. DoP (`DsdMode::Dop`) is pure-packed by
+  `IMMDevice` is apartment-bound. `PlayerState.bitperfect` is true only while
+  an exclusive stream is actually open (the backend sets
+  `AudioControl::exclusive_active`); a shared fallback reports false and keeps
+  the DSP bypass, so `dsp_bypassed()` still routes volume to the endpoint. DoP
+  (`DsdMode::Dop`) is pure-packed by
   `platform/format.rs::DopPacker` and read by Windows-only `decode/dop.rs`;
   `dop_active` makes the processor bypass all DSP and sends volume to the
   endpoint. `player/hotplug/windows.rs` registers an `IMMNotificationClient`

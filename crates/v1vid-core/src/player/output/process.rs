@@ -30,6 +30,11 @@ pub(crate) struct AudioControl {
     pub(crate) audio_mode: Arc<AtomicU8>,
     /// A DoP stream is active: its 24-bit words must not be touched.
     pub(crate) dop_active: Arc<AtomicBool>,
+    /// The backend really opened an exclusive stream. Windows reports
+    /// bit-perfect only when this is set; a shared fallback keeps the DSP
+    /// bypass but is not bit-exact.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) exclusive_active: Arc<AtomicBool>,
     pub(crate) requested_rate: Arc<AtomicU32>,
     pub(crate) stream_rate: Arc<AtomicU32>,
     pub(crate) output_epoch: Arc<AtomicU64>,
@@ -242,6 +247,7 @@ mod tests {
             crossfeed: Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8())),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
             dop_active: Arc::new(AtomicBool::new(false)),
+            exclusive_active: Arc::new(AtomicBool::new(false)),
             requested_rate: Arc::new(AtomicU32::new(48_000)),
             stream_rate: Arc::new(AtomicU32::new(48_000)),
             output_epoch: Arc::new(AtomicU64::new(0)),
