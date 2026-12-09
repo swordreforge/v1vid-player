@@ -20,7 +20,10 @@ oxideav-ape = { version = "0.0.5", default-features = false }
 oxideav-wavpack = "0.0.5"
 rtrb = "0.4.1"
 rubato = "0.16.2"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+# 0.41 pulls libsqlite3-sys 0.39, the first release bundling a SQLite that
+# carries the fix for RUSTSEC-2026-0459 (crafted db + -wal pair leaking
+# page-cache memory). It declares Rust 1.89, hence the workspace MSRV.
+rusqlite = { version = "0.41", features = ["bundled"] }
 rusty-opus = "1.0.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
