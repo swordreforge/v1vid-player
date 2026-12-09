@@ -580,11 +580,7 @@ mod child_process_tests {
             },
         );
 
-        harness.tick();
-        assert!(
-            harness.running(Role::Ui).is_some(),
-            "child should be running"
-        );
+        harness.settle(|harness| harness.running(Role::Ui).is_some());
         // With no explicit request the saved mode is what the child was
         // started as, and the tray reads that back.
         assert_eq!(harness.state().ui_surface, Some(UiSurface::Wallpaper));
