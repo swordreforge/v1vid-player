@@ -99,6 +99,10 @@ mouse; text fields do not.
   switching and HDR are untested.
 - If the attach fails, the UI asks the daemon for a normal window and shows the
   borderless one until the restart lands; it never leaves an invisible window.
+- `v1vid-ui.exe` has no console, so the attach result is written to
+  `%LOCALAPPDATA%\v1vid\wallpaper.log` (`~/.cache/v1vid/wallpaper.log` on Linux;
+  the file only exists on Windows). It records the chosen host class and the
+  layered fallback flag.
 - This is an unsupported API. Security suites that also touch the desktop layer
   (360 Desktop Assistant is a known one) can break the WorkerW hierarchy.
 - The input hook is global. It only acts while the desktop is foreground, but

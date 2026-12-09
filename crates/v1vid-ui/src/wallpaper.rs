@@ -17,6 +17,7 @@
 //! `electron-as-wallpaper` / Wallpaper Engine; it is not a supported API.
 
 use std::ffi::c_void;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -59,6 +60,23 @@ static BAR: AtomicI32 = AtomicI32::new(0);
 static WIDTH: AtomicI32 = AtomicI32::new(0);
 static HEIGHT: AtomicI32 = AtomicI32::new(0);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+
+/// `v1vid-ui.exe` has no console, so `eprintln!` goes nowhere. The wallpaper
+/// attach result is the one thing that has to survive for debugging.
+fn log_line(message: &str) {
+    let path = v1vid_core::paths::cache_dir().join("wallpaper.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+    eprintln!("v1vid: {message}");
+}
 
 /// Keeps the wallpaper attached and the input hook alive. Drop detaches.
 pub(crate) struct WallpaperHost {
@@ -130,10 +148,11 @@ pub(crate) fn attach(hwnd: u64, safe_inset: f32) -> Option<WallpaperHost> {
     let (input, input_thread) = start_input_hook(shutdown.clone()).unwrap_or((None, 0));
     let watcher = start_watcher(hwnd, host.window, shutdown.clone());
 
-    eprintln!(
-        "v1vid: wallpaper attached to {} host",
-        host_class(host.window).unwrap_or_else(|| "unknown".into())
-    );
+    log_line(&format!(
+        "wallpaper attached to {} host (layered={})",
+        host_class(host.window).unwrap_or_else(|| "unknown".into()),
+        host.layered
+    ));
 
     Some(WallpaperHost {
         hwnd: hwnd.0 as isize,
@@ -231,11 +250,17 @@ fn find_host() -> Option<Host> {
                 Some(parent) => {
                     // Classic: the icon host is a WorkerW; the wallpaper
                     // WorkerW is the next one in Z-order.
-                    let worker = worker_after(parent).unwrap_or(parent);
+                    if let Some(worker) = worker_after(parent) {
+                        return Some(Host {
+                            window: worker,
+                            insert_after: None,
+                            layered: false,
+                        });
+                    }
                     return Some(Host {
-                        window: worker,
-                        insert_after: None,
-                        layered: is_child_of_progman(worker, progman),
+                        window: progman,
+                        insert_after: Some(defview),
+                        layered: true,
                     });
                 }
                 None => {
@@ -254,7 +279,7 @@ fn find_host() -> Option<Host> {
             return Some(Host {
                 window: worker,
                 insert_after: None,
-                layered: is_child_of_progman(worker, progman),
+                layered: false,
             });
         }
         Some(Host {
@@ -297,7 +322,7 @@ fn attach_window(hwnd: HWND, host: &Host) -> Option<()> {
         // verify with GetParent instead of trusting the result.
         let _ = SetParent(hwnd, Some(host.window));
         if GetParent(hwnd).ok() != Some(host.window) {
-            eprintln!("v1vid: wallpaper SetParent failed");
+            log_line("wallpaper SetParent failed");
             return None;
         }
 
@@ -330,10 +355,6 @@ fn attach_window(hwnd: HWND, host: &Host) -> Option<()> {
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     Some(())
-}
-
-fn is_child_of_progman(hwnd: HWND, progman: HWND) -> bool {
-    unsafe { GetParent(hwnd).ok() == Some(progman) }
 }
 
 /// The next visible `WorkerW` after `after` in Z-order.
@@ -447,7 +468,7 @@ fn start_input_hook(shutdown: Arc<AtomicBool>) -> Option<(Option<JoinHandle<()>>
             } {
                 Ok(hook) => hook,
                 Err(error) => {
-                    eprintln!("v1vid: wallpaper input hook: {error}");
+                    log_line(&format!("wallpaper input hook: {error}"));
                     return;
                 }
             };
