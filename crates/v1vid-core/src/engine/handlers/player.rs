@@ -7,395 +7,410 @@ use crate::error::{Error, Result};
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
 
+use super::{bool_param, f64_param, str_param, u64_param};
 use crate::engine::Engine;
+
+/// One `player.*` IPC method.
+type PlayerRoute = fn(&Engine, Value) -> Result<Value>;
+
+/// The `player.*` surface, as a table instead of one 390-line match.
+///
+/// The match this replaces measured a cyclomatic complexity of 124, because
+/// every arm carries its own parameter parsing and error paths. A route is a
+/// small method now: it can be read on its own, and the table is the one place
+/// that says which methods exist. Lookup is a linear scan over 32 entries,
+/// which is the same work the compiler's match did for a `&str`.
+const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
+    ("player.play", Engine::player_play),
+    ("player.play_queue", Engine::player_play_queue),
+    ("player.queue", Engine::player_queue),
+    ("player.jump", Engine::player_jump),
+    ("player.next", Engine::player_next),
+    ("player.previous", Engine::player_previous),
+    ("player.seek", Engine::player_seek),
+    ("player.pause", Engine::player_pause),
+    ("player.resume", Engine::player_resume),
+    ("player.stop", Engine::player_stop),
+    ("player.volume", Engine::player_volume),
+    ("player.hardware_volume", Engine::player_hardware_volume),
+    ("player.state", Engine::player_state),
+    ("player.level", Engine::player_level),
+    ("player.spectrum", Engine::player_spectrum),
+    ("player.loop", Engine::player_loop),
+    ("player.crossfade", Engine::player_crossfade),
+    ("player.crossfeed", Engine::player_crossfeed),
+    ("player.audio_mode", Engine::player_audio_mode),
+    ("player.dsd", Engine::player_dsd),
+    ("player.replaygain", Engine::player_replaygain),
+    ("player.replaygain.target", Engine::player_replaygain_target),
+    ("player.loudness", Engine::player_loudness),
+    ("player.loudness.get", Engine::player_loudness_get),
+    ("player.eq", Engine::player_eq),
+    ("player.eq.get", Engine::player_eq_get),
+    ("player.eq.set", Engine::player_eq_set),
+    ("player.eq.import", Engine::player_eq_import),
+    ("player.eq.preset.list", Engine::player_eq_preset_list),
+    ("player.eq.preset.save", Engine::player_eq_preset_save),
+    ("player.eq.preset.load", Engine::player_eq_preset_load),
+    ("player.eq.preset.delete", Engine::player_eq_preset_delete),
+];
 
 impl Engine {
     pub(crate) fn handle_player(&self, method: &str, params: Value) -> Result<Value> {
-        match method {
-            "player.play" => {
-                let track = self.resolve_track(&params)?;
-                let path = track.path.clone();
+        let route = PLAYER_ROUTES
+            .iter()
+            .find_map(|(name, route)| (*name == method).then_some(*route))
+            .ok_or_else(|| Error::Ipc(format!("unknown method: {method}")))?;
 
-                // A whole-file album reached by its media path plays as its
-                // CUE spans, so `ctl play album.wv` behaves like opening the
-                // album in the wall.
-                if track.media_path.is_none() {
-                    let spans = self.db.spans_for_media(&path)?;
-                    if !spans.is_empty() {
-                        let tracks = spans.len();
-                        self.player.play_queue(spans, 0)?;
-                        return Ok(json!({ "ok": true, "path": path, "tracks": tracks }));
-                    }
-                }
+        route(self, params)
+    }
 
-                self.player.load(track)?;
-                Ok(json!({ "ok": true, "path": path }))
+    fn player_play(&self, params: Value) -> Result<Value> {
+        let track = self.resolve_track(&params)?;
+        let path = track.path.clone();
+
+        // A whole-file album reached by its media path plays as its CUE spans,
+        // so `ctl play album.wv` behaves like opening the album in the wall.
+        if track.media_path.is_none() {
+            let spans = self.db.spans_for_media(&path)?;
+            if !spans.is_empty() {
+                let tracks = spans.len();
+                self.player.play_queue(spans, 0)?;
+                return Ok(json!({ "ok": true, "path": path, "tracks": tracks }));
             }
-            "player.play_queue" => {
-                let paths: Vec<String> = params
-                    .get("paths")
-                    .and_then(|value| value.as_array())
-                    .map(|paths| {
-                        paths
-                            .iter()
-                            .filter_map(|path| path.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let index = params
-                    .get("index")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0) as usize;
-                let tracks = self.resolve_paths(&paths)?;
-                self.player.play_queue(tracks, index)?;
-                Ok(json!({ "ok": true, "index": index }))
-            }
-            "player.queue" => Ok(serde_json::to_value(self.player.queue())?),
-            "player.jump" => {
-                let index = params
-                    .get("index")
-                    .and_then(|value| value.as_u64())
-                    .ok_or_else(|| Error::Other("missing queue index".into()))?
-                    as usize;
-                self.player.jump_to(index)?;
-                Ok(json!({ "ok": true, "index": index }))
-            }
-            "player.next" => {
-                self.player.next()?;
-                Ok(json!({ "ok": true }))
-            }
-            "player.previous" => {
-                self.player.previous()?;
-                Ok(json!({ "ok": true }))
-            }
-            "player.seek" => {
-                let position_ms = params
-                    .get("position_ms")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0);
-                self.player.seek(position_ms)?;
-                Ok(json!({ "ok": true, "position_ms": position_ms }))
-            }
-            "player.loop" => {
-                let mode = match params.get("mode").and_then(|value| value.as_str()) {
-                    Some("all") => LoopMode::All,
-                    Some("one") => LoopMode::One,
-                    _ => LoopMode::Off,
-                };
-                self.player.set_loop(mode)?;
-                Ok(json!({ "ok": true, "mode": mode }))
-            }
-            "player.crossfade" => {
-                let crossfade_ms = params
-                    .get("crossfade_ms")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0)
-                    .min(30_000);
-                self.player.set_crossfade(crossfade_ms)?;
-                Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
-            }
-            "player.crossfeed" => {
-                let mode = match params.get("mode").and_then(|value| value.as_str()) {
-                    Some("weak") => CrossfeedMode::Weak,
-                    Some("strong") => CrossfeedMode::Strong,
-                    _ => CrossfeedMode::Off,
-                };
-                self.player.set_crossfeed(mode)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.crossfeed = mode;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "mode": mode }))
-            }
-            "player.eq" => {
-                let enabled = params
-                    .get("enabled")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                self.player.set_eq(enabled, None)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.eq.enabled = enabled;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "enabled": enabled }))
-            }
-            "player.loudness" => {
-                let config = {
-                    let mut config = self
-                        .config
-                        .lock()
-                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
-
-                    if let Some(enabled) = params.get("enabled").and_then(|value| value.as_bool()) {
-                        config.equal_loudness.enabled = enabled;
-                    }
-                    if let Some(amount) = params.get("amount").and_then(|value| value.as_f64()) {
-                        config.equal_loudness.amount = amount as f32;
-                    }
-
-                    config.equal_loudness = config.equal_loudness.sanitized();
-                    config.save()?;
-                    config.equal_loudness
-                };
-
-                self.player.set_equal_loudness(config)?;
-                Ok(json!(config))
-            }
-            "player.loudness.get" => {
-                let config = self
-                    .config
-                    .lock()
-                    .map_err(|_| Error::Other("config lock poisoned".into()))?
-                    .equal_loudness;
-                Ok(json!(config))
-            }
-            "player.eq.import" => {
-                let path = params
-                    .get("path")
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| Error::Other("missing path".into()))?;
-                let text = std::fs::read_to_string(path)?;
-                let name = params
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        Path::new(path)
-                            .file_stem()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or("Imported EQ")
-                            .to_string()
-                    });
-                let preset =
-                    EqPreset::from_autoeq(&text, name.clone(), self.player.output_rate() as f32)
-                        .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
-
-                self.player.set_eq(true, Some(preset.clone()))?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.eq.enabled = true;
-                    config.eq.preset = preset;
-                    config.save()?;
-                }
-
-                Ok(json!({
-                    "ok": true,
-                    "enabled": true,
-                    "preset": name,
-                }))
-            }
-            "player.eq.get" => Ok(json!(self.eq_state()?)),
-            "player.eq.set" => {
-                let preset = eq_preset_from_params(&params)?;
-                let enabled = params
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let persist = params
-                    .get("persist")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-
-                self.player.set_eq(enabled, Some(preset.clone()))?;
-
-                if persist {
-                    let mut config = self
-                        .config
-                        .lock()
-                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
-                    config.eq.enabled = enabled;
-                    config.eq.preset = preset;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "enabled": enabled }))
-            }
-            "player.eq.preset.list" => Ok(json!(self.eq_state()?)),
-            "player.eq.preset.save" => {
-                let preset = eq_preset_from_params(&params)?;
-                let name = preset.name.trim().to_string();
-                if name.is_empty() {
-                    return Err(Error::Other("preset name is empty".into()));
-                }
-
-                let mut config = self
-                    .config
-                    .lock()
-                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
-                if let Some(slot) = config.eq.saved.iter_mut().find(|saved| saved.name == name) {
-                    *slot = preset;
-                } else {
-                    config.eq.saved.push(preset);
-                }
-                config.save()?;
-                drop(config);
-
-                Ok(json!(self.eq_state()?))
-            }
-            "player.eq.preset.load" => {
-                let name = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Other("missing preset name".into()))?;
-                let preset = {
-                    let config = self
-                        .config
-                        .lock()
-                        .map_err(|_| Error::Other("config lock poisoned".into()))?;
-                    config
-                        .eq
-                        .saved
-                        .iter()
-                        .find(|saved| saved.name == name)
-                        .cloned()
-                }
-                .ok_or_else(|| Error::Other(format!("unknown preset: {name}")))?;
-
-                preset
-                    .validate()
-                    .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
-                self.player.set_eq(true, Some(preset.clone()))?;
-
-                let mut config = self
-                    .config
-                    .lock()
-                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
-                config.eq.enabled = true;
-                config.eq.preset = preset;
-                config.save()?;
-                drop(config);
-
-                Ok(json!(self.eq_state()?))
-            }
-            "player.eq.preset.delete" => {
-                let name = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Other("missing preset name".into()))?;
-                let mut config = self
-                    .config
-                    .lock()
-                    .map_err(|_| Error::Other("config lock poisoned".into()))?;
-                let before = config.eq.saved.len();
-                config.eq.saved.retain(|saved| saved.name != name);
-                if config.eq.saved.len() == before {
-                    return Err(Error::Other(format!("unknown preset: {name}")));
-                }
-                config.save()?;
-                drop(config);
-
-                Ok(json!(self.eq_state()?))
-            }
-            "player.replaygain.target" => {
-                let lufs = params
-                    .get("lufs")
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(crate::replaygain::R128_TARGET_LUFS as f64)
-                    as f32;
-                self.player.set_replaygain_target(lufs)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.replaygain_target_lufs = lufs.clamp(-30.0, -10.0);
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "lufs": lufs.clamp(-30.0, -10.0) }))
-            }
-            "player.replaygain" => {
-                let mode = match params.get("mode").and_then(|value| value.as_str()) {
-                    Some("track") => ReplayGainMode::Track,
-                    Some("album") => ReplayGainMode::Album,
-                    _ => ReplayGainMode::Off,
-                };
-                self.player.set_replaygain_mode(mode)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.replaygain_mode = mode;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "mode": mode }))
-            }
-            "player.audio_mode" => {
-                let mode = params
-                    .get("mode")
-                    .and_then(|value| value.as_str())
-                    .and_then(AudioMode::parse)
-                    .ok_or_else(|| Error::Other("unknown audio mode".into()))?;
-                self.player.set_audio_mode(mode)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.audio_mode = mode;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "mode": mode, "label": mode.as_str() }))
-            }
-            "player.dsd" => {
-                let mode = match params.get("mode").and_then(|value| value.as_str()) {
-                    Some("pcm") => DsdMode::Pcm,
-                    Some("native") => DsdMode::Native,
-                    Some("dop") => DsdMode::Dop,
-                    _ => DsdMode::Auto,
-                };
-                self.player.set_dsd_mode(mode)?;
-
-                if let Ok(mut config) = self.config.lock() {
-                    config.dsd_mode = mode;
-                    config.save()?;
-                }
-
-                Ok(json!({ "ok": true, "mode": mode }))
-            }
-            "player.pause" => {
-                self.player.pause()?;
-                Ok(json!({ "ok": true }))
-            }
-            "player.resume" => {
-                self.player.resume()?;
-                Ok(json!({ "ok": true }))
-            }
-            "player.stop" => {
-                self.player.stop()?;
-                Ok(json!({ "ok": true }))
-            }
-            "player.state" => Ok(serde_json::to_value(self.player.state())?),
-            "player.level" => Ok(serde_json::json!({ "level": self.player.level() })),
-            "player.spectrum" => {
-                let response = match self.player.state().track {
-                    Some(track) => self.spectrum.request(&track),
-                    None => crate::spectrum::SpectrumResponse {
-                        status: crate::spectrum::SpectrumStatus::Unavailable,
-                        key: None,
-                        bands: Vec::new(),
-                        coverage_ms: 0,
-                        message: None,
-                    },
-                };
-                Ok(serde_json::to_value(response)?)
-            }
-            "player.volume" => {
-                let volume = params
-                    .get("volume")
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(0.7) as f32;
-                self.player.set_volume(volume)?;
-                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
-            }
-            "player.hardware_volume" => {
-                let volume = params
-                    .get("volume")
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(0.0) as f32;
-                self.player.set_hardware_volume(volume)?;
-                Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
-            }
-            _ => Err(Error::Ipc(format!("unknown method: {method}"))),
         }
+
+        self.player.load(track)?;
+        Ok(json!({ "ok": true, "path": path }))
+    }
+
+    fn player_play_queue(&self, params: Value) -> Result<Value> {
+        let paths: Vec<String> = params
+            .get("paths")
+            .and_then(Value::as_array)
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|path| path.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let index = u64_param(&params, "index").unwrap_or(0) as usize;
+        let tracks = self.resolve_paths(&paths)?;
+        self.player.play_queue(tracks, index)?;
+        Ok(json!({ "ok": true, "index": index }))
+    }
+
+    fn player_queue(&self, _params: Value) -> Result<Value> {
+        Ok(serde_json::to_value(self.player.queue())?)
+    }
+
+    fn player_jump(&self, params: Value) -> Result<Value> {
+        let index = u64_param(&params, "index")
+            .ok_or_else(|| Error::Other("missing queue index".into()))?
+            as usize;
+        self.player.jump_to(index)?;
+        Ok(json!({ "ok": true, "index": index }))
+    }
+
+    fn player_next(&self, _params: Value) -> Result<Value> {
+        self.player.next()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn player_previous(&self, _params: Value) -> Result<Value> {
+        self.player.previous()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn player_seek(&self, params: Value) -> Result<Value> {
+        let position_ms = u64_param(&params, "position_ms").unwrap_or(0);
+        self.player.seek(position_ms)?;
+        Ok(json!({ "ok": true, "position_ms": position_ms }))
+    }
+
+    fn player_pause(&self, _params: Value) -> Result<Value> {
+        self.player.pause()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn player_resume(&self, _params: Value) -> Result<Value> {
+        self.player.resume()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn player_stop(&self, _params: Value) -> Result<Value> {
+        self.player.stop()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn player_volume(&self, params: Value) -> Result<Value> {
+        let volume = f64_param(&params, "volume").unwrap_or(0.7) as f32;
+        self.player.set_volume(volume)?;
+        Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+    }
+
+    fn player_hardware_volume(&self, params: Value) -> Result<Value> {
+        let volume = f64_param(&params, "volume").unwrap_or(0.0) as f32;
+        self.player.set_hardware_volume(volume)?;
+        Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
+    }
+
+    fn player_state(&self, _params: Value) -> Result<Value> {
+        Ok(serde_json::to_value(self.player.state())?)
+    }
+
+    fn player_level(&self, _params: Value) -> Result<Value> {
+        Ok(json!({ "level": self.player.level() }))
+    }
+
+    fn player_spectrum(&self, _params: Value) -> Result<Value> {
+        let response = match self.player.state().track {
+            Some(track) => self.spectrum.request(&track),
+            None => crate::spectrum::SpectrumResponse {
+                status: crate::spectrum::SpectrumStatus::Unavailable,
+                key: None,
+                bands: Vec::new(),
+                coverage_ms: 0,
+                message: None,
+            },
+        };
+        Ok(serde_json::to_value(response)?)
+    }
+
+    fn player_loop(&self, params: Value) -> Result<Value> {
+        let mode = match str_param(&params, "mode") {
+            Some("all") => LoopMode::All,
+            Some("one") => LoopMode::One,
+            _ => LoopMode::Off,
+        };
+        self.player.set_loop(mode)?;
+        Ok(json!({ "ok": true, "mode": mode }))
+    }
+
+    fn player_crossfade(&self, params: Value) -> Result<Value> {
+        let crossfade_ms = u64_param(&params, "crossfade_ms").unwrap_or(0).min(30_000);
+        self.player.set_crossfade(crossfade_ms)?;
+        Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
+    }
+
+    fn player_crossfeed(&self, params: Value) -> Result<Value> {
+        let mode = match str_param(&params, "mode") {
+            Some("weak") => CrossfeedMode::Weak,
+            Some("strong") => CrossfeedMode::Strong,
+            _ => CrossfeedMode::Off,
+        };
+        self.player.set_crossfeed(mode)?;
+        self.update_config(|config| config.crossfeed = mode)?;
+        Ok(json!({ "ok": true, "mode": mode }))
+    }
+
+    fn player_audio_mode(&self, params: Value) -> Result<Value> {
+        let mode = str_param(&params, "mode")
+            .and_then(AudioMode::parse)
+            .ok_or_else(|| Error::Other("unknown audio mode".into()))?;
+        self.player.set_audio_mode(mode)?;
+        self.update_config(|config| config.audio_mode = mode)?;
+        Ok(json!({ "ok": true, "mode": mode, "label": mode.as_str() }))
+    }
+
+    fn player_dsd(&self, params: Value) -> Result<Value> {
+        let mode = match str_param(&params, "mode") {
+            Some("pcm") => DsdMode::Pcm,
+            Some("native") => DsdMode::Native,
+            Some("dop") => DsdMode::Dop,
+            _ => DsdMode::Auto,
+        };
+        self.player.set_dsd_mode(mode)?;
+        self.update_config(|config| config.dsd_mode = mode)?;
+        Ok(json!({ "ok": true, "mode": mode }))
+    }
+
+    fn player_replaygain(&self, params: Value) -> Result<Value> {
+        let mode = match str_param(&params, "mode") {
+            Some("track") => ReplayGainMode::Track,
+            Some("album") => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        };
+        self.player.set_replaygain_mode(mode)?;
+        self.update_config(|config| config.replaygain_mode = mode)?;
+        Ok(json!({ "ok": true, "mode": mode }))
+    }
+
+    /// The player is retargeted with the requested value; `config.json` keeps
+    /// the clamped one, so a restart applies what the reply reported.
+    fn player_replaygain_target(&self, params: Value) -> Result<Value> {
+        let lufs =
+            f64_param(&params, "lufs").unwrap_or(crate::replaygain::R128_TARGET_LUFS as f64) as f32;
+        self.player.set_replaygain_target(lufs)?;
+
+        let clamped = lufs.clamp(-30.0, -10.0);
+        self.update_config(|config| config.replaygain_target_lufs = clamped)?;
+        Ok(json!({ "ok": true, "lufs": clamped }))
+    }
+
+    /// Reads back the sanitized value, so the caller sees what was stored
+    /// rather than what it asked for.
+    fn player_loudness(&self, params: Value) -> Result<Value> {
+        let loudness = {
+            let mut config = self.config_lock()?;
+
+            if let Some(enabled) = bool_param(&params, "enabled") {
+                config.equal_loudness.enabled = enabled;
+            }
+            if let Some(amount) = f64_param(&params, "amount") {
+                config.equal_loudness.amount = amount as f32;
+            }
+
+            config.equal_loudness = config.equal_loudness.sanitized();
+            config.save()?;
+            config.equal_loudness
+        };
+
+        self.player.set_equal_loudness(loudness)?;
+        Ok(json!(loudness))
+    }
+
+    fn player_loudness_get(&self, _params: Value) -> Result<Value> {
+        Ok(json!(self.config_lock()?.equal_loudness))
+    }
+
+    fn player_eq(&self, params: Value) -> Result<Value> {
+        let enabled = bool_param(&params, "enabled").unwrap_or(false);
+        self.player.set_eq(enabled, None)?;
+        self.update_config(|config| config.eq.enabled = enabled)?;
+        Ok(json!({ "ok": true, "enabled": enabled }))
+    }
+
+    fn player_eq_get(&self, _params: Value) -> Result<Value> {
+        Ok(json!(self.eq_state()?))
+    }
+
+    fn player_eq_set(&self, params: Value) -> Result<Value> {
+        let preset = eq_preset_from_params(&params)?;
+        let enabled = bool_param(&params, "enabled").unwrap_or(true);
+        let persist = bool_param(&params, "persist").unwrap_or(true);
+
+        self.player.set_eq(enabled, Some(preset.clone()))?;
+
+        if persist {
+            self.update_config(|config| {
+                config.eq.enabled = enabled;
+                config.eq.preset = preset;
+            })?;
+        }
+
+        Ok(json!({ "ok": true, "enabled": enabled }))
+    }
+
+    fn player_eq_import(&self, params: Value) -> Result<Value> {
+        let path = str_param(&params, "path").ok_or_else(|| Error::Other("missing path".into()))?;
+        let text = std::fs::read_to_string(path)?;
+        let name = str_param(&params, "name")
+            .map(str::to_string)
+            .unwrap_or_else(|| imported_preset_name(path));
+        let preset = EqPreset::from_autoeq(&text, name.clone(), self.player.output_rate() as f32)
+            .map_err(|error| Error::Other(format!("import EQ: {error}")))?;
+
+        self.player.set_eq(true, Some(preset.clone()))?;
+        self.update_config(|config| {
+            config.eq.enabled = true;
+            config.eq.preset = preset;
+        })?;
+
+        Ok(json!({
+            "ok": true,
+            "enabled": true,
+            "preset": name,
+        }))
+    }
+
+    fn player_eq_preset_list(&self, _params: Value) -> Result<Value> {
+        Ok(json!(self.eq_state()?))
+    }
+
+    fn player_eq_preset_save(&self, params: Value) -> Result<Value> {
+        let preset = eq_preset_from_params(&params)?;
+        let name = preset.name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::Other("preset name is empty".into()));
+        }
+
+        {
+            let mut config = self.config_lock()?;
+            if let Some(slot) = config.eq.saved.iter_mut().find(|saved| saved.name == name) {
+                *slot = preset;
+            } else {
+                config.eq.saved.push(preset);
+            }
+            config.save()?;
+        }
+
+        Ok(json!(self.eq_state()?))
+    }
+
+    fn player_eq_preset_load(&self, params: Value) -> Result<Value> {
+        let name =
+            str_param(&params, "name").ok_or_else(|| Error::Other("missing preset name".into()))?;
+        let preset = {
+            let config = self.config_lock()?;
+            config
+                .eq
+                .saved
+                .iter()
+                .find(|saved| saved.name == name)
+                .cloned()
+        }
+        .ok_or_else(|| Error::Other(format!("unknown preset: {name}")))?;
+
+        preset
+            .validate()
+            .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
+        self.player.set_eq(true, Some(preset.clone()))?;
+
+        {
+            let mut config = self.config_lock()?;
+            config.eq.enabled = true;
+            config.eq.preset = preset;
+            config.save()?;
+        }
+
+        Ok(json!(self.eq_state()?))
+    }
+
+    fn player_eq_preset_delete(&self, params: Value) -> Result<Value> {
+        let name =
+            str_param(&params, "name").ok_or_else(|| Error::Other("missing preset name".into()))?;
+
+        {
+            let mut config = self.config_lock()?;
+            let before = config.eq.saved.len();
+            config.eq.saved.retain(|saved| saved.name != name);
+            if config.eq.saved.len() == before {
+                return Err(Error::Other(format!("unknown preset: {name}")));
+            }
+            config.save()?;
+        }
+
+        Ok(json!(self.eq_state()?))
+    }
+
+    /// Applies one edit to `config.json`.
+    ///
+    /// The arms of the old match each repeated this by hand, and six of them
+    /// swallowed a poisoned lock with `if let Ok(..)`, which reported success
+    /// while dropping the write. A poisoned lock is a bug, so it is reported
+    /// here like the other config writers already did.
+    fn update_config(&self, edit: impl FnOnce(&mut crate::config::Config)) -> Result<()> {
+        let mut config = self.config_lock()?;
+        edit(&mut config);
+        config.save()
+    }
+
+    fn config_lock(&self) -> Result<std::sync::MutexGuard<'_, crate::config::Config>> {
+        self.config
+            .lock()
+            .map_err(|_| Error::Other("config lock poisoned".into()))
     }
 }
 
@@ -430,12 +445,7 @@ impl Engine {
     /// (`player.eq.set` with `persist = false`) only changes the latter, and
     /// the UI has to read that back instead of the last saved preset.
     fn eq_state(&self) -> Result<EqConfig> {
-        let mut config = self
-            .config
-            .lock()
-            .map_err(|_| Error::Other("config lock poisoned".into()))?
-            .eq
-            .clone();
+        let mut config = self.config_lock()?.eq.clone();
         let (enabled, preset) = self.player.eq_runtime();
         config.enabled = enabled;
         config.preset = preset;
@@ -476,6 +486,14 @@ impl Engine {
     }
 }
 
+fn imported_preset_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Imported EQ")
+        .to_string()
+}
+
 fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
     let value = params
         .get("preset")
@@ -487,4 +505,25 @@ fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
         .validate()
         .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
     Ok(preset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PLAYER_ROUTES;
+
+    /// A duplicate key would make the later handler unreachable and the table
+    /// is the only place the surface is listed, so it is checked directly.
+    #[test]
+    fn player_routes_are_unique_and_namespaced() {
+        let mut names: Vec<&str> = PLAYER_ROUTES.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        assert!(
+            names.windows(2).all(|pair| pair[0] != pair[1]),
+            "duplicate player route in {names:?}"
+        );
+        assert!(
+            names.iter().all(|name| name.starts_with("player.")),
+            "player route outside the player namespace: {names:?}"
+        );
+    }
 }

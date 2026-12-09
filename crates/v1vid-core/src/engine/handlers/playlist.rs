@@ -1,128 +1,154 @@
 use serde_json::{Value, json};
 
+use super::{str_param, u64_param};
 use crate::error::{Error, Result};
 use crate::model::Track;
 
 use crate::engine::Engine;
 
+/// One `playlist.*` IPC method.
+type PlaylistRoute = fn(&Engine, Value) -> Result<Value>;
+
+/// The `playlist.*` surface. Same shape as `PLAYER_ROUTES`: a table of small
+/// methods instead of a 100-line match, so each method can be read alone and
+/// the list of methods has one home.
+const PLAYLIST_ROUTES: &[(&str, PlaylistRoute)] = &[
+    ("playlist.list", Engine::playlist_list),
+    ("playlist.create", Engine::playlist_create),
+    ("playlist.rename", Engine::playlist_rename),
+    ("playlist.delete", Engine::playlist_delete),
+    ("playlist.get", Engine::playlist_get),
+    ("playlist.save_queue", Engine::playlist_save_queue),
+    ("playlist.add_item", Engine::playlist_add_item),
+    ("playlist.remove_item", Engine::playlist_remove_item),
+    ("playlist.set_items", Engine::playlist_set_items),
+    ("playlist.play", Engine::playlist_play),
+];
+
 impl Engine {
     pub(crate) fn handle_playlist(&self, method: &str, params: Value) -> Result<Value> {
-        match method {
-            "playlist.list" => {
-                let playlists: Vec<Value> = self
-                    .db
-                    .list_playlists()?
-                    .into_iter()
-                    .map(|(id, name, count)| json!({ "id": id, "name": name, "count": count }))
-                    .collect();
-                Ok(Value::Array(playlists))
-            }
-            "playlist.create" => {
-                let name = playlist_name(&params)?;
-                let id = self.db.create_playlist(name)?;
-                Ok(json!({ "ok": true, "id": id }))
-            }
-            "playlist.rename" => {
-                let id = playlist_id(&params)?;
-                let name = playlist_name(&params)?;
-                if !self.db.rename_playlist(id, name)? {
-                    return Err(Error::Other(format!("playlist {id} not found")));
-                }
-                Ok(json!({ "ok": true }))
-            }
-            "playlist.delete" => {
-                let id = playlist_id(&params)?;
-                if !self.db.delete_playlist(id)? {
-                    return Err(Error::Other(format!("playlist {id} not found")));
-                }
-                Ok(json!({ "ok": true }))
-            }
-            "playlist.get" => {
-                let id = playlist_id(&params)?;
-                let items: Vec<Value> = self
-                    .db
-                    .playlist_items(id)?
-                    .into_iter()
-                    .map(|(path, track)| json!({ "path": path, "track": track }))
-                    .collect();
-                Ok(Value::Array(items))
-            }
-            "playlist.save_queue" => {
-                let name = playlist_name(&params)?;
-                let paths: Vec<String> = self
-                    .player
-                    .queue()
-                    .into_iter()
-                    .map(|track| track.path)
-                    .collect();
-                if paths.is_empty() {
-                    return Err(Error::Other("queue is empty".into()));
-                }
-                let id = self.db.create_playlist(name)?;
-                self.db.set_playlist_items(id, &paths)?;
-                Ok(json!({ "ok": true, "id": id, "count": paths.len() }))
-            }
-            "playlist.add_item" => {
-                let id = playlist_id(&params)?;
-                let path = params
-                    .get("path")
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| Error::Other("missing track path".into()))?;
-                let added = self.db.append_playlist_item(id, path)?;
-                Ok(json!({ "ok": true, "id": id, "added": added }))
-            }
-            "playlist.remove_item" => {
-                let id = playlist_id(&params)?;
-                let path = params
-                    .get("path")
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| Error::Other("missing track path".into()))?;
-                let removed = self.db.remove_playlist_item(id, path)?;
-                Ok(json!({ "ok": true, "removed": removed }))
-            }
-            "playlist.set_items" => {
-                let id = playlist_id(&params)?;
-                let paths = string_array(&params, "paths");
-                self.db.set_playlist_items(id, &paths)?;
-                Ok(json!({ "ok": true, "count": paths.len() }))
-            }
-            "playlist.play" => {
-                let id = playlist_id(&params)?;
-                let index = params
-                    .get("index")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0) as usize;
-                // `index` is a stored position, as the UI shows it. Missing files
-                // are skipped; playback starts at the first playable entry at or
-                // after `index`, or at the first playable entry if there is none.
-                let (tracks, start) = playable_from(self.db.playlist_items(id)?, index);
-                if tracks.is_empty() {
-                    return Err(Error::Other(format!(
-                        "playlist {id} has no playable tracks"
-                    )));
-                }
-                self.player.play_queue(tracks, start)?;
-                Ok(json!({ "ok": true, "index": start }))
-            }
-            _ => Err(Error::Ipc(format!("unknown method: {method}"))),
+        let route = PLAYLIST_ROUTES
+            .iter()
+            .find_map(|(name, route)| (*name == method).then_some(*route))
+            .ok_or_else(|| Error::Ipc(format!("unknown method: {method}")))?;
+
+        route(self, params)
+    }
+
+    fn playlist_list(&self, _params: Value) -> Result<Value> {
+        let playlists: Vec<Value> = self
+            .db
+            .list_playlists()?
+            .into_iter()
+            .map(|(id, name, count)| json!({ "id": id, "name": name, "count": count }))
+            .collect();
+        Ok(Value::Array(playlists))
+    }
+
+    fn playlist_create(&self, params: Value) -> Result<Value> {
+        let name = playlist_name(&params)?;
+        let id = self.db.create_playlist(name)?;
+        Ok(json!({ "ok": true, "id": id }))
+    }
+
+    fn playlist_rename(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let name = playlist_name(&params)?;
+        if !self.db.rename_playlist(id, name)? {
+            return Err(Error::Other(format!("playlist {id} not found")));
         }
+        Ok(json!({ "ok": true }))
+    }
+
+    fn playlist_delete(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        if !self.db.delete_playlist(id)? {
+            return Err(Error::Other(format!("playlist {id} not found")));
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    fn playlist_get(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let items: Vec<Value> = self
+            .db
+            .playlist_items(id)?
+            .into_iter()
+            .map(|(path, track)| json!({ "path": path, "track": track }))
+            .collect();
+        Ok(Value::Array(items))
+    }
+
+    fn playlist_save_queue(&self, params: Value) -> Result<Value> {
+        let name = playlist_name(&params)?;
+        let paths: Vec<String> = self
+            .player
+            .queue()
+            .into_iter()
+            .map(|track| track.path)
+            .collect();
+        if paths.is_empty() {
+            return Err(Error::Other("queue is empty".into()));
+        }
+        let id = self.db.create_playlist(name)?;
+        self.db.set_playlist_items(id, &paths)?;
+        Ok(json!({ "ok": true, "id": id, "count": paths.len() }))
+    }
+
+    fn playlist_add_item(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let path = track_path(&params)?;
+        let added = self.db.append_playlist_item(id, path)?;
+        Ok(json!({ "ok": true, "id": id, "added": added }))
+    }
+
+    fn playlist_remove_item(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let path = track_path(&params)?;
+        let removed = self.db.remove_playlist_item(id, path)?;
+        Ok(json!({ "ok": true, "removed": removed }))
+    }
+
+    fn playlist_set_items(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let paths = string_array(&params, "paths");
+        self.db.set_playlist_items(id, &paths)?;
+        Ok(json!({ "ok": true, "count": paths.len() }))
+    }
+
+    fn playlist_play(&self, params: Value) -> Result<Value> {
+        let id = playlist_id(&params)?;
+        let index = u64_param(&params, "index").unwrap_or(0) as usize;
+        // `index` is a stored position, as the UI shows it. Missing files are
+        // skipped; playback starts at the first playable entry at or after
+        // `index`, or at the first playable entry if there is none.
+        let (tracks, start) = playable_from(self.db.playlist_items(id)?, index);
+        if tracks.is_empty() {
+            return Err(Error::Other(format!(
+                "playlist {id} has no playable tracks"
+            )));
+        }
+        self.player.play_queue(tracks, start)?;
+        Ok(json!({ "ok": true, "index": start }))
     }
 }
 
 fn playlist_id(params: &Value) -> Result<i64> {
     params
         .get("id")
-        .and_then(|value| value.as_i64())
+        .and_then(Value::as_i64)
         .ok_or_else(|| Error::Other("missing playlist id".into()))
 }
 
 fn playlist_name(params: &Value) -> Result<&str> {
-    params
-        .get("name")
-        .and_then(|value| value.as_str())
+    str_param(params, "name")
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .ok_or_else(|| Error::Other("missing playlist name".into()))
+}
+
+fn track_path(params: &Value) -> Result<&str> {
+    str_param(params, "path").ok_or_else(|| Error::Other("missing track path".into()))
 }
 
 /// Keeps the playable entries of a playlist and maps the stored `index` onto
@@ -145,7 +171,7 @@ fn playable_from(items: Vec<(String, Option<Track>)>, index: usize) -> (Vec<Trac
 fn string_array(params: &Value, key: &str) -> Vec<String> {
     params
         .get(key)
-        .and_then(|value| value.as_array())
+        .and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
@@ -157,6 +183,7 @@ fn string_array(params: &Value, key: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::PLAYLIST_ROUTES;
     use super::*;
 
     fn item(path: &str, playable: bool) -> (String, Option<Track>) {
@@ -200,5 +227,19 @@ mod tests {
 
         assert_eq!(tracks.len(), 2);
         assert_eq!(start, 0);
+    }
+
+    #[test]
+    fn playlist_routes_are_unique_and_namespaced() {
+        let mut names: Vec<&str> = PLAYLIST_ROUTES.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        assert!(
+            names.windows(2).all(|pair| pair[0] != pair[1]),
+            "duplicate playlist route in {names:?}"
+        );
+        assert!(
+            names.iter().all(|name| name.starts_with("playlist.")),
+            "playlist route outside the playlist namespace: {names:?}"
+        );
     }
 }
