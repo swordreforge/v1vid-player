@@ -126,6 +126,30 @@ mod tests {
         }
     }
 
+    /// A root is matched by path component: `/music` must not swallow
+    /// `/music2`, and a Windows root keeps its backslashes when compared.
+    #[test]
+    fn paths_under_root_compares_components() {
+        let (db, path) = open_temp("root-scope");
+        let root = std::env::temp_dir().join(format!("v1vid-root-{}", std::process::id()));
+        let sibling = std::env::temp_dir().join(format!("v1vid-root-{}-2", std::process::id()));
+
+        let inside = root.join("a.mp3").to_string_lossy().into_owned();
+        let outside = sibling.join("b.mp3").to_string_lossy().into_owned();
+        db.upsert_track(&sample_track(&inside)).unwrap();
+        db.upsert_track(&sample_track(&outside)).unwrap();
+
+        let paths: Vec<String> = db
+            .paths_under_root(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, vec![inside]);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn batch_upsert_writes_every_track_in_one_go() {
         let (db, path) = open_temp("batch-upsert");

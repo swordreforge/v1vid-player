@@ -109,6 +109,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// Unix-only: Windows refuses `SetEndOfFile` while a mapping is open, so
+    /// the truncation this guards against cannot be produced there. The
+    /// `SIGBUS` case it models does not exist on that platform.
+    #[cfg(unix)]
     #[test]
     fn refuses_to_read_a_truncated_file() {
         let directory = std::env::temp_dir().join(format!("v1vid-mmap-{}", std::process::id()));

@@ -613,7 +613,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "v1vid-spectrum-{}-{}.wav",
             std::process::id(),
-            std::thread::current().name().unwrap_or("test")
+            scratch_suffix()
         ));
         write_wav(&path, 48_000, 2, |index| {
             let phase = 2.0 * PI * 1_000.0 * index as f64 / 48_000.0;
@@ -642,7 +642,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "v1vid-spectrum-silent-{}-{}.wav",
             std::process::id(),
-            std::thread::current().name().unwrap_or("test")
+            scratch_suffix()
         ));
         write_wav(&path, 48_000, 2, |_| 0.0).expect("write wav");
 
@@ -654,6 +654,15 @@ mod tests {
         assert!(analyze_track(&track).expect("analyse").is_none());
 
         let _ = std::fs::remove_file(path);
+    }
+
+    /// The test harness names the thread after the full test path
+    /// (`spectrum::tests::...`), and a Windows file name cannot contain `:`.
+    fn scratch_suffix() -> String {
+        std::thread::current()
+            .name()
+            .unwrap_or("test")
+            .replace("::", "-")
     }
 
     /// Minimal 16-bit mono PCM WAV writer for the tests.

@@ -192,7 +192,6 @@ impl Db {
     /// decide whether it still exists and is still covered by a cue sheet.
     pub fn paths_under_root(&self, root: &Path) -> Result<Vec<(String, Option<String>)>> {
         let conn = self.lock()?;
-        let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
         let mut stmt = conn.prepare("SELECT path, media_path FROM tracks")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -201,7 +200,10 @@ impl Db {
         let mut paths = Vec::new();
         for row in rows {
             let (path, media) = row?;
-            if path.starts_with(&prefix) {
+            // Compared by component, not by string prefix: a Windows root keeps
+            // its backslashes (the `{root}/` form matched nothing there), and
+            // `/music` still does not swallow `/music2`.
+            if Path::new(&path).starts_with(root) {
                 paths.push((path, media));
             }
         }
