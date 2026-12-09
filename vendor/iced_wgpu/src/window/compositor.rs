@@ -54,7 +54,10 @@ impl Compositor {
     ) -> Result<Self, Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
-                backends: settings.backends,
+                // v1vid patch: the window path ignored `WGPU_BACKEND`; without
+                // DX12 the DirectComposition presentation system below is never
+                // selected.
+                backends: wgpu::Backends::from_env().unwrap_or(settings.backends),
                 flags: if cfg!(feature = "strict-assertions") {
                     wgpu::InstanceFlags::debugging()
                 } else {
@@ -147,6 +150,8 @@ impl Compositor {
         log::info!(
             "Selected format: {format:?} with alpha mode: {alpha_mode:?}"
         );
+        #[cfg(windows)]
+        eprintln!("v1vid: wgpu selected {format:?} with alpha mode {alpha_mode:?}");
 
         #[cfg(target_arch = "wasm32")]
         let limits = [wgpu::Limits::downlevel_webgl2_defaults()
