@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'crates/**'
+      - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'crates/**'
+      - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
