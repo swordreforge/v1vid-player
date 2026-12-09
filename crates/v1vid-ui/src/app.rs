@@ -232,6 +232,13 @@ impl Default for App {
             }
         };
 
+        // Wallpaper mode needs a layer-shell surface; elsewhere the window
+        // mode is always `Window`, even if a stale `ui.json` says otherwise.
+        #[cfg(target_os = "linux")]
+        let window_mode = prefs::launch_window_mode();
+        #[cfg(not(target_os = "linux"))]
+        let window_mode = WindowMode::Window;
+
         Self {
             tracks: Vec::new(),
             selected: None,
@@ -302,7 +309,7 @@ impl Default for App {
             scan_polled_at: None,
             scan_running: false,
             daemon_online: false,
-            window_mode: prefs::launch_window_mode(),
+            window_mode,
             dac: None,
             sinks: Vec::new(),
             balance_drag: None,

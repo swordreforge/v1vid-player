@@ -46,33 +46,35 @@ impl App {
             ),
         ];
 
-        rows.push(
-            row![
-                option(
-                    WindowMode::Window.label(),
-                    self.window_mode == WindowMode::Window,
-                    Message::SetWindowMode(WindowMode::Window),
-                    accent,
-                    muted,
-                    self.px(typography::LABEL),
-                ),
-                option(
-                    WindowMode::Wallpaper.label(),
-                    self.window_mode == WindowMode::Wallpaper,
-                    Message::SetWindowMode(WindowMode::Wallpaper),
-                    accent,
-                    muted,
-                    self.px(typography::LABEL),
-                ),
-            ]
-            .spacing(6)
-            .into(),
-        );
-        rows.push(note(
-            "壁纸层铺满当前输出、位于普通窗口和顶栏之下；切换会重启界面，只影响主窗口。",
-            self.px(typography::CAPTION),
+        let mut modes = vec![option(
+            WindowMode::Window.label(),
+            self.window_mode == WindowMode::Window,
+            Message::SetWindowMode(WindowMode::Window),
+            accent,
             muted,
-        ));
+            self.px(typography::LABEL),
+        )];
+        // Wallpaper mode is a wlroots layer-shell surface. Offering it where
+        // the UI can only open a normal window would save a preference that
+        // never takes effect.
+        if cfg!(target_os = "linux") {
+            modes.push(option(
+                WindowMode::Wallpaper.label(),
+                self.window_mode == WindowMode::Wallpaper,
+                Message::SetWindowMode(WindowMode::Wallpaper),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+            ));
+        }
+        rows.push(row(modes).spacing(6).into());
+        if cfg!(target_os = "linux") {
+            rows.push(note(
+                "壁纸层铺满当前输出、位于普通窗口和顶栏之下；切换会重启界面，只影响主窗口。",
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
 
         rows.push(scope("曲库", accent, self.px(typography::TITLE)));
         rows.push(label_row(
