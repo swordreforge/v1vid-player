@@ -176,6 +176,22 @@ pub(super) fn play_native_dsd(
     }
 }
 
+/// Opens one PipeWire object on the native DSD path.
+///
+/// Every step here answers the same way when it fails: log once and fall back
+/// to the PCM path, because a missing daemon or an exclusive-capable sink that
+/// went away is a normal "not available" answer, not a playback error. Keeping
+/// that in one place also keeps the warn! messages uniform.
+fn try_native<T, E: std::fmt::Display>(what: &str, result: std::result::Result<T, E>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::warn!("native DSD {what}: {error}");
+            None
+        }
+    }
+}
+
 fn native_play(
     track: &Track,
     path: &Path,
@@ -184,60 +200,43 @@ fn native_play(
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<Option<Flow>> {
-    let reader = match open_raw(path) {
-        Ok(reader) => reader,
-        Err(error) => {
-            tracing::warn!("native DSD reader: {error}");
-            return Ok(None);
-        }
+    let Some(reader) = try_native("reader", open_raw(path)) else {
+        return Ok(None);
     };
 
     pw::init();
 
-    let mainloop = match pw::main_loop::MainLoopRc::new(None) {
-        Ok(mainloop) => mainloop,
-        Err(error) => {
-            tracing::warn!("native DSD mainloop: {error}");
-            return Ok(None);
-        }
+    let Some(mainloop) = try_native("mainloop", pw::main_loop::MainLoopRc::new(None)) else {
+        return Ok(None);
     };
 
-    let context = match pw::context::ContextRc::new(&mainloop, None) {
-        Ok(context) => context,
-        Err(error) => {
-            tracing::warn!("native DSD context: {error}");
-            return Ok(None);
-        }
+    let Some(context) = try_native("context", pw::context::ContextRc::new(&mainloop, None)) else {
+        return Ok(None);
     };
 
-    let core = match context.connect_rc(None) {
-        Ok(core) => core,
-        Err(error) => {
-            tracing::warn!("native DSD connect: {error}");
-            return Ok(None);
-        }
+    let Some(core) = try_native("connect", context.connect_rc(None)) else {
+        return Ok(None);
     };
 
-    let stream = match pw::stream::StreamBox::new(
-        &core,
-        "v1vid-dsd",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_ROLE => "Music",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::AUDIO_CHANNELS => "2",
-            "node.name" => "v1vid-dsd",
-            "node.autoconnect" => "false",
-            "target.object" => setup.sink_node.to_string(),
-            "item.node.supports-encoded-fmts" => "true",
-            "node.exclusive" => "true",
-        },
-    ) {
-        Ok(stream) => stream,
-        Err(error) => {
-            tracing::warn!("native DSD stream: {error}");
-            return Ok(None);
-        }
+    let Some(stream) = try_native(
+        "stream",
+        pw::stream::StreamBox::new(
+            &core,
+            "v1vid-dsd",
+            properties! {
+                *pw::keys::MEDIA_TYPE => "Audio",
+                *pw::keys::MEDIA_ROLE => "Music",
+                *pw::keys::MEDIA_CATEGORY => "Playback",
+                *pw::keys::AUDIO_CHANNELS => "2",
+                "node.name" => "v1vid-dsd",
+                "node.autoconnect" => "false",
+                "target.object" => setup.sink_node.to_string(),
+                "item.node.supports-encoded-fmts" => "true",
+                "node.exclusive" => "true",
+            },
+        ),
+    ) else {
+        return Ok(None);
     };
 
     let setup_ready = Arc::new(AtomicBool::new(false));
@@ -353,12 +352,8 @@ fn native_play(
         })
         .register();
 
-    let listener = match listener {
-        Ok(listener) => listener,
-        Err(error) => {
-            tracing::warn!("native DSD listener: {error}");
-            return Ok(None);
-        }
+    let Some(listener) = try_native("listener", listener) else {
+        return Ok(None);
     };
 
     let format = build_dsd_format(header.sample_rate / 8, header.channels, &setup.positions)?;
@@ -386,8 +381,10 @@ fn native_play(
     let timer_state = state.clone();
     let timer_loop = mainloop.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
-        if let Ok(mut state) = timer_state.lock() {
-            native_tick(&mut state, &timer_loop);
+        if let Ok(mut state) = timer_state.lock()
+            && native_tick(&mut state)
+        {
+            timer_loop.quit();
         }
     });
 
@@ -395,8 +392,7 @@ fn native_play(
         Some(Duration::from_millis(20)),
         Some(Duration::from_millis(20)),
     );
-    if let Err(error) = timer_result.into_result() {
-        tracing::warn!("native DSD timer: {error}");
+    if try_native("timer", timer_result.into_result()).is_none() {
         return Ok(None);
     }
 
@@ -488,18 +484,21 @@ fn set_native_setup_error(error: &Arc<Mutex<Option<String>>>, message: String) {
     }
 }
 
-fn native_tick(state: &mut NativeDsdState, mainloop: &pw::main_loop::MainLoopRc) {
+/// One timer tick of the native stream: start it once the port link is up,
+/// drain the control channel, and report whether the loop should quit.
+///
+/// The PipeWire main loop is not an argument: the timer callback quits it, so
+/// this stays a state machine that can be driven without a graph.
+fn native_tick(state: &mut NativeDsdState) -> bool {
     if state.result.is_some() || state.error.is_some() {
-        mainloop.quit();
-        return;
+        return true;
     }
 
     if let Ok(mut error) = state.setup_error.lock()
         && let Some(error) = error.take()
     {
         state.error = Some(error);
-        mainloop.quit();
-        return;
+        return true;
     }
 
     if !state.started && state.setup_ready.load(Ordering::Acquire) {
@@ -509,43 +508,51 @@ fn native_tick(state: &mut NativeDsdState, mainloop: &pw::main_loop::MainLoopRc)
     }
 
     while let Ok(command) = state.rx.try_recv() {
-        match command {
-            PlayerCommand::Stop => state.result = Some(Flow::Stop),
-            PlayerCommand::Next => state.result = Some(Flow::NextTrack),
-            PlayerCommand::Previous => state.result = Some(Flow::PreviousTrack),
-            PlayerCommand::JumpTo(index) => state.result = Some(Flow::JumpTo(index)),
-            PlayerCommand::Load { track } => state.result = Some(Flow::Load(track)),
-            PlayerCommand::PlayQueue { tracks, index } => {
-                state.result = Some(Flow::PlayQueue { tracks, index });
-            }
-            PlayerCommand::Shutdown => state.result = Some(Flow::Shutdown),
-            PlayerCommand::Seek(position_ms) => {
-                if let Err(error) = state.reader.seek(position_ms) {
-                    state.error = Some(format!("native DSD seek: {error}"));
-                    break;
-                }
-
-                state.buffer.clear();
-                state.buffer_offset = 0;
-                state.frames_done = position_ms.saturating_mul(state.frame_rate as u64) / 1000;
-                state.shared.seek_to(position_ms);
-            }
-            PlayerCommand::Pause => {
-                state.paused = true;
-                state.shared.pause();
-            }
-            PlayerCommand::Resume | PlayerCommand::Play => {
-                state.paused = false;
-                state.shared.resume();
-            }
-            PlayerCommand::SetLoop(mode) => state.shared.set_loop(mode),
-            PlayerCommand::SetVolume(volume) => state.shared.set_volume(volume),
+        if !apply_command(state, command) {
+            break;
         }
     }
 
-    if state.result.is_some() || state.error.is_some() {
-        mainloop.quit();
+    state.result.is_some() || state.error.is_some()
+}
+
+/// Applies one control command. Returns whether the tick should keep draining
+/// the channel: a failed seek stops it, like the `break` it replaces.
+fn apply_command(state: &mut NativeDsdState, command: PlayerCommand) -> bool {
+    match command {
+        PlayerCommand::Stop => state.result = Some(Flow::Stop),
+        PlayerCommand::Next => state.result = Some(Flow::NextTrack),
+        PlayerCommand::Previous => state.result = Some(Flow::PreviousTrack),
+        PlayerCommand::JumpTo(index) => state.result = Some(Flow::JumpTo(index)),
+        PlayerCommand::Load { track } => state.result = Some(Flow::Load(track)),
+        PlayerCommand::PlayQueue { tracks, index } => {
+            state.result = Some(Flow::PlayQueue { tracks, index });
+        }
+        PlayerCommand::Shutdown => state.result = Some(Flow::Shutdown),
+        PlayerCommand::Seek(position_ms) => {
+            if let Err(error) = state.reader.seek(position_ms) {
+                state.error = Some(format!("native DSD seek: {error}"));
+                return false;
+            }
+
+            state.buffer.clear();
+            state.buffer_offset = 0;
+            state.frames_done = position_ms.saturating_mul(state.frame_rate as u64) / 1000;
+            state.shared.seek_to(position_ms);
+        }
+        PlayerCommand::Pause => {
+            state.paused = true;
+            state.shared.pause();
+        }
+        PlayerCommand::Resume | PlayerCommand::Play => {
+            state.paused = false;
+            state.shared.resume();
+        }
+        PlayerCommand::SetLoop(mode) => state.shared.set_loop(mode),
+        PlayerCommand::SetVolume(volume) => state.shared.set_volume(volume),
     }
+
+    true
 }
 
 fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
@@ -946,4 +953,197 @@ fn channel_id(name: &str) -> Option<u32> {
         "AUX1" => spa::sys::SPA_AUDIO_CHANNEL_AUX1,
         _ => return None,
     })
+}
+
+/// Drives `native_tick` without PipeWire: the state machine only needs a raw
+/// DSD reader, a control channel and the shared state, and the quit decision is
+/// the return value instead of `MainLoopRc::quit`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LoopMode, PlaybackStatus};
+    use crossbeam_channel::{Receiver, Sender, unbounded};
+
+    /// 0.1 s of DSD64 per channel. Written here rather than taken from
+    /// `testdata/`, which is gitignored and absent on a fresh checkout.
+    fn write_dff(path: &Path) -> DsdLayout {
+        let rate = 2_822_400u32;
+        let channels = 2u16;
+        let channel_bytes = 35_280usize;
+
+        let mut prop = Vec::new();
+        prop.extend_from_slice(b"SND ");
+        prop.extend_from_slice(b"FS  ");
+        prop.extend_from_slice(&4u64.to_be_bytes());
+        prop.extend_from_slice(&rate.to_be_bytes());
+        prop.extend_from_slice(b"CHNL");
+        prop.extend_from_slice(&2u64.to_be_bytes());
+        prop.extend_from_slice(&channels.to_be_bytes());
+        prop.extend_from_slice(b"CMPR");
+        prop.extend_from_slice(&4u64.to_be_bytes());
+        prop.extend_from_slice(b"DSD ");
+
+        let data_len = (channel_bytes * usize::from(channels)) as u64;
+        let mut form = Vec::new();
+        form.extend_from_slice(b"FRM8");
+        form.extend_from_slice(&0u64.to_be_bytes());
+        form.extend_from_slice(b"DSD ");
+        form.extend_from_slice(b"PROP");
+        form.extend_from_slice(&(prop.len() as u64).to_be_bytes());
+        form.extend_from_slice(&prop);
+        form.extend_from_slice(b"DSD ");
+        form.extend_from_slice(&data_len.to_be_bytes());
+        // 0x69 is DSD silence, so a reader that decodes this hears nothing.
+        form.resize(form.len() + data_len as usize, 0x69);
+
+        let form_size = (form.len() - 12) as u64;
+        form[4..12].copy_from_slice(&form_size.to_be_bytes());
+        std::fs::write(path, form).unwrap();
+
+        DsdLayout {
+            channels: usize::from(channels),
+            sample_rate: rate,
+        }
+    }
+
+    fn state(name: &str, rx: Receiver<PlayerCommand>) -> NativeDsdState {
+        let dir =
+            std::env::temp_dir().join(format!("v1vid-native-dsd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.dff");
+        let layout = write_dff(&path);
+
+        NativeDsdState {
+            reader: open_raw(&path).expect("raw DSD reader"),
+            track: Track {
+                path: path.display().to_string(),
+                ..Track::default()
+            },
+            channels: layout.channels,
+            frame_rate: layout.sample_rate / 32,
+            buffer: Vec::new(),
+            buffer_offset: 0,
+            frames_done: 0,
+            paused: false,
+            started: false,
+            setup_ready: Arc::new(AtomicBool::new(false)),
+            setup_error: Arc::new(Mutex::new(None)),
+            result: None,
+            error: None,
+            rx,
+            shared: Shared::for_test(),
+        }
+    }
+
+    fn harness(name: &str) -> (NativeDsdState, Sender<PlayerCommand>) {
+        let (tx, rx) = unbounded();
+        (state(name, rx), tx)
+    }
+
+    #[test]
+    fn a_finished_or_failed_stream_quits_at_once() {
+        let (mut done, _tx) = harness("done");
+        done.result = Some(Flow::Stop);
+        assert!(native_tick(&mut done), "a pending flow ends the loop");
+
+        let (mut failed, _tx) = harness("failed");
+        failed.error = Some("stream died".into());
+        assert!(native_tick(&mut failed), "an error ends the loop");
+    }
+
+    #[test]
+    fn a_setup_failure_becomes_a_stream_error() {
+        let (mut stream, _tx) = harness("setup-error");
+        *stream.setup_error.lock().unwrap() = Some("link timeout".into());
+
+        assert!(native_tick(&mut stream));
+        assert_eq!(stream.error.as_deref(), Some("link timeout"));
+    }
+
+    #[test]
+    fn the_stream_starts_only_once_the_ports_are_linked() {
+        let (mut stream, _tx) = harness("start");
+
+        native_tick(&mut stream);
+        assert!(!stream.started, "setup has not reported ready yet");
+
+        stream.setup_ready.store(true, Ordering::Release);
+        assert!(
+            !native_tick(&mut stream),
+            "starting is not a reason to quit"
+        );
+        assert!(stream.started);
+
+        let state = stream.shared.state.lock().unwrap();
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert_eq!(
+            state.track.as_ref().map(|track| track.path.clone()),
+            Some(stream.track.path.clone())
+        );
+    }
+
+    #[test]
+    fn stop_and_shutdown_end_the_tick() {
+        let (mut stream, tx) = harness("stop");
+        tx.send(PlayerCommand::Stop).unwrap();
+        assert!(native_tick(&mut stream));
+        assert!(matches!(stream.result, Some(Flow::Stop)));
+
+        let (mut stream, tx) = harness("shutdown");
+        tx.send(PlayerCommand::Shutdown).unwrap();
+        assert!(native_tick(&mut stream));
+        assert!(matches!(stream.result, Some(Flow::Shutdown)));
+    }
+
+    #[test]
+    fn a_seek_repositions_without_quitting() {
+        let (mut stream, tx) = harness("seek");
+        let frame_rate = stream.frame_rate;
+
+        tx.send(PlayerCommand::Seek(50)).unwrap();
+        assert!(!native_tick(&mut stream), "a seek keeps the stream alive");
+
+        assert_eq!(stream.frames_done, 50 * frame_rate as u64 / 1000);
+        assert!(stream.buffer.is_empty());
+        assert_eq!(stream.buffer_offset, 0);
+        assert!(stream.error.is_none());
+        assert_eq!(
+            stream.shared.position.load(Ordering::Relaxed),
+            50 * 48_000 / 1000
+        );
+    }
+
+    #[test]
+    fn pause_and_resume_drive_the_shared_state() {
+        let (mut stream, tx) = harness("pause");
+
+        tx.send(PlayerCommand::Pause).unwrap();
+        native_tick(&mut stream);
+        assert!(stream.paused);
+        assert!(stream.shared.paused.load(Ordering::Relaxed));
+
+        tx.send(PlayerCommand::Resume).unwrap();
+        native_tick(&mut stream);
+        assert!(!stream.paused);
+        assert!(!stream.shared.paused.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn loop_and_volume_commands_reach_the_shared_state() {
+        let (mut stream, tx) = harness("settings");
+
+        tx.send(PlayerCommand::SetLoop(LoopMode::All)).unwrap();
+        tx.send(PlayerCommand::SetVolume(0.25)).unwrap();
+        assert!(!native_tick(&mut stream));
+
+        assert_eq!(
+            stream.shared.loop_mode.load(Ordering::Relaxed),
+            LoopMode::All.as_u8()
+        );
+        assert_eq!(
+            stream.shared.volume.load(Ordering::Relaxed),
+            0.25f32.to_bits()
+        );
+    }
 }

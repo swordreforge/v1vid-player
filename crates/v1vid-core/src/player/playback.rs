@@ -54,6 +54,29 @@ fn finish_after_buffer(producer: &Producer<f32>, shared: &Shared) {
     }
 }
 
+/// What the decode loop does next: start a track, wait for a command, or stop.
+enum Step {
+    /// Boxed: a `Track` is ~400 bytes and a `Step` is produced once per track,
+    /// so the allocation is cheaper than widening every `Step` on the stack.
+    Track(Box<Pending>),
+    Idle,
+    Shutdown,
+}
+
+impl Step {
+    fn track(pending: Pending) -> Self {
+        Self::Track(Box::new(pending))
+    }
+}
+
+fn pending(track: Track) -> Pending {
+    Pending {
+        track,
+        tail: Vec::new(),
+        auto: false,
+    }
+}
+
 pub(super) fn run_decoder(
     rx: Receiver<PlayerCommand>,
     mut producer: Producer<f32>,
@@ -63,183 +86,191 @@ pub(super) fn run_decoder(
     let mut pending: Option<Pending> = None;
 
     loop {
-        if let Some(next) = pending.take() {
-            let Pending { track, tail, auto } = next;
+        let step = match pending.take() {
+            Some(next) => play_next(next, &mut queue, &mut producer, &rx, &shared),
+            None => match rx.recv() {
+                Ok(command) => idle_command(command, &mut queue, &shared),
+                // The player was dropped; nothing can arrive any more.
+                Err(_) => Step::Shutdown,
+            },
+        };
 
-            if !auto {
-                shared.begin(&track);
-            }
-
-            let (len, index) = queue.info();
-            shared.set_queue_info(len, index, auto);
-            shared.mirror_queue(&queue.tracks);
-
-            match play_file(&track, &mut producer, &rx, &shared, auto, tail) {
-                Ok(Flow::Done { tail }) => {
-                    let crossfade = !tail.is_empty() && shared.crossfade_frames() > 0;
-
-                    if let Some(next_track) = queue.advance_on_eof(shared.loop_mode()) {
-                        if crossfade {
-                            pending = Some(Pending {
-                                track: next_track,
-                                tail,
-                                auto: true,
-                            });
-                        } else {
-                            push_blocking(&mut producer, &tail, ring_limit(shared.rate()));
-                            pending = Some(Pending {
-                                track: next_track,
-                                tail: Vec::new(),
-                                auto: true,
-                            });
-                        }
-                    } else {
-                        push_blocking(&mut producer, &tail, ring_limit(shared.rate()));
-                        finish_after_buffer(&producer, &shared);
-                    }
-                }
-                Ok(Flow::NextTrack) => {
-                    if let Some(next_track) = queue.next(shared.loop_mode()) {
-                        pending = Some(Pending {
-                            track: next_track,
-                            tail: Vec::new(),
-                            auto: false,
-                        });
-                    } else {
-                        shared.stop();
-                    }
-                }
-                Ok(Flow::PreviousTrack) => {
-                    if let Some(previous) = queue.previous(shared.loop_mode()) {
-                        pending = Some(Pending {
-                            track: previous,
-                            tail: Vec::new(),
-                            auto: false,
-                        });
-                    } else {
-                        shared.stop();
-                    }
-                }
-                Ok(Flow::JumpTo(index)) => {
-                    if let Some(target) = queue.jump(index) {
-                        pending = Some(Pending {
-                            track: target,
-                            tail: Vec::new(),
-                            auto: false,
-                        });
-                    }
-                }
-                Ok(Flow::Load(track)) => {
-                    queue.set_single((*track).clone());
-                    pending = Some(Pending {
-                        track: *track,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                }
-                Ok(Flow::PlayQueue { tracks, index }) => {
-                    queue.set(tracks, index);
-                    if let Some(track) = queue.current().cloned() {
-                        pending = Some(Pending {
-                            track,
-                            tail: Vec::new(),
-                            auto: false,
-                        });
-                    }
-                }
-                Ok(Flow::Stop) => shared.stop(),
-                Ok(Flow::Shutdown) => return,
-                Err(error) => {
-                    tracing::warn!("play {}: {error}", track.path);
-
-                    // A decode error ends this track, but the PCM decoded so
-                    // far is still in the ring and has not been heard. Treat
-                    // it like EOF so the buffer plays out instead of
-                    // `begin()` flushing it and cutting the track short.
-                    if let Some(next_track) = queue.advance_on_eof(shared.loop_mode()) {
-                        pending = Some(Pending {
-                            track: next_track,
-                            tail: Vec::new(),
-                            auto: true,
-                        });
-                    } else {
-                        finish_after_buffer(&producer, &shared);
-                    }
-                }
-            }
-
-            continue;
+        match step {
+            Step::Track(next) => pending = Some(*next),
+            Step::Idle => {}
+            Step::Shutdown => return,
         }
+    }
+}
 
-        match rx.recv() {
-            Ok(PlayerCommand::Load { track }) => {
-                queue.set_single((*track).clone());
-                pending = Some(Pending {
-                    track: *track,
-                    tail: Vec::new(),
-                    auto: false,
-                });
-            }
-            Ok(PlayerCommand::PlayQueue { tracks, index }) => {
-                queue.set(tracks, index);
-                if let Some(track) = queue.current().cloned() {
-                    pending = Some(Pending {
-                        track,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                }
-            }
-            Ok(PlayerCommand::Play) => {
-                if let Some(track) = queue.current().cloned() {
-                    pending = Some(Pending {
-                        track,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                } else {
-                    shared.stop();
-                }
-            }
-            Ok(PlayerCommand::Next) => {
-                if let Some(next_track) = queue.next(shared.loop_mode()) {
-                    pending = Some(Pending {
-                        track: next_track,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                } else {
-                    shared.stop();
-                }
-            }
-            Ok(PlayerCommand::Previous) => {
-                if let Some(previous) = queue.previous(shared.loop_mode()) {
-                    pending = Some(Pending {
-                        track: previous,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                } else {
-                    shared.stop();
-                }
-            }
-            Ok(PlayerCommand::JumpTo(index)) => {
-                if let Some(target) = queue.jump(index) {
-                    pending = Some(Pending {
-                        track: target,
-                        tail: Vec::new(),
-                        auto: false,
-                    });
-                }
-            }
-            Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
-            Ok(PlayerCommand::Seek(_)) => {}
-            Ok(PlayerCommand::Pause) => shared.pause(),
-            Ok(PlayerCommand::Resume) => shared.resume(),
-            Ok(PlayerCommand::Stop) => shared.stop(),
-            Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
-            Ok(PlayerCommand::Shutdown) | Err(_) => return,
+/// Plays one queued track and decides which one follows it.
+fn play_next(
+    next: Pending,
+    queue: &mut QueueState,
+    producer: &mut Producer<f32>,
+    rx: &Receiver<PlayerCommand>,
+    shared: &Shared,
+) -> Step {
+    let Pending { track, tail, auto } = next;
+
+    if !auto {
+        shared.begin(&track);
+    }
+
+    let (len, index) = queue.info();
+    shared.set_queue_info(len, index, auto);
+    shared.mirror_queue(&queue.tracks);
+
+    match play_file(&track, producer, rx, shared, auto, tail) {
+        Ok(flow) => after_flow(flow, queue, producer, shared, rx),
+        Err(error) => {
+            tracing::warn!("play {}: {error}", track.path);
+
+            // A decode error ends this track, but the PCM decoded so far is
+            // still in the ring and has not been heard. Treat it like EOF so
+            // the buffer plays out instead of `begin()` flushing it and
+            // cutting the track short.
+            after_eof(Vec::new(), queue, producer, shared, rx)
         }
+    }
+}
+
+/// Maps the flow a finished track reported onto the next queue action.
+fn after_flow(
+    flow: Flow,
+    queue: &mut QueueState,
+    producer: &mut Producer<f32>,
+    shared: &Shared,
+    rx: &Receiver<PlayerCommand>,
+) -> Step {
+    match flow {
+        Flow::Done { tail } => after_eof(tail, queue, producer, shared, rx),
+        Flow::NextTrack => next_or_stop(queue, shared),
+        Flow::PreviousTrack => previous_or_stop(queue, shared),
+        Flow::JumpTo(index) => queue
+            .jump(index)
+            .map_or(Step::Idle, |track| Step::track(pending(track))),
+        Flow::Load(track) => {
+            queue.set_single((*track).clone());
+            Step::track(pending(*track))
+        }
+        Flow::PlayQueue { tracks, index } => {
+            queue.set(tracks, index);
+            queue
+                .current()
+                .cloned()
+                .map_or(Step::Idle, |track| Step::track(pending(track)))
+        }
+        Flow::Stop => {
+            shared.stop();
+            Step::Idle
+        }
+        Flow::Shutdown => Step::Shutdown,
+    }
+}
+
+/// End of a track (or of its decode): hand the tail to the next crossfade,
+/// advance the queue, or let the ring drain and stop.
+fn after_eof(
+    tail: Vec<f32>,
+    queue: &mut QueueState,
+    producer: &mut Producer<f32>,
+    shared: &Shared,
+    rx: &Receiver<PlayerCommand>,
+) -> Step {
+    let crossfade = !tail.is_empty() && shared.crossfade_frames() > 0;
+
+    match queue.advance_on_eof(shared.loop_mode()) {
+        Some(next) if crossfade => Step::track(Pending {
+            track: next,
+            tail,
+            auto: true,
+        }),
+        Some(next) => {
+            push_blocking(producer, &tail, ring_limit(shared.rate()), rx);
+            Step::track(Pending {
+                track: next,
+                tail: Vec::new(),
+                auto: true,
+            })
+        }
+        None => {
+            push_blocking(producer, &tail, ring_limit(shared.rate()), rx);
+            finish_after_buffer(producer, shared);
+            Step::Idle
+        }
+    }
+}
+
+fn next_or_stop(queue: &mut QueueState, shared: &Shared) -> Step {
+    match queue.next(shared.loop_mode()) {
+        Some(track) => Step::track(pending(track)),
+        None => {
+            shared.stop();
+            Step::Idle
+        }
+    }
+}
+
+fn previous_or_stop(queue: &mut QueueState, shared: &Shared) -> Step {
+    match queue.previous(shared.loop_mode()) {
+        Some(track) => Step::track(pending(track)),
+        None => {
+            shared.stop();
+            Step::Idle
+        }
+    }
+}
+
+/// A command that arrives while no track is playing.
+fn idle_command(command: PlayerCommand, queue: &mut QueueState, shared: &Shared) -> Step {
+    match command {
+        PlayerCommand::Load { track } => {
+            queue.set_single((*track).clone());
+            Step::track(pending(*track))
+        }
+        PlayerCommand::PlayQueue { tracks, index } => {
+            queue.set(tracks, index);
+            queue
+                .current()
+                .cloned()
+                .map_or(Step::Idle, |track| Step::track(pending(track)))
+        }
+        PlayerCommand::Play => match queue.current().cloned() {
+            Some(track) => Step::track(pending(track)),
+            None => {
+                shared.stop();
+                Step::Idle
+            }
+        },
+        PlayerCommand::Next => next_or_stop(queue, shared),
+        PlayerCommand::Previous => previous_or_stop(queue, shared),
+        PlayerCommand::JumpTo(index) => queue
+            .jump(index)
+            .map_or(Step::Idle, |track| Step::track(pending(track))),
+        PlayerCommand::SetLoop(mode) => {
+            shared.set_loop(mode);
+            Step::Idle
+        }
+        // A seek only applies to a playing track; `play_file` owns that path.
+        PlayerCommand::Seek(_) => Step::Idle,
+        PlayerCommand::Pause => {
+            shared.pause();
+            Step::Idle
+        }
+        PlayerCommand::Resume => {
+            shared.resume();
+            Step::Idle
+        }
+        PlayerCommand::Stop => {
+            shared.stop();
+            Step::Idle
+        }
+        PlayerCommand::SetVolume(volume) => {
+            shared.set_volume(volume);
+            Step::Idle
+        }
+        PlayerCommand::Shutdown => Step::Shutdown,
     }
 }
 
@@ -346,21 +377,21 @@ fn try_dop(track: &Track, shared: &Shared) -> Option<Reader> {
     Some(reader)
 }
 
-fn play_file(
-    track: &Track,
-    producer: &mut Producer<f32>,
-    rx: &Receiver<PlayerCommand>,
-    shared: &Shared,
-    auto: bool,
-    incoming_tail: Vec<f32>,
-) -> Result<Flow> {
-    #[cfg(target_os = "linux")]
-    if native_candidate(track)
-        && let Some(flow) = play_native_dsd(track, rx, shared)?
-    {
-        return Ok(flow);
-    }
+/// A reader plus the output rate the track will run at.
+struct Opened {
+    reader: Reader,
+    rate: u32,
+    /// The stream rate differed from the previous track's, so nothing may be
+    /// crossfaded into this one (the ring still holds frames of the old rate).
+    rate_changed: bool,
+}
 
+/// Opens the track and settles the output rate before a single frame is decoded.
+///
+/// `fixed48` keeps the old pipeline, `follow`/`bitperfect` take the track's own
+/// rate, and DoP has already negotiated its PCM rate through `try_dop` and must
+/// not be resampled.
+fn open_reader(track: &Track, shared: &Shared) -> Result<Opened> {
     let previous_rate = shared.rate();
     #[cfg(windows)]
     let was_dop = shared.dop_is_active();
@@ -383,9 +414,6 @@ fn play_file(
 
     shared.set_source_bits(reader.output_bits());
 
-    // Pick the output rate before anything is decoded: `fixed48` keeps the old
-    // pipeline, `follow`/`bitperfect` take the track's own rate. DoP already
-    // negotiated its PCM rate through `try_dop` and must not be resampled.
     let rate = if reader.is_dop() {
         reader.rate()
     } else {
@@ -405,14 +433,22 @@ fn play_file(
         shared.reconfigure_output();
     }
 
-    // A rate change cannot be crossfaded (the ring holds frames of the old
-    // rate and is flushed above); the transition becomes a cut. DoP words
-    // cannot be mixed with anything either.
-    let mut incoming_tail = incoming_tail;
-    if reader.is_dop() || rate != previous_rate {
-        incoming_tail.clear();
-    }
+    Ok(Opened {
+        reader,
+        rate,
+        rate_changed: rate != previous_rate,
+    })
+}
 
+/// The per-track state the decoder loop carries between chunks. `rate` is the
+/// output rate, not the source rate, because the fade position is in frames.
+fn start_context<'a>(
+    track: &'a Track,
+    rate: u32,
+    auto: bool,
+    incoming_tail: &[f32],
+    shared: &Shared,
+) -> PlaybackContext<'a> {
     // Crossfade mixes two signals, which is not bit-perfect by definition.
     let fade_frames = if shared.bypassing() {
         0
@@ -420,6 +456,8 @@ fn play_file(
         shared.crossfade_frames()
     };
     let duration_frames = ((track.duration_ms as usize).saturating_mul(rate as usize)) / 1000;
+    let hold_enabled =
+        fade_frames > 0 && (duration_frames > fade_frames || !incoming_tail.is_empty());
 
     tracing::debug!(
         "play_file title={} auto={} tail_frames={} fade_frames={} duration_frames={}",
@@ -429,151 +467,201 @@ fn play_file(
         fade_frames,
         duration_frames
     );
-    let hold_enabled =
-        fade_frames > 0 && (duration_frames > fade_frames || !incoming_tail.is_empty());
 
-    let mut ctx = PlaybackContext {
+    PlaybackContext {
         track,
         fade_start_frame: duration_frames.saturating_sub(fade_frames),
         hold_enabled,
         decoded_frames: 0,
         tail_hold: Vec::new(),
         started: !auto,
+    }
+}
+
+/// Mixes the tail of the previous track into the head of this one.
+fn crossfade_head(
+    incoming_tail: &[f32],
+    reader: &mut Reader,
+    ctx: &mut PlaybackContext<'_>,
+    producer: &mut Producer<f32>,
+    rx: &Receiver<PlayerCommand>,
+    shared: &Shared,
+) -> Result<Option<Flow>> {
+    let wanted_frames = incoming_tail.len() / 2;
+    let (mut head, remainder) = decode_head(reader, wanted_frames)?;
+
+    let rg_gain = if shared.bypassing() {
+        1.0
+    } else {
+        replaygain::gain_for_track(
+            ctx.track,
+            shared.replaygain_mode(),
+            shared.replaygain_target_lufs(),
+        )
     };
-
-    if !incoming_tail.is_empty() {
-        let wanted_frames = incoming_tail.len() / 2;
-        let (mut head, remainder) = decode_head(&mut reader, wanted_frames)?;
-        let rg_gain = if shared.bypassing() {
-            1.0
-        } else {
-            replaygain::gain_for_track(
-                track,
-                shared.replaygain_mode(),
-                shared.replaygain_target_lufs(),
-            )
-        };
-        if (rg_gain - 1.0).abs() > 1e-6 {
-            for sample in &mut head {
-                *sample *= rg_gain;
-            }
+    if (rg_gain - 1.0).abs() > 1e-6 {
+        for sample in &mut head {
+            *sample *= rg_gain;
         }
-        ctx.decoded_frames = head.len() / 2;
+    }
+    ctx.decoded_frames = head.len() / 2;
 
-        let mixed = crossfade_mix(&incoming_tail, &head);
+    let mixed = crossfade_mix(incoming_tail, &head);
+    if !mixed.is_empty() {
+        if !ctx.started {
+            shared.advance_to(ctx.track, pending_frames(producer));
+            ctx.started = true;
+        }
 
-        if !mixed.is_empty() {
-            if !ctx.started {
-                shared.advance_to(track, pending_frames(producer));
+        match push_pcm(producer, &mixed, reader, rx, shared)? {
+            PushOutcome::Complete => {}
+            PushOutcome::Seeked => {
+                ctx.tail_hold.clear();
+                ctx.decoded_frames = shared.position_frames() as usize;
                 ctx.started = true;
             }
-
-            match push_pcm(producer, &mixed, &mut reader, rx, shared)? {
-                PushOutcome::Complete => {}
-                PushOutcome::Seeked => {
-                    ctx.tail_hold.clear();
-                    ctx.decoded_frames = shared.position_frames() as usize;
-                    ctx.started = true;
-                }
-                PushOutcome::Flow(flow) => return Ok(flow),
-            }
-        }
-
-        if !remainder.is_empty()
-            && let Some(flow) =
-                process_pcm(&remainder, &mut ctx, producer, &mut reader, rx, shared)?
-        {
-            return Ok(flow);
+            PushOutcome::Flow(flow) => return Ok(Some(flow)),
         }
     }
 
+    if !remainder.is_empty()
+        && let Some(flow) = process_pcm(&remainder, ctx, producer, reader, rx, shared)?
+    {
+        return Ok(Some(flow));
+    }
+
+    Ok(None)
+}
+
+/// Applies one control command. `Some(flow)` ends the track; `None` means the
+/// loop should keep going.
+fn apply_command(
+    command: PlayerCommand,
+    reader: &mut Reader,
+    ctx: &mut PlaybackContext<'_>,
+    shared: &Shared,
+) -> Result<Option<Flow>> {
+    match command {
+        PlayerCommand::Stop => return Ok(Some(Flow::Stop)),
+        PlayerCommand::Next => return Ok(Some(Flow::NextTrack)),
+        PlayerCommand::Previous => return Ok(Some(Flow::PreviousTrack)),
+        PlayerCommand::JumpTo(index) => return Ok(Some(Flow::JumpTo(index))),
+        PlayerCommand::PlayQueue { tracks, index } => {
+            return Ok(Some(Flow::PlayQueue { tracks, index }));
+        }
+        PlayerCommand::Load { track } => return Ok(Some(Flow::Load(track))),
+        PlayerCommand::Shutdown => return Ok(Some(Flow::Shutdown)),
+        PlayerCommand::Seek(position_ms) => {
+            seek_to(reader, position_ms, shared)?;
+            ctx.tail_hold.clear();
+            ctx.decoded_frames = shared.position_frames() as usize;
+            ctx.started = true;
+        }
+        // `pause`/`resume` are idempotent, so the paused and running branches
+        // share this handler instead of spelling the commands out twice.
+        PlayerCommand::Pause => shared.pause(),
+        PlayerCommand::Resume | PlayerCommand::Play => shared.resume(),
+        PlayerCommand::SetLoop(mode) => shared.set_loop(mode),
+        PlayerCommand::SetVolume(volume) => shared.set_volume(volume),
+    }
+
+    Ok(None)
+}
+
+/// Decodes until the track ends or a command ends it. While paused the loop
+/// only polls the control channel, which is what keeps a paused track from
+/// spinning the decoder.
+fn decode_loop(
+    reader: &mut Reader,
+    ctx: &mut PlaybackContext<'_>,
+    producer: &mut Producer<f32>,
+    rx: &Receiver<PlayerCommand>,
+    shared: &Shared,
+) -> Result<Flow> {
     loop {
         if shared.paused.load(Ordering::Relaxed) {
             match rx.try_recv() {
-                Ok(PlayerCommand::Resume) => shared.resume(),
-                Ok(PlayerCommand::Pause) => {}
-                Ok(PlayerCommand::Stop) => return Ok(Flow::Stop),
-                Ok(PlayerCommand::Next) => return Ok(Flow::NextTrack),
-                Ok(PlayerCommand::Previous) => return Ok(Flow::PreviousTrack),
-                Ok(PlayerCommand::JumpTo(index)) => return Ok(Flow::JumpTo(index)),
-                Ok(PlayerCommand::Seek(position_ms)) => {
-                    seek_to(&mut reader, position_ms, shared)?;
-                    ctx.tail_hold.clear();
-                    ctx.decoded_frames = shared.position_frames() as usize;
-                    ctx.started = true;
+                Ok(command) => {
+                    if let Some(flow) = apply_command(command, reader, ctx, shared)? {
+                        return Ok(flow);
+                    }
                 }
-                Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
-                Ok(PlayerCommand::PlayQueue { tracks, index }) => {
-                    return Ok(Flow::PlayQueue { tracks, index });
-                }
-                Ok(PlayerCommand::Load { track }) => return Ok(Flow::Load(track)),
-                Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
-                Ok(PlayerCommand::Play) => shared.resume(),
-                Ok(PlayerCommand::Shutdown) => return Ok(Flow::Shutdown),
                 Err(_) => thread::sleep(Duration::from_millis(5)),
             }
             continue;
         }
 
-        match rx.try_recv() {
-            Ok(PlayerCommand::Pause) => {
-                shared.pause();
-                continue;
+        if let Ok(command) = rx.try_recv() {
+            if let Some(flow) = apply_command(command, reader, ctx, shared)? {
+                return Ok(flow);
             }
-            Ok(PlayerCommand::Resume) => shared.resume(),
-            Ok(PlayerCommand::Stop) => return Ok(Flow::Stop),
-            Ok(PlayerCommand::Next) => return Ok(Flow::NextTrack),
-            Ok(PlayerCommand::Previous) => return Ok(Flow::PreviousTrack),
-            Ok(PlayerCommand::JumpTo(index)) => return Ok(Flow::JumpTo(index)),
-            Ok(PlayerCommand::Seek(position_ms)) => {
-                seek_to(&mut reader, position_ms, shared)?;
-                ctx.tail_hold.clear();
-                ctx.decoded_frames = shared.position_frames() as usize;
-                ctx.started = true;
-                continue;
-            }
-            Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
-            Ok(PlayerCommand::PlayQueue { tracks, index }) => {
-                return Ok(Flow::PlayQueue { tracks, index });
-            }
-            Ok(PlayerCommand::Load { track }) => return Ok(Flow::Load(track)),
-            Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
-            Ok(PlayerCommand::Play) => {}
-            Ok(PlayerCommand::Shutdown) => return Ok(Flow::Shutdown),
-            Err(_) => {}
+            continue;
         }
 
         let Some(decoded) = reader.next_audio()? else {
             let tail_pcm = reader.finish_audio();
             if !tail_pcm.is_empty()
-                && let Some(flow) =
-                    process_pcm(&tail_pcm, &mut ctx, producer, &mut reader, rx, shared)?
+                && let Some(flow) = process_pcm(&tail_pcm, ctx, producer, reader, rx, shared)?
             {
                 return Ok(flow);
             }
 
             tracing::debug!(
                 "done title={} decoded_frames={} tail_frames={}",
-                track.title,
+                ctx.track.title,
                 ctx.decoded_frames,
                 ctx.tail_hold.len() / 2
             );
             return Ok(Flow::Done {
-                tail: ctx.tail_hold,
+                tail: std::mem::take(&mut ctx.tail_hold),
             });
         };
 
-        if let Some(flow) = process_pcm(
-            &decoded.samples,
-            &mut ctx,
-            producer,
-            &mut reader,
-            rx,
-            shared,
-        )? {
+        if let Some(flow) = process_pcm(&decoded.samples, ctx, producer, reader, rx, shared)? {
             return Ok(flow);
         }
     }
+}
+
+fn play_file(
+    track: &Track,
+    producer: &mut Producer<f32>,
+    rx: &Receiver<PlayerCommand>,
+    shared: &Shared,
+    auto: bool,
+    incoming_tail: Vec<f32>,
+) -> Result<Flow> {
+    #[cfg(target_os = "linux")]
+    if native_candidate(track)
+        && let Some(flow) = play_native_dsd(track, rx, shared)?
+    {
+        return Ok(flow);
+    }
+
+    let Opened {
+        mut reader,
+        rate,
+        rate_changed,
+    } = open_reader(track, shared)?;
+
+    // A rate change cannot be crossfaded: the ring holds frames of the old rate
+    // and was flushed when the stream reconnected, so the transition becomes a
+    // cut. DoP words cannot be mixed with anything either.
+    let mut incoming_tail = incoming_tail;
+    if reader.is_dop() || rate_changed {
+        incoming_tail.clear();
+    }
+
+    let mut ctx = start_context(track, rate, auto, &incoming_tail, shared);
+
+    if !incoming_tail.is_empty()
+        && let Some(flow) =
+            crossfade_head(&incoming_tail, &mut reader, &mut ctx, producer, rx, shared)?
+    {
+        return Ok(flow);
+    }
+
+    decode_loop(&mut reader, &mut ctx, producer, rx, shared)
 }
 
 fn process_pcm(
@@ -759,4 +847,389 @@ fn seek_to(reader: &mut Reader, position_ms: u64, shared: &Shared) -> Result<()>
     shared.flush();
     shared.seek_to(position_ms);
     Ok(())
+}
+
+/// Drives `play_file` end to end against a generated WAV and a ring the test
+/// drains itself. No audio thread, no PipeWire: `Shared::for_test` keeps
+/// `stream_rate` at 48 kHz, so `sync_output_rate` returns without asking the
+/// graph to switch.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::unbounded;
+    use rtrb::{Consumer, RingBuffer};
+    use std::path::PathBuf;
+
+    use crate::scan;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("v1vid-playback-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 16-bit stereo PCM at 48 kHz: a 1 kHz tone so "did samples arrive" is not
+    /// a question about silence.
+    fn write_tone(path: &Path, seconds: f32) -> usize {
+        let rate = 48_000u32;
+        let channels = 2u16;
+        let bits = 16u16;
+        let frames = (rate as f32 * seconds) as u32;
+        let block_align = channels * bits / 8;
+        let data_len = frames * u32::from(block_align);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+
+        for frame in 0..frames {
+            let t = frame as f32 / rate as f32;
+            let value =
+                ((t * 1_000.0 * std::f32::consts::TAU).sin() * 0.5 * i16::MAX as f32) as i16;
+            for _ in 0..channels {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+
+        std::fs::write(path, out).unwrap();
+        frames as usize
+    }
+
+    fn track_at(dir: &Path, seconds: f32) -> (Track, usize) {
+        let path = dir.join("tone.wav");
+        let frames = write_tone(&path, seconds);
+        (
+            scan::read_track(&path).expect("read the generated wav"),
+            frames,
+        )
+    }
+
+    struct Decoder {
+        commands: crossbeam_channel::Sender<PlayerCommand>,
+        shared: Shared,
+        consumer: Consumer<f32>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Decoder {
+        fn start() -> Self {
+            let (producer, consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+            let (commands, rx) = unbounded();
+            let shared = Shared::for_test();
+            let thread_shared = shared.clone();
+            let handle = std::thread::spawn(move || run_decoder(rx, producer, thread_shared));
+
+            Self {
+                commands,
+                shared,
+                consumer,
+                handle: Some(handle),
+            }
+        }
+
+        fn send(&self, command: PlayerCommand) {
+            self.commands.send(command).unwrap();
+        }
+
+        fn buffered(&self) -> usize {
+            self.consumer.slots()
+        }
+
+        fn status(&self) -> crate::model::PlaybackStatus {
+            self.shared.state.lock().unwrap().status
+        }
+
+        /// Polls until the decode thread has reached `done`. The thread owns
+        /// the ring, so a test can only observe it, not wait on it directly.
+        fn wait_for(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !done(self) {
+                assert!(std::time::Instant::now() < deadline, "never saw {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Decoder {
+        fn drop(&mut self) {
+            let _ = self.commands.send(PlayerCommand::Shutdown);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn drain(consumer: &mut Consumer<f32>) -> (usize, f32) {
+        let mut samples = 0;
+        let mut peak = 0.0f32;
+        while let Ok(sample) = consumer.pop() {
+            peak = peak.max(sample.abs());
+            samples += 1;
+        }
+        (samples, peak)
+    }
+
+    #[test]
+    fn a_loaded_track_plays_out_instead_of_being_cut_off() {
+        let dir = scratch("decoder-load");
+        let (track, frames) = track_at(&dir, 0.1);
+        let decoder = Decoder::start();
+
+        decoder.send(PlayerCommand::Load {
+            track: Box::new(track),
+        });
+
+        // `finish_after_buffer` defers the stop to the audio thread, so the
+        // watermark is the signal that the track ended with audio still queued.
+        decoder.wait_for("the finishing watermark", |decoder| {
+            decoder.shared.finish_at.load(Ordering::Relaxed) > 0
+        });
+        assert_eq!(decoder.buffered(), frames * 2);
+        assert_eq!(decoder.shared.state.lock().unwrap().queue_len, 1);
+    }
+
+    #[test]
+    fn loop_all_plays_every_track_without_a_command() {
+        let dir = scratch("decoder-loop");
+        let (first, first_frames) = track_at(&dir, 0.1);
+        let second_dir = scratch("decoder-loop-b");
+        let (second, second_frames) = track_at(&second_dir, 0.1);
+        let decoder = Decoder::start();
+
+        // Set directly: a queued `SetLoop` would race the first track's decode.
+        decoder
+            .shared
+            .loop_mode
+            .store(crate::model::LoopMode::All.as_u8(), Ordering::Relaxed);
+
+        decoder.send(PlayerCommand::PlayQueue {
+            tracks: vec![first, second],
+            index: 0,
+        });
+
+        decoder.wait_for("both tracks in the ring", |decoder| {
+            decoder.buffered() >= (first_frames + second_frames) * 2
+        });
+        assert_eq!(
+            decoder.shared.queue_tracks.lock().unwrap().len(),
+            2,
+            "the mirrored queue drives the UI list"
+        );
+    }
+
+    #[test]
+    fn a_track_that_cannot_be_opened_ends_the_queue_but_not_the_decoder() {
+        let dir = scratch("decoder-bad");
+        let (good, frames) = track_at(&dir, 0.1);
+        let decoder = Decoder::start();
+
+        decoder.send(PlayerCommand::Load {
+            track: Box::new(Track {
+                path: "/nonexistent/v1vid-decode-test.wav".into(),
+                ..Track::default()
+            }),
+        });
+        // The error must end the queue, not the decode thread: the next Load
+        // has to be picked up and played.
+        decoder.send(PlayerCommand::Load {
+            track: Box::new(good),
+        });
+
+        decoder.wait_for("the second track in the ring", |decoder| {
+            decoder.buffered() == frames * 2
+        });
+    }
+
+    #[test]
+    fn next_with_an_empty_queue_stops() {
+        let decoder = Decoder::start();
+        // The initial state is already `Stopped`, so start from a playing one
+        // or the wait below would pass without the command being handled.
+        decoder.shared.state.lock().unwrap().status = crate::model::PlaybackStatus::Playing;
+        decoder.send(PlayerCommand::Next);
+
+        decoder.wait_for("the stop", |decoder| {
+            decoder.status() == crate::model::PlaybackStatus::Stopped
+        });
+    }
+
+    #[test]
+    fn play_with_an_empty_queue_stops() {
+        let decoder = Decoder::start();
+        decoder.shared.state.lock().unwrap().status = crate::model::PlaybackStatus::Playing;
+        decoder.send(PlayerCommand::Play);
+
+        decoder.wait_for("the stop", |decoder| {
+            decoder.status() == crate::model::PlaybackStatus::Stopped
+        });
+    }
+
+    #[test]
+    fn previous_with_an_empty_queue_stops() {
+        let decoder = Decoder::start();
+        decoder.shared.state.lock().unwrap().status = crate::model::PlaybackStatus::Playing;
+        decoder.send(PlayerCommand::Previous);
+
+        decoder.wait_for("the stop", |decoder| {
+            decoder.status() == crate::model::PlaybackStatus::Stopped
+        });
+    }
+
+    #[test]
+    fn a_next_during_playback_moves_the_queue_forward() {
+        let dir = scratch("decoder-skip");
+        let (first, _frames) = track_at(&dir, 5.0);
+        let second_dir = scratch("decoder-skip-b");
+        let (second, _frames) = track_at(&second_dir, 0.1);
+        let decoder = Decoder::start();
+
+        decoder.send(PlayerCommand::PlayQueue {
+            tracks: vec![first, second],
+            index: 0,
+        });
+        // The first track is long enough that Pause lands while it plays; the
+        // paused branch of `play_file` then holds the track until Next arrives.
+        decoder.send(PlayerCommand::Pause);
+        decoder.wait_for("the pause", |decoder| {
+            decoder.shared.paused.load(Ordering::Relaxed)
+        });
+
+        decoder.send(PlayerCommand::Next);
+        decoder.wait_for("the queue to move", |decoder| {
+            decoder.shared.state.lock().unwrap().queue_index == 1
+        });
+    }
+
+    #[test]
+    fn idle_commands_are_applied_in_order() {
+        let decoder = Decoder::start();
+
+        decoder.send(PlayerCommand::SetLoop(crate::model::LoopMode::All));
+        decoder.send(PlayerCommand::SetVolume(0.25));
+        decoder.send(PlayerCommand::Pause);
+        decoder.send(PlayerCommand::Resume);
+        decoder.send(PlayerCommand::Seek(10));
+        decoder.send(PlayerCommand::Stop);
+        // A trailing sentinel: the wait returns only once every command before
+        // it has been applied, which a status check cannot guarantee (the
+        // initial status is already `Stopped`).
+        decoder.send(PlayerCommand::SetVolume(0.5));
+
+        decoder.wait_for("the sentinel volume", |decoder| {
+            decoder.shared.volume.load(Ordering::Relaxed) == 0.5f32.to_bits()
+        });
+        assert!(
+            decoder.shared.paused.load(Ordering::Relaxed),
+            "Stop pauses the decoder"
+        );
+        assert_eq!(
+            decoder.shared.loop_mode.load(Ordering::Relaxed),
+            crate::model::LoopMode::All.as_u8()
+        );
+    }
+
+    #[test]
+    fn a_short_wav_is_decoded_into_the_ring() {
+        let dir = scratch("tone");
+        let (track, frames) = track_at(&dir, 0.1);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let shared = Shared::for_test();
+        let (_tx, rx) = unbounded();
+
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, Vec::new());
+        assert!(matches!(flow, Ok(Flow::Done { .. })), "flow was not Done");
+
+        let (samples, peak) = drain(&mut consumer);
+        assert_eq!(samples, frames * 2, "one stereo frame per source frame");
+        assert!(peak > 0.4, "the tone should arrive, peak was {peak}");
+    }
+
+    #[test]
+    fn a_stop_command_ends_the_loop_without_waiting_for_the_track() {
+        let dir = scratch("stop");
+        let (track, _frames) = track_at(&dir, 0.1);
+
+        let (mut producer, _consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let shared = Shared::for_test();
+        let (tx, rx) = unbounded();
+        tx.send(PlayerCommand::Stop).unwrap();
+
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, Vec::new());
+        assert!(matches!(flow, Ok(Flow::Stop)), "a queued Stop wins");
+    }
+
+    #[test]
+    fn a_pause_command_is_consumed_by_the_paused_loop() {
+        let dir = scratch("paused");
+        let (track, _frames) = track_at(&dir, 0.1);
+
+        let (mut producer, _consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let shared = Shared::for_test();
+        shared.paused.store(true, Ordering::Relaxed);
+        let (tx, rx) = unbounded();
+        tx.send(PlayerCommand::Stop).unwrap();
+
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, Vec::new());
+        assert!(matches!(flow, Ok(Flow::Stop)));
+    }
+
+    #[test]
+    fn a_crossfade_mixes_the_previous_tail_into_the_head() {
+        let dir = scratch("crossfade");
+        let (track, frames) = track_at(&dir, 0.2);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let shared = Shared::for_test();
+        shared.crossfade_ms.store(200, Ordering::Relaxed);
+        let (_tx, rx) = unbounded();
+
+        // 100 ms of the outgoing track, as the queue hands it over.
+        let outgoing = vec![0.0f32; frames];
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, outgoing);
+
+        // The head is crossfaded with the outgoing tail; the rest is held so the
+        // next track can fade into it. `frames` is half the track, in samples.
+        let tail_held = match flow {
+            Ok(Flow::Done { tail }) => tail.len(),
+            _ => panic!("the tail should be held for the next crossfade"),
+        };
+        assert_eq!(tail_held, frames, "second half held");
+
+        let (mixed, _peak) = drain(&mut consumer);
+        assert_eq!(mixed, frames, "the mixed head is what gets played");
+    }
+
+    #[test]
+    fn a_seek_starts_the_track_from_the_requested_position() {
+        let dir = scratch("seek");
+        let (track, frames) = track_at(&dir, 0.2);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let shared = Shared::for_test();
+        let (tx, rx) = unbounded();
+        tx.send(PlayerCommand::Seek(100)).unwrap();
+
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, Vec::new());
+        assert!(matches!(flow, Ok(Flow::Done { .. })), "flow was not Done");
+
+        let (samples, _peak) = drain(&mut consumer);
+        let expected = (frames / 2) * 2;
+        assert!(
+            samples.abs_diff(expected) < 600,
+            "half of {frames} frames expected, {samples} samples arrived"
+        );
+    }
 }

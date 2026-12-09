@@ -445,3 +445,52 @@ impl Shared {
         }
     }
 }
+
+/// The playback-loop tests drive `play_file` without the audio thread, so they
+/// need a `Shared` whose atomics nobody else is poking.
+#[cfg(test)]
+impl Shared {
+    /// Mirrors the values `Player::new` starts with, except that playback is
+    /// not paused (a test wants the loop to run) and every flush is already
+    /// acked, because the audio thread that would ack it does not exist here.
+    /// Without that, `stop()` and `seek` would each wait out `flush`'s 500 ms
+    /// timeout.
+    pub(super) fn for_test() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PlayerState {
+                volume: super::DEFAULT_VOLUME,
+                loudness_amount: 1.0,
+                ..PlayerState::default()
+            })),
+            queue_tracks: Arc::new(Mutex::new(Vec::new())),
+            paused: Arc::new(AtomicBool::new(false)),
+            volume: Arc::new(AtomicU32::new(super::DEFAULT_VOLUME.to_bits())),
+            position: Arc::new(AtomicU64::new(0)),
+            pending_track: Arc::new(Mutex::new(None)),
+            pending_start: Arc::new(AtomicU64::new(0)),
+            current_start: Arc::new(AtomicU64::new(0)),
+            finish_at: Arc::new(AtomicU64::new(0)),
+            pending_queue_index: Arc::new(AtomicUsize::new(0)),
+            flush_epoch: Arc::new(AtomicU64::new(0)),
+            flush_ack: Arc::new(AtomicU64::new(u64::MAX)),
+            loop_mode: Arc::new(AtomicU8::new(LoopMode::Off.as_u8())),
+            crossfade_ms: Arc::new(AtomicU64::new(0)),
+            dsd_mode: Arc::new(AtomicU8::new(DsdMode::Auto.as_u8())),
+            replaygain_mode: Arc::new(AtomicU8::new(ReplayGainMode::Off.as_u8())),
+            replaygain_target_lufs: Arc::new(AtomicU32::new(
+                crate::replaygain::R128_TARGET_LUFS.to_bits(),
+            )),
+            native_active: Arc::new(AtomicBool::new(false)),
+            hardware: Arc::new(Mutex::new(None)),
+            pcm_connected: Arc::new(AtomicBool::new(true)),
+            audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
+            requested_rate: Arc::new(AtomicU32::new(SAMPLE_RATE)),
+            stream_rate: Arc::new(AtomicU32::new(SAMPLE_RATE)),
+            source_bits: Arc::new(AtomicU8::new(24)),
+            dop_active: Arc::new(AtomicBool::new(false)),
+            format_epoch: Arc::new(AtomicU64::new(0)),
+            format_ack: Arc::new(AtomicU64::new(0)),
+            clock_forced: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}

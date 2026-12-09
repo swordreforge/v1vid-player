@@ -6,9 +6,10 @@
 use std::thread;
 use std::time::Duration;
 
+use crossbeam_channel::Receiver;
 use rtrb::{Producer, PushError};
 
-use super::{CHANNELS, RING_SAMPLES, RING_SECONDS};
+use super::{CHANNELS, PlayerCommand, RING_SAMPLES, RING_SECONDS};
 
 pub(super) fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
     let frames = (outgoing.len() / 2).min(incoming.len() / 2);
@@ -60,7 +61,20 @@ pub(super) fn ring_limit(rate: u32) -> usize {
         .min(RING_SAMPLES)
 }
 
-pub(super) fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32], limit: usize) {
+/// Pushes `pcm` into the ring, waiting for the audio thread to make room.
+///
+/// Returns `false` when a control command is waiting, and leaves it queued for
+/// the decoder loop. Without that check a command could sit behind a full ring
+/// forever: the tail of a finished track is pushed here, and if the audio
+/// thread is not draining (paused stream, dead device) nothing else would ever
+/// look at the channel again. The tail loses whatever was not yet pushed, which
+/// is the right trade for a stop or a quit.
+pub(super) fn push_blocking(
+    producer: &mut Producer<f32>,
+    pcm: &[f32],
+    limit: usize,
+    rx: &Receiver<PlayerCommand>,
+) -> bool {
     for &sample in pcm {
         let mut sample = sample;
 
@@ -72,14 +86,22 @@ pub(super) fn push_blocking(producer: &mut Producer<f32>, pcm: &[f32], limit: us
                 }
             }
 
+            if !rx.is_empty() {
+                return false;
+            }
+
             thread::sleep(Duration::from_millis(2));
         }
     }
+
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossbeam_channel::unbounded;
+    use rtrb::RingBuffer;
 
     #[test]
     fn crossfade_mix_ramps_between_tracks() {
@@ -101,6 +123,36 @@ mod tests {
 
         assert_eq!(mixed.len(), 200);
         assert_eq!(&mixed[100..], &incoming[100..]);
+    }
+
+    #[test]
+    fn a_push_with_room_goes_straight_through() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
+        let (_tx, rx) = unbounded();
+
+        assert!(push_blocking(&mut producer, &[0.25, 0.5], 64, &rx));
+        assert_eq!(consumer.pop(), Ok(0.25));
+        assert_eq!(consumer.pop(), Ok(0.5));
+    }
+
+    #[test]
+    fn a_waiting_command_aborts_the_blocking_push_and_stays_queued() {
+        let (mut producer, _consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
+        let (tx, rx) = unbounded();
+
+        // Fill the soft limit so the next sample has to wait for the audio
+        // thread, which never drains here.
+        for _ in 0..64 {
+            producer.push(0.0).unwrap();
+        }
+
+        tx.send(PlayerCommand::Stop).unwrap();
+
+        assert!(
+            !push_blocking(&mut producer, &[1.0], 64, &rx),
+            "the loop has to get its turn"
+        );
+        assert!(!rx.is_empty(), "the command is still there to be handled");
     }
 
     #[test]
