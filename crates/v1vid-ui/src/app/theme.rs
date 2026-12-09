@@ -161,6 +161,23 @@ impl App {
         )
     }
 
+    /// Desktop wallpaper painted by the UI.
+    ///
+    /// Only set when a software DX12 adapter cannot composite the WorkerW
+    /// child with per-pixel alpha. Drawing the wallpaper here keeps the
+    /// "transparent" layer looking like the real desktop instead of black.
+    pub(super) fn wallpaper_layer(&self) -> Option<Element<'_, Message>> {
+        let handle = self.wallpaper_background.clone()?;
+
+        Some(
+            iced::widget::image(handle)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(iced::ContentFit::Cover)
+                .into(),
+        )
+    }
+
     pub(super) fn accent(&self) -> Color {
         self.palette().accent
     }

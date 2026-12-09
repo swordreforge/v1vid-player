@@ -260,9 +260,13 @@ The workspace has three crates:
   windows cannot use a flip-model DXGI swapchain). A `WH_MOUSE_LL` thread
   forwards hover and top-strip clicks; see @docs/windows-wallpaper.md. Windows
   transparency uses `vendor/iced_wgpu`, an MIT iced_wgpu 0.14.0 copy patched to
-  read `wgpu::BackendOptions::from_env_or_default()`; `run_ui` sets
-  `WGPU_DX12_PRESENTATION_SYSTEM=Visual` and `WGPU_BACKEND=dx12` so DX12 uses
-  DirectComposition instead of the opaque HWND swapchain.
+  read `wgpu::BackendOptions::from_env_or_default()`; `run_ui` enumerates the
+  DX12 adapters and sets `WGPU_DX12_PRESENTATION_SYSTEM=Visual` on a hardware
+  adapter (DirectComposition instead of the opaque HWND swapchain). A
+  software-only adapter (Basic Render Driver under VirtIO/RDP) cannot create a
+  composition swap chain, so it uses `Hwnd` and `App::wallpaper_layer` paints
+  the shell's `wallpaper.bmp` (or `TranscodedWallpaper` / `SPI_GETDESKWALLPAPER`)
+  behind the UI instead.
   `Message::ShellAction` is the only variant that converts to `ExWlShellCustomActionWithId`
   (the wallpaper input region). `View::Wallpaper` (tab 「壁纸」, wallpaper mode only) hides
   everything but the toolbar and makes the window transparent (`App::wallpaper_disguised()`).

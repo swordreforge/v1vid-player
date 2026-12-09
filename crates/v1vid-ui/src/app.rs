@@ -277,6 +277,19 @@ impl Default for App {
         #[cfg(not(any(target_os = "linux", windows)))]
         let window_mode = WindowMode::Window;
 
+        // A software DX12 adapter cannot create the composition swap chain
+        // that gives a WorkerW child per-pixel alpha, so the wallpaper is
+        // painted by the UI instead. Hardware adapters keep the live view.
+        #[cfg(windows)]
+        let wallpaper_background =
+            if window_mode == WindowMode::Wallpaper && crate::software_adapter() {
+                crate::wallpaper::background_image().map(ImageHandle::from_path)
+            } else {
+                None
+            };
+        #[cfg(not(windows))]
+        let wallpaper_background = None;
+
         Self {
             tracks: Vec::new(),
             selected: None,
@@ -348,6 +361,7 @@ impl Default for App {
             scan_running: false,
             daemon_online: false,
             window_mode,
+            wallpaper_background,
             #[cfg(windows)]
             wallpaper_host: None,
             #[cfg(windows)]
@@ -516,6 +530,9 @@ pub struct App {
     daemon_online: bool,
     /// Presentation of the main window; changing it restarts the UI.
     window_mode: WindowMode,
+    /// Wallpaper painted behind the UI when the adapter cannot composite the
+    /// WorkerW child with per-pixel alpha (Windows software adapters).
+    wallpaper_background: Option<ImageHandle>,
     /// Windows wallpaper host; `None` outside wallpaper mode or after a
     /// failed attach.
     #[cfg(windows)]

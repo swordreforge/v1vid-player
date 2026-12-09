@@ -18,6 +18,7 @@
 
 use std::ffi::c_void;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -35,13 +36,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
     GetMessageW, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HHOOK, HWND_BOTTOM, IsWindow, IsWindowVisible, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, PostMessageW, PostThreadMessageW, SMTO_NORMAL, SW_SHOW, SW_SHOWNORMAL,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW,
-    SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    PeekMessageW, PostMessageW, PostThreadMessageW, SMTO_NORMAL, SPI_GETDESKWALLPAPER, SW_SHOW,
+    SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SetLayeredWindowAttributes,
+    SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -76,6 +78,83 @@ fn log_line(message: &str) {
         let _ = writeln!(file, "{message}");
     }
     eprintln!("v1vid: {message}");
+}
+
+/// Desktop wallpaper as a cached PNG, for software adapters.
+///
+/// A child window has no per-pixel alpha of its own. Hardware adapters get it
+/// from a DirectComposition swap chain, but that path cannot run on the
+/// Microsoft Basic Render Driver, so the UI instead paints the wallpaper
+/// itself. `rs-shell` (the desktop shell used here) caches its current
+/// wallpaper in `wallpaper.bmp`; the Windows transcoded copy and the
+/// `SPI_GETDESKWALLPAPER` path are the fallbacks.
+pub(crate) fn background_image() -> Option<PathBuf> {
+    let source = wallpaper_source()?;
+    let target = v1vid_core::paths::cache_dir().join("wallpaper.png");
+    let source_time = std::fs::metadata(&source).ok()?.modified().ok();
+    let target_time = std::fs::metadata(&target)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok());
+
+    if target.is_file() && target_time >= source_time {
+        return Some(target);
+    }
+
+    let bytes = std::fs::read(&source).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    image
+        .save_with_format(&target, image::ImageFormat::Png)
+        .ok()?;
+    log_line(&format!(
+        "wallpaper background: {} -> {}",
+        source.display(),
+        target.display()
+    ));
+    Some(target)
+}
+
+fn wallpaper_source() -> Option<PathBuf> {
+    let shell_cache = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|directory| directory.join("rs-shell").join("wallpaper.bmp"));
+    if let Some(path) = shell_cache.filter(|path| path.is_file()) {
+        return Some(path);
+    }
+
+    let transcoded = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|directory| {
+            directory
+                .join("Microsoft")
+                .join("Windows")
+                .join("Themes")
+                .join("TranscodedWallpaper")
+        });
+    if let Some(path) = transcoded.filter(|path| path.is_file()) {
+        return Some(path);
+    }
+
+    desktop_wallpaper_path()
+}
+
+fn desktop_wallpaper_path() -> Option<PathBuf> {
+    let mut buffer = [0u16; 260];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+
+    let length = buffer.iter().position(|&unit| unit == 0)?;
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
+    path.is_file().then_some(path)
 }
 
 /// Keeps the wallpaper attached and the input hook alive. Drop detaches.

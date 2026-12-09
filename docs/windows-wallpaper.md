@@ -1,10 +1,10 @@
 # Windows wallpaper mode
 
-Status: **implemented, with a DirectComposition transparency spike; compile-
-and clippy-checked, not tested on Windows hardware**. Linux keeps the
-`wlr-layer-shell` surface; Windows parents the same iced window behind the
-desktop icons through Explorer's undocumented wallpaper layer. Expect this page
-to grow as real 24H2 machines are tested.
+Status: **implemented, with a DirectComposition path for hardware adapters and
+an opaque-child fallback that paints the wallpaper for software adapters**.
+Linux keeps the `wlr-layer-shell` surface; Windows parents the same iced window
+behind the desktop icons through Explorer's undocumented wallpaper layer.
+Expect this page to grow as real 24H2 machines are tested.
 
 ## Why there is no API
 
@@ -105,12 +105,36 @@ Fallbacks and limits:
 
 - An explicit `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` or `WGPU_BACKEND=vulkan`
   overrides the defaults and returns to the old opaque behaviour.
-- DirectComposition is unavailable on some virtual/RDP adapters; if the window
-  fails to start, set the override above. A future build should probe and fall
-  back automatically.
+- DirectComposition itself is available on virtual/RDP adapters, but
+  `CreateSwapChainForComposition` returns `DXGI_ERROR_INVALID_CALL` on a
+  software DX12 adapter (the Microsoft Basic Render Driver that hangs off
+  VirtIO/RDP). wgpu then panics in `Surface::configure`.
+- `run_ui` therefore enumerates the DX12 adapters before iced starts. If none
+  is hardware (`DeviceType::Cpu` only), it selects the HWND presentation path
+  instead of `Visual` and records the fallback for the UI.
 - The DComp path is not supported by RenderDoc (tooling only).
 - The wallpaper window is a child of `WorkerW`; DComp on a child HWND needs
   hardware testing. The ordinary window path is the one to check first.
+
+## Software-adapter fallback
+
+An opaque child window cannot show the parent `WorkerW`'s wallpaper through
+itself, and the composition swap chain that would make it per-pixel
+transparent is unavailable on the Basic Render Driver. In that case the UI
+paints the wallpaper itself, behind every page:
+
+1. `%LOCALAPPDATA%\rs-shell\wallpaper.bmp` — the current desktop shell caches
+   its wallpaper here;
+2. `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` — the Windows
+   wallpaper;
+3. the file returned by `SPI_GETDESKWALLPAPER`.
+
+The image is decoded once and written to `~/.cache/v1vid/wallpaper.png`; the
+cache is regenerated when the source is newer. The window stays a child of
+`WorkerW`, so icons, `Win+D` and normal windows behave the same. The result is
+visually identical to letting the desktop show through, but it is a static
+copy: a live Wallpaper Engine or animated wallpaper is not reflected. Hardware
+adapters keep the DirectComposition path and show the real live wallpaper.
 
 ## Input
 

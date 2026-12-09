@@ -9,4 +9,19 @@ mod shell;
 mod stage;
 mod wall;
 
-pub(crate) use shell::view;
+use iced::{Element, Length};
+
+use super::{App, Message};
+
+pub(crate) fn view(state: &App) -> Element<'_, Message> {
+    let page = shell::view(state);
+
+    if let Some(background) = state.wallpaper_layer() {
+        return iced::widget::stack([background, page])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+
+    page
+}
