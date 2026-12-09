@@ -1,14 +1,15 @@
 //! Band list rows and the selected band's editor (frequency, gain, Q, type,
 //! dynamic stage).
 
-use iced::widget::{button, column, row, text};
+use iced::widget::{button, column, container, row, slider, text};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::eq::{DynamicMode, EqBand, FilterKind};
 
-use super::super::super::EqMessage;
+use super::super::super::eq::{MAX_FREQ, MIN_FREQ};
+use super::super::super::{App, EqMessage, Message};
 use super::format::format_freq;
-use super::*;
+use super::{ISO_COLOR, WARNING_COLOR, choice, kind_label, note};
 use crate::typography;
 
 struct SliderStyle {

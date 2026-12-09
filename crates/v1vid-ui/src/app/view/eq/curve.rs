@@ -14,7 +14,10 @@ use v1vid_core::equal_loudness::{
 use super::super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
 use super::super::super::{EqMessage, Message};
 use super::format::{format_axis_freq, format_freq, grid_frequencies, spectrum_db_at};
-use super::*;
+use super::{
+    HANDLE_HIT_RADIUS, ISO_COLOR, LOUDNESS_COLOR, MAX_DB, MIN_DB, PLOT_BOTTOM, PLOT_LEFT,
+    PLOT_RIGHT, PLOT_TOP, SPECTRUM_COLOR, SPECTRUM_FLOOR_DB, SPECTRUM_TOP_INSET, WARNING_COLOR,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LoudnessCurve {

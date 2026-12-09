@@ -6,15 +6,13 @@
 //! own.
 
 use iced::widget::canvas;
-use iced::widget::{
-    button, column, container, pick_list, row, scrollable, slider, text, text_input,
-};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::eq::{FilterKind, MAX_BANDS};
 use v1vid_core::spectrum::SpectrumStatus;
 
-use super::super::eq::{IMPORT_PATH_INPUT, MAX_FREQ, MIN_FREQ, PRESET_NAME_INPUT};
+use super::super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
 use super::super::{App, EqMessage, Message};
 use crate::typography;
 
