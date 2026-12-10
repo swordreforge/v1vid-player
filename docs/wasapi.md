@@ -345,7 +345,7 @@ Two constraints remain:
    DoP outputs noise. The backend therefore shows a persistent note while DoP
    is active: "DoP 已启用：DAC 需支持 DoP，否则可能输出噪声".
 2. A rejected rate or format falls back to the FIR-to-PCM reader with a visible
-   note. This includes DSD256, because DoP 1.0 tops out at 352.8 kHz. CUE spans
+   note. This includes DSD256 and higher, because DoP 1.0 tops out at 352.8 kHz. CUE spans
    of DSD files also stay on PCM: the raw reader always starts at the first
    block and cannot honour a span.
 

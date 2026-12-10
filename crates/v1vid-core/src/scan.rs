@@ -829,4 +829,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&directory);
     }
+
+    #[test]
+    fn dsd512_and_dsd1024_files_are_indexed() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-scan-dsd-high-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        for rate in [22_579_200u32, 45_158_400] {
+            let path = directory.join(format!("album-{rate}.dsf"));
+            let mut header = vec![0u8; 92];
+            header[0..4].copy_from_slice(b"DSD ");
+            header[4..12].copy_from_slice(&28u64.to_le_bytes());
+            header[12..20].copy_from_slice(&112u64.to_le_bytes());
+            header[28..32].copy_from_slice(b"fmt ");
+            header[32..40].copy_from_slice(&52u64.to_le_bytes());
+            header[40..44].copy_from_slice(&1u32.to_le_bytes());
+            header[52..56].copy_from_slice(&2u32.to_le_bytes());
+            header[56..60].copy_from_slice(&rate.to_le_bytes());
+            header[60..64].copy_from_slice(&1u32.to_le_bytes());
+            // One second of DSD bits per channel.
+            header[64..72].copy_from_slice(&u64::from(rate).to_le_bytes());
+            header[72..76].copy_from_slice(&4u32.to_le_bytes());
+            header[80..84].copy_from_slice(b"data");
+            header[84..92].copy_from_slice(&20u64.to_le_bytes());
+            std::fs::write(&path, [header, vec![0u8; 8]].concat()).unwrap();
+
+            let track = read_track(&path).expect("DSD rate should be indexed");
+            assert_eq!(track.sample_rate, Some(rate));
+            assert_eq!(track.duration_ms, 1000);
+            assert_eq!(track.codec.as_deref(), Some("DSD"));
+        }
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

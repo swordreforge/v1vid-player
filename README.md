@@ -38,7 +38,7 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   Symphonia); WavPack via `oxideav-wavpack` (header-scanned block index, per-block
   decode, `.wvc` correction files ignored, DSD payloads rejected); Monkey's Audio
   via `oxideav-ape` (whole-file mmap + frame decode, bit-exact against the reference);
-  native DSF/DSD64/128/256 and DSDIFF (`.dff`, uncompressed) via a multi-stage FIR PCM
+  native DSF/DSD64/128/256/512/1024 and DSDIFF (`.dff`, uncompressed) via a multi-stage FIR PCM
   converter. WMA remains later work.
 - **CUE sheets**: a single-`FILE` sheet with two or more `INDEX 01` offsets turns the
   whole-file album into virtual tracks (one row per span, tags from the sheet). The
@@ -242,7 +242,7 @@ State and config:
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
   covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a track starts it;
   playback state also syncs the wall/queue selection.
-- DSF/DSD64/128/256 playback: DSF container parser → multistage FIR low-pass/decimation
+- DSF/DSD64/128/256/512/1024 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
 - DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
   `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. The
@@ -278,7 +278,8 @@ State and config:
   queues all 17 spans. The two multi-`FILE` sheets in this library are left alone.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
-  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; the card
+  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; DSD512/1024
+  depend on the DAC accepting the higher passthrough rate (705.6/1411.2 kHz). The card
   profile and default sink are restored when playback ends. Because software volume is
   bypassed in native mode, the UI shows a separate **DSD hardware volume** slider that
   controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works); position 0
@@ -527,8 +528,8 @@ State and config:
   switch, position 0 can only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
   accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
   back to PCM in `auto`.
-- DSD256 decoding is CPU-heavy; `v1vid-core` is built with `opt-level = 3` in the dev
-  profile so debug playback keeps up.
+- DSD256 decoding is CPU-heavy and DSD512/1024 scale with the decimation ratio; `v1vid-core`
+  is built with `opt-level = 3` in the dev profile so debug playback keeps up.
 - Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
   outputs, HDMI with software volume only) cannot change volume in that mode, and
   crossfade is skipped because mixing would alter the samples. A rate change flushes

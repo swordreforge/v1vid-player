@@ -3,7 +3,7 @@
 最后更新：2026-11-28
 
 - 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD256、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 当前 HEAD：`0943edd`（扫描后台化；实际以 `git log -1` 为准）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
@@ -112,7 +112,7 @@ crates/
 - AAC/M4A：Symphonia 做 MP4 demux，`fdk-aac-rs` 解码；支持 AAC-LC / HE-AAC / xHE-AAC/USAC（`mp4a.40.42`），seek 后重建解码器
 - AAC 输出采样率/声道以 FDK `stream_info` 为准；MP4 容器里的声道数偶有占位值（例如 32），不能直接使用
 - Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
-- DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256、单/双声道、LSB-first、block size
+- DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256/512/1024、单/双声道、LSB-first、block size
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
 - DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 或 `DST ` 声音块、可选 `ID3 ` 块
   - 数据是 MSB-first 且按字节逐声道交错，读取时逐字节 `reverse_bits` 后喂给同一套 FIR，所以输出与同样比特的 DSF 逐样点相同
@@ -398,7 +398,7 @@ cargo build
   - CUE：75 帧/秒换算、单/多 FILE 判定、INDEX 00 兜底、GBK 解码、偏移越界拒绝
   - 交叉淡化混合、队列前进/循环/跳转
   - 默认曲库为 `~/音乐`、同目录封面/通用图片回退、失效记录清理与根目录边界
-  - DSD 低通 DC 增益、DSD64/128/256 抽取、DSF raw bit-reverse/交错；DSDIFF 与同比特 DSF 的 PCM 逐样点相等、DST 容器与解码
+  - DSD 低通 DC 增益、DSD64/128/256/512/1024 抽取、DSF raw bit-reverse/交错；DSDIFF 与同比特 DSF 的 PCM 逐样点相等、DST 容器与解码
   - rubato 44.1k→48k、48k 直通
   - EQ biquad/参数解析/preamp/软限幅
   - 动态 EQ：soft-knee 曲线、cut/boost 增益量、44.1/96/192 kHz 一致性、频段选择性、立体声联动、attack/release 时间常数、boost headroom、极端输入有限性
@@ -661,3 +661,4 @@ cargo build
 | 2026-12-09 | Windows 壁纸模式：新增 `crates/v1vid-ui/src/wallpaper.rs`，向 Progman 发 `0x052C`，优先挂到 24H2 的 Progman 子 `WorkerW`、经典布局挂顶层 `WorkerW`、找不到时回退 `Progman + WS_EX_LAYERED`（24H2 的 Progman 无重定向位图且 flip-model DXGI 与 layered 不兼容，所以 WorkerW 优先）；窗口改 `WS_CHILD` + `WS_EX_NOACTIVATE/TOOLWINDOW`，按主显示器尺寸 `SetWindowPos`，首 tick 用 `window::raw_id` 取 HWND，失败则请求普通窗口；`WH_MOUSE_LL` 线程在桌面为前台时转发 hover、仅在 `safe_inset + 96px` 工具栏区转发并吞掉点击/滚轮，拖动期间持续转发；设置页在 Windows 重新显示「壁纸层」，新增 `docs/windows-wallpaper.md`；Linux/Windows clippy、UI 282 通过，真机未测 |
 | 2026-12-09 | Windows 透明窗口 spike：vendor `iced_wgpu` 0.14.0（MIT，`vendor/iced_wgpu`），在 `window/compositor.rs` 加 `backend_options: wgpu::BackendOptions::from_env_or_default()`，让 `WGPU_DX12_PRESENTATION_SYSTEM=Visual` 选中 wgpu 27 的 DirectComposition 路径；`run_ui` 在 Windows 默认设 `Visual` + `WGPU_BACKEND=dx12`（显式环境变量可覆盖回 `Hwnd`/Vulkan）；iced_wgpu 原本就会在 surface 支持时选 `PostMultiplied`，而主题背景 0.72 alpha 因此能透出窗口后面的实时壁纸，不再依赖截图；Windows 壁纸 builder 增加与 Linux 相同的 disguised 透明 style；`[patch.crates-io]` + vendor 的 recursion_limit；Linux/Windows clippy、core 232、UI 282 通过，DComp 真机未测 |
 | 2026-12-09 | Windows 壁纸层软件适配器回退：RDP/VirtIO 机器只枚举到 `Microsoft Basic Render Driver`（`DeviceType::Cpu`），`CreateSwapChainForComposition` 返回 `DXGI_ERROR_INVALID_CALL`，原 DComp 路径在 `Surface::configure` panic；`run_ui` 现在先枚举 DX12 适配器，只有软件适配器时改用 `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` 并置 `SOFTWARE_ADAPTER`；壁纸层因此是不透明子窗口，`App::wallpaper_background` 把 `%LOCALAPPDATA%\rs-shell\wallpaper.bmp`（回退 `TranscodedWallpaper` / `SPI_GETDESKWALLPAPER`）解码缓存为 `~/.cache/v1vid/wallpaper.png`，`view::view` 用 `stack` 画在页面后面，静态壁纸看起来与透出桌面一致；硬件适配器仍走 DComp 实时透出；本机验证日志 `dx12 adapters: [\"Microsoft Basic Render Driver\"] (software=true)`、`wgpu selected Bgra8Unorm with alpha mode Auto`，截图中桌面壁纸与图标均正常；`docs/windows-wallpaper.md` 增加软件适配器一节 |
+| 2026-12-10 | DSD512/1024：`decode/dsd.rs` 的 `MAX_DSD_RATE` 白名单改为 `DSD_RATES`（2.8224/5.6448/11.2896/22.5792/45.1584 MHz），DSF 与 DSDIFF 头解析都接受；FIR 抽取 ratio 128/256（`OUTPUT_RATE` 176.4 kHz）沿用现有两级滤波，DSF/DFF 曲目现在会正常入库，不再被扫描器静默丢弃；Windows 的 DoP 仍只到 DSD128（`DopReader` 对更高率报“不支持”并回退 FIR PCM），native DSD512/1024 取决于 DAC 是否接受 705.6/1411.2 kHz；新增 DSF 头、抽取和 `read_track` 索引测试（core 新增 3 个，当前 276）；README/wasapi 文档同步 |

@@ -14,7 +14,9 @@ parts are the audio backend and the device policy, not the UI toolkit.
 2. **`bitperfect` and DSD are required on every platform we ship.** They are
    part of the product, not Linux extras, so the audio backend must expose them
    as capabilities instead of hiding them behind `cfg(target_os = "linux")`.
-   Off Linux, DSD is delivered with DoP (see below).
+   Off Linux, DSD is delivered with DoP (see below). DoP 1.0 tops out at
+   DSD128, so DSD256/512/1024 use the FIR-to-PCM path on Windows unless the
+   backend later gains a native DSD endpoint.
 3. **Desktop lyrics are Linux/Wayland-only; wallpaper mode is not.** The
    lyrics overlay needs `wlr-layer-shell`. Wallpaper mode uses layer-shell on
    Linux and Explorer's `WorkerW` layer on Windows (see

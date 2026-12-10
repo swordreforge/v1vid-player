@@ -8,7 +8,11 @@ use crate::error::{Error, Result};
 
 const DATA_OFFSET: u64 = 92;
 const OUTPUT_RATE: u32 = 176_400;
-const MAX_DSD_RATE: u32 = 11_289_600;
+/// DSD rates the readers accept: 64, 128, 256, 512 and 1024 x 44.1 kHz.
+///
+/// The FIR path decimates all of them to 176.4 kHz PCM; native/DoP support is
+/// decided later by the backend and the DAC.
+const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
 /// Largest per-channel block a DSF header may declare.
 ///
 /// Real files use 4096 bytes (some 8192). The field is a `u32` straight from
@@ -71,7 +75,7 @@ impl DsfHeader {
             )));
         }
 
-        if !matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
+        if !DSD_RATES.contains(&sample_rate) {
             return Err(Error::Audio(format!(
                 "DSF: unsupported DSD rate {sample_rate}"
             )));
@@ -504,7 +508,7 @@ fn scan_chunks(file: &mut BufReader<File>, form_end: u64) -> Result<DffChunks> {
 }
 
 fn check_dsd_rate(sample_rate: u32) -> Result<()> {
-    if matches!(sample_rate, 2_822_400 | 5_644_800 | MAX_DSD_RATE) {
+    if DSD_RATES.contains(&sample_rate) {
         return Ok(());
     }
 
@@ -1191,7 +1195,13 @@ mod tests {
 
     #[test]
     fn decimates_dsd_to_176400() {
-        for (rate, ratio) in [(2_822_400u32, 16usize), (5_644_800, 32), (11_289_600, 64)] {
+        for (rate, ratio) in [
+            (2_822_400u32, 16usize),
+            (5_644_800, 32),
+            (11_289_600, 64),
+            (22_579_200, 128),
+            (45_158_400, 256),
+        ] {
             let mut filter = ChannelFilter::new(rate);
             let output = filter.process(&[0xAA; 4096], 4096 * 8);
             let expected = 4096 * 8 / ratio;
@@ -1201,6 +1211,46 @@ mod tests {
                 output.len()
             );
         }
+    }
+
+    #[test]
+    fn dsd512_and_dsd1024_rates_are_accepted() {
+        for rate in [22_579_200, 45_158_400] {
+            assert!(check_dsd_rate(rate).is_ok(), "DSDIFF {rate}");
+        }
+        // 48 kHz-family DSD is not part of the supported set.
+        assert!(check_dsd_rate(3_072_000).is_err());
+    }
+
+    #[test]
+    fn dsf_header_accepts_dsd512_and_dsd1024() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-dsf-rates-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        for rate in [22_579_200u32, 45_158_400] {
+            let path = directory.join(format!("test-{rate}.dsf"));
+            let mut header = vec![0u8; 92];
+            header[0..4].copy_from_slice(b"DSD ");
+            header[4..12].copy_from_slice(&28u64.to_le_bytes());
+            header[12..20].copy_from_slice(&112u64.to_le_bytes());
+            header[28..32].copy_from_slice(b"fmt ");
+            header[32..40].copy_from_slice(&52u64.to_le_bytes());
+            header[40..44].copy_from_slice(&1u32.to_le_bytes());
+            header[52..56].copy_from_slice(&2u32.to_le_bytes());
+            header[56..60].copy_from_slice(&rate.to_le_bytes());
+            header[60..64].copy_from_slice(&1u32.to_le_bytes());
+            header[64..72].copy_from_slice(&32u64.to_le_bytes());
+            header[72..76].copy_from_slice(&4u32.to_le_bytes());
+            header[80..84].copy_from_slice(b"data");
+            header[84..92].copy_from_slice(&20u64.to_le_bytes());
+            std::fs::write(&path, [header, vec![0u8; 8]].concat()).unwrap();
+
+            let header = DsfHeader::read(&path).unwrap();
+            assert_eq!(header.sample_rate, rate);
+        }
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
