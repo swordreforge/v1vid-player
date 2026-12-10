@@ -138,6 +138,41 @@ impl App {
             self.px(typography::CAPTION),
             muted,
         ));
+        rows.push(label_row(
+            "封面严格模式",
+            "没有内嵌封面时，不从目录里借 cover.jpg / folder.jpg，直接不显示封面",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "开启",
+                    self.strict_covers,
+                    Message::SetStrictCovers(true),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "关闭",
+                    !self.strict_covers,
+                    Message::SetStrictCovers(false),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "默认开启。关闭后，缺少内嵌封面的曲目会退回到同目录图片；切换会重新扫描一次曲库。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
 
         rows.push(scope("顶栏", accent, self.px(typography::TITLE)));
         rows.push(label_row(

@@ -280,6 +280,12 @@ The workspace has three crates:
   applied with iced's `default_font` when the window is created, so the settings page
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active
   view is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
+- **Covers**: `config.json.strict_covers` (default true) keeps a track with no
+  embedded picture at `cover_path = None` instead of borrowing
+  `cover`/`folder`/`front`/`album`/`artwork` from its directory. The policy is read
+  when a row is indexed, not when it is drawn, so the settings-page toggle
+  (`library.covers`) rescans; the ad-hoc `player.play` path also reads it.
+  `scan::ScanOptions` carries the flag through `scan_roots`/`read_track`.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
   `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); on Windows the same
   files live under `%APPDATA%\v1vid` and caches under `%LOCALAPPDATA%\v1vid`.

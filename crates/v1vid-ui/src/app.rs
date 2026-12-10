@@ -375,6 +375,7 @@ impl Default for App {
             lyrics_browse_at: None,
             lyric_hover: None,
             meting_url: String::new(),
+            strict_covers: true,
             music_roots: Vec::new(),
             root_draft: String::new(),
             wall_thumbs: HashMap::new(),
@@ -552,6 +553,9 @@ pub struct App {
     /// Meting endpoint being edited on the settings page. Applied on submit, so
     /// a half-typed URL is never saved and then used by a background lookup.
     meting_url: String,
+    /// When set, a track without an embedded picture borrows no sidecar cover.
+    /// The daemon owns the value; this is the last read-back.
+    strict_covers: bool,
     /// Scan roots shown on the settings page; loaded on entry from the daemon.
     music_roots: Vec<String>,
     /// Path being typed into the "add root" field.

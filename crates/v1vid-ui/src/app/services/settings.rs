@@ -195,6 +195,32 @@ impl App {
         }
     }
 
+    /// Loads the strict cover policy when the settings page is shown.
+    pub(crate) fn load_strict_covers(&mut self) {
+        if let Ok(strict) = api::library_covers() {
+            self.strict_covers = strict;
+        }
+    }
+
+    /// Persists the strict cover policy. `cover_path` is written at index
+    /// time, so the daemon rescans and existing rows stop showing a borrowed
+    /// cover. The status line only promises a rescan when the value changed.
+    pub(crate) fn set_strict_covers(&mut self, enabled: bool) {
+        let changed = self.strict_covers != enabled;
+        match api::library_covers_set(enabled) {
+            Ok(strict) => {
+                self.strict_covers = strict;
+                let label = if strict { "开" } else { "关" };
+                self.status = if changed {
+                    format!("封面严格模式：{label}，正在重新扫描曲库")
+                } else {
+                    format!("封面严格模式：{label}")
+                };
+            }
+            Err(error) => self.note_error("封面严格模式保存失败", error),
+        }
+    }
+
     /// Stops scanning a root. Indexed tracks stay in the library.
     pub(crate) fn remove_root(&mut self, path: &str) {
         match api::library_roots_remove(path) {

@@ -339,6 +339,27 @@ pub fn library_roots_remove(path: &str) -> Result<Vec<String>> {
     get("library.roots.remove", json!({ "path": path }))
 }
 
+/// Whether a file without an embedded picture may borrow a cover image from
+/// its directory. `true` is the strict default: no cover is shown.
+pub fn library_covers() -> Result<bool> {
+    let value: Value = get("library.covers", json!({}))?;
+    Ok(strict_covers_from(&value, true))
+}
+
+/// Changes the strict cover policy. The daemon rescans so existing rows lose
+/// the borrowed covers they were indexed with.
+pub fn library_covers_set(strict: bool) -> Result<bool> {
+    let value: Value = get("library.covers", json!({ "strict": strict }))?;
+    Ok(strict_covers_from(&value, strict))
+}
+
+fn strict_covers_from(value: &Value, fallback: bool) -> bool {
+    value
+        .get("strict")
+        .and_then(Value::as_bool)
+        .unwrap_or(fallback)
+}
+
 pub fn library_analyze(force: bool) -> Result<()> {
     send("library.analyze", json!({ "force": force }))
 }

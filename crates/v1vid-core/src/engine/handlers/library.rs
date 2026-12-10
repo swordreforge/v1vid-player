@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::bool_param;
 use crate::error::{Error, Result};
+use crate::scan::ScanOptions;
 
 use crate::engine::Engine;
 
@@ -21,6 +22,7 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
     ("library.roots", Engine::library_roots),
     ("library.roots.add", Engine::library_roots_add),
     ("library.roots.remove", Engine::library_roots_remove),
+    ("library.covers", Engine::library_covers),
 ];
 
 impl Engine {
@@ -43,9 +45,11 @@ impl Engine {
     }
 
     fn library_scan(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(
-            self.scan_job.start(self.db.clone(), self.music_roots()),
-        )?)
+        Ok(serde_json::to_value(self.scan_job.start(
+            self.db.clone(),
+            self.music_roots(),
+            self.scan_options(),
+        ))?)
     }
 
     fn library_scan_status(&self, _params: Value) -> Result<Value> {
@@ -92,8 +96,43 @@ impl Engine {
 
         // Adding a root is pointless without indexing it, so the scan starts
         // here instead of waiting for the next manual scan.
-        self.scan_job.start(self.db.clone(), roots.clone());
+        self.scan_job
+            .start(self.db.clone(), roots.clone(), self.scan_options());
         Ok(serde_json::to_value(roots)?)
+    }
+
+    /// Reads or changes the strict cover policy. Setting it starts a scan:
+    /// `cover_path` is written at index time, so existing rows keep a sidecar
+    /// cover until they are read again.
+    fn library_covers(&self, params: Value) -> Result<Value> {
+        let Some(strict) = bool_param(&params, "strict") else {
+            return Ok(json!({ "strict": self.scan_options().strict_covers }));
+        };
+
+        let (roots, changed) = {
+            let mut config = self
+                .config
+                .lock()
+                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            let changed = config.strict_covers != strict;
+            if changed {
+                config.strict_covers = strict;
+                config.save()?;
+            }
+            (config.music_roots.clone(), changed)
+        };
+
+        if changed && !roots.is_empty() {
+            self.scan_job.start(
+                self.db.clone(),
+                roots,
+                ScanOptions {
+                    strict_covers: strict,
+                },
+            );
+        }
+
+        Ok(json!({ "strict": strict }))
     }
 
     fn library_roots_remove(&self, params: Value) -> Result<Value> {
@@ -125,6 +164,18 @@ impl Engine {
             .lock()
             .map(|config| config.music_roots.clone())
             .unwrap_or_default()
+    }
+
+    /// The scan options in force. A poisoned lock keeps the honest default
+    /// (strict covers) instead of silently guessing.
+    pub(crate) fn scan_options(&self) -> ScanOptions {
+        ScanOptions {
+            strict_covers: self
+                .config
+                .lock()
+                .map(|config| config.strict_covers)
+                .unwrap_or(true),
+        }
     }
 }
 

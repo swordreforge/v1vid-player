@@ -911,7 +911,7 @@ mod tests {
         let path = dir.join("tone.wav");
         let frames = write_tone(&path, seconds);
         (
-            scan::read_track(&path).expect("read the generated wav"),
+            scan::read_track(&path, Default::default()).expect("read the generated wav"),
             frames,
         )
     }

@@ -258,6 +258,7 @@ pub enum Message {
     RootDraftChanged(String),
     RootAdd,
     RootRemove(String),
+    SetStrictCovers(bool),
     LyricSeek(usize),
     LyricHover(Option<usize>),
     OpenAlbum(String),

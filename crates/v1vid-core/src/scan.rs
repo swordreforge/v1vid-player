@@ -45,6 +45,25 @@ impl std::fmt::Display for ScanReport {
     }
 }
 
+/// Options that change what a scan writes, without changing how it walks.
+///
+/// `strict_covers` is on by default: a file with no embedded picture keeps
+/// `cover_path = None` instead of borrowing a neighbouring `cover.jpg` /
+/// `folder.jpg`. The sidecar fallback is convenient but guesses, and a wrong
+/// cover shown confidently is worse than no cover at all.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanOptions {
+    pub strict_covers: bool,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            strict_covers: true,
+        }
+    }
+}
+
 pub fn is_audio(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -108,7 +127,12 @@ impl ScanJob {
 
     /// Starts a scan of `roots` and returns straight away with the status; the
     /// scan itself runs on a worker thread.
-    pub fn start(self: &Arc<Self>, db: Arc<Db>, roots: Vec<PathBuf>) -> ScanStatus {
+    pub fn start(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        roots: Vec<PathBuf>,
+        options: ScanOptions,
+    ) -> ScanStatus {
         if self
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -127,7 +151,9 @@ impl ScanJob {
         let spawned = std::thread::Builder::new()
             .name("v1vid-scan".into())
             .spawn(move || {
-                let result = scan_roots(&roots, &db, &mut |report| job.record_progress(report));
+                let result = scan_roots(&roots, &db, options, &mut |report| {
+                    job.record_progress(report)
+                });
                 job.finish(result);
                 job.running.store(false, Ordering::Release);
             });
@@ -186,6 +212,7 @@ fn is_cue(path: &Path) -> bool {
 pub fn scan_roots(
     roots: &[PathBuf],
     db: &Db,
+    options: ScanOptions,
     progress: &mut dyn FnMut(&ScanReport),
 ) -> Result<ScanReport> {
     let mut report = ScanReport::default();
@@ -224,7 +251,7 @@ pub fn scan_roots(
     for (_, _, cues) in &trees {
         for cue in cues {
             report.scanned += 1;
-            if let Some((media, tracks)) = cue_spans(cue)?
+            if let Some((media, tracks)) = cue_spans(cue, options)?
                 && covered.insert(identity(&media))
             {
                 spans.extend(tracks);
@@ -243,7 +270,7 @@ pub fn scan_roots(
 
             report.scanned += 1;
 
-            match read_track(path) {
+            match read_track(path, options) {
                 Some(track) => batch.push(track),
                 None => report.errors += 1,
             }
@@ -279,7 +306,7 @@ pub fn scan_roots(
 /// not describe spans of one file (multi-file "tracks+.cue" rips, single-track
 /// sheets, unreadable media, offsets past the end). The media file itself is
 /// then indexed normally by the caller.
-fn cue_spans(path: &Path) -> Result<Option<(PathBuf, Vec<Track>)>> {
+fn cue_spans(path: &Path, options: ScanOptions) -> Result<Option<(PathBuf, Vec<Track>)>> {
     let Some(sheet) = crate::cue::load(path)? else {
         return Ok(None);
     };
@@ -297,7 +324,7 @@ fn cue_spans(path: &Path) -> Result<Option<(PathBuf, Vec<Track>)>> {
         return Ok(None);
     }
 
-    let Some(base) = read_track(&media) else {
+    let Some(base) = read_track(&media, options) else {
         return Ok(None);
     };
     if base.duration_ms == 0 {
@@ -418,13 +445,13 @@ fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u6
     Ok(removed)
 }
 
-pub fn read_track(path: &Path) -> Option<Track> {
+pub fn read_track(path: &Path, options: ScanOptions) -> Option<Track> {
     if path
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
     {
-        return read_dsf_track(path);
+        return read_dsf_track(path, options);
     }
 
     if path
@@ -432,7 +459,7 @@ pub fn read_track(path: &Path) -> Option<Track> {
         .and_then(|value| value.to_str())
         .is_some_and(|value| value.eq_ignore_ascii_case("dff"))
     {
-        return read_dff_track(path);
+        return read_dff_track(path, options);
     }
 
     let metadata = std::fs::metadata(path).ok()?;
@@ -501,7 +528,7 @@ pub fn read_track(path: &Path) -> Option<Track> {
         .or_else(|| id3_tag.as_ref().and_then(|tag| tag.year()));
     let cover_path = tag
         .and_then(|tag| embedded_cover(tag, path))
-        .or_else(|| sidecar_cover(path));
+        .or_else(|| sidecar_cover_if(path, options));
     let replaygain_track_gain = tag
         .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackGain))
         .and_then(parse_gain_db);
@@ -555,6 +582,15 @@ pub fn read_track(path: &Path) -> Option<Track> {
     })
 }
 
+/// Sidecar lookup, unless the strict cover policy forbids guessing.
+fn sidecar_cover_if(path: &Path, options: ScanOptions) -> Option<String> {
+    if options.strict_covers {
+        None
+    } else {
+        sidecar_cover(path)
+    }
+}
+
 fn read_tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
     if let Ok(tagged) = lofty::read_from_path(path) {
         return Some(tagged);
@@ -576,7 +612,7 @@ fn read_raw_id3(path: &Path) -> Option<id3::Tag> {
     id3::Tag::read_from_path(path).ok()
 }
 
-fn read_dsf_track(path: &Path) -> Option<Track> {
+fn read_dsf_track(path: &Path, options: ScanOptions) -> Option<Track> {
     let header = dsd::DsfHeader::read(path).ok()?;
     let tag = read_dsf_tag(path, header.metadata_offset);
     dsd_track(
@@ -585,10 +621,11 @@ fn read_dsf_track(path: &Path) -> Option<Track> {
         header.sample_rate,
         header.duration_ms(),
         tag,
+        options,
     )
 }
 
-fn read_dff_track(path: &Path) -> Option<Track> {
+fn read_dff_track(path: &Path, options: ScanOptions) -> Option<Track> {
     let header = dsd::DffHeader::read(path).ok()?;
     let tag = header
         .id3_offset
@@ -599,6 +636,7 @@ fn read_dff_track(path: &Path) -> Option<Track> {
         header.sample_rate,
         header.duration_ms(),
         tag,
+        options,
     )
 }
 
@@ -610,6 +648,7 @@ fn dsd_track(
     sample_rate: u32,
     duration_ms: u64,
     tag: Option<id3::Tag>,
+    options: ScanOptions,
 ) -> Option<Track> {
     let metadata = std::fs::metadata(path).ok()?;
 
@@ -647,7 +686,7 @@ fn dsd_track(
     let cover_path = tag
         .as_ref()
         .and_then(|tag| dsf_cover(tag, path))
-        .or_else(|| sidecar_cover(path));
+        .or_else(|| sidecar_cover_if(path, options));
     let replaygain_track_gain = tag
         .as_ref()
         .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_TRACK_GAIN"));
@@ -747,7 +786,7 @@ mod tests {
         let db = Arc::new(Db::open(&directory.join("library.db")).unwrap());
 
         let job = ScanJob::new();
-        job.start(db.clone(), Vec::new());
+        job.start(db.clone(), Vec::new(), ScanOptions::default());
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while job.status().running && std::time::Instant::now() < deadline {
@@ -856,11 +895,65 @@ mod tests {
             header[84..92].copy_from_slice(&20u64.to_le_bytes());
             std::fs::write(&path, [header, vec![0u8; 8]].concat()).unwrap();
 
-            let track = read_track(&path).expect("DSD rate should be indexed");
+            let track =
+                read_track(&path, ScanOptions::default()).expect("DSD rate should be indexed");
             assert_eq!(track.sample_rate, Some(rate));
             assert_eq!(track.duration_ms, 1000);
             assert_eq!(track.codec.as_deref(), Some("DSD"));
         }
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A directory cover is a guess: the strict default must leave the track
+    /// without one, and only the opt-out may borrow it.
+    #[test]
+    fn strict_covers_ignore_a_sidecar_image() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-scan-covers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let path = directory.join("track.dsf");
+        let mut header = vec![0u8; 92];
+        header[0..4].copy_from_slice(b"DSD ");
+        header[4..12].copy_from_slice(&28u64.to_le_bytes());
+        header[12..20].copy_from_slice(&112u64.to_le_bytes());
+        header[28..32].copy_from_slice(b"fmt ");
+        header[32..40].copy_from_slice(&52u64.to_le_bytes());
+        header[40..44].copy_from_slice(&1u32.to_le_bytes());
+        header[52..56].copy_from_slice(&2u32.to_le_bytes());
+        header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
+        header[60..64].copy_from_slice(&1u32.to_le_bytes());
+        header[64..72].copy_from_slice(&2_822_400u64.to_le_bytes());
+        header[72..76].copy_from_slice(&4u32.to_le_bytes());
+        header[80..84].copy_from_slice(b"data");
+        header[84..92].copy_from_slice(&20u64.to_le_bytes());
+        std::fs::write(&path, [header, vec![0u8; 8]].concat()).unwrap();
+        std::fs::write(directory.join("cover.jpg"), b"image").unwrap();
+
+        let strict = read_track(
+            &path,
+            ScanOptions {
+                strict_covers: true,
+            },
+        )
+        .unwrap();
+        assert!(strict.cover_path.is_none());
+
+        let relaxed = read_track(
+            &path,
+            ScanOptions {
+                strict_covers: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            relaxed
+                .cover_path
+                .as_deref()
+                .is_some_and(|cover| cover.ends_with("cover.jpg"))
+        );
 
         let _ = std::fs::remove_dir_all(&directory);
     }

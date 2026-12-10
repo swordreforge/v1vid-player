@@ -49,6 +49,19 @@ pub struct Config {
     /// means the fallback is off.
     #[serde(default)]
     pub meting_url: String,
+    /// Whether a file without an embedded picture may borrow a sidecar image
+    /// (`cover.jpg`, `folder.jpg`, ...) from its directory.
+    ///
+    /// On by default: the fallback guesses, and showing an unrelated cover as
+    /// if it were the track's own is worse than showing none. Turning it off
+    /// only affects the next scan; existing rows keep what they were indexed
+    /// with until then.
+    #[serde(default = "default_true")]
+    pub strict_covers: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_replaygain_target() -> f32 {
@@ -91,6 +104,7 @@ impl Default for Config {
             lyrics_layer: LyricsLayer::Overlay,
             output_preferred: None,
             meting_url: String::new(),
+            strict_covers: true,
         }
     }
 }
@@ -140,6 +154,16 @@ mod tests {
         let saved: Config =
             serde_json::from_str(r#"{"volume":0.5,"hardware_volume":0.42}"#).unwrap();
         assert_eq!(saved.hardware_volume, Some(0.42));
+    }
+
+    #[test]
+    fn old_config_without_cover_policy_loads_strict() {
+        let config: Config = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
+        assert!(config.strict_covers);
+
+        let relaxed: Config =
+            serde_json::from_str(r#"{"volume": 0.5, "strict_covers": false}"#).unwrap();
+        assert!(!relaxed.strict_covers);
     }
 
     #[test]

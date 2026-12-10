@@ -468,7 +468,7 @@ impl Engine {
             return Ok(track);
         }
 
-        let track = scan::read_track(Path::new(path))
+        let track = scan::read_track(Path::new(path), self.scan_options())
             .ok_or_else(|| Error::Other(format!("cannot read track: {path}")))?;
         let id = self.db.upsert_track(&track)?;
         self.db
@@ -495,7 +495,7 @@ impl Engine {
             let track = match self.db.get_track_by_path(path)? {
                 Some(track) => track,
                 None => {
-                    let Some(track) = scan::read_track(Path::new(path)) else {
+                    let Some(track) = scan::read_track(Path::new(path), self.scan_options()) else {
                         continue;
                     };
                     let id = self.db.upsert_track(&track)?;

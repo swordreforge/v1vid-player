@@ -136,6 +136,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 // even if `ctl` changed them while the page was closed.
                 state.load_meting_url();
                 state.load_roots();
+                state.load_strict_covers();
                 state.ensure_fonts()
             } else {
                 Task::none()
@@ -294,6 +295,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::RootDraftChanged(path) => state.root_draft = path,
         Message::RootAdd => state.add_root(),
         Message::RootRemove(path) => state.remove_root(&path),
+        Message::SetStrictCovers(enabled) => state.set_strict_covers(enabled),
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),
