@@ -297,7 +297,7 @@ State and config:
   labelled 硬件音量 and drives the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also
   works) and is restored from `config.json` when the mixer is opened again; position 0
   turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
-- Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
+- Symphonia/Opus decode → stereo f32 → polyphase resampler (only when the output rate
   differs) → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).
 - 16-band parametric EQ on the PCM path: RBJ biquads (peaking, low/high shelf,
@@ -508,7 +508,9 @@ State and config:
   FTS5 or pinyin matching yet.
 - The wall cannot be sorted by artist/date (only largest album first) and there is no
   list view; the album page is the only per-album view.
-- PCM resampling uses rubato; the DSD→PCM path still uses its final linear
+- PCM resampling uses an own rational polyphase FIR (one SIMD dot product per output
+  frame, exact phase table); it replaced rubato, which cost 27% of a core on every track
+  at every rate and now measures 0.2%. The DSD→PCM path still uses its final linear
   176.4→48 kHz stage.
 - MPRIS, media keys, tray menu refresh polish.
 - Crossfeed is a simplified delay/low-pass design, not a full bs2b implementation;
@@ -550,12 +552,13 @@ State and config:
   application (the toolbar still shows levels). The next v1vid start repairs it from the
   journal; otherwise `pactl set-card-profile <card> output:analog-stereo` or a re-plug
   restores the normal profile.
-- DSD decoding is cheap now: the wide decimation stage is a byte-wise popcount and the
-  remaining FIRs run at 705.6/352.8 kHz through an AVX2+FMA/NEON dot product (scalar on
-  other targets). DSD512 measured 1% of a core per channel (it was 47%). The largest
-  remaining cost is the 48 kHz resampler at ~20% of a core for a 44.1 kHz source;
-  `follow`/`bitperfect` avoid it entirely. `v1vid-core` is still built with `opt-level = 3`
-  in the dev profile so debug playback keeps up.
+- DSD decoding is cheap now: the wide decimation stage is a 4th-order integer CIC and the
+  remaining FIRs run at 352.8 kHz through an AVX2+FMA/NEON dot product (scalar on other
+  targets). Measured 6% of a core per channel for DSD512 (it was 47%), and the 44.1 kHz
+  resampler is 0.2% (it was rubato at 27%). End to end a DSD512 PCM track costs ~27% of a
+  core where it used to saturate one, and a 44.1 kHz FLAC 4% where it was 24%.
+  `v1vid-core` is still built with `opt-level = 3` in the dev profile so debug playback
+  keeps up.
 - Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
   outputs, HDMI with software volume only) cannot change volume in that mode, and
   crossfade is skipped because mixing would alter the samples. A rate change flushes

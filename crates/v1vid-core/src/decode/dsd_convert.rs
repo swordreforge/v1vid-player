@@ -21,17 +21,11 @@
 
 use std::path::Path;
 
-use super::dsd::{DsdLayout, DsdRawSource, Stage, design_lowpass, open_raw, read_layout};
+use super::dsd::{ChannelFilter, DsdLayout, DsdRawSource, open_raw, read_layout};
 use crate::error::{Error, Result};
 
 /// Rate the bridge decodes to; matches the FIR reader's output rate.
 const BRIDGE_RATE: u32 = 176_400;
-/// Where the bridge's final lowpass stops.
-///
-/// Flat to 20 kHz and steep from there: the modulator's noise shaping starts
-/// above this, so droop here would land in the audible band, while DSD's
-/// ultrasonic rise must not reach the modulator at all.
-const BRIDGE_CUTOFF: f32 = 24_000.0;
 /// The only conversion target for now (the mainstream ceiling).
 pub const TARGET_MULTIPLE: u32 = 256;
 /// DSD rates are multiples of 44.1 kHz, which is the unit the ceiling uses.
@@ -80,7 +74,9 @@ pub fn open_converted(
 /// 1-bit → 1-bit rate conversion with a PCM bridge.
 pub struct Converter {
     channels: usize,
-    bridge: Vec<Bridge>,
+    /// The same CIC + narrow-FIR cascade the PCM reader uses, so the bridge
+    /// costs what a plain DSD decode costs instead of a bit-at-a-time loop.
+    filter: Vec<ChannelFilter>,
     modulator: Modulator,
 }
 
@@ -99,18 +95,10 @@ impl Converter {
             )));
         }
 
-        let factors = cascade_factors(source_rate);
-        let bridge_reached = source_rate / factors.iter().product::<usize>() as u32;
-        if bridge_reached != BRIDGE_RATE {
-            return Err(Error::Audio(format!(
-                "DSD conversion {source_rate} does not reach {BRIDGE_RATE}"
-            )));
-        }
-
         Ok(Self {
             channels,
-            bridge: (0..channels)
-                .map(|_| Bridge::new(source_rate, &factors))
+            filter: (0..channels)
+                .map(|_| ChannelFilter::new(source_rate))
                 .collect(),
             modulator: Modulator::new(channels, per_input as usize),
         })
@@ -132,9 +120,13 @@ impl Converter {
             let mut bytes = Vec::with_capacity(per_channel_bytes);
             for index in 0..groups {
                 let start = index * group + channel * 4;
-                bytes.extend_from_slice(&block[start..start + 4]);
+                for &byte in &block[start..start + 4] {
+                    // The bridge decodes least-significant-bit first; the
+                    // stream is MSB-first in time.
+                    bytes.push(byte.reverse_bits());
+                }
             }
-            decoded.push(self.bridge[channel].push(&bytes, bits));
+            decoded.push(self.filter[channel].process(&bytes, bits));
         }
 
         let frames = decoded.first().map(Vec::len).unwrap_or(0);
@@ -149,8 +141,8 @@ impl Converter {
     }
 
     pub fn reset(&mut self) {
-        for bridge in &mut self.bridge {
-            bridge.reset();
+        for filter in &mut self.filter {
+            filter.reset();
         }
         self.modulator.reset();
     }
@@ -190,104 +182,6 @@ impl DsdRawSource for ConvertedSource {
         self.pending.clear();
         self.eof = false;
         self.inner.seek(position_ms)
-    }
-}
-
-/// Decimation factors from `source_rate` down to [`BRIDGE_RATE`].
-///
-/// The first stage divides by eight to leave the multi-megahertz region as
-/// cheaply as possible, then every stage halves. Keeping the last two stages at
-/// 705.6/352.8 kHz matters: that is where a 24 kHz lowpass can be flat to
-/// 20 kHz *and* steep, and one wide stage at the source rate cannot be both.
-fn cascade_factors(source_rate: u32) -> Vec<usize> {
-    let mut factors = Vec::new();
-    let mut rate = source_rate;
-
-    // Leave the multi-megahertz region in one step: a stage costs its *output*
-    // rate times its tap count, so one wide divisor is much cheaper than 8 then
-    // 4, and it also keeps the final stage at 352.8 kHz where a 24 kHz lowpass
-    // can actually be steep.
-    for factor in [32usize, 16, 8, 4, 2] {
-        while rate >= BRIDGE_RATE * factor as u32 {
-            factors.push(factor);
-            rate /= factor as u32;
-        }
-    }
-
-    factors
-}
-
-struct Bridge {
-    stages: Vec<Stage>,
-}
-
-impl Bridge {
-    fn new(source_rate: u32, factors: &[usize]) -> Self {
-        let mut rate = source_rate;
-        let mut stages = Vec::with_capacity(factors.len());
-
-        for (index, factor) in factors.iter().enumerate() {
-            let next = rate / *factor as u32;
-            let last = index + 1 == factors.len();
-            let cutoff = if last {
-                BRIDGE_CUTOFF
-            } else {
-                // Everything below this stage's own Nyquist, so the audio band
-                // stays untouched all the way down.
-                0.45 * next as f32 / 2.0
-            };
-            let taps = match (index, last) {
-                (0, _) => 127,
-                (_, true) => 255,
-                // A ÷2 stage only has to suppress its own fold-back, and the
-                // preceding stage already band-limited the stream.
-                _ => 63,
-            };
-
-            stages.push(Stage::new(
-                design_lowpass(cutoff, rate as f32, taps),
-                *factor,
-            ));
-            rate = next;
-        }
-
-        Self { stages }
-    }
-
-    /// Decodes one channel's bytes (MSB-first, `bits` of them) to PCM.
-    fn push(&mut self, bytes: &[u8], bits: usize) -> Vec<f32> {
-        let mut output = Vec::with_capacity(bits / 8);
-        let limit = bits.min(bytes.len() * 8);
-
-        for bit in 0..limit {
-            // MSB-first in time: the first clock is the top bit of byte 0.
-            let byte = bytes[bit / 8];
-            let value = if (byte >> (7 - bit % 8)) & 1 == 1 {
-                1.0
-            } else {
-                -1.0
-            };
-
-            let mut current = Some(value);
-            for stage in &mut self.stages {
-                let Some(input) = current.take() else {
-                    break;
-                };
-                current = stage.push(input);
-            }
-
-            if let Some(value) = current {
-                output.push(value);
-            }
-        }
-
-        output
-    }
-
-    fn reset(&mut self) {
-        for stage in &mut self.stages {
-            stage.reset();
-        }
     }
 }
 
@@ -358,7 +252,10 @@ impl Quantizer {
     /// signal transfer is unity, so a tone comes out at the level it went in.
     fn step(&mut self, input: f32) -> bool {
         self.integrator1 += input - self.previous;
-        self.integrator2 += self.integrator1 - self.previous;
+        // The half gain on the second integrator is what keeps the pair
+        // stable: with unity on both, the loop filter's poles sit on the unit
+        // circle and the modulator rings at fs/6 with the input.
+        self.integrator2 += 0.5 * self.integrator1 - self.previous;
 
         let output = if self.integrator2 >= 0.0 { 1.0 } else { -1.0 };
         self.previous = output;
@@ -415,9 +312,10 @@ mod tests {
     }
 
     fn decode(bits: &[u8]) -> Vec<f32> {
-        let factors = cascade_factors(DSD256);
-        let mut bridge = Bridge::new(DSD256, &factors);
-        bridge.push(bits, bits.len() * 8)
+        // The measurement decodes through the same cascade the converter uses.
+        let mut filter = ChannelFilter::new(DSD256);
+        let reversed: Vec<u8> = bits.iter().map(|byte| byte.reverse_bits()).collect();
+        filter.process(&reversed, bits.len() * 8)
     }
 
     /// Frequency exactly on an FFT bin, so the measurement has no leakage.
@@ -578,15 +476,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cascade_reaches_the_bridge_rate_for_every_dsd_rate() {
+    fn every_dsd_rate_can_be_laid_out() {
         for source in [2_822_400u32, 5_644_800, 11_289_600, 22_579_200, 45_158_400] {
-            let factors = cascade_factors(source);
             assert_eq!(
-                source / factors.iter().product::<usize>() as u32,
-                BRIDGE_RATE,
-                "cascade {factors:?} for {source} Hz"
+                Converter::new(2, source, 1_411_200).unwrap().channels,
+                2,
+                "{source} Hz"
             );
-            assert_eq!(Converter::new(2, source, 1_411_200).unwrap().channels, 2);
         }
     }
 }

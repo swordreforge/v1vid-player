@@ -33,6 +33,7 @@ pub mod player;
 pub mod replaygain;
 pub mod resample;
 pub mod scan;
+mod simd;
 pub mod sink;
 pub mod spectrum;
 pub mod supervisor;

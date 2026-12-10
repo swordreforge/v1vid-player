@@ -81,13 +81,15 @@ The workspace has three crates:
   DSD512 and plays noise). `PlayerState.native_dsd` means "actually streaming"
   (`Shared::native_playing`), while the handshake flag `native_active` still drops the PCM
   links, so a failed attempt never claims to be native; `DsdForm` is the three-form label
-  (`native`, `converted`, `pcm`). The DSD→PCM decimation is a popcount CIC (a byte's
-  `count_ones` is one bit-sum, so the multi-megahertz stage costs no multiplies) followed by
-  63/255-tap stages at 705.6/352.8 kHz, which is also what makes the top octave flat
-  (`ChannelFilter` used to put -6 dB at 20 kHz); its dot products go through `dot`, an
-  AVX2+FMA (8-wide, four accumulators) or NEON kernel with a scalar fallback, because Rust
-  cannot vectorise an FP reduction on its own. Measured: DSD512 47% → 1% of a core per
-  channel. `converted` is `decode/dsd_convert.rs`, opt-in via
+  (`native`, `converted`, `pcm`). The DSD→PCM decimation is a 4th-order CIC (four
+  wrapping integer integrator/comb pairs, ÷8) followed by 63/255-tap stages at
+  352.8 kHz, which is also what makes the top octave flat (`ChannelFilter` used to put
+  -6 dB at 20 kHz); its dot products go through `dot`, an AVX2+FMA (8-wide, four
+  accumulators) or NEON kernel with a scalar fallback, because Rust cannot vectorise an FP
+  reduction on its own. A plain boxcar is *not* enough: a ÷8 moving sum is only ~-21 dB
+  down at its fold, which lands at 22 kHz, i.e. inside the audio band where no later stage
+  can remove it (measured -47 dBFS of signal-dependent noise before the order was fixed).
+  Measured: DSD512 47% → 6% of a core per channel. `converted` is `decode/dsd_convert.rs`, opt-in via
   `config.dsd_convert` (default off): an over-limit file is decoded to 176.4 kHz with a
   flat-to-20 kHz cascade (a single wide stage at the source rate cannot be both flat and
   steep, so the last stages run at 705.6/352.8 kHz), then a second-order delta-sigma

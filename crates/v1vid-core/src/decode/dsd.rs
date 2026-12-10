@@ -1022,67 +1022,74 @@ fn regroup(raw: &[u8], take: usize, channels: usize) -> Vec<u8> {
 /// whole DSD path. What is left runs at 705.6/352.8 kHz, where a 24 kHz
 /// lowpass can be both flat to 20 kHz and steep; the old single 127-tap stage
 /// at 2.8 MHz could not be both, which is why the top octave lost several dB.
-struct ChannelFilter {
+pub(super) struct ChannelFilter {
     cic: CicStage,
     stages: Vec<Stage>,
 }
 
-/// Integer decimation: a moving sum of `factor` ±1 bits.
+/// Integer decimation to one sample per `factor` bits.
+///
+/// A plain moving sum is a boxcar whose first fold-back is only ~-21 dB down,
+/// and with a ÷8 step that fold lands straight at 22 kHz — inside the audio
+/// band, where nothing later can remove it. Four cascaded integrator/comb
+/// pairs (a CIC of order 4) reach ~-96 dB there for four integer adds per bit,
+/// still far cheaper than the 191-tap FIR it replaced. The arithmetic wraps on
+/// purpose: the comb differences are exact for any window because the wrap
+/// cancels.
 struct CicStage {
     factor: usize,
-    sum: i32,
     phase: usize,
+    integrators: [u64; 4],
+    combs: [u64; 4],
+    /// `factor⁴`, the CIC's DC gain.
+    gain: f32,
 }
 
 impl CicStage {
     fn new(factor: usize) -> Self {
         Self {
             factor,
-            sum: 0,
             phase: 0,
+            integrators: [0; 4],
+            combs: [0; 4],
+            gain: (factor as f32).powi(4),
         }
     }
 
     fn reset(&mut self) {
-        self.sum = 0;
         self.phase = 0;
+        self.integrators = [0; 4];
+        self.combs = [0; 4];
     }
 
-    /// One DSD bit; returns the mean on every `factor`-th bit.
+    /// One DSD bit; returns the decimated mean on every `factor`-th bit.
     fn push(&mut self, bit: bool) -> Option<f32> {
-        self.sum += if bit { 1 } else { -1 };
+        // ±1 in two's complement, so a wrapping add is the integration.
+        let value = if bit { 1u64 } else { u64::MAX };
+        self.integrators[0] = self.integrators[0].wrapping_add(value);
+        for index in 1..4 {
+            self.integrators[index] =
+                self.integrators[index].wrapping_add(self.integrators[index - 1]);
+        }
+
         self.phase += 1;
-
-        if self.phase == self.factor {
-            Some(self.take())
-        } else {
-            None
+        if self.phase < self.factor {
+            return None;
         }
-    }
-
-    /// Eight bits at once: `count_ones` is the same sum for a whole byte, and
-    /// the factor is a multiple of eight so the phase stays aligned.
-    fn push_byte(&mut self, byte: u8) -> Option<f32> {
-        self.sum += 2 * byte.count_ones() as i32 - 8;
-        self.phase += 8;
-
-        if self.phase == self.factor {
-            Some(self.take())
-        } else {
-            None
-        }
-    }
-
-    fn take(&mut self) -> f32 {
-        let mean = self.sum as f32 / self.factor as f32;
-        self.sum = 0;
         self.phase = 0;
-        mean
+
+        let mut sample = self.integrators[3];
+        for comb in &mut self.combs {
+            let delayed = std::mem::replace(comb, sample);
+            sample = sample.wrapping_sub(delayed);
+        }
+
+        Some(sample as i64 as f32 / self.gain)
     }
 }
 
 impl ChannelFilter {
-    fn new(sample_rate: u32) -> Self {
+    pub(super) fn new(sample_rate: u32) -> Self {
         // One step leaves the multi-megahertz region, but never below 352.8 kHz:
         // that is where the steep final stage still has room to work.
         let mut factor = 8usize;
@@ -1115,22 +1122,24 @@ impl ChannelFilter {
         }
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.cic.reset();
         for stage in &mut self.stages {
             stage.reset();
         }
     }
 
-    fn process(&mut self, bytes: &[u8], valid_bits: usize) -> Vec<f32> {
+    pub(super) fn process(&mut self, bytes: &[u8], valid_bits: usize) -> Vec<f32> {
         let valid = valid_bits.min(bytes.len() * 8);
         let whole = valid / 8;
         let tail = valid % 8;
         let mut output = Vec::with_capacity(valid / self.decimation());
 
         for &byte in &bytes[..whole] {
-            if let Some(sample) = self.cic.push_byte(byte) {
-                self.decimate(sample, &mut output);
+            for bit in 0..8 {
+                if let Some(sample) = self.cic.push((byte >> bit) & 1 == 1) {
+                    self.decimate(sample, &mut output);
+                }
             }
         }
 
@@ -1210,7 +1219,7 @@ impl Stage {
 
         if self.phase == 0 {
             let window = &self.history[self.position..self.position + length];
-            let output = dot(&self.taps, window);
+            let output = crate::simd::dot(&self.taps, window);
             self.phase = 1;
             Some(output)
         } else {
@@ -1220,161 +1229,6 @@ impl Stage {
             }
             None
         }
-    }
-}
-
-/// Dot product of two equal-length slices.
-///
-/// The obvious iterator version cannot be vectorised: Rust does not reorder
-/// floating-point additions, so LLVM keeps the reduction scalar and the whole
-/// filter becomes load-bound. This is the hot loop of every decimation stage.
-/// The accumulation order is fixed per instruction set, so a run is repeatable
-/// on one machine (the scalar fallback is what the old code did).
-#[inline]
-fn dot(taps: &[f32], samples: &[f32]) -> f32 {
-    debug_assert_eq!(taps.len(), samples.len());
-
-    #[cfg(target_arch = "x86_64")]
-    if taps.len() >= 32
-        && std::arch::is_x86_feature_detected!("avx2")
-        && std::arch::is_x86_feature_detected!("fma")
-    {
-        // SAFETY: the feature check above guarantees the kernel may run.
-        return unsafe { dot_avx2(taps, samples) };
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if taps.len() >= 16 {
-        // NEON is part of the aarch64 baseline.
-        return unsafe { dot_neon(taps, samples) };
-    }
-
-    taps.iter()
-        .zip(samples)
-        .map(|(tap, sample)| tap * sample)
-        .sum()
-}
-
-/// Four independent accumulators, so the reduction is not a dependency chain.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn dot_avx2(taps: &[f32], samples: &[f32]) -> f32 {
-    // SAFETY: the caller checks `avx2` + `fma`, and both slices have the same
-    // length so every load stays inside them.
-    unsafe {
-        use std::arch::x86_64::{
-            _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm256_storeu_ps,
-        };
-
-        let length = taps.len();
-        let mut sum0 = _mm256_setzero_ps();
-        let mut sum1 = _mm256_setzero_ps();
-        let mut sum2 = _mm256_setzero_ps();
-        let mut sum3 = _mm256_setzero_ps();
-        let mut index = 0;
-
-        while index + 32 <= length {
-            sum0 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(taps.as_ptr().add(index)),
-                _mm256_loadu_ps(samples.as_ptr().add(index)),
-                sum0,
-            );
-            sum1 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(taps.as_ptr().add(index + 8)),
-                _mm256_loadu_ps(samples.as_ptr().add(index + 8)),
-                sum1,
-            );
-            sum2 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(taps.as_ptr().add(index + 16)),
-                _mm256_loadu_ps(samples.as_ptr().add(index + 16)),
-                sum2,
-            );
-            sum3 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(taps.as_ptr().add(index + 24)),
-                _mm256_loadu_ps(samples.as_ptr().add(index + 24)),
-                sum3,
-            );
-            index += 32;
-        }
-
-        while index + 8 <= length {
-            sum0 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(taps.as_ptr().add(index)),
-                _mm256_loadu_ps(samples.as_ptr().add(index)),
-                sum0,
-            );
-            index += 8;
-        }
-
-        let total = _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3));
-        let mut lanes = [0.0f32; 8];
-        _mm256_storeu_ps(lanes.as_mut_ptr(), total);
-        let mut sum = lanes.iter().sum::<f32>();
-
-        while index < length {
-            sum += taps[index] * samples[index];
-            index += 1;
-        }
-
-        sum
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn dot_neon(taps: &[f32], samples: &[f32]) -> f32 {
-    // SAFETY: NEON is part of the aarch64 baseline, and both slices have the
-    // same length so every load stays inside them.
-    unsafe {
-        use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
-
-        let length = taps.len();
-        let mut sum0 = vdupq_n_f32(0.0);
-        let mut sum1 = vdupq_n_f32(0.0);
-        let mut sum2 = vdupq_n_f32(0.0);
-        let mut sum3 = vdupq_n_f32(0.0);
-        let mut index = 0;
-
-        while index + 16 <= length {
-            sum0 = vfmaq_f32(
-                sum0,
-                vld1q_f32(taps.as_ptr().add(index)),
-                vld1q_f32(samples.as_ptr().add(index)),
-            );
-            sum1 = vfmaq_f32(
-                sum1,
-                vld1q_f32(taps.as_ptr().add(index + 4)),
-                vld1q_f32(samples.as_ptr().add(index + 4)),
-            );
-            sum2 = vfmaq_f32(
-                sum2,
-                vld1q_f32(taps.as_ptr().add(index + 8)),
-                vld1q_f32(samples.as_ptr().add(index + 8)),
-            );
-            sum3 = vfmaq_f32(
-                sum3,
-                vld1q_f32(taps.as_ptr().add(index + 12)),
-                vld1q_f32(samples.as_ptr().add(index + 12)),
-            );
-            index += 16;
-        }
-
-        while index + 4 <= length {
-            sum0 = vfmaq_f32(
-                sum0,
-                vld1q_f32(taps.as_ptr().add(index)),
-                vld1q_f32(samples.as_ptr().add(index)),
-            );
-            index += 4;
-        }
-
-        let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(sum0, sum1), vaddq_f32(sum2, sum3)));
-
-        while index < length {
-            sum += taps[index] * samples[index];
-            index += 1;
-        }
-
-        sum
     }
 }
 
