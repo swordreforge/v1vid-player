@@ -267,6 +267,53 @@ impl DsdMode {
     }
 }
 
+/// DSD rates the native path may be told to accept, as multiples of 44.1 kHz.
+///
+/// They are also the only values the safety ceiling can take; DSD rates that
+/// are not on this list are not accepted by the readers in the first place.
+pub const DSD_MAX_CHOICES: [u32; 5] = [64, 128, 256, 512, 1024];
+
+/// Default ceiling for the native passthrough path.
+///
+/// DSD256 is what practically every USB DAC handles. A wider advertisement
+/// (PipeWire reports a *range*, not a capability list, and ALSA descriptors are
+/// often optimistic) is not evidence that the hardware really accepts it, so
+/// the automatic choice stops here unless the user raises the ceiling.
+pub const DSD_MAX_DEFAULT: u32 = 256;
+
+pub fn dsd_max_is_valid(value: u32) -> bool {
+    DSD_MAX_CHOICES.contains(&value)
+}
+
+fn default_dsd_max() -> u32 {
+    DSD_MAX_DEFAULT
+}
+
+/// How a DSD source actually reaches the output.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DsdForm {
+    /// Raw passthrough: the DAC receives the file's own DSD rate.
+    Native,
+    /// Down-converted passthrough. Reserved: the 1-bit rate reducer is not
+    /// implemented, and the UI paints it in the accent colour so it never reads
+    /// as a plain native stream.
+    Converted,
+    /// The FIR→PCM reader; what every DSD file falls back to.
+    #[default]
+    Pcm,
+}
+
+impl DsdForm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DsdForm::Native => "native",
+            DsdForm::Converted => "converted",
+            DsdForm::Pcm => "pcm",
+        }
+    }
+}
+
 impl LoopMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -319,8 +366,15 @@ pub struct PlayerState {
     pub crossfade_ms: u64,
     #[serde(default)]
     pub dsd_mode: DsdMode,
+    /// Highest DSD multiple the native path may use; `auto` and `native` share
+    /// it. Anything above it is played as PCM.
+    #[serde(default = "default_dsd_max")]
+    pub dsd_max: u32,
     #[serde(default)]
     pub native_dsd: bool,
+    /// Which of the three DSD forms produced the current samples.
+    #[serde(default)]
+    pub dsd_form: DsdForm,
     /// How the output rate is chosen and whether the DSP path is bypassed.
     #[serde(default)]
     pub audio_mode: AudioMode,

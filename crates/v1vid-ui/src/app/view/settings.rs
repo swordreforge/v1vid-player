@@ -6,7 +6,7 @@
 use iced::widget::{button, column, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
-use v1vid_core::model::{AudioMode, DsdMode};
+use v1vid_core::model::{AudioMode, DsdForm, DsdMode};
 
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
 use crate::typography;
@@ -441,6 +441,45 @@ impl App {
             muted,
         ));
 
+        // A DAC's advertised DSD range is not a capability: PipeWire repeats
+        // what ALSA claims, which is often wider than the hardware plays. The
+        // ceiling is what decides, and `auto` and `native` share it.
+        rows.push(label_row(
+            "native DSD 上限",
+            "高于上限的文件不再进 passthrough，改为 PCM",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        let ceilings = v1vid_core::model::DSD_MAX_CHOICES
+            .iter()
+            .map(|&max| {
+                option(
+                    dsd_max_label(max),
+                    self.player.dsd_max == max,
+                    Message::SetDsdMax(max),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.push(row(ceilings).spacing(6).into());
+        rows.push(note(
+            format!(
+                "当前：{}。设备广播的是范围而不是能力表，超过上限时直通往往只剩噪音，所以默认停在 DSD256；降率后直通（转换版）尚未实现，现在会转 PCM。",
+                dsd_form_label(self.player.dsd_form)
+            ),
+            self.px(typography::CAPTION),
+            // The converted form is never plain native, so it is painted like a
+            // selected option instead of the muted explanation text.
+            if self.player.dsd_form == DsdForm::Converted {
+                accent
+            } else {
+                muted
+            },
+        ));
+
         rows.push(label_row(
             "响度补偿",
             "音量降低时按 ISO 226 等响曲线补低频和高频",
@@ -748,6 +787,25 @@ fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
         .size(size)
         .color(accent)
         .into()
+}
+
+/// One label per form; the converted form never reads as plain native.
+fn dsd_form_label(form: DsdForm) -> &'static str {
+    match form {
+        DsdForm::Native => "原生 DSD",
+        DsdForm::Converted => "原生 DSD（转换版）",
+        DsdForm::Pcm => "PCM",
+    }
+}
+
+fn dsd_max_label(max: u32) -> &'static str {
+    match max {
+        64 => "DSD64",
+        128 => "DSD128",
+        256 => "DSD256",
+        512 => "DSD512",
+        _ => "DSD1024",
+    }
 }
 
 fn label_row<'a>(

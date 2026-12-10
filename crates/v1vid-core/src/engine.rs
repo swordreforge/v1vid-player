@@ -33,6 +33,7 @@ impl Engine {
         // volume and remember the hardware value for the next mixer adoption.
         player.set_startup_volume(config.volume, config.hardware_volume);
         player.set_dsd_mode(config.dsd_mode)?;
+        player.set_dsd_max(config.dsd_max)?;
         player.set_audio_mode(config.audio_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
         player.set_equal_loudness(config.equal_loudness)?;

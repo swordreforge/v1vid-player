@@ -35,6 +35,7 @@ use super::state::Shared;
 
 struct NativeAudioGuard {
     active: Arc<AtomicBool>,
+    playing: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     state: Arc<Mutex<PlayerState>>,
 }
@@ -42,6 +43,7 @@ struct NativeAudioGuard {
 impl Drop for NativeAudioGuard {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
+        self.playing.store(false, Ordering::Release);
         if let Ok(mut hardware) = self.hardware.lock() {
             *hardware = None;
         }
@@ -252,8 +254,28 @@ pub(super) fn play_native_dsd(
         }
     };
 
+    // A device's advertised DSD rate is a *range*, not a capability: PipeWire
+    // repeats what ALSA claims, and that is routinely wider than what the USB
+    // transport or the DAC actually plays. The ceiling is the user's, and both
+    // `auto` and `native` obey it, so an over-limit file never touches the card.
+    let limit = shared.dsd_max();
+    let multiple = header.sample_rate / 44_100;
+
+    if exceeds_limit(header.sample_rate, limit) {
+        let notice = format!("DSD{multiple} 超过上限 DSD{limit}，已转 PCM");
+
+        if mode == DsdMode::Native {
+            return Err(Error::Audio(notice));
+        }
+
+        tracing::warn!("native DSD skipped: DSD{multiple} above the DSD{limit} ceiling");
+        shared.note_output(notice);
+        return Ok(None);
+    }
+
     let audio_guard = NativeAudioGuard {
         active: shared.native_active.clone(),
+        playing: shared.native_playing.clone(),
         hardware: shared.hardware.clone(),
         state: shared.state.clone(),
     };
@@ -663,6 +685,7 @@ fn native_tick(state: &mut NativeDsdState) -> bool {
     if !state.started && state.setup_ready.load(Ordering::Acquire) {
         let track = state.track.clone();
         state.shared.begin_native(&track);
+        state.shared.native_playing.store(true, Ordering::Release);
         state.started = true;
     }
 
@@ -1112,6 +1135,14 @@ fn pw_dump() -> Result<JsonValue> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Whether a DSD source sits above the configured ceiling.
+///
+/// Every DSD rate the readers accept is an exact multiple of 44.1 kHz, so the
+/// comparison happens in those units instead of in Hz.
+fn exceeds_limit(sample_rate: u32, limit: u32) -> bool {
+    sample_rate / 44_100 > limit
+}
+
 /// Whether this process's PCM stream still holds the sink.
 ///
 /// The node outlives the disconnect (`node.pause-on-idle = false`), and other
@@ -1271,6 +1302,19 @@ mod tests {
 
         assert!(native_tick(&mut stream));
         assert_eq!(stream.error.as_deref(), Some("link timeout"));
+    }
+
+    #[test]
+    fn the_ceiling_gates_every_supported_rate() {
+        // DSD512 is the case that made this necessary: PipeWire advertises up to
+        // 3072000 (a range, not a capability), the DAC played noise, and the
+        // default ceiling must keep it out of the passthrough path.
+        assert!(exceeds_limit(22_579_200, 256), "DSD512 above DSD256");
+        assert!(exceeds_limit(45_158_400, 512), "DSD1024 above DSD512");
+        assert!(!exceeds_limit(22_579_200, 512), "DSD512 at its own ceiling");
+        assert!(!exceeds_limit(11_289_600, 256), "DSD256 at its own ceiling");
+        assert!(!exceeds_limit(2_822_400, 64), "DSD64 at its own ceiling");
+        assert!(exceeds_limit(5_644_800, 64), "DSD128 above DSD64");
     }
 
     #[test]

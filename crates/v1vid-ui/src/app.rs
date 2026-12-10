@@ -295,6 +295,7 @@ impl Default for App {
             selected: None,
             player: PlayerState {
                 loudness_amount: 1.0,
+                dsd_max: v1vid_core::model::DSD_MAX_DEFAULT,
                 ..Default::default()
             },
             lyrics: None,

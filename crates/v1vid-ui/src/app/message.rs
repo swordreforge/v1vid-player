@@ -231,6 +231,8 @@ pub enum Message {
     SetWindowMode(crate::app::WindowMode),
     SetAudioMode(v1vid_core::model::AudioMode),
     SetDsdMode(v1vid_core::model::DsdMode),
+    /// Ceiling for the native DSD path, in multiples of 44.1 kHz.
+    SetDsdMax(u32),
     Eq(EqMessage),
     /// Shift is held down; canvas wheel events carry no modifiers.
     ShiftHeld(bool),

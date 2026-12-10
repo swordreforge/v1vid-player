@@ -21,6 +21,11 @@ pub struct Config {
     pub hardware_volume: Option<f32>,
     #[serde(default)]
     pub dsd_mode: DsdMode,
+    /// Highest DSD multiple allowed into the native passthrough path
+    /// (64/128/256/512/1024). `auto` and `native` both obey it; a file above it
+    /// is played as PCM rather than trusting a device's advertised range.
+    #[serde(default = "default_dsd_max")]
+    pub dsd_max: u32,
     /// Rate selection and DSP bypass policy.
     #[serde(default)]
     pub audio_mode: AudioMode,
@@ -64,6 +69,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_dsd_max() -> u32 {
+    crate::model::DSD_MAX_DEFAULT
+}
+
 fn default_replaygain_target() -> f32 {
     crate::replaygain::R128_TARGET_LUFS
 }
@@ -95,6 +104,7 @@ impl Default for Config {
             volume: default_volume(),
             hardware_volume: None,
             dsd_mode: DsdMode::Auto,
+            dsd_max: crate::model::DSD_MAX_DEFAULT,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
             equal_loudness: EqualLoudnessConfig::default(),
@@ -112,14 +122,22 @@ impl Default for Config {
 impl Config {
     pub fn load() -> Self {
         let path = paths::config_path();
-        match std::fs::read_to_string(&path) {
+        let mut config = match std::fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| Config::default()),
             Err(_) => {
                 let config = Config::default();
                 let _ = config.save();
                 config
             }
+        };
+
+        // A hand-edited file must not widen the ceiling past the rates the
+        // readers accept, so an unknown value falls back to the default.
+        if !crate::model::dsd_max_is_valid(config.dsd_max) {
+            config.dsd_max = crate::model::DSD_MAX_DEFAULT;
         }
+
+        config
     }
 
     pub fn save(&self) -> Result<()> {
@@ -164,6 +182,26 @@ mod tests {
         let relaxed: Config =
             serde_json::from_str(r#"{"volume": 0.5, "strict_covers": false}"#).unwrap();
         assert!(!relaxed.strict_covers);
+    }
+
+    #[test]
+    fn old_config_without_dsd_max_loads_the_mainstream_ceiling() {
+        let config: Config = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
+        assert_eq!(config.dsd_max, crate::model::DSD_MAX_DEFAULT);
+        assert_eq!(config.dsd_max, 256);
+
+        let raised: Config = serde_json::from_str(r#"{"dsd_max": 1024}"#).unwrap();
+        assert_eq!(raised.dsd_max, 1024);
+    }
+
+    #[test]
+    fn only_the_reader_rates_are_valid_ceilings() {
+        for max in crate::model::DSD_MAX_CHOICES {
+            assert!(crate::model::dsd_max_is_valid(max));
+        }
+        for max in [0, 1, 96, 176, 300, 2048] {
+            assert!(!crate::model::dsd_max_is_valid(max));
+        }
     }
 
     #[test]

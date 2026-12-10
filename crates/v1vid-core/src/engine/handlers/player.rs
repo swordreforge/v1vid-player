@@ -41,6 +41,7 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.crossfeed", Engine::player_crossfeed),
     ("player.audio_mode", Engine::player_audio_mode),
     ("player.dsd", Engine::player_dsd),
+    ("player.dsd.max", Engine::player_dsd_max),
     ("player.replaygain", Engine::player_replaygain),
     ("player.replaygain.target", Engine::player_replaygain_target),
     ("player.loudness", Engine::player_loudness),
@@ -260,6 +261,19 @@ impl Engine {
         self.player.set_dsd_mode(mode)?;
         self.update_config(|config| config.dsd_mode = mode)?;
         Ok(json!({ "ok": true, "mode": mode }))
+    }
+
+    /// Sets (or reads) the ceiling the native DSD path may use.
+    ///
+    /// Only the multiples of 44.1 kHz the readers accept are valid; a value in
+    /// between would silently change which files go native, so it is rejected.
+    fn player_dsd_max(&self, params: Value) -> Result<Value> {
+        if let Some(value) = params.get("max").and_then(Value::as_u64) {
+            self.player.set_dsd_max(value as u32)?;
+            self.update_config(|config| config.dsd_max = value as u32)?;
+        }
+
+        Ok(json!({ "ok": true, "max": self.player.state().dsd_max }))
     }
 
     fn player_replaygain(&self, params: Value) -> Result<Value> {

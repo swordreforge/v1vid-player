@@ -75,6 +75,13 @@ The workspace has three crates:
   only volume control (`ctl hwvolume`); the release handshake between the PCM and DSD
   streams is `Shared::native_active`, and the PCM node is matched by
   `application.process.id`, not by node name, because the node outlives the disconnect.
+  The native path is gated by `Config.dsd_max` (64/128/256/512/1024, default 256): `auto`
+  and `native` share the ceiling and an over-limit file never touches the card, because a
+  device's advertised DSD range is a claim, not a capability (the LECITEL here advertises
+  DSD512 and plays noise). `PlayerState.native_dsd` means "actually streaming"
+  (`Shared::native_playing`), while the handshake flag `native_active` still drops the PCM
+  links, so a failed attempt never claims to be native; `DsdForm` is the three-form label
+  (`native`, `converted` reserved for the not-yet-written 1-bit down-converter, `pcm`).
   `player/` is split into `decode`, `playback`, `output`, `process`, `native_dsd`,
   `state`, `queue`, `mix` and `cpu`; `output/process.rs` is the block processor both
   PipeWire and the future WASAPI backend call.

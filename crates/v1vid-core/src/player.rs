@@ -9,7 +9,8 @@ use crate::equal_loudness::{EqualLoudnessConfig, EqualLoudnessControl};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
-    AudioMode, CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+    AudioMode, CrossfeedMode, DsdForm, DsdMode, LoopMode, PlaybackStatus, PlayerState,
+    ReplayGainMode, Track,
 };
 use crate::replaygain;
 use crate::sink::OutputPreference;
@@ -90,6 +91,10 @@ pub struct Player {
     eq: Arc<EqControl>,
     equal_loudness: Arc<EqualLoudnessControl>,
     native_active: Arc<AtomicBool>,
+    /// True once the passthrough stream is actually running.
+    native_playing: Arc<AtomicBool>,
+    /// Highest DSD multiple the native path may use.
+    dsd_max: Arc<AtomicU32>,
     /// Peak of the last audio block, 0..1.
     level: Arc<AtomicU32>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
@@ -122,6 +127,7 @@ impl Player {
         let state = Arc::new(Mutex::new(PlayerState {
             volume: DEFAULT_VOLUME,
             loudness_amount: 1.0,
+            dsd_max: crate::model::DSD_MAX_DEFAULT,
             ..Default::default()
         }));
         let queue_tracks = Arc::new(Mutex::new(Vec::new()));
@@ -153,6 +159,8 @@ impl Player {
         let format_epoch = Arc::new(AtomicU64::new(0));
         let format_ack = Arc::new(AtomicU64::new(0));
         let native_active = Arc::new(AtomicBool::new(false));
+        let native_playing = Arc::new(AtomicBool::new(false));
+        let dsd_max = Arc::new(AtomicU32::new(crate::model::DSD_MAX_DEFAULT));
         let hardware = Arc::new(Mutex::new(None));
         let saved_hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
@@ -182,6 +190,8 @@ impl Player {
             replaygain_mode: replaygain_mode.clone(),
             replaygain_target_lufs: replaygain_target_lufs.clone(),
             native_active: native_active.clone(),
+            native_playing: native_playing.clone(),
+            dsd_max: dsd_max.clone(),
             hardware: hardware.clone(),
             saved_hardware: saved_hardware.clone(),
             pcm_connected: pcm_connected.clone(),
@@ -304,6 +314,8 @@ impl Player {
             eq,
             equal_loudness,
             native_active,
+            native_playing,
+            dsd_max,
             level,
             hardware,
             saved_hardware,
@@ -412,6 +424,7 @@ impl Player {
         };
         state.crossfade_ms = self.crossfade_ms.load(Ordering::Relaxed);
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
+        state.dsd_max = self.dsd_max.load(Ordering::Relaxed);
         state.audio_mode = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed));
         state.output_rate = self.stream_rate.load(Ordering::Relaxed);
         state.eq_enabled = self.eq.enabled();
@@ -421,7 +434,14 @@ impl Player {
         state.replaygain_target_lufs =
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
-        state.native_dsd = self.native_active.load(Ordering::Relaxed);
+        state.native_dsd = self.native_playing.load(Ordering::Relaxed);
+        // `Converted` is reserved for the down-converted passthrough path; until
+        // that exists, a DSD source is either really native or the FIR reader.
+        state.dsd_form = if state.native_dsd {
+            DsdForm::Native
+        } else {
+            DsdForm::Pcm
+        };
         state.bitperfect = bitperfect_in_effect(
             state.audio_mode,
             state.native_dsd,
@@ -546,6 +566,27 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.dsd_mode = mode;
+        }
+
+        Ok(())
+    }
+
+    /// Sets the highest DSD multiple the native path may use.
+    ///
+    /// Only the values the readers accept are allowed: a silently clamped
+    /// ceiling would play a file the user explicitly asked to fall back.
+    pub fn set_dsd_max(&self, max: u32) -> Result<()> {
+        if !crate::model::dsd_max_is_valid(max) {
+            return Err(Error::Other(format!(
+                "dsd max must be one of {:?}",
+                crate::model::DSD_MAX_CHOICES
+            )));
+        }
+
+        self.dsd_max.store(max, Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.dsd_max = max;
         }
 
         Ok(())

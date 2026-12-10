@@ -280,8 +280,11 @@ State and config:
   queues all 17 spans. The two multi-`FILE` sheets in this library are left alone.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
-  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz and DSD512 /
-  705.6 kHz; DSD1024 depends on the DAC accepting the higher passthrough rate. The card
+  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Native is gated by `dsd_max`
+  (64/128/256/512/1024, default DSD256): `auto` and `native` share the ceiling, and a
+  higher file is played as PCM with a notice instead of trusting a DAC's advertised range —
+  this LECITEL advertises DSD512 and only produces noise there. `ctl dsd max <value>` and
+  the settings page change it. The card
   profile, the sink's `PortConfig` and the default sink are restored when playback ends,
   and the change is journalled in `native-dsd-restore.json` before it is made, so a daemon
   killed mid-switch repairs the card on its next start instead of leaving every
@@ -535,7 +538,10 @@ State and config:
   knob if the card exposes no mixer. If the mixer has no playback switch, position 0 can
   only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
   accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
-  back to PCM in `auto`. The Pro Audio profile and the `passthrough` node are card-wide:
+  back to PCM in `auto` (a file above `dsd_max` never enters the passthrough path at
+  all). Three forms are reported: native passthrough, native with a down-converted rate
+  (`converted`, reserved — the 1-bit rate reducer is not implemented), and PCM. The Pro
+  Audio profile and the `passthrough` node are card-wide:
   if a build is killed while they are active the whole card plays nothing for every
   application (the toolbar still shows levels). The next v1vid start repairs it from the
   journal; otherwise `pactl set-card-profile <card> output:analog-stereo` or a re-plug

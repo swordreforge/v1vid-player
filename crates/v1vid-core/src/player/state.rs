@@ -34,6 +34,13 @@ pub(super) struct Shared {
     pub(super) replaygain_mode: Arc<AtomicU8>,
     pub(super) replaygain_target_lufs: Arc<AtomicU32>,
     pub(super) native_active: Arc<AtomicBool>,
+    /// True once the passthrough stream is actually producing samples. Unlike
+    /// `native_active` (which also covers the handshake before the switch), this
+    /// is what `PlayerState` reports, so a failed attempt never claims to be
+    /// playing DSD natively.
+    pub(super) native_playing: Arc<AtomicBool>,
+    /// Highest DSD multiple the native path may use.
+    pub(super) dsd_max: Arc<AtomicU32>,
     pub(super) hardware: Arc<Mutex<Option<HardwareVolume>>>,
     /// Last hardware volume the user chose; applied when a DAC mixer is adopted.
     pub(super) saved_hardware: Arc<Mutex<Option<f32>>>,
@@ -412,6 +419,11 @@ impl Shared {
         DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed))
     }
 
+    /// Ceiling for the native DSD path, in multiples of 44.1 kHz.
+    pub(super) fn dsd_max(&self) -> u32 {
+        self.dsd_max.load(Ordering::Relaxed)
+    }
+
     pub(super) fn replaygain_mode(&self) -> ReplayGainMode {
         ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed))
     }
@@ -471,6 +483,7 @@ impl Shared {
             state: Arc::new(Mutex::new(PlayerState {
                 volume: super::DEFAULT_VOLUME,
                 loudness_amount: 1.0,
+                dsd_max: crate::model::DSD_MAX_DEFAULT,
                 ..PlayerState::default()
             })),
             queue_tracks: Arc::new(Mutex::new(Vec::new())),
@@ -492,6 +505,8 @@ impl Shared {
                 crate::replaygain::R128_TARGET_LUFS.to_bits(),
             )),
             native_active: Arc::new(AtomicBool::new(false)),
+            native_playing: Arc::new(AtomicBool::new(false)),
+            dsd_max: Arc::new(AtomicU32::new(crate::model::DSD_MAX_DEFAULT)),
             hardware: Arc::new(Mutex::new(None)),
             saved_hardware: Arc::new(Mutex::new(None)),
             pcm_connected: Arc::new(AtomicBool::new(true)),

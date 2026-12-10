@@ -231,6 +231,19 @@ pub fn player_dsd(mode: DsdMode) -> Result<()> {
     send("player.dsd", json!({ "mode": mode.as_str() }))
 }
 
+/// Highest DSD multiple the native path may use (64/128/256/512/1024).
+pub fn player_dsd_max(max: Option<u32>) -> Result<u32> {
+    let value = call(
+        "player.dsd.max",
+        match max {
+            Some(max) => json!({ "max": max }),
+            None => json!({}),
+        },
+    )?;
+
+    Ok(value.get("max").and_then(Value::as_u64).unwrap_or_default() as u32)
+}
+
 pub fn player_eq(enabled: bool) -> Result<()> {
     send("player.eq", json!({ "enabled": enabled }))
 }

@@ -82,6 +82,29 @@ impl App {
         )
     }
 
+    /// Sets the ceiling the native DSD path may use.
+    ///
+    /// The daemon validates the value (only the multiples of 44.1 kHz the
+    /// readers accept), so an invalid one is reported instead of clamped.
+    pub(crate) fn set_dsd_max(&mut self, max: u32) -> Task<Message> {
+        self.player.dsd_max = max;
+        self.status = format!("native DSD 上限：DSD{max}");
+
+        crate::background::task(
+            move || match api::player_dsd_max(Some(max)) {
+                Ok(applied) => DeviceUpdate {
+                    status: Some(format!("native DSD 上限：DSD{applied}")),
+                    ..DeviceUpdate::default()
+                },
+                Err(error) => DeviceUpdate {
+                    status: Some(format!("native DSD 上限：{error}")),
+                    ..DeviceUpdate::default()
+                },
+            },
+            Message::DeviceChanged,
+        )
+    }
+
     /// Stores the cold-start page. `None` restores "follow the last page".
     pub(crate) fn set_default_view(&mut self, view: Option<View>) {
         save_default_view(view);
