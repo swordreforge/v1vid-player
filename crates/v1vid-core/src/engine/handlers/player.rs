@@ -146,13 +146,49 @@ impl Engine {
 
     fn player_volume(&self, params: Value) -> Result<Value> {
         let volume = f64_param(&params, "volume").unwrap_or(0.7) as f32;
+        let persist = params
+            .get("persist")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         self.player.set_volume(volume)?;
+
+        if persist {
+            // In bit-perfect the slider drives the DAC mixer, so the hardware
+            // value is the one that must survive a restart; in the other modes
+            // it is the software volume.
+            let state = self.player.state();
+            let mut config = self
+                .config
+                .lock()
+                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            if state.audio_mode == AudioMode::Bitperfect || state.bitperfect {
+                config.hardware_volume = state.hardware_volume.or(Some(volume.clamp(0.0, 1.0)));
+            } else {
+                config.volume = volume.clamp(0.0, 1.0);
+            }
+            config.save()?;
+        }
+
         Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
     }
 
     fn player_hardware_volume(&self, params: Value) -> Result<Value> {
         let volume = f64_param(&params, "volume").unwrap_or(0.0) as f32;
+        let persist = params
+            .get("persist")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         self.player.set_hardware_volume(volume)?;
+
+        if persist {
+            let mut config = self
+                .config
+                .lock()
+                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            config.hardware_volume = Some(volume.clamp(0.0, 1.0));
+            config.save()?;
+        }
+
         Ok(json!({ "ok": true, "volume": volume.clamp(0.0, 1.0) }))
     }
 

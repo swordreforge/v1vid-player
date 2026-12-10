@@ -179,7 +179,7 @@ v1vid ctl analyze          # background EBU R128 scan
 v1vid ctl analyze status   # progress/status
 v1vid ctl analyze force    # re-analyze everything
 v1vid ctl volume 0.6
-v1vid ctl hwvolume 0.6   # native DSD hardware volume (ALSA PCM/Master mixer)
+v1vid ctl hwvolume 0.6   # native DSD hardware volume (persisted in config.json)
 v1vid ctl lyric
 v1vid ctl ui on
 v1vid ctl lyrics on
@@ -200,7 +200,7 @@ crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
-- `~/.local/share/v1vid/config.json` — music roots, volume, DSD/EQ/loudness/ReplayGain modes,
+- `~/.local/share/v1vid/config.json` — music roots, volume, hardware volume, DSD/EQ/loudness/ReplayGain modes,
   preferred output sink (node name, ALSA card name, description)
 - 默认曲库：系统音乐目录（Linux 的 XDG 音乐目录，通常是 `~/音乐` 或 `~/Music`；Windows 的
   `%USERPROFILE%\Music`）。`config.json` 显式写了 `music_roots` 后以配置为准；用设置页或
@@ -282,7 +282,8 @@ State and config:
   depend on the DAC accepting the higher passthrough rate (705.6/1411.2 kHz). The card
   profile and default sink are restored when playback ends. Because software volume is
   bypassed in native mode, the UI shows a separate **DSD hardware volume** slider that
-  controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works); position 0
+  controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works) and is
+  restored from `config.json` when the mixer is opened again; position 0
   turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
 - Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
   differs) → f32 ring →

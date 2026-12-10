@@ -15,6 +15,10 @@ pub struct Config {
     pub music_roots: Vec<PathBuf>,
     #[serde(default = "default_volume")]
     pub volume: f32,
+    /// Last hardware mixer volume. Applied when bit-perfect or native DSD
+    /// opens the DAC mixer; `None` leaves the device's own value alone.
+    #[serde(default)]
+    pub hardware_volume: Option<f32>,
     #[serde(default)]
     pub dsd_mode: DsdMode,
     /// Rate selection and DSP bypass policy.
@@ -76,6 +80,7 @@ impl Default for Config {
         Self {
             music_roots: default_music_roots(),
             volume: default_volume(),
+            hardware_volume: None,
             dsd_mode: DsdMode::Auto,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
@@ -124,6 +129,17 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.music_roots.len(), 1);
         assert!(config.music_roots[0].is_absolute());
+    }
+
+    #[test]
+    fn old_config_without_hardware_volume_loads_none() {
+        let config: Config = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert_eq!(config.volume, 0.5);
+        assert_eq!(config.hardware_volume, None);
+
+        let saved: Config =
+            serde_json::from_str(r#"{"volume":0.5,"hardware_volume":0.42}"#).unwrap();
+        assert_eq!(saved.hardware_volume, Some(0.42));
     }
 
     #[test]

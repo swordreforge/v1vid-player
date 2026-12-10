@@ -93,6 +93,8 @@ pub struct Player {
     /// Peak of the last audio block, 0..1.
     level: Arc<AtomicU32>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
+    /// Last hardware volume the user chose; reused when the mixer is reopened.
+    saved_hardware: Arc<Mutex<Option<f32>>>,
     output_epoch: Arc<AtomicU64>,
     output_watch: Arc<Mutex<OutputWatch>>,
     monitor_shutdown: Arc<AtomicBool>,
@@ -145,6 +147,7 @@ impl Player {
         let format_ack = Arc::new(AtomicU64::new(0));
         let native_active = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
+        let saved_hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         // Post-DSP peak of the last callback block, as f32 bits. Read by
@@ -173,6 +176,7 @@ impl Player {
             replaygain_target_lufs: replaygain_target_lufs.clone(),
             native_active: native_active.clone(),
             hardware: hardware.clone(),
+            saved_hardware: saved_hardware.clone(),
             pcm_connected: pcm_connected.clone(),
             audio_mode: audio_mode.clone(),
             requested_rate: requested_rate.clone(),
@@ -295,6 +299,7 @@ impl Player {
             native_active,
             level,
             hardware,
+            saved_hardware,
             output_epoch,
             output_watch,
             monitor_shutdown,
@@ -565,6 +570,13 @@ impl Player {
                 }
             };
 
+            if let Some(hardware) = &hardware
+                && let Some(saved) = self.saved_hardware.lock().ok().and_then(|value| *value)
+                && let Err(error) = hardware.set(saved)
+            {
+                tracing::warn!("restore hardware volume: {error}");
+            }
+
             let volume = hardware.as_ref().and_then(HardwareVolume::read);
             if let Ok(mut state) = self.state.lock() {
                 state.hardware_volume = volume;
@@ -727,6 +739,9 @@ impl Player {
         };
 
         hardware.set(volume)?;
+        if let Ok(mut saved) = self.saved_hardware.lock() {
+            *saved = Some(volume);
+        }
 
         if let Ok(mut state) = self.state.lock() {
             state.hardware_volume = Some(volume);
@@ -745,12 +760,28 @@ impl Player {
             .clone()
             .ok_or_else(|| Error::Audio("native DSD hardware volume unavailable".into()))?;
         hardware.set(volume)?;
+        if let Ok(mut saved) = self.saved_hardware.lock() {
+            *saved = Some(volume);
+        }
 
         if let Ok(mut state) = self.state.lock() {
             state.hardware_volume = Some(volume);
         }
 
         Ok(())
+    }
+
+    /// Applies the persisted software and hardware volumes at engine start.
+    /// The hardware value is only written when a mixer is adopted later.
+    pub fn set_startup_volume(&self, volume: f32, hardware_volume: Option<f32>) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.volume.store(volume.to_bits(), Ordering::Relaxed);
+        if let Ok(mut state) = self.state.lock() {
+            state.volume = volume;
+        }
+        if let Ok(mut saved) = self.saved_hardware.lock() {
+            *saved = hardware_volume.map(|value| value.clamp(0.0, 1.0));
+        }
     }
 
     fn send(&self, command: PlayerCommand) -> Result<()> {

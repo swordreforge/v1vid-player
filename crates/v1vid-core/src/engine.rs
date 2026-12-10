@@ -29,6 +29,9 @@ impl Engine {
         let config = Config::load();
         let db = Db::open(&paths::db_path())?;
         let player = Player::new()?;
+        // The player starts from its own defaults; apply the persisted software
+        // volume and remember the hardware value for the next mixer adoption.
+        player.set_startup_volume(config.volume, config.hardware_volume);
         player.set_dsd_mode(config.dsd_mode)?;
         player.set_audio_mode(config.audio_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;

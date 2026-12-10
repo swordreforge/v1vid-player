@@ -338,16 +338,27 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.poll()
         }
         Message::Volume(volume) => {
-            if let Err(error) = api::player_volume(volume) {
+            if let Err(error) = api::player_volume_preview(volume) {
                 state.note_error("volume", error);
             }
             state.player.volume = volume;
         }
+        Message::VolumeCommit => {
+            if let Err(error) = api::player_volume(state.player.volume) {
+                state.note_error("volume", error);
+            }
+        }
         Message::HardwareVolume(volume) => {
-            if let Err(error) = api::player_hardware_volume(volume) {
+            if let Err(error) = api::player_hardware_volume_preview(volume) {
                 state.note_error("hardware volume", error);
             }
             state.player.hardware_volume = Some(volume);
+        }
+        Message::HardwareVolumeCommit => {
+            let volume = state.player.hardware_volume.unwrap_or_default();
+            if let Err(error) = api::player_hardware_volume(volume) {
+                state.note_error("hardware volume", error);
+            }
         }
     }
 

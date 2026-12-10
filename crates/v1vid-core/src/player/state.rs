@@ -35,6 +35,8 @@ pub(super) struct Shared {
     pub(super) replaygain_target_lufs: Arc<AtomicU32>,
     pub(super) native_active: Arc<AtomicBool>,
     pub(super) hardware: Arc<Mutex<Option<HardwareVolume>>>,
+    /// Last hardware volume the user chose; applied when a DAC mixer is adopted.
+    pub(super) saved_hardware: Arc<Mutex<Option<f32>>>,
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) audio_mode: Arc<AtomicU8>,
     /// Rate the audio thread should connect the stream at.
@@ -362,6 +364,15 @@ impl Shared {
     }
 
     pub(super) fn set_hardware(&self, hardware: Option<HardwareVolume>) {
+        // Restore the user's last hardware volume before mirroring the mixer;
+        // a re-plugged DAC usually comes back at its own default.
+        let saved = self.saved_hardware.lock().ok().and_then(|value| *value);
+        if let (Some(volume), Some(hardware)) = (saved, hardware.as_ref())
+            && let Err(error) = hardware.set(volume)
+        {
+            tracing::warn!("restore hardware volume: {error}");
+        }
+
         let volume = hardware.as_ref().and_then(HardwareVolume::read);
 
         if let Ok(mut slot) = self.hardware.lock() {
@@ -482,6 +493,7 @@ impl Shared {
             )),
             native_active: Arc::new(AtomicBool::new(false)),
             hardware: Arc::new(Mutex::new(None)),
+            saved_hardware: Arc::new(Mutex::new(None)),
             pcm_connected: Arc::new(AtomicBool::new(true)),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
             requested_rate: Arc::new(AtomicU32::new(SAMPLE_RATE)),

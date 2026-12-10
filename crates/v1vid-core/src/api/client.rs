@@ -184,11 +184,33 @@ pub fn player_seek(position_ms: u64) -> Result<()> {
 }
 
 pub fn player_volume(volume: f32) -> Result<()> {
-    send("player.volume", json!({ "volume": volume }))
+    send(
+        "player.volume",
+        json!({ "volume": volume, "persist": true }),
+    )
+}
+
+/// Moves the slider without writing `config.json`; a release sends the
+/// persisted version so a drag does not rewrite the file on every step.
+pub fn player_volume_preview(volume: f32) -> Result<()> {
+    send(
+        "player.volume",
+        json!({ "volume": volume, "persist": false }),
+    )
 }
 
 pub fn player_hardware_volume(volume: f32) -> Result<()> {
-    send("player.hardware_volume", json!({ "volume": volume }))
+    send(
+        "player.hardware_volume",
+        json!({ "volume": volume, "persist": true }),
+    )
+}
+
+pub fn player_hardware_volume_preview(volume: f32) -> Result<()> {
+    send(
+        "player.hardware_volume",
+        json!({ "volume": volume, "persist": false }),
+    )
 }
 
 // Playback options.

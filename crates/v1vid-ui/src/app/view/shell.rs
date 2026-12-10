@@ -398,6 +398,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         .font(typography::ui_font())
         .size(state.px(typography::BODY)),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
+            .on_release(Message::VolumeCommit)
             .step(0.01_f32)
             .width(160),
     ]
@@ -411,6 +412,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
                     .font(typography::ui_font())
                     .size(state.px(typography::BODY)),
                 slider(0.0..=1.0, volume, Message::HardwareVolume)
+                    .on_release(Message::HardwareVolumeCommit)
                     .step(0.01_f32)
                     .width(160),
                 text(format!("{:.0}%", volume * 100.0))
