@@ -146,8 +146,11 @@ impl App {
     /// Albums matching the current query, borrowed from the cache.
     ///
     /// Filtering happens here, at the view layer, so the library itself is
-    /// never replaced by search results. The comparison uses the lowercase
-    /// fields cached in `AlbumGroup`, so a redraw allocates nothing.
+    /// never replaced by search results. The album/artist checks use the
+    /// lowercase fields cached in `AlbumGroup`; the per-track fallback
+    /// lowercases the title, artist and file name only for groups that missed
+    /// at the group level, so a file named differently from its tags is still
+    /// findable.
     pub(crate) fn visible_groups(&self) -> Vec<&AlbumGroup> {
         let query = self.query.trim().to_lowercase();
         if query.is_empty() {
@@ -160,10 +163,9 @@ impl App {
                 group.album_lower.contains(&query)
                     || group.artist_lower.contains(&query)
                     || group.indices.iter().any(|index| {
-                        self.tracks.get(*index).is_some_and(|track| {
-                            track.title.to_lowercase().contains(&query)
-                                || track.artist.to_lowercase().contains(&query)
-                        })
+                        self.tracks
+                            .get(*index)
+                            .is_some_and(|track| track_matches(track, &query))
                     })
             })
             .collect()
@@ -218,6 +220,19 @@ impl App {
     }
 }
 
+/// Whether one track matches a lowercased search query. The file name is part
+/// of the identity, so a track tagged in a different language than its file
+/// name is still findable.
+fn track_matches(track: &Track, query: &str) -> bool {
+    track.title.to_lowercase().contains(query)
+        || track.artist.to_lowercase().contains(query)
+        || track.path.to_lowercase().contains(query)
+        || track
+            .media_path
+            .as_deref()
+            .is_some_and(|path| path.to_lowercase().contains(query))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +255,29 @@ mod tests {
     #[test]
     fn the_first_look_does_not_count_as_a_finished_scan() {
         assert!(!scan_finished(None, &status(false, 5)));
+    }
+
+    #[test]
+    fn a_track_is_found_by_its_file_name_when_the_tags_differ() {
+        let track = Track {
+            path: "/music/老鹰乐队 - Hotel California.flac".into(),
+            title: "Hotel California".into(),
+            artist: "Eagles".into(),
+            ..Track::default()
+        };
+        assert!(track_matches(&track, "老鹰"));
+        assert!(track_matches(&track, "eagles"));
+        assert!(!track_matches(&track, "加州"));
+    }
+
+    #[test]
+    fn a_cue_span_is_found_by_its_media_file_name() {
+        let track = Track {
+            path: "/music/album.wv#cue2".into(),
+            media_path: Some("/music/老鹰 - 专辑.wv".into()),
+            title: "Track 2".into(),
+            ..Track::default()
+        };
+        assert!(track_matches(&track, "老鹰"));
     }
 }

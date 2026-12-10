@@ -129,6 +129,31 @@ mod tests {
     /// A root is matched by path component: `/music` must not swallow
     /// `/music2`, and a Windows root keeps its backslashes when compared.
     #[test]
+    fn search_matches_file_names_and_cue_media_paths() {
+        let (db, path) = open_temp("search-path");
+
+        db.upsert_track(&Track {
+            path: "/music/老鹰乐队 - Hotel California.flac".into(),
+            title: "Hotel California".into(),
+            artist: "Eagles".into(),
+            ..Track::default()
+        })
+        .unwrap();
+        db.upsert_track(&Track {
+            path: "/music/album.wv#cue2".into(),
+            media_path: Some("/music/老鹰 - 专辑.wv".into()),
+            title: "Track 2".into(),
+            ..Track::default()
+        })
+        .unwrap();
+
+        assert_eq!(db.search("老鹰").unwrap().len(), 2);
+        assert_eq!(db.search("Hotel").unwrap().len(), 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn paths_under_root_compares_components() {
         let (db, path) = open_temp("root-scope");
         let root = std::env::temp_dir().join(format!("v1vid-root-{}", std::process::id()));

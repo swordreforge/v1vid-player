@@ -490,7 +490,9 @@ State and config:
   expose playlist rename (`playlist.rename` exists over IPC) or item reordering, and a
   delete happens immediately with no confirmation.
 - Search in the UI is a case-insensitive local filter over the loaded track list; the
-  DB also exposes a `LIKE` search (`library.search`) but the UI does not call it. No
+  DB also exposes a `LIKE` search (`library.search`) that matches title, artist, album,
+  file path and CUE media path; the UI filters its loaded tracks locally with the same
+  fields. No
   FTS5 or pinyin matching yet.
 - The wall cannot be sorted by artist/date (only largest album first) and there is no
   list view; the album page is the only per-album view.

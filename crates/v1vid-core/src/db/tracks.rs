@@ -120,7 +120,7 @@ impl Db {
         let pattern = format!("%{}%", query.trim());
         let conn = self.lock()?;
         let sql = format!(
-            "SELECT {TRACK_COLS} FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+            "SELECT {TRACK_COLS} FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR path LIKE ?1 OR media_path LIKE ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([&pattern], row_to_track)?;
