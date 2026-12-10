@@ -128,9 +128,10 @@ crates/
   - auto 检测 PipeWire sink 的 DSD EnumFormat，失败自动回退 FIR→PCM
   - native 播放前断开 PCM stream，切 card 到 Pro Audio，把 sink/stream 两端 adapter 设为 `PortConfig=passthrough`
   - 创建 `v1vid-dsd` DSD_U32_BE 流并手动 link 到 sink DSD 端口；DSF 块做 LSB→MSB bit-reverse + 4 字节/声道交错，DSDIFF 已是 MSB-first，只做 4 字节/声道重排
-  - 播完/停止后恢复原 card profile 和默认 sink，PCM stream 自动重连
+  - 播完/停止后恢复原 card profile、sink `PortConfig=dsp` 和默认 sink，PCM stream 自动重连；改动前先把（card, profile, 默认 sink, node id）写入数据目录的 `native-dsd-restore.json`，正常结束时删除，进程被杀则下次启动 `Player::new` 读回并还原
+  - `PortConfig=passthrough` 与 Pro Audio profile 是整张 card 的共享状态：残留时该 card 上所有程序都无声（电平条照常动），所以恢复必须在 PipeWire 对象析构前完成，链接建立 6 秒不成功即判失败
   - native 是独占模式：无 PCM 混音、无交叉淡化、软件音量不生效
-  - native 激活时 UI 额外显示「DSD 硬件音量」滑条，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时显示不可用，改用 DAC 旋钮
+  - native/bitperfect 时工具条滑条标为「硬件音量」，直接控制 card 的 ALSA `PCM`/`Master` mixer；`ctl hwvolume <0..1>` 等价；没有 mixer 时音量控制报错，改用 DAC 旋钮
   - 硬件音量 0 会关闭 mixer 的 playback switch（真正 mute）；若 card 没有 pswitch，则只能到最小 dB（MAGIVANT 为 −63.5 dB）
 - WavPack（`.wv`）：`oxideav-wavpack` 只暴露整文件 API，对 1.9 GB 单文件专辑不适用，因此只用了它的块层
   - 打开时扫描 32 字节块头（`ck_size` 决定跳转长度），11,373 个块约 6.5 ms，得到「块字节区间 → 起始采样」索引；尾部 APEv2 标签在扫描前按 `wvpk` 魔数截断
@@ -665,3 +666,4 @@ cargo build
 | 2026-12-10 | 音量持久化：`Config.hardware_volume: Option<f32>`（旧配置缺字段为 `None`）；`player.hardware_volume` 以及 bit-perfect 下的 `player.volume` 写回 `config.json`；`Player::set_startup_volume` 恢复软件音量并把硬件值放入 `saved_hardware`，`set_audio_mode(Bitperfect)` 和 native DSD 的 `Shared::set_hardware` 在打开 DAC mixer 时写回，daemon 重启/重插后不再自动弹回设备默认的 60%；UI 滑条拖动时 `persist=false`，`on_release` 的 `VolumeCommit`/`HardwareVolumeCommit` 才写盘，避免每步重写 config；新增 1 个 config 兼容测试（core 274→275） |
 | 2026-12-10 | 搜索包含文件名：UI 的 `visible_groups` 在专辑/艺术家未命中时继续匹配 `Track.title/artist` 和 `path`/`media_path`，DB 的 `library.search` 的 LIKE 也加上这两列；文件名与标签语言不一致（例如文件叫“老鹰...”但 title 是 Hotel California）时仍能找到；新增 UI 2 个搜索单测和 DB 1 个路径搜索测试（core 275→276、UI 282→284） |
 | 2026-12-10 | 封面严格模式：新增 `Config.strict_covers`（默认开）和 `ScanOptions`，无内嵌封面时不再借用同目录 `cover.jpg`/`folder.jpg`，设置页「封面严格模式」通过 `library.covers` 读写并在切换时重扫；`player.play` 的直接读取也遵守同一策略；新增 config 1 个默认值测试和 scan 1 个 sidecar 策略测试（core 276→278） |
+| 2026-12-10 | native DSD 恢复：native 会把整张 card 切到 `pro-audio` 并把 sink 的 `PortConfig` 设为 `passthrough`，这两项是全局状态，残留时该 card 上所有程序都无声（UI 电平仍动），拔插一次才恢复。现在切换前把 (card, 原 profile, 默认 sink, node id) 写入 `native-dsd-restore.json`，正常结束在析构 PipeWire 对象**之前**恢复并删除，进程被杀则由 `Player::new` 的 `native_dsd::recover_leftover()` 读回还原；`NativeSetup::restore()` 幂等，profile 未切换时也会把 `PortConfig` 复位为 `dsp`。同时修正三处相关逻辑：`pcm_stream_present()` 改按 `application.process.id` + `state=running` 判断（旧代码按 node name 判断，断流后节点仍在，导致 native 永远退回 PCM 而“不再切 Pro Audio”）；链接 6 秒未建立即判失败，`auto` 下回退 FIR→PCM（旧行为是整轨报错无声）；`set_volume` 把 native DSD 也算进硬件音量分支，工具条滑条就是 DAC mixer，删掉重复的「DSD 硬件音量」行。实测 DSD512（`Miles Davis-Milestones, Yuko Mabuchi-DSD512.dsf`，22.5792 MHz）native 成功、停止后 profile/默认 sink/PortConfig 全部还原；`kill -9` 后重启 daemon 由 journal 自动修复；core 279、UI 284、Linux/Windows clippy 通过 |

@@ -216,8 +216,6 @@ pub enum Message {
     SeekCommit,
     Volume(f32),
     VolumeCommit,
-    HardwareVolume(f32),
-    HardwareVolumeCommit,
     SelectView(View),
     Stage(StageMessage),
     ShaderEdit(ShaderEditMessage),

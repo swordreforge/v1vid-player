@@ -1,12 +1,14 @@
 //! Native DSD over PipeWire: profile switching, passthrough setup and streaming.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use crossbeam_channel::Receiver;
 use pipewire as pw;
@@ -49,32 +51,151 @@ impl Drop for NativeAudioGuard {
     }
 }
 
+/// What the native path changed on the shared card.
+///
+/// Written to disk *before* the change, so a daemon that is killed mid-switch
+/// can put the device back on its next start. The card profile and the sink's
+/// `PortConfig` are graph-wide settings: a leftover `pro-audio` profile with a
+/// `passthrough` node makes every application on that card silent, and it
+/// outlives both the daemon and the session.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DeviceJournal {
+    /// `pactl` card name.
+    card: Option<String>,
+    /// Profile to restore. `None` only when the card profile could not be read.
+    profile: Option<String>,
+    default_sink: Option<String>,
+    sink_node: u64,
+}
+
+const JOURNAL_FILE: &str = "native-dsd-restore.json";
+
+/// How long the passthrough link may take to come up before the attempt is
+/// treated as failed. A silent "playing" state is worse than the FIR reader.
+const START_DEADLINE: Duration = Duration::from_secs(6);
+
+fn journal_path() -> Option<PathBuf> {
+    let dir = crate::paths::data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    Some(dir.join(JOURNAL_FILE))
+}
+
+fn write_journal(journal: &DeviceJournal) -> Option<PathBuf> {
+    let path = journal_path()?;
+    let text = serde_json::to_vec(journal).ok()?;
+    match std::fs::write(&path, text) {
+        Ok(()) => Some(path),
+        Err(error) => {
+            tracing::warn!("native DSD journal: {error}");
+            None
+        }
+    }
+}
+
+/// Puts back the profile and the node mode recorded in `journal`.
+///
+/// Both steps are ordinary `pactl`/`pw-cli` calls on purpose: they must work
+/// while this process is tearing down a PipeWire graph that may itself be
+/// stuck, and while a *previous* process is gone.
+fn undo_device_change(journal: &DeviceJournal) {
+    // Re-applying the profile recreates the card's nodes, which is also the
+    // only reliable way to drop a `PortConfig=passthrough` the node kept: a
+    // plain `set-param` to `dsp` fails with EIO on a node the ALSA device
+    // refuses to reconfigure. The node id is only needed when the profile could
+    // not be read at all.
+    if let (Some(card), Some(profile)) = (&journal.card, &journal.profile) {
+        if let Err(error) = set_card_profile(card, profile) {
+            tracing::warn!("restore DSD card profile: {error}");
+        }
+        thread::sleep(Duration::from_millis(150));
+    } else if journal.sink_node != 0
+        && let Err(error) = set_port_config(journal.sink_node, "Input", "dsp", true)
+    {
+        tracing::warn!("restore DSD sink PortConfig: {error}");
+    }
+
+    if let Some(sink) = &journal.default_sink
+        && let Err(error) = set_default_sink(sink)
+    {
+        tracing::warn!("restore default sink: {error}");
+    }
+}
+
+/// Repairs a device switch a previous process did not finish.
+///
+/// Called once at player startup: nothing else in the session records that the
+/// card is in the DSD profile, so without this a daemon killed during native
+/// playback leaves the whole card silent until it is re-plugged.
+pub fn recover_leftover() {
+    let Some(path) = journal_path() else {
+        return;
+    };
+    let Ok(text) = std::fs::read(&path) else {
+        return;
+    };
+    let journal: DeviceJournal = match serde_json::from_slice(&text) {
+        Ok(journal) => journal,
+        Err(error) => {
+            tracing::warn!("native DSD journal unreadable: {error}");
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+    };
+
+    tracing::warn!(
+        "native DSD left the output switched (card {:?}, profile {:?}); restoring",
+        journal.card,
+        journal.profile
+    );
+    undo_device_change(&journal);
+    let _ = std::fs::remove_file(&path);
+}
+
 struct NativeSetup {
     sink_node: u64,
     sink_port: u64,
     positions: Vec<u32>,
-    card_restore: Option<(String, String)>,
+    card: Option<String>,
+    /// Profile to put back, `Some` whenever the card profile could be read.
+    /// Re-applying it also drops a `PortConfig=passthrough` on the card's nodes.
+    restore_profile: Option<String>,
     previous_sink: Option<String>,
     hardware: Option<HardwareVolume>,
+    journal: Option<PathBuf>,
+    restored: bool,
+}
+
+impl NativeSetup {
+    /// Undoes the device change. Idempotent, and safe to call before the
+    /// PipeWire objects are dropped: a blocked roundtrip during teardown must
+    /// never keep the card in the DSD profile.
+    fn restore(&mut self) {
+        if self.restored {
+            return;
+        }
+
+        self.restored = true;
+
+        let journal = DeviceJournal {
+            card: self.card.clone(),
+            profile: self.restore_profile.clone(),
+            default_sink: self.previous_sink.clone(),
+            sink_node: self.sink_node,
+        };
+
+        undo_device_change(&journal);
+
+        if let Some(path) = self.journal.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl Drop for NativeSetup {
     fn drop(&mut self) {
-        if let Some((card, profile)) = &self.card_restore {
-            if let Err(error) = set_card_profile(card, profile) {
-                tracing::warn!("restore DSD card profile: {error}");
-            }
-            if let Some(sink) = &self.previous_sink {
-                thread::sleep(Duration::from_millis(100));
-                let _ = Command::new("pactl")
-                    .args(["set-default-sink", sink])
-                    .status();
-            }
-        } else if self.sink_node != 0
-            && let Err(error) = set_port_config(self.sink_node, "Input", "dsp", true)
-        {
-            tracing::warn!("restore DSD sink profile: {error}");
-        }
+        self.restore();
     }
 }
 
@@ -88,6 +209,10 @@ struct NativeDsdState {
     frames_done: u64,
     paused: bool,
     started: bool,
+    /// The link can stay in `negotiating` forever when the DAC refuses the DSD
+    /// rate. Without a deadline the track would look like it is playing while
+    /// nothing reaches the device, and the card would stay in the DSD profile.
+    start_deadline: Instant,
     setup_ready: Arc<AtomicBool>,
     setup_error: Arc<Mutex<Option<String>>>,
     result: Option<Flow>,
@@ -132,6 +257,8 @@ pub(super) fn play_native_dsd(
         hardware: shared.hardware.clone(),
         state: shared.state.clone(),
     };
+    // Set before the release wait: the output thread watches this flag to drop
+    // its PCM links, which is what frees the sink for the passthrough stream.
     audio_guard.active.store(true, Ordering::Release);
 
     let wait_start = Instant::now();
@@ -161,8 +288,22 @@ pub(super) fn play_native_dsd(
         }
     };
 
+    // Only now is the output really playing DSD: the release handshake above
+    // already marked the transition, but the stream is not native until the
+    // passthrough link is up.
     shared.set_hardware(setup.hardware.clone());
     let outcome = native_play(track, path, &header, setup, rx, shared);
+
+    // A failed attempt must not cost the user the track: in `Auto` the FIR
+    // reader plays it instead. `Native` was an explicit request, so it reports
+    // the failure instead of silently changing the sound.
+    if let Err(error) = &outcome
+        && mode != DsdMode::Native
+    {
+        tracing::warn!("native DSD failed ({error}); using FIR PCM");
+        return Ok(None);
+    }
+
     match outcome {
         Ok(Some(flow)) => Ok(Some(flow)),
         Ok(None) => {
@@ -196,7 +337,7 @@ fn native_play(
     track: &Track,
     path: &Path,
     header: &DsdLayout,
-    setup: NativeSetup,
+    mut setup: NativeSetup,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<Option<Flow>> {
@@ -229,6 +370,8 @@ fn native_play(
                 *pw::keys::MEDIA_CATEGORY => "Playback",
                 *pw::keys::AUDIO_CHANNELS => "2",
                 "node.name" => "v1vid-dsd",
+                "application.name" => "v1vid",
+                "application.process.id" => std::process::id().to_string(),
                 "node.autoconnect" => "false",
                 "target.object" => setup.sink_node.to_string(),
                 "item.node.supports-encoded-fmts" => "true",
@@ -253,6 +396,7 @@ fn native_play(
         frames_done: 0,
         paused: false,
         started: false,
+        start_deadline: Instant::now() + START_DEADLINE,
         setup_ready: setup_ready.clone(),
         setup_error: setup_error.clone(),
         result: None,
@@ -397,10 +541,25 @@ fn native_play(
     }
 
     mainloop.run();
+
+    // Put the device back *before* tearing the graph down: dropping a stream
+    // whose link never negotiated can block, and the card must not stay in the
+    // DSD profile while that happens.
+    setup.restore();
+
     drop(timer);
     drop(listener);
     cancel_setup.store(true, Ordering::Release);
-    let _ = setup_thread.join();
+    // The setup helper can be parked inside `pw-link` on a link the DAC never
+    // accepts. Waiting for it forever would keep the player in native mode
+    // after a stop, so give it a moment and then let it finish on its own.
+    let join_deadline = Instant::now() + Duration::from_millis(500);
+    while !setup_thread.is_finished() && Instant::now() < join_deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if setup_thread.is_finished() {
+        let _ = setup_thread.join();
+    }
 
     let mut state = state.lock().unwrap();
 
@@ -507,6 +666,11 @@ fn native_tick(state: &mut NativeDsdState) -> bool {
         state.started = true;
     }
 
+    if !state.started && Instant::now() >= state.start_deadline {
+        state.error = Some("native DSD link did not start".into());
+        return true;
+    }
+
     while let Ok(command) = state.rx.try_recv() {
         if !apply_command(state, command) {
             break;
@@ -567,10 +731,22 @@ fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
         sink_node: 0,
         sink_port: 0,
         positions: Vec::new(),
-        card_restore: switched_profile.then(|| (card.clone(), previous_profile.clone())),
+        card: Some(card.clone()),
+        restore_profile: Some(previous_profile.clone()),
         previous_sink,
         hardware: None,
+        journal: None,
+        restored: false,
     };
+
+    // Record the change before making it: a kill between these two lines is
+    // exactly the case that leaves the card unusable.
+    setup.journal = write_journal(&DeviceJournal {
+        card: Some(card.clone()),
+        profile: setup.restore_profile.clone(),
+        default_sink: setup.previous_sink.clone(),
+        sink_node: if switched_profile { 0 } else { current_sink },
+    });
 
     if switched_profile {
         set_card_profile(&card, "pro-audio")?;
@@ -579,6 +755,17 @@ fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
 
     let (sink_node, _) = find_dsd_sink_retry(rate, header.channels, 15)?;
     setup.sink_node = sink_node;
+
+    if switched_profile && setup.journal.is_some() {
+        // The node id only exists after the profile switch; record it for the
+        // last-resort restore path.
+        setup.journal = write_journal(&DeviceJournal {
+            card: Some(card),
+            profile: setup.restore_profile.clone(),
+            default_sink: setup.previous_sink.clone(),
+            sink_node,
+        });
+    }
 
     set_port_config(sink_node, "Input", "passthrough", true)?;
     let (sink_port, positions) = find_dsd_sink_port(sink_node, rate, header.channels)?;
@@ -655,6 +842,21 @@ fn default_sink_name() -> Option<String> {
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+fn set_default_sink(sink: &str) -> Result<()> {
+    let output = Command::new("pactl")
+        .args(["set-default-sink", sink])
+        .output()?;
+
+    if !output.status.success() {
+        return Err(Error::Audio(format!(
+            "set default sink {sink}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+
+    Ok(())
 }
 
 fn set_card_profile(card: &str, profile: &str) -> Result<()> {
@@ -910,7 +1112,14 @@ fn pw_dump() -> Result<JsonValue> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Whether this process's PCM stream still holds the sink.
+///
+/// The node outlives the disconnect (`node.pause-on-idle = false`), and other
+/// v1vid instances use the same node name, so match the process id and ask
+/// whether that node is still running.
 fn pcm_stream_present() -> bool {
+    let pid = std::process::id().to_string();
+
     pw_dump()
         .ok()
         .and_then(|dump| {
@@ -918,6 +1127,8 @@ fn pcm_stream_present() -> bool {
                 objects.iter().any(|object| {
                     object["type"] == "PipeWire:Interface:Node"
                         && object["info"]["props"]["node.name"] == "v1vid"
+                        && object["info"]["props"]["application.process.id"] == pid.as_str()
+                        && object["info"]["state"] == "running"
                 })
             })
         })
@@ -1027,6 +1238,7 @@ mod tests {
             frames_done: 0,
             paused: false,
             started: false,
+            start_deadline: Instant::now() + START_DEADLINE,
             setup_ready: Arc::new(AtomicBool::new(false)),
             setup_error: Arc::new(Mutex::new(None)),
             result: None,
@@ -1059,6 +1271,19 @@ mod tests {
 
         assert!(native_tick(&mut stream));
         assert_eq!(stream.error.as_deref(), Some("link timeout"));
+    }
+
+    #[test]
+    fn a_link_that_never_starts_ends_the_attempt() {
+        let (mut stream, _tx) = harness("start-deadline");
+        stream.start_deadline = Instant::now() - Duration::from_millis(1);
+
+        assert!(
+            native_tick(&mut stream),
+            "a link that never starts must not keep playback in native mode"
+        );
+        assert!(stream.error.is_some());
+        assert!(!stream.started);
     }
 
     #[test]

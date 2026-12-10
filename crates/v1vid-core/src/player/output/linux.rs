@@ -85,6 +85,11 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
             *pw::keys::AUDIO_CHANNELS => "2",
             *pw::keys::NODE_ALWAYS_PROCESS => "true",
             *pw::keys::NODE_PAUSE_ON_IDLE => "false",
+            // Identify this process's own stream: the native path has to know
+            // whether *its* PCM stream is still running, and node names are
+            // shared by every v1vid instance on the machine.
+            "application.name" => "v1vid",
+            "application.process.id" => std::process::id().to_string(),
         },
     )
     .map_err(|error| Error::Audio(format!("stream: {error}")))?;

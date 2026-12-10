@@ -109,6 +109,13 @@ impl Player {
         // sets `clock.force-rate`, so every start begins from the default.
         crate::sink::force_clock_rate(None);
 
+        // The same is true of the card profile and the sink's `PortConfig`:
+        // native DSD switches both and they are shared with every other
+        // application, so a daemon that died before undoing them leaves the
+        // whole card silent until it is re-plugged.
+        #[cfg(target_os = "linux")]
+        native_dsd::recover_leftover();
+
         let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let (tx, rx) = unbounded();
 
@@ -705,10 +712,12 @@ impl Player {
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {
-        // Bit-perfect and DoP output bypass the software gain, so the only
-        // honest volume control is the device's own mixer.
+        // Bit-perfect, DoP and native DSD bypass the software gain, so the only
+        // honest volume control is the device's own mixer. The toolbar slider
+        // is labelled accordingly and must drive the same control.
         let bypass = self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
-            || self.dop_active.load(Ordering::Relaxed);
+            || self.dop_active.load(Ordering::Relaxed)
+            || self.native_active.load(Ordering::Relaxed);
         if bypass {
             return self.set_bitperfect_volume(volume);
         }

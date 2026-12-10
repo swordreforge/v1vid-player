@@ -405,49 +405,12 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let hardware_controls: Option<Element<'_, Message>> = if state.player.native_dsd {
-        Some(match state.player.hardware_volume {
-            Some(volume) => row![
-                text("DSD 硬件音量")
-                    .font(typography::ui_font())
-                    .size(state.px(typography::BODY)),
-                slider(0.0..=1.0, volume, Message::HardwareVolume)
-                    .on_release(Message::HardwareVolumeCommit)
-                    .step(0.01_f32)
-                    .width(160),
-                text(format!("{:.0}%", volume * 100.0))
-                    .font(typography::ui_font())
-                    .size(state.px(typography::LABEL)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-            None => row![
-                text("DSD 硬件音量")
-                    .font(typography::ui_font())
-                    .size(state.px(typography::BODY)),
-                text("不可用")
-                    .font(typography::ui_font())
-                    .size(state.px(typography::LABEL))
-                    .color(state.muted()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-        })
-    } else {
-        None
-    };
-
     if state.view == View::Library && state.wall_album.is_some() {
         // An album page is ordinary content: it keeps the usual padding so the
         // back button and the track list never sit against the window edge or
         // underneath the floating chrome.
         let mut content = column![header, state.library_page()];
         content = content.push(progress).push(controls);
-        if let Some(hardware_controls) = hardware_controls {
-            content = content.push(hardware_controls);
-        }
 
         let page = container(content.spacing(12).padding(Padding {
             top: 16.0 + state.safe_top_inset(),
@@ -464,10 +427,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     if state.view == View::Library {
         // The wall fills the window and the chrome floats above it, revealed
         // only while the pointer rests on the top or bottom edge.
-        let mut footer = column![progress, controls].spacing(8).padding(16);
-        if let Some(hardware_controls) = hardware_controls {
-            footer = footer.push(hardware_controls);
-        }
+        let footer = column![progress, controls].spacing(8).padding(16);
 
         let top = floating_bar(
             container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
@@ -593,10 +553,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     if state.view == View::Player {
         // The lyric panel fills the window; the chrome floats over it exactly
         // like the wall's, so both tabs read the same way.
-        let mut footer = column![progress, controls].spacing(8).padding(16);
-        if let Some(hardware_controls) = hardware_controls {
-            footer = footer.push(hardware_controls);
-        }
+        let footer = column![progress, controls].spacing(8).padding(16);
 
         let top = floating_bar(
             header,

@@ -63,6 +63,18 @@ The workspace has three crates:
   `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
   path that bypasses software DSP. The ring is filled to three seconds at the connected
   rate (`mix::ring_limit`), not three seconds at `MAX_RATE`.
+  Native DSD is card-wide, not stream-wide: it switches the ALSA card to `pro-audio` and
+  the sink node to `PortConfig=passthrough`, and a leftover pair silences every
+  application on that card while the UI still shows a moving level. So the switch is
+  journalled in `native-dsd-restore.json` (card, previous profile, default sink, node id)
+  before it happens, undone before the PipeWire objects are dropped, and replayed by
+  `Player::new` when the journal is still there (a daemon killed mid-switch). A link that
+  does not come up within 6 s counts as a failure, and `auto` then plays the FIR→PCM
+  reader instead of leaving a silent "playing" track. Native/bit-perfect have no software
+  gain, so `Player::set_volume` routes to the card mixer and the toolbar slider is the
+  only volume control (`ctl hwvolume`); the release handshake between the PCM and DSD
+  streams is `Shared::native_active`, and the PCM node is matched by
+  `application.process.id`, not by node name, because the node outlives the disconnect.
   `player/` is split into `decode`, `playback`, `output`, `process`, `native_dsd`,
   `state`, `queue`, `mix` and `cpu`; `output/process.rs` is the block processor both
   PipeWire and the future WASAPI backend call.

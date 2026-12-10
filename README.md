@@ -280,12 +280,15 @@ State and config:
   queues all 17 spans. The two multi-`FILE` sheets in this library are left alone.
 - Native DSD (optional): `dsd_mode=auto|native` detects a PipeWire sink with DSD format,
   switches the card to Pro Audio, sets both adapters to `PortConfig=passthrough`, links a
-  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz; DSD512/1024
-  depend on the DAC accepting the higher passthrough rate (705.6/1411.2 kHz). The card
-  profile and default sink are restored when playback ends. Because software volume is
-  bypassed in native mode, the UI shows a separate **DSD hardware volume** slider that
-  controls the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also works) and is
-  restored from `config.json` when the mixer is opened again; position 0
+  `v1vid-dsd` stream, and sends raw DSD_U32_BE. Verified at DSD256 / 352.8 kHz and DSD512 /
+  705.6 kHz; DSD1024 depends on the DAC accepting the higher passthrough rate. The card
+  profile, the sink's `PortConfig` and the default sink are restored when playback ends,
+  and the change is journalled in `native-dsd-restore.json` before it is made, so a daemon
+  killed mid-switch repairs the card on its next start instead of leaving every
+  application on that card silent. A failed attempt falls back to the FIR→PCM reader in
+  `auto`. Because software volume is bypassed in native mode, the toolbar slider is
+  labelled 硬件音量 and drives the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also
+  works) and is restored from `config.json` when the mixer is opened again; position 0
   turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
 - Symphonia/Opus decode → stereo f32 → rubato resampler (only when the output rate
   differs) → f32 ring →
@@ -527,12 +530,16 @@ State and config:
   below 1.0, so the default volume already gets a small lift; `ctl loudness amount`
   scales it. It is bypassed in `bitperfect` and native DSD.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
-  exclusive: no PCM mixing, no crossfade, and software volume is not applied. The UI
-  exposes a separate DSD hardware-volume slider backed by the card's ALSA `PCM`/`Master`
-  mixer; use the DAC knob if the card exposes no mixer. If the mixer has no playback
-  switch, position 0 can only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
+  exclusive: no PCM mixing, no crossfade, and software volume is not applied. The
+  toolbar's 硬件音量 slider is backed by the card's ALSA `PCM`/`Master` mixer; use the DAC
+  knob if the card exposes no mixer. If the mixer has no playback switch, position 0 can
+  only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
   accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
-  back to PCM in `auto`.
+  back to PCM in `auto`. The Pro Audio profile and the `passthrough` node are card-wide:
+  if a build is killed while they are active the whole card plays nothing for every
+  application (the toolbar still shows levels). The next v1vid start repairs it from the
+  journal; otherwise `pactl set-card-profile <card> output:analog-stereo` or a re-plug
+  restores the normal profile.
 - DSD256 decoding is CPU-heavy and DSD512/1024 scale with the decimation ratio; `v1vid-core`
   is built with `opt-level = 3` in the dev profile so debug playback keeps up.
 - Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
