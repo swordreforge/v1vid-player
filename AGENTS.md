@@ -81,7 +81,13 @@ The workspace has three crates:
   DSD512 and plays noise). `PlayerState.native_dsd` means "actually streaming"
   (`Shared::native_playing`), while the handshake flag `native_active` still drops the PCM
   links, so a failed attempt never claims to be native; `DsdForm` is the three-form label
-  (`native`, `converted` reserved for the not-yet-written 1-bit down-converter, `pcm`).
+  (`native`, `converted`, `pcm`). `converted` is `decode/dsd_convert.rs`, opt-in via
+  `config.dsd_convert` (default off): an over-limit file is decoded to 176.4 kHz with a
+  flat-to-20 kHz cascade (a single wide stage at the source rate cannot be both flat and
+  steep, so the last stages run at 705.6/352.8 kHz), then a second-order delta-sigma
+  re-modulates it to 1 bit at DSD256. It is a real DSD stream but not the file's own, so
+  the form is reported as `converted` and the notice says 转换版; tests measure -95 dBFS
+  in band at 1 kHz and -69 dBFS for a full-scale 19 kHz tone, which is why it stays off.
   `player/` is split into `decode`, `playback`, `output`, `process`, `native_dsd`,
   `state`, `queue`, `mix` and `cpu`; `output/process.rs` is the block processor both
   PipeWire and the future WASAPI backend call.

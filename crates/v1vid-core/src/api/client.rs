@@ -231,6 +231,11 @@ pub fn player_dsd(mode: DsdMode) -> Result<()> {
     send("player.dsd", json!({ "mode": mode.as_str() }))
 }
 
+/// Enables the down-converted passthrough path for over-limit DSD files.
+pub fn player_dsd_convert(enabled: bool) -> Result<()> {
+    send("player.dsd.convert", json!({ "enabled": enabled }))
+}
+
 /// Highest DSD multiple the native path may use (64/128/256/512/1024).
 pub fn player_dsd_max(max: Option<u32>) -> Result<u32> {
     let value = call(

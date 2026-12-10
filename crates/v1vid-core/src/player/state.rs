@@ -41,6 +41,10 @@ pub(super) struct Shared {
     pub(super) native_playing: Arc<AtomicBool>,
     /// Highest DSD multiple the native path may use.
     pub(super) dsd_max: Arc<AtomicU32>,
+    /// Whether an over-limit file may be down-converted instead of sent to PCM.
+    pub(super) dsd_convert: Arc<AtomicBool>,
+    /// The stream being played was re-modulated from a higher DSD rate.
+    pub(super) native_converted: Arc<AtomicBool>,
     pub(super) hardware: Arc<Mutex<Option<HardwareVolume>>>,
     /// Last hardware volume the user chose; applied when a DAC mixer is adopted.
     pub(super) saved_hardware: Arc<Mutex<Option<f32>>>,
@@ -424,6 +428,10 @@ impl Shared {
         self.dsd_max.load(Ordering::Relaxed)
     }
 
+    pub(super) fn dsd_convert(&self) -> bool {
+        self.dsd_convert.load(Ordering::Relaxed)
+    }
+
     pub(super) fn replaygain_mode(&self) -> ReplayGainMode {
         ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed))
     }
@@ -507,6 +515,8 @@ impl Shared {
             native_active: Arc::new(AtomicBool::new(false)),
             native_playing: Arc::new(AtomicBool::new(false)),
             dsd_max: Arc::new(AtomicU32::new(crate::model::DSD_MAX_DEFAULT)),
+            dsd_convert: Arc::new(AtomicBool::new(false)),
+            native_converted: Arc::new(AtomicBool::new(false)),
             hardware: Arc::new(Mutex::new(None)),
             saved_hardware: Arc::new(Mutex::new(None)),
             pcm_connected: Arc::new(AtomicBool::new(true)),

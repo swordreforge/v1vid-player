@@ -233,6 +233,8 @@ pub enum Message {
     SetDsdMode(v1vid_core::model::DsdMode),
     /// Ceiling for the native DSD path, in multiples of 44.1 kHz.
     SetDsdMax(u32),
+    /// Down-convert over-limit DSD files instead of playing them as PCM.
+    SetDsdConvert(bool),
     Eq(EqMessage),
     /// Shift is held down; canvas wheel events carry no modifiers.
     ShiftHeld(bool),

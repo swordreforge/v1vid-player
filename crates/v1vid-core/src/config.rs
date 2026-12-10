@@ -26,6 +26,13 @@ pub struct Config {
     /// is played as PCM rather than trusting a device's advertised range.
     #[serde(default = "default_dsd_max")]
     pub dsd_max: u32,
+    /// Whether a file above `dsd_max` may be down-converted and still played
+    /// through the native path ("原生(转换版)").
+    ///
+    /// Off by default: the 1-bit re-modulator is measurably worse than PCM at
+    /// the top octave, so it is an explicit choice, never a silent fallback.
+    #[serde(default)]
+    pub dsd_convert: bool,
     /// Rate selection and DSP bypass policy.
     #[serde(default)]
     pub audio_mode: AudioMode,
@@ -105,6 +112,7 @@ impl Default for Config {
             hardware_volume: None,
             dsd_mode: DsdMode::Auto,
             dsd_max: crate::model::DSD_MAX_DEFAULT,
+            dsd_convert: false,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
             equal_loudness: EqualLoudnessConfig::default(),

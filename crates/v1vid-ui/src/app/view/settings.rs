@@ -467,7 +467,7 @@ impl App {
         rows.push(row(ceilings).spacing(6).into());
         rows.push(note(
             format!(
-                "当前：{}。设备广播的是范围而不是能力表，超过上限时直通往往只剩噪音，所以默认停在 DSD256；降率后直通（转换版）尚未实现，现在会转 PCM。",
+                "当前：{}。设备广播的是范围而不是能力表，超过上限时直通往往只剩噪音，所以默认停在 DSD256。",
                 dsd_form_label(self.player.dsd_form)
             ),
             self.px(typography::CAPTION),
@@ -478,6 +478,41 @@ impl App {
             } else {
                 muted
             },
+        ));
+
+        rows.push(label_row(
+            "超上限时降率直通",
+            "转换版：重调制到 DSD256，实测高频有噪",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "开",
+                    self.player.dsd_convert,
+                    Message::SetDsdConvert(true),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "关",
+                    !self.player.dsd_convert,
+                    Message::SetDsdConvert(false),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "开：DSD512/1024 先抽到 176.4 kHz 再重调制回 DSD256，DAC 收到的是真实 1-bit 流，但不再是文件原始码流；全频段达不到 PCM 的静度（1 kHz ≈ −95 dBFS，19 kHz 满幅 ≈ −69 dBFS），所以默认关。关：直接转 PCM。",
+            self.px(typography::CAPTION),
+            muted,
         ));
 
         rows.push(label_row(

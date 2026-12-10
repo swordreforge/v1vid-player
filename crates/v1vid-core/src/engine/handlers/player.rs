@@ -42,6 +42,7 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.audio_mode", Engine::player_audio_mode),
     ("player.dsd", Engine::player_dsd),
     ("player.dsd.max", Engine::player_dsd_max),
+    ("player.dsd.convert", Engine::player_dsd_convert),
     ("player.replaygain", Engine::player_replaygain),
     ("player.replaygain.target", Engine::player_replaygain_target),
     ("player.loudness", Engine::player_loudness),
@@ -274,6 +275,19 @@ impl Engine {
         }
 
         Ok(json!({ "ok": true, "max": self.player.state().dsd_max }))
+    }
+
+    /// Enables or disables down-converting an over-limit DSD file.
+    fn player_dsd_convert(&self, params: Value) -> Result<Value> {
+        let enabled = params
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        self.player.set_dsd_convert(enabled)?;
+        self.update_config(|config| config.dsd_convert = enabled)?;
+
+        Ok(json!({ "ok": true, "enabled": enabled }))
     }
 
     fn player_replaygain(&self, params: Value) -> Result<Value> {

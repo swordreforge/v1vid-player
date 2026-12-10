@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -1084,38 +1083,52 @@ impl ChannelFilter {
 }
 
 struct Stage {
+    /// Highest-first taps, reversed at construction so the dot product can run
+    /// over a contiguous window of the doubled history buffer.
     taps: Vec<f32>,
-    history: VecDeque<f32>,
+    /// The last `taps.len()` samples written twice: `[p..p+n]` is always the
+    /// window in chronological order, which avoids a modulo per tap.
+    history: Vec<f32>,
+    position: usize,
     factor: usize,
     phase: usize,
 }
 
 impl Stage {
     fn new(taps: Vec<f32>, factor: usize) -> Self {
+        let mut taps = taps;
+        taps.reverse();
         Self {
-            history: VecDeque::from(vec![0.0; taps.len()]),
+            history: vec![0.0; taps.len() * 2],
             taps,
+            position: 0,
             factor,
             phase: 0,
         }
     }
 
     fn reset(&mut self) {
-        self.history.clear();
-        self.history
-            .extend(std::iter::repeat_n(0.0, self.taps.len()));
+        self.history.fill(0.0);
+        self.position = 0;
         self.phase = 0;
     }
 
     fn push(&mut self, value: f32) -> Option<f32> {
-        self.history.push_front(value);
-        self.history.pop_back();
+        let length = self.taps.len();
+        self.history[self.position] = value;
+        self.history[self.position + length] = value;
+
+        self.position += 1;
+        if self.position == length {
+            self.position = 0;
+        }
 
         if self.phase == 0 {
+            let window = &self.history[self.position..self.position + length];
             let output = self
                 .taps
                 .iter()
-                .zip(self.history.iter())
+                .zip(window.iter())
                 .map(|(tap, sample)| tap * sample)
                 .sum();
             self.phase = 1;
@@ -1130,7 +1143,7 @@ impl Stage {
     }
 }
 
-fn design_lowpass(cutoff: f32, sample_rate: f32, taps: usize) -> Vec<f32> {
+pub(super) fn design_lowpass(cutoff: f32, sample_rate: f32, taps: usize) -> Vec<f32> {
     let middle = (taps - 1) as f32 / 2.0;
     let fc = (cutoff / sample_rate).clamp(0.0, 0.5);
     let beta = 8.6;

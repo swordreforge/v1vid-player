@@ -105,6 +105,26 @@ impl App {
         )
     }
 
+    /// Enables the down-converted passthrough path.
+    pub(crate) fn set_dsd_convert(&mut self, enabled: bool) -> Task<Message> {
+        self.player.dsd_convert = enabled;
+        self.status = format!("降率直通：{}", if enabled { "开" } else { "关" });
+
+        crate::background::task(
+            move || match api::player_dsd_convert(enabled) {
+                Ok(()) => DeviceUpdate {
+                    status: Some(format!("降率直通：{}", if enabled { "开" } else { "关" })),
+                    ..DeviceUpdate::default()
+                },
+                Err(error) => DeviceUpdate {
+                    status: Some(format!("降率直通：{error}")),
+                    ..DeviceUpdate::default()
+                },
+            },
+            Message::DeviceChanged,
+        )
+    }
+
     /// Stores the cold-start page. `None` restores "follow the last page".
     pub(crate) fn set_default_view(&mut self, view: Option<View>) {
         save_default_view(view);

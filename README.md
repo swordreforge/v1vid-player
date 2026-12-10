@@ -284,7 +284,11 @@ State and config:
   (64/128/256/512/1024, default DSD256): `auto` and `native` share the ceiling, and a
   higher file is played as PCM with a notice instead of trusting a DAC's advertised range —
   this LECITEL advertises DSD512 and only produces noise there. `ctl dsd max <value>` and
-  the settings page change it. The card
+  the settings page change it. `ctl dsd convert on` (default off) re-modulates an
+  over-limit file down to DSD256 instead of sending it to PCM: the DAC gets a real 1-bit
+  stream, labelled 原生 DSD（转换版）and never as native, but the modulator's noise floor is
+  measurably worse than PCM at the top octave and the conversion roughly one core on this
+  machine. The card
   profile, the sink's `PortConfig` and the default sink are restored when playback ends,
   and the change is journalled in `native-dsd-restore.json` before it is made, so a daemon
   killed mid-switch repairs the card on its next start instead of leaving every
@@ -540,7 +544,7 @@ State and config:
   accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
   back to PCM in `auto` (a file above `dsd_max` never enters the passthrough path at
   all). Three forms are reported: native passthrough, native with a down-converted rate
-  (`converted`, reserved — the 1-bit rate reducer is not implemented), and PCM. The Pro
+  (`converted`, opt-in, see above), and PCM. The Pro
   Audio profile and the `passthrough` node are card-wide:
   if a build is killed while they are active the whole card plays nothing for every
   application (the toolbar still shows levels). The next v1vid start repairs it from the

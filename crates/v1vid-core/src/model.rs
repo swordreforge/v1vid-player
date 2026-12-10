@@ -370,6 +370,9 @@ pub struct PlayerState {
     /// it. Anything above it is played as PCM.
     #[serde(default = "default_dsd_max")]
     pub dsd_max: u32,
+    /// Whether an over-limit file may be down-converted instead of sent to PCM.
+    #[serde(default)]
+    pub dsd_convert: bool,
     #[serde(default)]
     pub native_dsd: bool,
     /// Which of the three DSD forms produced the current samples.

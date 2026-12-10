@@ -24,6 +24,7 @@ use serde_json::Value as JsonValue;
 use spa::pod::Pod;
 
 use crate::decode::dsd::{DsdLayout, DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd_convert;
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{DsdMode, PlayerState, Track};
@@ -36,6 +37,7 @@ use super::state::Shared;
 struct NativeAudioGuard {
     active: Arc<AtomicBool>,
     playing: Arc<AtomicBool>,
+    converted: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     state: Arc<Mutex<PlayerState>>,
 }
@@ -44,6 +46,7 @@ impl Drop for NativeAudioGuard {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
         self.playing.store(false, Ordering::Release);
+        self.converted.store(false, Ordering::Release);
         if let Ok(mut hardware) = self.hardware.lock() {
             *hardware = None;
         }
@@ -261,7 +264,14 @@ pub(super) fn play_native_dsd(
     let limit = shared.dsd_max();
     let multiple = header.sample_rate / 44_100;
 
-    if exceeds_limit(header.sample_rate, limit) {
+    // Over the ceiling there is exactly one alternative to PCM: re-modulate the
+    // stream down to the mainstream rate and pass *that* through. It is opt-in
+    // because the modulator is measurably worse than PCM at the top octave.
+    let convert = exceeds_limit(header.sample_rate, limit)
+        && shared.dsd_convert()
+        && dsd_convert::TARGET_MULTIPLE <= limit;
+
+    if exceeds_limit(header.sample_rate, limit) && !convert {
         let notice = format!("DSD{multiple} 超过上限 DSD{limit}，已转 PCM");
 
         if mode == DsdMode::Native {
@@ -273,12 +283,30 @@ pub(super) fn play_native_dsd(
         return Ok(None);
     }
 
+    let (reader, layout) = match open_native_source(path, &header, convert) {
+        Ok(source) => source,
+        Err(error) => {
+            if mode == DsdMode::Native {
+                return Err(error);
+            }
+            tracing::warn!("native DSD unavailable: {error}");
+            return Ok(None);
+        }
+    };
+
     let audio_guard = NativeAudioGuard {
         active: shared.native_active.clone(),
         playing: shared.native_playing.clone(),
+        converted: shared.native_converted.clone(),
         hardware: shared.hardware.clone(),
         state: shared.state.clone(),
     };
+
+    if convert {
+        let target = layout.sample_rate / 44_100;
+        shared.note_output(format!("DSD{multiple} → DSD{target}（转换版，非直通）"));
+        audio_guard.converted.store(true, Ordering::Release);
+    }
     // Set before the release wait: the output thread watches this flag to drop
     // its PCM links, which is what frees the sink for the passthrough stream.
     audio_guard.active.store(true, Ordering::Release);
@@ -299,7 +327,7 @@ pub(super) fn play_native_dsd(
         return Ok(None);
     }
 
-    let setup = match native_setup(&header) {
+    let setup = match native_setup(&layout) {
         Ok(setup) => setup,
         Err(error) => {
             if mode == DsdMode::Native {
@@ -314,7 +342,7 @@ pub(super) fn play_native_dsd(
     // already marked the transition, but the stream is not native until the
     // passthrough link is up.
     shared.set_hardware(setup.hardware.clone());
-    let outcome = native_play(track, path, &header, setup, rx, shared);
+    let outcome = native_play(track, reader, &layout, setup, rx, shared);
 
     // A failed attempt must not cost the user the track: in `Auto` the FIR
     // reader plays it instead. `Native` was an explicit request, so it reports
@@ -357,16 +385,12 @@ fn try_native<T, E: std::fmt::Display>(what: &str, result: std::result::Result<T
 
 fn native_play(
     track: &Track,
-    path: &Path,
+    reader: Box<dyn DsdRawSource>,
     header: &DsdLayout,
     mut setup: NativeSetup,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<Option<Flow>> {
-    let Some(reader) = try_native("reader", open_raw(path)) else {
-        return Ok(None);
-    };
-
     pw::init();
 
     let Some(mainloop) = try_native("mainloop", pw::main_loop::MainLoopRc::new(None)) else {
@@ -740,6 +764,26 @@ fn apply_command(state: &mut NativeDsdState, command: PlayerCommand) -> bool {
     }
 
     true
+}
+
+/// Opens the stream the passthrough will send.
+///
+/// When `convert` is set the file is re-modulated down to the mainstream rate,
+/// so both the reported layout and the bytes change; `native_setup` must see the
+/// target rate, not the file's.
+fn open_native_source(
+    path: &Path,
+    file: &DsdLayout,
+    convert: bool,
+) -> Result<(Box<dyn DsdRawSource>, DsdLayout)> {
+    if convert
+        && let Some((reader, layout)) =
+            dsd_convert::open_converted(path, dsd_convert::TARGET_MULTIPLE)?
+    {
+        return Ok((reader, layout));
+    }
+
+    Ok((open_raw(path)?, *file))
 }
 
 fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {

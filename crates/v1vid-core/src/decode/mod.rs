@@ -10,6 +10,7 @@ pub mod ape;
 #[cfg(windows)]
 pub(crate) mod dop;
 pub mod dsd;
+pub mod dsd_convert;
 pub mod dst;
 pub(crate) mod mmap;
 pub mod wavpack;

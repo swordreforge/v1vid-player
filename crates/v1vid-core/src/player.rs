@@ -95,6 +95,8 @@ pub struct Player {
     native_playing: Arc<AtomicBool>,
     /// Highest DSD multiple the native path may use.
     dsd_max: Arc<AtomicU32>,
+    dsd_convert: Arc<AtomicBool>,
+    native_converted: Arc<AtomicBool>,
     /// Peak of the last audio block, 0..1.
     level: Arc<AtomicU32>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
@@ -161,6 +163,8 @@ impl Player {
         let native_active = Arc::new(AtomicBool::new(false));
         let native_playing = Arc::new(AtomicBool::new(false));
         let dsd_max = Arc::new(AtomicU32::new(crate::model::DSD_MAX_DEFAULT));
+        let dsd_convert = Arc::new(AtomicBool::new(false));
+        let native_converted = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
         let saved_hardware = Arc::new(Mutex::new(None));
         let output_epoch = Arc::new(AtomicU64::new(0));
@@ -191,7 +195,9 @@ impl Player {
             replaygain_target_lufs: replaygain_target_lufs.clone(),
             native_active: native_active.clone(),
             native_playing: native_playing.clone(),
+            native_converted: native_converted.clone(),
             dsd_max: dsd_max.clone(),
+            dsd_convert: dsd_convert.clone(),
             hardware: hardware.clone(),
             saved_hardware: saved_hardware.clone(),
             pcm_connected: pcm_connected.clone(),
@@ -315,7 +321,9 @@ impl Player {
             equal_loudness,
             native_active,
             native_playing,
+            native_converted,
             dsd_max,
+            dsd_convert,
             level,
             hardware,
             saved_hardware,
@@ -425,6 +433,7 @@ impl Player {
         state.crossfade_ms = self.crossfade_ms.load(Ordering::Relaxed);
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
         state.dsd_max = self.dsd_max.load(Ordering::Relaxed);
+        state.dsd_convert = self.dsd_convert.load(Ordering::Relaxed);
         state.audio_mode = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed));
         state.output_rate = self.stream_rate.load(Ordering::Relaxed);
         state.eq_enabled = self.eq.enabled();
@@ -435,12 +444,12 @@ impl Player {
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
         state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
         state.native_dsd = self.native_playing.load(Ordering::Relaxed);
-        // `Converted` is reserved for the down-converted passthrough path; until
-        // that exists, a DSD source is either really native or the FIR reader.
-        state.dsd_form = if state.native_dsd {
-            DsdForm::Native
-        } else {
+        state.dsd_form = if !state.native_dsd {
             DsdForm::Pcm
+        } else if self.native_converted.load(Ordering::Relaxed) {
+            DsdForm::Converted
+        } else {
+            DsdForm::Native
         };
         state.bitperfect = bitperfect_in_effect(
             state.audio_mode,
@@ -566,6 +575,17 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.dsd_mode = mode;
+        }
+
+        Ok(())
+    }
+
+    /// Enables or disables the down-converted passthrough path.
+    pub fn set_dsd_convert(&self, enabled: bool) -> Result<()> {
+        self.dsd_convert.store(enabled, Ordering::Relaxed);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.dsd_convert = enabled;
         }
 
         Ok(())
