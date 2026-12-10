@@ -550,8 +550,12 @@ State and config:
   application (the toolbar still shows levels). The next v1vid start repairs it from the
   journal; otherwise `pactl set-card-profile <card> output:analog-stereo` or a re-plug
   restores the normal profile.
-- DSD256 decoding is CPU-heavy and DSD512/1024 scale with the decimation ratio; `v1vid-core`
-  is built with `opt-level = 3` in the dev profile so debug playback keeps up.
+- DSD decoding is cheap now: the wide decimation stage is a byte-wise popcount and the
+  remaining FIRs run at 705.6/352.8 kHz through an AVX2+FMA/NEON dot product (scalar on
+  other targets). DSD512 measured 1% of a core per channel (it was 47%). The largest
+  remaining cost is the 48 kHz resampler at ~20% of a core for a 44.1 kHz source;
+  `follow`/`bitperfect` avoid it entirely. `v1vid-core` is still built with `opt-level = 3`
+  in the dev profile so debug playback keeps up.
 - Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
   outputs, HDMI with software volume only) cannot change volume in that mode, and
   crossfade is skipped because mixing would alter the samples. A rate change flushes

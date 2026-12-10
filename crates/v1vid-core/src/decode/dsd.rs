@@ -1015,74 +1015,159 @@ fn regroup(raw: &[u8], take: usize, channels: usize) -> Vec<u8> {
     output
 }
 
+/// DSD → PCM decimation.
+///
+/// The wide stage is integer arithmetic: it sums `factor` bits instead of
+/// running a 191-tap FIR at the multi-megahertz rate, which was ~97% of the
+/// whole DSD path. What is left runs at 705.6/352.8 kHz, where a 24 kHz
+/// lowpass can be both flat to 20 kHz and steep; the old single 127-tap stage
+/// at 2.8 MHz could not be both, which is why the top octave lost several dB.
 struct ChannelFilter {
+    cic: CicStage,
     stages: Vec<Stage>,
+}
+
+/// Integer decimation: a moving sum of `factor` ±1 bits.
+struct CicStage {
+    factor: usize,
+    sum: i32,
+    phase: usize,
+}
+
+impl CicStage {
+    fn new(factor: usize) -> Self {
+        Self {
+            factor,
+            sum: 0,
+            phase: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.sum = 0;
+        self.phase = 0;
+    }
+
+    /// One DSD bit; returns the mean on every `factor`-th bit.
+    fn push(&mut self, bit: bool) -> Option<f32> {
+        self.sum += if bit { 1 } else { -1 };
+        self.phase += 1;
+
+        if self.phase == self.factor {
+            Some(self.take())
+        } else {
+            None
+        }
+    }
+
+    /// Eight bits at once: `count_ones` is the same sum for a whole byte, and
+    /// the factor is a multiple of eight so the phase stays aligned.
+    fn push_byte(&mut self, byte: u8) -> Option<f32> {
+        self.sum += 2 * byte.count_ones() as i32 - 8;
+        self.phase += 8;
+
+        if self.phase == self.factor {
+            Some(self.take())
+        } else {
+            None
+        }
+    }
+
+    fn take(&mut self) -> f32 {
+        let mean = self.sum as f32 / self.factor as f32;
+        self.sum = 0;
+        self.phase = 0;
+        mean
+    }
 }
 
 impl ChannelFilter {
     fn new(sample_rate: u32) -> Self {
-        let ratio = sample_rate / OUTPUT_RATE;
-        let factors = if ratio.is_multiple_of(8) {
-            vec![8, ratio as usize / 8]
-        } else {
-            vec![ratio as usize]
-        };
-
-        let mut rate = sample_rate as f32;
-        let mut stages = Vec::with_capacity(factors.len());
-
-        for (index, factor) in factors.iter().enumerate() {
-            let next_rate = rate / *factor as f32;
-            let cutoff = if index + 1 == factors.len() {
-                20_000.0
-            } else {
-                0.45 * next_rate / 2.0
-            };
-            let taps = if index == 0 { 191 } else { 127 };
-            stages.push(Stage::new(design_lowpass(cutoff, rate, taps), *factor));
-            rate = next_rate;
+        // One step leaves the multi-megahertz region, but never below 352.8 kHz:
+        // that is where the steep final stage still has room to work.
+        let mut factor = 8usize;
+        while factor < 32 && (sample_rate as usize) / (factor * 2) >= 352_800 {
+            factor *= 2;
         }
 
-        Self { stages }
+        let mut rate = sample_rate as usize / factor;
+        let mut stages = Vec::new();
+
+        while rate > OUTPUT_RATE as usize {
+            let next = rate / 2;
+            let last = next == OUTPUT_RATE as usize;
+            let cutoff = if last {
+                // Flat to 20 kHz, and out of the audio band before the first
+                // fold-back at 156 kHz.
+                24_000.0
+            } else {
+                0.45 * next as f32 / 2.0
+            };
+            let taps = if last { 255 } else { 63 };
+
+            stages.push(Stage::new(design_lowpass(cutoff, rate as f32, taps), 2));
+            rate = next;
+        }
+
+        Self {
+            cic: CicStage::new(factor),
+            stages,
+        }
     }
 
     fn reset(&mut self) {
+        self.cic.reset();
         for stage in &mut self.stages {
             stage.reset();
         }
     }
 
     fn process(&mut self, bytes: &[u8], valid_bits: usize) -> Vec<f32> {
-        let valid_bits = valid_bits.min(bytes.len() * 8);
-        let decimation: usize = self.stages.iter().map(|stage| stage.factor).product();
-        let mut output = Vec::with_capacity(valid_bits / decimation.max(1));
+        let valid = valid_bits.min(bytes.len() * 8);
+        let whole = valid / 8;
+        let tail = valid % 8;
+        let mut output = Vec::with_capacity(valid / self.decimation());
 
-        for bit in 0..valid_bits {
-            let byte = bytes[bit / 8];
-            let value = if (byte >> (bit % 8)) & 1 == 1 {
-                1.0
-            } else {
-                -1.0
-            };
-
-            let mut current = Some(value);
-            for stage in &mut self.stages {
-                let Some(input) = current.take() else {
-                    break;
-                };
-                current = stage.push(input);
+        for &byte in &bytes[..whole] {
+            if let Some(sample) = self.cic.push_byte(byte) {
+                self.decimate(sample, &mut output);
             }
+        }
 
-            if let Some(value) = current {
-                output.push(value);
+        if tail > 0 {
+            let byte = bytes[whole];
+            for bit in 0..tail {
+                if let Some(sample) = self.cic.push((byte >> bit) & 1 == 1) {
+                    self.decimate(sample, &mut output);
+                }
             }
         }
 
         output
     }
+
+    fn decimation(&self) -> usize {
+        let stages: usize = self.stages.iter().map(|stage| stage.factor).product();
+        (self.cic.factor * stages).max(1)
+    }
+
+    fn decimate(&mut self, sample: f32, output: &mut Vec<f32>) {
+        let mut pending = Some(sample);
+
+        for stage in &mut self.stages {
+            let Some(input) = pending else {
+                break;
+            };
+            pending = stage.push(input);
+        }
+
+        if let Some(value) = pending {
+            output.push(value);
+        }
+    }
 }
 
-struct Stage {
+pub(super) struct Stage {
     /// Highest-first taps, reversed at construction so the dot product can run
     /// over a contiguous window of the doubled history buffer.
     taps: Vec<f32>,
@@ -1095,7 +1180,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(taps: Vec<f32>, factor: usize) -> Self {
+    pub(super) fn new(taps: Vec<f32>, factor: usize) -> Self {
         let mut taps = taps;
         taps.reverse();
         Self {
@@ -1107,13 +1192,13 @@ impl Stage {
         }
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.history.fill(0.0);
         self.position = 0;
         self.phase = 0;
     }
 
-    fn push(&mut self, value: f32) -> Option<f32> {
+    pub(super) fn push(&mut self, value: f32) -> Option<f32> {
         let length = self.taps.len();
         self.history[self.position] = value;
         self.history[self.position + length] = value;
@@ -1125,12 +1210,7 @@ impl Stage {
 
         if self.phase == 0 {
             let window = &self.history[self.position..self.position + length];
-            let output = self
-                .taps
-                .iter()
-                .zip(window.iter())
-                .map(|(tap, sample)| tap * sample)
-                .sum();
+            let output = dot(&self.taps, window);
             self.phase = 1;
             Some(output)
         } else {
@@ -1140,6 +1220,161 @@ impl Stage {
             }
             None
         }
+    }
+}
+
+/// Dot product of two equal-length slices.
+///
+/// The obvious iterator version cannot be vectorised: Rust does not reorder
+/// floating-point additions, so LLVM keeps the reduction scalar and the whole
+/// filter becomes load-bound. This is the hot loop of every decimation stage.
+/// The accumulation order is fixed per instruction set, so a run is repeatable
+/// on one machine (the scalar fallback is what the old code did).
+#[inline]
+fn dot(taps: &[f32], samples: &[f32]) -> f32 {
+    debug_assert_eq!(taps.len(), samples.len());
+
+    #[cfg(target_arch = "x86_64")]
+    if taps.len() >= 32
+        && std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+    {
+        // SAFETY: the feature check above guarantees the kernel may run.
+        return unsafe { dot_avx2(taps, samples) };
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if taps.len() >= 16 {
+        // NEON is part of the aarch64 baseline.
+        return unsafe { dot_neon(taps, samples) };
+    }
+
+    taps.iter()
+        .zip(samples)
+        .map(|(tap, sample)| tap * sample)
+        .sum()
+}
+
+/// Four independent accumulators, so the reduction is not a dependency chain.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_avx2(taps: &[f32], samples: &[f32]) -> f32 {
+    // SAFETY: the caller checks `avx2` + `fma`, and both slices have the same
+    // length so every load stays inside them.
+    unsafe {
+        use std::arch::x86_64::{
+            _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+        };
+
+        let length = taps.len();
+        let mut sum0 = _mm256_setzero_ps();
+        let mut sum1 = _mm256_setzero_ps();
+        let mut sum2 = _mm256_setzero_ps();
+        let mut sum3 = _mm256_setzero_ps();
+        let mut index = 0;
+
+        while index + 32 <= length {
+            sum0 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(taps.as_ptr().add(index)),
+                _mm256_loadu_ps(samples.as_ptr().add(index)),
+                sum0,
+            );
+            sum1 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(taps.as_ptr().add(index + 8)),
+                _mm256_loadu_ps(samples.as_ptr().add(index + 8)),
+                sum1,
+            );
+            sum2 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(taps.as_ptr().add(index + 16)),
+                _mm256_loadu_ps(samples.as_ptr().add(index + 16)),
+                sum2,
+            );
+            sum3 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(taps.as_ptr().add(index + 24)),
+                _mm256_loadu_ps(samples.as_ptr().add(index + 24)),
+                sum3,
+            );
+            index += 32;
+        }
+
+        while index + 8 <= length {
+            sum0 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(taps.as_ptr().add(index)),
+                _mm256_loadu_ps(samples.as_ptr().add(index)),
+                sum0,
+            );
+            index += 8;
+        }
+
+        let total = _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3));
+        let mut lanes = [0.0f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), total);
+        let mut sum = lanes.iter().sum::<f32>();
+
+        while index < length {
+            sum += taps[index] * samples[index];
+            index += 1;
+        }
+
+        sum
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dot_neon(taps: &[f32], samples: &[f32]) -> f32 {
+    // SAFETY: NEON is part of the aarch64 baseline, and both slices have the
+    // same length so every load stays inside them.
+    unsafe {
+        use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+
+        let length = taps.len();
+        let mut sum0 = vdupq_n_f32(0.0);
+        let mut sum1 = vdupq_n_f32(0.0);
+        let mut sum2 = vdupq_n_f32(0.0);
+        let mut sum3 = vdupq_n_f32(0.0);
+        let mut index = 0;
+
+        while index + 16 <= length {
+            sum0 = vfmaq_f32(
+                sum0,
+                vld1q_f32(taps.as_ptr().add(index)),
+                vld1q_f32(samples.as_ptr().add(index)),
+            );
+            sum1 = vfmaq_f32(
+                sum1,
+                vld1q_f32(taps.as_ptr().add(index + 4)),
+                vld1q_f32(samples.as_ptr().add(index + 4)),
+            );
+            sum2 = vfmaq_f32(
+                sum2,
+                vld1q_f32(taps.as_ptr().add(index + 8)),
+                vld1q_f32(samples.as_ptr().add(index + 8)),
+            );
+            sum3 = vfmaq_f32(
+                sum3,
+                vld1q_f32(taps.as_ptr().add(index + 12)),
+                vld1q_f32(samples.as_ptr().add(index + 12)),
+            );
+            index += 16;
+        }
+
+        while index + 4 <= length {
+            sum0 = vfmaq_f32(
+                sum0,
+                vld1q_f32(taps.as_ptr().add(index)),
+                vld1q_f32(samples.as_ptr().add(index)),
+            );
+            index += 4;
+        }
+
+        let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(sum0, sum1), vaddq_f32(sum2, sum3)));
+
+        while index < length {
+            sum += taps[index] * samples[index];
+            index += 1;
+        }
+
+        sum
     }
 }
 
@@ -1196,6 +1431,99 @@ fn bessel_i0(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serial decoding cost. Run with `cargo test -p v1vid-core -- --ignored
+    /// dsd_realtime` to see where the DSD path stands; kept ignored because a
+    /// timing test in CI is noise.
+    #[test]
+    #[ignore = "timing, run manually"]
+    fn dsd_realtime_factor() {
+        use std::time::Instant;
+
+        for (label, rate) in [("DSD64", 2_822_400u32), ("DSD512", 22_579_200)] {
+            let seconds = 1.0f32;
+            let bits = (rate as f32 * seconds) as usize;
+            let bytes = bits.div_ceil(8);
+            // A 1 kHz square-ish pattern: the filters do the same work whatever
+            // the bits are, this only has to be cheap to generate.
+            let block: Vec<u8> = (0..bytes)
+                .map(|index| if index % 2 == 0 { 0x69 } else { 0x96 })
+                .collect();
+
+            let mut filter = ChannelFilter::new(rate);
+            let start = Instant::now();
+            let frames = filter.process(&block, bits).len();
+            let elapsed = start.elapsed().as_secs_f32();
+
+            println!(
+                "{label}: {frames} frames from {bytes} bytes in {elapsed:.3} s -> {:.1} x realtime ({:.0}% of one core)",
+                seconds / elapsed,
+                elapsed / seconds * 100.0
+            );
+        }
+    }
+
+    /// Level of the coherent `hz` bin, in dB relative to a full-scale sine.
+    fn tone_db(samples: &[f32], rate: f32, hz: f32) -> f32 {
+        let size = samples.len();
+        let bin: f32 = (hz / rate * size as f32).round();
+        let mut re = 0.0f32;
+        let mut im = 0.0f32;
+
+        for (index, &sample) in samples.iter().enumerate() {
+            let angle = -2.0 * std::f32::consts::PI * bin * index as f32 / size as f32;
+            re += sample * angle.cos();
+            im += sample * angle.sin();
+        }
+
+        10.0 * (re * re + im * im).max(f32::MIN_POSITIVE).log10()
+            - 20.0 * (0.5 * size as f32).log10()
+    }
+
+    /// Encodes `hz` as ±1 bits, the way a DSD stream carries it.
+    fn encode_dsd(rate: u32, hz: f32, frames: usize) -> Vec<u8> {
+        let bits = frames;
+        let mut bytes = vec![0u8; bits.div_ceil(8)];
+
+        for bit in 0..bits {
+            let phase = 2.0 * std::f32::consts::PI * hz * bit as f32 / rate as f32;
+            if phase.sin() > 0.0 {
+                bytes[bit / 8] |= 1 << (bit % 8);
+            }
+        }
+
+        bytes
+    }
+
+    #[test]
+    fn the_top_octave_is_flat() {
+        // The old single-stage filter put its -6 dB point at 20 kHz, i.e. the
+        // top octave was several dB down before this cascade existed.
+        for rate in [2_822_400u32, 11_289_600, 22_579_200] {
+            // One second of DSD.
+            let bits = rate as usize;
+            let decode = |hz: f32| {
+                let bytes = encode_dsd(rate, hz, bits);
+                let mut filter = ChannelFilter::new(rate);
+                filter.process(&bytes, bits)
+            };
+
+            // Coherent bins of the 65536-point window the levels are read from.
+            let bin: f32 = 176_400.0 / 65_536.0;
+            let low = (1_000.0 / bin).round() * bin;
+            let high = (19_000.0 / bin).round() * bin;
+            let window = |decoded: Vec<f32>| decoded[decoded.len() - 65_536..].to_vec();
+
+            let low_level = tone_db(&window(decode(low)), 176_400.0, low);
+            let high_level = tone_db(&window(decode(high)), 176_400.0, high);
+            let delta = high_level - low_level;
+
+            assert!(
+                delta.abs() < 0.5,
+                "{rate} Hz: 19 kHz is {delta:.1} dB off from 1 kHz"
+            );
+        }
+    }
 
     #[test]
     fn lowpass_has_unit_dc_gain() {

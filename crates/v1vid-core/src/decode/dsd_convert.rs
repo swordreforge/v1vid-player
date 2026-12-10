@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use super::dsd::{DsdLayout, DsdRawSource, design_lowpass, open_raw, read_layout};
+use super::dsd::{DsdLayout, DsdRawSource, Stage, design_lowpass, open_raw, read_layout};
 use crate::error::{Error, Result};
 
 /// Rate the bridge decodes to; matches the FIR reader's output rate.
@@ -381,67 +381,6 @@ fn regroup(bytes: &[u8], per_channel: usize, channels: usize) -> Vec<u8> {
     output
 }
 
-struct Stage {
-    /// Highest-first taps, reversed at construction so the dot product can run
-    /// over a contiguous window of the doubled history buffer.
-    taps: Vec<f32>,
-    /// The last `taps.len()` samples written twice: `[p..p+n]` is always the
-    /// window in chronological order, which avoids a modulo per tap.
-    history: Vec<f32>,
-    position: usize,
-    factor: usize,
-    phase: usize,
-}
-
-impl Stage {
-    fn new(taps: Vec<f32>, factor: usize) -> Self {
-        let mut taps = taps;
-        taps.reverse();
-        Self {
-            history: vec![0.0; taps.len() * 2],
-            taps,
-            position: 0,
-            factor,
-            phase: 0,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.history.fill(0.0);
-        self.position = 0;
-        self.phase = 0;
-    }
-
-    fn push(&mut self, value: f32) -> Option<f32> {
-        let length = self.taps.len();
-        self.history[self.position] = value;
-        self.history[self.position + length] = value;
-
-        self.position += 1;
-        if self.position == length {
-            self.position = 0;
-        }
-
-        if self.phase == 0 {
-            let window = &self.history[self.position..self.position + length];
-            let output = self
-                .taps
-                .iter()
-                .zip(window.iter())
-                .map(|(tap, sample)| tap * sample)
-                .sum();
-            self.phase = 1;
-            Some(output)
-        } else {
-            self.phase += 1;
-            if self.phase >= self.factor {
-                self.phase = 0;
-            }
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,10 +427,6 @@ mod tests {
     }
 
     /// Coherent tone and in-band noise of `pcm`, in dB.
-    ///
-    /// The tone frequency must sit on an FFT bin, otherwise the window's
-    /// sidelobes (not the conversion) dominate: a rectangular window on a
-    /// coherent tone has no leakage at all.
     fn tone_and_noise(pcm: &[f32], rate: u32, hz: f32) -> (f32, f32) {
         let size = 1usize << 16;
         let start = pcm.len().saturating_sub(size);

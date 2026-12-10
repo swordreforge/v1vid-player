@@ -3,6 +3,20 @@ use rubato::{
 };
 
 const TARGET_RATE: u32 = 48_000;
+
+/// Sinc parameters. The tap count sets the filter quality; the interpolation
+/// type only walks *between* the precomputed phases, and at 256 phases linear
+/// interpolation is already far below the filter's own error while costing half
+/// of cubic. That matters: this runs for every track, at every rate.
+fn parameters() -> SincInterpolationParameters {
+    SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: 0.95,
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    }
+}
 const CHUNK_SIZE: usize = 1024;
 const CHANNELS: usize = 2;
 
@@ -28,13 +42,7 @@ impl StreamResampler {
             };
         }
 
-        let parameters = SincInterpolationParameters {
-            sinc_len: 128,
-            f_cutoff: 0.95,
-            interpolation: SincInterpolationType::Cubic,
-            oversampling_factor: 256,
-            window: WindowFunction::BlackmanHarris2,
-        };
+        let parameters = parameters();
 
         let ratio = target_rate as f64 / source_rate as f64;
         let inner = SincFixedIn::<f32>::new(ratio, 1.0, parameters, CHUNK_SIZE, CHANNELS).ok();
@@ -121,6 +129,28 @@ fn interleave(planar: &[Vec<f32>], output: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serial resampling cost. Run with `cargo test -p v1vid-core -- --ignored
+    /// resample_realtime` to see it; ignored because a timing test in CI is
+    /// noise.
+    #[test]
+    #[ignore = "timing, run manually"]
+    fn resample_realtime_factor() {
+        use std::time::Instant;
+
+        for (label, rate) in [("44.1k->48k", 44_100u32), ("176.4k->48k", 176_400)] {
+            let mut resampler = StreamResampler::new_to(rate, 48_000);
+            let input = vec![0.1f32; rate as usize * CHANNELS];
+            let start = Instant::now();
+            let output = resampler.push(&input);
+            let elapsed = start.elapsed().as_secs_f32();
+            println!(
+                "{label}: {} frames in {elapsed:.3} s -> {:.1}% of one core",
+                output.len() / CHANNELS,
+                elapsed * 100.0
+            );
+        }
+    }
 
     #[test]
     fn resamples_44k_to_48k() {
