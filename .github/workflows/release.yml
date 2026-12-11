@@ -36,7 +36,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      # Stable, not nightly: `packaging/aur/v1vid` compiles this tree with the
+      # distribution's rust, so the released binary has to come from the same
+      # toolchain a source package uses. A nightly-only feature passing here
+      # would only fail once an AUR user tried to build it.
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -50,12 +54,26 @@ jobs:
       - run: cargo build --release --locked
       - name: Smoke test
         run: ./target/release/v1vid nope || test $? -eq 2
+      # The tarball is an install tree, not a bare binary: `packaging/aur/
+      # v1vid-bin` copies `usr/` straight into `$pkgdir`, and an extracting user
+      # gets the desktop file, the icon and the udev rule with it.
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/release/v1vid dist/
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
-          tar -czf "v1vid-${{ matrix.target }}.tar.gz" -C dist .
+          ./scripts/package.sh target/release/v1vid \
+            "v1vid-${{ matrix.target }}.tar.gz"
+      - name: Check payload
+        run: |
+          list="$(tar -tzf "v1vid-${{ matrix.target }}.tar.gz")"
+          for file in \
+            usr/bin/v1vid \
+            usr/share/applications/v1vid.desktop \
+            usr/share/icons/hicolor/512x512/apps/v1vid.png \
+            usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
+            usr/lib/udev/rules.d/70-leteciel-dac.rules \
+            LICENSE THIRD_PARTY_NOTICES.md; do
+            grep -q "/$file$" <<<"$list" || { echo "missing $file" >&2; exit 1; }
+          done
+          echo "$list"
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-${{ matrix.target }}
@@ -98,10 +116,21 @@ jobs:
           readelf -d target/musl-ci/release/v1vid | grep -E 'NEEDED|interpreter' || true
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/musl-ci/release/v1vid dist/
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
-          tar -czf "v1vid-${{ matrix.target }}.tar.gz" -C dist .
+          ./scripts/package.sh target/musl-ci/release/v1vid \
+            "v1vid-${{ matrix.target }}.tar.gz"
+      - name: Check payload
+        run: |
+          list="$(tar -tzf "v1vid-${{ matrix.target }}.tar.gz")"
+          for file in \
+            usr/bin/v1vid \
+            usr/share/applications/v1vid.desktop \
+            usr/share/icons/hicolor/512x512/apps/v1vid.png \
+            usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
+            usr/lib/udev/rules.d/70-leteciel-dac.rules \
+            LICENSE THIRD_PARTY_NOTICES.md; do
+            grep -q "/$file$" <<<"$list" || { echo "missing $file" >&2; exit 1; }
+          done
+          echo "$list"
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-${{ matrix.target }}

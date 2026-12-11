@@ -1,0 +1,92 @@
+# Maintainer: swordreforge <swordreforge@users.noreply.github.com>
+#
+# Source package. The tree builds with the distribution's stable rust
+# (rust-version in Cargo.toml is 1.89) and links libpipewire/libasound
+# dynamically, so the binary follows the system libraries instead of vendoring
+# them. `vendor/iced_wgpu` is a path patch inside the tree, not a submodule.
+pkgname=v1vid
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local, lyrics-first music player with native DSD output'
+arch=('x86_64' 'aarch64')
+url='https://github.com/swordreforge/v1vid-player'
+license=('MIT')
+# Read from the built binary: elf NEEDED is libpipewire-0.3/libasound, and
+# libwayland-client, libxkbcommon, libEGL and libX11 are dlopen'd by winit and
+# wgpu. `pactl`, `pw-dump`, `pw-metadata` and `fc-list` are spawned as
+# subprocesses for routing and font discovery.
+depends=(
+  'alsa-lib'
+  'fontconfig'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libpulse'
+  'libx11'
+  'libxkbcommon'
+  'pipewire'
+  'wayland'
+)
+# bindgen runs against the pipewire headers and clang is its frontend.
+makedepends=('clang' 'pkg-config' 'rust')
+optdepends=(
+  'mesa: Vulkan and OpenGL drivers for Intel and AMD GPUs'
+  'nvidia-utils: Vulkan and OpenGL drivers for NVIDIA GPUs'
+  'vulkan-icd-loader: Vulkan renderer instead of the OpenGL fallback'
+)
+# namcap only reads elf NEEDED entries, so it reports the dlopen'd libraries
+# (wayland, libxkbcommon, libEGL, libX11) and the spawned tools behind
+# `libpulse`/`fontconfig`/`pipewire` as unnecessary. They are not.
+conflicts=('v1vid-bin' 'v1vid-git')
+# rustc 1.90 and later link with lld, and gcc's `-flto` (makepkg's `lto`
+# option) produces GCC bitcode that lld cannot read, so every C object in
+# `ring` and the bundled sqlite ends up as an undefined symbol. The Rust code
+# has its own `lto = "fat"` in the manifest, so dropping the C/C++ LTO costs
+# nothing here.
+options=('!lto')
+# Replace with `makepkg -g` output before pushing: GitHub regenerates tag
+# archives, so a stale hash here fails the build rather than shipping a
+# different tree.
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/v1vid-player-$pkgver"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$srcdir/v1vid-player-$pkgver"
+  # Core only: the UI tests open a wgpu device for the headless shader
+  # snapshots, which a build chroot has no adapter for. They pass without a
+  # PipeWire or D-Bus session, so nothing here needs a running desktop.
+  #
+  # Release mode, not the default dev profile: `build()` just produced those
+  # artifacts, while a dev-profile test run would rebuild the whole dependency
+  # tree and roughly double the package build.
+  cargo test --release --locked -p v1vid-core --lib
+}
+
+package() {
+  cd "$srcdir/v1vid-player-$pkgver"
+
+  install -Dm755 target/release/v1vid "$pkgdir/usr/bin/v1vid"
+  install -Dm644 packaging/v1vid.desktop \
+    "$pkgdir/usr/share/applications/v1vid.desktop"
+  install -Dm644 assets/v1vid-icon.png \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/v1vid.png"
+  install -Dm644 packaging/io.github.swordreforge.v1vid.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml"
+  # Vendor udev rule for the LETECIEL DACs: grants the active session access to
+  # the usbfs node so the 设备 page can read status. Harmless without the
+  # hardware; /etc/udev/rules.d overrides it.
+  install -Dm644 docs/70-leteciel-dac.rules \
+    "$pkgdir/usr/lib/udev/rules.d/70-leteciel-dac.rules"
+
+  install -Dm644 LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD_PARTY_NOTICES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

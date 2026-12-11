@@ -138,10 +138,68 @@ runs them on `ubuntu-24.04-arm`.
 ### Toolchain floor
 
 `oxideav-wavpack` and `oxideav-ape` require Rust 1.95. The workspace manifest
-still says `rust-version = "1.88"`, which is the compiler floor of the code
-itself, so CI uses nightly on gnu and Alpine 3.24's Rust 1.96 on musl. The
-release profile uses `panic = "abort"`, which stable accepts; the older
-`panic-immediate-abort` nightly note in `README.md` is stale.
+says `rust-version = "1.89"`, which is the compiler floor of the code itself;
+the release artifacts build with stable (1.100 at the time of writing), and
+Alpine 3.24 ships 1.96. The release profile uses `panic = "abort"`, which stable
+accepts; the older `panic-immediate-abort` nightly note in `README.md` is stale.
+
+## Packaging
+
+`scripts/package.sh <binary> [tarball]` writes the install tree that the
+release artifacts and the AUR packages share:
+
+| Path | Source |
+|---|---|
+| `usr/bin/v1vid` | the release binary |
+| `usr/share/applications/v1vid.desktop` | `packaging/v1vid.desktop` (`Exec=v1vid open`) |
+| `usr/share/icons/hicolor/512x512/apps/v1vid.png` | `assets/v1vid-icon.png` |
+| `usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml` | `packaging/` |
+| `usr/lib/udev/rules.d/70-leteciel-dac.rules` | `docs/` |
+
+The tarball wraps the tree in `v1vid-<version>/`, the directory
+`packaging/aur/v1vid-bin` copies from. `release.yml` lists the payload after
+building, so a missing icon fails the job instead of shipping a broken entry.
+
+`packaging/aur/` has two packages, both `x86_64` and `aarch64`:
+
+- `v1vid` — source, `makedepends=('clang' 'pkg-config' 'rust')`, builds with
+  `--locked`; `check()` runs the core library tests in release mode so it
+  reuses the artifacts `build()` just produced (the UI snapshots open a wgpu
+  adapter and a build chroot has none).
+- `v1vid-bin` — the release tarball, `options=('!strip' '!debug')` because the
+  profile already stripped the binary.
+
+`depends` comes from the artifact, not from the crate list: `readelf -d` lists
+`libpipewire-0.3` and `libasound`, winit and wgpu `dlopen` libwayland-client,
+libxkbcommon, libEGL and libX11, and routing/fonts spawn `pactl`, `pw-dump`,
+`pw-metadata`, `pw-link`, `pw-cli` and `fc-list`. namcap reads only NEEDED
+entries, so it reports the dlopen'd and subprocess ones as unnecessary; they
+are not.
+
+Three decisions worth keeping:
+
+1. **No `target-cpu`.** The build is baseline x86-64 and the hot kernels choose
+   AVX2/FMA at runtime (`crates/v1vid-core/src/simd.rs`), which
+   `#[target_feature]` compiles into a baseline binary. `-C target-cpu=native`
+   would buy a few percent in the code that is *not* dispatched, and would
+   `SIGILL` on older CPUs and on any machine but the build host. A package is
+   never gated on the build CPU; a local tuning build is an explicit
+   `RUSTFLAGS` override, not a post-install recompile.
+2. **Stable, not nightly.** `release.yml` builds with stable so the source
+   package's premise is tested by the artifact itself. The dependency floor is
+   Rust 1.95 (`oxideav-wavpack`, `oxideav-ape`); the manifest's `rust-version`
+   is this code's own floor. A `makepkg.conf` that appends
+   `-C target-cpu=native` (CachyOS ships one) is the builder's local policy: the
+   package it produces is tuned for that CPU and should not be shared. Neither
+   PKGBUILD sets flags of its own.
+3. **All the files ship.** A desktop file without its icon is a blank entry in
+   every launcher, and without AppStream metadata the player is absent from
+   the software centres that read metainfo.
+4. **`options=('!lto')` in the source package.** rustc 1.90 and later link with
+   lld, while makepkg's `lto` option hands gcc `-flto`; GCC bitcode is not
+   something lld can read, so every C object behind `ring` and the bundled
+   sqlite becomes an undefined symbol. The Rust LTO comes from the profile
+   (`lto = "fat"`), not from CFLAGS.
 
 ## RISC-V
 

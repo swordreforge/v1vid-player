@@ -14,6 +14,45 @@ use v1vid_core::{ipc, paths};
 #[cfg(any(target_os = "linux", windows))]
 use crate::tray;
 
+/// Desktop-entry entry point: show the window of a running daemon, or start one
+/// that shows it.
+///
+/// The installed `.desktop` file runs `v1vid open` rather than `v1vid`: a plain
+/// `v1vid` is the daemon, and a second daemon takes over the control socket and
+/// opens the audio device again.
+pub fn open() -> anyhow::Result<()> {
+    let path = paths::state_path();
+
+    // A UI that is already up is only asked for a window. One running on the
+    // wallpaper layer has to be restarted, which is what the tray's main-window
+    // entry does; a window that is already on screen must not flash back to
+    // its cold state on every click.
+    let on_wallpaper =
+        supervisor::load_state(&path).ui_surface == Some(supervisor::UiSurface::Wallpaper);
+    let requested = v1vid_core::ipc::request(
+        "frontend.set",
+        json!({
+            "ui": true,
+            "ui_request": "window",
+            "restart_ui": on_wallpaper,
+        }),
+    );
+    if requested.is_ok() {
+        return Ok(());
+    }
+
+    // No daemon answered. Start one that shows the UI even when the last
+    // session had it turned off.
+    let mut state = supervisor::load_state(&path);
+    if !state.ui {
+        state.ui = true;
+        supervisor::save_state(&path, &state)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    }
+
+    run()
+}
+
 pub fn run() -> anyhow::Result<()> {
     // The pipe namespace has no bind-exclusive step: a second daemon would just
     // serve another pipe instance and answer the same requests. The mutex is
@@ -23,6 +62,15 @@ pub fn run() -> anyhow::Result<()> {
         Some(guard) => guard,
         None => anyhow::bail!("another v1vid daemon is already running"),
     };
+
+    // The Unix counterpart of the mutex above. `serve` removes whatever is at
+    // the socket path before binding, so a second daemon would take over the
+    // control channel while the first one keeps running - and two engines hold
+    // the same audio device, which is what broke native DSD with ALSA `EIO`.
+    #[cfg(unix)]
+    if v1vid_core::ipc::daemon_running() {
+        anyhow::bail!("another v1vid daemon is already running");
+    }
 
     let engine = Arc::new(Engine::new().map_err(|error| anyhow::anyhow!(error.to_string()))?);
     let desired = Arc::new(Mutex::new(supervisor::load_state(&paths::state_path())));

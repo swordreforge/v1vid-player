@@ -1,0 +1,63 @@
+# Maintainer: swordreforge <swordreforge@users.noreply.github.com>
+#
+# Prebuilt package: the release tarball is already an install tree
+# (`usr/bin`, desktop file, icon, AppStream metadata, udev rule), produced by
+# `scripts/package.sh` in the release workflow. Nothing is compiled here, so
+# this is the package for machines that should not spend ten minutes in a fat
+# LTO build.
+pkgname=v1vid-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local, lyrics-first music player with native DSD output'
+arch=('x86_64' 'aarch64')
+url='https://github.com/swordreforge/v1vid-player'
+license=('MIT')
+depends=(
+  'alsa-lib'
+  'fontconfig'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libpulse'
+  'libx11'
+  'libxkbcommon'
+  'pipewire'
+  'wayland'
+)
+optdepends=(
+  'mesa: Vulkan and OpenGL drivers for Intel and AMD GPUs'
+  'nvidia-utils: Vulkan and OpenGL drivers for NVIDIA GPUs'
+  'vulkan-icd-loader: Vulkan renderer instead of the OpenGL fallback'
+)
+# namcap only reads elf NEEDED entries, so it reports the dlopen'd libraries
+# (wayland, libxkbcommon, libEGL, libX11) and the spawned tools behind
+# `libpulse`/`fontconfig`/`pipewire` as unnecessary. They are not.
+provides=('v1vid')
+# namcap only reads elf NEEDED entries, so it reports the dlopen'd libraries
+# (wayland, libxkbcommon, libEGL, libX11) and the spawned tools behind
+# `libpulse`/`fontconfig`/`pipewire` as unnecessary. They are not.
+conflicts=('v1vid' 'v1vid-git')
+# The release build sets `strip = true` and `debug = false`, so makepkg must not
+# strip again or try to produce an empty -debug package.
+options=('!strip' '!debug')
+
+# Replace both SKIPs with `makepkg -g` output when bumping: a hash that does not
+# match means the user gets a checksum error instead of a silent mismatch.
+source_x86_64=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/v1vid-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('SKIP')
+source_aarch64=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/v1vid-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_aarch64=('SKIP')
+
+package() {
+  # `scripts/package.sh` wraps everything in v1vid-<version>/, the same
+  # directory the source package builds from.
+  cp -a "$srcdir/v1vid-$pkgver/usr" "$pkgdir/"
+
+  install -Dm644 "$srcdir/v1vid-$pkgver/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/v1vid-$pkgver/THIRD_PARTY_NOTICES.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+  install -Dm644 "$srcdir/v1vid-$pkgver/README.md" \
+    "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

@@ -19,3 +19,13 @@ mod imp;
 mod imp;
 
 pub use imp::{request, request_with_timeout, serve};
+
+/// True when a daemon already answers on this session's control socket.
+///
+/// Unix binds a socket under `$XDG_RUNTIME_DIR`, and `serve` unlinks whatever
+/// is there before binding, so without this check a second daemon silently
+/// replaces the first one's socket and opens the audio device a second time
+/// (which is how native DSD ended up with an ALSA `EIO`). Windows cannot reach
+/// that state: the daemon holds a named mutex instead.
+#[cfg(unix)]
+pub use imp::daemon_running;

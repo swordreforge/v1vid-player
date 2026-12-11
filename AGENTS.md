@@ -25,7 +25,13 @@ The workspace has three crates:
 
 - **Process model**: the daemon owns the engine and tray and supervises `ui`/`lyrics`
   children from `state.json`. UI/lyrics are separate processes that talk to the daemon
-  over IPC; only the daemon registers the tray icon. `state.json` also carries
+  over IPC; only the daemon registers the tray icon. `v1vid open` is the desktop-entry
+  role: it asks a running daemon for the main window and starts one only when nothing
+  answers. `daemon` refuses to start when the Unix control socket already answers,
+  because `ipc::serve` unlinks the path before binding: a second daemon used to take
+  over the channel while the first kept the audio device open, which is what produced
+  the ALSA `EIO` on native DSD.
+  `state.json` also carries
   `ui_request` (one-shot `window`/`wallpaper` for the next UI start, consumed by the
   supervisor and passed as `V1VID_SURFACE`), `ui_surface` (what the running UI
   reported) and `ui_mode` (the last chosen surface, so the tray's choice survives a
@@ -411,6 +417,21 @@ Two rules learned the hard way:
 * `cargo metadata` reports optional dependencies that the build never enables.
   `cargo tree` is the authoritative list — for the fuzz corpus, the notices and
   anything else that counts packages.
+
+## Packaging
+
+`scripts/package.sh <binary> [tarball]` builds the install tree (binary, desktop
+file, hicolor icon, AppStream metainfo, LETECIEL udev rule) that `release.yml`
+publishes as `v1vid-<target>.tar.gz` and that `packaging/aur/v1vid-bin` copies
+from; `packaging/aur/v1vid` builds the same tree from source with the
+distribution's stable rust. `release.yml` now uses stable and lists the payload
+after building, so a missing icon fails the release instead of the user's
+launcher.
+
+Packages stay baseline x86-64: the hot kernels pick AVX2/FMA at runtime
+(`simd.rs`), so `-C target-cpu=native` buys almost nothing and would make a
+published binary `SIGILL` elsewhere. Never gate a package on the build CPU; a
+tuned local build is an explicit `RUSTFLAGS` override.
 
 ## Licensing
 

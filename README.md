@@ -101,6 +101,7 @@ shows USB identity and reports `USB 权限受限`.
 ## Run
 
 ```bash
+v1vid open       # what the desktop entry runs: show the window, else start the daemon
 v1vid daemon     # start engine + tray + supervisor (default)
 v1vid ui         # main window (normally spawned by the daemon)
 v1vid lyrics     # desktop lyrics overlay (normally spawned by the daemon)
@@ -109,11 +110,27 @@ v1vid ctl ...    # talk to the running daemon
 
 `v1vid` with no argument is `daemon`. The daemon starts the UI and/or lyrics based on
 `~/.local/share/v1vid/state.json`; the tray menu toggles them. `all` is currently an
-alias for `daemon` (in-process UI is not wired yet).
+alias for `daemon` (in-process UI is not wired yet). Only one daemon may run per
+session: a second one would replace the control socket and open the same audio
+device again (which is how native DSD ended up with an ALSA `EIO`), so it now
+refuses to start.
 
 ### Desktop entry
 
-`packaging/v1vid.desktop` starts `v1vid` and expects the binary to be on `PATH`; the
+`packaging/v1vid.desktop` runs `v1vid open`: with a daemon already running it
+asks it for the main window, otherwise it starts the daemon with the UI shown.
+
+`scripts/package.sh` builds the install tree — binary, desktop file, icon,
+AppStream metadata and the LETECIEL udev rule — and optionally the tarball the
+release workflow publishes:
+
+```bash
+./scripts/package.sh target/release/v1vid /tmp/v1vid-x86_64.tar.gz
+sudo cp -a dist/v1vid-*/usr/ /
+```
+
+`packaging/aur/` holds the two AUR packages: `v1vid` builds from source with
+the distribution's stable rust, `v1vid-bin` installs the release tarball. The
 icon is generated from `cK.png` as `assets/v1vid-icon.png`.
 
 **Noctalia's launcher in this setup only launches system-installed entries/binaries.**
@@ -122,19 +139,19 @@ clicking it does nothing because Noctalia does not inherit that PATH. Use the
 system-wide install (the binary copy needs root):
 
 ```bash
-sudo install -Dm755 target/release/v1vid /usr/local/bin/v1vid
-sudo install -Dm644 assets/v1vid-icon.png /usr/local/share/icons/hicolor/512x512/apps/v1vid.png
-sudo install -Dm644 packaging/v1vid.desktop /usr/local/share/applications/v1vid.desktop
-sudo update-desktop-database /usr/local/share/applications 2>/dev/null || true
-sudo install -Dm644 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/doc/v1vid/
+./scripts/package.sh target/release/v1vid
+sudo cp -a dist/v1vid-*/usr/ /
+sudo update-desktop-database /usr/share/applications 2>/dev/null || true
 ```
 
-The last line is not optional if you hand the binary to anyone else: the AAC
-decoder's license requires its text to accompany binary distributions. See
+The third file that matters is `LICENSE`/`THIRD_PARTY_NOTICES.md`: the AAC
+decoder's license requires its text to accompany binary distributions, which
+`package.sh` installs under `/usr/share/licenses/v1vid/`. See
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 For launchers that do see user-level entries, install to `~/.local/bin` and
 `~/.local/share` instead; ensure `~/.local/bin` is on `PATH`.
+
 
 ### CLI examples
 

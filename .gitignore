@@ -3,6 +3,9 @@
 *.log
 .commandcode/
 
+# `scripts/package.sh` output: an install tree, a tarball, or both.
+/dist
+
 # libFuzzer build output, crash artifacts, generated corpora and coverage
 # reports. Only the curated seeds in fuzz/corpus are tracked.
 /fuzz/target

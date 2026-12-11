@@ -59,6 +59,14 @@ pub fn request_with_timeout(method: &str, params: Value, timeout: Duration) -> R
 
 type Handler = dyn Fn(&str, Value) -> Result<Value> + Send + Sync;
 
+/// Whether a daemon is listening on the control socket.
+///
+/// A successful connect is enough: only `serve` creates the socket, and the
+/// file a killed daemon leaves behind refuses connections until it is removed.
+pub fn daemon_running() -> bool {
+    UnixStream::connect(paths::socket_path()).is_ok()
+}
+
 pub fn serve<F>(handler: F) -> Result<()>
 where
     F: Fn(&str, Value) -> Result<Value> + Send + Sync + 'static,

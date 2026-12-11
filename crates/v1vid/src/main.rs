@@ -15,11 +15,12 @@ fn main() -> anyhow::Result<()> {
 
     match role.as_str() {
         "daemon" | "all" => daemon::run(),
+        "open" => daemon::open(),
         "ui" => v1vid_ui::run_ui().map_err(|error| anyhow::anyhow!("ui: {error}")),
         "lyrics" => v1vid_ui::run_lyrics().map_err(|error| anyhow::anyhow!("lyrics: {error}")),
         "ctl" => ctl::run(),
         other => {
-            eprintln!("usage: v1vid [daemon|ui|lyrics|ctl|all] (got {other})");
+            eprintln!("usage: v1vid [daemon|open|ui|lyrics|ctl|all] (got {other})");
             std::process::exit(2);
         }
     }

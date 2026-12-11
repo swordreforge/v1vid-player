@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AppStream metadata for the installed package.
+
+  The id is reverse-DNS and independent of the desktop file name; the
+  `launchable` element is what ties them together. Keep the release list in
+  step with the workspace version in Cargo.toml: `appstreamcli validate`
+  fails on a version that is not listed here.
+-->
+<component type="desktop-application">
+  <id>io.github.swordreforge.v1vid</id>
+
+  <name>v1vid</name>
+  <summary>Local music player with native DSD output and a lyrics stage</summary>
+  <summary xml:lang="zh-CN">支持原生 DSD 与歌词舞台的本地音乐播放器</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <description>
+    <p>
+      v1vid plays a local music library through PipeWire, with a cover wall,
+      playlists, ReplayGain and a parametric EQ (static bands plus dynamic
+      per-band processing). DSD files are sent to the DAC as native 1-bit
+      passthrough when the device offers it, and decoded to PCM otherwise.
+    </p>
+    <p xml:lang="zh-CN">
+      v1vid 通过 PipeWire 播放本地音乐库，提供封面墙、播放列表、ReplayGain 以及
+      参数均衡器（静态频段加每频段动态处理）。DSD 文件在设备支持时以原生 1-bit
+      直通输出，否则解码为 PCM。
+    </p>
+    <ul>
+      <li>Native DSD (DSF/DFF) passthrough on Linux, DoP and PCM fallback</li>
+      <li>Lyrics stage: a Wayland layer-shell background driven by LRC files</li>
+      <li>Shadertoy-style GLSL backgrounds, converted to WGSL</li>
+      <li>Bit-perfect output mode with the volume routed to the DAC mixer</li>
+      <li xml:lang="zh-CN">原生 DSD 直通、歌词舞台、Shadertoy 背景与位完美输出</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">v1vid.desktop</launchable>
+
+  <url type="homepage">https://github.com/swordreforge/v1vid-player</url>
+  <url type="bugtracker">https://github.com/swordreforge/v1vid-player/issues</url>
+
+  <developer id="io.github.swordreforge">
+    <name>swordreforge</name>
+  </developer>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>audio</keyword>
+    <keyword>player</keyword>
+    <keyword>dsd</keyword>
+    <keyword>flac</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-11"/>
+  </releases>
+</component>
