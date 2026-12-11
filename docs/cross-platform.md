@@ -198,8 +198,10 @@ Three decisions worth keeping:
 4. **`options=('!lto')` in the source package.** rustc 1.90 and later link with
    lld, while makepkg's `lto` option hands gcc `-flto`; GCC bitcode is not
    something lld can read, so every C object behind `ring` and the bundled
-   sqlite becomes an undefined symbol. The Rust LTO comes from the profile
-   (`lto = "fat"`), not from CFLAGS.
+   sqlite becomes an undefined symbol. Adding `-ffat-lto-objects` links too
+   (verified on the two crates), but lld ignores the bitcode in those objects,
+   so it only pays for the C compilation twice. The Rust LTO comes from the
+   profile (`lto = "fat"`), not from CFLAGS.
 
 ## RISC-V
 

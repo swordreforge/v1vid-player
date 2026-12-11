@@ -41,9 +41,11 @@ optdepends=(
 conflicts=('v1vid-bin' 'v1vid-git')
 # rustc 1.90 and later link with lld, and gcc's `-flto` (makepkg's `lto`
 # option) produces GCC bitcode that lld cannot read, so every C object in
-# `ring` and the bundled sqlite ends up as an undefined symbol. The Rust code
-# has its own `lto = "fat"` in the manifest, so dropping the C/C++ LTO costs
-# nothing here.
+# `ring` and the bundled sqlite ends up as an undefined symbol. Appending
+# `-ffat-lto-objects` also links (verified with ring 0.17.14 and rusqlite
+# 0.41.1), but gcc then emits bitcode and machine code while lld still ignores
+# the bitcode: it only pays for the C compilation twice. The Rust code has its
+# own `lto = "fat"` in the manifest, so dropping the C/C++ LTO costs nothing.
 options=('!lto')
 # Replace with `makepkg -g` output before pushing: GitHub regenerates tag
 # archives, so a stale hash here fails the build rather than shipping a
