@@ -344,6 +344,20 @@ fn default_loudness_amount() -> f32 {
     1.0
 }
 
+/// How urgent the toolbar's output notice is.
+///
+/// A degraded fallback (a DSD file above the ceiling, a virtual sink at
+/// startup) is a warning; a sink that disappeared under playback is an error.
+/// The UI colours them differently so a fallback does not read as a failure.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeLevel {
+    Info,
+    Warn,
+    #[default]
+    Error,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PlayerState {
     #[serde(default)]
@@ -409,6 +423,8 @@ pub struct PlayerState {
     /// Set when the current output disappears or only a virtual sink remains.
     #[serde(default)]
     pub output_notice: Option<String>,
+    #[serde(default)]
+    pub notice_level: NoticeLevel,
 }
 
 impl PlayerState {

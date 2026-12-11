@@ -320,6 +320,7 @@ impl Shared {
                 state.status = PlaybackStatus::Paused;
             }
             state.output_notice = Some(notice);
+            state.notice_level = crate::model::NoticeLevel::Error;
         }
     }
 
@@ -335,7 +336,9 @@ impl Shared {
         if let Ok(mut state) = self.state.lock()
             && state.output_notice.is_none()
         {
+            // A fallback, not a failure: the UI paints it as a warning.
             state.output_notice = Some(notice.into());
+            state.notice_level = crate::model::NoticeLevel::Warn;
         }
     }
 
@@ -346,6 +349,7 @@ impl Shared {
             && state.output_notice.is_some()
         {
             state.output_notice = Some(format!("首选输出已恢复：{description}（按播放继续）"));
+            state.notice_level = crate::model::NoticeLevel::Info;
         }
     }
 

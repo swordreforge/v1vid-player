@@ -156,11 +156,19 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     );
 
     if let Some(notice) = &state.player.output_notice {
+        // A degraded fallback (a DSD file above the ceiling, a virtual sink) is
+        // not an error; only a sink that vanished is painted red.
+        let color = match state.player.notice_level {
+            v1vid_core::model::NoticeLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
+            v1vid_core::model::NoticeLevel::Warn => Color::from_rgb(0.96, 0.78, 0.35),
+            v1vid_core::model::NoticeLevel::Info => state.muted(),
+        };
+
         header = header.push(
             text(notice)
                 .font(typography::ui_font())
                 .size(state.px(typography::LABEL))
-                .color(Color::from_rgb(0.95, 0.55, 0.45)),
+                .color(color),
         );
     }
 
