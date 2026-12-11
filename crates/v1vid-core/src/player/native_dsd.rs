@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use pipewire as pw;
 use pipewire::properties::properties;
 use pipewire::spa;
@@ -74,6 +74,15 @@ struct DeviceJournal {
 }
 
 const JOURNAL_FILE: &str = "native-dsd-restore.json";
+
+/// Blocks the producer may run ahead of the passthrough callback.
+///
+/// The callback must never wait for a file read or a conversion, so the work
+/// happens on its own thread and this channel absorbs the jitter. At 16 KB per
+/// block a full buffer is a few seconds of DSD.
+const BLOCKS_BUFFERED: usize = 512;
+/// Blocks read before the stream starts, so the first callbacks do not underrun.
+const BLOCKS_PREFILL: usize = 32;
 
 /// How long the passthrough link may take to come up before the attempt is
 /// treated as failed. A silent "playing" state is worse than the FIR reader.
@@ -204,8 +213,82 @@ impl Drop for NativeSetup {
     }
 }
 
+/// One item from the producer thread.
+enum Chunk {
+    Data(Vec<u8>),
+    Eof,
+    Error(String),
+}
+
+/// Reads the file (and converts it, for an over-limit file) off the audio
+/// thread, so the passthrough callback only copies bytes.
+fn spawn_source(
+    mut source: Box<dyn DsdRawSource>,
+    stop: Arc<AtomicBool>,
+) -> (Receiver<Chunk>, Sender<u64>, thread::JoinHandle<()>) {
+    let (blocks, block_rx) = bounded::<Chunk>(BLOCKS_BUFFERED);
+    let (seek, seek_rx) = unbounded::<u64>();
+
+    let handle = thread::spawn(move || {
+        loop {
+            while let Ok(position) = seek_rx.try_recv() {
+                if let Err(error) = source.seek(position) {
+                    let _ = blocks.send(Chunk::Error(format!("native DSD seek: {error}")));
+                    return;
+                }
+            }
+
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+
+            match source.next_block() {
+                Ok(Some(block)) => {
+                    // A full buffer is back-pressure: the callback drains it at
+                    // playback speed. A closed channel means the stream is gone.
+                    if blocks.send(Chunk::Data(block)).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => {
+                    let _ = blocks.send(Chunk::Eof);
+
+                    // Stay alive for a seek back into the file instead of
+                    // closing the channel: the player may seek after the end.
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+
+                        match seek_rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(position) => {
+                                if let Err(error) = source.seek(position) {
+                                    let _ = blocks
+                                        .send(Chunk::Error(format!("native DSD seek: {error}")));
+                                    return;
+                                }
+                                break;
+                            }
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = blocks.send(Chunk::Error(format!("native DSD read: {error}")));
+                    return;
+                }
+            }
+        }
+    });
+
+    (block_rx, seek, handle)
+}
+
 struct NativeDsdState {
-    reader: Box<dyn DsdRawSource>,
+    /// `None` once the stream is torn down, which also unblocks the producer.
+    blocks: Option<Receiver<Chunk>>,
+    seek: Sender<u64>,
     track: Track,
     channels: usize,
     frame_rate: u32,
@@ -342,7 +425,27 @@ pub(super) fn play_native_dsd(
     // already marked the transition, but the stream is not native until the
     // passthrough link is up.
     shared.set_hardware(setup.hardware.clone());
-    let outcome = native_play(track, reader, &layout, setup, rx, shared);
+
+    // The file read and, for a converted stream, the whole decimation and
+    // re-modulation run on their own thread. Doing that in the passthrough
+    // callback is what made the converted path stutter: one 16 KB block is
+    // several milliseconds of audio, and a cache miss there is an xrun.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (blocks, seek, producer) = spawn_source(reader, stop.clone());
+
+    let prefill = Instant::now();
+    while blocks.len() < BLOCKS_PREFILL && prefill.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let outcome = native_play(
+        track,
+        (blocks, seek, stop, producer),
+        &layout,
+        setup,
+        rx,
+        shared,
+    );
 
     // A failed attempt must not cost the user the track: in `Auto` the FIR
     // reader plays it instead. `Native` was an explicit request, so it reports
@@ -385,7 +488,12 @@ fn try_native<T, E: std::fmt::Display>(what: &str, result: std::result::Result<T
 
 fn native_play(
     track: &Track,
-    reader: Box<dyn DsdRawSource>,
+    (blocks, seek, stop, producer): (
+        Receiver<Chunk>,
+        Sender<u64>,
+        Arc<AtomicBool>,
+        thread::JoinHandle<()>,
+    ),
     header: &DsdLayout,
     mut setup: NativeSetup,
     rx: &Receiver<PlayerCommand>,
@@ -433,7 +541,8 @@ fn native_play(
     let cancel_setup = Arc::new(AtomicBool::new(false));
 
     let state = Arc::new(Mutex::new(NativeDsdState {
-        reader,
+        blocks: Some(blocks.clone()),
+        seek,
         track: track.clone(),
         channels: header.channels,
         frame_rate: header.sample_rate / 32,
@@ -492,19 +601,27 @@ fn native_play(
             {
                 while written < data.len() {
                     if state.buffer_offset >= state.buffer.len() {
-                        match state.reader.next_block() {
-                            Ok(Some(block)) => {
+                        let Some(blocks) = state.blocks.as_ref() else {
+                            break;
+                        };
+
+                        match blocks.try_recv() {
+                            Ok(Chunk::Data(block)) => {
                                 state.buffer = block;
                                 state.buffer_offset = 0;
                             }
-                            Ok(None) => {
+                            Ok(Chunk::Eof) => {
                                 state.result = Some(Flow::Done { tail: Vec::new() });
                                 break;
                             }
-                            Err(error) => {
-                                state.error = Some(format!("native DSD read: {error}"));
+                            Ok(Chunk::Error(error)) => {
+                                state.error = Some(error);
                                 break;
                             }
+                            // Underrun: the producer is behind (or the stream is
+                            // closing). Play silence for the rest of the period
+                            // instead of stalling the audio thread.
+                            Err(_) => break,
                         }
                     }
 
@@ -595,6 +712,14 @@ fn native_play(
 
     drop(timer);
     drop(listener);
+
+    // Stop the producer: dropping the receiver unblocks it if it was waiting on
+    // a full channel, and the flag covers the rest.
+    stop.store(true, Ordering::Release);
+    if let Ok(mut guard) = state.lock() {
+        guard.blocks = None;
+    }
+    drop(blocks);
     cancel_setup.store(true, Ordering::Release);
     // The setup helper can be parked inside `pw-link` on a link the DAC never
     // accepts. Waiting for it forever would keep the player in native mode
@@ -605,6 +730,14 @@ fn native_play(
     }
     if setup_thread.is_finished() {
         let _ = setup_thread.join();
+    }
+
+    let producer_deadline = Instant::now() + Duration::from_millis(500);
+    while !producer.is_finished() && Instant::now() < producer_deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if producer.is_finished() {
+        let _ = producer.join();
     }
 
     let mut state = state.lock().unwrap();
@@ -741,9 +874,15 @@ fn apply_command(state: &mut NativeDsdState, command: PlayerCommand) -> bool {
         }
         PlayerCommand::Shutdown => state.result = Some(Flow::Shutdown),
         PlayerCommand::Seek(position_ms) => {
-            if let Err(error) = state.reader.seek(position_ms) {
-                state.error = Some(format!("native DSD seek: {error}"));
+            if state.seek.send(position_ms).is_err() {
+                state.error = Some("native DSD seek: producer stopped".into());
                 return false;
+            }
+
+            // Drop whatever was queued for the old position so the new one
+            // starts clean; the producer refills from the seek point.
+            if let Some(blocks) = state.blocks.as_ref() {
+                while blocks.try_recv().is_ok() {}
             }
 
             state.buffer.clear();
@@ -1299,9 +1438,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sample.dff");
         let layout = write_dff(&path);
+        let (_block_tx, block_rx) = unbounded::<Chunk>();
+        let (seek_tx, _seek_rx) = unbounded::<u64>();
 
         NativeDsdState {
-            reader: open_raw(&path).expect("raw DSD reader"),
+            blocks: Some(block_rx),
+            seek: seek_tx,
             track: Track {
                 path: path.display().to_string(),
                 ..Track::default()
@@ -1326,6 +1468,60 @@ mod tests {
     fn harness(name: &str) -> (NativeDsdState, Sender<PlayerCommand>) {
         let (tx, rx) = unbounded();
         (state(name, rx), tx)
+    }
+
+    /// Same state, plus the receiving end of the producer's seek channel, so a
+    /// test can check what the player asked it to do.
+    fn harness_with_seeks(name: &str) -> (NativeDsdState, Sender<PlayerCommand>, Receiver<u64>) {
+        let (tx, rx) = unbounded();
+        let (seek_tx, seek_rx) = unbounded::<u64>();
+        let mut stream = state(name, rx);
+        stream.seek = seek_tx;
+
+        (stream, tx, seek_rx)
+    }
+
+    #[test]
+    fn the_producer_serves_blocks_and_seeks() {
+        let dir =
+            std::env::temp_dir().join(format!("v1vid-native-producer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.dff");
+        let layout = write_dff(&path);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (blocks, seek, producer) = spawn_source(open_raw(&path).unwrap(), stop.clone());
+
+        // The whole file arrives, then an explicit end-of-stream marker.
+        let expected = 35_280 * layout.channels;
+        let mut bytes = 0;
+        loop {
+            match blocks.recv_timeout(Duration::from_secs(2)) {
+                Ok(Chunk::Data(block)) => bytes += block.len(),
+                Ok(Chunk::Eof) => break,
+                Ok(Chunk::Error(error)) => panic!("{error}"),
+                Err(error) => panic!("producer stalled: {error}"),
+            }
+        }
+        assert_eq!(bytes, expected, "every byte reaches the callback");
+
+        // A seek is served by the same thread, from the new position.
+        seek.send(50).unwrap();
+        let mut after = 0;
+        loop {
+            match blocks.recv_timeout(Duration::from_secs(2)) {
+                Ok(Chunk::Data(block)) => after += block.len(),
+                Ok(Chunk::Eof) => break,
+                Ok(Chunk::Error(error)) => panic!("{error}"),
+                Err(error) => panic!("producer stalled after seek: {error}"),
+            }
+        }
+        assert!(after < expected, "a seek drops what it passed ({after})");
+        assert!(after > 0, "but still has audio after it");
+
+        stop.store(true, Ordering::Release);
+        let _ = producer.join();
     }
 
     #[test]
@@ -1411,11 +1607,16 @@ mod tests {
 
     #[test]
     fn a_seek_repositions_without_quitting() {
-        let (mut stream, tx) = harness("seek");
+        let (mut stream, tx, seeks) = harness_with_seeks("seek");
         let frame_rate = stream.frame_rate;
 
         tx.send(PlayerCommand::Seek(50)).unwrap();
         assert!(!native_tick(&mut stream), "a seek keeps the stream alive");
+        assert_eq!(
+            seeks.try_recv(),
+            Ok(50),
+            "the seek must reach the producer thread"
+        );
 
         assert_eq!(stream.frames_done, 50 * frame_rate as u64 / 1000);
         assert!(stream.buffer.is_empty());

@@ -81,7 +81,12 @@ The workspace has three crates:
   DSD512 and plays noise). `PlayerState.native_dsd` means "actually streaming"
   (`Shared::native_playing`), while the handshake flag `native_active` still drops the PCM
   links, so a failed attempt never claims to be native; `DsdForm` is the three-form label
-  (`native`, `converted`, `pcm`). The DSD→PCM decimation is a 4th-order CIC (four
+  (`native`, `converted`, `pcm`). Both native forms read the file on a producer
+  thread that feeds a bounded channel of blocks (`spawn_source`), so the passthrough
+  callback only copies bytes: the converted path costs 31% of a core and doing that in
+  the audio callback made it stutter (one 16 KB block is several ms of audio, and a cache
+  miss is an xrun). A seek goes back over a channel, the queued blocks are dropped, and
+  the producer stays alive after end-of-stream so seeking back works. The DSD→PCM decimation is a 4th-order CIC (four
   wrapping integer integrator/comb pairs, ÷8) followed by 63/255-tap stages at
   352.8 kHz, which is also what makes the top octave flat (`ChannelFilter` used to put
   -6 dB at 20 kHz); its dot products go through `dot`, an AVX2+FMA (8-wide, four

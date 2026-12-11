@@ -449,6 +449,32 @@ mod tests {
         );
     }
 
+    /// Cost of one second of DSD512 -> DSD256 conversion. Run with
+    /// `cargo test -p v1vid-core -- --ignored conversion_realtime --nocapture`.
+    #[test]
+    #[ignore = "timing, run manually"]
+    fn conversion_realtime_factor() {
+        use std::time::Instant;
+
+        let mut converter = Converter::new(2, 22_579_200, 11_289_600).unwrap();
+        // A DSF block is `block_size * channels` bytes: 4096 per channel, so one
+        // second of stereo DSD512 needs 2.8 MB per channel, i.e. 689 blocks.
+        let block = vec![0x69u8; 8_192];
+        let blocks = 2 * 2_822_400 / block.len();
+        let start = Instant::now();
+        let mut produced = 0usize;
+
+        for _ in 0..blocks {
+            produced += converter.push(&block).len();
+        }
+
+        let elapsed = start.elapsed().as_secs_f32();
+        println!(
+            "DSD512 -> DSD256: {produced} bytes from {blocks} blocks in {elapsed:.3} s -> {:.0}% of one core",
+            elapsed * 100.0
+        );
+    }
+
     #[test]
     fn a_converted_block_is_exactly_the_rate_ratio() {
         // DSD512 -> DSD256 is a 2x rate ratio, so the byte stream must be
