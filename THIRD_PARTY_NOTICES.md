@@ -886,6 +886,11 @@ transposed direct form 2 state used by the static EQ. The dynamic stage in
 `eq.rs` (TPT SVF detector/bell, envelope and soft-knee curve) is original code
 and adds no dependency.
 
+The Windows build script also uses `winresource` (MIT) and its `version_check`
+dependency (MIT OR Apache-2.0). Both run at build time only, to compile
+`assets/icon/v1vid.ico` into the executables; neither is linked into a shipped
+binary.
+
 The two texts below are the license terms themselves. Each crate's own
 copyright line is in its `LICENSE`/`LICENSE-MIT`/`LICENSE-APACHE` file, fetched
 with the source.

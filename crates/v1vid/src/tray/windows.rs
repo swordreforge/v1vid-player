@@ -127,7 +127,10 @@ fn run(
 ) -> anyhow::Result<()> {
     let module = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
     let instance = HINSTANCE(module.0);
-    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }?;
+    // Resource id 1 is the icon `build.rs` embeds; the stock icon keeps a
+    // Linux-hosted cross build (no resource compiler) from losing the tray.
+    let icon = unsafe { LoadIconW(Some(instance), PCWSTR::from_raw(1 as _)) }
+        .or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) })?;
     let taskbar_created = unsafe { RegisterWindowMessageW(&HSTRING::from("TaskbarCreated")) };
     let class_name = HSTRING::from("v1vid-tray-window");
 

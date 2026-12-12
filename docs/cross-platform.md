@@ -50,7 +50,16 @@ Windows packaging does not rebuild the Linux matrix. It produces
 - `v1vid.exe` built by `cargo build --release --target
   x86_64-pc-windows-msvc`;
 - `v1vid-ui.exe`, the console-less UI launcher;
+- `v1vid.ico`, the same artwork the Linux hicolor set installs;
 - `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`.
+
+`crates/v1vid/build.rs` compiles that `.ico` into an `ICON` resource (id 1) in
+both executables, which is where Explorer, shortcuts and the taskbar take the
+file icon from; the tray loads the same id and falls back to `IDI_APPLICATION`
+when a Linux-hosted cross build had no resource compiler. The workflow asserts
+the resource with `Icon::ExtractAssociatedIcon`, so a missing `rc.exe` fails the
+job instead of shipping the stock Windows icon. `scripts/ico.py` builds the
+`.ico` from the committed PNGs: DIB frames for 16–128 px, a PNG frame for 256.
 
 The release build sets `-C target-feature=+crt-static` so the zip does not
 require the Visual C++ redistributable. The workflow prints `dumpbin

@@ -60,12 +60,26 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      # The icon is an `ICON` resource inside both executables (see
+      # `crates/v1vid/build.rs`), which is what Explorer and shortcuts read.
+      # This fails the job if `rc.exe` was never run, instead of shipping an
+      # exe with the stock Windows default.
+      - name: Check the embedded icon
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = (Resolve-Path "target/x86_64-pc-windows-msvc/release/v1vid.exe").Path
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+          if ($null -eq $icon) { throw "v1vid.exe carries no icon resource" }
+          Write-Host "embedded icon: $($icon.Width)x$($icon.Height)"
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/v1vid.exe dist/
           Copy-Item target/x86_64-pc-windows-msvc/release/v1vid-ui.exe dist/
+          Copy-Item assets/icon/v1vid.ico dist/
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md dist/
           Compress-Archive -Path dist\* -DestinationPath v1vid-x86_64-pc-windows-msvc.zip
 

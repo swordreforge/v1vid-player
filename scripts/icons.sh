@@ -30,4 +30,8 @@ for size in 16 24 32 48 64 128 256 512; do
   }
 done
 
-ls -l assets/icon/v1vid-*.png
+# Windows reads the icon from an `ICON` resource; `ico.py` packs these PNGs
+# into it with DIB frames for the small sizes and PNG for 256 px.
+python3 scripts/ico.py assets/icon
+
+ls -l assets/icon/v1vid-*.png assets/icon/v1vid.ico

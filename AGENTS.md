@@ -436,7 +436,10 @@ pixmaps (`tray/icons.rs`), so it shows the same artwork even when the icon
 theme has no `v1vid` entry, which is the normal state under `cargo run`. The
 toplevel window gets it too (`ui/src/window_icon.rs` → `window::Settings.icon`):
 winit only writes X11 `_NET_WM_ICON` and the Win32 icon class from that field,
-while Wayland ignores it and uses the app id.
+while Wayland ignores it and uses the app id. On Windows the executables also
+carry `assets/icon/v1vid.ico` as an `ICON` resource (`crates/v1vid/build.rs`,
+`winresource`, id 1) for Explorer and shortcuts; the tray loads that id and
+falls back to `IDI_APPLICATION` for a Linux-hosted cross build.
 
 Packages stay baseline x86-64: the hot kernels pick AVX2/FMA at runtime
 (`simd.rs`), so `-C target-cpu=native` buys almost nothing and would make a
