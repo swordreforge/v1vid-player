@@ -67,6 +67,8 @@ jobs:
           for file in \
             usr/bin/v1vid \
             usr/share/applications/v1vid.desktop \
+            usr/share/icons/hicolor/scalable/apps/v1vid.svg \
+            usr/share/icons/hicolor/16x16/apps/v1vid.png \
             usr/share/icons/hicolor/512x512/apps/v1vid.png \
             usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
             usr/lib/udev/rules.d/70-leteciel-dac.rules \
@@ -124,6 +126,8 @@ jobs:
           for file in \
             usr/bin/v1vid \
             usr/share/applications/v1vid.desktop \
+            usr/share/icons/hicolor/scalable/apps/v1vid.svg \
+            usr/share/icons/hicolor/16x16/apps/v1vid.png \
             usr/share/icons/hicolor/512x512/apps/v1vid.png \
             usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
             usr/lib/udev/rules.d/70-leteciel-dac.rules \

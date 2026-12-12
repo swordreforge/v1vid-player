@@ -428,6 +428,11 @@ distribution's stable rust. `release.yml` now uses stable and lists the payload
 after building, so a missing icon fails the release instead of the user's
 launcher.
 
+`assets/icon/v1vid.svg` is the only icon source — original geometry (accent
+taken from `palette.rs`), no third-party artwork — and `scripts/icons.sh`
+rasterises the committed 16–512 px hicolor set, so packagers need no
+`rsvg-convert`.
+
 Packages stay baseline x86-64: the hot kernels pick AVX2/FMA at runtime
 (`simd.rs`), so `-C target-cpu=native` buys almost nothing and would make a
 published binary `SIGILL` elsewhere. Never gate a package on the build CPU; a

@@ -130,8 +130,10 @@ sudo cp -a dist/v1vid-*/usr/ /
 ```
 
 `packaging/aur/` holds the two AUR packages: `v1vid` builds from source with
-the distribution's stable rust, `v1vid-bin` installs the release tarball. The
-icon is generated from `cK.png` as `assets/v1vid-icon.png`.
+the distribution's stable rust, `v1vid-bin` installs the release tarball.
+`assets/icon/v1vid.svg` is the icon source (original geometry, accent taken
+from `palette.rs`); `./scripts/icons.sh` rasterises the committed hicolor sizes
+after editing it.
 
 **Noctalia's launcher in this setup only launches system-installed entries/binaries.**
 User-level install (`~/.local/share/applications` + `~/.local/bin`) may appear but

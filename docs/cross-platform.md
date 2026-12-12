@@ -152,7 +152,8 @@ release artifacts and the AUR packages share:
 |---|---|
 | `usr/bin/v1vid` | the release binary |
 | `usr/share/applications/v1vid.desktop` | `packaging/v1vid.desktop` (`Exec=v1vid open`) |
-| `usr/share/icons/hicolor/512x512/apps/v1vid.png` | `assets/v1vid-icon.png` |
+| `usr/share/icons/hicolor/scalable/apps/v1vid.svg` | `assets/icon/v1vid.svg` |
+| `usr/share/icons/hicolor/<size>/apps/v1vid.png` | `assets/icon/v1vid-<size>.png` (`scripts/icons.sh`) |
 | `usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml` | `packaging/` |
 | `usr/lib/udev/rules.d/70-leteciel-dac.rules` | `docs/` |
 

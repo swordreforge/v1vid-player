@@ -76,8 +76,12 @@ package() {
   install -Dm755 target/release/v1vid "$pkgdir/usr/bin/v1vid"
   install -Dm644 packaging/v1vid.desktop \
     "$pkgdir/usr/share/applications/v1vid.desktop"
-  install -Dm644 assets/v1vid-icon.png \
-    "$pkgdir/usr/share/icons/hicolor/512x512/apps/v1vid.png"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "assets/icon/v1vid-$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/v1vid.png"
+  done
+  install -Dm644 assets/icon/v1vid.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/v1vid.svg"
   install -Dm644 packaging/io.github.swordreforge.v1vid.metainfo.xml \
     "$pkgdir/usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml"
   # Vendor udev rule for the LETECIEL DACs: grants the active session access to
