@@ -5474,6 +5474,7 @@ name = "v1vid"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "ksni",
  "serde_json",
  "signal-hook",

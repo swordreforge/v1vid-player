@@ -8,6 +8,8 @@
 pub(crate) mod status;
 
 #[cfg(target_os = "linux")]
+mod icons;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::spawn;

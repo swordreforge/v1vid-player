@@ -18,8 +18,16 @@ impl ksni::Tray for V1vidTray {
         "v1vid".into()
     }
 
+    /// The installed theme entry, for hosts that prefer a name. The pixmap
+    /// below is what keeps the tray visible when the theme has no `v1vid`.
     fn icon_name(&self) -> String {
-        "media-playback-start".into()
+        "v1vid".into()
+    }
+
+    /// ARGB32 pixels of the application icon, so the tray and the launcher
+    /// cannot drift apart.
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        super::icons::pixmaps().to_vec()
     }
 
     fn title(&self) -> String {

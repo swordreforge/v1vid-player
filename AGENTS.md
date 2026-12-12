@@ -431,7 +431,9 @@ launcher.
 `assets/icon/v1vid.svg` is the only icon source — original geometry (accent
 taken from `palette.rs`), no third-party artwork — and `scripts/icons.sh`
 rasterises the committed 16–512 px hicolor set, so packagers need no
-`rsvg-convert`.
+`rsvg-convert`. The Linux tray reuses the 16/24/32/48 px versions as ARGB32
+pixmaps (`tray/icons.rs`), so it shows the same artwork even when the icon
+theme has no `v1vid` entry, which is the normal state under `cargo run`.
 
 Packages stay baseline x86-64: the hot kernels pick AVX2/FMA at runtime
 (`simd.rs`), so `-C target-cpu=native` buys almost nothing and would make a

@@ -20,6 +20,9 @@ v1vid-ui.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "tokio"] }
+# The tray embeds the committed hicolor PNGs; `v1vid-ui` already links the
+# same crate for covers, so this adds no build.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
