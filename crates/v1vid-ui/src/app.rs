@@ -91,6 +91,9 @@ fn run_window() -> iced::Result {
         size: iced::Size::new(1100.0, 720.0),
         transparent: true,
         blur: true,
+        // Wayland uses the app id, but X11 needs `_NET_WM_ICON` and Windows
+        // needs the window class icon; iced has no default for either.
+        icon: crate::window_icon::window_icon(),
         platform_specific: platform,
         ..iced::window::Settings::default()
     };
