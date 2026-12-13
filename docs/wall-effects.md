@@ -111,6 +111,15 @@ cdylib demo，额外做了 fontdue 换 rusttype、rayon 并行等优化。问题
 场景没有意义。用现有的 `image` + `palette.rs` 自己写更小、更快，也不会引入第二份
 image。
 
+**原型实测**（2026-12-13，临时 crate 在 `/tmp`，未合并）：用现有 `image 0.25`
+自写 tint / duotone，与 `photon-rs` 0.3.3 对同一份 RGBA 缓冲比较——
+
+- 500×500 不透明 JPEG：`tint 20/10/0` 与两组 `duotone` 都是**逐像素 0 差异**；
+- 256×256 带 alpha 的 PNG：`duotone` 仍然 0 差异；`tint` 的 RGB 一致，但 Photon
+  会把 alpha 强制写成 255，自写版本保留原 alpha（对带透明边的封面更合适）；
+- 依赖计数：只加 `image` 的临时 crate 是 19 个包，加上 `photon-rs` 变成 84 个，
+  并同时出现 `image 0.24.9` 和 `image 0.25.10`。
+
 **后续再考虑的路径**：
 
 1. 需要 blur / 边缘 / 绘制这类基础能力时，优先 `imageproc` 0.25（与 image 0.25
