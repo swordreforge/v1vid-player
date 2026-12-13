@@ -20,6 +20,8 @@ mod eq;
 mod format;
 mod glsl_highlight;
 mod message;
+#[cfg(test)]
+mod perf;
 mod prefs;
 mod services;
 mod shader_edit;

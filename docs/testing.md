@@ -15,6 +15,7 @@ work items.
 | Shader corpus | `cargo test -p v1vid-ui --test shadertoy_compat` | which Shadertoy constructs compile; each file states `// expect: pass\|fail` and optional `// channels: 3d,2d` |
 | Builtin matrix | `cargo test -p v1vid-ui --test shader_builtins` | which GLSL functions a shader may call: **89 supported, 0 known gaps** |
 | Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
+| Wall hover perf | `cargo test -p v1vid-ui --release wall_hover_frame -- --ignored --nocapture` | update + view/layout cost of pointer moves over a synthetic 320-album wall; prints mean/p95/max, plus one headless draw |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Cross target | `ci.yml`'s `check-riscv64` | cfg and pointer-width assumptions on riscv64; C deps compile for the target, bindings are host-target and nothing links |
 | Windows compile | `ci.yml`'s `check-windows` | Linux-only modules are stubbed or target-gated; the workspace type-checks for `x86_64-pc-windows-msvc`, nothing links |
@@ -59,6 +60,31 @@ Two habits keep the set honest:
 - **An unsupported construct gets an `expect: fail` corpus entry.** When it
   starts working the corpus test fails, which is the reminder to flip the
   expectation.
+
+### Wall hover benchmark
+
+`app::perf::wall_hover_frame` boots the real `App` in an
+[`iced_test::Emulator`](https://docs.rs/iced_test) with 320 synthetic albums,
+fills the wall thumbnails with a real image and sweeps 96 pointer positions
+through `Instruction::Mouse(Move)`; each run goes through `update`, the view,
+layout and the widget tree exactly like the window, without a compositor. It is
+`#[ignore]` because it is a measurement, not a gate:
+
+```bash
+cargo test -p v1vid-ui --release wall_hover_frame -- --ignored --nocapture
+```
+
+Baseline (2026-12-14, release, 1920×1080): **mean 0.25 ms, p95 0.30 ms, max
+0.38 ms per move** for update + view/layout. That is the CPU side only; a
+pointer at 1000 Hz would spend roughly a quarter of one core, so hover
+throttling is not needed for this wall size.
+
+The harness also prints one headless draw (about 75 ms on this machine). Treat
+that number as a smoke check, not a frame budget: it includes first-draw
+pipeline/texture setup and runs on the headless renderer, not the niri/wgpu
+swapchain. For real draw/compositor timings, profile the UI process with
+`perf record -p <v1vid-ui-pid> --call-graph dwarf` while moving the mouse, with
+`CARGO_PROFILE_RELEASE_STRIP=false` if symbols are wanted.
 
 ## Coverage
 
