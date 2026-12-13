@@ -1,4 +1,5 @@
 use iced::Color;
+use image::RgbImage;
 use image::imageops::FilterType;
 
 pub const FALLBACK_ACCENT: Color = Color::from_rgb(0.43, 0.55, 0.95);
@@ -71,8 +72,14 @@ pub fn from_accent(accent: Color) -> CoverPalette {
 }
 
 pub fn extract(path: &str) -> Option<CoverPalette> {
-    let image = image::open(path).ok()?;
-    let small = image.resize_exact(32, 32, FilterType::Triangle).to_rgb8();
+    let image = image::open(path).ok()?.to_rgb8();
+    from_image(&image)
+}
+
+/// Palette of an already decoded image, so the thumbnail worker does not have
+/// to decode the cover twice.
+pub fn from_image(image: &RgbImage) -> Option<CoverPalette> {
+    let small = image::imageops::resize(image, 32, 32, FilterType::Triangle);
 
     let mut average = [0.0f32; 3];
     let mut count = 0.0f32;

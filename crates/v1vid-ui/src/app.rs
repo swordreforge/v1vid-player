@@ -9,7 +9,7 @@ use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{PlayerState, Track};
 
-use crate::library::{AlbumGroup, WallFacet};
+use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
 use crate::stage::StageState;
 use crate::typography;
@@ -39,7 +39,7 @@ pub(crate) use prefs::{
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub use types::{BackgroundDraft, StageNumberDraft};
-pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WindowMode};
+pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WallArt, WindowMode};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -386,6 +386,7 @@ impl Default for App {
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
             wall_facet: prefs::load_wall_facet(),
+            wall_effect: prefs::load_wall_effect(),
             wall_groups: Vec::new(),
             wall_album: None,
             album_scroll_to: None,
@@ -575,11 +576,13 @@ pub struct App {
     music_roots: Vec<String>,
     /// Path being typed into the "add root" field.
     root_draft: String,
-    wall_thumbs: HashMap<String, Option<ImageHandle>>,
+    wall_thumbs: HashMap<String, Option<WallArt>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,
     /// Which field the cover wall groups by; persisted in `ui.json`.
     wall_facet: WallFacet,
+    /// Optional tint/duotone treatment for the non-focused tiles.
+    wall_effect: WallEffect,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

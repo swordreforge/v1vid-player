@@ -7,7 +7,7 @@ use iced::Color;
 use serde_json::{Value, json};
 
 use super::types::{View, WindowMode, window_mode_from_key};
-use crate::library::WallFacet;
+use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
 
@@ -298,6 +298,21 @@ pub(crate) fn save_wall_facet(facet: WallFacet) {
     write_prefs(&prefs);
 }
 
+/// Optional treatment for the tiles the wall pointer is not on.
+pub(crate) fn load_wall_effect() -> WallEffect {
+    read_prefs()
+        .get("wall_effect")
+        .and_then(Value::as_str)
+        .and_then(WallEffect::from_key)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_wall_effect(effect: WallEffect) {
+    let mut prefs = read_prefs();
+    prefs["wall_effect"] = json!(effect.key());
+    write_prefs(&prefs);
+}
+
 /// Palette of the last track that was played.
 ///
 /// Kept so the idle window continues the colour of the music instead of
@@ -450,6 +465,21 @@ mod tests {
             prefs["wall_facet"] = json!("nonsense");
             write_prefs(&prefs);
             assert_eq!(load_wall_facet(), WallFacet::Album);
+        });
+    }
+
+    #[test]
+    fn the_wall_effect_round_trips_and_ignores_garbage() {
+        test_prefs::with_temp("wall-effect", || {
+            assert_eq!(load_wall_effect(), WallEffect::Off);
+
+            save_wall_effect(WallEffect::Duotone);
+            assert_eq!(load_wall_effect(), WallEffect::Duotone);
+
+            let mut prefs = read_prefs();
+            prefs["wall_effect"] = json!("nonsense");
+            write_prefs(&prefs);
+            assert_eq!(load_wall_effect(), WallEffect::Off);
         });
     }
 

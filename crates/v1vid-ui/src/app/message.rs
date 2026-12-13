@@ -9,6 +9,7 @@ use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::model::Track;
 
 use crate::art::ArtResult;
+use crate::library::WallEffect;
 
 use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
 
@@ -261,6 +262,7 @@ pub enum Message {
     RootAdd,
     RootRemove(String),
     SetStrictCovers(bool),
+    SetWallEffect(WallEffect),
     LyricSeek(usize),
     LyricHover(Option<usize>),
     OpenAlbum(String),
@@ -302,7 +304,8 @@ pub enum Message {
     ConfirmDrawerNewList,
     CancelDrawerNewList,
     ClearSearch,
-    ThumbReady(String, Option<PathBuf>),
+    /// A wall tile arrived: thumbnail path, optional duotone path, accent.
+    ThumbReady(String, Option<(PathBuf, Option<PathBuf>, iced::Color)>),
     ArtReady(ArtResult),
     FontsReady(Vec<FontEntry>),
     LibraryLoaded(Result<Vec<Track>, String>),

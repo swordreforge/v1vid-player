@@ -285,11 +285,14 @@ The workspace has three crates:
   album in both modes, so `wall_album`, thumbnails and the drill-down keep their keys;
   the facet only swaps `AlbumGroup::title`/`subtitle` (album vs artist) and the order —
   artist mode keeps one artist's albums adjacent, ordered by that artist's total track
-  count (`library::wall_groups`). Phase 1 of @docs/wall-effects.md is live: the tile
+  count (`library::wall_groups`). Both phases of @docs/wall-effects.md are live: the tile
   under the pointer stays lit and the rest get a flat 0.36 black scrim (no blur), found
   through `wall_hover`/`wall_tile_at`; dragging, a floating bar or the search panel drops
-  the focus, and `WallLeave` clears the stale hover. The optional per-cover colour wash
-  is phase 2, not implemented. The header's
+  the focus, and `WallLeave` clears the stale hover. `ui.json.wall_effect`
+  (`off`/`tint`/`duotone`, settings page) adds a 0.18 accent wash or swaps the tile for a
+  `<stem>-tone.jpg` duotone ramp. `WallArt` (thumb, optional tone, accent) is built by the
+  thumbnail worker, which also runs `palette::from_image`; entering duotone drops the
+  wall-art cache and rebuilds it with tones, the other modes reuse the handles. The header's
   搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
   page, including the album detail page (otherwise a plain column): it is a layer, not
   part of the page, and leaving it out flips `search_open` while nothing is drawn.

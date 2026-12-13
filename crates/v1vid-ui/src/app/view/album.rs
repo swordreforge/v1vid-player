@@ -24,7 +24,7 @@ impl App {
         let cover = self
             .wall_thumbs
             .get(key)
-            .and_then(|handle| handle.clone())
+            .and_then(|art| art.as_ref().map(|art| art.thumb.clone()))
             .map(|handle| {
                 image(handle)
                     .width(Length::Fixed(260.0))

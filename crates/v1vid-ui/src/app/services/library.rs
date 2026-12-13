@@ -10,7 +10,7 @@ use v1vid_core::scan::ScanStatus;
 
 use super::super::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
 use crate::background;
-use crate::library::{AlbumGroup, WallFacet, wall_groups};
+use crate::library::{AlbumGroup, WallEffect, WallFacet, wall_groups};
 use crate::wall;
 
 /// How often the UI asks the daemon about a running scan.
@@ -66,6 +66,29 @@ impl App {
 
     pub(crate) fn cycle_wall_facet(&mut self) -> Task<Message> {
         self.set_wall_facet(self.wall_facet.next())
+    }
+
+    /// Switches the optional treatment for the non-focused tiles.
+    ///
+    /// Duotone needs a second thumbnail, so entering that mode drops the
+    /// cached artwork and rebuilds it with tones; the other modes reuse the
+    /// handles that are already there.
+    pub(crate) fn set_wall_effect(&mut self, effect: WallEffect) -> Task<Message> {
+        if self.wall_effect == effect {
+            return Task::none();
+        }
+
+        self.wall_effect = effect;
+        super::super::prefs::save_wall_effect(effect);
+
+        if effect == WallEffect::Duotone {
+            self.wall_thumbs.clear();
+            self.wall_requested.clear();
+            self.wall_tracks_seen = usize::MAX;
+            return self.request_thumbs();
+        }
+
+        Task::none()
     }
 
     /// Starts a scan on the daemon, or reports the one already running. The
@@ -160,8 +183,9 @@ impl App {
             return Task::none();
         }
 
-        Task::run(wall::spawn(pending), |(key, thumb)| {
-            Message::ThumbReady(key, thumb)
+        let with_tone = self.wall_effect == WallEffect::Duotone;
+        Task::run(wall::spawn(pending, with_tone), |(key, art)| {
+            Message::ThumbReady(key, art.map(|art| (art.thumb, art.tone, art.accent)))
         })
     }
 

@@ -3,9 +3,9 @@
 use iced::widget::{column, container, image, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
 
-use super::super::{App, Message};
+use super::super::{App, Message, WallArt};
 use crate::canvas::{Canvas, Placed};
-use crate::library::{AlbumGroup, wrap};
+use crate::library::{AlbumGroup, WallEffect, wrap};
 use crate::typography;
 use crate::wall;
 
@@ -17,6 +17,8 @@ const WALL_DRAG_THRESHOLD: f32 = 6.0;
 /// blur: this is the first (always-on) step of the hover treatment; the
 /// optional per-cover colour wash is a later step.
 const WALL_DIM_ALPHA: f32 = 0.36;
+/// How strongly the optional tint layer colours a non-focused cover.
+const WALL_TINT_ALPHA: f32 = 0.18;
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -81,9 +83,13 @@ impl App {
                     }
 
                     let is_playing = playing.as_deref() == Some(group.key.as_str());
-                    let thumb = self.wall_thumbs.get(&group.key).and_then(|t| t.clone());
+                    let art = self
+                        .wall_thumbs
+                        .get(&group.key)
+                        .and_then(|art| art.as_ref());
                     let dimmed = focus.as_deref().is_some_and(|focused| focused != group.key);
-                    let tile = self.tile(group, placement, thumb, is_playing, accent, dimmed);
+                    let treatment = dimmed.then_some(self.wall_effect);
+                    let tile = self.tile(group, placement, art, is_playing, accent, treatment);
 
                     tiles.push(Placed {
                         element: tile,
@@ -230,10 +236,10 @@ impl App {
         &self,
         group: &AlbumGroup,
         placement: &wall::Placement,
-        thumb: Option<image::Handle>,
+        art: Option<&WallArt>,
         is_playing: bool,
         accent: Color,
-        dimmed: bool,
+        treatment: Option<WallEffect>,
     ) -> Element<'_, Message> {
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
@@ -247,7 +253,14 @@ impl App {
             typography::TITLE
         };
 
-        let backdrop: Element<'_, Message> = match thumb {
+        // A non-focused tile in duotone mode uses the pre-generated ramp; the
+        // focused tile and the other modes keep the real cover.
+        let tone = (treatment == Some(WallEffect::Duotone))
+            .then(|| art.and_then(|art| art.tone.clone()))
+            .flatten();
+        let handle = tone.or_else(|| art.map(|art| art.thumb.clone()));
+
+        let backdrop: Element<'_, Message> = match handle {
             Some(handle) => image(handle)
                 .width(Length::Fixed(size.width))
                 .height(Length::Fixed(size.height))
@@ -312,7 +325,7 @@ impl App {
         .align_y(Alignment::End);
 
         let mut layers: Vec<Element<'_, Message>> = vec![backdrop, scrim.into(), caption.into()];
-        if dimmed {
+        if treatment.is_some() {
             layers.push(
                 container("")
                     .width(Length::Fixed(size.width))
@@ -324,6 +337,23 @@ impl App {
                             0.0,
                             WALL_DIM_ALPHA,
                         ))),
+                        ..container::Style::default()
+                    })
+                    .into(),
+            );
+        }
+
+        if treatment == Some(WallEffect::Tint) {
+            let tint = art.map(|art| art.accent).unwrap_or(accent);
+            layers.push(
+                container("")
+                    .width(Length::Fixed(size.width))
+                    .height(Length::Fixed(size.height))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color {
+                            a: WALL_TINT_ALPHA,
+                            ..tint
+                        })),
                         ..container::Style::default()
                     })
                     .into(),

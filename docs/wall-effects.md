@@ -1,93 +1,85 @@
-# 封面墙悬停效果提案
+# 封面墙悬停与色调效果
 
-状态：**阶段 1 已实现，阶段 2 仍是提案**。只针对 `曲库` 的固定封面墙；专辑详情页、
-播放页和壁纸模式默认不参与。两个阶段彼此独立：阶段 1 是平面压暗，阶段 2 是可选的
-每封面颜色滤镜。
+状态：**阶段 1（聚焦压暗）和阶段 2（可选着色/双色）都已实现**。范围只限 `曲库`
+的固定封面墙；专辑详情页、播放页和壁纸模式不参与。
 
-## 阶段 1：聚焦暗化（已实现）
+## 共同规则
 
-鼠标停在哪张封面上，只保留这一张正常亮度，其余瓦片整体压暗：固定
-`rgba(0,0,0,0.36)` 的平面 scrim，**不模糊**。它不是瓦片自己的 hover 边框，而是
-整面墙的“焦点”。
+- “焦点”是鼠标所在的那张瓦片；指针在墙外、拖动、浮动栏显形或搜索面板打开时
+  没有焦点，整面墙保持原样；
+- 只有**非焦点**瓦片被处理，焦点瓦片永远是原始封面；
+- 命中复用 `wall_hover` + `wall_tile_at(x, y)`，不给每个瓦片加 `on_enter` /
+  `on_exit`（墙会复制瓦片做无限环绕，同一 key 的副本会闪）；
+- 墙的 `mouse_area` 有 `on_exit` → `WallLeave`，指针离开后不会留下最后一张常亮；
+- 目前是瞬时切换，没有过渡动画。
 
-实现方式（`app/view/wall.rs`）：
+## 阶段 1：聚焦压暗（默认行为）
 
-- 复用 `wall_hover` 和 `wall_tile_at(x, y)` 的指针命中，不给每个瓦片加
-  `on_enter`/`on_exit`（墙会复制瓦片做无限环绕，进出事件会闪）；
-- 非聚焦瓦片在 `caption` 之上叠一层全尺寸黑色容器；聚焦瓦片不叠；
-- `wall_dragging`、`bar_hover.is_some()`、`search_open` 时视为没有焦点，避免拖动
-  时闪、浮动栏或搜索面板接管指针后还亮着一张；
-- 墙的 `mouse_area` 加了 `on_exit` → `WallLeave`，指针离开墙时清掉 `wall_hover`，
-  不会留下最后一张常亮。
+非焦点瓦片在 caption 之上叠一层 `rgba(0,0,0,0.36)` 的平面 scrim。**不模糊**，
+标题也会一起变暗（参考图的效果）。焦点瓦片不加任何遮罩。
 
-## 阶段 2：每封面颜色滤镜（可选，提案）
+常量在 `app/view/wall.rs`：`WALL_DIM_ALPHA = 0.36`。
 
-非聚焦瓦片在压暗之上再叠一层**取自该封面自己的颜色滤镜**，悬停时恢复原图。它是
-颜色叠加，不是模糊，也不是网格/线框：
+## 阶段 2：每封面色调（可选）
 
-- 颜色来源现成：`palette.rs` 已经能从 32×32 采样里取出强调色，墙只需要按分组
-  缓存每张封面的 palette（cover path + mtime 做键）；
-- 实现是一个半透明的 accent 色层（例如 `Color { a: 0.18, ..accent }`）叠在压暗
-  层之上，本质是“滤镜叠在图像上”；如果要更接近真正的 multiply，可以在生成缩略图
-  时把色调烘焙进去；
-- 参考图里非聚焦瓦片各自的蓝/紫/粉/绿色偏就是这一层，不需要 mesh 纹理；
-- 悬停瓦片恢复全彩，可以再加强调色描边/轻微发光（描边可复用现有 `glass`；发光
-  需要柔和的半透明外框）。
-
-之前的 "mesh gradient / mesh lines" 只是对参考图的猜测，按现在确认的口径不做。
-
-## 推荐形态
-
-阶段 1 现在是 wall 的默认行为，没有开关。阶段 2 落地时再加一个可选项，默认关闭：
+`ui.json.wall_effect`：
 
 ```json
-{ "wall_tint": true }
+{ "wall_effect": "off" | "tint" | "duotone" }
 ```
 
-- 关闭：只有阶段 1 的压暗；
-- 打开：压暗 + 每封面颜色滤镜；
-- 强度可以后续再加滑块；阶段 1 固定 0.36，阶段 2 建议我先用 0.15–0.20 的 accent
-  alpha 试，避免颜色盖过封面细节。
+默认 `off`。设置页「曲库」小节的「封面墙效果」行提供 关 / 着色 / 双色 三个选项。
+只在非焦点瓦片上生效，焦点瓦片恢复原图。
 
-只在 `View::Library` 且 `wall_album.is_none()` 时生效；壁纸模式默认关闭，避免在
-桌面上整片变暗。
+### `tint`
 
-## 当前代码的落点
+在压暗层之上再叠一层该封面自己的 accent，alpha `0.18`
+（`WALL_TINT_ALPHA`）。颜色来自封面 palette，不是模糊或网格。
 
-- **hover 判定**：墙是一个整体 `mouse_area`，`on_move` 已经持续更新
-  `wall_hover`；`wall_tile_at(x, y)` 已用同一套 `wall::pack` + 环绕偏移做命中
-  测试（现在用于松手打开专辑）。直接复用即可，不要给每个瓦片加
-  `on_enter`/`on_exit`：墙会复制瓦片做无限环绕，同一 key 有多个副本，进出事件会
-  闪，浮动栏覆盖时也不可靠。
-- **视图**：`app/view/wall.rs::wall_canvas` 每帧已经算出 groups/placements，
-  顺手得到 hovered key，把它传给 `tile()`；非 hovered 瓦片在 backdrop 之后叠
-  一层暗化/色调/网格。遮罩放在 caption 之前还是之后是一个设计选择：
-  - 放 caption 之前：文字保持可读，只有封面变暗；
-  - 放 caption 之后：整块瓦片压暗，视觉更“聚焦”。
-  参考图更接近后者，但非 hovered 的标题仍然可读，应该是 0.3~0.4 的轻度压暗。
-- **缩略图**：`wall::spawn` 已经按 cover 生成 480px JPEG
-  (`~/.cache/v1vid/thumbs-v2/`)；处理版可以在同一个 worker 里生成
-  `<stem>-tone.jpg`，或者只在内存里生成 `image::Handle::from_bytes` 并按
-  cover 缓存。磁盘成本约每张封面 20–40 KB，418 张约 12 MB。
-- **交叉淡入**：`iced_widget::image::Image` 有 `.opacity()`，可以把原图和
-  处理版叠在一起，用 opacity 做过渡；需要 16 ms 的 frame 订阅和少量过渡状态。
-  第一版可以瞬时切换，先不做动画。
-- **设置**：`ui.json` 加 `wall_effect`（以及后续的强度），设置页「封面墙」小节
-  负责读写；和 `wall_facet` 一样在启动时加载。
+### `duotone`
 
-## 实现路径（按成本）
+非焦点瓦片换成预生成的 `<stem>-tone.jpg`：
 
-1. **叠加色层（阶段 2 最小实现，推荐）**：非聚焦瓦片在压暗层之上再叠一层半透明
-   accent 色，颜色来自缓存的每封面 palette。没有预生成、没有 shader；alpha 低时
-   足以表达参考图的色偏。
-2. **预生成处理版缩略图（更“滤镜”）**：缩略图 worker 里把封面灰度化后映射到
-   palette 的双色，生成 `<stem>-tone.jpg`；hover 时切回原图。渲染只是换 handle，
-   适合将来想加真正的 multiply/duotone。
-3. **自定义 wgpu shader（最贵）**：暂不建议，墙现在是普通 iced 控件树。
+- 亮度用与 Photon 相同的整数公式
+  `(2126R + 7152G + 722B) / 10000`；
+- 渐变的两端是 accent 和黑/白：accent 偏暗时用 `accent → 白`，偏亮时用
+  `黑 → accent`，始终保留对比度；
+- `-tone.jpg` 只在当前模式是 `duotone` 时生成，缓存到
+  `~/.cache/v1vid/thumbs-v2/`；从其他模式切到双色会清空墙的 artwork 缓存并重建，
+  切回关/着色则直接复用已加载的缩略图；
+- 如果 tone 文件生成失败（解码问题等），瓦片回退到普通封面 + 压暗。
+
+### 每封面 accent 的来源
+
+缩略图 worker 在解码/生成 480px 缩略图后，用同一张图调用
+`palette::from_image`（32×32 采样）取 accent，和缩略图一起通过 `WallArt` 缓存：
+
+```rust
+struct WallArt {
+    thumb: ImageHandle,
+    tone: Option<ImageHandle>,
+    accent: Color,
+}
+```
+
+因此正常浏览不会为了取色再解码一次封面；只有 `duotone` 模式才会多一次 tone 编码，
+缓存约每张封面 20–40 KB。
+
+## 代码落点
+
+- `app/view/wall.rs`：`focus` 判定、`WALL_DIM_ALPHA`/`WALL_TINT_ALPHA`、遮罩层、
+  duotone 时选择 `tone` handle；
+- `wall.rs`：`make_thumb(cover, with_tone)`、`make_tone`、`duotone_colors`、
+  `gradient`；`spawn` 接收 `with_tone`；
+- `palette.rs`：`from_image(&RgbImage)`，`extract(path)` 只是解码后转调它；
+- `app/services/library.rs`：`request_thumbs` 按当前模式传 `with_tone`；
+  `set_wall_effect` 在进入 `duotone` 时清空并重建 `wall_thumbs`；
+- `app/update.rs`：`ThumbReady` 把 worker 的三个路径/颜色装成 `WallArt`；
+- `ui.json.wall_effect` 的读写与设置页在 `prefs.rs` / `view/settings.rs`。
 
 ## 评估：Photon-rs 与 `photon-wasm-patched-rs`
 
-**结论：阶段 2 不引入；留作后续特效的参考。**
+**结论：没有引入，只作为后续特效的参考。**
 
 上游 `photon-rs` 0.3.3（Apache-2.0，2026-09 仍有提交）功能齐全，`effects::tint`、
 `effects::duotone`、`halftone`、`frosted_glass`、`oil`、`dither` 等都有。你的 fork
@@ -100,23 +92,15 @@ cdylib demo，额外做了 fontdue 换 rusttype、rayon 并行等优化。问题
 - **仓库根没有 LICENSE**（GitHub 识别为 null），只有内层 `Cargo.toml` 写
   Apache-2.0；vendor 时要补 LICENSE、归属和 `THIRD_PARTY_NOTICES.md`。
 - **重复 `image`**：内层固定 `image 0.24.8` + `imageproc 0.23`，项目现在是
-  `image 0.25.10`；`[bans] multiple-versions = "warn"` 只会警告，但多一份 image
-  和 imageproc 的编译/体积成本是实打实的。它还带 `palette`、`rand`、`perlin2d`、
-  `fontdue`、`serde`、`thiserror`、`time` 等，对一面墙的 tint 来说过重。
-- **默认 WASM**：`default = ["enable_wasm"]` 会拉 wasm-bindgen/web-sys/node-sys，
-  native 用必须 `default-features = false`，但仍然躲不开上面那棵树。
-
-对阶段 2 来说，`duotone` 的核心只有约 20 行（亮度 → gradient map），`tint` 就是
-逐像素加偏移；墙的缩略图是 480px、每张封面只处理一次，Photon 的性能优势在这个
-场景没有意义。用现有的 `image` + `palette.rs` 自己写更小、更快，也不会引入第二份
-image。
+  `image 0.25.10`；多一份 image/imageproc 的编译和体积成本是实打实的。
+- **默认 WASM**：`default = ["enable_wasm"]` 会拉 wasm-bindgen/web-sys/node-sys。
 
 **原型实测**（2026-12-13，临时 crate 在 `/tmp`，未合并）：用现有 `image 0.25`
 自写 tint / duotone，与 `photon-rs` 0.3.3 对同一份 RGBA 缓冲比较——
 
 - 500×500 不透明 JPEG：`tint 20/10/0` 与两组 `duotone` 都是**逐像素 0 差异**；
 - 256×256 带 alpha 的 PNG：`duotone` 仍然 0 差异；`tint` 的 RGB 一致，但 Photon
-  会把 alpha 强制写成 255，自写版本保留原 alpha（对带透明边的封面更合适）；
+  会把 alpha 强制写成 255，自写版本保留原 alpha；
 - 依赖计数：只加 `image` 的临时 crate 是 19 个包，加上 `photon-rs` 变成 84 个，
   并同时出现 `image 0.24.9` 和 `image 0.25.10`。
 
@@ -129,18 +113,20 @@ image。
 3. 只有确实需要你 fork 的额外函数/性能优化时，才 vendor 一个 pin 住 commit 的
    快照，并补 license/notices。
 
-## 需要确认
+## 可调参数与后续
 
-- 阶段 2 的颜色滤镜用简单的 alpha 叠加，还是烘焙成处理版缩略图？
-- 阶段 1 现在把标题也一起压暗（scrim 在 caption 之上），是否要改成只压封面、
-  标题保持全亮？
-- 壁纸模式是否也允许打开（默认建议关闭）。
-- 是否需要过渡动画；如果需要，是否接受为此加一个常驻的 frame 订阅。
+- `WALL_DIM_ALPHA`（0.36）和 `WALL_TINT_ALPHA`（0.18）是当前观感值，可按实际封面
+  调；
+- 壁纸模式默认不启用；
+- 如果以后要交叉淡入，`iced_widget::image::Image` 有 `.opacity()`，但需要 16 ms
+  的 frame 订阅和过渡状态，暂不做；
+- 非焦点瓦片的标题目前和封面一起压暗。如果希望只压封面、标题保持全亮，把遮罩层
+  放到 caption 之前即可。
 
-## 测试计划
+## 测试
 
-- `library`/`palette` 的纯函数：accent 提取、双色映射、tone 缩略图生成后的
-  像素范围（暗部仍是暗部、色相符合）；
-- 视觉回归只能人工看：切到 `focus`/`duotone`，检查 hover 边缘、播放边框、
-  浮动栏遮挡、拖动和环绕副本；
-- 性能：418 张封面的 hover 切换不应触发图像解码；确认只换了 handle。
+- `wall::tests`：`duotone_colors` 的对比端点选择、`gradient` 两端、缩略图比例；
+- `library::tests`：`WallEffect` 的 key 往返；
+- `app::prefs::tests`：`wall_effect` 的 `ui.json` 往返和未知值回退；
+- 视觉回归仍需人工：切到 着色/双色，检查 hover 边缘、播放边框、浮动栏遮挡、
+  拖动和环绕副本。

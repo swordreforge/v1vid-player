@@ -9,6 +9,7 @@ use iced::{Alignment, Color, Element, Length};
 use v1vid_core::model::{AudioMode, DsdForm, DsdMode};
 
 use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
+use crate::library::WallEffect;
 use crate::typography;
 
 /// Width of one choice in a settings row, wide enough for "跟上次一样".
@@ -170,6 +171,50 @@ impl App {
         );
         rows.push(note(
             "默认开启。关闭后，缺少内嵌封面的曲目会退回到同目录图片；切换会重新扫描一次曲库。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        rows.push(label_row(
+            "封面墙效果",
+            "非悬停瓦片在压暗之上叠加封面自己的颜色；双色映射到强调色与白/黑",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "关",
+                    self.wall_effect == WallEffect::Off,
+                    Message::SetWallEffect(WallEffect::Off),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "着色",
+                    self.wall_effect == WallEffect::Tint,
+                    Message::SetWallEffect(WallEffect::Tint),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "双色",
+                    self.wall_effect == WallEffect::Duotone,
+                    Message::SetWallEffect(WallEffect::Duotone),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "默认关闭。只影响曲库封面墙；拖动、浮动栏或搜索面板打开时不会生效。",
             self.px(typography::CAPTION),
             muted,
         ));

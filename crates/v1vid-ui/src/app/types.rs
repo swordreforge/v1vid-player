@@ -2,11 +2,22 @@
 
 use std::path::PathBuf;
 
+use iced::Color;
+use iced::widget::image::Handle as ImageHandle;
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 
 use crate::stage::scene::Background;
 use crate::stage::scene_edit::StageNumber;
+
+/// One tile's artwork: the cached thumbnail, its optional duotone variant and
+/// the accent extracted from the cover while the thumbnail was built.
+#[derive(Debug, Clone)]
+pub(crate) struct WallArt {
+    pub(crate) thumb: ImageHandle,
+    pub(crate) tone: Option<ImageHandle>,
+    pub(crate) accent: Color,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {

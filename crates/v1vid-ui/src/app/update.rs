@@ -6,7 +6,7 @@ use iced::Task;
 
 use v1vid_core::api;
 
-use super::{App, BarSide, DrawerTab, Message, View, save_view};
+use super::{App, BarSide, DrawerTab, Message, View, WallArt, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
@@ -276,11 +276,15 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.font_families = families;
             state.fonts_loaded = true;
         }
-        Message::ThumbReady(key, thumb) => {
-            // The worker deals in paths; the handle is built once here so the
-            // wall can clone it on every frame instead of rebuilding it.
-            let thumb = thumb.map(iced::widget::image::Handle::from_path);
-            state.wall_thumbs.insert(key, thumb);
+        Message::ThumbReady(key, art) => {
+            // The worker deals in paths; the handles are built once here so the
+            // wall can clone them on every frame instead of rebuilding them.
+            let art = art.map(|(thumb, tone, accent)| WallArt {
+                thumb: iced::widget::image::Handle::from_path(thumb),
+                tone: tone.map(iced::widget::image::Handle::from_path),
+                accent,
+            });
+            state.wall_thumbs.insert(key, art);
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),
         Message::RefreshDevice => return state.refresh_device(),
@@ -313,6 +317,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::RootAdd => state.add_root(),
         Message::RootRemove(path) => state.remove_root(&path),
         Message::SetStrictCovers(enabled) => state.set_strict_covers(enabled),
+        Message::SetWallEffect(effect) => return state.set_wall_effect(effect),
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),

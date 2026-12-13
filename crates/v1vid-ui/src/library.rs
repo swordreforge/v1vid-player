@@ -52,6 +52,38 @@ impl WallFacet {
     }
 }
 
+/// Optional treatment for the wall tiles that the pointer is not on.
+///
+/// `Off` keeps the phase 1 dim only; `Tint` adds a translucent layer of the
+/// cover's own accent; `Duotone` swaps the thumbnail for a pre-generated ramp
+/// from the accent to white or black.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WallEffect {
+    #[default]
+    Off,
+    Tint,
+    Duotone,
+}
+
+impl WallEffect {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            WallEffect::Off => "off",
+            WallEffect::Tint => "tint",
+            WallEffect::Duotone => "duotone",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "off" => Some(WallEffect::Off),
+            "tint" => Some(WallEffect::Tint),
+            "duotone" => Some(WallEffect::Duotone),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct AlbumGroup {
     pub(crate) key: String,
     pub(crate) album: String,
@@ -270,6 +302,14 @@ mod tests {
         let tracks = vec![track("Album", "", "Song")];
         let groups = wall_groups(&tracks, WallFacet::Artist);
         assert_eq!(groups[0].title(WallFacet::Artist), "未知艺术家");
+    }
+
+    #[test]
+    fn the_wall_effect_keys_round_trip() {
+        for effect in [WallEffect::Off, WallEffect::Tint, WallEffect::Duotone] {
+            assert_eq!(WallEffect::from_key(effect.key()), Some(effect));
+        }
+        assert_eq!(WallEffect::from_key("garbage"), None);
     }
 
     #[test]

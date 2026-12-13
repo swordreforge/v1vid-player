@@ -34,7 +34,7 @@ pub fn spawn(cover: String, key: Key) -> mpsc::UnboundedReceiver<ArtResult> {
 }
 
 fn prepare(cover: &str, key: Key) -> ArtResult {
-    let thumb = wall::make_thumb(cover);
+    let thumb = wall::make_thumb(cover, false).map(|thumb| thumb.thumb);
     let source = thumb.as_ref().and_then(|path| path.to_str());
 
     ArtResult {

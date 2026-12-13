@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use iced::Color;
 use iced::futures::channel::mpsc;
 use image::{DynamicImage, ImageFormat, RgbImage};
 use v1vid_core::paths;
 
 use crate::art::temp_path;
+use crate::palette;
 
 const THUMB_SIZE: u32 = 480;
 const THUMB_WORKERS: usize = 4;
@@ -40,21 +42,111 @@ fn fit(image: &DynamicImage) -> RgbImage {
     image.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgb8()
 }
 
+/// A wall thumbnail plus the accent of the cover it came from, and an optional
+/// duotone variant (`<stem>-tone.jpg`) for the wall's hover treatment.
+#[derive(Debug, Clone)]
+pub struct WallThumb {
+    pub thumb: PathBuf,
+    pub tone: Option<PathBuf>,
+    pub accent: Color,
+}
+
 /// Cached 480px thumbnail of `cover`, generated on first use.
-pub fn make_thumb(cover: &str) -> Option<PathBuf> {
+///
+/// `with_tone` also builds the duotone variant. It is only requested while the
+/// wall uses that effect, so a normal library never pays for the second encode.
+pub fn make_thumb(cover: &str, with_tone: bool) -> Option<WallThumb> {
     let target = thumb_path(cover)?;
+
+    let image = if target.exists() {
+        image::open(&target).ok()?.to_rgb8()
+    } else {
+        let thumb = fit(&image::open(cover).ok()?);
+        std::fs::create_dir_all(target.parent()?).ok()?;
+
+        let temporary = temp_path(&target);
+        thumb.save_with_format(&temporary, ImageFormat::Jpeg).ok()?;
+        std::fs::rename(&temporary, &target).ok()?;
+        thumb
+    };
+
+    let palette = palette::from_image(&image).unwrap_or_else(palette::fallback);
+    let tone = if with_tone {
+        make_tone(cover, &image, palette.accent)
+    } else {
+        None
+    };
+
+    Some(WallThumb {
+        thumb: target,
+        tone,
+        accent: palette.accent,
+    })
+}
+
+fn tone_path(cover: &str) -> Option<PathBuf> {
+    let stem = Path::new(cover).file_stem()?.to_str()?;
+    Some(
+        paths::cache_dir()
+            .join("thumbs-v2")
+            .join(format!("{stem}-tone.jpg")),
+    )
+}
+
+/// Cached duotone version of the 480px thumbnail.
+fn make_tone(cover: &str, image: &RgbImage, accent: Color) -> Option<PathBuf> {
+    let target = tone_path(cover)?;
     if target.exists() {
         return Some(target);
     }
 
-    let thumb = fit(&image::open(cover).ok()?);
-    std::fs::create_dir_all(target.parent()?).ok()?;
+    let (dark, light) = duotone_colors(accent);
+    let map = gradient(dark, light);
+    let mut toned = image.clone();
 
+    for pixel in toned.pixels_mut() {
+        let [red, green, blue] = pixel.0;
+        let luma = ((red as u32 * 2126 + green as u32 * 7152 + blue as u32 * 722) / 10000).min(255)
+            as usize;
+        *pixel = image::Rgb(map[luma]);
+    }
+
+    std::fs::create_dir_all(target.parent()?).ok()?;
     let temporary = temp_path(&target);
-    thumb.save_with_format(&temporary, ImageFormat::Jpeg).ok()?;
+    toned.save_with_format(&temporary, ImageFormat::Jpeg).ok()?;
     std::fs::rename(&temporary, &target).ok()?;
 
     Some(target)
+}
+
+/// Dark and light ends of the duotone ramp.
+///
+/// The accent is always one end; the other is white for a dark accent and
+/// black for a light one, so the result keeps contrast instead of washing a
+/// pale cover out.
+fn duotone_colors(accent: Color) -> ([u8; 3], [u8; 3]) {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let rgb = [channel(accent.r), channel(accent.g), channel(accent.b)];
+    let luma = 0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32;
+
+    if luma < 128.0 {
+        (rgb, [255, 255, 255])
+    } else {
+        ([0, 0, 0], rgb)
+    }
+}
+
+fn gradient(dark: [u8; 3], light: [u8; 3]) -> [[u8; 3]; 256] {
+    std::array::from_fn(|pos| {
+        let pos = pos as u32;
+        let inverse = 256 - pos;
+        let mix = |a: u8, b: u8| (((a as u32) * inverse + (b as u32) * pos) / 256) as u8;
+        [
+            mix(dark[0], light[0]),
+            mix(dark[1], light[1]),
+            mix(dark[2], light[2]),
+        ]
+    })
 }
 
 /// Builds thumbnails on a few worker threads.
@@ -64,7 +156,8 @@ pub fn make_thumb(cover: &str) -> Option<PathBuf> {
 /// the result is reported under the album key.
 pub fn spawn(
     albums: Vec<(String, Vec<String>)>,
-) -> mpsc::UnboundedReceiver<(String, Option<PathBuf>)> {
+    with_tone: bool,
+) -> mpsc::UnboundedReceiver<(String, Option<WallThumb>)> {
     let (sender, receiver) = mpsc::unbounded();
     let workers = THUMB_WORKERS.min(albums.len().max(1));
 
@@ -82,7 +175,7 @@ pub fn spawn(
                 let thumb = candidates
                     .iter()
                     .take(MAX_CANDIDATES)
-                    .find_map(|cover| make_thumb(cover));
+                    .find_map(|cover| make_thumb(cover, with_tone));
 
                 if sender.unbounded_send((key, thumb)).is_err() {
                     break;
@@ -312,6 +405,23 @@ mod tests {
         let thumb = fit(&wide);
 
         assert_eq!((thumb.width(), thumb.height()), (480, 240));
+    }
+
+    #[test]
+    fn duotone_keeps_the_accent_and_chooses_a_contrasting_end() {
+        let dark = Color::from_rgb(0.1, 0.2, 0.6);
+        assert_eq!(duotone_colors(dark), ([26, 51, 153], [255, 255, 255]));
+
+        let light = Color::from_rgb(0.9, 0.85, 0.7);
+        assert_eq!(duotone_colors(light), ([0, 0, 0], [230, 217, 179]));
+    }
+
+    #[test]
+    fn the_duotone_ramp_starts_exactly_at_the_dark_end() {
+        let map = gradient([10, 20, 30], [200, 210, 220]);
+        assert_eq!(map[0], [10, 20, 30]);
+        // The 255 slot rounds down by one; the light end is still reached.
+        assert_eq!(map[255], [199, 209, 219]);
     }
 
     #[test]
