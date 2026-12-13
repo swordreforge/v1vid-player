@@ -85,6 +85,41 @@
    适合将来想加真正的 multiply/duotone。
 3. **自定义 wgpu shader（最贵）**：暂不建议，墙现在是普通 iced 控件树。
 
+## 评估：Photon-rs 与 `photon-wasm-patched-rs`
+
+**结论：阶段 2 不引入；留作后续特效的参考。**
+
+上游 `photon-rs` 0.3.3（Apache-2.0，2026-09 仍有提交）功能齐全，`effects::tint`、
+`effects::duotone`、`halftone`、`frosted_glass`、`oil`、`dither` 等都有。你的 fork
+把核心放在 `photon-master/crate`，根包 `photon-wasm` 是 wasm-bindgen/web-sys 的
+cdylib demo，额外做了 fontdue 换 rusttype、rayon 并行等优化。问题在于接入成本：
+
+- **不是可直接引用的 workspace**：根包是 `photon-wasm`，内层 crate 在子目录；
+  `deny.toml` 目前 `unknown-git = "deny"`、`allow-git = []`，要用 git 依赖必须加
+  白名单并 pin rev，或者像 `vendor/iced_wgpu` 一样整棵 vendor。
+- **仓库根没有 LICENSE**（GitHub 识别为 null），只有内层 `Cargo.toml` 写
+  Apache-2.0；vendor 时要补 LICENSE、归属和 `THIRD_PARTY_NOTICES.md`。
+- **重复 `image`**：内层固定 `image 0.24.8` + `imageproc 0.23`，项目现在是
+  `image 0.25.10`；`[bans] multiple-versions = "warn"` 只会警告，但多一份 image
+  和 imageproc 的编译/体积成本是实打实的。它还带 `palette`、`rand`、`perlin2d`、
+  `fontdue`、`serde`、`thiserror`、`time` 等，对一面墙的 tint 来说过重。
+- **默认 WASM**：`default = ["enable_wasm"]` 会拉 wasm-bindgen/web-sys/node-sys，
+  native 用必须 `default-features = false`，但仍然躲不开上面那棵树。
+
+对阶段 2 来说，`duotone` 的核心只有约 20 行（亮度 → gradient map），`tint` 就是
+逐像素加偏移；墙的缩略图是 480px、每张封面只处理一次，Photon 的性能优势在这个
+场景没有意义。用现有的 `image` + `palette.rs` 自己写更小、更快，也不会引入第二份
+image。
+
+**后续再考虑的路径**：
+
+1. 需要 blur / 边缘 / 绘制这类基础能力时，优先 `imageproc` 0.25（与 image 0.25
+   对齐、crates.io、MIT）；
+2. 需要 Photon 的整套滤镜函数时，用上游 `photon-rs`（Apache-2.0，crates.io），
+   `default-features = false`，接受重复 image；
+3. 只有确实需要你 fork 的额外函数/性能优化时，才 vendor 一个 pin 住 commit 的
+   快照，并补 license/notices。
+
 ## 需要确认
 
 - 阶段 2 的颜色滤镜用简单的 alpha 叠加，还是烘焙成处理版缩略图？
