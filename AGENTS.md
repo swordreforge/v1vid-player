@@ -278,7 +278,11 @@ The workspace has three crates:
   everything else in the window stays crate-private. The main window is transparent and tinted
   from the current cover. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
-  button styles and the absolute-position canvas are separate modules. Pages live in
+  button styles and the absolute-position canvas are separate modules. The header's
+  搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
+  page, including the album detail page (otherwise a plain column): it is a layer, not
+  part of the page, and leaving it out flips `search_open` while nothing is drawn.
+  `Message::Search` closes the album and returns to the filtered wall. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale

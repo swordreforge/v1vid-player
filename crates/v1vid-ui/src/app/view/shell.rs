@@ -420,12 +420,23 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let mut content = column![header, state.library_page()];
         content = content.push(progress).push(controls);
 
-        let page = container(content.spacing(12).padding(Padding {
-            top: 16.0 + state.safe_top_inset(),
-            right: 16.0,
-            bottom: 16.0,
-            left: 16.0,
-        }))
+        // The search panel is a layer, not part of the page, so it has to be
+        // stacked here too: otherwise the header's button flips `search_open`
+        // and changes its own label while nothing is drawn. Searching from an
+        // album jumps back to the wall with the filter applied (`Message::Search`),
+        // same as from the other pages.
+        let page = stack([
+            container(content.spacing(12).padding(Padding {
+                top: 16.0 + state.safe_top_inset(),
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+            search,
+        ])
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
