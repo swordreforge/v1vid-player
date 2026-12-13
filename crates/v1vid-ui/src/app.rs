@@ -9,7 +9,7 @@ use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{PlayerState, Track};
 
-use crate::library::AlbumGroup;
+use crate::library::{AlbumGroup, WallFacet};
 use crate::palette::CoverPalette;
 use crate::stage::StageState;
 use crate::typography;
@@ -385,6 +385,7 @@ impl Default for App {
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
+            wall_facet: prefs::load_wall_facet(),
             wall_groups: Vec::new(),
             wall_album: None,
             album_scroll_to: None,
@@ -577,8 +578,10 @@ pub struct App {
     wall_thumbs: HashMap<String, Option<ImageHandle>>,
     wall_requested: HashSet<String>,
     wall_tracks_seen: usize,
-    /// Albums grouped from `tracks`; rebuilt when the library arrives so the
-    /// wall and album page never regroup on a redraw.
+    /// Which field the cover wall groups by; persisted in `ui.json`.
+    wall_facet: WallFacet,
+    /// Albums grouped from `tracks`; rebuilt when the library arrives or the
+    /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,
     wall_album: Option<String>,
     /// Row to bring into view once the album page has been laid out. The

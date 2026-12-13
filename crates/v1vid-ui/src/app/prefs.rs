@@ -7,6 +7,7 @@ use iced::Color;
 use serde_json::{Value, json};
 
 use super::types::{View, WindowMode, window_mode_from_key};
+use crate::library::WallFacet;
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
 
@@ -281,6 +282,22 @@ pub(crate) fn save_text_scale(scale: TextScale) {
     write_prefs(&prefs);
 }
 
+/// Which field the cover wall groups by. An unknown value falls back to
+/// albums, so an older or hand-edited `ui.json` still opens a sensible wall.
+pub(crate) fn load_wall_facet() -> WallFacet {
+    read_prefs()
+        .get("wall_facet")
+        .and_then(Value::as_str)
+        .and_then(WallFacet::from_key)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_wall_facet(facet: WallFacet) {
+    let mut prefs = read_prefs();
+    prefs["wall_facet"] = json!(facet.key());
+    write_prefs(&prefs);
+}
+
 /// Palette of the last track that was played.
 ///
 /// Kept so the idle window continues the colour of the music instead of
@@ -419,6 +436,21 @@ mod tests {
     fn follow_last_is_not_a_page() {
         assert_eq!(view_from_key(LAST_VIEW), None);
         assert_eq!(view_from_key("garbage"), None);
+    }
+
+    #[test]
+    fn the_wall_facet_round_trips_and_ignores_garbage() {
+        test_prefs::with_temp("wall-facet", || {
+            assert_eq!(load_wall_facet(), WallFacet::Album);
+
+            save_wall_facet(WallFacet::Artist);
+            assert_eq!(load_wall_facet(), WallFacet::Artist);
+
+            let mut prefs = read_prefs();
+            prefs["wall_facet"] = json!("nonsense");
+            write_prefs(&prefs);
+            assert_eq!(load_wall_facet(), WallFacet::Album);
+        });
     }
 
     #[test]

@@ -171,6 +171,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.album_scroll_to = None;
         }
         Message::AlbumScroll => return state.album_scroll_task(),
+        Message::CycleWallFacet => return state.cycle_wall_facet(),
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
         Message::WallPress => {
             state.wall_dragging = true;

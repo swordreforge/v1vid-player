@@ -361,7 +361,11 @@ State and config:
   active line is pinned to the middle without measuring row heights, and the wheel
   browses ahead for 3s before the panel follows playback again.
 - `曲库` is a cover wall: albums are grouped by album tag, ordered largest first, and
-  packed by weighted recursive bisection (weight = √track count, capped). Tiles are
+  packed by weighted recursive bisection (weight = √track count, capped). The top bar's
+  `分组` switch (wall only) flips the emphasis between album and artist; tiles stay one
+  per album, so only the label (album/artist), the small second line and the corner badge
+  (专辑/歌手) change, and artist mode keeps one artist's albums adjacent instead of
+  merging them. Tiles are
   edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
   horizontally always and vertically when it is taller than the pane. Drag or wheel pans
   it; a click (movement under 6px) opens the album page, which lists tracks with a play
@@ -531,8 +535,9 @@ State and config:
   file path and CUE media path; the UI filters its loaded tracks locally with the same
   fields. No
   FTS5 or pinyin matching yet.
-- The wall cannot be sorted by artist/date (only largest album first) and there is no
-  list view; the album page is the only per-album view.
+- The wall's order is fixed (largest first; artist mode orders artists by total track
+  count with their albums adjacent), with no date/genre sort and no list view; the album
+  page is the only per-album view.
 - PCM resampling uses an own rational polyphase FIR (one SIMD dot product per output
   frame, exact phase table); it replaced rubato, which cost 27% of a core on every track
   at every rate and now measures 0.2%. The DSD→PCM path still uses its final linear

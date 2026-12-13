@@ -10,7 +10,7 @@ use v1vid_core::scan::ScanStatus;
 
 use super::super::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
 use crate::background;
-use crate::library::{AlbumGroup, wall_groups};
+use crate::library::{AlbumGroup, WallFacet, wall_groups};
 use crate::wall;
 
 /// How often the UI asks the daemon about a running scan.
@@ -36,7 +36,7 @@ impl App {
         match result {
             Ok(tracks) => {
                 self.tracks = tracks;
-                self.wall_groups = wall_groups(&self.tracks);
+                self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
                 self.status = format!("{} tracks", self.tracks.len());
                 if self.selected.is_none() && !self.tracks.is_empty() {
                     self.selected = Some(0);
@@ -44,6 +44,28 @@ impl App {
             }
             Err(error) => self.note_error("daemon offline", error),
         }
+    }
+
+    /// Switches the wall between album and artist emphasis.
+    ///
+    /// Tiles stay one-per-album in both modes, so only the order and the tile
+    /// labels change; thumbnails and the album drill-down keep their keys.
+    pub(crate) fn set_wall_facet(&mut self, facet: WallFacet) -> Task<Message> {
+        if self.wall_facet == facet {
+            return Task::none();
+        }
+
+        self.wall_facet = facet;
+        super::super::prefs::save_wall_facet(facet);
+        self.wall_groups = wall_groups(&self.tracks, facet);
+        self.wall_album = None;
+        self.album_scroll_to = None;
+        self.wall_offset = [0.0, 0.0];
+        Task::none()
+    }
+
+    pub(crate) fn cycle_wall_facet(&mut self) -> Task<Message> {
+        self.set_wall_facet(self.wall_facet.next())
     }
 
     /// Starts a scan on the daemon, or reports the one already running. The

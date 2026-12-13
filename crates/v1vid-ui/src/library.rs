@@ -3,7 +3,62 @@
 //! These are presentation concerns: the library itself is a flat track list,
 //! and the wall/album views derive their groups here.
 
+use std::collections::HashMap;
+
 use v1vid_core::model::Track;
+
+/// Which field the wall groups and emphasises.
+///
+/// Tiles stay one-per-album in every mode. The facet only changes the tile's
+/// big label, its badge and the order (an artist's albums sit next to each
+/// other); it never merges albums or changes what a tile opens, so the drill
+/// down, the thumbnails and the album keys stay album-based.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum WallFacet {
+    #[default]
+    Album,
+    Artist,
+}
+
+impl WallFacet {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            WallFacet::Album => "album",
+            WallFacet::Artist => "artist",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "album" => Some(WallFacet::Album),
+            "artist" => Some(WallFacet::Artist),
+            _ => None,
+        }
+    }
+
+    /// Name of the mode on the switch button.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            WallFacet::Album => "专辑",
+            WallFacet::Artist => "艺术家",
+        }
+    }
+
+    /// Role shown on the tile's corner badge.
+    pub(crate) fn badge(self) -> &'static str {
+        match self {
+            WallFacet::Album => "专辑",
+            WallFacet::Artist => "歌手",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            WallFacet::Album => WallFacet::Artist,
+            WallFacet::Artist => WallFacet::Album,
+        }
+    }
+}
 
 pub(crate) struct AlbumGroup {
     pub(crate) key: String,
@@ -16,6 +71,25 @@ pub(crate) struct AlbumGroup {
     /// Lowercase artist, paired with `album_lower` so search never allocates
     /// per comparison.
     pub(crate) artist_lower: String,
+}
+
+impl AlbumGroup {
+    /// Big label on the tile: the facet being browsed.
+    pub(crate) fn title(&self, facet: WallFacet) -> &str {
+        match facet {
+            WallFacet::Album => &self.album,
+            WallFacet::Artist if self.artist.is_empty() => "未知艺术家",
+            WallFacet::Artist => &self.artist,
+        }
+    }
+
+    /// Second line: the field that is not emphasised.
+    pub(crate) fn subtitle(&self, facet: WallFacet) -> &str {
+        match facet {
+            WallFacet::Album => &self.artist,
+            WallFacet::Artist => &self.album,
+        }
+    }
 }
 
 pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
@@ -88,16 +162,46 @@ pub(crate) fn track_artist(track: &Track) -> String {
         .unwrap_or_else(|| track.artist.clone())
 }
 
-/// Albums in wall order: biggest first so large tiles anchor the top.
-pub(crate) fn wall_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
+/// Albums in wall order.
+///
+/// Album mode is biggest first so large tiles anchor the top, as before. Artist
+/// mode keeps one artist's albums adjacent and orders the artists by their
+/// total track count, so the wall still starts with the biggest material
+/// without splitting an artist across the mosaic.
+pub(crate) fn wall_groups(tracks: &[Track], facet: WallFacet) -> Vec<AlbumGroup> {
     let mut groups = album_groups(tracks);
-    groups.sort_by(|left, right| {
-        right
-            .indices
-            .len()
-            .cmp(&left.indices.len())
-            .then_with(|| left.album_lower.cmp(&right.album_lower))
-    });
+
+    match facet {
+        WallFacet::Album => groups.sort_by(|left, right| {
+            right
+                .indices
+                .len()
+                .cmp(&left.indices.len())
+                .then_with(|| left.album_lower.cmp(&right.album_lower))
+        }),
+        WallFacet::Artist => {
+            let mut totals: HashMap<String, usize> = HashMap::new();
+            for group in &groups {
+                *totals.entry(group.artist_lower.clone()).or_default() += group.indices.len();
+            }
+
+            groups.sort_by(|left, right| {
+                let left_unknown = left.artist.is_empty();
+                let right_unknown = right.artist.is_empty();
+
+                left_unknown
+                    .cmp(&right_unknown)
+                    .then_with(|| {
+                        totals
+                            .get(&right.artist_lower)
+                            .cmp(&totals.get(&left.artist_lower))
+                    })
+                    .then_with(|| left.artist_lower.cmp(&right.artist_lower))
+                    .then_with(|| left.album_lower.cmp(&right.album_lower))
+            });
+        }
+    }
+
     groups
 }
 
@@ -108,5 +212,83 @@ pub(crate) fn wrap(value: f32, period: f32) -> f32 {
         wrapped + period
     } else {
         wrapped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(album: &str, artist: &str, title: &str) -> Track {
+        Track {
+            album: album.into(),
+            artist: artist.into(),
+            title: title.into(),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn artist_mode_keeps_an_artists_albums_together() {
+        let tracks = vec![
+            track("A1", "Alice", "a1"),
+            track("A1", "Alice", "a2"),
+            track("B1", "Bob", "b1"),
+            track("A2", "Alice", "a3"),
+            track("B1", "Bob", "b2"),
+            track("B1", "Bob", "b3"),
+        ];
+
+        let groups = wall_groups(&tracks, WallFacet::Artist);
+        let order: Vec<(&str, &str)> = groups
+            .iter()
+            .map(|group| (group.artist.as_str(), group.album.as_str()))
+            .collect();
+
+        // Both artists have three tracks; the name breaks the tie and each
+        // artist's two albums stay adjacent.
+        assert_eq!(order, [("Alice", "A1"), ("Alice", "A2"), ("Bob", "B1")]);
+    }
+
+    #[test]
+    fn artist_mode_emphasises_the_artist() {
+        let tracks = vec![track("Album", "Artist", "Song")];
+        let groups = wall_groups(&tracks, WallFacet::Artist);
+
+        assert_eq!(groups[0].title(WallFacet::Artist), "Artist");
+        assert_eq!(groups[0].subtitle(WallFacet::Artist), "Album");
+        assert_eq!(WallFacet::Artist.badge(), "歌手");
+    }
+
+    #[test]
+    fn album_mode_keeps_the_biggest_album_first() {
+        let tracks = vec![
+            track("Small", "Artist", "one"),
+            track("Big", "Artist", "one"),
+            track("Big", "Artist", "two"),
+        ];
+
+        let groups = wall_groups(&tracks, WallFacet::Album);
+        assert_eq!(groups[0].album, "Big");
+        assert_eq!(groups[0].title(WallFacet::Album), "Big");
+        assert_eq!(groups[0].subtitle(WallFacet::Album), "Artist");
+    }
+
+    #[test]
+    fn an_empty_artist_still_has_a_title() {
+        let tracks = vec![track("Album", "", "Song")];
+        let groups = wall_groups(&tracks, WallFacet::Artist);
+        assert_eq!(groups[0].title(WallFacet::Artist), "未知艺术家");
+    }
+
+    #[test]
+    fn the_switch_cycles_both_ways() {
+        assert_eq!(WallFacet::Album.next(), WallFacet::Artist);
+        assert_eq!(WallFacet::Artist.next(), WallFacet::Album);
+        assert_eq!(
+            WallFacet::from_key(WallFacet::Artist.key()),
+            Some(WallFacet::Artist)
+        );
+        assert_eq!(WallFacet::from_key("garbage"), None);
     }
 }

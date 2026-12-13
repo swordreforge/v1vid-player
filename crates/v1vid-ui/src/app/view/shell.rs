@@ -132,17 +132,32 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         ));
     }
 
-    header = header
-        .push(tab(
-            "设置",
-            View::Settings,
-            state.view,
-            accent,
-            muted,
-            state.text_scale,
-        ))
-        .push(scan_button)
-        .push(search_button);
+    header = header.push(tab(
+        "设置",
+        View::Settings,
+        state.view,
+        accent,
+        muted,
+        state.text_scale,
+    ));
+
+    // Only on the wall: an open album is one group already, and switching
+    // modes would close it. This is the compact form of the side rail the wall
+    // may grow later.
+    if state.view == View::Library && state.wall_album.is_none() {
+        header = header.push(
+            button(
+                text(format!("分组: {}", state.wall_facet.label()))
+                    .font(typography::ui_font())
+                    .size(state.px(typography::SUBTITLE)),
+            )
+            .on_press(Message::CycleWallFacet)
+            .padding(8)
+            .style(crate::glass::glass(accent, muted, 6.0)),
+        );
+    }
+
+    header = header.push(scan_button).push(search_button);
 
     if let Some(clear_filter) = clear_filter {
         header = header.push(clear_filter);

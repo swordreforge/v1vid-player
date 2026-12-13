@@ -265,6 +265,8 @@ pub enum Message {
     LyricHover(Option<usize>),
     OpenAlbum(String),
     CloseAlbum,
+    /// Switches the cover wall between album and artist emphasis.
+    CycleWallFacet,
     /// One frame after an album opens: now the track list exists, so the
     /// deferred search jump can scroll it.
     AlbumScroll,

@@ -221,6 +221,8 @@ impl App {
         muted: Color,
     ) -> Element<'_, Message> {
         let size = Size::new(placement.width, placement.height);
+        let title = group.title(self.wall_facet);
+        let subtitle = group.subtitle(self.wall_facet);
         let tall = placement.height >= placement.width * 1.2 || placement.width > 420.0;
         let title_size = if placement.width >= 360.0 {
             typography::SUBHEADING
@@ -237,17 +239,10 @@ impl App {
                 .content_fit(ContentFit::Cover)
                 .into(),
             None => container(
-                text(
-                    group
-                        .album
-                        .chars()
-                        .next()
-                        .map(String::from)
-                        .unwrap_or_default(),
-                )
-                .font(typography::ui_font())
-                .size(self.px(typography::HERO))
-                .color(Color { a: 0.5, ..accent }),
+                text(title.chars().next().map(String::from).unwrap_or_default())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::HERO))
+                    .color(Color { a: 0.5, ..accent }),
             )
             .width(Length::Fixed(size.width))
             .height(Length::Fixed(size.height))
@@ -283,19 +278,13 @@ impl App {
                 ..container::Style::default()
             });
 
-        let artist_line = if group.artist.is_empty() {
-            String::new()
-        } else {
-            group.artist.clone()
-        };
-
         let caption = container(
             column![
-                text(group.album.clone())
+                text(title.to_string())
                     .font(typography::ui_font())
                     .size(self.px(title_size))
                     .color(Color::WHITE),
-                text(artist_line)
+                text(subtitle.to_string())
                     .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
@@ -308,10 +297,14 @@ impl App {
         .align_y(Alignment::End);
 
         let badge = container(
-            text(format!("{}", group.indices.len()))
-                .font(typography::ui_font())
-                .size(self.px(typography::LABEL))
-                .color(Color::WHITE),
+            text(format!(
+                "{} {}",
+                self.wall_facet.badge(),
+                group.indices.len()
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::LABEL))
+            .color(Color::WHITE),
         )
         .padding([2, 7])
         .style(move |_| container::Style {
