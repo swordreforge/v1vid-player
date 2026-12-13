@@ -46,6 +46,10 @@ jobs:
           key: ${{ matrix.target }}
       - name: Install system dependencies
         run: |
+          # The runner image enables packages.microsoft.com; a 403 from it fails
+          # the whole update, and none of the packages below come from it.
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d \
+            | sudo xargs -r rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev \
