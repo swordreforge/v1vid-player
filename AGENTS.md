@@ -287,11 +287,11 @@ The workspace has three crates:
   artist mode keeps one artist's albums adjacent, ordered by that artist's total track
   count (`library::wall_groups`). Both phases of @docs/wall-effects.md are live: the tile
   under the pointer stays lit and the rest get a flat 0.36 black scrim (no blur), found
-  through `wall_hover`/`wall_tile_at`; dragging, a floating bar or the search panel drops
-  the focus, but `wall_focus` keeps the last tile and a 100 ms `wall_dim` animation
-  (`Message::WallDimFrame` supplies frames only while it moves) fades the treatment out,
-  so leaving the wall does not flash every tile back at once. `WallLeave` clears the
-  stale hover. `ui.json.wall_effect`
+  through `wall_hover`/`wall_tile_at`; the wall is dimmed by default, and the tile under
+  the pointer is the only one exempt. With no focus (a floating bar, the search panel,
+  dragging, outside the wall) `focus` is `None` and every tile dims, so leaving the wall
+  does not flash back to full brightness. `WallLeave` clears the stale hover.
+  `ui.json.wall_effect`
   (`off`/`tint`/`duotone`, settings page) adds a 0.18 accent wash or swaps the tile for a
   `<stem>-tone.jpg` duotone ramp. `WallArt` (thumb, optional tone, accent) is built by the
   thumbnail worker, which also runs `palette::from_image`; entering duotone drops the

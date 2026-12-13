@@ -365,9 +365,9 @@ State and config:
   `分组` switch (wall only) flips the emphasis between album and artist; tiles stay one
   per album, so only the two labels (album/artist swapped) and the order change, and
   artist mode keeps one artist's albums adjacent instead of merging them. Hovering a
-  tile keeps it lit and dims the rest with a flat 0.36 scrim (no blur); dragging, a
-  floating bar or the search panel releases the focus, which fades out over 100 ms
-  instead of snapping back. The settings page's
+  tile keeps it lit and dims the rest with a flat 0.36 scrim (no blur); with no tile
+  under the pointer (a floating bar, the search panel, outside the wall) the whole wall
+  stays dimmed instead of flashing back to full brightness. The settings page's
   「封面墙效果」 can also tint the dimmed tiles with each cover's own accent (着色) or
   swap them for a duotone accent→white/black ramp (双色); both are off by default. Tiles are
   edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
