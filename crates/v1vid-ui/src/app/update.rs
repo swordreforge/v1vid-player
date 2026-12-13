@@ -120,6 +120,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             let was_disguised = state.wallpaper_disguised();
             state.view = view;
             save_view(view);
+            // The wall may have been left with a tile lit; drop the focus and
+            // let the dim fade out while the new page takes over.
+            state.wall_focus = None;
+            state.wall_dim.go_mut(false, Instant::now());
             let device = if view == View::Device {
                 state.refresh_device()
             } else {
@@ -165,34 +169,44 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.album_scroll_to = state.album_match_index(&key);
             state.wall_album = Some(key);
             state.search_open = false;
+            state.wall_focus = None;
+            state.wall_dim.go_mut(false, Instant::now());
         }
         Message::CloseAlbum => {
             state.wall_album = None;
             state.album_scroll_to = None;
+            state.wall_focus = None;
+            state.wall_dim.go_mut(false, Instant::now());
         }
         Message::AlbumScroll => return state.album_scroll_task(),
         Message::CycleWallFacet => return state.cycle_wall_facet(),
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
         Message::WallLeave => {
-            // The pointer left the wall (or a floating bar took it); drop the
-            // focus so the last tile does not stay lit.
+            // The pointer left the wall (or a floating bar took it). Keep the
+            // last focus while the dim fades out, then everything is normal.
             if !state.wall_dragging {
                 state.wall_hover = None;
             }
+            state.wall_dim.go_mut(false, Instant::now());
         }
+        Message::WallDimFrame => {}
         Message::WallPress => {
             state.wall_dragging = true;
             state.wall_moved = 0.0;
             state.wall_press = state.wall_hover;
+            state.wall_dim.go_mut(false, Instant::now());
         }
         Message::WallRelease => state.wall_released(),
         Message::WallWheel(dx, dy) => {
             let sign = state.scroll_sign();
             state.wall_offset[0] += dx * sign;
             state.wall_offset[1] += dy * sign;
+            // The tiles moved under a still pointer, so the focus follows.
+            state.refresh_wall_focus(Instant::now());
         }
         Message::BarsEnter(side) => {
             state.bar_hover = Some(side);
+            state.wall_dim.go_mut(false, Instant::now());
             return state.sync_wallpaper_input();
         }
         Message::ToggleSearch => {
@@ -321,7 +335,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),
-        Message::SearchChanged(query) => state.query = query,
+        Message::SearchChanged(query) => {
+            state.query = query;
+            // The focused album may no longer be in the filtered wall.
+            state.wall_focus = None;
+            state.wall_dim.go_mut(false, Instant::now());
+        }
         Message::Search => {
             // Jump to the wall with the filter applied, but keep the panel open:
             // the point of the jump is to refine the query against the results.
@@ -335,6 +354,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::ClearSearch => {
             state.query.clear();
             state.album_scroll_to = None;
+            state.wall_focus = None;
+            state.wall_dim.go_mut(false, Instant::now());
         }
         Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),

@@ -97,6 +97,11 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
             .push(iced::time::every(Duration::from_millis(30)).map(|_| Message::AlbumScroll));
     }
 
+    // The wall dim fades in and out; frames run only while it is moving.
+    if state.wall_dim.is_animating(Instant::now()) {
+        subscriptions.push(iced::window::frames().map(|_| Message::WallDimFrame));
+    }
+
     // A drag has to follow window-level events until the button is released,
     // otherwise the divider and the wall stop tracking once the cursor leaves
     // their own bounds.

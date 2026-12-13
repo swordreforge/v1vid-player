@@ -10,13 +10,15 @@
 - 只有**非焦点**瓦片被处理，焦点瓦片永远是原始封面；
 - 命中复用 `wall_hover` + `wall_tile_at(x, y)`，不给每个瓦片加 `on_enter` /
   `on_exit`（墙会复制瓦片做无限环绕，同一 key 的副本会闪）；
-- 墙的 `mouse_area` 有 `on_exit` → `WallLeave`，指针离开后不会留下最后一张常亮；
-- 目前是瞬时切换，没有过渡动画。
+- 墙的 `mouse_area` 有 `on_exit` → `WallLeave`；指针离开时保留最后焦点，让
+  `wall_dim` 在 100 ms 内淡出，不会整面墙瞬间变亮；
+- 焦点变化用 `wall_dim: Animation<bool>` 驱动，`WallDimFrame` 只在动画期间订阅帧。
 
 ## 阶段 1：聚焦压暗（默认行为）
 
 非焦点瓦片在 caption 之上叠一层 `rgba(0,0,0,0.36)` 的平面 scrim。**不模糊**，
-标题也会一起变暗（参考图的效果）。焦点瓦片不加任何遮罩。
+标题也会一起变暗（参考图的效果）。焦点瓦片不加任何遮罩。alpha 会乘以
+`wall_dim` 的淡入淡出进度，所以进入/离开墙是渐变而不是瞬切。
 
 常量在 `app/view/wall.rs`：`WALL_DIM_ALPHA = 0.36`。
 
@@ -67,8 +69,8 @@ struct WallArt {
 
 ## 代码落点
 
-- `app/view/wall.rs`：`focus` 判定、`WALL_DIM_ALPHA`/`WALL_TINT_ALPHA`、遮罩层、
-  duotone 时选择 `tone` handle；
+- `app/view/wall.rs`：`refresh_wall_focus`（hover/滚轮/释放时更新焦点）、
+  `WALL_DIM_ALPHA`/`WALL_TINT_ALPHA`、按 `wall_dim` 缩放遮罩和 tone opacity；
 - `wall.rs`：`make_thumb(cover, with_tone)`、`make_tone`、`duotone_colors`、
   `gradient`；`spawn` 接收 `with_tone`；
 - `palette.rs`：`from_image(&RgbImage)`，`extract(path)` 只是解码后转调它；
@@ -115,8 +117,8 @@ cdylib demo，额外做了 fontdue 换 rusttype、rayon 并行等优化。问题
 
 ## 可调参数与后续
 
-- `WALL_DIM_ALPHA`（0.36）和 `WALL_TINT_ALPHA`（0.18）是当前观感值，可按实际封面
-  调；
+- `WALL_DIM_ALPHA`（0.36）、`WALL_TINT_ALPHA`（0.18）和淡入淡出的 100 ms 是当前
+  观感值，可按实际封面调；
 - 壁纸模式默认不启用；
 - 如果以后要交叉淡入，`iced_widget::image::Image` 有 `.opacity()`，但需要 16 ms
   的 frame 订阅和过渡状态，暂不做；
