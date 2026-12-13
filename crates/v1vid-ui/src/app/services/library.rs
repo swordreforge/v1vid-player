@@ -8,7 +8,7 @@ use v1vid_core::api;
 use v1vid_core::model::Track;
 use v1vid_core::scan::ScanStatus;
 
-use super::super::{App, Message};
+use super::super::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
 use crate::background;
 use crate::library::{AlbumGroup, wall_groups};
 use crate::wall;
@@ -187,6 +187,51 @@ impl App {
 
         tracks.sort_by_key(|track| (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0)));
         tracks
+    }
+
+    /// Whether the current query matches this track on its own (title, artist
+    /// or file name) rather than through its album or artist group. The album
+    /// page uses this to highlight rows; the album/artist match alone is why
+    /// the album is in the wall results, not a reason to mark every row.
+    pub(crate) fn track_matches_query(&self, track: &Track) -> bool {
+        let query = self.query.trim().to_lowercase();
+        !query.is_empty() && track_matches(track, &query)
+    }
+
+    /// Display index of the first track-level match in the album, if any.
+    pub(crate) fn album_match_index(&self, key: &str) -> Option<usize> {
+        if self.query.trim().is_empty() {
+            return None;
+        }
+
+        self.album_tracks(key)
+            .iter()
+            .position(|track| self.track_matches_query(track))
+    }
+
+    /// Scrolls the album track list to the row remembered when it was opened.
+    ///
+    /// A widget operation is applied to the tree the *previous* `view` built,
+    /// so this cannot run in `OpenAlbum` itself (the wall is still on screen
+    /// and there is no album scrollable yet). `OpenAlbum` schedules
+    /// `Message::AlbumScroll` one short delay later, after the album page has
+    /// been laid out once.
+    pub(crate) fn album_scroll_task(&mut self) -> Task<Message> {
+        let Some(index) = self.album_scroll_to.take() else {
+            return Task::none();
+        };
+        if self.wall_album.is_none() {
+            return Task::none();
+        }
+
+        let offset = index as f32 * (self.px(ALBUM_ROW_HEIGHT) + ALBUM_ROW_GAP);
+        iced::widget::operation::scroll_to(
+            iced::widget::Id::new(ALBUM_SCROLL_ID),
+            iced::widget::scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(offset),
+            },
+        )
     }
 
     pub(crate) fn play_album(&mut self, key: &str, start: usize) {

@@ -88,6 +88,15 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
         },
     ));
 
+    // `OpenAlbum` remembers the row to jump to, but the scroll operation only
+    // reaches the tree the previous view built. One short interval later the
+    // album page has replaced the wall; `AlbumScroll` takes the row, which
+    // drops this subscription again.
+    if state.album_scroll_to.is_some() {
+        subscriptions
+            .push(iced::time::every(Duration::from_millis(30)).map(|_| Message::AlbumScroll));
+    }
+
     // A drag has to follow window-level events until the button is released,
     // otherwise the divider and the wall stop tracking once the cursor leaves
     // their own bounds.

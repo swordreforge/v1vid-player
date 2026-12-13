@@ -136,6 +136,24 @@ pub fn glass_selected(
     }
 }
 
+/// Faint accent wash for a list row that matched the current search. Softer
+/// than [`glass_selected`] so several matches in one album still read as a
+/// list rather than a block of selected tabs.
+pub fn glass_match(accent: Color, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| button::Style {
+        background: Some(fill(
+            accent,
+            match status {
+                button::Status::Hovered => 0.20,
+                button::Status::Pressed => 0.32,
+                _ => 0.10,
+            },
+        )),
+        border: border(accent, radius, 0.25),
+        ..button::Style::default()
+    }
+}
+
 /// Fully transparent until hovered, for icon-only buttons such as the row
 /// delete action.
 pub fn glass_plain(accent: Color, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {

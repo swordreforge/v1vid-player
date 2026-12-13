@@ -282,7 +282,11 @@ The workspace has three crates:
   搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
   page, including the album detail page (otherwise a plain column): it is a layer, not
   part of the page, and leaving it out flips `search_open` while nothing is drawn.
-  `Message::Search` closes the album and returns to the filtered wall. Pages live in
+  `Message::Search` closes the album and returns to the filtered wall. Opening an album
+  keeps the query: `view::album` highlights rows whose title/artist/file name matches
+  (`track_matches_query`), and `OpenAlbum` remembers the first one so the page scrolls to
+  it. That scroll waits one 30 ms one-shot subscription (`Message::AlbumScroll`), because
+  an iced widget operation runs against the tree the *previous* view built. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale

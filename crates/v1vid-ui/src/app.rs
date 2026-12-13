@@ -387,6 +387,7 @@ impl Default for App {
             wall_tracks_seen: usize::MAX,
             wall_groups: Vec::new(),
             wall_album: None,
+            album_scroll_to: None,
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
             wall_hover: None,
@@ -410,6 +411,15 @@ impl Default for App {
         }
     }
 }
+
+/// One row of the album track list at text scale 1. `view::album` lays the
+/// rows out at this height and `services::library` uses the same value to
+/// compute where the search jump should land.
+const ALBUM_ROW_HEIGHT: f32 = 32.0;
+/// Gap between album rows; matches the `spacing` in `view::album`.
+const ALBUM_ROW_GAP: f32 = 2.0;
+/// `scrollable` id shared by the album view and the search jump.
+const ALBUM_SCROLL_ID: &str = "album-tracks";
 
 pub struct App {
     tracks: Vec<Track>,
@@ -571,6 +581,10 @@ pub struct App {
     /// wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,
     wall_album: Option<String>,
+    /// Row to bring into view once the album page has been laid out. The
+    /// scroll operation runs against the previous view, so it waits for the
+    /// next tick instead of firing while the wall is still on screen.
+    album_scroll_to: Option<usize>,
     wall_offset: [f32; 2],
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,

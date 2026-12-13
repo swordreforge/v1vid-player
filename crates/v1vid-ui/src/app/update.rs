@@ -160,10 +160,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             return Task::batch([input, fonts, device, eq]);
         }
         Message::OpenAlbum(key) => {
+            // The query stays active, so the album can mark the tracks it was
+            // found by and jump to the first one once the page is on screen.
+            state.album_scroll_to = state.album_match_index(&key);
             state.wall_album = Some(key);
             state.search_open = false;
         }
-        Message::CloseAlbum => state.wall_album = None,
+        Message::CloseAlbum => {
+            state.wall_album = None;
+            state.album_scroll_to = None;
+        }
+        Message::AlbumScroll => return state.album_scroll_task(),
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
         Message::WallPress => {
             state.wall_dragging = true;
@@ -307,11 +314,15 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             // the point of the jump is to refine the query against the results.
             state.view = View::Library;
             state.wall_album = None;
+            state.album_scroll_to = None;
             save_view(View::Library);
             state.wall_tracks_seen = usize::MAX;
             return state.request_thumbs();
         }
-        Message::ClearSearch => state.query.clear(),
+        Message::ClearSearch => {
+            state.query.clear();
+            state.album_scroll_to = None;
+        }
         Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),
         Message::TogglePause => state.toggle_pause(),

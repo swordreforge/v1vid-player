@@ -265,6 +265,9 @@ pub enum Message {
     LyricHover(Option<usize>),
     OpenAlbum(String),
     CloseAlbum,
+    /// One frame after an album opens: now the track list exists, so the
+    /// deferred search jump can scroll it.
+    AlbumScroll,
     PlayAlbum(String, usize),
     WallHover(f32, f32, f32, f32),
     WallPress,
