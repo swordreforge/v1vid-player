@@ -393,8 +393,6 @@ impl Default for App {
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
             wall_hover: None,
-            wall_focus: None,
-            wall_dim: Animation::new(false).very_quick(),
             bar_hover: None,
             search_open: false,
             drawer: Animation::new(false).very_quick(),
@@ -596,12 +594,7 @@ pub struct App {
     wall_offset: [f32; 2],
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,
-    /// Last tile under the pointer. Kept while `wall_dim` fades out, so
-    /// leaving the wall does not un-dim every tile in one frame.
-    wall_focus: Option<String>,
-    /// 0 = normal wall, 1 = non-focused tiles treated. The view multiplies the
-    /// scrim/tint alpha and the duotone opacity by this value.
-    wall_dim: Animation<bool>,
+
     bar_hover: Option<BarSide>,
     search_open: bool,
     drawer: Animation<bool>,

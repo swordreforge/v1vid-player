@@ -275,8 +275,6 @@ pub enum Message {
     PlayAlbum(String, usize),
     WallHover(f32, f32, f32, f32),
     WallLeave,
-    /// One frame of the wall's dim fade; it only requests a redraw.
-    WallDimFrame,
     WallPress,
     WallRelease,
     WallWheel(f32, f32),

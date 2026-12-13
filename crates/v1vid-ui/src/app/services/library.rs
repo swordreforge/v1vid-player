@@ -37,8 +37,6 @@ impl App {
             Ok(tracks) => {
                 self.tracks = tracks;
                 self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
-                self.wall_focus = None;
-                self.wall_dim.go_mut(false, Instant::now());
                 self.status = format!("{} tracks", self.tracks.len());
                 if self.selected.is_none() && !self.tracks.is_empty() {
                     self.selected = Some(0);
@@ -62,8 +60,6 @@ impl App {
         self.wall_groups = wall_groups(&self.tracks, facet);
         self.wall_album = None;
         self.album_scroll_to = None;
-        self.wall_focus = None;
-        self.wall_dim.go_mut(false, Instant::now());
         self.wall_offset = [0.0, 0.0];
         Task::none()
     }

@@ -1,7 +1,5 @@
 //! Cover wall: wrapped tile layout, panning and tile rendering.
 
-use std::time::Instant;
-
 use iced::widget::{column, container, image, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
 
@@ -15,19 +13,12 @@ use crate::wall;
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
-/// How much a tile that the pointer is not on is darkened. Flat scrim, no
-/// blur: this is the first (always-on) step of the hover treatment; the
-/// optional per-cover colour wash is a later step.
+/// How much a tile that is not the focused one is darkened. Flat scrim, no
+/// blur. The wall is dimmed by default; the tile under the pointer is the only
+/// one that keeps its normal brightness.
 const WALL_DIM_ALPHA: f32 = 0.36;
-/// How strongly the optional tint layer colours a non-focused cover.
+/// How strongly the optional tint layer colours a dimmed cover.
 const WALL_TINT_ALPHA: f32 = 0.18;
-
-/// How a non-focused tile is treated and how far the fade has progressed.
-#[derive(Debug, Clone, Copy)]
-struct WallTreatment {
-    effect: WallEffect,
-    dim: f32,
-}
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -48,11 +39,14 @@ impl App {
             .collect();
         let (placements, total) = wall::pack(&counts, width);
 
-        // The last tile under the pointer stays lit while the dim fades in or
-        // out. `wall_focus` is kept through the fade-out, so leaving the wall
-        // does not snap every tile back to full brightness at once.
-        let focus = self.wall_focus.as_deref();
-        let dim = self.wall_dim.interpolate(0.0_f32, 1.0_f32, Instant::now());
+        // The tile under the pointer is the only one kept at full brightness.
+        // With no tile under it (bar, search panel, outside the wall) the whole
+        // wall stays dimmed instead of flashing back to full brightness.
+        let focus = if self.wall_dragging || self.bar_hover.is_some() || self.search_open {
+            None
+        } else {
+            self.wall_hover.and_then(|[x, y]| self.wall_tile_at(x, y))
+        };
 
         // Each axis repeats with a period, so panning never reaches an edge.
         // Vertical wrapping only makes sense once the library is taller than
@@ -93,11 +87,8 @@ impl App {
                         .wall_thumbs
                         .get(&group.key)
                         .and_then(|art| art.as_ref());
-                    let dimmed = dim > 0.0 && focus.is_some_and(|focused| focused != group.key);
-                    let treatment = dimmed.then_some(WallTreatment {
-                        effect: self.wall_effect,
-                        dim,
-                    });
+                    let dimmed = focus.as_deref().is_none_or(|focused| focused != group.key);
+                    let treatment = dimmed.then_some(self.wall_effect);
                     let tile = self.tile(group, placement, art, is_playing, accent, treatment);
 
                     tiles.push(Placed {
@@ -178,26 +169,6 @@ impl App {
         if width.is_finite() && height.is_finite() {
             self.wall_size = [width, height];
         }
-
-        self.refresh_wall_focus(Instant::now());
-    }
-
-    /// Updates the lit tile from the last pointer position and starts or stops
-    /// the dim fade. A missing tile keeps the previous focus while the dim
-    /// fades out instead of clearing in one frame.
-    pub(crate) fn refresh_wall_focus(&mut self, at: Instant) {
-        if self.wall_dragging {
-            self.wall_dim.go_mut(false, at);
-            return;
-        }
-
-        match self.wall_hover.and_then(|[x, y]| self.wall_tile_at(x, y)) {
-            Some(key) => {
-                self.wall_focus = Some(key);
-                self.wall_dim.go_mut(true, at);
-            }
-            None => self.wall_dim.go_mut(false, at),
-        }
     }
 
     pub(crate) fn wall_released(&mut self) {
@@ -206,7 +177,6 @@ impl App {
         self.wall_moved = 0.0;
 
         if was_drag {
-            self.refresh_wall_focus(Instant::now());
             return;
         }
 
@@ -214,10 +184,6 @@ impl App {
             && let Some(key) = self.wall_tile_at(x, y)
         {
             self.wall_album = Some(key);
-            self.wall_focus = None;
-            self.wall_dim.go_mut(false, Instant::now());
-        } else {
-            self.refresh_wall_focus(Instant::now());
         }
     }
 
@@ -273,7 +239,7 @@ impl App {
         art: Option<&WallArt>,
         is_playing: bool,
         accent: Color,
-        treatment: Option<WallTreatment>,
+        treatment: Option<WallEffect>,
     ) -> Element<'_, Message> {
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
@@ -287,32 +253,20 @@ impl App {
             typography::TITLE
         };
 
-        let effect = treatment.map(|treatment| treatment.effect);
-        let dim = treatment.map_or(0.0, |treatment| treatment.dim);
+        // A dimmed tile in duotone mode uses the pre-generated ramp; the
+        // focused tile and the other modes keep the real cover.
+        let tone = (treatment == Some(WallEffect::Duotone))
+            .then(|| art.and_then(|art| art.tone.clone()))
+            .flatten();
+        let handle = tone.or_else(|| art.map(|art| art.thumb.clone()));
 
-        let tile_image = |handle: image::Handle, opacity: f32| -> Element<'_, Message> {
-            image(handle)
+        let backdrop: Element<'_, Message> = match handle {
+            Some(handle) => image(handle)
                 .width(Length::Fixed(size.width))
                 .height(Length::Fixed(size.height))
                 .content_fit(ContentFit::Cover)
-                .opacity(opacity)
-                .into()
-        };
-
-        // A non-focused tile in duotone mode blends the real cover into the
-        // pre-generated ramp; the focused tile and the other modes keep the
-        // real cover. Blending with the fade avoids a tone-to-cover pop.
-        let normal = art.map(|art| art.thumb.clone());
-        let tone = (effect == Some(WallEffect::Duotone))
-            .then(|| art.and_then(|art| art.tone.clone()))
-            .flatten();
-
-        let backdrop: Element<'_, Message> = match (normal, tone) {
-            (Some(normal), Some(tone)) => {
-                stack![tile_image(normal, 1.0), tile_image(tone, dim)].into()
-            }
-            (Some(normal), None) => tile_image(normal, 1.0),
-            (None, _) => container(
+                .into(),
+            None => container(
                 text(title.chars().next().map(String::from).unwrap_or_default())
                     .font(typography::ui_font())
                     .size(self.px(typography::HERO))
@@ -372,28 +326,34 @@ impl App {
 
         let mut layers: Vec<Element<'_, Message>> = vec![backdrop, scrim.into(), caption.into()];
         if treatment.is_some() {
-            let alpha = WALL_DIM_ALPHA * dim;
             layers.push(
                 container("")
                     .width(Length::Fixed(size.width))
                     .height(Length::Fixed(size.height))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.0,
+                            0.0,
+                            0.0,
+                            WALL_DIM_ALPHA,
+                        ))),
                         ..container::Style::default()
                     })
                     .into(),
             );
         }
 
-        if effect == Some(WallEffect::Tint) {
+        if treatment == Some(WallEffect::Tint) {
             let tint = art.map(|art| art.accent).unwrap_or(accent);
-            let alpha = WALL_TINT_ALPHA * dim;
             layers.push(
                 container("")
                     .width(Length::Fixed(size.width))
                     .height(Length::Fixed(size.height))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(Color { a: alpha, ..tint })),
+                        background: Some(Background::Color(Color {
+                            a: WALL_TINT_ALPHA,
+                            ..tint
+                        })),
                         ..container::Style::default()
                     })
                     .into(),
