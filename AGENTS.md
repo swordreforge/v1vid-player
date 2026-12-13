@@ -7,8 +7,10 @@ workspace and profiles. Detailed design notes and history live in @docs/PROGRESS
 schema reference is in @docs/scene-fields.md and its design in @docs/lyrics-stage.md;
 the module-splitting proposal is in @docs/refactor-plan.md; the Linux build matrix
 (gnu/musl, x86_64/aarch64/riscv64) and the cross-platform port phases are in
-@docs/cross-platform.md, the Windows audio design is in @docs/wasapi.md, and the
-Windows wallpaper host in @docs/windows-wallpaper.md.
+@docs/cross-platform.md, the Windows audio design is in @docs/wasapi.md, the
+Windows wallpaper host in @docs/windows-wallpaper.md, and the cover-wall hover
+effects (spotlight dim, duotone/mesh treatment) in @docs/wall-effects.md — a
+proposal, not implemented.
 What a background shader may
 contain is in @docs/shader-support.md: entry and stages, globals, language constructs,
 the builtin inventory, channel types, and the declarations rejected at compile time.
