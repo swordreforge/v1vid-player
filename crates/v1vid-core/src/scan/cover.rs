@@ -1,13 +1,30 @@
 //! Cover extraction: embedded pictures, the on-disk cache, and sidecar files.
 
 use std::collections::hash_map::DefaultHasher;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use lofty::picture::PictureType;
+use lofty::picture::{APE_PICTURE_TYPES, Picture, PictureType};
 use lofty::tag::Tag;
 
 use crate::paths;
+
+/// Extensions that store APEv2 tags in this library. Pictures in APEv2 are
+/// binary items, not a picture list, so the formats that use it need the
+/// fallback in [`ape_cover`]; every other format would only pay for a seek
+/// that can never find a tag.
+const APEV2_EXTENSIONS: [&str; 3] = ["wv", "ape", "mp3"];
+
+/// APEv2 footer/header size.
+const APE_FOOTER_LEN: u64 = 32;
+/// An MP3 with both tags keeps its ID3v1 block after the APEv2 tag.
+const ID3V1_LEN: u64 = 128;
+/// APEv2 keys are 2-255 bytes by spec.
+const APE_KEY_MAX: usize = 255;
+/// A cover bigger than this is not allocated; no real album art comes close.
+const APE_COVER_MAX: u64 = 32 * 1024 * 1024;
 
 pub(super) fn embedded_cover(tag: &Tag, audio_path: &Path) -> Option<String> {
     let pictures = tag.pictures();
@@ -140,9 +157,294 @@ pub(super) fn sidecar_cover(audio_path: &Path) -> Option<String> {
     })
 }
 
+/// APEv2 cover fallback.
+///
+/// WavPack, Monkey's Audio and some MP3s store the cover as a binary APEv2
+/// item (`Cover Art (Front)`), and `lofty` deliberately leaves those items in
+/// the source tag instead of [`Tag::pictures`](lofty::tag::Tag::pictures)
+/// ("Pictures are stored as `ItemValue::Binary`" in its APE docs). Reading the
+/// tag here keeps a real embedded cover from being replaced by a directory
+/// guess: without it a `.wv`/`.ape` album has no cover under the strict policy
+/// and the wrong one under the relaxed policy.
+pub(super) fn ape_cover(audio_path: &Path) -> Option<String> {
+    if !uses_apev2(audio_path) {
+        return None;
+    }
+
+    let mut file = File::open(audio_path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let footer = ape_footer(&mut file, length)?;
+    let (key, value) = ape_picture(&mut file, &footer)?;
+
+    if let Ok(picture) = Picture::from_ape_bytes(&key, &value) {
+        let extension = picture
+            .mime_type()
+            .and_then(|mime| mime.ext())
+            .unwrap_or_else(|| magic_extension(picture.data()));
+        return save_cover(picture.data(), extension, audio_path);
+    }
+
+    // Some taggers store the image without the usual `filename\0` prefix;
+    // accept those only when the bytes themselves are a known image.
+    let extension = magic_extension(&value);
+    if extension != "img" {
+        return save_cover(&value, extension, audio_path);
+    }
+    None
+}
+
+fn uses_apev2(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .is_some_and(|value| APEV2_EXTENSIONS.contains(&value.as_str()))
+}
+
+struct ApeFooter {
+    /// Offset of the first item, after the optional header.
+    items_start: u64,
+    /// Item region plus footer; an APEv2 header is outside this count.
+    size: u64,
+    item_count: u32,
+}
+
+/// Finds the tag footer. A file may end with ID3v1 after the APEv2 tag, and a
+/// missing or malformed footer is a normal answer: most files have none.
+fn ape_footer(file: &mut File, length: u64) -> Option<ApeFooter> {
+    for trailer in [0, ID3V1_LEN] {
+        let Some(footer_pos) = length.checked_sub(APE_FOOTER_LEN + trailer) else {
+            continue;
+        };
+        if file.seek(SeekFrom::Start(footer_pos)).is_err() {
+            continue;
+        }
+
+        let mut footer = [0u8; 32];
+        if file.read_exact(&mut footer).is_err() || &footer[0..8] != b"APETAGEX" {
+            continue;
+        }
+
+        let size = u64::from(u32::from_le_bytes([
+            footer[12], footer[13], footer[14], footer[15],
+        ]));
+        let item_count = u32::from_le_bytes([footer[16], footer[17], footer[18], footer[19]]);
+        if size < APE_FOOTER_LEN {
+            continue;
+        }
+
+        let items_start = footer_pos.checked_add(APE_FOOTER_LEN)?.checked_sub(size)?;
+        return Some(ApeFooter {
+            items_start,
+            size,
+            item_count,
+        });
+    }
+    None
+}
+
+/// Returns the best-ranked picture item, preferring a front cover over the
+/// other `Cover Art (...)` keys.
+fn ape_picture(file: &mut File, footer: &ApeFooter) -> Option<(String, Vec<u8>)> {
+    let region = footer.size.checked_sub(APE_FOOTER_LEN)?;
+    file.seek(SeekFrom::Start(footer.items_start)).ok()?;
+
+    let mut reader = BufReader::new(file.take(region));
+    // Each item is at least an 8-byte head, one key byte and a NUL.
+    let max_items = u64::from(footer.item_count).min(region / 9);
+    let mut best: Option<(u8, String, Vec<u8>)> = None;
+
+    for _ in 0..max_items {
+        let mut head = [0u8; 8];
+        if reader.read_exact(&mut head).is_err() {
+            break;
+        }
+        let value_size = u64::from(u32::from_le_bytes([head[0], head[1], head[2], head[3]]));
+        let Some(key) = read_ape_key(&mut reader) else {
+            break;
+        };
+        let Some(priority) = picture_priority(&key) else {
+            if skip_exact(&mut reader, value_size).is_err() {
+                break;
+            }
+            continue;
+        };
+
+        let keep = value_size <= APE_COVER_MAX
+            && best
+                .as_ref()
+                .is_none_or(|(best_priority, _, _)| priority < *best_priority);
+        if keep {
+            let mut value = vec![0u8; value_size as usize];
+            if reader.read_exact(&mut value).is_err() {
+                break;
+            }
+            best = Some((priority, key, value));
+        } else if skip_exact(&mut reader, value_size).is_err() {
+            break;
+        }
+    }
+
+    best.map(|(_, key, value)| (key, value))
+}
+
+/// `Cover Art (Front)` first, then the remaining standard APE picture keys.
+fn picture_priority(key: &str) -> Option<u8> {
+    if key.eq_ignore_ascii_case("Cover Art (Front)") {
+        return Some(0);
+    }
+
+    APE_PICTURE_TYPES
+        .iter()
+        .position(|candidate| key.eq_ignore_ascii_case(candidate))
+        .map(|index| (index + 1) as u8)
+}
+
+fn read_ape_key<R: Read>(reader: &mut R) -> Option<String> {
+    let mut key = Vec::new();
+    let mut byte = [0u8; 1];
+
+    loop {
+        reader.read_exact(&mut byte).ok()?;
+        if byte[0] == 0 {
+            break;
+        }
+        if key.len() == APE_KEY_MAX {
+            return None;
+        }
+        key.push(byte[0]);
+    }
+
+    String::from_utf8(key).ok().filter(|key| !key.is_empty())
+}
+
+fn skip_exact<R: Read>(reader: &mut R, bytes: u64) -> std::io::Result<()> {
+    let copied = std::io::copy(&mut (&mut *reader).take(bytes), &mut std::io::sink())?;
+    if copied == bytes {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+/// Builds an APEv2 tag for tests. Shared with the scan tests, which append one
+/// to a real container instead of inventing a second tag layout.
+#[cfg(test)]
+pub(super) fn ape_tag(items: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (key, value) in items {
+        bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes()); // binary item
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(value);
+    }
+
+    let size = (bytes.len() + APE_FOOTER_LEN as usize) as u32;
+    bytes.extend_from_slice(b"APETAGEX");
+    bytes.extend_from_slice(&2000u32.to_le_bytes());
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // no header
+    bytes.extend_from_slice(&[0u8; 8]);
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COVER_PNG: &[u8] = include_bytes!("../../../../assets/icon/v1vid-16.png");
+
+    fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-ape-cover-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        (directory.clone(), directory.join(name))
+    }
+
+    fn front_cover_value() -> Vec<u8> {
+        let mut value = b"cover.png\0".to_vec();
+        value.extend_from_slice(COVER_PNG);
+        value
+    }
+
+    fn write_tagged(path: &Path, trailer: &[u8], value: &[u8]) {
+        let mut bytes = b"AUDIO".to_vec();
+        bytes.extend_from_slice(&ape_tag(&[("Cover Art (Front)", value)]));
+        bytes.extend_from_slice(trailer);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn reads_an_apev2_front_cover() {
+        let (directory, path) = temp_file("track.wv");
+        write_tagged(&path, b"", &front_cover_value());
+
+        let cover = ape_cover(&path).expect("APEv2 cover");
+        assert!(cover.ends_with(".png"));
+        assert_eq!(std::fs::read(&cover).unwrap(), COVER_PNG);
+
+        let _ = std::fs::remove_file(&cover);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn finds_an_apev2_tag_before_id3v1() {
+        let (directory, path) = temp_file("track.mp3");
+        let mut id3v1 = b"TAG".to_vec();
+        id3v1.resize(ID3V1_LEN as usize, 0);
+        write_tagged(&path, &id3v1, &front_cover_value());
+
+        let cover = ape_cover(&path).expect("APEv2 cover before ID3v1");
+        assert!(cover.ends_with(".png"));
+
+        let _ = std::fs::remove_file(&cover);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ignores_an_apev2_tag_without_a_picture() {
+        let (directory, path) = temp_file("track.wv");
+        let tag = ape_tag(&[("Title", b"Only text")]);
+        std::fs::write(&path, [b"AUDIO".as_slice(), &tag].concat()).unwrap();
+
+        assert!(ape_cover(&path).is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ignores_apev2_tags_on_other_extensions() {
+        let (directory, path) = temp_file("track.flac");
+        write_tagged(&path, b"", &front_cover_value());
+
+        assert!(ape_cover(&path).is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn prefers_the_front_cover_over_other_pictures() {
+        let (directory, path) = temp_file("track.ape");
+        let front = front_cover_value();
+        let back = {
+            let mut value = b"back.png\0".to_vec();
+            value.extend_from_slice(include_bytes!("../../../../assets/icon/v1vid-24.png"));
+            value
+        };
+        let tag = ape_tag(&[
+            ("Cover Art (Back)", back.as_slice()),
+            ("Cover Art (Front)", front.as_slice()),
+        ]);
+        std::fs::write(&path, [b"AUDIO".as_slice(), &tag].concat()).unwrap();
+
+        let cover = ape_cover(&path).expect("front cover");
+        assert_eq!(std::fs::read(&cover).unwrap(), COVER_PNG);
+
+        let _ = std::fs::remove_file(&cover);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn finds_common_sidecar_cover() {

@@ -21,7 +21,9 @@ use crate::replaygain::{parse_gain_db, parse_peak};
 
 mod cover;
 
-use cover::{cover_extension, embedded_cover, magic_extension, save_cover, sidecar_cover};
+use cover::{
+    ape_cover, cover_extension, embedded_cover, magic_extension, save_cover, sidecar_cover,
+};
 
 /// Tracks per write transaction. Large enough to amortize the commit, small
 /// enough that the database lock is not held long while the daemon serves IPC.
@@ -528,6 +530,9 @@ pub fn read_track(path: &Path, options: ScanOptions) -> Option<Track> {
         .or_else(|| id3_tag.as_ref().and_then(|tag| tag.year()));
     let cover_path = tag
         .and_then(|tag| embedded_cover(tag, path))
+        // APEv2 pictures never reach `Tag::pictures()`; this covers WavPack,
+        // Monkey's Audio and MP3 files that carry the art there.
+        .or_else(|| ape_cover(path))
         .or_else(|| sidecar_cover_if(path, options));
     let replaygain_track_gain = tag
         .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackGain))
@@ -956,5 +961,62 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// WavPack keeps pictures in APEv2 binary items, which `lofty` leaves out
+    /// of `Tag::pictures()`; the scan reads that tag itself. This is the same
+    /// corpus file the decoder tests use, with its encoder tag replaced by a
+    /// front cover.
+    #[test]
+    fn wavpack_apev2_cover_is_indexed_under_the_strict_policy() {
+        let corpus =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        let directory = std::env::temp_dir().join(format!("v1vid-wv-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut bytes = std::fs::read(&corpus).expect("corpus WavPack");
+        strip_apev2(&mut bytes);
+
+        let png = include_bytes!("../../../assets/icon/v1vid-16.png");
+        let mut value = b"cover.png\0".to_vec();
+        value.extend_from_slice(png);
+        bytes.extend_from_slice(&super::cover::ape_tag(&[(
+            "Cover Art (Front)",
+            value.as_slice(),
+        )]));
+
+        let path = directory.join("track.wv");
+        std::fs::write(&path, bytes).unwrap();
+
+        let track = read_track(&path, ScanOptions::default()).expect("WavPack track");
+        let cover = track.cover_path.expect("embedded APEv2 cover");
+        assert_eq!(std::fs::read(&cover).unwrap(), png);
+
+        let _ = std::fs::remove_file(&cover);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// Removes the APEv2 tag the corpus file carries, header included.
+    fn strip_apev2(bytes: &mut Vec<u8>) {
+        let Some(footer_pos) = bytes.len().checked_sub(32) else {
+            return;
+        };
+        if &bytes[footer_pos..footer_pos + 8] != b"APETAGEX" {
+            return;
+        }
+
+        let size = u32::from_le_bytes(bytes[footer_pos + 12..footer_pos + 16].try_into().unwrap())
+            as usize;
+        if size < 32 {
+            return;
+        }
+        let flags = u32::from_le_bytes(bytes[footer_pos + 20..footer_pos + 24].try_into().unwrap());
+        let header = if flags & 0x8000_0000 != 0 { 32 } else { 0 };
+
+        let Some(start) = bytes.len().checked_sub(32 + (size - 32) + header) else {
+            return;
+        };
+        bytes.truncate(start);
     }
 }

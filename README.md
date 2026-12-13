@@ -240,11 +240,14 @@ State and config:
 
 - MP3/FLAC tag reading via lofty: title, artist, album, album artist, track/disc number,
   year, genre, duration, bitrate, sample rate, channels; ID3v2/ID3v1 are handled by lofty.
-- Cover art: embedded ID3/FLAC pictures are extracted to `~/.cache/v1vid/covers`. The
-  sidecar fallback (`cover`/`folder`/`front`/`album`/`artwork` images in the same
-  directory, or a single image file) is a guess, so it is off by default through
-  `config.json.strict_covers = true`: a track without an embedded picture shows no
-  cover. The settings page's 「封面严格模式」 row toggles it and rescans.
+- Cover art: embedded ID3/FLAC/MP4/Ogg pictures are extracted to
+  `~/.cache/v1vid/covers`, and so are APEv2 `Cover Art (Front)` items in WavPack,
+  Monkey's Audio and MP3 files (lofty keeps those out of its unified picture list, so
+  the scan reads the tag itself). The sidecar fallback (`cover`/`folder`/`front`/
+  `album`/`artwork` images in the same directory, or a single image file) is a guess,
+  so it is off by default through `config.json.strict_covers = true`: a track without
+  an embedded picture shows no cover. The settings page's 「封面严格模式」 row toggles
+  it and rescans.
 - Cover palette/theme: a worker thread prepares the current cover from its 480px
   thumbnail (the full image is never decoded on the UI thread). The thumbnail is
   reduced to a 32×32 sample, which buckets pixels by hue (weighted by saturation and mid lightness) and derives an accent, a

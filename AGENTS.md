@@ -330,6 +330,12 @@ The workspace has three crates:
   when a row is indexed, not when it is drawn, so the settings-page toggle
   (`library.covers`) rescans; the ad-hoc `player.play` path also reads it.
   `scan::ScanOptions` carries the flag through `scan_roots`/`read_track`.
+  Embedded art is not only lofty's `Tag::pictures()`: WavPack, Monkey's Audio and
+  some MP3s store it as an APEv2 binary item, which lofty deliberately leaves in the
+  source tag, so `scan/cover.rs::ape_cover` walks the APEv2 footer/items itself and
+  converts the best `Cover Art (...)` value with `Picture::from_ape_bytes`. Without
+  that, a `.wv`/`.ape` album has a real embedded cover that never reaches
+  `cover_path`, and the relaxed policy would replace it with a directory guess.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
   `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); on Windows the same
   files live under `%APPDATA%\v1vid` and caches under `%LOCALAPPDATA%\v1vid`.
