@@ -281,9 +281,9 @@ The workspace has three crates:
   button styles and the absolute-position canvas are separate modules. Its 分组 button
   (wall only) cycles `ui.json.wall_facet` between album and artist. Tiles stay one per
   album in both modes, so `wall_album`, thumbnails and the drill-down keep their keys;
-  the facet only swaps `AlbumGroup::title`/`subtitle` (album vs artist), the corner badge
-  (专辑/歌手) and the order — artist mode keeps one artist's albums adjacent, ordered by
-  that artist's total track count (`library::wall_groups`). The header's
+  the facet only swaps `AlbumGroup::title`/`subtitle` (album vs artist) and the order —
+  artist mode keeps one artist's albums adjacent, ordered by that artist's total track
+  count (`library::wall_groups`). The header's
   搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
   page, including the album detail page (otherwise a plain column): it is a layer, not
   part of the page, and leaving it out flips `search_open` while nothing is drawn.

@@ -10,9 +10,9 @@ use v1vid_core::model::Track;
 /// Which field the wall groups and emphasises.
 ///
 /// Tiles stay one-per-album in every mode. The facet only changes the tile's
-/// big label, its badge and the order (an artist's albums sit next to each
-/// other); it never merges albums or changes what a tile opens, so the drill
-/// down, the thumbnails and the album keys stay album-based.
+/// two labels and the order (an artist's albums sit next to each other); it
+/// never merges albums or changes what a tile opens, so the drill down, the
+/// thumbnails and the album keys stay album-based.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum WallFacet {
     #[default]
@@ -41,14 +41,6 @@ impl WallFacet {
         match self {
             WallFacet::Album => "专辑",
             WallFacet::Artist => "艺术家",
-        }
-    }
-
-    /// Role shown on the tile's corner badge.
-    pub(crate) fn badge(self) -> &'static str {
-        match self {
-            WallFacet::Album => "专辑",
-            WallFacet::Artist => "歌手",
         }
     }
 
@@ -257,7 +249,6 @@ mod tests {
 
         assert_eq!(groups[0].title(WallFacet::Artist), "Artist");
         assert_eq!(groups[0].subtitle(WallFacet::Artist), "Album");
-        assert_eq!(WallFacet::Artist.badge(), "歌手");
     }
 
     #[test]

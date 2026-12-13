@@ -69,7 +69,7 @@ impl App {
 
                     let is_playing = playing.as_deref() == Some(group.key.as_str());
                     let thumb = self.wall_thumbs.get(&group.key).and_then(|t| t.clone());
-                    let tile = self.tile(group, placement, thumb, is_playing, accent, muted);
+                    let tile = self.tile(group, placement, thumb, is_playing, accent);
 
                     tiles.push(Placed {
                         element: tile,
@@ -218,7 +218,6 @@ impl App {
         thumb: Option<image::Handle>,
         is_playing: bool,
         accent: Color,
-        muted: Color,
     ) -> Element<'_, Message> {
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
@@ -296,38 +295,7 @@ impl App {
         .height(Length::Fixed(size.height))
         .align_y(Alignment::End);
 
-        let badge = container(
-            text(format!(
-                "{} {}",
-                self.wall_facet.badge(),
-                group.indices.len()
-            ))
-            .font(typography::ui_font())
-            .size(self.px(typography::LABEL))
-            .color(Color::WHITE),
-        )
-        .padding([2, 7])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(if is_playing {
-                accent
-            } else {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.55)
-            })),
-            border: Border {
-                radius: 10.0.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        });
-
-        let badge_layer = container(badge)
-            .padding(8)
-            .width(Length::Fixed(size.width))
-            .height(Length::Fixed(size.height));
-
-        let _ = muted;
-
-        iced::widget::mouse_area(stack![backdrop, scrim, caption, badge_layer])
+        iced::widget::mouse_area(stack![backdrop, scrim, caption])
             .on_press(Message::OpenAlbum(group.key.clone()))
             .on_double_click(Message::PlayAlbum(group.key.clone(), 0))
             .interaction(iced::mouse::Interaction::Pointer)

@@ -363,9 +363,8 @@ State and config:
 - `曲库` is a cover wall: albums are grouped by album tag, ordered largest first, and
   packed by weighted recursive bisection (weight = √track count, capped). The top bar's
   `分组` switch (wall only) flips the emphasis between album and artist; tiles stay one
-  per album, so only the label (album/artist), the small second line and the corner badge
-  (专辑/歌手) change, and artist mode keeps one artist's albums adjacent instead of
-  merging them. Tiles are
+  per album, so only the two labels (album/artist swapped) and the order change, and
+  artist mode keeps one artist's albums adjacent instead of merging them. Tiles are
   edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
   horizontally always and vertically when it is taller than the pane. Drag or wheel pans
   it; a click (movement under 6px) opens the album page, which lists tracks with a play
