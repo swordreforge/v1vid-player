@@ -272,6 +272,7 @@ pub enum Message {
     AlbumScroll,
     PlayAlbum(String, usize),
     WallHover(f32, f32, f32, f32),
+    WallLeave,
     WallPress,
     WallRelease,
     WallWheel(f32, f32),

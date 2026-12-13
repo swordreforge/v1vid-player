@@ -13,6 +13,10 @@ use crate::wall;
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
+/// How much a tile that the pointer is not on is darkened. Flat scrim, no
+/// blur: this is the first (always-on) step of the hover treatment; the
+/// optional per-cover colour wash is a later step.
+const WALL_DIM_ALPHA: f32 = 0.36;
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -32,6 +36,15 @@ impl App {
             .map(|group| (group.key.as_str(), group.indices.len()))
             .collect();
         let (placements, total) = wall::pack(&counts, width);
+
+        // The tile under the pointer stays lit and the rest dims. A drag, a
+        // floating bar or the search panel takes the pointer away from the
+        // wall, so there is no focus then and the mosaic stays neutral.
+        let focus = if self.wall_dragging || self.bar_hover.is_some() || self.search_open {
+            None
+        } else {
+            self.wall_hover.and_then(|[x, y]| self.wall_tile_at(x, y))
+        };
 
         // Each axis repeats with a period, so panning never reaches an edge.
         // Vertical wrapping only makes sense once the library is taller than
@@ -69,7 +82,8 @@ impl App {
 
                     let is_playing = playing.as_deref() == Some(group.key.as_str());
                     let thumb = self.wall_thumbs.get(&group.key).and_then(|t| t.clone());
-                    let tile = self.tile(group, placement, thumb, is_playing, accent);
+                    let dimmed = focus.as_deref().is_some_and(|focused| focused != group.key);
+                    let tile = self.tile(group, placement, thumb, is_playing, accent, dimmed);
 
                     tiles.push(Placed {
                         element: tile,
@@ -118,6 +132,7 @@ impl App {
             .on_press(Message::WallPress)
             .on_release(Message::WallRelease)
             .on_move(move |point| Message::WallHover(point.x, point.y, width, height))
+            .on_exit(Message::WallLeave)
             .on_scroll(|delta| {
                 let (x, y) = match delta {
                     iced::mouse::ScrollDelta::Lines { x, y } => (x * 40.0, y * 40.0),
@@ -218,6 +233,7 @@ impl App {
         thumb: Option<image::Handle>,
         is_playing: bool,
         accent: Color,
+        dimmed: bool,
     ) -> Element<'_, Message> {
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
@@ -295,7 +311,26 @@ impl App {
         .height(Length::Fixed(size.height))
         .align_y(Alignment::End);
 
-        iced::widget::mouse_area(stack![backdrop, scrim, caption])
+        let mut layers: Vec<Element<'_, Message>> = vec![backdrop, scrim.into(), caption.into()];
+        if dimmed {
+            layers.push(
+                container("")
+                    .width(Length::Fixed(size.width))
+                    .height(Length::Fixed(size.height))
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.0,
+                            0.0,
+                            0.0,
+                            WALL_DIM_ALPHA,
+                        ))),
+                        ..container::Style::default()
+                    })
+                    .into(),
+            );
+        }
+
+        iced::widget::mouse_area(stack(layers))
             .on_press(Message::OpenAlbum(group.key.clone()))
             .on_double_click(Message::PlayAlbum(group.key.clone(), 0))
             .interaction(iced::mouse::Interaction::Pointer)

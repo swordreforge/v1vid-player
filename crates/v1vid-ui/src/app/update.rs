@@ -173,6 +173,13 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::AlbumScroll => return state.album_scroll_task(),
         Message::CycleWallFacet => return state.cycle_wall_facet(),
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
+        Message::WallLeave => {
+            // The pointer left the wall (or a floating bar took it); drop the
+            // focus so the last tile does not stay lit.
+            if !state.wall_dragging {
+                state.wall_hover = None;
+            }
+        }
         Message::WallPress => {
             state.wall_dragging = true;
             state.wall_moved = 0.0;
