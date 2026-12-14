@@ -83,7 +83,13 @@ The workspace has three crates:
   only volume control (`ctl hwvolume`); the release handshake between the PCM and DSD
   streams is `Shared::native_active`, and the PCM node is matched by
   `application.process.id`, not by node name, because the node outlives the disconnect.
-  The native path is gated by `Config.dsd_max` (64/128/256/512/1024, default 256): `auto`
+  `PlayerState.output_device` names the sink behind the hardware-volume label, and
+  `Player::hardware_for_output` only reuses a cached mixer while its ALSA card matches
+  `output_card`; `reconnect_output` clears and re-resolves it, and the hotplug monitor
+  refreshes it on a default change. A watched analog sink disappearing while
+  `native_active` is set (or while another sink on the same ALSA card exists) is the
+  native DSD profile switch, not a loss (`is_card_profile_switch`). The native path is
+  gated by `Config.dsd_max` (64/128/256/512/1024, default 256): `auto`
   and `native` share the ceiling and an over-limit file never touches the card, because a
   device's advertised DSD range is a claim, not a capability (the LECITEL here advertises
   DSD512 and plays noise). `PlayerState.native_dsd` means "actually streaming"

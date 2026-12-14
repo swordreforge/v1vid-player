@@ -33,6 +33,12 @@ impl HardwareVolume {
         crate::sink::default_sink_alsa_card().and_then(Self::open)
     }
 
+    /// ALSA card this mixer belongs to, so the player can notice when the
+    /// output moved to another card.
+    pub fn card(&self) -> u32 {
+        self.card
+    }
+
     pub fn read(&self) -> Option<f32> {
         let mixer = Mixer::new(&format!("hw:{}", self.card), false).ok()?;
         let selem = mixer.find_selem(&SelemId::new(&self.control, 0))?;

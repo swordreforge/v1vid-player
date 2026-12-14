@@ -402,13 +402,9 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleDrawer)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
-        text(if state.player.dsp_bypassed() {
-            "硬件音量"
-        } else {
-            "PCM 音量"
-        })
-        .font(typography::ui_font())
-        .size(state.px(typography::BODY)),
+        text(volume_label(state))
+            .font(typography::ui_font())
+            .size(state.px(typography::BODY)),
         slider(0.0..=1.0, state.player.volume, Message::Volume)
             .on_release(Message::VolumeCommit)
             .step(0.01_f32)
@@ -783,6 +779,30 @@ fn status_tail<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
         .size(state.px(typography::LABEL))
         .color(color)
         .into()
+}
+
+/// Label of the volume control. Hardware mode names the sink, because the
+/// slider then writes that device's mixer; without the name a leftover mixer
+/// from the previous output looks like a dead control.
+fn volume_label(state: &App) -> String {
+    if !state.player.dsp_bypassed() {
+        return "PCM 音量".to_string();
+    }
+
+    // The controls row has no spare width at the 1100 default: adding the
+    // device there pushes the slider itself off-screen. Name it only when the
+    // window is wide enough to hold both.
+    if state.window_width < 1200.0 {
+        return "硬件音量".to_string();
+    }
+
+    match state.player.output_device.as_deref() {
+        Some(device) if !device.is_empty() => format!(
+            "硬件音量 · {}",
+            shorten(device, 120.0, state.px(typography::LABEL))
+        ),
+        _ => "硬件音量".to_string(),
+    }
 }
 
 fn notice_color(level: NoticeLevel, muted: Color) -> Color {

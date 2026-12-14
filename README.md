@@ -319,7 +319,13 @@ State and config:
   `auto`. Because software volume is bypassed in native mode, the toolbar slider is
   labelled 硬件音量 and drives the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also
   works) and is restored from `config.json` when the mixer is opened again; position 0
-  turns the mixer switch off, so it is a real mute rather than just −63.5 dB.
+  turns the mixer switch off, so it is a real mute rather than just −63.5 dB. That mixer
+  belongs to the sink the PCM stream is actually on, not to an arbitrary default: picking
+  another output, a default change or the end of a native DSD switch re-resolves the card,
+  so the slider cannot keep writing the previous device. In a wide enough window the label
+  names the sink (`硬件音量 · LETECIEL …`). The analog sink disappearing during the native
+  profile switch is the same card changing profile, not an unplug, so it no longer pauses
+  playback with “输出设备已断开”.
 - Symphonia/Opus decode → stereo f32 → polyphase resampler (only when the output rate
   differs) → f32 ring →
   PipeWire F32LE stream (`node.name=v1vid`, `Stream/Output/Audio`).

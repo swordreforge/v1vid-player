@@ -7,6 +7,7 @@
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -266,11 +267,25 @@ pub fn is_virtual_name(node_name: &str) -> bool {
     name.contains("auto_null") || name.contains("dummy") || name.contains("null_sink")
 }
 
-/// ALSA card index behind the default sink, when it is an ALSA device.
+/// The system default sink together with the ALSA card behind it.
 ///
 /// Bit-perfect playback hands the volume to the DAC's mixer, and the mixer is
-/// addressed by card index.
-pub fn default_sink_alsa_card() -> Option<u32> {
+/// addressed by card index; the description is what the bar names, so the
+/// user can see which device the slider belongs to.
+#[derive(Debug, Clone)]
+pub struct DefaultOutput {
+    pub name: String,
+    pub description: Option<String>,
+    pub card: Option<u32>,
+}
+
+/// Resolves the default sink, its description and its ALSA card in one pass.
+///
+/// The player calls this when the output changes (device selection, a default
+/// change reported by the hotplug monitor, the end of a native DSD switch),
+/// not on every volume step: `pw-dump` is a subprocess.
+#[cfg(not(windows))]
+pub fn default_output() -> Option<DefaultOutput> {
     let default = default_sink_name()?;
     let output = Command::new("pw-dump").output().ok()?;
     let dump: Value = serde_json::from_slice(&output.stdout).ok()?;
@@ -281,15 +296,43 @@ pub fn default_sink_alsa_card() -> Option<u32> {
             && object["info"]["props"]["media.class"].as_str() == Some("Audio/Sink")
             && object["info"]["props"]["node.name"].as_str() == Some(default.as_str())
     })?;
+    let props = &node["info"]["props"];
 
-    let device_id = node["info"]["props"]["device.id"].as_u64()?;
-    let device = objects.iter().find(|object| {
-        object["type"] == "PipeWire:Interface:Device" && object["id"].as_u64() == Some(device_id)
-    })?;
+    let description = prop_str(props, "node.description")
+        .or_else(|| prop_str(props, "node.nick"))
+        .map(str::to_string);
 
-    device["info"]["props"]["alsa.card"]
+    let card = node["info"]["props"]["device.id"]
         .as_u64()
-        .map(|card| card as u32)
+        .and_then(|device_id| {
+            objects.iter().find(|object| {
+                object["type"] == "PipeWire:Interface:Device"
+                    && object["id"].as_u64() == Some(device_id)
+            })
+        })
+        .and_then(|device| device["info"]["props"]["alsa.card"].as_u64())
+        .map(|card| card as u32);
+
+    Some(DefaultOutput {
+        name: default,
+        description,
+        card,
+    })
+}
+
+/// The Windows backend follows the default render endpoint through COM; there
+/// is no PipeWire sink to resolve.
+#[cfg(windows)]
+pub fn default_output() -> Option<DefaultOutput> {
+    None
+}
+
+/// ALSA card index behind the default sink, when it is an ALSA device.
+///
+/// Bit-perfect playback hands the volume to the DAC's mixer, and the mixer is
+/// addressed by card index.
+pub fn default_sink_alsa_card() -> Option<u32> {
+    default_output()?.card
 }
 
 /// Forces the PipeWire graph (and therefore the DAC) to run at `rate`, or lets

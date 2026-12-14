@@ -404,6 +404,10 @@ pub struct PlayerState {
     pub bitperfect: bool,
     #[serde(default)]
     pub hardware_volume: Option<f32>,
+    /// Description of the sink the player is bound to, so the bar can name
+    /// the device behind the hardware-volume slider.
+    #[serde(default)]
+    pub output_device: Option<String>,
     #[serde(default)]
     pub eq_enabled: bool,
     #[serde(default)]

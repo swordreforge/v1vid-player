@@ -33,6 +33,11 @@ impl HardwareVolume {
         Some(Self { endpoint_id })
     }
 
+    /// Windows follows the default endpoint; there is no card index.
+    pub fn card(&self) -> u32 {
+        0
+    }
+
     pub fn read(&self) -> Option<f32> {
         let endpoint = Endpoint::open(&self.endpoint_id).ok()?;
         let muted = unsafe { endpoint.volume.GetMute() }.ok()?.as_bool();

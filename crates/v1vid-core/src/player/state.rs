@@ -65,6 +65,12 @@ pub(super) struct Shared {
     pub(super) format_ack: Arc<AtomicU64>,
     /// This process forced `clock.force-rate` and must undo it.
     pub(super) clock_forced: Arc<AtomicBool>,
+    /// ALSA card of the sink the PCM stream is linked to (0 = unknown).
+    pub(super) output_card: Arc<AtomicU32>,
+    /// Description of that sink, for the hardware-volume label.
+    pub(super) output_device: Arc<Mutex<Option<String>>>,
+    /// Bumped when the output must reconnect without a rate change.
+    pub(super) output_epoch: Arc<AtomicU64>,
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -532,6 +538,18 @@ impl Shared {
             format_epoch: Arc::new(AtomicU64::new(0)),
             format_ack: Arc::new(AtomicU64::new(0)),
             clock_forced: Arc::new(AtomicBool::new(false)),
+            output_card: Arc::new(AtomicU32::new(0)),
+            output_device: Arc::new(Mutex::new(None)),
+            output_epoch: Arc::new(AtomicU64::new(0)),
         }
+    }
+}
+
+impl Shared {
+    /// Re-reads the sink the stream should be on; called when the output
+    /// changes (selection, default change, end of native DSD).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) fn refresh_output(&self) {
+        super::refresh_output_info(&self.output_card, &self.output_device);
     }
 }

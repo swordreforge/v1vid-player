@@ -112,6 +112,26 @@ struct SinkNode {
     description: Option<String>,
 }
 
+/// Whether a watched sink disappearing is the native DSD card switch.
+///
+/// The switch puts the card on the `pro-audio` profile: the analog sink is
+/// removed and a pro-output sink on the same ALSA card takes its place. That
+/// is not an unplug, and reporting it pauses playback and shows a disconnect
+/// on every native DSD track. `native` covers the normal case; the same-card
+/// check covers the moment before `native_active` is published.
+fn is_card_profile_switch(
+    native: bool,
+    card_name: Option<&str>,
+    sinks: &HashMap<u32, SinkNode>,
+) -> bool {
+    native
+        || card_name.is_some_and(|card| {
+            sinks
+                .values()
+                .any(|other| other.card_name.as_deref() == Some(card))
+        })
+}
+
 pub(crate) fn spawn(
     shared: Shared,
     output_epoch: Arc<AtomicU64>,
@@ -206,15 +226,34 @@ fn run(
                 return;
             };
 
-            let watched = removed_watch.lock().ok().and_then(|mut watch| {
-                let watched = watch.watched.clone();
-                if watched.as_deref() == Some(node.name.as_str()) {
-                    watch.notice_active = true;
-                }
-                watched
-            });
+            let watched = removed_watch
+                .lock()
+                .ok()
+                .and_then(|watch| watch.watched.clone());
 
             if watched.as_deref() == Some(node.name.as_str()) {
+                // Native DSD switches the card to the pro-audio profile: the
+                // analog sink disappears and the pro-output sink takes over.
+                // That is the same card, not an unplug, and treating it as a
+                // loss pauses playback and shows a disconnect on every DSD
+                // track.
+                let native = removed_shared.native_active.load(Ordering::Relaxed);
+                let profile_switch = is_card_profile_switch(
+                    native,
+                    node.card_name.as_deref(),
+                    &removed_sinks.borrow(),
+                );
+                if profile_switch {
+                    tracing::debug!(
+                        "watched output removed during a card profile switch: {}",
+                        node.name
+                    );
+                    return;
+                }
+
+                if let Ok(mut watch) = removed_watch.lock() {
+                    watch.notice_active = true;
+                }
                 tracing::info!("watched output removed: {}", node.name);
                 removed_shared.output_lost(format!("输出设备已断开：{}", node.name));
             }
@@ -257,6 +296,12 @@ fn run(
         if default_changed {
             tracing::debug!("default output: {default:?}");
             watch.seen_default = default.clone();
+        }
+        let native = timer_shared.native_active.load(Ordering::Relaxed);
+        if default_changed {
+            // Keep the hardware-volume card and its label in step with the
+            // sink the stream will follow after the epoch bump below.
+            timer_shared.refresh_output();
         }
 
         // Effective sink: the claimed preferred sink, otherwise the default.
@@ -309,6 +354,7 @@ fn run(
                                 tracing::info!("preferred output claimed: {}", node.name);
                                 watch.last_claim_failure = None;
                                 timer_epoch.fetch_add(1, Ordering::Relaxed);
+                                timer_shared.refresh_output();
                                 claimed = true;
                                 step = ClaimStep::Settled;
                             }
@@ -369,14 +415,14 @@ fn run(
                     if default_changed && !claimed {
                         timer_epoch.fetch_add(1, Ordering::Relaxed);
                     }
-                } else if !watch.notice_active {
+                } else if !watch.notice_active && !native {
                     tracing::warn!("output unavailable: {name}");
                     timer_shared.output_lost(format!("输出设备已断开：{name}"));
                     watch.notice_active = true;
                 }
             }
             None => {
-                if !watch.notice_active {
+                if !watch.notice_active && !native {
                     tracing::warn!("no output sink");
                     timer_shared.output_lost("输出设备已断开");
                     watch.notice_active = true;
@@ -398,6 +444,24 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pro_sink_on_the_same_card_is_not_an_unplug() {
+        let mut sinks = HashMap::new();
+        sinks.insert(
+            1,
+            SinkNode {
+                name: "pro-output".into(),
+                card_name: Some("LETECIEL".into()),
+                description: None,
+            },
+        );
+
+        assert!(is_card_profile_switch(false, Some("LETECIEL"), &sinks));
+        assert!(is_card_profile_switch(true, Some("OTHER"), &HashMap::new()));
+        assert!(!is_card_profile_switch(false, Some("OTHER"), &sinks));
+        assert!(!is_card_profile_switch(false, None, &sinks));
+    }
 
     #[test]
     fn reads_the_default_sink_from_metadata() {

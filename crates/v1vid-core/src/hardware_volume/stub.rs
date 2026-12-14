@@ -14,6 +14,10 @@ impl HardwareVolume {
         None
     }
 
+    pub fn card(&self) -> u32 {
+        0
+    }
+
     pub fn read(&self) -> Option<f32> {
         None
     }
