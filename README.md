@@ -447,8 +447,11 @@ State and config:
     cover. Selecting a theme does not change scene shaders or the wallpaper
     layer. See `docs/ui-theme.md`;
   - watermark (`watermark`): a text or image mark on the window background,
-    with opacity, size, angle, spacing, single/repeat, anchor and an optional
-    colour; image width is a fraction of the window. It is drawn on `播放` and
+    with opacity, size, angle, spacing, single/repeat, grouping, anchor and an
+    optional colour; image width is a fraction of the window. Grouping is
+    opt-in: with it on, `;` separates text or image alternatives (quote an item
+    to keep a semicolon, full-width `；` and Windows backslashes stay literal);
+    with it off the value is used exactly as typed. It is drawn on `播放` and
     the form pages (also in wallpaper mode), but not on the wall, the stage or
     the `壁纸` tab; the wallpaper input region is untouched;
   - display mode (`window_mode`): `窗口` is a normal toplevel (default); on

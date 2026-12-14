@@ -33,6 +33,8 @@ pub enum WatermarkMessage {
     PositionY(f32),
     Scale(f32),
     Repeat(bool),
+    /// Treat the text/image value as a `;`-separated list.
+    Group(bool),
     Commit,
 }
 

@@ -72,7 +72,8 @@ impl iced_test::program::Program for WallProgram {
         if self.watermark {
             app.watermark = crate::watermark::WatermarkConfig {
                 enabled: true,
-                text: "v1vid".to_string(),
+                text: "v1vid; local; since 2024".to_string(),
+                group: true,
                 size: 64.0,
                 opacity: 0.16,
                 ..Default::default()

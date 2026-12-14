@@ -404,7 +404,10 @@ The workspace has three crates:
   region is never involved. Frames are painted with
   `canvas::Image`/`fill_text`, so the watermark text is vectorised (no new dependency);
   sliders edit a draft and commit on release, and `watermark_cache.clear()` rebuilds the
-  geometry. See @docs/ui-theme.md.
+  geometry. `group` is opt-in: off keeps the value literal, on splits text or image
+  alternatives on ASCII `;` (quotes keep a semicolon, full-width `；` and Windows
+  backslashes stay literal), and tiles pick `(row*7+col*11)%n` so the same grid always
+  shows the same alternation. See @docs/ui-theme.md.
 - **Covers**: `config.json.strict_covers` (default true) keeps a track with no
   embedded picture at `cover_path = None` instead of borrowing
   `cover`/`folder`/`front`/`album`/`artwork` from its directory. The policy is read

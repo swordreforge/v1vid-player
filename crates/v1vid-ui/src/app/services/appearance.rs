@@ -76,6 +76,10 @@ impl App {
                 self.watermark_draft.repeat = repeat;
                 self.commit_watermark();
             }
+            WatermarkMessage::Group(group) => {
+                self.watermark_draft.group = group;
+                self.commit_watermark();
+            }
             WatermarkMessage::Text(text) => self.watermark_draft.text = text,
             WatermarkMessage::Font(font) => {
                 self.watermark_draft.font = Some(font)
@@ -119,17 +123,14 @@ impl App {
             config.color = None;
         }
 
-        let (image, image_notice) = match watermark::load_image(&config) {
-            Ok(image) => (image, None),
-            Err(error) => (None, Some(error)),
-        };
+        let (images, image_notice) = watermark::load_images(&config);
         let notice = notice.take().or(image_notice);
 
         if config.font != self.watermark.font {
             self.watermark_font = typography::font(config.font.as_deref());
         }
 
-        self.watermark_image = image;
+        self.watermark_images = images;
         self.watermark_notice = notice;
         self.watermark = config.clone();
         self.watermark_draft = config.clone();

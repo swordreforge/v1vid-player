@@ -2,10 +2,10 @@
 //! background.
 //!
 //! The mark is a `canvas` layer inside the page, above the window material and
-//! below the page content. It is deliberately not part of the scene shader and
-//! not part of the wallpaper surface: wallpaper mode keeps its transparent
-//! surface and its input region, so a watermark there would either cover the
-//! wallpaper or need its own hit-testing.
+//! below the page content. It is deliberately not part of the scene shader.
+//! Wallpaper mode's ordinary pages paint the UI background and keep the mark;
+//! the `壁纸` tab is the exception, because that page exists to show the desktop
+//! through a clear surface and keeps its input region.
 //!
 //! Geometry is cached in `App::watermark_cache`; the settings page clears it
 //! when a value is committed, not on every slider step.
@@ -44,7 +44,8 @@ impl WatermarkKind {
 pub(crate) struct WatermarkConfig {
     pub(crate) enabled: bool,
     pub(crate) kind: WatermarkKind,
-    /// Text of a text mark.
+    /// Text of a text mark. With [`group`](Self::group), `;` separates
+    /// alternatives.
     pub(crate) text: String,
     /// Family name; `None` follows the window font.
     pub(crate) font: Option<String>,
@@ -58,9 +59,13 @@ pub(crate) struct WatermarkConfig {
     pub(crate) spacing: [f32; 2],
     /// Whole-window tiling. Off draws one mark at `position`.
     pub(crate) repeat: bool,
+    /// Treat `text`/`image` as a `;`-separated list. Off keeps the value
+    /// literal, so a semicolon in normal text or a path is never re-read.
+    pub(crate) group: bool,
     /// Anchor in window fractions (0..1). With `repeat` it is the phase.
     pub(crate) position: [f32; 2],
-    /// Image path, absolute or relative to the process directory.
+    /// Image path(s), absolute or relative to the data directory. With
+    /// [`group`](Self::group), `;` separates alternatives.
     pub(crate) image: Option<String>,
     /// Image width as a fraction of the window width.
     pub(crate) image_scale: f32,
@@ -80,6 +85,7 @@ impl Default for WatermarkConfig {
             angle: -24.0,
             spacing: [320.0, 240.0],
             repeat: true,
+            group: false,
             position: [0.5, 0.5],
             image: None,
             image_scale: 0.22,
@@ -114,8 +120,10 @@ impl WatermarkConfig {
         }
 
         match self.kind {
-            WatermarkKind::Text => !self.text.trim().is_empty(),
-            WatermarkKind::Image => self.image.as_deref().is_some_and(|path| !path.is_empty()),
+            WatermarkKind::Text => !split_group(&self.text, self.group).is_empty(),
+            WatermarkKind::Image => {
+                !split_group(self.image.as_deref().unwrap_or_default(), self.group).is_empty()
+            }
         }
     }
 }
@@ -126,40 +134,131 @@ pub(crate) struct WatermarkImage {
     pub(crate) size: Size,
 }
 
-/// Resolves the configured image once per commit, not per frame. Reading the
-/// header is enough: the painter needs the aspect ratio, and the renderer loads
-/// the pixels through the handle.
-pub(crate) fn load_image(config: &WatermarkConfig) -> Result<Option<WatermarkImage>, String> {
-    if config.kind != WatermarkKind::Image {
-        return Ok(None);
+/// Maximum number of alternatives read from one grouped value.
+pub(crate) const MAX_GROUP_ITEMS: usize = 64;
+/// Images are heavier than text: cap the list so a stray path list cannot
+/// decode dozens of files at once.
+pub(crate) const MAX_GROUP_IMAGES: usize = 16;
+
+/// Splits a grouped value on ASCII `;`, honouring double quotes.
+///
+/// Grouping is opt-in. With `group == false` the whole value is one item, so
+/// existing text and paths containing `;` are untouched. With grouping on:
+///
+/// * an item wrapped entirely in `"..."` keeps its semicolons and loses the
+///   outer quotes (`""` inside becomes a literal `"`);
+/// * only ASCII `;` splits; the full-width `；` used in Chinese prose is an
+///   ordinary character;
+/// * there is no backslash escape, so Windows paths and UNC prefixes keep
+///   every `\`;
+/// * empty items are dropped and the list is capped at [`MAX_GROUP_ITEMS`].
+pub(crate) fn split_group(raw: &str, group: bool) -> Vec<String> {
+    if !group {
+        let item = raw.trim();
+        return if item.is_empty() {
+            Vec::new()
+        } else {
+            vec![item.to_string()]
+        };
     }
 
-    let Some(path) = config
-        .image
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        return Ok(None);
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(character) = chars.next() {
+        match character {
+            '"' => {
+                current.push('"');
+                if quoted && chars.peek() == Some(&'"') {
+                    current.push(chars.next().expect("peeked quote"));
+                } else {
+                    quoted = !quoted;
+                }
+            }
+            ';' if !quoted => {
+                push_group_item(&mut items, &current);
+                current.clear();
+            }
+            _ => current.push(character),
+        }
+    }
+    push_group_item(&mut items, &current);
+    items.truncate(MAX_GROUP_ITEMS);
+    items
+}
+
+fn push_group_item(items: &mut Vec<String>, raw: &str) {
+    let item = unquote_group_item(raw);
+    if !item.is_empty() {
+        items.push(item);
+    }
+}
+
+fn unquote_group_item(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        return trimmed[1..trimmed.len() - 1].replace("\"\"", "\"");
+    }
+
+    trimmed.to_string()
+}
+
+/// Resolves the configured image list once per commit, not per frame.
+///
+/// A bad item does not discard the good ones: the notice lists the failures
+/// and the painter keeps drawing the images that loaded.
+pub(crate) fn load_images(config: &WatermarkConfig) -> (Vec<WatermarkImage>, Option<String>) {
+    if !config.enabled || config.kind != WatermarkKind::Image {
+        return (Vec::new(), None);
+    }
+
+    let items = split_group(config.image.as_deref().unwrap_or_default(), config.group);
+    if items.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    let mut images = Vec::new();
+    let mut errors = Vec::new();
+    for item in items.iter().take(MAX_GROUP_IMAGES) {
+        match load_one_image(item) {
+            Ok(image) => images.push(image),
+            Err(error) => errors.push(format!("{item}: {error}")),
+        }
+    }
+
+    let notice = (!errors.is_empty()).then(|| format!("图像 {}", errors.join("；")));
+    (images, notice)
+}
+
+fn load_one_image(path: &str) -> Result<WatermarkImage, String> {
+    // A relative path is relative to the data directory, not to whatever
+    // working directory the supervisor happened to give the UI process.
+    let path = std::path::Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        v1vid_core::paths::data_dir().join(path)
     };
 
     let (width, height) =
-        image::image_dimensions(path).map_err(|error| format!("读取水印图像失败：{error}"))?;
+        image::image_dimensions(&path).map_err(|error| format!("读取失败：{error}"))?;
     if width == 0 || height == 0 {
-        return Err("水印图像的尺寸为 0".to_string());
+        return Err("尺寸为 0".to_string());
     }
 
-    Ok(Some(WatermarkImage {
+    Ok(WatermarkImage {
         handle: Handle::from_path(path),
         size: Size::new(width as f32, height as f32),
-    }))
+    })
 }
 
 pub(crate) struct WatermarkProgram<'a> {
     pub(crate) config: &'a WatermarkConfig,
     pub(crate) color: Color,
     pub(crate) font: Font,
-    pub(crate) image: Option<&'a WatermarkImage>,
+    pub(crate) images: &'a [WatermarkImage],
     pub(crate) cache: &'a canvas::Cache,
 }
 
@@ -188,8 +287,8 @@ impl canvas::Program<crate::app::Message> for WatermarkProgram<'_> {
 
 impl WatermarkProgram<'_> {
     fn paint_text(&self, frame: &mut canvas::Frame, bounds: Size, config: &WatermarkConfig) {
-        let content = config.text.trim();
-        if content.is_empty() {
+        let items = split_group(&config.text, config.group);
+        if items.is_empty() {
             return;
         }
 
@@ -197,7 +296,7 @@ impl WatermarkProgram<'_> {
             a: config.opacity,
             ..self.color
         };
-        let points = tile_points(config, bounds, true);
+        let tiles = tile_points(config, bounds, true);
         let angle = Radians::from(config.angle.to_radians());
         let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
 
@@ -208,10 +307,11 @@ impl WatermarkProgram<'_> {
             frame.rotate(angle);
             frame.translate(Vector::new(-center.x, -center.y));
 
-            for point in points {
+            for tile in tiles {
+                let content = &items[tile.slot % items.len()];
                 frame.fill_text(canvas::Text {
-                    content: content.to_string(),
-                    position: point,
+                    content: content.clone(),
+                    position: tile.point,
                     max_width: f32::INFINITY,
                     color,
                     size: config.size.into(),
@@ -226,22 +326,24 @@ impl WatermarkProgram<'_> {
     }
 
     fn paint_image(&self, frame: &mut canvas::Frame, bounds: Size, config: &WatermarkConfig) {
-        let Some(image) = self.image else {
+        if self.images.is_empty() {
             return;
-        };
-        let width = (bounds.width * config.image_scale).max(8.0);
-        let height = if image.size.width > 0.0 {
-            width * image.size.height / image.size.width
-        } else {
-            width
-        };
-        let points = tile_points(config, bounds, false);
+        }
+
+        let tiles = tile_points(config, bounds, false);
         let rotation = Radians::from(config.angle.to_radians());
 
-        for point in points {
+        for tile in tiles {
+            let image = &self.images[tile.slot % self.images.len()];
+            let width = (bounds.width * config.image_scale).max(8.0);
+            let height = if image.size.width > 0.0 {
+                width * image.size.height / image.size.width
+            } else {
+                width
+            };
             let rect = Rectangle {
-                x: point.x - width / 2.0,
-                y: point.y - height / 2.0,
+                x: tile.point.x - width / 2.0,
+                y: tile.point.y - height / 2.0,
                 width,
                 height,
             };
@@ -255,18 +357,29 @@ impl WatermarkProgram<'_> {
     }
 }
 
+/// One mark copy: where it is centred and which alternative it shows.
+struct Tile {
+    point: Point,
+    /// Grid slot used to pick from a group. Deterministic for a given grid,
+    /// so a repaint does not reshuffle the words.
+    slot: usize,
+}
+
 /// Centres of the mark copies, in canvas-local coordinates.
 ///
 /// A rotated grid only needs tiles inside the circle that encloses the window,
 /// so the loop covers `half-diagonal + one spacing` on each axis. `text`
 /// widens the margin a little for the glyphs themselves. The hard cap is a
 /// guard against a tiny spacing, not a design limit.
-fn tile_points(config: &WatermarkConfig, bounds: Size, text: bool) -> Vec<Point> {
+fn tile_points(config: &WatermarkConfig, bounds: Size, text: bool) -> Vec<Tile> {
     if !config.repeat {
-        return vec![Point::new(
-            bounds.width * config.position[0],
-            bounds.height * config.position[1],
-        )];
+        return vec![Tile {
+            point: Point::new(
+                bounds.width * config.position[0],
+                bounds.height * config.position[1],
+            ),
+            slot: 0,
+        }];
     }
 
     let step_x = config.spacing[0].max(24.0);
@@ -282,7 +395,7 @@ fn tile_points(config: &WatermarkConfig, bounds: Size, text: bool) -> Vec<Point>
     let reach = radius + margin + step_x.max(step_y);
 
     let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-    let mut points = Vec::new();
+    let mut tiles = Vec::new();
 
     let mut y = center.y - reach;
     // Start on the grid that contains the phase, then walk by one spacing.
@@ -291,19 +404,29 @@ fn tile_points(config: &WatermarkConfig, bounds: Size, text: bool) -> Vec<Point>
     x += (phase_x - center.x + reach).rem_euclid(step_x);
 
     let mut row = y;
+    let mut row_index = 0_usize;
     while row <= center.y + reach {
         let mut column = x;
+        let mut column_index = 0_usize;
         while column <= center.x + reach {
-            points.push(Point::new(column, row));
-            if points.len() >= 4096 {
-                return points;
+            // 7 and 11 are coprime with small group sizes, so adjacent tiles
+            // do not repeat the same word/image in a regular vertical or
+            // horizontal stripe.
+            tiles.push(Tile {
+                point: Point::new(column, row),
+                slot: row_index * 7 + column_index * 11,
+            });
+            if tiles.len() >= 4096 {
+                return tiles;
             }
             column += step_x;
+            column_index += 1;
         }
         row += step_y;
+        row_index += 1;
     }
 
-    points
+    tiles
 }
 
 #[cfg(test)]
@@ -317,9 +440,10 @@ mod tests {
             position: [0.25, 0.75],
             ..WatermarkConfig::default()
         };
-        let points = tile_points(&config, Size::new(800.0, 400.0), true);
+        let tiles = tile_points(&config, Size::new(800.0, 400.0), true);
 
-        assert_eq!(points, vec![Point::new(200.0, 300.0)]);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].point, Point::new(200.0, 300.0));
     }
 
     #[test]
@@ -330,9 +454,9 @@ mod tests {
             position: [0.0, 0.0],
             ..WatermarkConfig::default()
         };
-        let points = tile_points(&config, Size::new(800.0, 600.0), true);
+        let tiles = tile_points(&config, Size::new(800.0, 600.0), true);
 
-        assert!(points.len() > 4);
+        assert!(tiles.len() > 4);
 
         // Every point lies on `phase + k * spacing`, which is what keeps the
         // pattern stable while the window is resized.
@@ -340,7 +464,11 @@ mod tests {
             let phase = value.rem_euclid(200.0);
             phase < 1e-3 || phase > 200.0 - 1e-3
         };
-        assert!(points.iter().all(|p| on_grid(p.x) && on_grid(p.y)));
+        assert!(
+            tiles
+                .iter()
+                .all(|t| on_grid(t.point.x) && on_grid(t.point.y))
+        );
 
         let config = WatermarkConfig {
             position: [0.5, 0.5],
@@ -348,7 +476,10 @@ mod tests {
         };
         let shifted = tile_points(&config, Size::new(800.0, 600.0), true);
         assert!(!shifted.is_empty());
-        assert_ne!(points, shifted);
+        assert_ne!(
+            tiles.iter().map(|t| t.point).collect::<Vec<_>>(),
+            shifted.iter().map(|t| t.point).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -358,10 +489,10 @@ mod tests {
             repeat: true,
             ..WatermarkConfig::default()
         };
-        let points = tile_points(&config, Size::new(1920.0, 1080.0), false);
+        let tiles = tile_points(&config, Size::new(1920.0, 1080.0), false);
 
-        assert!(points.len() <= 4096);
-        assert!(!points.is_empty());
+        assert!(tiles.len() <= 4096);
+        assert!(!tiles.is_empty());
     }
 
     #[test]
@@ -395,6 +526,57 @@ mod tests {
         let parsed: WatermarkConfig = serde_json::from_str(&text).expect("parse");
 
         assert_eq!(parsed, config);
+    }
+
+    #[test]
+    fn grouping_is_opt_in_and_splits_only_ascii_semicolons() {
+        assert_eq!(split_group("AC;DC", false), vec!["AC;DC"]);
+        assert_eq!(split_group("AC;DC", true), vec!["AC", "DC"]);
+        assert_eq!(split_group("你好；世界", true), vec!["你好；世界"]);
+        assert_eq!(split_group(" a ; b ; ", true), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn quotes_keep_a_semicolon_and_windows_paths_keep_backslashes() {
+        assert_eq!(split_group(r#""AC;DC"; live"#, true), vec!["AC;DC", "live"]);
+        assert_eq!(
+            split_group(r#"C:\Music\a.png; D:\b.png"#, true),
+            vec![r#"C:\Music\a.png"#, r#"D:\b.png"#]
+        );
+        assert_eq!(split_group(r#""C:\a;b.png""#, true), vec![r#"C:\a;b.png"#]);
+        assert_eq!(split_group(r#""a""""b""#, true), vec![r#"a""b"#]);
+    }
+
+    #[test]
+    fn a_small_group_alternates_across_the_grid() {
+        let config = WatermarkConfig {
+            repeat: true,
+            spacing: [120.0, 120.0],
+            ..WatermarkConfig::default()
+        };
+        let tiles = tile_points(&config, Size::new(800.0, 600.0), true);
+        let slots: Vec<usize> = tiles.iter().map(|tile| tile.slot % 2).collect();
+
+        assert!(slots.contains(&0) && slots.contains(&1));
+        // The assignment is a function of the grid position, not of iteration
+        // order or the clock, so a cache rebuild cannot reshuffle the mark.
+        let again = tile_points(&config, Size::new(800.0, 600.0), true);
+        assert_eq!(
+            tiles
+                .iter()
+                .map(|tile| (tile.point, tile.slot))
+                .collect::<Vec<_>>(),
+            again
+                .iter()
+                .map(|tile| (tile.point, tile.slot))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_group_is_capped() {
+        let raw = "a;".repeat(MAX_GROUP_ITEMS + 20);
+        assert!(split_group(&raw, true).len() <= MAX_GROUP_ITEMS);
     }
 
     #[test]

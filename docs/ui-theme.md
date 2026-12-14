@@ -123,13 +123,14 @@ and the frost, below the page content. It is stored in `ui.json` under
   "watermark": {
     "enabled": true,
     "kind": "text",          // "text" | "image"
-    "text": "v1vid",
+    "text": "v1vid; local; since 2024",
     "font": null,            // null follows the window font
     "size": 48,
     "opacity": 0.08,
     "angle": -24,
     "spacing": [320, 240],
     "repeat": true,
+    "group": false,           // true: ';' separates alternatives
     "position": [0.5, 0.5],
     "image": null,
     "image_scale": 0.22,
@@ -139,14 +140,26 @@ and the frost, below the page content. It is stored in `ui.json` under
 ```
 
 - **Text**: font family (optional), pixel size, opacity, rotation in degrees,
-  spacing, single/repeat, anchor/phase, optional colour.
+  spacing, single/repeat, grouping, anchor/phase, optional colour.
 - **Image**: a path (absolute, or relative to the data directory), width as a
   fraction of the window width (height follows the header's aspect ratio),
-  opacity, rotation, spacing, single/repeat, anchor/phase.
+  opacity, rotation, spacing, single/repeat, grouping, anchor/phase.
 - `repeat` tiles a grid covering the circle that encloses the window, rotated
   as one sheet around the window centre. `position` is the grid phase; in
   single mode it is the anchor. A negative or zero spacing is clamped to 24 px
   and the grid is capped at 4096 copies, so a bad file cannot stall the UI.
+- `group` is opt-in and applies to both modes:
+  - `false` (default) keeps `text`/`image` exactly as typed. A semicolon in a
+    phrase or a path is never re-read, so existing values and normal input are
+    untouched.
+  - `true` splits on ASCII `;`; an item wrapped entirely in `"..."` keeps its
+    semicolons (`""` inside becomes a literal `"`). Full-width `；` is an
+    ordinary character, and there is no backslash escape, so Windows paths and
+    UNC prefixes keep every `\`.
+  - Empty items are dropped; the list is capped at 64 text items or 16 images.
+  - In repeat mode each tile picks an item from `(row * 7 + col * 11) % n`, so
+    adjacent tiles do not repeat in vertical/horizontal stripes and the choice
+    is stable across repaints. Single mode uses the first item.
 - The canvas is cached in `App::watermark_cache` and cleared on commit.
   Sliders edit a draft and commit on release; text and paths commit on Enter.
   A drag therefore does not re-tessellate every intermediate value.

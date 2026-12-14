@@ -878,9 +878,44 @@ impl App {
             .into(),
         );
 
+        rows.push(label_row(
+            "内容",
+            "单值按原样；分组用 ; 分隔，引号包住整项可保留分号",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "单值",
+                    !self.watermark_draft.group,
+                    Message::Watermark(WatermarkMessage::Group(false)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "分组",
+                    self.watermark_draft.group,
+                    Message::Watermark(WatermarkMessage::Group(true)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(note(
+            "分组只在重复模式生效，单个模式取第一项。只有 ASCII ; 会分割；全角 ；、Windows 路径的反斜杠都按原样保留。最多 64 条文字或 16 张图像。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         if self.watermark_draft.kind == WatermarkKind::Text {
             rows.push(
-                text_input("水印文字", &self.watermark_draft.text)
+                text_input("水印文字（分组时用 ; 分隔）", &self.watermark_draft.text)
                     .font(typography::ui_font())
                     .on_input(|text| Message::Watermark(WatermarkMessage::Text(text)))
                     .on_submit(Message::Watermark(WatermarkMessage::Commit))
@@ -924,7 +959,7 @@ impl App {
         } else {
             rows.push(
                 text_input(
-                    "图像路径",
+                    "图像路径（分组时用 ; 分隔）",
                     self.watermark_draft.image.as_deref().unwrap_or(""),
                 )
                 .font(typography::ui_font())

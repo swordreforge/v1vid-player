@@ -25,7 +25,7 @@ impl App {
             return None;
         }
         if self.watermark.kind == crate::watermark::WatermarkKind::Image
-            && self.watermark_image.is_none()
+            && self.watermark_images.is_empty()
         {
             // A configured but unreadable image already has a notice; an empty
             // full-window canvas would only add a layer that draws nothing.
@@ -44,7 +44,7 @@ impl App {
                 config: &self.watermark,
                 color,
                 font: self.watermark_font,
-                image: self.watermark_image.as_ref(),
+                images: &self.watermark_images,
                 cache: &self.watermark_cache,
             })
             .width(Length::Fill)

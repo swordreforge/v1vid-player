@@ -317,13 +317,7 @@ impl Default for App {
         let watermark = prefs::load_watermark();
         let watermark_draft = watermark.clone();
         let watermark_font = typography::font(watermark.font.as_deref());
-        let (watermark_image, watermark_notice) = match watermark::load_image(&watermark) {
-            Ok(image) => (image, None),
-            Err(error) => {
-                eprintln!("v1vid: watermark: {error}");
-                (None, Some(error))
-            }
-        };
+        let (watermark_images, watermark_notice) = watermark::load_images(&watermark);
 
         Self {
             tracks: Vec::new(),
@@ -361,7 +355,7 @@ impl Default for App {
             watermark_draft,
             watermark_cache: canvas::Cache::default(),
             watermark_font,
-            watermark_image,
+            watermark_images,
             watermark_notice,
             view: startup_view(),
             eq_editor: EqEditor::default(),
@@ -523,7 +517,7 @@ pub struct App {
     watermark_cache: canvas::Cache,
     /// Family resolved once per font change; `Font::with_name` leaks the name.
     watermark_font: iced::Font,
-    watermark_image: Option<WatermarkImage>,
+    watermark_images: Vec<WatermarkImage>,
     /// Why the configured image could not be read, shown in the settings page.
     watermark_notice: Option<String>,
     view: View,
