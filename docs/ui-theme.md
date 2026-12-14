@@ -29,10 +29,13 @@ demand.
 | Cover-wall dim and tint alphas | Cover and thumbnail pixels (except the duotone ramp endpoints, which follow the accent) |
 | Watermark text/image layer | Layout, widget geometry, element ordering |
 
-The wallpaper surface is deliberately excluded from the watermark. It already
-has a transparent, mostly click-through surface; a mark there would either
-cover the wallpaper or need its own input region. `View::Wallpaper` keeps its
-existing "only the toolbar strip takes input while disguised" behaviour.
+The **`壁纸` tab** is deliberately excluded from the watermark. That page
+exists to hide the UI and show the desktop wallpaper through a clear surface;
+a mark there would either cover the wallpaper or need its own input region.
+`View::Wallpaper` therefore keeps its existing "only the toolbar strip takes
+input while disguised" behaviour. Other pages rendered in wallpaper mode
+(`播放`, `设置`, ...) still paint the UI background, so they get the mark like
+in window mode.
 
 ## Theme schema (version 1)
 
@@ -150,9 +153,10 @@ and the frost, below the page content. It is stored in `ui.json` under
 - An image is resolved once per commit (`image::image_dimensions` plus
   `Handle::from_path`); a missing file shows a notice in the settings page and
   draws nothing.
-- Pages that draw it: `播放` and the form pages (`设置`, `设备`, `均衡`, `关于`).
-  Not the wall (a mosaic of covers), not `演出` (scene shader), not wallpaper
-  mode. This is a UI background feature, not an overlay on content.
+- Pages that draw it: `播放` and the form pages (`设置`, `设备`, `均衡`, `关于`),
+  in window mode and in wallpaper mode. Not the wall (a mosaic of covers), not
+  `演出` (scene shader), and not the `壁纸` tab (the clear desktop surface).
+  This is a UI background feature, not an overlay on content.
 
 ## Testing
 

@@ -449,8 +449,8 @@ State and config:
   - watermark (`watermark`): a text or image mark on the window background,
     with opacity, size, angle, spacing, single/repeat, anchor and an optional
     colour; image width is a fraction of the window. It is drawn on `播放` and
-    the form pages, not on the wall, the stage or wallpaper mode; the wallpaper
-    input region is untouched;
+    the form pages (also in wallpaper mode), but not on the wall, the stage or
+    the `壁纸` tab; the wallpaper input region is untouched;
   - display mode (`window_mode`): `窗口` is a normal toplevel (default); on
     Linux `壁纸层` renders the same main window into a layer-shell **bottom** surface
     (namespace `v1vid`, `exclusive_zone = -1`, on-demand keyboard focus) that

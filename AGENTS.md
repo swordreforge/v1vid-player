@@ -399,8 +399,9 @@ The workspace has three crates:
   but `App::palette()` prefers the theme, which is what keeps a new track from
   re-tinting a themed window. `watermark.rs` is a cached `canvas` layer (text or image,
   tiled and rotated around the window centre) inserted after the frost on `播放` and the
-  form pages only; the wall, the stage and wallpaper mode keep their own backgrounds,
-  and the wallpaper input region is never involved. Frames are painted with
+  form pages, in window and wallpaper mode alike; the wall and the stage keep their own
+  backgrounds, the `壁纸` tab keeps its clear desktop surface, and the wallpaper input
+  region is never involved. Frames are painted with
   `canvas::Image`/`fill_text`, so the watermark text is vectorised (no new dependency);
   sliders edit a draft and commit on release, and `watermark_cache.clear()` rebuilds the
   geometry. See @docs/ui-theme.md.
