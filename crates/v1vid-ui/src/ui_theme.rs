@@ -418,6 +418,45 @@ mod tests {
     }
 
     #[test]
+    fn the_example_theme_sets_every_field() {
+        // `assets/themes/midnight.json` is the copy-paste starting point the
+        // docs point at. Parsing it here (unknown keys are denied) keeps the
+        // example and the schema from drifting apart.
+        let text = include_str!("../../../assets/themes/midnight.json");
+        let file: ThemeFile = serde_json::from_str(text).expect("example theme parses");
+        let resolved = resolve("midnight", file).expect("example theme resolves");
+
+        assert_eq!(resolved.file, "midnight");
+        assert_eq!(resolved.name, "Midnight");
+        assert_eq!(resolved.source, PaletteSource::Theme);
+
+        let palette = resolved.palette.expect("colours");
+        assert_eq!(
+            palette.background,
+            Color {
+                a: 0.78,
+                ..Color::from_rgb8(0x12, 0x14, 0x1c)
+            }
+        );
+        assert_eq!(palette.surface, Color::from_rgb8(0x1a, 0x1d, 0x27));
+        assert_eq!(palette.text, Color::from_rgb8(0xec, 0xee, 0xf4));
+        assert_eq!(palette.muted, Color::from_rgb8(0x9a, 0xa1, 0xb0));
+        assert_eq!(palette.accent, Color::from_rgb8(0x7c, 0x8c, 0xff));
+
+        assert_eq!(
+            resolved.material,
+            MaterialTokens {
+                panel_window: 0.9,
+                panel_wallpaper: 0.35,
+                frost_cover: 0.45,
+                frost_scrim: 0.6,
+                wall_dim: 0.5,
+                wall_tint: 0.22,
+            }
+        );
+    }
+
+    #[test]
     fn a_theme_without_a_background_keeps_the_built_in_opacity() {
         let resolved = theme(r#"{"version": 1, "palette": {"source": "theme"}}"#).expect("theme");
         let palette = resolved.palette.expect("colours").cover();

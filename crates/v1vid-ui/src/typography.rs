@@ -115,6 +115,19 @@ pub(crate) fn font(family: Option<&str>) -> iced::Font {
     }
 }
 
+/// Font for the watermark: an explicit family wins, otherwise the family the
+/// window text is drawing with.
+///
+/// [`font`] cannot be used for the `None` case: `Font::DEFAULT` is iced's
+/// sans-serif, not the family `ui.json.font_family` selected, so a mark with no
+/// font would silently use a different typeface than the UI.
+pub(crate) fn watermark_font(family: Option<&str>) -> iced::Font {
+    match family.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => font(Some(name)),
+        None => ui_font(),
+    }
+}
+
 /// A family from fontconfig plus the iced font handle used to preview it.
 ///
 /// `Family::Name` needs a `'static` string, so each name is leaked once when the

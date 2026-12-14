@@ -316,7 +316,7 @@ impl Default for App {
 
         let watermark = prefs::load_watermark();
         let watermark_draft = watermark.clone();
-        let watermark_font = typography::font(watermark.font.as_deref());
+        let watermark_font = typography::watermark_font(watermark.font.as_deref());
         let (watermark_images, watermark_notice) = watermark::load_images(&watermark);
 
         Self {

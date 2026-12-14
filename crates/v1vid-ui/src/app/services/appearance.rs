@@ -127,7 +127,7 @@ impl App {
         let notice = notice.take().or(image_notice);
 
         if config.font != self.watermark.font {
-            self.watermark_font = typography::font(config.font.as_deref());
+            self.watermark_font = typography::watermark_font(config.font.as_deref());
         }
 
         self.watermark_images = images;

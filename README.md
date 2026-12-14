@@ -452,9 +452,11 @@ State and config:
   - UI theme (`ui_theme`): a file under `<data>/themes/<name>.json` can own the
     palette (`source`: `theme` / `cover` / `desktop`) and the surface alphas
     (panel, frost, wall scrim). The default has no file and keeps following the
-    cover. Selecting a theme does not change scene shaders, the `壁纸` tab's
-    clear surface, or the wallpaper input region; its bars and panels are
-    themed like other pages. See `docs/ui-theme.md`;
+    cover. `assets/themes/midnight.json` is a complete example that the unit
+    tests parse; copy it into `themes/` and pick it under 设置 → 主题. Every
+    field is listed in `docs/ui-theme.md`. Selecting a theme does not change
+    scene shaders, the `壁纸` tab's clear surface, or the wallpaper input
+    region; its bars and panels are themed like other pages;
   - watermark (`watermark`): a text or image mark on the window background,
     with opacity, size, angle, spacing, single/repeat, grouping, anchor and an
     optional colour; image width is a fraction of the window. Grouping is
@@ -544,7 +546,8 @@ State and config:
   state alphas, per-widget style matrices and per-role typography sizes are not
   in the file yet. The lyric overlay keeps its fixed white palette and follows
   only the font family and text scale. `重新扫描` reloads a theme file; there is
-  no filesystem watcher.
+  no filesystem watcher, and no export/import command — a theme is a file and
+  the watermark is one object in `ui.json` (see `docs/ui-theme.md`).
 - Output routing is global: selecting a sink calls `pactl set-default-sink`, so it
   affects every application, not just v1vid. There is no per-app pinned target yet.
 - Recovery never auto-resumes: the preferred sink is made the default again and

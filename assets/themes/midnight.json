@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Midnight",
+  "palette": {
+    "source": "theme",
+    "background": "#12141c",
+    "surface": "#1a1d27",
+    "text": "#eceef4",
+    "muted": "#9aa1b0",
+    "accent": "#7c8cff",
+    "window_opacity": 0.78
+  },
+  "material": {
+    "panel_window": 0.9,
+    "panel_wallpaper": 0.35,
+    "frost_cover": 0.45,
+    "frost_scrim": 0.6,
+    "wall_dim": 0.5,
+    "wall_tint": 0.22
+  }
+}

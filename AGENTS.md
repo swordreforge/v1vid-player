@@ -398,7 +398,9 @@ The workspace has three crates:
   `material` tunes panel/frost/wall alphas. Unknown keys and a newer `version` are
   refused, leaving the previous theme active; `apply_art` still updates the cover cache
   but `App::palette()` prefers the theme, which is what keeps a new track from
-  re-tinting a themed window. `watermark.rs` is a cached `canvas` layer (text or image,
+  re-tinting a themed window. `assets/themes/midnight.json` is the complete
+  example (every field) and a unit test parses it, so it cannot drift from the
+  schema. `watermark.rs` is a cached `canvas` layer (text or image,
   tiled and rotated around the window centre) inserted after the frost on `播放` and the
   form pages and as the bottom layer of the album detail page, in window and wallpaper
   mode alike; the wall and the stage keep their own backgrounds, the `壁纸` tab keeps its

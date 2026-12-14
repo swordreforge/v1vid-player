@@ -821,7 +821,7 @@ impl App {
         rows.push(scope("水印", accent, self.px(typography::TITLE)));
         rows.push(label_row(
             "显示",
-            "窗口背景上的文字或图像；壁纸层与舞台不绘制",
+            "文字或图像；封面墙、舞台和「壁纸」页不绘制",
             self.px(typography::BODY),
             self.px(typography::CAPTION),
             muted,
@@ -1091,7 +1091,7 @@ impl App {
             muted,
         ));
         rows.push(note(
-            "滑条松开后应用；重复模式下位置是网格相位。水印只画在普通窗口的背景上，壁纸模式保持透明穿透，舞台继续由 shader 绘制。",
+            "滑条松开后应用；重复模式下位置是网格相位。绘制在播放、专辑详情和表单页；封面墙、舞台与「壁纸」页不绘制。",
             self.px(typography::CAPTION),
             muted,
         ));
