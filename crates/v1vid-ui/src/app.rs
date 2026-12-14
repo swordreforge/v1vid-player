@@ -7,7 +7,7 @@ use iced::{Animation, Task, Theme};
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{PlayerState, Track};
+use v1vid_core::model::{NoticeLevel, PlayerState, Track};
 
 use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
@@ -307,6 +307,7 @@ impl Default for App {
             lyrics: None,
             lyrics_for: None,
             status: String::new(),
+            status_level: NoticeLevel::Info,
             query: String::new(),
             loaded: false,
             seeking: false,
@@ -438,6 +439,9 @@ pub struct App {
     lyrics: Option<LyricDoc>,
     lyrics_for: Option<String>,
     status: String,
+    /// Severity of `status`. The top bar shows the line only for `Warn` and
+    /// `Error`, so routine confirmations do not push the counts out.
+    status_level: NoticeLevel,
     query: String,
     loaded: bool,
     seeking: bool,

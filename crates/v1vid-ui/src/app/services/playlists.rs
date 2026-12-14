@@ -1,6 +1,7 @@
 //! Queue and playlist actions.
 
 use v1vid_core::api;
+use v1vid_core::model::NoticeLevel;
 
 use super::super::App;
 
@@ -43,7 +44,7 @@ impl App {
 
     pub(crate) fn add_current_to(&mut self, id: i64) {
         let Some(path) = self.player.track.as_ref().map(|track| track.path.clone()) else {
-            self.status = "没有正在播放的歌曲".into();
+            self.set_status_level(NoticeLevel::Warn, "没有正在播放的歌曲".into());
             return;
         };
 
@@ -59,7 +60,7 @@ impl App {
     pub(crate) fn create_list_and_add_current(&mut self) {
         let name = self.new_list_name.trim().to_string();
         if name.is_empty() {
-            self.status = "输入歌单名称".into();
+            self.set_status_level(NoticeLevel::Warn, "输入歌单名称".into());
             return;
         }
 
@@ -91,7 +92,7 @@ impl App {
     pub(crate) fn save_queue_as_playlist(&mut self) {
         let name = self.playlist_name.trim().to_string();
         if name.is_empty() {
-            self.status = "输入歌单名称".into();
+            self.set_status_level(NoticeLevel::Warn, "输入歌单名称".into());
             return;
         }
 

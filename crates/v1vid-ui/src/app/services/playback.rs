@@ -1,7 +1,9 @@
 //! Playback transport actions: selection, transport, toggles and seeking.
 
 use v1vid_core::api;
-use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+use v1vid_core::model::{
+    CrossfeedMode, DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode,
+};
 
 use super::super::App;
 
@@ -13,7 +15,7 @@ impl App {
 
     pub(crate) fn play_selected(&mut self) {
         let Some(index) = self.selected else {
-            self.status = "select a track first".into();
+            self.set_status_level(NoticeLevel::Warn, "先选定一首歌再播放".into());
             return;
         };
 

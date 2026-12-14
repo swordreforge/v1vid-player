@@ -4,7 +4,9 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{button, column, container, row, slider, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+use v1vid_core::model::{
+    CrossfeedMode, DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode,
+};
 
 use super::super::{App, BarSide, Message, View, WindowMode, format_ms};
 use super::drawer::{add_picker, with_drawer};
@@ -16,13 +18,10 @@ const FORM_TOP_INSET: f32 = 68.0;
 pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let accent = state.accent();
     let muted = state.muted();
-    let filtering = !state.query.trim().is_empty();
     let search_label = if state.search_open {
-        "关闭搜索".to_string()
-    } else if filtering {
-        format!("搜索 ({})", state.visible_groups().len())
+        "关闭搜索"
     } else {
-        "搜索".to_string()
+        "搜索"
     };
 
     let search_button = button(
@@ -54,29 +53,24 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         scan_button.on_press(Message::Scan)
     };
 
-    let clear_filter: Option<Element<'_, Message>> = filtering.then(|| {
-        button(
-            text("清除筛选")
-                .font(typography::ui_font())
-                .size(state.px(typography::BODY)),
-        )
-        .on_press(Message::ClearSearch)
-        .padding(6)
-        .style(crate::glass::glass(accent, muted, 6.0))
-        .into()
-    });
-
-    let mut header = row![
+    let wordmark = button(
         text("v1vid")
             .font(typography::ui_font())
             .size(state.px(typography::DISPLAY))
             .color(accent),
+    )
+    .on_press(Message::SelectView(View::Library))
+    .padding([0, 0])
+    .style(nav_style(accent, accent, accent, true));
+
+    let mut tabs = row![
         tab(
             "播放",
             View::Player,
             state.view,
             accent,
             muted,
+            state.text_color(),
             state.text_scale,
         ),
         tab(
@@ -85,6 +79,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             state.view,
             accent,
             muted,
+            state.text_color(),
             state.text_scale,
         ),
         tab(
@@ -93,69 +88,76 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             state.view,
             accent,
             muted,
+            state.text_color(),
             state.text_scale,
         ),
     ]
-    .spacing(12)
+    .spacing(6)
     .align_y(Alignment::Center);
 
-    // The header already has the wordmark, four tabs and the scan/search
-    // controls at the 1100 px default. A fifth tab would push the status text
-    // out, so narrow windows use the settings-page entry instead.
+    // Seven tabs plus the actions fit the 1100 px default. A fifth page tab
+    // would push the counts out, so narrow windows reach the EQ page through
+    // the settings entry instead.
     if state.window_width >= 980.0 {
-        header = header.push(tab(
+        tabs = tabs.push(tab(
             "均衡",
             View::Eq,
             state.view,
             accent,
             muted,
+            state.text_color(),
             state.text_scale,
         ));
     }
 
-    header = header.push(tab(
+    tabs = tabs.push(tab(
         "设备",
         View::Device,
         state.view,
         accent,
         muted,
+        state.text_color(),
         state.text_scale,
     ));
 
     if state.window_mode == WindowMode::Wallpaper {
-        header = header.push(tab(
+        tabs = tabs.push(tab(
             "壁纸",
             View::Wallpaper,
             state.view,
             accent,
             muted,
+            state.text_color(),
             state.text_scale,
         ));
     }
 
-    header = header.push(tab(
+    tabs = tabs.push(tab(
         "设置",
         View::Settings,
         state.view,
         accent,
         muted,
+        state.text_color(),
         state.text_scale,
     ));
-
-    header = header.push(tab(
+    tabs = tabs.push(tab(
         "关于",
         View::About,
         state.view,
         accent,
         muted,
+        state.text_color(),
         state.text_scale,
     ));
+
+    let mut actions = row![].spacing(8).align_y(Alignment::Center);
 
     // Only on the wall: an open album is one group already, and switching
     // modes would close it. This is the compact form of the side rail the wall
     // may grow later.
     if state.view == View::Library && state.wall_album.is_none() {
-        header = header.push(
+        actions = actions.push(
             button(
                 text(format!("分组: {}", state.wall_facet.label()))
                     .font(typography::ui_font())
@@ -167,35 +169,20 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         );
     }
 
-    header = header.push(scan_button).push(search_button);
+    actions = actions.push(scan_button).push(search_button);
 
-    if let Some(clear_filter) = clear_filter {
-        header = header.push(clear_filter);
-    }
-
-    header = header.push(
-        text(&state.status)
-            .font(typography::ui_font())
-            .size(state.px(typography::LABEL))
-            .color(muted),
-    );
-
-    if let Some(notice) = &state.player.output_notice {
-        // A degraded fallback (a DSD file above the ceiling, a virtual sink) is
-        // not an error; only a sink that vanished is painted red.
-        let color = match state.player.notice_level {
-            v1vid_core::model::NoticeLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
-            v1vid_core::model::NoticeLevel::Warn => Color::from_rgb(0.96, 0.78, 0.35),
-            v1vid_core::model::NoticeLevel::Info => state.muted(),
-        };
-
-        header = header.push(
-            text(notice)
-                .font(typography::ui_font())
-                .size(state.px(typography::LABEL))
-                .color(color),
-        );
-    }
+    // Navigation reads as text with an underline, so the bar has one kind of
+    // chip (the actions) and one kind of link, instead of nine equal boxes.
+    // The spacer keeps the actions and the counts pinned to the right edge
+    // instead of trailing the last tab.
+    let header = row![
+        row![wordmark, tabs].spacing(18).align_y(Alignment::Center),
+        iced::widget::space::horizontal(),
+        actions,
+        status_tail(state, muted),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
 
     if state.view == View::Wallpaper {
         // Only the toolbar survives: nothing else is drawn, so the layer stays
@@ -740,20 +727,140 @@ fn tab<'a>(
     current: View,
     accent: Color,
     muted: Color,
+    text_color: Color,
     scale: TextScale,
 ) -> Element<'a, Message> {
     let selected = target == current;
+    let size = typography::scaled(typography::CALLOUT, scale);
 
-    button(
+    // The indicator is a 2 px rule under the label, inside the same fixed
+    // column, so it is part of the tab's own layout instead of a border on the
+    // whole row: `Border` is uniform in iced, and a background would bring the
+    // chip back. The transparent rule on unselected tabs keeps the baseline
+    // identical when the page changes.
+    let underline = container("")
+        .width(Length::Fill)
+        .height(Length::Fixed(2.0))
+        .style(move |_| container::Style {
+            background: selected.then_some(Background::Color(accent)),
+            border: Border {
+                radius: 1.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+    let content = column![
         text(label)
             .font(typography::ui_font())
-            .size(typography::scaled(typography::CALLOUT, scale)),
-    )
-    .on_press(Message::SelectView(target))
-    .padding(8)
-    .width(Length::Fixed(88.0))
-    .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
-    .into()
+            .size(size)
+            .wrapping(iced::widget::text::Wrapping::None),
+        underline,
+    ]
+    .spacing(4)
+    .width(Length::Fixed(40.0))
+    .align_x(Alignment::Center);
+
+    button(content)
+        .on_press(Message::SelectView(target))
+        .padding([4.0, 6.0])
+        .style(nav_style(accent, muted, text_color, selected))
+        .into()
+}
+
+/// Navigation link: transparent at rest, accented while selected.
+///
+/// The bar used to give every tab a glass chip, which made the selected page
+/// compete with every hovered control. Here the only fill in the bar belongs
+/// to the actions; the current page is marked by its accent text and underline.
+fn nav_style(
+    accent: Color,
+    muted: Color,
+    text_color: Color,
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| button::Style {
+        background: None,
+        text_color: if selected {
+            accent
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => text_color,
+                button::Status::Disabled => Color { a: 0.5, ..muted },
+                button::Status::Active => muted,
+            }
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Right end of the bar: an alert while one exists, otherwise the library
+/// counts.
+///
+/// Routine confirmations ("输出质量：…", "扫描完成") are deliberately absent;
+/// they repeat what the control already shows and would push the counts out of
+/// the bar. Warnings and errors take the tail over, because a disconnected
+/// sink matters more than the number of tracks.
+fn status_tail<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
+    let (label, color) = if state.status_level != NoticeLevel::Info {
+        (
+            shorten(&state.status, 200.0, state.px(typography::LABEL)),
+            notice_color(state.status_level, muted),
+        )
+    } else if let Some(notice) = state.player.output_notice.as_deref() {
+        (
+            shorten(notice, 200.0, state.px(typography::LABEL)),
+            notice_color(state.player.notice_level, muted),
+        )
+    } else {
+        (
+            format!(
+                "{} 首 · {} 专辑",
+                state.tracks.len(),
+                state.wall_groups.len()
+            ),
+            muted,
+        )
+    };
+
+    text(label)
+        .font(typography::ui_font())
+        .size(state.px(typography::LABEL))
+        .color(color)
+        .into()
+}
+
+fn notice_color(level: NoticeLevel, muted: Color) -> Color {
+    match level {
+        NoticeLevel::Error => Color::from_rgb(0.95, 0.55, 0.45),
+        NoticeLevel::Warn => Color::from_rgb(0.96, 0.78, 0.35),
+        NoticeLevel::Info => muted,
+    }
+}
+
+/// Trims a status line to roughly `max_width` pixels.
+///
+/// The tail shares the bar with the tabs, so a long error has to stop before
+/// it reaches the window edge; there is no ellipsis support in the widget, so
+/// the cut is made here with a rough CJK/Latin advance estimate.
+fn shorten(text: &str, max_width: f32, size: f32) -> String {
+    let advance = |ch: char| if ch.is_ascii() { size * 0.55 } else { size };
+    if text.chars().map(advance).sum::<f32>() <= max_width {
+        return text.to_string();
+    }
+
+    let mut width = 0.0;
+    let mut short = String::new();
+    for ch in text.chars() {
+        let step = advance(ch);
+        if width + step + size > max_width {
+            break;
+        }
+        short.push(ch);
+        width += step;
+    }
+    short.push('…');
+    short
 }
 
 /// Wraps a bar so it floats over the wall and only appears while hovered.

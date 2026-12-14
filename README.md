@@ -403,10 +403,14 @@ State and config:
   `config.json`, and undo/redo keep 32 steps in memory for the UI session. Loading a
   preset or Flat turns EQ on, matching `ctl eq`; the page says when the stage is off.
 - Top and bottom chrome float over the wall and only appear while the pointer rests on
-  the matching edge. The top bar hosts tabs, a mini-search overlay (live filter over
-  album/artist/title, then “在曲库中查看”) and the queue button; opening an album with a
+  the matching edge. The top bar is a wordmark, text tabs (the current page carries a
+  2px accent underline; the wordmark and the `曲库` tab both return to the wall) and a
+  right-aligned action cluster with the track/album counts. The tail shows a warning or
+  error — a lost sink, a rejected write, a failed scan — in place of the counts, and
+  routine confirmations stay out of the bar. A mini-search overlay filters
+  album/artist/title live and opens matches with “在曲库中查看”; opening an album with a
   query still active highlights the tracks that match on their own and scrolls to the
-  first one; the bottom bar hosts
+  first one. The bottom bar hosts
   progress, transport, loop/crossfade/DSD/EQ/ReplayGain/crossfeed toggles and
   PCM volume.
 - Queue drawer (fixed 340px, animated slide) with two tabs: the live queue (click to

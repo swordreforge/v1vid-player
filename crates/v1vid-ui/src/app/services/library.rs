@@ -37,7 +37,7 @@ impl App {
             Ok(tracks) => {
                 self.tracks = tracks;
                 self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
-                self.status = format!("{} tracks", self.tracks.len());
+                self.set_status(format!("{} tracks", self.tracks.len()));
                 if self.selected.is_none() && !self.tracks.is_empty() {
                     self.selected = Some(0);
                 }
@@ -99,7 +99,7 @@ impl App {
                 if let Some(error) = &status.last_error {
                     self.note_error("scan failed", error);
                 } else {
-                    self.status = "扫描中…".into();
+                    self.set_status("扫描中…".into());
                 }
                 // A scan already running comes back as `running = true`, so the
                 // button reflects the daemon's answer rather than the click.
@@ -132,19 +132,22 @@ impl App {
         self.scan_running = status.running;
 
         if finished {
-            self.status = match (&status.last_error, &status.last) {
-                (Some(error), _) => format!("扫描失败：{error}"),
-                (None, Some(report)) => format!("扫描完成：{report}"),
-                (None, None) => "扫描完成".into(),
-            };
+            match (&status.last_error, &status.last) {
+                (Some(error), _) => self.set_status_level(
+                    v1vid_core::model::NoticeLevel::Error,
+                    format!("扫描失败：{error}"),
+                ),
+                (None, Some(report)) => self.set_status(format!("扫描完成：{report}")),
+                (None, None) => self.set_status("扫描完成".into()),
+            }
             return self.refresh_library();
         }
 
         if status.running {
-            self.status = format!(
+            self.set_status(format!(
                 "扫描中：已读取 {} 个文件，入库 {} 首",
                 status.current.scanned, status.current.indexed
-            );
+            ));
         }
         Task::none()
     }

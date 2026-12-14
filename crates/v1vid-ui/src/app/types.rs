@@ -6,6 +6,7 @@ use iced::Color;
 use iced::widget::image::Handle as ImageHandle;
 use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
+use v1vid_core::model::NoticeLevel;
 
 use crate::stage::scene::Background;
 use crate::stage::scene_edit::StageNumber;
@@ -139,6 +140,9 @@ pub struct DeviceUpdate {
     pub dac: Option<DacStatus>,
     pub sinks: Option<Vec<SinkInfo>>,
     pub status: Option<String>,
+    /// Set on the error arms so a failed write reaches the bar as an alert;
+    /// `None` means the status is a routine confirmation.
+    pub status_level: Option<NoticeLevel>,
 }
 
 /// A background edit being previewed while a slider moves. `None` on the App

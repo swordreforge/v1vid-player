@@ -126,6 +126,16 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::Stage(message) => state.update_stage(message),
         Message::ShaderEdit(message) => return state.update_shader_edit(message),
         Message::SelectView(view) => {
+            // Navigating is an acknowledgement: a failed action's alert does
+            // not follow the user to another page.
+            state.status_level = v1vid_core::model::NoticeLevel::Info;
+            if view == View::Library {
+                // The library tab (and the wordmark, which sends the same
+                // message) is the wall, not the album that happened to be open
+                // last: selecting it leaves the album page.
+                state.wall_album = None;
+                state.album_scroll_to = None;
+            }
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();
                 state.leave_eq();
@@ -392,4 +402,22 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
     }
 
     Task::none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+
+    #[test]
+    fn selecting_the_library_tab_leaves_an_open_album() {
+        let mut app = App {
+            wall_album: Some("album-key".into()),
+            ..App::default()
+        };
+
+        let _ = update(&mut app, Message::SelectView(View::Library));
+
+        assert!(app.wall_album.is_none());
+    }
 }

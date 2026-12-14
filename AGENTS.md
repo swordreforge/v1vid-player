@@ -303,7 +303,13 @@ The workspace has three crates:
   keeps the query: `view::album` highlights rows whose title/artist/file name matches
   (`track_matches_query`), and `OpenAlbum` remembers the first one so the page scrolls to
   it. That scroll waits one 30 ms one-shot subscription (`Message::AlbumScroll`), because
-  an iced widget operation runs against the tree the *previous* view built. Pages live in
+  an iced widget operation runs against the tree the *previous* view built. The floating
+  top bar is a wordmark plus text tabs; the current page is marked by accent text and a
+  2px underline inside the tab, not a glass chip, and the wordmark and the `曲库` tab both
+  clear an open album. `分组`/`刷新曲库`/`搜索` sit in a right-aligned action cluster, and the
+  tail holds the track/album counts unless `App::status_level` is `Warn`/`Error` or
+  `PlayerState.output_notice` exists; `App::set_status` records routine confirmations,
+  which the bar deliberately does not repeat. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings/about and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale

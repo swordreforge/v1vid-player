@@ -6,7 +6,7 @@
 use iced::Task;
 use v1vid_core::api;
 use v1vid_core::dac::{BALANCE_MAX, DacStatus};
-use v1vid_core::model::PlaybackStatus;
+use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
 use super::super::{App, DacField, DeviceUpdate, Message};
 use crate::background;
@@ -35,6 +35,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("output: {error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -44,7 +45,7 @@ impl App {
 
     pub(crate) fn set_dac(&mut self, field: DacField, value: u8) -> Task<Message> {
         if self.player.status != PlaybackStatus::Stopped {
-            self.status = "先停止播放再修改 DAC 硬件设置".into();
+            self.set_status_level(NoticeLevel::Warn, "先停止播放再修改 DAC 硬件设置".into());
             return Task::none();
         }
 
@@ -57,6 +58,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("DAC: {error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -70,7 +72,7 @@ impl App {
         };
 
         if self.player.status != PlaybackStatus::Stopped {
-            self.status = "先停止播放再修改 DAC 硬件设置".into();
+            self.set_status_level(NoticeLevel::Warn, "先停止播放再修改 DAC 硬件设置".into());
             return Task::none();
         }
 
@@ -90,6 +92,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("DAC: {error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -105,7 +108,10 @@ impl App {
             self.sinks = sinks;
         }
         if let Some(status) = update.status {
-            self.status = status;
+            match update.status_level {
+                Some(level) => self.set_status_level(level, status),
+                None => self.set_status(status),
+            }
         }
     }
 }
@@ -129,6 +135,7 @@ fn snapshot() -> DeviceUpdate {
         dac: Some(dac),
         sinks,
         status,
+        status_level: None,
     }
 }
 
@@ -163,5 +170,44 @@ mod tests {
         assert_eq!(app.status, "after");
         assert!(app.dac.is_none());
         assert!(app.sinks.is_empty());
+    }
+
+    #[test]
+    fn an_error_result_reaches_the_bar_as_an_alert() {
+        let mut app = App::default();
+
+        app.apply_device(DeviceUpdate {
+            status: Some("DAC: no such device".into()),
+            status_level: Some(NoticeLevel::Error),
+            ..DeviceUpdate::default()
+        });
+
+        assert_eq!(app.status_level, NoticeLevel::Error);
+        assert_eq!(app.status, "DAC: no such device");
+    }
+
+    #[test]
+    fn a_confirmation_is_not_an_alert() {
+        let mut app = App {
+            status_level: NoticeLevel::Error,
+            ..App::default()
+        };
+
+        app.apply_device(DeviceUpdate {
+            status: Some("DAC: 已写入并回读".into()),
+            ..DeviceUpdate::default()
+        });
+
+        assert_eq!(app.status_level, NoticeLevel::Info);
+    }
+
+    #[test]
+    fn note_error_sets_the_alert_level() {
+        let mut app = App::default();
+
+        app.note_error("scan failed", "permission denied");
+
+        assert_eq!(app.status_level, NoticeLevel::Error);
+        assert_eq!(app.status, "scan failed: permission denied");
     }
 }

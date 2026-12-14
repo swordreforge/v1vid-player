@@ -1,15 +1,31 @@
 //! Periodic session refresh: player state, lyrics and cover theme.
 
 use v1vid_core::api;
-use v1vid_core::model::PlaybackStatus;
+use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
 use super::super::{App, View};
 
 impl App {
+    /// Records routine feedback (a mode change, a scan that started).
+    ///
+    /// The top bar only shows `Warn`/`Error`, so a confirmation here is a
+    /// record for the rest of the UI, not something the bar repeats.
+    pub(crate) fn set_status(&mut self, status: String) {
+        self.status = status;
+        self.status_level = NoticeLevel::Info;
+    }
+
+    /// Records feedback the user has to see: a rejected action or a lost
+    /// device, not a confirmation.
+    pub(crate) fn set_status_level(&mut self, level: NoticeLevel, status: String) {
+        self.status = status;
+        self.status_level = level;
+    }
+
     /// Shows a failed action on the status line as `<label>: <error>`. The
     /// success path stays with the caller, which usually has more to do.
     pub(crate) fn note_error(&mut self, label: &str, error: impl std::fmt::Display) {
-        self.status = format!("{label}: {error}");
+        self.set_status_level(NoticeLevel::Error, format!("{label}: {error}"));
     }
 
     /// The EQ page keeps its own status line, separate from the main one.
@@ -27,7 +43,7 @@ impl App {
         match api::player_state() {
             Ok(player) => {
                 if !self.daemon_online {
-                    self.status = "connected".into();
+                    self.set_status("connected".into());
                 }
                 self.daemon_online = true;
 

@@ -7,7 +7,7 @@ use iced_exwlshell::actions::{
 };
 
 use v1vid_core::api;
-use v1vid_core::model::{AudioMode, DsdMode};
+use v1vid_core::model::{AudioMode, DsdMode, NoticeLevel};
 
 use super::super::{
     App, DeviceUpdate, MAX_BAR_BLUR, MAX_SAFE_INSET, Message, TextScale, View, WindowMode,
@@ -43,7 +43,7 @@ impl App {
     /// bypassed). The daemon owns the setting, so it is persisted there.
     pub(crate) fn set_audio_mode(&mut self, mode: AudioMode) -> Task<Message> {
         self.player.audio_mode = mode;
-        self.status = format!("输出质量：{}", audio_mode_label(mode));
+        self.set_status(format!("输出质量：{}", audio_mode_label(mode)));
 
         crate::background::task(
             move || match api::player_audio_mode(mode) {
@@ -53,6 +53,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("输出质量：{error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -65,7 +66,7 @@ impl App {
     /// it; the other picks it up on the next poll.
     pub(crate) fn set_dsd_mode(&mut self, mode: DsdMode) -> Task<Message> {
         self.player.dsd_mode = mode;
-        self.status = format!("DSD 输出：{}", dsd_mode_label(mode));
+        self.set_status(format!("DSD 输出：{}", dsd_mode_label(mode)));
 
         crate::background::task(
             move || match api::player_dsd(mode) {
@@ -75,6 +76,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("DSD 输出：{error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -88,7 +90,7 @@ impl App {
     /// readers accept), so an invalid one is reported instead of clamped.
     pub(crate) fn set_dsd_max(&mut self, max: u32) -> Task<Message> {
         self.player.dsd_max = max;
-        self.status = format!("native DSD 上限：DSD{max}");
+        self.set_status(format!("native DSD 上限：DSD{max}"));
 
         crate::background::task(
             move || match api::player_dsd_max(Some(max)) {
@@ -98,6 +100,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("native DSD 上限：{error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -108,7 +111,7 @@ impl App {
     /// Enables the down-converted passthrough path.
     pub(crate) fn set_dsd_convert(&mut self, enabled: bool) -> Task<Message> {
         self.player.dsd_convert = enabled;
-        self.status = format!("降率直通：{}", if enabled { "开" } else { "关" });
+        self.set_status(format!("降率直通：{}", if enabled { "开" } else { "关" }));
 
         crate::background::task(
             move || match api::player_dsd_convert(enabled) {
@@ -118,6 +121,7 @@ impl App {
                 },
                 Err(error) => DeviceUpdate {
                     status: Some(format!("降率直通：{error}")),
+                    status_level: Some(NoticeLevel::Error),
                     ..DeviceUpdate::default()
                 },
             },
@@ -129,10 +133,10 @@ impl App {
     pub(crate) fn set_default_view(&mut self, view: Option<View>) {
         save_default_view(view);
         self.default_view = view;
-        self.status = match view {
+        self.set_status(match view {
             Some(view) => format!("冷启动页面：{}", view.label()),
             None => "冷启动页面：跟上次一样".into(),
-        };
+        });
     }
 
     /// Stores the wheel gesture direction; the wall and lyric handlers read it
@@ -140,22 +144,22 @@ impl App {
     pub(crate) fn set_natural_scroll(&mut self, enabled: bool) {
         save_natural_scroll(enabled);
         self.natural_scroll = enabled;
-        self.status = if enabled {
+        self.set_status(if enabled {
             "滚动手势：自然".into()
         } else {
             "滚动手势：传统".into()
-        };
+        });
     }
 
     /// Turns the blurred cover behind the player page on or off.
     pub(crate) fn set_frost(&mut self, enabled: bool) {
         save_frost(enabled);
         self.frost_enabled = enabled;
-        self.status = if enabled {
+        self.set_status(if enabled {
             "封面模糊：开".into()
         } else {
             "封面模糊：关".into()
-        };
+        });
     }
 
     /// Top bar blur radius while the slider is being dragged. Nothing is
@@ -179,11 +183,11 @@ impl App {
         save_bar_blur(radius);
         self.palette_for = None;
         self.art_requested = None;
-        self.status = if radius == 0 {
+        self.set_status(if radius == 0 {
             "顶栏模糊：关".into()
         } else {
             format!("顶栏模糊：{radius}px")
-        };
+        });
     }
 
     /// Sets the height reserved for the compositor bar in wallpaper mode.
@@ -198,7 +202,7 @@ impl App {
         if let Some(host) = &self.wallpaper_host {
             host.set_safe_inset(inset);
         }
-        self.status = format!("安全区高度：{inset:.0}px");
+        self.set_status(format!("安全区高度：{inset:.0}px"));
         self.wallpaper_input_task()
     }
 
@@ -209,11 +213,11 @@ impl App {
     pub(crate) fn set_bar_hint(&mut self, enabled: bool) {
         save_bar_hint(enabled);
         self.bar_hint = enabled;
-        self.status = if enabled {
+        self.set_status(if enabled {
             "顶栏提示线：开".into()
         } else {
             "顶栏提示线：关".into()
-        };
+        });
     }
 
     /// Loads the stored Meting endpoint when the settings page is first shown.
@@ -229,11 +233,11 @@ impl App {
         match api::lyrics_meting_set(&url) {
             Ok(()) => {
                 self.meting_url = url.clone();
-                self.status = if url.is_empty() {
+                self.set_status(if url.is_empty() {
                     "歌词兜底：关".into()
                 } else {
                     format!("歌词兜底：{url}")
-                };
+                });
             }
             Err(error) => self.note_error("歌词兜底保存失败", error),
         }
@@ -252,7 +256,7 @@ impl App {
     pub(crate) fn add_root(&mut self) {
         let path = self.root_draft.trim().to_string();
         if path.is_empty() {
-            self.status = "曲库目录：请先填写路径".into();
+            self.set_status_level(NoticeLevel::Warn, "曲库目录：请先填写路径".into());
             return;
         }
 
@@ -260,7 +264,7 @@ impl App {
             Ok(roots) => {
                 self.music_roots = roots;
                 self.root_draft.clear();
-                self.status = format!("曲库目录：已添加 {path}，正在扫描");
+                self.set_status(format!("曲库目录：已添加 {path}，正在扫描"));
             }
             Err(error) => self.note_error("添加曲库目录失败", error),
         }
@@ -282,11 +286,11 @@ impl App {
             Ok(strict) => {
                 self.strict_covers = strict;
                 let label = if strict { "开" } else { "关" };
-                self.status = if changed {
+                self.set_status(if changed {
                     format!("封面严格模式：{label}，正在重新扫描曲库")
                 } else {
                     format!("封面严格模式：{label}")
-                };
+                });
             }
             Err(error) => self.note_error("封面严格模式保存失败", error),
         }
@@ -297,7 +301,7 @@ impl App {
         match api::library_roots_remove(path) {
             Ok(roots) => {
                 self.music_roots = roots;
-                self.status = format!("曲库目录：已移除 {path}");
+                self.set_status(format!("曲库目录：已移除 {path}"));
             }
             Err(error) => self.note_error("移除曲库目录失败", error),
         }
@@ -330,17 +334,17 @@ impl App {
         self.eq_editor.cache.clear();
         self.font_family = family;
 
-        self.status = match self.font_family.as_deref() {
+        self.set_status(match self.font_family.as_deref() {
             Some(name) => format!("字体：{name}"),
             None => "字体：跟随系统".into(),
-        };
+        });
     }
 
     /// Applies the text scale to the running window as well as to the next one.
     pub(crate) fn set_text_scale(&mut self, scale: TextScale) {
         save_text_scale(scale);
         self.text_scale = scale;
-        self.status = format!("字号：{}", scale.label());
+        self.set_status(format!("字号：{}", scale.label()));
     }
 
     /// Stores the main-window presentation and asks the daemon to respawn the
@@ -349,7 +353,7 @@ impl App {
     pub(crate) fn set_window_mode(&mut self, mode: WindowMode) {
         save_window_mode(mode);
         self.window_mode = mode;
-        self.status = format!("显示模式：{}（正在重启界面…）", mode.label());
+        self.set_status(format!("显示模式：{}（正在重启界面…）", mode.label()));
 
         let surface = match mode {
             WindowMode::Window => "window",
@@ -419,7 +423,7 @@ impl App {
     /// owns that lifecycle.
     pub(crate) fn restart_ui(&mut self) {
         match api::frontend_set(None, None, true, true) {
-            Ok(()) => self.status = "正在重启界面…".into(),
+            Ok(()) => self.set_status("正在重启界面…".into()),
             Err(error) => self.note_error("重启界面", error),
         }
     }
