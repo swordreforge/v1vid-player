@@ -16,6 +16,7 @@ work items.
 | Builtin matrix | `cargo test -p v1vid-ui --test shader_builtins` | which GLSL functions a shader may call: **89 supported, 0 known gaps** |
 | Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
 | Wall hover perf | `cargo test -p v1vid-ui --release wall_hover_frame -- --ignored --nocapture` | update + view/layout cost of pointer moves over a synthetic 320-album wall; prints mean/p95/max, plus one headless draw |
+| Watermark snapshot | `cargo test -p v1vid-ui --lib watermark_snapshot -- --ignored --nocapture` | renders the player page with a text mark; a visual check of tiling/rotation/opacity, not a pixel gate |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Cross target | `ci.yml`'s `check-riscv64` | cfg and pointer-width assumptions on riscv64; C deps compile for the target, bindings are host-target and nothing links |
 | Windows compile | `ci.yml`'s `check-windows` | Linux-only modules are stubbed or target-gated; the workspace type-checks for `x86_64-pc-windows-msvc`, nothing links |

@@ -10,8 +10,31 @@ use v1vid_core::model::Track;
 
 use crate::art::ArtResult;
 use crate::library::WallEffect;
+use crate::watermark::WatermarkKind;
 
 use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
+
+/// Everything the watermark form sends. Sliders edit a draft and commit on
+/// release; text and paths commit on Enter.
+#[derive(Debug, Clone)]
+pub enum WatermarkMessage {
+    Enabled(bool),
+    Kind(WatermarkKind),
+    Text(String),
+    Font(String),
+    Image(String),
+    Size(f32),
+    Color(String),
+    Opacity(f32),
+    Angle(f32),
+    SpacingX(f32),
+    SpacingY(f32),
+    PositionX(f32),
+    PositionY(f32),
+    Scale(f32),
+    Repeat(bool),
+    Commit,
+}
 
 /// Everything the EQ page sends. Grouped so `Message` keeps one variant per
 /// feature area and `update` has a single EQ arm.
@@ -231,6 +254,10 @@ pub enum Message {
     SetBarHint(bool),
     FontQueryChanged(String),
     SelectFont(Option<String>),
+    /// `themes/<name>.json`, or `None` for the built-in cover palette.
+    SelectUiTheme(Option<String>),
+    ReloadUiThemes,
+    Watermark(WatermarkMessage),
     /// Filter over the third-party table on the 「关于」 page.
     AboutQuery(String),
     /// Expand or collapse one license text, keyed by its declaration.

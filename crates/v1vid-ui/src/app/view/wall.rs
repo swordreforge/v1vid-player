@@ -13,12 +13,6 @@ use crate::wall;
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
-/// How much a tile that is not the focused one is darkened. Flat scrim, no
-/// blur. The wall is dimmed by default; the tile under the pointer is the only
-/// one that keeps its normal brightness.
-const WALL_DIM_ALPHA: f32 = 0.36;
-/// How strongly the optional tint layer colours a dimmed cover.
-const WALL_TINT_ALPHA: f32 = 0.18;
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -241,6 +235,7 @@ impl App {
         accent: Color,
         treatment: Option<WallEffect>,
     ) -> Element<'_, Message> {
+        let material = self.material();
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
         let subtitle = group.subtitle(self.wall_facet);
@@ -330,12 +325,12 @@ impl App {
                 container("")
                     .width(Length::Fixed(size.width))
                     .height(Length::Fixed(size.height))
-                    .style(|_| container::Style {
+                    .style(move |_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(
                             0.0,
                             0.0,
                             0.0,
-                            WALL_DIM_ALPHA,
+                            material.wall_dim,
                         ))),
                         ..container::Style::default()
                     })
@@ -351,7 +346,7 @@ impl App {
                     .height(Length::Fixed(size.height))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color {
-                            a: WALL_TINT_ALPHA,
+                            a: material.wall_tint,
                             ..tint
                         })),
                         ..container::Style::default()

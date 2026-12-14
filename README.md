@@ -228,7 +228,8 @@ State and config:
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
 - `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
   wheel direction, UI font family, text scale, stage scene `stage_scene`, shader buffer
-  scale `shader_scale`, last artwork `last_cover`)
+  scale `shader_scale`, last artwork `last_cover`, UI theme `ui_theme`, `watermark`)
+- `~/.local/share/v1vid/themes/` — user UI themes (`<name>.json`, see `docs/ui-theme.md`)
 - `~/.local/share/v1vid/scenes/` — lyrics stage scene JSON
 - `~/.local/share/v1vid/shaders/` — Shadertoy-style GLSL used by a scene background
 - `$XDG_RUNTIME_DIR/v1vid/control.sock` — IPC socket
@@ -440,6 +441,16 @@ State and config:
   - text scale (`text_scale`: `小` 90% / `标准` 100% / `大` 115%): every text size in
     the main window comes from `crates/v1vid-ui/src/typography.rs` and scales
     immediately; the lyric overlay uses the same base sizes;
+  - UI theme (`ui_theme`): a file under `<data>/themes/<name>.json` can own the
+    palette (`source`: `theme` / `cover` / `desktop`) and the surface alphas
+    (panel, frost, wall scrim). The default has no file and keeps following the
+    cover. Selecting a theme does not change scene shaders or the wallpaper
+    layer. See `docs/ui-theme.md`;
+  - watermark (`watermark`): a text or image mark on the window background,
+    with opacity, size, angle, spacing, single/repeat, anchor and an optional
+    colour; image width is a fraction of the window. It is drawn on `播放` and
+    the form pages, not on the wall, the stage or wallpaper mode; the wallpaper
+    input region is untouched;
   - display mode (`window_mode`): `窗口` is a normal toplevel (default); on
     Linux `壁纸层` renders the same main window into a layer-shell **bottom** surface
     (namespace `v1vid`, `exclusive_zone = -1`, on-demand keyboard focus) that

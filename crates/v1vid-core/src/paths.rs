@@ -74,6 +74,7 @@ pub fn ensure_dirs() -> Result<()> {
         runtime_dir(),
         lyrics_cache_dir(),
         cover_cache_dir(),
+        data_dir().join("themes"),
     ] {
         std::fs::create_dir_all(&dir)?;
     }

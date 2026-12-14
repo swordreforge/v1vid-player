@@ -593,16 +593,20 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
                 .into()
         };
 
-        let mut layers: Vec<Element<'_, Message>> = vec![
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
+
+        if let Some(frost) = state.frost_layer() {
+            layers.push(frost);
+        }
+        if let Some(watermark) = state.watermark_layer() {
+            layers.push(watermark);
+        }
+        layers.push(
             container(state.now_playing())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-        ];
-
-        if let Some(frost) = state.frost_layer() {
-            layers.insert(0, frost);
-        }
+        );
 
         layers.push(top_slot.into());
         layers.push(bottom_slot.into());
@@ -645,6 +649,9 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         let mut layers: Vec<Element<'_, Message>> = Vec::new();
         if let Some(frost) = state.frost_layer() {
             layers.push(frost);
+        }
+        if let Some(watermark) = state.watermark_layer() {
+            layers.push(watermark);
         }
         layers.push(
             container(body)

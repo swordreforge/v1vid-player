@@ -1,3 +1,4 @@
+mod appearance;
 mod device;
 mod eq;
 mod library;

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use iced::widget::canvas;
 use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
@@ -13,6 +14,8 @@ use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
 use crate::stage::StageState;
 use crate::typography;
+use crate::ui_theme::{self, ResolvedTheme};
+use crate::watermark::{self, WatermarkConfig, WatermarkImage};
 
 pub(crate) use crate::typography::{FontEntry, TextScale};
 
@@ -33,7 +36,7 @@ mod view;
 
 pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
-pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage};
+pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, WatermarkMessage};
 pub(crate) use prefs::{
     MAX_BAR_BLUR, MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll,
     load_text_scale, save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
@@ -296,6 +299,32 @@ impl Default for App {
         #[cfg(not(windows))]
         let wallpaper_background = None;
 
+        // A missing or broken theme must not stop the window: the built-in
+        // cover palette stays in use and the settings page shows why the file
+        // was refused.
+        let (ui_theme, ui_theme_error) = match prefs::load_ui_theme() {
+            Some(name) => match ui_theme::load(&name) {
+                Ok(theme) => (Some(theme), None),
+                Err(error) => {
+                    eprintln!("v1vid: ui theme: {error}");
+                    (None, Some(error))
+                }
+            },
+            None => (None, None),
+        };
+        let ui_theme_files = ui_theme::list();
+
+        let watermark = prefs::load_watermark();
+        let watermark_draft = watermark.clone();
+        let watermark_font = typography::font(watermark.font.as_deref());
+        let (watermark_image, watermark_notice) = match watermark::load_image(&watermark) {
+            Ok(image) => (image, None),
+            Err(error) => {
+                eprintln!("v1vid: watermark: {error}");
+                (None, Some(error))
+            }
+        };
+
         Self {
             tracks: Vec::new(),
             selected: None,
@@ -325,6 +354,15 @@ impl Default for App {
             bar_blur: prefs::load_bar_blur(),
             bar_blur_pending: None,
             theme: None,
+            ui_theme,
+            ui_theme_error,
+            ui_theme_files,
+            watermark,
+            watermark_draft,
+            watermark_cache: canvas::Cache::default(),
+            watermark_font,
+            watermark_image,
+            watermark_notice,
             view: startup_view(),
             eq_editor: EqEditor::default(),
             stage,
@@ -472,6 +510,22 @@ pub struct App {
     /// drag does not blur and cache a backdrop per step.
     bar_blur_pending: Option<u32>,
     theme: Option<Theme>,
+    /// Selected theme file; `None` keeps the built-in cover palette.
+    ui_theme: Option<ResolvedTheme>,
+    /// Why the selected theme was refused, shown on the settings page.
+    ui_theme_error: Option<String>,
+    /// `themes/*.json` names, refreshed when the settings page asks.
+    ui_theme_files: Vec<String>,
+    /// Committed watermark and the settings-page draft. Sliders edit the draft
+    /// and commit on release, so the canvas is not re-tessellated per step.
+    watermark: WatermarkConfig,
+    watermark_draft: WatermarkConfig,
+    watermark_cache: canvas::Cache,
+    /// Family resolved once per font change; `Font::with_name` leaks the name.
+    watermark_font: iced::Font,
+    watermark_image: Option<WatermarkImage>,
+    /// Why the configured image could not be read, shown in the settings page.
+    watermark_notice: Option<String>,
     view: View,
     /// Equalizer editor draft, curve cache and frequency viewport.
     eq_editor: EqEditor,

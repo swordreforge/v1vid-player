@@ -16,9 +16,11 @@ mod palette;
 pub mod stage;
 mod system_theme;
 mod typography;
+mod ui_theme;
 mod wall;
 #[cfg(windows)]
 mod wallpaper;
+mod watermark;
 mod window_icon;
 
 /// How long an interactive process waits for the daemon. The CLI keeps the

@@ -20,7 +20,7 @@ impl App {
         // iced's neutral grey.
         self.theme
             .clone()
-            .unwrap_or_else(|| theme_for(self.idle_palette()))
+            .unwrap_or_else(|| theme_for(self.palette()))
     }
 
     /// Palette used while nothing plays.
@@ -59,7 +59,7 @@ impl App {
                 self.frost = None;
                 self.bar_frost = None;
                 self.now_art = None;
-                self.theme = self.palette.map(theme_for);
+                self.theme = Some(theme_for(self.palette()));
             }
             return Task::none();
         };
@@ -86,7 +86,7 @@ impl App {
         self.frost = result.frost;
         self.bar_frost = result.bar_frost;
         self.now_art = result.thumb;
-        self.theme = Some(theme_for(result.palette));
+        self.theme = Some(theme_for(self.palette()));
         self.last_cover = Some(std::path::PathBuf::from(&cover));
         super::prefs::save_last_art(result.palette, &cover);
     }
@@ -111,7 +111,49 @@ impl App {
     /// The active palette, falling back to the app's own deep tint so surfaces
     /// never disagree with the window background.
     fn palette(&self) -> CoverPalette {
+        // A theme owns the colours it declares. `cover` in the file is the
+        // explicit opt-out, so a new track keeps tinting the window the way it
+        // did before themes existed.
+        if let Some(theme) = &self.ui_theme
+            && let Some(colors) = theme.palette
+        {
+            return colors.cover();
+        }
+
         self.palette.unwrap_or_else(|| self.idle_palette())
+    }
+
+    /// Surface alphas and scrims from the selected theme, or the built-in set.
+    pub(crate) fn material(&self) -> crate::ui_theme::MaterialTokens {
+        self.ui_theme
+            .as_ref()
+            .map(|theme| theme.material)
+            .unwrap_or_default()
+    }
+
+    /// Names of the installed themes, for the settings page.
+    pub(crate) fn ui_theme_files(&self) -> &[String] {
+        &self.ui_theme_files
+    }
+
+    pub(crate) fn ui_theme_error(&self) -> Option<&str> {
+        self.ui_theme_error.as_deref()
+    }
+
+    pub(crate) fn ui_theme_name(&self) -> Option<&str> {
+        self.ui_theme.as_ref().map(|theme| theme.name.as_str())
+    }
+
+    pub(crate) fn ui_theme_file(&self) -> Option<&str> {
+        self.ui_theme.as_ref().map(|theme| theme.file.as_str())
+    }
+
+    pub(crate) fn ui_theme_source(&self) -> Option<&'static str> {
+        self.ui_theme.as_ref().map(|theme| match theme.source {
+            crate::ui_theme::PaletteSource::Cover => "封面取色",
+            crate::ui_theme::PaletteSource::Theme => "主题取色",
+            crate::ui_theme::PaletteSource::Desktop => "桌面取色",
+        })
     }
 
     /// The frost image every page draws, or `None` when the frost is off.
@@ -152,20 +194,21 @@ impl App {
         // The artwork has to read as texture, not as a picture: a cover that is
         // too present makes the lyric text unreadable, so it sits under a scrim
         // of the theme background.
+        let material = self.material();
         Some(
             stack([
                 iced::widget::image(handle)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(iced::ContentFit::Cover)
-                    .opacity(0.5_f32)
+                    .opacity(material.frost_cover)
                     .into(),
                 container("")
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color {
-                            a: 0.55,
+                            a: material.frost_scrim,
                             ..self.background()
                         })),
                         ..container::Style::default()
@@ -219,10 +262,24 @@ impl App {
     /// near-black hole and white shows as fog; the cover-tinted base sits
     /// between the two and reads as glass over the artwork.
     pub(super) fn panel_fill(&self) -> (Color, f32) {
+        let material = self.material();
+
         if self.window_mode == WindowMode::Wallpaper {
-            (crate::palette::panel_base(self.accent()), 0.42)
+            let base = self
+                .ui_theme
+                .as_ref()
+                .and_then(|theme| theme.palette)
+                .map(|colors| colors.surface)
+                .unwrap_or_else(|| crate::palette::panel_base(self.accent()));
+            (base, material.panel_wallpaper)
         } else {
-            (self.background(), 0.96)
+            let base = self
+                .ui_theme
+                .as_ref()
+                .and_then(|theme| theme.palette)
+                .map(|colors| colors.surface)
+                .unwrap_or_else(|| self.background());
+            (base, material.panel_window)
         }
     }
 }
@@ -303,6 +360,9 @@ mod tests {
     #[test]
     fn the_bar_radius_is_part_of_the_art_key() {
         let mut app = playing("/nonexistent/v1vid-art/current.jpg");
+        // `ui.json` may set any bar radius; pin it so the key check does not
+        // depend on the developer's preferences.
+        app.bar_blur = crate::frost::WINDOW_BLUR as u32;
         let _ = app.ensure_palette();
         let window = app.art_requested.clone().expect("cover requested");
         assert_eq!(window.2, crate::frost::WINDOW_BLUR as u32);
@@ -332,6 +392,65 @@ mod tests {
 
         app.bar_blur = 0;
         assert!(app.bar_frost_handle().is_none());
+    }
+
+    #[test]
+    fn a_theme_source_wins_over_the_cover_colours() {
+        use crate::ui_theme::{MaterialTokens, PaletteSource, ResolvedTheme, ThemeColors};
+
+        let mut app = App::default();
+        let theme_accent = Color::from_rgb(0.2, 0.9, 0.4);
+        app.ui_theme = Some(ResolvedTheme {
+            file: "test".into(),
+            name: "test".into(),
+            source: PaletteSource::Theme,
+            palette: Some(ThemeColors {
+                background: Color::from_rgba(0.02, 0.03, 0.04, 0.7),
+                surface: Color::from_rgb(0.05, 0.06, 0.08),
+                text: Color::WHITE,
+                muted: Color::from_rgb(0.6, 0.6, 0.6),
+                accent: theme_accent,
+            }),
+            material: MaterialTokens {
+                panel_window: 0.5,
+                ..MaterialTokens::default()
+            },
+        });
+        // A cover palette is still cached from the artwork; the theme owns the
+        // window, so it must not tint the controls.
+        app.palette = Some(CoverPalette {
+            background: Color::BLACK,
+            text: Color::WHITE,
+            muted: Color::from_rgb(0.5, 0.5, 0.5),
+            accent: Color::from_rgb(0.9, 0.1, 0.1),
+        });
+        app.window_mode = WindowMode::Window;
+
+        assert_eq!(app.accent(), theme_accent);
+        assert_eq!(app.panel_fill(), (Color::from_rgb(0.05, 0.06, 0.08), 0.5));
+    }
+
+    #[test]
+    fn a_cover_source_still_follows_the_artwork() {
+        use crate::ui_theme::{PaletteSource, ResolvedTheme};
+
+        let mut app = App::default();
+        let cover_accent = Color::from_rgb(0.9, 0.1, 0.1);
+        app.ui_theme = Some(ResolvedTheme {
+            file: "test".into(),
+            name: "test".into(),
+            source: PaletteSource::Cover,
+            palette: None,
+            material: Default::default(),
+        });
+        app.palette = Some(CoverPalette {
+            background: Color::BLACK,
+            text: Color::WHITE,
+            muted: Color::from_rgb(0.5, 0.5, 0.5),
+            accent: cover_accent,
+        });
+
+        assert_eq!(app.accent(), cover_accent);
     }
 
     #[test]

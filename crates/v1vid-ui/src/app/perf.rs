@@ -30,6 +30,8 @@ const HEIGHT: f32 = 1080.0;
 /// The real application, booted into the album wall with a synthetic library.
 struct WallProgram {
     tracks: Vec<Track>,
+    view: View,
+    watermark: bool,
 }
 
 impl iced_test::program::Program for WallProgram {
@@ -57,7 +59,7 @@ impl iced_test::program::Program for WallProgram {
         app.wall_groups = wall_groups(&app.tracks, WallFacet::Album);
         app.wall_facet = WallFacet::Album;
         app.wall_effect = WallEffect::Off;
-        app.view = View::Library;
+        app.view = self.view;
         app.loaded = true;
         app.wall_album = None;
         app.search_open = false;
@@ -65,6 +67,20 @@ impl iced_test::program::Program for WallProgram {
         app.wall_hover = None;
         app.wall_size = [WIDTH, HEIGHT];
         app.status = format!("{} tracks", app.tracks.len());
+        app.window_mode = super::WindowMode::Window;
+
+        if self.watermark {
+            app.watermark = crate::watermark::WatermarkConfig {
+                enabled: true,
+                text: "v1vid".to_string(),
+                size: 64.0,
+                opacity: 0.16,
+                ..Default::default()
+            };
+            app.watermark_draft = app.watermark.clone();
+            app.watermark_font = crate::typography::font(None);
+            app.watermark_cache.clear();
+        }
 
         // Real textures, all from one file: image upload is part of the frame
         // cost, but decoding the same file once is shared by the renderer.
@@ -134,6 +150,8 @@ fn hover(x: f32, y: f32) -> iced_test::Instruction {
 fn wall_hover_frame() {
     let program = WallProgram {
         tracks: synthetic_library(),
+        view: View::Library,
+        watermark: false,
     };
     let (sender, _events) = iced_test::runtime::futures::futures::channel::mpsc::channel(4096);
     let mut emulator = iced_test::Emulator::new(
@@ -181,4 +199,36 @@ fn wall_hover_frame() {
         samples.len()
     );
     println!("one headless draw: {draw:.2} ms");
+}
+
+/// Renders the player page with the watermark on, for a manual look at the
+/// tiling, rotation and opacity. Not a gate: the headless renderer is not the
+/// wgpu path the window uses.
+#[test]
+#[ignore = "writes /tmp/opencode/watermark.png; run with --ignored --nocapture"]
+fn watermark_snapshot() {
+    let program = WallProgram {
+        tracks: synthetic_library(),
+        view: View::Player,
+        watermark: true,
+    };
+    let (sender, _events) = iced_test::runtime::futures::futures::channel::mpsc::channel(4096);
+    let mut emulator = iced_test::Emulator::new(
+        sender,
+        &program,
+        iced_test::emulator::Mode::Immediate,
+        iced::Size::new(1100.0, 720.0),
+    );
+    emulator.update(&program, Message::Resized(1100.0));
+
+    let screenshot = emulator.screenshot(&program, &Theme::Dark, 1.0);
+    let image = image::RgbaImage::from_raw(
+        screenshot.size.width,
+        screenshot.size.height,
+        screenshot.rgba.to_vec(),
+    )
+    .expect("rgba");
+    let path = "/tmp/opencode/watermark.png";
+    image.save(path).expect("save");
+    println!("wrote {path}");
 }

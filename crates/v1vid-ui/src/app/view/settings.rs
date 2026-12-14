@@ -8,9 +8,10 @@ use iced::{Alignment, Color, Element, Length};
 
 use v1vid_core::model::{AudioMode, DsdForm, DsdMode};
 
-use super::super::{App, FontEntry, Message, TextScale, View, WindowMode};
+use super::super::{App, FontEntry, Message, TextScale, View, WatermarkMessage, WindowMode};
 use crate::library::WallEffect;
 use crate::typography;
+use crate::watermark::WatermarkKind;
 
 /// Width of one choice in a settings row, wide enough for "跟上次一样".
 const OPTION_WIDTH: f32 = 124.0;
@@ -22,6 +23,7 @@ impl App {
     pub(crate) fn settings_page(&self) -> Element<'_, Message> {
         let accent = self.accent();
         let muted = self.muted();
+        let warning = Color::from_rgb(1.0, 0.62, 0.35);
 
         let mut rows: Vec<Element<'_, Message>> = vec![
             row![
@@ -745,6 +747,320 @@ impl App {
             .into(),
         );
 
+        rows.push(scope("主题", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "界面主题",
+            "只改 UI 的颜色与表面材质，不碰场景 shader 与壁纸层",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
+        let current = match (self.ui_theme_name(), self.ui_theme_source()) {
+            (Some(name), Some(source)) => format!("{name} · {source}"),
+            _ => "默认（封面取色）".to_string(),
+        };
+        rows.push(
+            row![
+                text(current)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted)
+                    .width(Length::Fill),
+                button(
+                    text("重新扫描")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                )
+                .on_press(Message::ReloadUiThemes)
+                .padding(6)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let mut themes: Vec<Element<'_, Message>> = vec![choice(
+            "默认（封面取色）",
+            self.ui_theme_file().is_none(),
+            Message::SelectUiTheme(None),
+            accent,
+            muted,
+            self.px(typography::LABEL),
+            Length::Fill,
+        )];
+        for name in self.ui_theme_files() {
+            themes.push(choice(
+                name.as_str(),
+                self.ui_theme_file() == Some(name.as_str()),
+                Message::SelectUiTheme(Some(name.clone())),
+                accent,
+                muted,
+                self.px(typography::LABEL),
+                Length::Fill,
+            ));
+        }
+        rows.push(column(themes).spacing(2).into());
+        rows.push(note(
+            format!(
+                "主题文件放在 {}；未知字段和更高版本会被拒绝，当前主题保持生效。",
+                v1vid_core::paths::data_dir().join("themes").display()
+            ),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        if let Some(error) = self.ui_theme_error() {
+            rows.push(note(
+                format!("主题未加载：{error}"),
+                self.px(typography::CAPTION),
+                warning,
+            ));
+        }
+
+        rows.push(scope("水印", accent, self.px(typography::TITLE)));
+        rows.push(label_row(
+            "显示",
+            "窗口背景上的文字或图像；壁纸层与舞台不绘制",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "关",
+                    !self.watermark_draft.enabled,
+                    Message::Watermark(WatermarkMessage::Enabled(false)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "开",
+                    self.watermark_draft.enabled,
+                    Message::Watermark(WatermarkMessage::Enabled(true)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(label_row(
+            "类型",
+            "文字按字体绘制；图像按窗口宽的百分比缩放",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    WatermarkKind::Text.label(),
+                    self.watermark_draft.kind == WatermarkKind::Text,
+                    Message::Watermark(WatermarkMessage::Kind(WatermarkKind::Text)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    WatermarkKind::Image.label(),
+                    self.watermark_draft.kind == WatermarkKind::Image,
+                    Message::Watermark(WatermarkMessage::Kind(WatermarkKind::Image)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+
+        if self.watermark_draft.kind == WatermarkKind::Text {
+            rows.push(
+                text_input("水印文字", &self.watermark_draft.text)
+                    .font(typography::ui_font())
+                    .on_input(|text| Message::Watermark(WatermarkMessage::Text(text)))
+                    .on_submit(Message::Watermark(WatermarkMessage::Commit))
+                    .padding(8)
+                    .into(),
+            );
+            rows.push(
+                text_input(
+                    "字体族（留空跟随界面）",
+                    self.watermark_draft.font.as_deref().unwrap_or(""),
+                )
+                .font(typography::ui_font())
+                .on_input(|font| Message::Watermark(WatermarkMessage::Font(font)))
+                .on_submit(Message::Watermark(WatermarkMessage::Commit))
+                .padding(8)
+                .into(),
+            );
+            rows.push(
+                text_input(
+                    "颜色（#rrggbb，留空跟随主题文字色）",
+                    self.watermark_draft.color.as_deref().unwrap_or(""),
+                )
+                .font(typography::ui_font())
+                .on_input(|color| Message::Watermark(WatermarkMessage::Color(color)))
+                .on_submit(Message::Watermark(WatermarkMessage::Commit))
+                .padding(8)
+                .into(),
+            );
+            rows.push(slide_row(
+                "字号",
+                format!("{:.0}px", self.watermark_draft.size),
+                8.0..=240.0,
+                self.watermark_draft.size,
+                1.0,
+                |size| Message::Watermark(WatermarkMessage::Size(size)),
+                Message::Watermark(WatermarkMessage::Commit),
+                self.px(typography::BODY),
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        } else {
+            rows.push(
+                text_input(
+                    "图像路径",
+                    self.watermark_draft.image.as_deref().unwrap_or(""),
+                )
+                .font(typography::ui_font())
+                .on_input(|path| Message::Watermark(WatermarkMessage::Image(path)))
+                .on_submit(Message::Watermark(WatermarkMessage::Commit))
+                .padding(8)
+                .into(),
+            );
+            rows.push(slide_row(
+                "图像宽度",
+                format!("{:.0}% 窗口宽", self.watermark_draft.image_scale * 100.0),
+                0.05..=1.0,
+                self.watermark_draft.image_scale,
+                0.01,
+                |scale| Message::Watermark(WatermarkMessage::Scale(scale)),
+                Message::Watermark(WatermarkMessage::Commit),
+                self.px(typography::BODY),
+                self.px(typography::CAPTION),
+                muted,
+            ));
+        }
+        if let Some(notice) = self.watermark_notice() {
+            rows.push(note(
+                notice.to_string(),
+                self.px(typography::CAPTION),
+                warning,
+            ));
+        }
+
+        rows.push(slide_row(
+            "不透明度",
+            format!("{:.0}%", self.watermark_draft.opacity * 100.0),
+            0.0..=0.6,
+            self.watermark_draft.opacity,
+            0.01,
+            |opacity| Message::Watermark(WatermarkMessage::Opacity(opacity)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(slide_row(
+            "倾斜角度",
+            format!("{:.0}°", self.watermark_draft.angle),
+            -90.0..=90.0,
+            self.watermark_draft.angle,
+            1.0,
+            |angle| Message::Watermark(WatermarkMessage::Angle(angle)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(slide_row(
+            "水平间距",
+            format!("{:.0}px", self.watermark_draft.spacing[0]),
+            40.0..=800.0,
+            self.watermark_draft.spacing[0],
+            1.0,
+            |spacing| Message::Watermark(WatermarkMessage::SpacingX(spacing)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(slide_row(
+            "垂直间距",
+            format!("{:.0}px", self.watermark_draft.spacing[1]),
+            40.0..=800.0,
+            self.watermark_draft.spacing[1],
+            1.0,
+            |spacing| Message::Watermark(WatermarkMessage::SpacingY(spacing)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(label_row(
+            "排布",
+            "单个按位置放置；重复按间距铺满窗口",
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            row![
+                option(
+                    "单个",
+                    !self.watermark_draft.repeat,
+                    Message::Watermark(WatermarkMessage::Repeat(false)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+                option(
+                    "重复",
+                    self.watermark_draft.repeat,
+                    Message::Watermark(WatermarkMessage::Repeat(true)),
+                    accent,
+                    muted,
+                    self.px(typography::LABEL),
+                ),
+            ]
+            .spacing(6)
+            .into(),
+        );
+        rows.push(slide_row(
+            "水平位置",
+            format!("{:.0}%", self.watermark_draft.position[0] * 100.0),
+            0.0..=1.0,
+            self.watermark_draft.position[0],
+            0.01,
+            |position| Message::Watermark(WatermarkMessage::PositionX(position)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(slide_row(
+            "垂直位置",
+            format!("{:.0}%", self.watermark_draft.position[1] * 100.0),
+            0.0..=1.0,
+            self.watermark_draft.position[1],
+            0.01,
+            |position| Message::Watermark(WatermarkMessage::PositionY(position)),
+            Message::Watermark(WatermarkMessage::Commit),
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(note(
+            "滑条松开后应用；重复模式下位置是网格相位。水印只画在普通窗口的背景上，壁纸模式保持透明穿透，舞台继续由 shader 绘制。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
+
         rows.push(scope("歌词", accent, self.px(typography::TITLE)));
         rows.push(label_row(
             "兜底服务",
@@ -887,6 +1203,33 @@ impl App {
             .height(Length::Fill)
             .into()
     }
+}
+
+/// Label + slider + value, the shape every numeric watermark control uses.
+/// The value is committed by the caller's `on_release`, so the canvas is not
+/// rebuilt for every intermediate position.
+#[allow(clippy::too_many_arguments)]
+fn slide_row<'a>(
+    label: &'a str,
+    value: String,
+    range: std::ops::RangeInclusive<f32>,
+    current: f32,
+    step: f32,
+    on_input: impl Fn(f32) -> Message + 'a,
+    on_release: Message,
+    label_size: f32,
+    hint_size: f32,
+    muted: Color,
+) -> Element<'a, Message> {
+    column![
+        label_row(label, value, label_size, hint_size, muted),
+        slider(range, current, on_input)
+            .on_release(on_release)
+            .step(step)
+            .width(Length::Fill),
+    ]
+    .spacing(4)
+    .into()
 }
 
 fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {

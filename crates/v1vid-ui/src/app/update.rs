@@ -121,6 +121,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::SelectFont(family) => state.set_font(family),
+        Message::SelectUiTheme(name) => state.set_ui_theme(name),
+        Message::ReloadUiThemes => state.reload_ui_themes(),
+        Message::Watermark(action) => state.update_watermark(action),
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),
         Message::Stage(message) => state.update_stage(message),

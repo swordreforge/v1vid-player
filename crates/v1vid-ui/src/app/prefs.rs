@@ -10,6 +10,7 @@ use super::types::{View, WindowMode, window_mode_from_key};
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
+use crate::watermark::WatermarkConfig;
 
 const LAST_VIEW: &str = "last";
 
@@ -258,6 +259,53 @@ pub(crate) fn load_bar_blur() -> u32 {
 pub(crate) fn save_bar_blur(radius: u32) {
     let mut prefs = read_prefs();
     prefs["bar_blur"] = json!(radius);
+    write_prefs(&prefs);
+}
+
+/// Watermark settings live with the other window preferences, not in the
+/// theme file: the mark is content, and switching a theme should not silently
+/// replace it.
+pub(crate) fn load_watermark() -> WatermarkConfig {
+    read_prefs()
+        .get("watermark")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_watermark(config: &WatermarkConfig) {
+    let mut prefs = read_prefs();
+    match serde_json::to_value(config) {
+        Ok(value) => prefs["watermark"] = value,
+        Err(error) => {
+            eprintln!("v1vid: watermark: {error}");
+            return;
+        }
+    }
+    write_prefs(&prefs);
+}
+
+/// Selected UI theme (`themes/<name>.json`); absent means the built-in
+/// cover-derived palette.
+pub(crate) fn load_ui_theme() -> Option<String> {
+    read_prefs()
+        .get("ui_theme")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn save_ui_theme(name: Option<&str>) {
+    let mut prefs = read_prefs();
+    match name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => prefs["ui_theme"] = json!(name),
+        None => {
+            if let Some(object) = prefs.as_object_mut() {
+                object.remove("ui_theme");
+            }
+        }
+    }
     write_prefs(&prefs);
 }
 

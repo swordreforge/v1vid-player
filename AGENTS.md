@@ -392,6 +392,18 @@ The workspace has three crates:
   applied with iced's `default_font` when the window is created, so the settings page
   restarts the UI through `ui_generation` (mirrors `lyrics_generation`). The last active
   view is stored in `ui.json` as `view`; custom wheel handlers read `App::scroll_sign()`.
+  `ui_theme.rs` reads `<data>/themes/<name>.json` selected by `ui.json.ui_theme`: a
+  `palette.source` of `theme`/`cover`/`desktop` decides who owns the colours, and
+  `material` tunes panel/frost/wall alphas. Unknown keys and a newer `version` are
+  refused, leaving the previous theme active; `apply_art` still updates the cover cache
+  but `App::palette()` prefers the theme, which is what keeps a new track from
+  re-tinting a themed window. `watermark.rs` is a cached `canvas` layer (text or image,
+  tiled and rotated around the window centre) inserted after the frost on `播放` and the
+  form pages only; the wall, the stage and wallpaper mode keep their own backgrounds,
+  and the wallpaper input region is never involved. Frames are painted with
+  `canvas::Image`/`fill_text`, so the watermark text is vectorised (no new dependency);
+  sliders edit a draft and commit on release, and `watermark_cache.clear()` rebuilds the
+  geometry. See @docs/ui-theme.md.
 - **Covers**: `config.json.strict_covers` (default true) keeps a track with no
   embedded picture at `cover_path = None` instead of borrowing
   `cover`/`folder`/`front`/`album`/`artwork` from its directory. The policy is read

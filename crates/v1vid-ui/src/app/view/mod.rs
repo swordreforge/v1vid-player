@@ -9,6 +9,7 @@ mod shader_edit;
 mod shell;
 mod stage;
 mod wall;
+mod watermark;
 
 use iced::{Element, Length};
 
