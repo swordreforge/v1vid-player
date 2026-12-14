@@ -28,6 +28,7 @@ impl App {
         match api::player_play_queue(&paths, index) {
             Ok(_) => {
                 self.seeking = false;
+                self.clear_status();
                 self.poll()
             }
             Err(error) => self.note_error("play", error),

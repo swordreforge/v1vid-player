@@ -22,6 +22,15 @@ impl App {
         self.status_level = level;
     }
 
+    /// Drops the line and returns the bar to the counts.
+    ///
+    /// Used by a success that can follow a warning, so "先选定一首歌再播放"
+    /// does not stay on screen after a track starts.
+    pub(crate) fn clear_status(&mut self) {
+        self.status.clear();
+        self.status_level = NoticeLevel::Info;
+    }
+
     /// Shows a failed action on the status line as `<label>: <error>`. The
     /// success path stays with the caller, which usually has more to do.
     pub(crate) fn note_error(&mut self, label: &str, error: impl std::fmt::Display) {

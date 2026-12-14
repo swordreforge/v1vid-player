@@ -51,6 +51,7 @@ impl App {
         match api::playlist_add_item(id, &path) {
             Ok(_) => {
                 self.add_picker_open = false;
+                self.clear_status();
                 self.refresh_playlists();
             }
             Err(error) => self.note_error("add to playlist", error),
@@ -99,6 +100,7 @@ impl App {
         match api::playlist_save_queue(&name) {
             Ok(_) => {
                 self.playlist_name.clear();
+                self.clear_status();
                 self.refresh_playlists();
             }
             Err(error) => self.note_error("save playlist", error),

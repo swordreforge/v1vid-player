@@ -202,6 +202,17 @@ mod tests {
     }
 
     #[test]
+    fn a_success_can_clear_the_alert() {
+        let mut app = App::default();
+        app.note_error("play", "no such file");
+
+        app.clear_status();
+
+        assert_eq!(app.status_level, NoticeLevel::Info);
+        assert!(app.status.is_empty());
+    }
+
+    #[test]
     fn note_error_sets_the_alert_level() {
         let mut app = App::default();
 
