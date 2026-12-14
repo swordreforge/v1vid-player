@@ -95,6 +95,7 @@ fn view_key(view: View) -> &'static str {
         View::Device => "device",
         View::Wallpaper => "wallpaper",
         View::Settings => "settings",
+        View::About => "about",
     }
 }
 
@@ -107,6 +108,7 @@ fn view_from_key(key: &str) -> Option<View> {
         "device" => Some(View::Device),
         "wallpaper" => Some(View::Wallpaper),
         "settings" => Some(View::Settings),
+        "about" => Some(View::About),
         _ => None,
     }
 }
@@ -480,6 +482,7 @@ mod tests {
             View::Device,
             View::Wallpaper,
             View::Settings,
+            View::About,
         ] {
             assert_eq!(view_from_key(view_key(view)), Some(view));
         }

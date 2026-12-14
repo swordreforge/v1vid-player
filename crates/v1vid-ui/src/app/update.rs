@@ -109,6 +109,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         #[cfg(target_os = "linux")]
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
+        Message::AboutQuery(query) => state.about_query = query,
         Message::SelectFont(family) => state.set_font(family),
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),

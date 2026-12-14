@@ -883,50 +883,6 @@ impl App {
             muted,
         ));
 
-        rows.push(scope("关于", accent, self.px(typography::TITLE)));
-
-        let identity = column![
-            text("v1vid")
-                .font(typography::ui_font())
-                .size(self.px(typography::TITLE))
-                .color(accent),
-            text(format!("版本 {}", crate::build_info::VERSION))
-                .font(typography::ui_font())
-                .size(self.px(typography::CAPTION))
-                .color(muted),
-        ]
-        .spacing(2);
-
-        // The icon is embedded, so this reads the same under `cargo run`,
-        // where no icon theme has a `v1vid` entry to draw from.
-        rows.push(match crate::build_info::icon() {
-            Some(handle) => row![iced::widget::image(handle).width(48).height(48), identity]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .into(),
-            None => identity.into(),
-        });
-        rows.push(label_row(
-            "构建",
-            crate::build_info::build_line(),
-            self.px(typography::BODY),
-            self.px(typography::CAPTION),
-            muted,
-        ));
-        rows.push(label_row(
-            "许可证",
-            "MIT",
-            self.px(typography::BODY),
-            self.px(typography::CAPTION),
-            muted,
-        ));
-        rows.push(note(
-            "第三方依赖的清单与各库许可全文随程序一起发布，见安装目录下的 LICENSE 与 \
-             THIRD_PARTY_NOTICES.md。",
-            self.px(typography::CAPTION),
-            muted,
-        ));
-
         scrollable(column(rows).spacing(10))
             .height(Length::Fill)
             .into()

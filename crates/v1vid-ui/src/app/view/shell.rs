@@ -142,6 +142,15 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         state.text_scale,
     ));
 
+    header = header.push(tab(
+        "关于",
+        View::About,
+        state.view,
+        accent,
+        muted,
+        state.text_scale,
+    ));
+
     // Only on the wall: an open album is one group already, and switching
     // modes would close it. This is the compact form of the side rail the wall
     // may grow later.
@@ -660,7 +669,10 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         return with_drawer(state, page);
     }
 
-    if matches!(state.view, View::Device | View::Settings | View::Eq) {
+    if matches!(
+        state.view,
+        View::Device | View::Settings | View::Eq | View::About
+    ) {
         // These pages are forms rather than full-bleed artwork, so only the top
         // bar floats. The body keeps a top inset equal to the expanded bar,
         // otherwise the labels would slide underneath it on hover.
@@ -668,6 +680,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             View::Device => state.device_page(),
             View::Eq => state.eq_page(),
             View::Settings => state.settings_page(),
+            View::About => state.about_page(),
             _ => unreachable!(),
         };
 

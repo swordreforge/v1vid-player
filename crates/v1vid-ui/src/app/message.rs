@@ -231,6 +231,8 @@ pub enum Message {
     SetBarHint(bool),
     FontQueryChanged(String),
     SelectFont(Option<String>),
+    /// Filter over the third-party table on the 「关于」 page.
+    AboutQuery(String),
     SelectTextScale(TextScale),
     RestartUi,
     SetWindowMode(crate::app::WindowMode),

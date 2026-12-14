@@ -362,6 +362,7 @@ impl Default for App {
             text_scale: load_text_scale(),
             font_family,
             font_query: String::new(),
+            about_query: String::new(),
             font_families: Vec::new(),
             fonts_requested: false,
             fonts_loaded: false,
@@ -542,6 +543,8 @@ pub struct App {
     /// choice is in `typography::ui_font`, which every text widget reads.
     font_family: Option<String>,
     font_query: String,
+    /// Filter over the third-party table on the 「关于」 page.
+    about_query: String,
     font_families: Vec<FontEntry>,
     /// Set once the enumeration has been started; it runs at most once.
     fonts_requested: bool,

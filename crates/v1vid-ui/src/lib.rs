@@ -4,6 +4,7 @@ mod art;
 mod background;
 mod build_info;
 mod canvas;
+mod dependencies;
 mod frost;
 mod glass;
 mod icons;

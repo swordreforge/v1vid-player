@@ -1,3 +1,4 @@
+mod about;
 mod album;
 mod device;
 mod drawer;

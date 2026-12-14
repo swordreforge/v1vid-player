@@ -33,6 +33,8 @@ pub enum View {
     /// through. Wallpaper mode only; selecting another page leaves it.
     Wallpaper,
     Settings,
+    /// What this build is and which third-party crates it is made of.
+    About,
 }
 
 impl View {
@@ -45,6 +47,7 @@ impl View {
             View::Device => "设备",
             View::Wallpaper => "壁纸",
             View::Settings => "设置",
+            View::About => "关于",
         }
     }
 }

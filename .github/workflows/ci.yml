@@ -59,6 +59,10 @@ jobs:
             libwayland-dev libxkbcommon-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The 「关于」 page lists the crate graph; regenerate after a dependency
+      # change instead of letting the page show a stale table.
+      - name: Third-party table is current
+        run: python3 scripts/third-party.py --check
 
   # Supply chain and doc rot. `cargo deny` reads only Cargo.lock, so it is the
   # cheapest real gate here: the advisory database, the license policy in
