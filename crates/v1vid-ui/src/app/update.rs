@@ -80,6 +80,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetFrost(enabled) => state.set_frost(enabled),
+        Message::BarBlur(radius) => state.set_bar_blur(radius),
+        Message::BarBlurCommit => state.commit_bar_blur(),
         Message::SetSafeInset(inset) => return state.set_safe_inset(inset),
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),

@@ -57,13 +57,14 @@ impl App {
                 self.palette = Some(self.idle_palette());
                 self.palette_for = None;
                 self.frost = None;
+                self.bar_frost = None;
                 self.now_art = None;
                 self.theme = self.palette.map(theme_for);
             }
             return Task::none();
         };
 
-        let key = (cover.clone(), cover_stamp(&cover));
+        let key = (cover.clone(), cover_stamp(&cover), self.bar_blur);
         if Some(&key) == self.palette_for.as_ref() || Some(&key) == self.art_requested.as_ref() {
             return Task::none();
         }
@@ -83,6 +84,7 @@ impl App {
         self.palette = Some(result.palette);
         self.palette_for = Some(result.key);
         self.frost = result.frost;
+        self.bar_frost = result.bar_frost;
         self.now_art = result.thumb;
         self.theme = Some(theme_for(result.palette));
         self.last_cover = Some(std::path::PathBuf::from(&cover));
@@ -122,6 +124,21 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// The top bar's own backdrop, or `None` when its radius is 0.
+    ///
+    /// Independent of `frost_enabled`: that switch is about the player page
+    /// behind the lyrics, while the bar sits over the wallpaper in wallpaper
+    /// mode and needs its own material there.
+    pub(super) fn bar_frost_handle(&self) -> Option<ImageHandle> {
+        // 0 is "off", and at the window's radius the same image is already
+        // behind the bar; stacking it again would only double the wash.
+        if self.bar_blur == 0 || self.bar_blur == crate::frost::WINDOW_BLUR as u32 {
+            return None;
+        }
+
+        self.bar_frost.clone()
     }
 
     /// The softened current cover, stretched over the window.
@@ -284,15 +301,50 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_radius_is_part_of_the_art_key() {
+        let mut app = playing("/nonexistent/v1vid-art/current.jpg");
+        let _ = app.ensure_palette();
+        let window = app.art_requested.clone().expect("cover requested");
+        assert_eq!(window.2, crate::frost::WINDOW_BLUR as u32);
+
+        // A new radius must re-request instead of reusing the window's image.
+        app.bar_blur = 14;
+        app.palette_for = None;
+        let _ = app.ensure_palette();
+        let bar = app.art_requested.clone().expect("re-requested");
+        assert_eq!(bar.2, 14);
+        assert_ne!(window, bar);
+    }
+
+    #[test]
+    fn the_window_radius_draws_no_extra_bar_layer() {
+        let mut app = playing("/nonexistent/v1vid-art/current.jpg");
+        app.bar_frost = Some(ImageHandle::from_path(
+            "/nonexistent/v1vid-art/bar-frost.png",
+        ));
+
+        app.bar_blur = 14;
+        assert!(app.bar_frost_handle().is_some());
+
+        // The page frost is already behind the bar at the window's radius.
+        app.bar_blur = crate::frost::WINDOW_BLUR as u32;
+        assert!(app.bar_frost_handle().is_none());
+
+        app.bar_blur = 0;
+        assert!(app.bar_frost_handle().is_none());
+    }
+
+    #[test]
     fn only_the_newest_cover_is_applied() {
         let mut app = playing("/nonexistent/v1vid-art/current.jpg");
         let _ = app.ensure_palette();
         let requested = app.art_requested.clone().expect("cover requested");
 
         let stale = ArtResult {
-            key: ("/nonexistent/v1vid-art/previous.jpg".to_string(), 0),
+            key: ("/nonexistent/v1vid-art/previous.jpg".to_string(), 0, 0),
             palette: palette::fallback(),
             frost: None,
+            bar_frost: None,
             thumb: None,
         };
         app.apply_art(stale);
@@ -302,6 +354,7 @@ mod tests {
             key: requested.clone(),
             palette: palette::fallback(),
             frost: None,
+            bar_frost: None,
             thumb: Some(iced::widget::image::Handle::from_path(
                 "/nonexistent/v1vid-art/thumb.jpg",
             )),

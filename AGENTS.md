@@ -307,7 +307,8 @@ The workspace has three crates:
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
-  `ui.json.text_scale`, main-window mode `ui.json.window_mode`) is a form page like the
+  `ui.json.text_scale`, main-window mode `ui.json.window_mode`, top-bar blur
+  `ui.json.bar_blur`) is a form page like the
   device page. Its 音质 section owns 输出质量 (`AudioMode`) and DSD 输出 (`DsdMode`):
   Windows shows 自动/DoP/PCM, Linux shows 自动/原生/PCM, and the player toolbar's
   DSD button cycles the same `player.dsd` state.
@@ -371,7 +372,9 @@ The workspace has three crates:
   `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5), `image_scale`
   (image pass ratio, default 1.0; below it the pass renders offscreen and a linear
   premultiplied blit upscales it), `auto_scale` (auto DRS, default off; lowers
-  `shader_scale` on long frames, never above it) and `last_cover` (artwork fallback).
+  `shader_scale` on long frames, never above it), `bar_blur` (the top bar's own
+  frost radius, 0 = off; the window keeps `frost::WINDOW_BLUR`) and `last_cover`
+  (artwork fallback).
   Caches under `~/.cache/v1vid/{covers,lyrics,thumbs,frost}`.
 - **Playlists** are SQLite tables (`playlists`, `playlist_items`); a song appears at most
   once per playlist, missing files keep their stored path, and `我的喜欢` is seeded once.

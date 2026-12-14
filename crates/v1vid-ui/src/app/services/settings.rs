@@ -10,9 +10,9 @@ use v1vid_core::api;
 use v1vid_core::model::{AudioMode, DsdMode};
 
 use super::super::{
-    App, DeviceUpdate, MAX_SAFE_INSET, Message, TextScale, View, WindowMode, save_bar_hint,
-    save_default_view, save_font_family, save_frost, save_natural_scroll, save_safe_inset,
-    save_text_scale, save_window_mode,
+    App, DeviceUpdate, MAX_BAR_BLUR, MAX_SAFE_INSET, Message, TextScale, View, WindowMode,
+    save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
+    save_natural_scroll, save_safe_inset, save_text_scale, save_window_mode,
 };
 use crate::typography;
 
@@ -155,6 +155,34 @@ impl App {
             "封面模糊：开".into()
         } else {
             "封面模糊：关".into()
+        };
+    }
+
+    /// Top bar blur radius while the slider is being dragged. Nothing is
+    /// written and no image is rebuilt here: the radius is part of the art
+    /// key, so applying it live would blur and cache a backdrop per step.
+    pub(crate) fn set_bar_blur(&mut self, radius: f32) {
+        self.bar_blur_pending = Some(radius.clamp(0.0, MAX_BAR_BLUR as f32).round() as u32);
+    }
+
+    /// Commits the bar blur after the slider is released. Clearing the prepared
+    /// cover makes the next update rebuild the backdrop at the new radius.
+    pub(crate) fn commit_bar_blur(&mut self) {
+        let Some(radius) = self.bar_blur_pending.take() else {
+            return;
+        };
+        if radius == self.bar_blur {
+            return;
+        }
+
+        self.bar_blur = radius;
+        save_bar_blur(radius);
+        self.palette_for = None;
+        self.art_requested = None;
+        self.status = if radius == 0 {
+            "顶栏模糊：关".into()
+        } else {
+            format!("顶栏模糊：{radius}px")
         };
     }
 

@@ -1,5 +1,6 @@
 //! Top-level page assembly, floating bars and the mini-search overlay.
 
+use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{button, column, container, row, slider, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
@@ -196,6 +197,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Top,
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            state.bar_frost_handle(),
             accent,
             state.bar_hint,
         );
@@ -469,6 +471,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Top,
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            state.bar_frost_handle(),
             accent,
             state.bar_hint,
         );
@@ -479,6 +482,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Bottom,
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            None,
             accent,
             state.bar_hint,
         );
@@ -522,6 +526,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Top,
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            state.bar_frost_handle(),
             accent,
             state.bar_hint,
         );
@@ -554,6 +559,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Bottom,
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            None,
             accent,
             state.bar_hint,
         );
@@ -595,6 +601,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Top,
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            state.bar_frost_handle(),
             accent,
             state.bar_hint,
         );
@@ -604,6 +611,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Bottom,
             false,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            None,
             accent,
             state.bar_hint,
         );
@@ -669,6 +677,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             BarSide::Top,
             true,
             Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            state.bar_frost_handle(),
             accent,
             state.bar_hint,
         );
@@ -738,19 +747,21 @@ fn tab<'a>(
 ///
 /// The hidden bar keeps a thin strip of colour at the edge, which both hints
 /// that something is there and gives the pointer a target to enter.
+#[allow(clippy::too_many_arguments)]
 fn floating_bar<'a>(
     content: impl Into<Element<'a, Message>>,
     shown: bool,
     side: BarSide,
     top: bool,
     panel: Color,
+    backdrop: Option<ImageHandle>,
     accent: Color,
     hint: bool,
 ) -> Element<'a, Message> {
     let angle = if top { 0.0 } else { std::f32::consts::PI };
 
     let body: Element<'a, Message> = if shown {
-        container(content.into())
+        let panel: Element<'a, Message> = container(content.into())
             .width(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Gradient(
@@ -762,7 +773,25 @@ fn floating_bar<'a>(
                 )),
                 ..container::Style::default()
             })
-            .into()
+            .into();
+
+        // The bar's own blur sits under the panel gradient. `push_under` keeps
+        // the panel as the stack's base layer, so the image is laid out to the
+        // bar's height instead of the page's.
+        match backdrop {
+            Some(handle) => iced::widget::Stack::new()
+                .push(panel)
+                .push_under(
+                    iced::widget::image(handle)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(iced::ContentFit::Fill)
+                        .opacity(0.55_f32),
+                )
+                .width(Length::Fill)
+                .into(),
+            None => panel,
+        }
     } else {
         // A hairline at the very edge: visible enough to invite a hover, thin
         // enough not to cover the mosaic. It can be switched off, but the strip

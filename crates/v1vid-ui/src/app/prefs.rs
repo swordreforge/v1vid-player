@@ -29,6 +29,10 @@ pub(crate) fn launch_window_mode() -> WindowMode {
 pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
 /// Upper bound for the inset, far past any real bar.
 pub(crate) const MAX_SAFE_INSET: f32 = 200.0;
+/// Upper bound for the top bar's own blur radius, in pixels of the downscaled
+/// cover. Past this the artwork is a flat colour and the slider stops meaning
+/// anything.
+pub(crate) const MAX_BAR_BLUR: u32 = 20;
 
 /// Tests that touch preferences must not write the user's `ui.json`. They run
 /// through `with_temp`, which points every read and write at a temp file for
@@ -238,6 +242,23 @@ pub(crate) fn save_frost(enabled: bool) {
     write_prefs(&prefs);
 }
 
+/// Gaussian radius of the top bar's own backdrop. The default is the window's
+/// radius, which draws no extra layer (the page frost already sits behind the
+/// bar); 0 turns the layer off explicitly.
+pub(crate) fn load_bar_blur() -> u32 {
+    read_prefs()
+        .get("bar_blur")
+        .and_then(Value::as_u64)
+        .map(|value| value.min(u64::from(MAX_BAR_BLUR)) as u32)
+        .unwrap_or(crate::frost::WINDOW_BLUR as u32)
+}
+
+pub(crate) fn save_bar_blur(radius: u32) {
+    let mut prefs = read_prefs();
+    prefs["bar_blur"] = json!(radius);
+    write_prefs(&prefs);
+}
+
 /// Reverses the custom wheel gestures (wall panning, lyric browsing).
 pub(crate) fn load_natural_scroll() -> bool {
     read_prefs()
@@ -433,6 +454,23 @@ pub(crate) fn save_window_mode(mode: WindowMode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_blur_round_trips_and_is_capped() {
+        test_prefs::with_temp("bar-blur", || {
+            assert_eq!(load_bar_blur(), crate::frost::WINDOW_BLUR as u32);
+
+            save_bar_blur(14);
+            assert_eq!(load_bar_blur(), 14);
+
+            save_bar_blur(0);
+            assert_eq!(load_bar_blur(), 0);
+
+            // A hand-edited value past the slider's range is clamped on read.
+            save_bar_blur(400);
+            assert_eq!(load_bar_blur(), MAX_BAR_BLUR);
+        });
+    }
 
     #[test]
     fn view_keys_round_trip() {

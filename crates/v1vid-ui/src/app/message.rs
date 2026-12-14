@@ -223,6 +223,10 @@ pub enum Message {
     SetDefaultView(Option<View>),
     SetNaturalScroll(bool),
     SetFrost(bool),
+    /// Top bar blur radius while the slider moves; the image is rebuilt on
+    /// release.
+    BarBlur(f32),
+    BarBlurCommit,
     SetSafeInset(f32),
     SetBarHint(bool),
     FontQueryChanged(String),

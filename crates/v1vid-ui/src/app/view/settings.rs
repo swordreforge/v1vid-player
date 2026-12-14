@@ -388,6 +388,34 @@ impl App {
             self.px(typography::CAPTION),
             muted,
         ));
+        let bar_blur = self.bar_blur_pending.unwrap_or(self.bar_blur);
+        rows.push(label_row(
+            "顶栏模糊",
+            if bar_blur == 0 {
+                "关 · 松开滑条后应用".to_string()
+            } else {
+                format!("{bar_blur}px · 松开滑条后应用")
+            },
+            self.px(typography::BODY),
+            self.px(typography::CAPTION),
+            muted,
+        ));
+        rows.push(
+            slider(
+                0.0..=super::super::MAX_BAR_BLUR as f32,
+                bar_blur as f32,
+                Message::BarBlur,
+            )
+            .on_release(Message::BarBlurCommit)
+            .step(1.0_f32)
+            .width(Length::Fill)
+            .into(),
+        );
+        rows.push(note(
+            "顶栏单独一层模糊：0 关闭，默认与窗口相同。数值越大顶栏越糊，和页面那层用的是同一种高斯滤镜。",
+            self.px(typography::CAPTION),
+            muted,
+        ));
 
         rows.push(scope("音质", accent, self.px(typography::TITLE)));
         rows.push(label_row(

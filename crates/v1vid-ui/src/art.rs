@@ -16,14 +16,18 @@ use crate::frost;
 use crate::palette::{self, CoverPalette};
 use crate::wall;
 
-/// Cover path plus its modification time, so an edited cover is prepared again.
-pub type Key = (String, u64);
+/// Cover path, its modification time (so an edited cover is prepared again)
+/// and the top bar's blur radius. The radius is part of the key because a
+/// result prepared for the old radius must not be applied to the new one.
+pub type Key = (String, u64, u32);
 
 #[derive(Debug, Clone)]
 pub struct ArtResult {
     pub key: Key,
     pub palette: CoverPalette,
     pub frost: Option<ImageHandle>,
+    /// The top bar's own backdrop, when it asks for a radius of its own.
+    pub bar_frost: Option<ImageHandle>,
     pub thumb: Option<ImageHandle>,
 }
 
@@ -37,12 +41,25 @@ fn prepare(cover: &str, key: Key) -> ArtResult {
     let thumb = wall::make_thumb(cover, false).map(|thumb| thumb.thumb);
     let source = thumb.as_ref().and_then(|path| path.to_str());
 
+    // Radius 0 switches the bar backdrop off, and the window's own radius
+    // needs no second image: it is already behind the bar.
+    let bar_frost = match (key.2, source) {
+        (0, _) | (_, None) => None,
+        (radius, _) if radius == frost::WINDOW_BLUR as u32 => None,
+        (radius, Some(source)) => {
+            frost::backdrop(source, radius as f32).map(ImageHandle::from_path)
+        }
+    };
+
     ArtResult {
         key,
         palette: source
             .and_then(palette::extract)
             .unwrap_or_else(palette::fallback),
-        frost: source.and_then(frost::backdrop).map(ImageHandle::from_path),
+        frost: source
+            .and_then(|source| frost::backdrop(source, frost::WINDOW_BLUR))
+            .map(ImageHandle::from_path),
+        bar_frost,
         thumb: thumb.map(ImageHandle::from_path),
     }
 }

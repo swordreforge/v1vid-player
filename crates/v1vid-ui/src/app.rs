@@ -35,9 +35,10 @@ pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
 pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage};
 pub(crate) use prefs::{
-    MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll, load_text_scale,
-    save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,
-    save_safe_inset, save_text_scale, save_view, save_window_mode, startup_view,
+    MAX_BAR_BLUR, MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll,
+    load_text_scale, save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
+    save_natural_scroll, save_safe_inset, save_text_scale, save_view, save_window_mode,
+    startup_view,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub use types::{BackgroundDraft, StageNumberDraft};
@@ -319,6 +320,9 @@ impl Default for App {
             art_requested: None,
             now_art: None,
             frost: None,
+            bar_frost: None,
+            bar_blur: prefs::load_bar_blur(),
+            bar_blur_pending: None,
             theme: None,
             view: startup_view(),
             eq_editor: EqEditor::default(),
@@ -440,7 +444,7 @@ pub struct App {
     /// drag does not write `config.json` on every frame.
     loudness_amount_pending: Option<f32>,
     palette: Option<CoverPalette>,
-    palette_for: Option<(String, u64)>,
+    palette_for: Option<(String, u64, u32)>,
     /// Palette for a window with nothing playing, resolved at startup.
     idle: Option<CoverPalette>,
     /// Cover the idle window last showed; also the fallback for the stage's
@@ -449,10 +453,18 @@ pub struct App {
     /// Human-readable origin of `idle`, shown on the settings page.
     idle_source: &'static str,
     /// Cover whose art is being prepared; only this request is applied.
-    art_requested: Option<(String, u64)>,
+    art_requested: Option<(String, u64, u32)>,
     /// 480px thumbnail of the current cover, for the player page.
     now_art: Option<ImageHandle>,
     frost: Option<ImageHandle>,
+    /// The top bar's own backdrop; `None` when its radius is 0.
+    bar_frost: Option<ImageHandle>,
+    /// Radius the bar backdrop is blurred with, in pixels of the downscaled
+    /// cover. Part of the art key, so a change rebuilds the image.
+    bar_blur: u32,
+    /// Radius being dragged on the settings slider; applied on release, so a
+    /// drag does not blur and cache a backdrop per step.
+    bar_blur_pending: Option<u32>,
     theme: Option<Theme>,
     view: View,
     /// Equalizer editor draft, curve cache and frequency viewport.

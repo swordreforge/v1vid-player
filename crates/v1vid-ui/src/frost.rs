@@ -20,21 +20,37 @@ use crate::art::temp_path;
 /// band-free blur, and a 96px image keeps the cache tiny.
 const BACKDROP_SIZE: u32 = 96;
 
-/// Gaussian radius applied to the downscaled cover, in pixels of that 96px
-/// image. Large enough to erase detail, small enough to keep the colour areas.
-const BACKDROP_BLUR: f32 = 7.0;
+/// Gaussian radius the window's backdrop is generated with, in pixels of the
+/// downscaled cover. Large enough to erase detail, small enough to keep the
+/// colour areas. The top bar can ask for its own radius.
+pub const WINDOW_BLUR: f32 = 7.0;
 
-pub fn backdrop_path(cover: &str) -> Option<PathBuf> {
+pub fn backdrop_path(cover: &str, radius: f32) -> Option<PathBuf> {
     let stem = Path::new(cover).file_stem()?.to_str()?;
-    Some(paths::cache_dir().join("frost").join(format!("{stem}.png")))
+    Some(
+        paths::cache_dir()
+            .join("frost")
+            .join(cache_name(stem, radius)),
+    )
+}
+
+/// The window's radius keeps the plain `{stem}.png` name so the caches already
+/// on disk stay valid; every other radius gets its own file, otherwise a
+/// changed strength would keep hitting the previous image.
+fn cache_name(stem: &str, radius: f32) -> String {
+    if (radius - WINDOW_BLUR).abs() < f32::EPSILON {
+        format!("{stem}.png")
+    } else {
+        format!("{stem}-r{radius:.0}.png")
+    }
 }
 
 /// Returns the cached blurred backdrop for `source`, generating it on first use.
 ///
 /// `source` is normally the 480px cover thumbnail: the backdrop is 96px anyway,
 /// and the cache is keyed by the cover's file stem either way.
-pub fn backdrop(source: &str) -> Option<PathBuf> {
-    let target = backdrop_path(source)?;
+pub fn backdrop(source: &str, radius: f32) -> Option<PathBuf> {
+    let target = backdrop_path(source, radius)?;
     if target.exists() {
         return Some(target);
     }
@@ -45,7 +61,7 @@ pub fn backdrop(source: &str) -> Option<PathBuf> {
     // Downscale first: blurring a 32px image is both faster and smoother than
     // blurring the original and then shrinking it.
     let small = image.thumbnail(BACKDROP_SIZE * 4, BACKDROP_SIZE * 4);
-    let blurred = imageops::blur(&small, BACKDROP_BLUR);
+    let blurred = imageops::blur(&small, radius);
     let resized = imageops::resize(
         &blurred,
         BACKDROP_SIZE,
@@ -86,14 +102,24 @@ mod tests {
         .save(&cover)
         .unwrap();
 
-        let path = backdrop(cover.to_str().unwrap()).expect("backdrop");
-        let backdrop = image::open(&path).unwrap();
+        let path = backdrop(cover.to_str().unwrap(), WINDOW_BLUR).expect("backdrop");
+        let softened = image::open(&path).unwrap();
 
-        assert_eq!(backdrop.width(), BACKDROP_SIZE);
-        assert_eq!(backdrop.height(), BACKDROP_SIZE);
+        assert_eq!(softened.width(), BACKDROP_SIZE);
+        assert_eq!(softened.height(), BACKDROP_SIZE);
 
         // Cached: a second call must hit the file, not regenerate it.
-        assert!(backdrop_path(cover.to_str().unwrap()).unwrap().exists());
+        assert!(
+            backdrop_path(cover.to_str().unwrap(), WINDOW_BLUR)
+                .unwrap()
+                .exists()
+        );
+
+        // A different radius is a different cache entry, or the top bar would
+        // silently reuse the window's image.
+        let bar = backdrop_path(cover.to_str().unwrap(), 14.0).unwrap();
+        assert_ne!(bar, path);
+        assert!(backdrop(cover.to_str().unwrap(), 14.0).unwrap().exists());
 
         let _ = std::fs::remove_dir_all(&directory);
     }
