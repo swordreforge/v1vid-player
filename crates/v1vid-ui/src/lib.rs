@@ -9,6 +9,7 @@ mod frost;
 mod glass;
 mod icons;
 mod library;
+mod license_texts;
 #[cfg(target_os = "linux")]
 pub mod lyrics;
 mod palette;

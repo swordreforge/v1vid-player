@@ -110,6 +110,16 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
         Message::AboutQuery(query) => state.about_query = query,
+        Message::AboutToggle(key) => {
+            // One entry per open group: the page reads this as "is this
+            // declaration expanded", and every group starts collapsed.
+            match state.about_expanded.iter().position(|open| *open == key) {
+                Some(position) => {
+                    state.about_expanded.remove(position);
+                }
+                None => state.about_expanded.push(key),
+            }
+        }
         Message::SelectFont(family) => state.set_font(family),
         Message::SelectTextScale(scale) => state.set_text_scale(scale),
         Message::RestartUi => state.restart_ui(),

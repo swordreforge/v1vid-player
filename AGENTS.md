@@ -327,10 +327,17 @@ The workspace has three crates:
   `cargo tree --edges normal,build` joined with `cargo metadata`'s license fields; the
   `lint` job runs it with `--check` so a dependency change cannot leave the page
   describing the old graph. It is grouped by SPDX declaration and filtered by
-  name/version/license (the same shape as the font list), which is why it prints the
-  crates but not the license texts: those stay in `THIRD_PARTY_NOTICES.md`, the legal
-  artifact that `scripts/package.sh` installs. The nine `fdk-aac-rs` crates declare no
-  SPDX license, so the script pins them to `LicenseRef-FDK-AAC`, the string `deny.toml`
+  name/version/license (the same shape as the font list). Each group heading carries a
+  「原文」 toggle that expands that declaration's verbatim text: the same script lifts
+  the fenced blocks out of `THIRD_PARTY_NOTICES.md` into `src/license_texts.rs`, so the
+  legal artifact stays the only copy that is edited and the page holds its bytes. A
+  section of the notices with text but no entry in the script's `SECTION_IDS` /
+  `ATTRIBUTIONS` tables fails generation instead of quietly missing from the page, and
+  a notice the table never declares fails the unit tests. Everything starts collapsed
+  (MPL-2.0 alone is 373 lines), and the notices file itself is the last collapsible,
+  which is where the attributions that are not a license grant stay reachable (the DST
+  port, Opus, the CA data agreement). The nine `fdk-aac-rs` crates declare no SPDX
+  license, so the script pins them to `LicenseRef-FDK-AAC`, the string `deny.toml`
   already uses.
   `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
   entry) is a form page with a cached canvas response curve: total static response, a

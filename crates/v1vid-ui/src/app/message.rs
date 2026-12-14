@@ -233,6 +233,8 @@ pub enum Message {
     SelectFont(Option<String>),
     /// Filter over the third-party table on the 「关于」 page.
     AboutQuery(String),
+    /// Expand or collapse one license text, keyed by its declaration.
+    AboutToggle(String),
     SelectTextScale(TextScale),
     RestartUi,
     SetWindowMode(crate::app::WindowMode),

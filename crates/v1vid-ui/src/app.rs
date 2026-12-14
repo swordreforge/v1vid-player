@@ -363,6 +363,7 @@ impl Default for App {
             font_family,
             font_query: String::new(),
             about_query: String::new(),
+            about_expanded: Vec::new(),
             font_families: Vec::new(),
             fonts_requested: false,
             fonts_loaded: false,
@@ -545,6 +546,9 @@ pub struct App {
     font_query: String,
     /// Filter over the third-party table on the 「关于」 page.
     about_query: String,
+    /// License groups whose text is expanded, keyed by the SPDX declaration.
+    /// Collapsed by default: some of them are 373 lines.
+    about_expanded: Vec<String>,
     font_families: Vec<FontEntry>,
     /// Set once the enumeration has been started; it runs at most once.
     fonts_requested: bool,
