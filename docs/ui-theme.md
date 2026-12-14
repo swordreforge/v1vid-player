@@ -1,8 +1,8 @@
 # UI themes and the watermark layer
 
 Status: phase 1 implemented. This covers the main window's **UI** colours,
-surface alphas and the watermark layer. It does not touch scene shaders, the
-wallpaper surface's transparency or its input region.
+surface alphas and the watermark layer. It does not change scene shaders, the
+`壁纸` tab's clear surface, or the wallpaper input region.
 
 ## Why a separate theme file
 
@@ -24,7 +24,7 @@ demand.
 | In scope | Not in scope |
 |---|---|
 | Window background tint and opacity | Scene shader (WGSL/GLSL) output |
-| Floating panel fills (drawer, search, scene modal, workbench) | Wallpaper layer transparency and input region |
+| Floating panel fills (drawer, search, scene modal, workbench) | The `壁纸` tab's clear surface and input region |
 | Frosted cover opacity and scrim | Compositor blur / DirectComposition |
 | Cover-wall dim and tint alphas | Cover and thumbnail pixels (except the duotone ramp endpoints, which follow the accent) |
 | Watermark text/image layer | Layout, widget geometry, element ordering |
@@ -74,11 +74,14 @@ cannot look like "this parameter does nothing".
 | `cover` | The playing cover, or the last one / desktop palette when idle — the pre-theme behaviour. Palette fields in the file are ignored. |
 | `desktop` | The compositor palette (`nyxuri/palette.toml` or `niri/colors.kdl`), resolved once when the theme loads. |
 
-Colours accept `#rrggbb` or `#rrggbbaa`. When the theme owns the palette,
-`window_opacity` multiplies the background alpha (and is clamped to at least
-0.25), so an opaque-looking file still lets the compositor's blur show through.
-`surface` is the fill of a large floating panel in window mode; it defaults to
-the background. A missing `muted` is mixed from `text` toward `background`.
+Colours accept `#rrggbb` or `#rrggbbaa`. When the theme owns the palette and
+`background` is set, `window_opacity` multiplies that colour's alpha (clamped to
+at least 0.25), so an opaque-looking file still lets the compositor's blur show
+through. Omitting `background` keeps the built-in 0.72 tint instead of applying
+the multiplier twice. `surface` is the colour under a large floating panel
+(window and wallpaper mode both use it; the alpha differs via
+`panel_window`/`panel_wallpaper`); it defaults to the background. A missing
+`muted` is mixed from `text` toward `background`.
 
 A source of `theme` is the reason `apply_art` no longer always replaces
 `App::palette`: the cover cache is still updated (the frost image and the stage
@@ -130,7 +133,7 @@ and the frost, below the page content. It is stored in `ui.json` under
     "angle": -24,
     "spacing": [320, 240],
     "repeat": true,
-    "group": false,           // true: ';' separates alternatives
+    "group": true,            // true: ';' separates alternatives
     "position": [0.5, 0.5],
     "image": null,
     "image_scale": 0.22,
@@ -163,13 +166,15 @@ and the frost, below the page content. It is stored in `ui.json` under
 - The canvas is cached in `App::watermark_cache` and cleared on commit.
   Sliders edit a draft and commit on release; text and paths commit on Enter.
   A drag therefore does not re-tessellate every intermediate value.
-- An image is resolved once per commit (`image::image_dimensions` plus
-  `Handle::from_path`); a missing file shows a notice in the settings page and
-  draws nothing.
-- Pages that draw it: `播放` and the form pages (`设置`, `设备`, `均衡`, `关于`),
-  in window mode and in wallpaper mode. Not the wall (a mosaic of covers), not
-  `演出` (scene shader), and not the `壁纸` tab (the clear desktop surface).
-  This is a UI background feature, not an overlay on content.
+- Image paths are resolved once per commit (`image::image_dimensions` plus
+  `Handle::from_path`); in a group a missing file is listed in the settings page
+  and skipped, while the images that loaded keep drawing. If none load, the
+  layer draws nothing.
+- Pages that draw it: `播放`, the album detail page, and the form pages
+  (`设置`, `设备`, `均衡`, `关于`), in window mode and in wallpaper mode. Not
+  the wall (a full-bleed mosaic of covers), not `演出` (scene shader), and not
+  the `壁纸` tab (the clear desktop surface). This is a UI background feature,
+  not an overlay on content.
 
 ## Testing
 

@@ -32,7 +32,7 @@ pub fn fallback() -> CoverPalette {
 /// The window is translucent so the compositor's blurred backdrop shows
 /// through; a fully opaque colour would hide it and the frosted look would be
 /// lost.
-const WINDOW_OPACITY: f32 = 0.72;
+pub(crate) const WINDOW_OPACITY: f32 = 0.72;
 
 pub(crate) fn window_tint(color: Color) -> Color {
     Color {

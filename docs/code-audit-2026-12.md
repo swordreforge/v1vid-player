@@ -26,7 +26,10 @@
 | `core/src/eq.rs` | 2386 | 其中 930 行是测试 |
 | `ui/src/app/view/eq.rs` | 1810 | 页面 + 行控件 + canvas 程序 |
 | `ui/src/app/services/eq.rs` | 954 | `impl App` 52 个方法 |
-| 其余 UI 文件 | ≤ 696 | `view/shell.rs` 696、`view/settings.rs` 671 |
+| 其余 UI 文件（审计当天） | ≤ 696 | `view/shell.rs` 696、`view/settings.rs` 671 |
+
+2026-12-14 的主题/水印刷新让 `view/settings.rs` 增长到约 1390 行、`view/shell.rs`
+约 1018 行；上表保留审计当天的数字，下一次拆分评估应以当前 `wc -l` 为准。
 
 ### 2.2 方法数对比（`impl App`）
 

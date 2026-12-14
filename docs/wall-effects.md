@@ -19,7 +19,8 @@
 标题也会一起变暗（参考图的效果）。焦点瓦片不加任何遮罩；没有焦点时，所有瓦片都
 带这层压暗，这就是墙的默认外观。
 
-常量在 `app/view/wall.rs`：`WALL_DIM_ALPHA = 0.36`。
+默认值在 `ui_theme::MaterialTokens::wall_dim`（0.36），主题文件的 `material.wall_dim`
+可以覆盖；`app/view/wall.rs` 通过 `self.material()` 读取，不再是文件内常量。
 
 ## 阶段 2：每封面色调（可选）
 
@@ -35,7 +36,7 @@
 ### `tint`
 
 在压暗层之上再叠一层该封面自己的 accent，alpha `0.18`
-（`WALL_TINT_ALPHA`）。颜色来自封面 palette，不是模糊或网格。
+（`MaterialTokens::wall_tint`，主题可覆盖）。颜色来自封面 palette，不是模糊或网格。
 
 ### `duotone`
 
@@ -69,8 +70,8 @@ struct WallArt {
 ## 代码落点
 
 - `app/view/wall.rs`：从 `wall_hover` + `wall_tile_at` 得到焦点，
-  `dimmed = focus.is_none_or(|focused| focused != key)`；`WALL_DIM_ALPHA` /
-  `WALL_TINT_ALPHA` 和 duotone 的 tone 选择；
+  `dimmed = focus.is_none_or(|focused| focused != key)`；`self.material().wall_dim` /
+  `.wall_tint` 和 duotone 的 tone 选择；
 - `wall.rs`：`make_thumb(cover, with_tone)`、`make_tone`、`duotone_colors`、
   `gradient`；`spawn` 接收 `with_tone`；
 - `palette.rs`：`from_image(&RgbImage)`，`extract(path)` 只是解码后转调它；
@@ -117,8 +118,8 @@ cdylib demo，额外做了 fontdue 换 rusttype、rayon 并行等优化。问题
 
 ## 可调参数与后续
 
-- `WALL_DIM_ALPHA`（0.36）和 `WALL_TINT_ALPHA`（0.18）是当前观感值，可按实际
-  封面调；
+- `wall_dim`（默认 0.36）和 `wall_tint`（默认 0.18）是默认观感值，可按实际封面调；
+  主题文件可通过 `material` 覆盖；
 - 壁纸模式默认不启用；
 - 如果以后要交叉淡入，`iced_widget::image::Image` 有 `.opacity()`，但需要 16 ms
   的 frame 订阅和过渡状态，暂不做；

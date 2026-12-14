@@ -21,7 +21,13 @@ impl App {
         if !self.watermark.draws() {
             return None;
         }
-        if matches!(self.view, View::Wallpaper | View::Stage | View::Library) {
+        if matches!(self.view, View::Wallpaper | View::Stage) {
+            return None;
+        }
+        // `View::Library` covers both pages: the wall is a full-bleed mosaic of
+        // covers, while the album detail is ordinary content on the window
+        // background and can take the mark.
+        if self.view == View::Library && self.wall_album.is_none() {
             return None;
         }
         if self.watermark.kind == crate::watermark::WatermarkKind::Image
@@ -73,6 +79,18 @@ mod tests {
         };
         app.watermark_draft = app.watermark.clone();
         app
+    }
+
+    #[test]
+    fn the_wall_is_clear_but_the_album_detail_can_take_the_mark() {
+        let mut app = app();
+        app.view = View::Library;
+
+        app.wall_album = None;
+        assert!(app.watermark_layer().is_none());
+
+        app.wall_album = Some("album".to_string());
+        assert!(app.watermark_layer().is_some());
     }
 
     #[test]

@@ -425,7 +425,11 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         // and changes its own label while nothing is drawn. Searching from an
         // album jumps back to the wall with the filter applied (`Message::Search`),
         // same as from the other pages.
-        let page = stack([
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(watermark) = state.watermark_layer() {
+            layers.push(watermark);
+        }
+        layers.push(
             container(content.spacing(12).padding(Padding {
                 top: 16.0 + state.safe_top_inset(),
                 right: 16.0,
@@ -435,11 +439,13 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
-            search,
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+        );
+        layers.push(search);
+
+        let page = stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
         return with_drawer(state, page);
     }
 

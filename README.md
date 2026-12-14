@@ -15,9 +15,10 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Pure Rust**: no C++/Qt, no Java/Python in the product.
 - **UI**: iced 0.14 + `iced_exwlshell` 0.21.4 (the maintained successor of
   `iced_layershell`; 0.19.1 currently fails to compile against the newest
-  `winit-core`). The main shell is transparent and tinted from the current cover;
+  `winit-core`). The main shell is transparent and tinted from the current cover
+  (or the selected `ui_theme`);
   the cover wall, the frosted backdrop, the per-cover accent and the floating bars
-  are drawn in-app (see `crates/v1vid-ui/src/{wall,frost,palette,glass,canvas}.rs`).
+  are drawn in-app (see `crates/v1vid-ui/src/{wall,frost,palette,glass,canvas,ui_theme,watermark}.rs`).
 - **Audio output**: `pipewire` 0.10 directly, f32 stereo. Three quality modes:
   `fixed48` (everything resampled to 48 kHz), `follow` (the stream and the PipeWire
   graph follow the track's own rate so nothing is resampled) and `bitperfect`
@@ -212,7 +213,7 @@ v1vid ctl quit
 ```
 crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire/output routing,
                      IPC, supervisor
-crates/v1vid-ui/     iced main window (wall, drawer, device page, cover palette, frost, glass)
+crates/v1vid-ui/     iced main window (wall, drawer, device page, cover palette, themes, watermark, frost, glass)
                      + iced_exwlshell lyrics overlay
 crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 ```
@@ -253,9 +254,16 @@ State and config:
   thumbnail (the full image is never decoded on the UI thread). The thumbnail is
   reduced to a 32×32 sample, which buckets pixels by hue (weighted by saturation and mid lightness) and derives an accent, a
   translucent window tint, panel/text/muted colors. No cover or no usable color falls
-  back to the app's own deep tint rather than iced's neutral grey. Track/cover changes
-  (including a same-path cover file with a new mtime) recolor automatically without
-  restarting.
+  back to the app's own deep tint rather than iced's neutral grey. When no theme owns
+  the palette, track/cover changes (including a same-path cover file with a new mtime)
+  recolor automatically without restarting.
+- UI themes and watermark: `<data>/themes/<name>.json` can fix the palette
+  (`source: theme`), keep following the cover (`cover`), or read the compositor
+  palette (`desktop`), and tune panel/frost/wall alphas. The watermark is a
+  cached canvas layer (text or image, single or tiled), with an opt-in `;` group
+  separator for rotating alternatives; it is drawn on the player, album detail
+  and form pages, but not on the wall, the stage or the `壁纸` tab. See
+  `docs/ui-theme.md`.
 - Frosted shell: the cover is downscaled to 96px, gaussian-blurred and cached under
   `~/.cache/v1vid/frost/`; it is stretched behind semi-transparent panels. The window
   also asks winit for compositor blur, but niri exposes
@@ -444,16 +452,18 @@ State and config:
   - UI theme (`ui_theme`): a file under `<data>/themes/<name>.json` can own the
     palette (`source`: `theme` / `cover` / `desktop`) and the surface alphas
     (panel, frost, wall scrim). The default has no file and keeps following the
-    cover. Selecting a theme does not change scene shaders or the wallpaper
-    layer. See `docs/ui-theme.md`;
+    cover. Selecting a theme does not change scene shaders, the `壁纸` tab's
+    clear surface, or the wallpaper input region; its bars and panels are
+    themed like other pages. See `docs/ui-theme.md`;
   - watermark (`watermark`): a text or image mark on the window background,
     with opacity, size, angle, spacing, single/repeat, grouping, anchor and an
     optional colour; image width is a fraction of the window. Grouping is
     opt-in: with it on, `;` separates text or image alternatives (quote an item
     to keep a semicolon, full-width `；` and Windows backslashes stay literal);
-    with it off the value is used exactly as typed. It is drawn on `播放` and
-    the form pages (also in wallpaper mode), but not on the wall, the stage or
-    the `壁纸` tab; the wallpaper input region is untouched;
+    with it off the value is used exactly as typed. It is drawn on `播放`, the
+    album detail page and the form pages (also in wallpaper mode), but not on
+    the wall, the stage or the `壁纸` tab; the wallpaper input region is
+    untouched;
   - display mode (`window_mode`): `窗口` is a normal toplevel (default); on
     Linux `壁纸层` renders the same main window into a layer-shell **bottom** surface
     (namespace `v1vid`, `exclusive_zone = -1`, on-demand keyboard focus) that
@@ -530,6 +540,11 @@ State and config:
 
 ## Known limitations / next steps
 
+- UI themes cover the palette and the panel/frost/wall alphas; glass button
+  state alphas, per-widget style matrices and per-role typography sizes are not
+  in the file yet. The lyric overlay keeps its fixed white palette and follows
+  only the font family and text scale. `重新扫描` reloads a theme file; there is
+  no filesystem watcher.
 - Output routing is global: selecting a sink calls `pactl set-default-sink`, so it
   affects every application, not just v1vid. There is no per-app pinned target yet.
 - Recovery never auto-resumes: the preferred sink is made the default again and

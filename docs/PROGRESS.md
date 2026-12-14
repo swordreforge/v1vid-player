@@ -1,11 +1,11 @@
 # v1vid 进度追踪
 
-最后更新：2026-11-28
+最后更新：2026-12-14
 
-- 当前分支：`main`（项目内独立 git 仓库，无 remote）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档）；模块拆分阶段 1–5 已收口
+- 当前分支：`main`（remote：`origin`）
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
-- 当前 HEAD：`0943edd`（扫描后台化；实际以 `git log -1` 为准）
+- 当前 HEAD：以 `git log -1` 为准（最近功能：UI 主题、水印分组）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
 
 ## 1. 目标与约束
@@ -24,7 +24,7 @@
 ```text
 crates/
   v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/crossfeed、PipeWire 输出（含输出枚举/热插拔）、IPC、supervisor
-  v1vid-ui/     iced 主窗口（播放 / 曲库 / 设备、封面墙、队列抽屉、取色、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
+  v1vid-ui/     iced 主窗口（播放 / 曲库 / 设备、封面墙、队列抽屉、取色/主题、水印、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
   v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色（main / daemon / ctl / tray 分文件）
 ```
 
@@ -699,5 +699,5 @@ cargo build
 | 2026-12-14 | 顶栏改版：导航从 9 个同样的玻璃 chip 改成“文字 + 2px 强调色下划线”（选中页），滚动/刷新/搜索/分组保留 chip 并整体右对齐，状态尾端只在 `Warn`/`Error` 或输出设备异常时显示，否则显示“N 首 · N 专辑”；wordmark 与「曲库」tab 都会退出已打开的专辑；`App::status` 增加 `status_level`（`set_status` = Info，`set_status_level` 用于拒绝/失败），`DeviceUpdate` 携带错误级别；同时去掉会改变按钮宽度的匹配计数和单独的「清除筛选」按钮（搜索面板里仍有清除）；`clear_status` 让播放/歌单等成功路径收回上一条警告 |
 | 2026-12-14 | 顶栏宽度统一：播放/演出页的顶栏原来没有 16px 外边距（文字从 12px 开始），曲库页还多一个 2px 占位，切换到这些页面时 wordmark 会横移、顶栏高度也变；五个浮动页面统一走 `top_bar`（12px 浮动条内边距 + 16px 内容内边距，内容高度一致），左端 wordmark 和右端统计在所有页面保持同一锚点。专辑详情页仍是普通内容布局（顶栏不浮动），这是有意的 |
 | 2026-12-14 | 修复硬件音量绑定错误：bitperfect 的 mixer 原来在进入模式时按当时的系统默认 sink 缓存，之后在设备页换到小尾巴只重连 PCM 流、不清 mixer，滑杆继续写旧卡，表现为“显示硬件音量但没反应”；现在 `Player` 记录 `output_card`/`output_device`（`default_output()` 一次解析 sink、描述和 ALSA card），`reconnect_output` 清空缓存并按新默认重开（bitperfect 下恢复上次硬件音量），`snapshot` 发现卡不一致时重开，native DSD 结束也会刷新并 bump epoch 让 PCM 流回到恢复后的默认；底栏在宽度 ≥1200 时显示 `硬件音量 · 设备名`。同时修 hotplug 误报：native DSD 的 pro-audio 切换会移除 analog sink，`global_remove` 原先当成拔插而暂停并显示“输出设备已断开”，现在 `native_active` 或同卡仍有 sink 时视为 profile 切换 |
-| 2026-12-14 | UI 主题文件与「水印」层：`ui_theme.rs` 读取 `~/.local/share/v1vid/themes/<name>.json`（`ui.json.ui_theme` 选择），`palette.source` 决定颜色归谁——`theme`（文件固定，换封面只换图）、`cover`（保持原有的封面取色）、`desktop`（合成器色板）；`material` 可调面板/磨砂/封面墙遮罩的 alpha。未知字段和更高 `version` 直接拒绝并保留上一个主题，设置页显示原因；主题名按文件名处理，不能带 `/`、`..`。`App::palette()` 在 `theme` 源下优先主题，`apply_art` 仍更新封面缓存（磨砂与舞台 cover 通道要用），所以新歌不会把主题色冲掉。新增 `watermark.rs`：文字/图像水印，透明度、字号、角度、间距、单次/重复、锚点/相位、可选颜色与图像宽度；画在 `播放` 与表单页的磨砂层之后、内容之前（壁纸模式下这些页面照常画），封面墙/舞台/`壁纸` tab 不画，壁纸输入区域完全不变。画布几何缓存在 `App::watermark_cache`，滑条松开或回车才提交并重建；文字用 canvas 路径绘制，不引新依赖。新增主题/水印单测与 `watermark_snapshot`（ignored，写 `/tmp/opencode/watermark.png`），文档在 `docs/ui-theme.md` |
+| 2026-12-14 | UI 主题文件与「水印」层：`ui_theme.rs` 读取 `~/.local/share/v1vid/themes/<name>.json`（`ui.json.ui_theme` 选择），`palette.source` 决定颜色归谁——`theme`（文件固定，换封面只换图）、`cover`（保持原有的封面取色）、`desktop`（合成器色板）；`material` 可调面板/磨砂/封面墙遮罩的 alpha。未知字段和更高 `version` 直接拒绝并保留上一个主题，设置页显示原因；主题名按文件名处理，不能带 `/`、`..`。`App::palette()` 在 `theme` 源下优先主题，`apply_art` 仍更新封面缓存（磨砂与舞台 cover 通道要用），所以新歌不会把主题色冲掉。新增 `watermark.rs`：文字/图像水印，透明度、字号、角度、间距、单次/重复、锚点/相位、可选颜色与图像宽度；画在 `播放` 与表单页的磨砂层之后、内容之前，以及专辑详情页的底层（壁纸模式下这些页面照常画），封面墙/舞台/`壁纸` tab 不画，壁纸输入区域完全不变。画布几何缓存在 `App::watermark_cache`，滑条松开或回车才提交并重建；文字用 canvas 路径绘制，不引新依赖。新增主题/水印单测与 `watermark_snapshot`（ignored，写 `/tmp/opencode/watermark.png`），文档在 `docs/ui-theme.md` |
 | 2026-12-14 | 水印分组：`watermark.group`（默认 false）开启后，文字/图像值按 ASCII `;` 拆成组，重复模式下每个 tile 用 `(row*7+col*11)%n` 选一项，避免整屏同一个词/图。默认关闭时值原样使用，所以已有的分号文本、路径和普通输入不受影响；开启后整项用 `"..."` 包住可保留分号（`""` 变字面引号），全角 `；` 不分割，反斜杠不做转义（Windows/UNC 路径安全）。空项丢弃，文字上限 64、图像 16；图像组里坏路径只跳过该项并在设置页列出，好的继续画。新增 `split_group`/quote/分组上限/网格槽位单测，设置页加「单值 / 分组」开关与说明 |

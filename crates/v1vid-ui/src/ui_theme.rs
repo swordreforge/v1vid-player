@@ -31,7 +31,7 @@ use crate::system_theme;
 /// Highest schema version this build understands.
 pub(crate) const VERSION: u32 = 1;
 /// Default opacity of a themed window background, matching the built-in tint.
-pub(crate) const DEFAULT_WINDOW_OPACITY: f32 = 0.72;
+pub(crate) const DEFAULT_WINDOW_OPACITY: f32 = palette::WINDOW_OPACITY;
 
 /// Where the four core colours come from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

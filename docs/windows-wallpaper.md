@@ -97,7 +97,8 @@ WGPU_BACKEND=dx12
 ```
 
 so the whole UI — the normal window and the wallpaper host — can have an alpha
-channel. The theme background is already translucent (`WINDOW_OPACITY = 0.72`);
+channel. The default theme background is already translucent
+(`palette::WINDOW_OPACITY = 0.72`; a theme file can set `palette.window_opacity`);
 with frost off it now shows whatever is actually behind the window, including a
 live Wallpaper Engine or video wallpaper, without reading or snapshotting it.
 

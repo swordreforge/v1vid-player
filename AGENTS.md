@@ -283,8 +283,9 @@ The workspace has three crates:
   `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
 - **UI**: `App::update(Message)` and the `Message`/`StageMessage` enums are public so
   `tests/stage_app_flow.rs` can drive the real panel actions in an isolated data directory;
-  everything else in the window stays crate-private. The main window is transparent and tinted
-  from the current cover. The cover
+  everything else in the window stays crate-private. The main window is transparent and
+  tinted from the current cover, or from the selected `ui_theme` when it owns the
+  palette. The cover
   wall uses weighted recursive bisection (`wall.rs`); frosted backdrop, palette, glass
   button styles and the absolute-position canvas are separate modules. Its 分组 button
   (wall only) cycles `ui.json.wall_facet` between album and artist. Tiles stay one per
@@ -399,10 +400,11 @@ The workspace has three crates:
   but `App::palette()` prefers the theme, which is what keeps a new track from
   re-tinting a themed window. `watermark.rs` is a cached `canvas` layer (text or image,
   tiled and rotated around the window centre) inserted after the frost on `播放` and the
-  form pages, in window and wallpaper mode alike; the wall and the stage keep their own
-  backgrounds, the `壁纸` tab keeps its clear desktop surface, and the wallpaper input
-  region is never involved. Frames are painted with
-  `canvas::Image`/`fill_text`, so the watermark text is vectorised (no new dependency);
+  form pages and as the bottom layer of the album detail page, in window and wallpaper
+  mode alike; the wall and the stage keep their own backgrounds, the `壁纸` tab keeps its
+  clear desktop surface, and the wallpaper input region is never involved. Frames are
+  painted with `canvas::Image`/`fill_text`, so the watermark text is vectorised (no new
+  dependency);
   sliders edit a draft and commit on release, and `watermark_cache.clear()` rebuilds the
   geometry. `group` is opt-in: off keeps the value literal, on splits text or image
   alternatives on ASCII `;` (quotes keep a semicolon, full-width `；` and Windows
@@ -421,13 +423,15 @@ The workspace has three crates:
   that, a `.wv`/`.ape` album has a real embedded cover that never reaches
   `cover_path`, and the relaxed policy would replace it with a directory guess.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
-  `scenes/` (stage scene JSON) and `shaders/` (GLSL backgrounds); on Windows the same
-  files live under `%APPDATA%\v1vid` and caches under `%LOCALAPPDATA%\v1vid`.
+  `themes/` (UI theme JSON), `scenes/` (stage scene JSON) and `shaders/` (GLSL
+  backgrounds); on Windows the same files live under `%APPDATA%\v1vid` and caches
+  under `%LOCALAPPDATA%\v1vid`.
   `config.json.music_roots` defaults to `dirs::audio_dir()` (XDG music dir on Linux,
   `%USERPROFILE%\Music` on Windows) and is edited through `library.roots.add/remove`
   (settings page or `ctl roots add|remove`), which saves config and starts a scan;
   removing a root stops future scans but keeps indexed rows. `ui.json` holds
-  `stage_scene`, `shader_scale` (offscreen pass scale, default 0.5), `image_scale`
+  `view`, `ui_theme`, `watermark`, `stage_scene`, `shader_scale` (offscreen pass
+  scale, default 0.5), `image_scale`
   (image pass ratio, default 1.0; below it the pass renders offscreen and a linear
   premultiplied blit upscales it), `auto_scale` (auto DRS, default off; lowers
   `shader_scale` on long frames, never above it), `bar_blur` (the top bar's own
