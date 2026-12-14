@@ -387,6 +387,10 @@ pub fn run() -> anyhow::Result<()> {
             let state = api::player_state().map_err(ctl_err)?;
             show!(state);
         }
+        ("version", _) => {
+            let version = api::app_version().map_err(ctl_err)?;
+            show!(json!({ "version": version }));
+        }
         ("dac", _) => {
             let status = api::dac_status().map_err(ctl_err)?;
             show!(status);
@@ -515,7 +519,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

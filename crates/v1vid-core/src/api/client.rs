@@ -142,6 +142,11 @@ pub fn app_quit() -> Result<()> {
     send("app.quit", json!({}))
 }
 
+/// Version of the daemon that answered, i.e. the build actually running.
+pub fn app_version() -> Result<String> {
+    get("app.version", json!({}))
+}
+
 // Transport.
 
 pub fn player_play_queue(paths: &[String], index: usize) -> Result<()> {

@@ -312,6 +312,17 @@ The workspace has three crates:
   device page. Its 音质 section owns 输出质量 (`AudioMode`) and DSD 输出 (`DsdMode`):
   Windows shows 自动/DoP/PCM, Linux shows 自动/原生/PCM, and the player toolbar's
   DSD button cycles the same `player.dsd` state.
+  The page ends with 「关于」 (`build_info`): the embedded 128 px icon, the workspace
+  version, the commit and the build moment. `crates/v1vid-ui/build.rs` stamps
+  `V1VID_BUILD_EPOCH`/`V1VID_GIT_COMMIT` and reruns on every build (it watches a path
+  that never exists), so the value is when *this* binary was made; that costs a ~3 s
+  `v1vid-ui` recompile per `cargo build`, which is why the stamp sits in the UI crate
+  instead of `v1vid-core`, where a rerun would rebuild everything. The moment is
+  formatted in UTC by a table-less `civil_from_days` (no date dependency), honours
+  `SOURCE_DATE_EPOCH` for reproducible package builds, and the commit reads `unknown`
+  when there is no `.git`, as in a release tarball. The dependency list is deliberately
+  not printed in the UI: `LICENSE` and `THIRD_PARTY_NOTICES.md` ship with the package
+  and an in-app copy would drift from `cargo tree`.
   `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
   entry) is a form page with a cached canvas response curve: total static response, a
   dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
@@ -402,6 +413,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p v1vid-core -p v1vid-ui
 
 ./target/debug/v1vid daemon      # engine + tray + supervisor
 ./target/debug/v1vid ctl status
+./target/debug/v1vid ctl version   # the running daemon's build
 ./target/debug/v1vid ctl output
 ./target/debug/v1vid ctl output set <sink>
 ./target/debug/v1vid ctl output preferred [off]

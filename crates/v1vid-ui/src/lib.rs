@@ -2,6 +2,7 @@
 pub mod app;
 mod art;
 mod background;
+mod build_info;
 mod canvas;
 mod frost;
 mod glass;
