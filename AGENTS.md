@@ -309,7 +309,10 @@ The workspace has three crates:
   clear an open album. `分组`/`刷新曲库`/`搜索` sit in a right-aligned action cluster, and the
   tail holds the track/album counts unless `App::status_level` is `Warn`/`Error` or
   `PlayerState.output_notice` exists; `App::set_status` records routine confirmations,
-  which the bar deliberately does not repeat. Pages live in
+  which the bar deliberately does not repeat. Every floating page builds the bar through
+  `top_bar`, so the wordmark and the counts keep the same inset when the page changes;
+  the album detail page is the exception, because it keeps the header in flow as ordinary
+  content. Pages live in
   `app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
   settings/about and the settings page (cold-start page `ui.json.default_view`, wheel gesture
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale

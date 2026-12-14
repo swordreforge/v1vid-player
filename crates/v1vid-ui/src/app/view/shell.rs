@@ -187,16 +187,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     if state.view == View::Wallpaper {
         // Only the toolbar survives: nothing else is drawn, so the layer stays
         // transparent and the wallpaper below shows through.
-        let top = floating_bar(
-            container(header).padding(16),
-            state.bar_hover == Some(BarSide::Top),
-            BarSide::Top,
-            true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-            state.bar_frost_handle(),
-            accent,
-            state.bar_hint,
-        );
+        let top = top_bar(state, header, accent);
 
         return container(top)
             .width(Length::Fill)
@@ -461,16 +452,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         // only while the pointer rests on the top or bottom edge.
         let footer = column![progress, controls].spacing(8).padding(16);
 
-        let top = floating_bar(
-            container(column![header, iced::widget::space::vertical().height(2)]).padding(16),
-            state.bar_hover == Some(BarSide::Top),
-            BarSide::Top,
-            true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-            state.bar_frost_handle(),
-            accent,
-            state.bar_hint,
-        );
+        let top = top_bar(state, header, accent);
 
         let bottom = floating_bar(
             footer,
@@ -516,16 +498,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
     if state.view == View::Stage {
         // A full-bleed performance page: the stage canvas over the same frost
         // the player uses, with only the bars floating on top.
-        let top = floating_bar(
-            header,
-            state.bar_hover == Some(BarSide::Top),
-            BarSide::Top,
-            true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-            state.bar_frost_handle(),
-            accent,
-            state.bar_hint,
-        );
+        let top = top_bar(state, header, accent);
         let transport = row![
             button(
                 text(if state.player.status == PlaybackStatus::Playing {
@@ -591,16 +564,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         // like the wall's, so both tabs read the same way.
         let footer = column![progress, controls].spacing(8).padding(16);
 
-        let top = floating_bar(
-            header,
-            state.bar_hover == Some(BarSide::Top),
-            BarSide::Top,
-            true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-            state.bar_frost_handle(),
-            accent,
-            state.bar_hint,
-        );
+        let top = top_bar(state, header, accent);
         let bottom = floating_bar(
             footer,
             state.bar_hover == Some(BarSide::Bottom),
@@ -671,16 +635,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             _ => unreachable!(),
         };
 
-        let top = floating_bar(
-            container(header).padding(16),
-            state.bar_hover == Some(BarSide::Top),
-            BarSide::Top,
-            true,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-            state.bar_frost_handle(),
-            accent,
-            state.bar_hint,
-        );
+        let top = top_bar(state, header, accent);
 
         let top_slot = container(top)
             .width(Length::Fill)
@@ -861,6 +816,31 @@ fn shorten(text: &str, max_width: f32, size: f32) -> String {
     }
     short.push('…');
     short
+}
+
+/// The floating top bar, shared by every page.
+///
+/// The top bar used to be built five times with different wrappers: the wall
+/// and the form pages padded it by 16, the player and stage pages did not, and
+/// the wall added a 2 px spacer. Switching pages therefore moved the wordmark
+/// 16 px sideways and changed the bar's height. Keeping the wrapper here makes
+/// the anchors identical: the wordmark at the left inset and the counts at the
+/// right edge.
+fn top_bar<'a>(
+    state: &App,
+    header: impl Into<Element<'a, Message>>,
+    accent: Color,
+) -> Element<'a, Message> {
+    floating_bar(
+        container(header).padding(16),
+        state.bar_hover == Some(BarSide::Top),
+        BarSide::Top,
+        true,
+        Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+        state.bar_frost_handle(),
+        accent,
+        state.bar_hint,
+    )
 }
 
 /// Wraps a bar so it floats over the wall and only appears while hovered.
