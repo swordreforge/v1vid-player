@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::spring::{Ease, Property};
+use crate::stage::spring::{Ease, Property};
 
 /// Bounds and defaults shared by the schema and the sanitizers.
 const MAX_LINE_ADVANCE: f32 = 400.0;
@@ -911,21 +911,23 @@ pub enum Motion {
 }
 
 impl Motion {
-    pub fn spring_config(&self) -> Option<super::spring::Spring> {
+    pub fn spring_config(&self) -> Option<crate::stage::spring::Spring> {
         match self {
             Self::Spring {
                 stiffness,
                 damping,
                 mass,
                 ..
-            } => Some(super::spring::Spring::new(*stiffness, *damping, *mass)),
+            } => Some(crate::stage::spring::Spring::new(
+                *stiffness, *damping, *mass,
+            )),
             _ => None,
         }
     }
 
-    pub fn tween_config(&self) -> Option<super::spring::Tween> {
+    pub fn tween_config(&self) -> Option<crate::stage::spring::Tween> {
         match self {
-            Self::Tween { ms, ease, .. } => Some(super::spring::Tween::new(
+            Self::Tween { ms, ease, .. } => Some(crate::stage::spring::Tween::new(
                 std::time::Duration::from_millis(u64::from(*ms)),
                 *ease,
             )),

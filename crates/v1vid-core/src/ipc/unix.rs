@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::protocol::{Request, Response};
 use crate::error::{Error, Result};
+use crate::ipc::protocol::{Request, Response};
 use crate::paths;
 
 pub fn request(method: &str, params: Value) -> Result<Value> {

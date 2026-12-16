@@ -5,7 +5,7 @@ use v1vid_core::model::{
     CrossfeedMode, DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode,
 };
 
-use super::super::App;
+use crate::app::App;
 
 impl App {
     pub(crate) fn select(&mut self, index: usize) {

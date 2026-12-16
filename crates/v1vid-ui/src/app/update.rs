@@ -6,7 +6,7 @@ use iced::Task;
 
 use v1vid_core::api;
 
-use super::{App, BarSide, DrawerTab, Message, View, WallArt, save_view};
+use crate::app::{App, BarSide, DrawerTab, Message, View, WallArt, save_view};
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
@@ -313,6 +313,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.wall_thumbs.insert(key, art);
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),
+        Message::SelectVariant(path) => state.select_variant(&path),
         Message::RefreshDevice => return state.refresh_device(),
         Message::DeviceRefreshed(update) => {
             state.device_refreshing = false;

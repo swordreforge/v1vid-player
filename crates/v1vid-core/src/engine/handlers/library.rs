@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::bool_param;
+use crate::engine::handlers::bool_param;
 use crate::error::{Error, Result};
 use crate::scan::ScanOptions;
 
@@ -40,7 +40,7 @@ impl Engine {
     }
 
     fn library_search(&self, params: Value) -> Result<Value> {
-        let query = super::str_param(&params, "query").unwrap_or_default();
+        let query = crate::engine::handlers::str_param(&params, "query").unwrap_or_default();
         Ok(serde_json::to_value(self.db.search(query)?)?)
     }
 
@@ -182,7 +182,7 @@ impl Engine {
 /// `library.roots.*` takes one path. An unquoted `~` is expanded here because
 /// the daemon's cwd is not the shell that typed it.
 fn root_argument(params: &Value) -> Result<PathBuf> {
-    let raw = super::str_param(params, "path")
+    let raw = crate::engine::handlers::str_param(params, "path")
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .ok_or_else(|| Error::Other("missing path".into()))?;
@@ -196,7 +196,7 @@ fn root_argument(params: &Value) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::LIBRARY_ROUTES;
+    use crate::engine::handlers::library::LIBRARY_ROUTES;
 
     #[test]
     fn library_routes_are_unique_and_namespaced() {

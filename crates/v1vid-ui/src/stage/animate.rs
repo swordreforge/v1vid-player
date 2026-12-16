@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use super::scene::Motion;
-use super::spring::{Property, SpringState, Tween, TweenState};
+use crate::stage::scene::Motion;
+use crate::stage::spring::{Property, SpringState, Tween, TweenState};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Animator {
@@ -115,8 +115,8 @@ impl Animator {
 
 #[cfg(test)]
 mod tests {
-    use super::super::spring::Ease;
     use super::*;
+    use crate::stage::spring::Ease;
 
     const FRAME: Duration = Duration::from_millis(16);
 

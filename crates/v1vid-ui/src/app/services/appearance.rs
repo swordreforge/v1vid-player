@@ -3,8 +3,8 @@
 //! Both are preferences: a failed load must leave the window on the previous
 //! appearance and report why, rather than falling back to a silent default.
 
-use super::super::{App, WatermarkMessage};
 use crate::app::prefs;
+use crate::app::{App, WatermarkMessage};
 use crate::library::WallEffect;
 use crate::typography;
 use crate::ui_theme;

@@ -5,10 +5,10 @@ use iced::{Point, Rectangle, Size};
 use v1vid_core::eq::EqPreset;
 use v1vid_core::spectrum::BANDS_PER_OCTAVE;
 
-use super::curve::*;
-use super::format::*;
 use super::*;
 use crate::app::eq::{EqEditor, MAX_FREQ, MIN_FREQ};
+use crate::app::view::eq::curve::*;
+use crate::app::view::eq::format::*;
 use v1vid_core::spectrum::BAND_COUNT;
 
 #[test]

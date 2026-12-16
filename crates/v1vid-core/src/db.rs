@@ -111,6 +111,7 @@ fn row_to_track_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     fn open_temp(name: &str) -> (Db, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("v1vid-db-{name}-{}.db", std::process::id()));
@@ -395,6 +396,219 @@ mod tests {
             .map(|(path, _)| path)
             .collect();
         assert_eq!(paths, ["/music/a.flac", "/music/b.flac"]);
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    fn variant_track(
+        path: &str,
+        title: &str,
+        codec: &str,
+        bitrate: u32,
+        sample_rate: u32,
+    ) -> Track {
+        Track {
+            path: path.into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            codec: Some(codec.into()),
+            bitrate: Some(bitrate),
+            sample_rate: Some(sample_rate),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn appending_another_variant_replaces_in_place() {
+        let (db, file) = open_temp("variant-replace");
+        db.upsert_track(&variant_track(
+            "/music/song.mp3",
+            "Song",
+            "Mpeg",
+            320_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/song.flac",
+            "Song",
+            "Flac",
+            950_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/other.flac",
+            "Other",
+            "Flac",
+            900_000,
+            44_100,
+        ))
+        .unwrap();
+        let id = db.create_playlist("变体").unwrap();
+
+        assert!(db.append_playlist_item(id, "/music/song.flac").unwrap());
+        assert!(db.append_playlist_item(id, "/music/other.flac").unwrap());
+        assert!(db.append_playlist_item(id, "/music/song.mp3").unwrap());
+
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/song.mp3", "/music/other.flac"]);
+
+        assert!(db.append_playlist_item(id, "/music/song.flac").unwrap());
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/song.flac", "/music/other.flac"]);
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn set_items_collapses_variants_in_place() {
+        let (db, file) = open_temp("variant-set");
+        db.upsert_track(&variant_track(
+            "/music/song.flac",
+            "Song",
+            "Flac",
+            950_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/song.mp3",
+            "Song",
+            "Mpeg",
+            320_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/other.flac",
+            "Other",
+            "Flac",
+            900_000,
+            44_100,
+        ))
+        .unwrap();
+        let id = db.create_playlist("压缩变体").unwrap();
+
+        db.set_playlist_items(
+            id,
+            &[
+                "/music/song.flac".into(),
+                "/music/other.flac".into(),
+                "/music/song.mp3".into(),
+            ],
+        )
+        .unwrap();
+
+        let paths: Vec<String> = db
+            .playlist_items(id)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(paths, ["/music/song.mp3", "/music/other.flac"]);
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn reopening_cleans_duplicate_variants_in_stored_playlists() {
+        let (db, file) = open_temp("variant-cleanup");
+        db.upsert_track(&variant_track(
+            "/music/song.mp3",
+            "Song",
+            "Mpeg",
+            320_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/song.flac",
+            "Song",
+            "Flac",
+            950_000,
+            44_100,
+        ))
+        .unwrap();
+        let id = db.create_playlist("旧歌单").unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, 0, ?2)",
+                params![id, "/music/song.mp3"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, 1, ?2)",
+                params![id, "/music/song.flac"],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let reopened = Db::open(&file).unwrap();
+        let items = reopened.playlist_items(id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "/music/song.flac");
+        let list = reopened
+            .list_playlists()
+            .unwrap()
+            .into_iter()
+            .find(|(list_id, _, _)| *list_id == id)
+            .unwrap();
+        assert_eq!(list.2, 1);
+
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn reading_legacy_duplicates_keeps_the_best_variant() {
+        let (db, file) = open_temp("variant-legacy");
+        db.upsert_track(&variant_track(
+            "/music/song.mp3",
+            "Song",
+            "Mpeg",
+            320_000,
+            44_100,
+        ))
+        .unwrap();
+        db.upsert_track(&variant_track(
+            "/music/song.flac",
+            "Song",
+            "Flac",
+            950_000,
+            44_100,
+        ))
+        .unwrap();
+        let id = db.create_playlist("旧变体").unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, 0, ?2)",
+                params![id, "/music/song.mp3"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, 1, ?2)",
+                params![id, "/music/song.flac"],
+            )
+            .unwrap();
+        }
+
+        let items = db.playlist_items(id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "/music/song.flac");
 
         let _ = std::fs::remove_file(file);
     }

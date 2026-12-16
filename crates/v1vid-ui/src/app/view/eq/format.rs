@@ -2,8 +2,8 @@
 
 use v1vid_core::spectrum::BANDS_PER_OCTAVE;
 
-use super::super::super::eq::MIN_FREQ;
-use super::SPECTRUM_FLOOR_DB;
+use crate::app::eq::MIN_FREQ;
+use crate::app::view::eq::SPECTRUM_FLOOR_DB;
 
 pub(super) fn format_freq(freq: f32) -> String {
     if freq >= 1_000.0 {

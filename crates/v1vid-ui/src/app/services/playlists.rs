@@ -3,7 +3,7 @@
 use v1vid_core::api;
 use v1vid_core::model::NoticeLevel;
 
-use super::super::App;
+use crate::app::App;
 
 impl App {
     pub(crate) fn refresh_queue(&mut self) {

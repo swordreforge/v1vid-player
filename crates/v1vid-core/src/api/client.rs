@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
 use crate::analysis::AnalysisStatus;
+use crate::api::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
 use crate::equal_loudness::EqualLoudnessConfig;

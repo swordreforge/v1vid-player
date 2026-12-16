@@ -8,7 +8,7 @@ use v1vid_core::api;
 use v1vid_core::dac::{BALANCE_MAX, DacStatus};
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
-use super::super::{App, DacField, DeviceUpdate, Message};
+use crate::app::{App, DacField, DeviceUpdate, Message};
 use crate::background;
 
 impl App {

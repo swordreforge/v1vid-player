@@ -10,8 +10,8 @@ use crate::model::{
     AudioMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
 
-use super::MAX_RATE;
 use crate::decode::SAMPLE_RATE;
+use crate::player::MAX_RATE;
 
 #[derive(Clone)]
 #[cfg_attr(windows, allow(dead_code))]
@@ -499,14 +499,14 @@ impl Shared {
     pub(super) fn for_test() -> Self {
         Self {
             state: Arc::new(Mutex::new(PlayerState {
-                volume: super::DEFAULT_VOLUME,
+                volume: crate::player::DEFAULT_VOLUME,
                 loudness_amount: 1.0,
                 dsd_max: crate::model::DSD_MAX_DEFAULT,
                 ..PlayerState::default()
             })),
             queue_tracks: Arc::new(Mutex::new(Vec::new())),
             paused: Arc::new(AtomicBool::new(false)),
-            volume: Arc::new(AtomicU32::new(super::DEFAULT_VOLUME.to_bits())),
+            volume: Arc::new(AtomicU32::new(crate::player::DEFAULT_VOLUME.to_bits())),
             position: Arc::new(AtomicU64::new(0)),
             pending_track: Arc::new(Mutex::new(None)),
             pending_start: Arc::new(AtomicU64::new(0)),
@@ -550,6 +550,6 @@ impl Shared {
     /// changes (selection, default change, end of native DSD).
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn refresh_output(&self) {
-        super::refresh_output_info(&self.output_card, &self.output_device);
+        crate::player::refresh_output_info(&self.output_card, &self.output_device);
     }
 }

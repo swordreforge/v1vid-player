@@ -10,12 +10,12 @@ use iced::{Color, Font, Point, Rectangle, Size};
 
 use v1vid_core::lyrics::LyricToken;
 
-use super::scene::{
+use crate::stage::scene::{
     Anchor, Background, ColorSpec, EffectElement, Horizontal, TextBind, TextElement, TokenStyle,
     TokensElement, Vertical,
 };
-use super::spring::Property;
-use super::timeline::{Cursor, LineTimeline};
+use crate::stage::spring::Property;
+use crate::stage::timeline::{Cursor, LineTimeline};
 
 /// Space between the text block and the stage edge for anchored layouts.
 const MARGIN: f32 = 48.0;
@@ -1060,7 +1060,7 @@ mod tests {
     #[test]
     fn text_elements_read_the_line_or_one_token() {
         let doc = v1vid_core::lyrics::parse_lrc("[00:01.00]Hello world\n", "test");
-        let timeline = super::super::timeline::Timeline::new(&doc);
+        let timeline = crate::stage::timeline::Timeline::new(&doc);
         let line = timeline.line(0).unwrap();
 
         assert_eq!(

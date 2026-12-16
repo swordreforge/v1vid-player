@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use super::dsd::{ChannelFilter, DsdLayout, DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{ChannelFilter, DsdLayout, DsdRawSource, open_raw, read_layout};
 use crate::error::{Error, Result};
 
 /// Rate the bridge decodes to; matches the FIR reader's output rate.

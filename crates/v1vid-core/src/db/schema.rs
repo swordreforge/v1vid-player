@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 
-use super::Db;
+use crate::db::Db;
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -158,6 +158,7 @@ impl Db {
             }
         }
 
+        crate::db::playlists::dedupe_playlist_variants(&conn)?;
         Ok(())
     }
 }

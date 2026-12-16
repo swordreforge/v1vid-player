@@ -6,9 +6,10 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
+use crate::variant::{SongKey, dedupe_tracks};
 
-use super::{bool_param, f64_param, str_param, u64_param};
 use crate::engine::Engine;
+use crate::engine::handlers::{bool_param, f64_param, str_param, u64_param};
 
 /// One `player.*` IPC method.
 type PlayerRoute = fn(&Engine, Value) -> Result<Value>;
@@ -99,6 +100,20 @@ impl Engine {
             .unwrap_or_default();
         let index = u64_param(&params, "index").unwrap_or(0) as usize;
         let tracks = self.resolve_paths(&paths)?;
+        let selected = tracks.get(index).map(SongKey::from_track);
+        let tracks = dedupe_tracks(tracks);
+        if tracks.is_empty() {
+            return Err(Error::Other("no playable tracks".into()));
+        }
+        // A collapsed variant can move the selected song's queue slot; follow
+        // the song it belonged to instead of keeping the old numeric index.
+        let index = selected
+            .and_then(|key| {
+                tracks
+                    .iter()
+                    .position(|track| SongKey::from_track(track) == key)
+            })
+            .unwrap_or_else(|| index.min(tracks.len() - 1));
         self.player.play_queue(tracks, index)?;
         Ok(json!({ "ok": true, "index": index }))
     }
@@ -479,7 +494,7 @@ impl Engine {
 }
 
 impl Engine {
-    fn resolve_track(&self, params: &Value) -> Result<Track> {
+    pub(crate) fn resolve_track(&self, params: &Value) -> Result<Track> {
         if let Some(id) = params.get("id").and_then(|value| value.as_i64()) {
             return self
                 .db
@@ -491,7 +506,11 @@ impl Engine {
             .get("path")
             .and_then(|value| value.as_str())
             .ok_or_else(|| Error::Other("missing path or id".into()))?;
+        self.resolve_track_path(path)
+    }
 
+    /// Tracks are keyed by path; resolving one may index an un-scanned file.
+    pub(crate) fn resolve_track_path(&self, path: &str) -> Result<Track> {
         if let Some(track) = self.db.get_track_by_path(path)? {
             return Ok(track);
         }
@@ -573,7 +592,7 @@ fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
 
 #[cfg(test)]
 mod tests {
-    use super::PLAYER_ROUTES;
+    use crate::engine::handlers::player::PLAYER_ROUTES;
 
     /// A duplicate key would make the later handler unreachable and the table
     /// is the only place the surface is listed, so it is checked directly.

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{str_param, u64_param};
+use crate::engine::handlers::{str_param, u64_param};
 use crate::error::{Error, Result};
 use crate::model::PlaybackStatus;
 
@@ -69,7 +69,7 @@ fn u8_param(params: &Value, key: &str, what: &str) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEVICE_ROUTES, u8_param};
+    use crate::engine::handlers::device::{DEVICE_ROUTES, u8_param};
 
     #[test]
     fn device_routes_are_unique_and_namespaced() {

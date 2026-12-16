@@ -15,7 +15,7 @@ use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR};
 
 use crate::error::{Error, Result};
 
-use super::audio::ComApartment;
+use crate::platform::windows::audio::ComApartment;
 
 /// `CPolicyConfigClient`; the Vista+ implementation of `IPolicyConfig`.
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);

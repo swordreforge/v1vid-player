@@ -27,7 +27,7 @@ impl ksni::Tray for V1vidTray {
     /// ARGB32 pixels of the application icon, so the tray and the launcher
     /// cannot drift apart.
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        super::icons::pixmaps().to_vec()
+        crate::tray::icons::pixmaps().to_vec()
     }
 
     fn title(&self) -> String {

@@ -1,11 +1,82 @@
 //! Playlists and their items.
 
-use rusqlite::params;
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{Connection, params};
 
 use crate::error::Result;
 use crate::model::Track;
+use crate::variant::{SongKey, quality_rank};
 
-use super::{Db, row_to_track_at};
+use crate::db::tracks::track_by_path_on;
+use crate::db::{Db, row_to_track_at};
+
+/// Drops duplicate quality variants from playlists written by older builds.
+/// The first slot of each logical song stays; the best-quality file keeps it.
+pub(super) fn dedupe_playlist_variants(conn: &Connection) -> Result<()> {
+    let playlist_ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM playlists")?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let tx = conn.unchecked_transaction()?;
+    for playlist_id in playlist_ids {
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT rowid, path FROM playlist_items
+                 WHERE playlist_id = ?1 ORDER BY position, rowid",
+            )?;
+            stmt.query_map([playlist_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut kept: Vec<(i64, String)> = Vec::new();
+        let mut slots: HashMap<SongKey, usize> = HashMap::new();
+        let mut delete_rowids: Vec<i64> = Vec::new();
+
+        for (rowid, path) in rows {
+            let Some(track) = track_by_path_on(&tx, &path)? else {
+                kept.push((rowid, path));
+                continue;
+            };
+            let key = SongKey::from_track(&track);
+            if let Some(&slot) = slots.get(&key) {
+                let current_path = kept[slot].1.clone();
+                let current_rank =
+                    track_by_path_on(&tx, &current_path)?.map(|current| quality_rank(&current));
+                if current_rank.is_none_or(|current| quality_rank(&track) > current) {
+                    tx.execute(
+                        "UPDATE playlist_items SET path = ?1 WHERE rowid = ?2",
+                        params![path, kept[slot].0],
+                    )?;
+                    delete_rowids.push(rowid);
+                    kept[slot].1 = path;
+                } else {
+                    delete_rowids.push(rowid);
+                }
+                continue;
+            }
+            slots.insert(key, kept.len());
+            kept.push((rowid, path));
+        }
+
+        for rowid in delete_rowids {
+            tx.execute("DELETE FROM playlist_items WHERE rowid = ?1", [rowid])?;
+        }
+        for (position, (rowid, _)) in kept.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlist_items SET position = ?1 WHERE rowid = ?2",
+                params![position as i64, rowid],
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(())
+}
 
 impl Db {
     pub(super) fn seed_default_playlist(&self) -> Result<()> {
@@ -57,21 +128,56 @@ impl Db {
         Ok(removed > 0)
     }
 
-    /// Appends one path to the end of a playlist. The same path may appear
-    /// more than once, since a song can belong in several positions.
-    /// Appends a track, ignoring it when the playlist already holds that path.
+    /// Appends a track to the end of a playlist.
     ///
-    /// A song appears at most once per playlist, so the list stays a set with an
-    /// order rather than accumulating duplicates.
+    /// A song appears at most once per playlist: the same path is ignored, and
+    /// another quality variant of the same logical song replaces the existing
+    /// path in place, keeping the playlist's order.
     pub fn append_playlist_item(&self, id: i64, path: &str) -> Result<bool> {
         let conn = self.lock()?;
+        let duplicate = conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM playlist_items WHERE playlist_id = ?1 AND path = ?2
+             )",
+            params![id, path],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if duplicate {
+            return Ok(false);
+        }
+
+        if let Some(new_track) = track_by_path_on(&conn, path)? {
+            let new_key = SongKey::from_track(&new_track);
+            let existing: Vec<(i64, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT position, path FROM playlist_items
+                     WHERE playlist_id = ?1 ORDER BY position",
+                )?;
+                let rows = stmt.query_map([id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            for (position, existing_path) in existing {
+                let Some(track) = track_by_path_on(&conn, &existing_path)? else {
+                    continue;
+                };
+                if SongKey::from_track(&track) == new_key {
+                    conn.execute(
+                        "UPDATE playlist_items SET path = ?3
+                         WHERE playlist_id = ?1 AND position = ?2",
+                        params![id, position, path],
+                    )?;
+                    return Ok(true);
+                }
+            }
+        }
+
         let inserted = conn.execute(
             "INSERT INTO playlist_items (playlist_id, position, path)
              SELECT ?1, COALESCE(MAX(position) + 1, 0), ?2
-             FROM playlist_items WHERE playlist_id = ?1
-             HAVING NOT EXISTS (
-                 SELECT 1 FROM playlist_items WHERE playlist_id = ?1 AND path = ?2
-             )",
+             FROM playlist_items WHERE playlist_id = ?1",
             params![id, path],
         )?;
         Ok(inserted > 0)
@@ -93,19 +199,36 @@ impl Db {
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
 
-        // Positions are assigned as the list is written, so a duplicate path
-        // collapses into its first occurrence instead of splitting the order.
-        let mut seen = std::collections::HashSet::new();
-        let mut position = 0i64;
+        // Positions are assigned as the list is written: a duplicate path
+        // collapses into its first occurrence, while another quality variant
+        // replaces the previous variant in place.
+        let mut seen = HashSet::new();
+        let mut song_slots = HashMap::new();
+        let mut output: Vec<String> = Vec::new();
+
         for path in paths {
             if !seen.insert(path.as_str()) {
                 continue;
             }
+
+            let key = track_by_path_on(&tx, path)?.map(|track| SongKey::from_track(&track));
+            if let Some(key) = key {
+                if let Some(&slot) = song_slots.get(&key) {
+                    let previous = std::mem::replace(&mut output[slot], path.clone());
+                    seen.remove(previous.as_str());
+                    continue;
+                }
+                song_slots.insert(key, output.len());
+            }
+
+            output.push(path.clone());
+        }
+
+        for (position, path) in output.iter().enumerate() {
             tx.execute(
                 "INSERT INTO playlist_items (playlist_id, position, path) VALUES (?1, ?2, ?3)",
-                params![id, position, path],
+                params![id, position as i64, path],
             )?;
-            position += 1;
         }
 
         tx.commit()?;
@@ -142,6 +265,31 @@ impl Db {
         for row in rows {
             items.push(row?);
         }
-        Ok(items)
+
+        // Older rows could hold both a FLAC and an MP3 of the same song. Read
+        // them as one entry, keeping the first position and the better file.
+        let mut result = Vec::new();
+        let mut slots: HashMap<SongKey, usize> = HashMap::new();
+        for (path, track) in items {
+            let Some(track) = track else {
+                result.push((path, None));
+                continue;
+            };
+            let key = SongKey::from_track(&track);
+            if let Some(&slot) = slots.get(&key) {
+                let current = result[slot]
+                    .1
+                    .as_ref()
+                    .expect("a song slot always holds a track");
+                if quality_rank(&track) > quality_rank(current) {
+                    result[slot] = (path, Some(track));
+                }
+                continue;
+            }
+            slots.insert(key, result.len());
+            result.push((path, Some(track)));
+        }
+
+        Ok(result)
     }
 }

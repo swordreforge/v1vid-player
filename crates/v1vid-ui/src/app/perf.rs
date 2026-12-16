@@ -19,7 +19,7 @@ use iced_test::instruction::{Interaction, Mouse, Target};
 
 use v1vid_core::model::Track;
 
-use super::{App, Message, View, WallArt};
+use crate::app::{App, Message, View, WallArt};
 use crate::library::{WallEffect, WallFacet, wall_groups};
 
 const ALBUMS: usize = 320;
@@ -67,7 +67,7 @@ impl iced_test::program::Program for WallProgram {
         app.wall_hover = None;
         app.wall_size = [WIDTH, HEIGHT];
         app.status = format!("{} tracks", app.tracks.len());
-        app.window_mode = super::WindowMode::Window;
+        app.window_mode = crate::app::WindowMode::Window;
 
         if self.watermark {
             app.watermark = crate::watermark::WatermarkConfig {
@@ -112,7 +112,7 @@ impl iced_test::program::Program for WallProgram {
         state: &'a App,
         _window: iced::window::Id,
     ) -> Element<'a, Message, Theme, iced::Renderer> {
-        super::view::view(state)
+        crate::app::view::view(state)
     }
 
     fn subscription(&self, _state: &App) -> Subscription<Message> {

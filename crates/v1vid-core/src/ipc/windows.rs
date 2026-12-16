@@ -28,8 +28,8 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::{Error as WinError, HRESULT, PCWSTR};
 
-use super::protocol::{Request, Response};
 use crate::error::{Error, Result};
+use crate::ipc::protocol::{Request, Response};
 use crate::platform::windows::identity;
 
 const BUFFER_SIZE: u32 = 64 * 1024;

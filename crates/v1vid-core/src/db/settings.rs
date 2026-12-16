@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::error::Result;
 
-use super::Db;
+use crate::db::Db;
 
 impl Db {
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {

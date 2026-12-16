@@ -424,6 +424,16 @@ The workspace has three crates:
   converts the best `Cover Art (...)` value with `Picture::from_ape_bytes`. Without
   that, a `.wv`/`.ape` album has a real embedded cover that never reaches
   `cover_path`, and the relaxed policy would replace it with a directory guess.
+- **Quality variants**: `core/src/variant.rs` defines the logical song key
+  (normalized title/artist/album) and quality ranking (DSD > lossless > lossy,
+  then bitrate/sample rate/channels/size). Different files of the same song stay
+  separate `tracks` rows; `player.play_queue` collapses variants (keeping first
+  position, best rank) and `playlist_items` reading/appending/saving collapses
+  them too: adding another variant replaces the stored path in place, and a
+  reopen cleans legacy duplicates while keeping the best file. The album page
+  shows one row per logical song with quality chips for every variant; the UI
+  keeps a session-local manual choice per song (`App::variant_choices`),
+  defaulting to the best-ranked file. Queue/playlist rows show the quality label.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
   `themes/` (UI theme JSON), `scenes/` (stage scene JSON) and `shaders/` (GLSL
   backgrounds); on Windows the same files live under `%APPDATA%\v1vid` and caches

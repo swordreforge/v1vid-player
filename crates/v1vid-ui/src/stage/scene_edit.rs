@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::scene::{
+use crate::stage::scene::{
     Anchor, Background, ChannelBuiltin, ColorSpec, EffectElement, EffectPreset, Element,
     Horizontal, ImageElement, Layer, Motion, Scene, ShaderBuffer, ShaderChannel, TextElement,
     TokensElement, Vertical,

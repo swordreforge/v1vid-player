@@ -10,8 +10,8 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::eq::{EqConfig, EqPreset};
 
-use super::super::eq::{freq_from_log, q_from_log};
-use super::super::{App, EqMessage, Message, View};
+use crate::app::eq::{freq_from_log, q_from_log};
+use crate::app::{App, EqMessage, Message, View};
 use crate::background;
 
 mod band;
@@ -299,7 +299,7 @@ impl App {
             EqMessage::NudgeRelease => self.end_nudge(),
             EqMessage::PointerPressed => {
                 if self.view == View::Eq {
-                    use super::super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
+                    use crate::app::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
                     return iced::widget::operation::is_focused(PRESET_NAME_INPUT).then(|name| {
                         iced::widget::operation::is_focused(IMPORT_PATH_INPUT)
                             .map(move |import| Message::Eq(EqMessage::FocusChecked(name, import)))

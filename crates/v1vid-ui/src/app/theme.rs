@@ -8,7 +8,7 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{container, stack};
 use iced::{Background, Color, Element, Length, Task, Theme};
 
-use super::{App, Message, WindowMode};
+use crate::app::{App, Message, WindowMode};
 use crate::art::{self, ArtResult};
 use crate::palette::{self, CoverPalette};
 use crate::system_theme;
@@ -88,7 +88,7 @@ impl App {
         self.now_art = result.thumb;
         self.theme = Some(theme_for(self.palette()));
         self.last_cover = Some(std::path::PathBuf::from(&cover));
-        super::prefs::save_last_art(result.palette, &cover);
+        crate::app::prefs::save_last_art(result.palette, &cover);
     }
 
     /// Artwork for the stage's `cover` channels: the current track's cover, or
@@ -291,7 +291,7 @@ impl App {
 /// looking like part of the session; the last one only appears on a desktop
 /// that publishes no palette at all.
 pub(super) fn resolve_idle_palette() -> (CoverPalette, &'static str) {
-    if let Some(last) = super::prefs::load_last_palette() {
+    if let Some(last) = crate::app::prefs::load_last_palette() {
         return (last, "上次播放的封面");
     }
 

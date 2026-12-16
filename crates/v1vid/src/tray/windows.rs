@@ -34,7 +34,7 @@ use v1vid_core::engine::Engine;
 use v1vid_core::paths;
 use v1vid_core::supervisor::{DesiredState, UiSurface, save_state, toggle_main_window};
 
-use super::status;
+use crate::tray::status;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_TRAY_TIP: u32 = WM_APP + 2;

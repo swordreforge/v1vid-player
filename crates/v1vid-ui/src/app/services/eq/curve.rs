@@ -5,8 +5,8 @@
 use iced::keyboard::key::Named;
 use v1vid_core::eq::{EqBand, MAX_BANDS};
 
-use super::super::super::App;
-use super::super::super::eq::{CurvePress, MAX_FREQ, MIN_FREQ};
+use crate::app::App;
+use crate::app::eq::{CurvePress, MAX_FREQ, MIN_FREQ};
 
 /// Each wheel notch scales Q by this factor.
 const Q_NOTCH: f32 = 1.1;

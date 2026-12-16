@@ -25,8 +25,8 @@ use pipewire as pw;
 use crate::error::{Error, Result};
 use crate::sink::{self};
 
-use super::super::state::Shared;
-use super::watch::{ClaimStep, OutputWatch, claim_step};
+use crate::player::hotplug::watch::{ClaimStep, OutputWatch, claim_step};
+use crate::player::state::Shared;
 
 /// A failed `pactl set-default-sink` is retried at most this often.
 const CLAIM_RETRY: Duration = Duration::from_secs(5);

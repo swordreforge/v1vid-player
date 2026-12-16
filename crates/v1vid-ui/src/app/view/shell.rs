@@ -8,8 +8,8 @@ use v1vid_core::model::{
     CrossfeedMode, DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode,
 };
 
-use super::super::{App, BarSide, Message, View, WindowMode, format_ms};
-use super::drawer::{add_picker, with_drawer};
+use crate::app::view::drawer::{add_picker, with_drawer};
+use crate::app::{App, BarSide, Message, View, WindowMode, format_ms};
 use crate::typography::{self, TextScale};
 
 /// Top inset on the form pages so their first row clears the floating top bar.

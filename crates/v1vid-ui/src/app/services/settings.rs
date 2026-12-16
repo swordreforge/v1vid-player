@@ -9,7 +9,7 @@ use iced_exwlshell::actions::{
 use v1vid_core::api;
 use v1vid_core::model::{AudioMode, DsdMode, NoticeLevel};
 
-use super::super::{
+use crate::app::{
     App, DeviceUpdate, MAX_BAR_BLUR, MAX_SAFE_INSET, Message, TextScale, View, WindowMode,
     save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
     save_natural_scroll, save_safe_inset, save_text_scale, save_window_mode,

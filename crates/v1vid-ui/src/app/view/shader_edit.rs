@@ -12,11 +12,11 @@ use std::path::Path;
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
-use super::super::glsl_highlight::{self, GlslHighlighter};
-use super::super::{App, Message, ShaderEditMessage, StageMessage};
+use crate::app::glsl_highlight::{self, GlslHighlighter};
 use crate::app::shader_edit::{
     CODE_LINE_HEIGHT, CODE_PADDING, EDITOR_SCROLL_ID, ShaderPass, pass_channels,
 };
+use crate::app::{App, Message, ShaderEditMessage, StageMessage};
 use crate::typography;
 
 impl App {

@@ -5,7 +5,7 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::spectrum::{self, Spectrum, SpectrumResponse, SpectrumStatus};
 
-use super::super::super::{App, EqMessage, Message};
+use crate::app::{App, EqMessage, Message};
 use crate::background;
 
 impl App {
@@ -15,7 +15,7 @@ impl App {
     /// unavailable or failed answer for the same track stops the polling; the
     /// daemon owns the expensive work and its in-memory cache.
     pub(crate) fn request_spectrum(&mut self) -> Task<Message> {
-        if self.view != super::super::super::View::Eq || !self.eq_editor.show_spectrum {
+        if self.view != crate::app::View::Eq || !self.eq_editor.show_spectrum {
             return Task::none();
         }
 

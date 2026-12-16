@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
-use super::super::state::Shared;
-use super::watch::OutputWatch;
+use crate::player::hotplug::watch::OutputWatch;
+use crate::player::state::Shared;
 
 pub(crate) fn spawn(
     _shared: Shared,

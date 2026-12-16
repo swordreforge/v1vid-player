@@ -8,7 +8,7 @@ use iced::{Alignment, Color, Element, Length};
 
 use v1vid_core::model::{AudioMode, DsdForm, DsdMode};
 
-use super::super::{App, FontEntry, Message, TextScale, View, WatermarkMessage, WindowMode};
+use crate::app::{App, FontEntry, Message, TextScale, View, WatermarkMessage, WindowMode};
 use crate::library::WallEffect;
 use crate::typography;
 use crate::watermark::WatermarkKind;
@@ -267,7 +267,7 @@ impl App {
             ));
             rows.push(
                 slider(
-                    0.0..=super::super::MAX_SAFE_INSET,
+                    0.0..=crate::app::MAX_SAFE_INSET,
                     self.safe_inset,
                     Message::SetSafeInset,
                 )
@@ -404,7 +404,7 @@ impl App {
         ));
         rows.push(
             slider(
-                0.0..=super::super::MAX_BAR_BLUR as f32,
+                0.0..=crate::app::MAX_BAR_BLUR as f32,
                 bar_blur as f32,
                 Message::BarBlur,
             )

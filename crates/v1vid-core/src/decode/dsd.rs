@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::dst::{DSD_SILENCE, DstDecoder, frame_bytes_per_channel};
+use crate::decode::dst::{DSD_SILENCE, DstDecoder, frame_bytes_per_channel};
 use crate::error::{Error, Result};
 
 const DATA_OFFSET: u64 = 92;

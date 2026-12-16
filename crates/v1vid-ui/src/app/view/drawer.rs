@@ -5,7 +5,7 @@ use std::time::Instant;
 use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use super::super::{App, DrawerTab, Message, PlaylistSummary, WindowMode};
+use crate::app::{App, DrawerTab, Message, PlaylistSummary, WindowMode};
 use crate::library::track_artist;
 use crate::typography::{self, TextScale};
 
@@ -242,10 +242,14 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
                     } else {
                         state.text_color()
                     }),
-                text(track_artist(track))
-                    .font(typography::ui_font())
-                    .size(state.px(typography::LABEL))
-                    .color(muted),
+                text(format!(
+                    "{} · {}",
+                    track_artist(track),
+                    v1vid_core::variant::quality_label(track)
+                ))
+                .font(typography::ui_font())
+                .size(state.px(typography::LABEL))
+                .color(muted),
             ]
             .spacing(2),
         )
@@ -378,7 +382,14 @@ fn playlist_detail<'a>(
         .enumerate()
         .map(|(index, entry)| {
             let (title, artist) = match &entry.track {
-                Some(track) => (track.title.clone(), track_artist(track)),
+                Some(track) => (
+                    track.title.clone(),
+                    format!(
+                        "{} · {}",
+                        track_artist(track),
+                        v1vid_core::variant::quality_label(track)
+                    ),
+                ),
                 None => (entry.path.clone(), "文件缺失".to_string()),
             };
             let playable = entry.track.is_some();

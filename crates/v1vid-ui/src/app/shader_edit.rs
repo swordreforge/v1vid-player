@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use iced::widget::text_editor;
 
-use super::types::StageFileEdit;
-use super::{App, Message, ShaderEditMessage};
+use crate::app::types::StageFileEdit;
+use crate::app::{App, Message, ShaderEditMessage};
 use crate::stage::scene::{Background, ChannelBuiltin, Scene, ShaderBuffer, ShaderChannel};
 use crate::stage::scene_edit::{self, ChannelSource};
 use crate::stage::shader;

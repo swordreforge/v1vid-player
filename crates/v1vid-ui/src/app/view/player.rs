@@ -3,7 +3,7 @@
 use iced::widget::{button, column, container, image, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 
-use super::super::{App, Message};
+use crate::app::{App, Message};
 use crate::typography;
 
 /// Vertical padding added above and below each lyric row.

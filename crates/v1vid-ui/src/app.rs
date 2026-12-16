@@ -9,6 +9,7 @@ use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{NoticeLevel, PlayerState, Track};
+use v1vid_core::variant::SongKey;
 
 use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
@@ -429,6 +430,7 @@ impl Default for App {
             wall_facet: prefs::load_wall_facet(),
             wall_effect: prefs::load_wall_effect(),
             wall_groups: Vec::new(),
+            variant_choices: HashMap::new(),
             wall_album: None,
             album_scroll_to: None,
             wall_offset: [0.0, 0.0],
@@ -659,6 +661,9 @@ pub struct App {
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,
+    /// Manually chosen quality variant per logical song, keyed by metadata.
+    /// Missing entries fall back to the best-ranked file.
+    variant_choices: HashMap<SongKey, String>,
     wall_album: Option<String>,
     /// Row to bring into view once the album page has been laid out. The
     /// scroll operation runs against the previous view, so it waits for the

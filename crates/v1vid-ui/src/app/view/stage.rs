@@ -11,8 +11,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
-use super::super::types::{BackgroundDraft, StageNumberDraft};
-use super::super::{App, Message, ShaderEditMessage, StageMessage};
+use crate::app::types::{BackgroundDraft, StageNumberDraft};
+use crate::app::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
     Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,

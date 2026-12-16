@@ -6,7 +6,7 @@ use iced::{Alignment, Color, Element, Length};
 use v1vid_core::dac::{BALANCE_MAX, DacStatus};
 use v1vid_core::model::PlaybackStatus;
 
-use super::super::{App, DacField, Message};
+use crate::app::{App, DacField, Message};
 use crate::typography;
 
 impl App {

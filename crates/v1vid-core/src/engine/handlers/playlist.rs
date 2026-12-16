@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{str_param, u64_param};
+use crate::engine::handlers::{str_param, u64_param};
 use crate::error::{Error, Result};
 use crate::model::Track;
 
@@ -97,8 +97,14 @@ impl Engine {
 
     fn playlist_add_item(&self, params: Value) -> Result<Value> {
         let id = playlist_id(&params)?;
-        let path = track_path(&params)?;
-        let added = self.db.append_playlist_item(id, path)?;
+        let raw_path = track_path(&params)?;
+        // Resolve the file so a different quality variant of a song already in
+        // the playlist replaces that entry instead of adding a second one.
+        let path = match self.resolve_track_path(raw_path) {
+            Ok(track) => track.path,
+            Err(_) => raw_path.to_string(),
+        };
+        let added = self.db.append_playlist_item(id, &path)?;
         Ok(json!({ "ok": true, "id": id, "added": added }))
     }
 
@@ -183,8 +189,8 @@ fn string_array(params: &Value, key: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::PLAYLIST_ROUTES;
     use super::*;
+    use crate::engine::handlers::playlist::PLAYLIST_ROUTES;
 
     fn item(path: &str, playable: bool) -> (String, Option<Track>) {
         let track = playable.then(|| Track {

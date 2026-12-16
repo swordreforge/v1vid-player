@@ -12,8 +12,8 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 use v1vid_core::eq::{FilterKind, MAX_BANDS};
 use v1vid_core::spectrum::SpectrumStatus;
 
-use super::super::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
-use super::super::{App, EqMessage, Message};
+use crate::app::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
+use crate::app::{App, EqMessage, Message};
 use crate::typography;
 
 const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);

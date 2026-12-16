@@ -37,5 +37,6 @@ mod simd;
 pub mod sink;
 pub mod spectrum;
 pub mod supervisor;
+pub mod variant;
 
 pub use error::{Error, Result};

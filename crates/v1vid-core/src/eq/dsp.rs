@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use super::{
+use crate::eq::{
     Biquad, DEFAULT_SAMPLE_RATE, DynamicMode, DynamicParams, EqBand, EqPreset, FilterKind,
     MAX_MODEL_BANDS,
 };

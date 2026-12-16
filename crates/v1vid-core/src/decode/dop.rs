@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::platform::format::{DopPacker, dop_rate};
 
-use super::dsd::{DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{DsdRawSource, open_raw, read_layout};
 
 pub(crate) struct DopReader {
     source: Box<dyn DsdRawSource>,

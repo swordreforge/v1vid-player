@@ -15,15 +15,15 @@ use crate::model::DsdMode;
 use crate::model::Track;
 use crate::replaygain;
 
-use super::PlayerCommand;
-use super::mix::{crossfade_mix, pending_frames, push_blocking, ring_limit, used_samples};
-#[cfg(target_os = "linux")]
-use super::native_dsd::play_native_dsd;
-use super::queue::QueueState;
-use super::state::Shared;
 use crate::decode::Reader;
 #[cfg(windows)]
 use crate::hardware_volume::HardwareVolume;
+use crate::player::PlayerCommand;
+use crate::player::mix::{crossfade_mix, pending_frames, push_blocking, ring_limit, used_samples};
+#[cfg(target_os = "linux")]
+use crate::player::native_dsd::play_native_dsd;
+use crate::player::queue::QueueState;
+use crate::player::state::Shared;
 
 pub(super) enum Flow {
     Done { tail: Vec<f32> },
@@ -925,7 +925,7 @@ mod tests {
 
     impl Decoder {
         fn start() -> Self {
-            let (producer, consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+            let (producer, consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
             let (commands, rx) = unbounded();
             let shared = Shared::for_test();
             let thread_shared = shared.clone();
@@ -1145,7 +1145,7 @@ mod tests {
         let dir = scratch("tone");
         let (track, frames) = track_at(&dir, 0.1);
 
-        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();
         let (_tx, rx) = unbounded();
 
@@ -1162,7 +1162,7 @@ mod tests {
         let dir = scratch("stop");
         let (track, _frames) = track_at(&dir, 0.1);
 
-        let (mut producer, _consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let (mut producer, _consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();
         let (tx, rx) = unbounded();
         tx.send(PlayerCommand::Stop).unwrap();
@@ -1176,7 +1176,7 @@ mod tests {
         let dir = scratch("paused");
         let (track, _frames) = track_at(&dir, 0.1);
 
-        let (mut producer, _consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let (mut producer, _consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();
         shared.paused.store(true, Ordering::Relaxed);
         let (tx, rx) = unbounded();
@@ -1191,7 +1191,7 @@ mod tests {
         let dir = scratch("crossfade");
         let (track, frames) = track_at(&dir, 0.2);
 
-        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();
         shared.crossfade_ms.store(200, Ordering::Relaxed);
         let (_tx, rx) = unbounded();
@@ -1217,7 +1217,7 @@ mod tests {
         let dir = scratch("seek");
         let (track, frames) = track_at(&dir, 0.2);
 
-        let (mut producer, mut consumer) = RingBuffer::<f32>::new(super::super::RING_SAMPLES);
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();
         let (tx, rx) = unbounded();
         tx.send(PlayerCommand::Seek(100)).unwrap();

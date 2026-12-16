@@ -21,7 +21,7 @@ use std::sync::{Mutex, OnceLock};
 
 use oxideav_wavpack::{SetEntry, StreamIndex, SubBlockId, parse_block, parse_block_header};
 
-use super::mmap::{Identity, MappedFile};
+use crate::decode::mmap::{Identity, MappedFile};
 use crate::error::{Error, Result};
 
 const MAGIC: [u8; 4] = *b"wvpk";

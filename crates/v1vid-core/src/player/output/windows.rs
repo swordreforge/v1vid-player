@@ -27,7 +27,7 @@ use crate::platform::format::{
 };
 use crate::platform::windows::audio::{ComApartment, default_device, enumerator, wave_format};
 
-use super::process::{AudioControl, Processor};
+use crate::player::output::process::{AudioControl, Processor};
 
 /// Buffer duration in 100 ns units: 100 ms. The decoder ring is still the
 /// multi-second buffer; this only covers the engine's callback.

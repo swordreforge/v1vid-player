@@ -13,7 +13,7 @@ mod watermark;
 
 use iced::{Element, Length};
 
-use super::{App, Message};
+use crate::app::{App, Message};
 
 pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let page = shell::view(state);

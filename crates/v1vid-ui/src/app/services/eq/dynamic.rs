@@ -2,7 +2,7 @@
 
 use v1vid_core::eq::{DynamicMode, DynamicParams};
 
-use super::super::super::App;
+use crate::app::App;
 
 impl App {
     /// Adds or removes the selected band's dynamic stage. This is structural

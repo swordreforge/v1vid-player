@@ -11,13 +11,15 @@ use v1vid_core::equal_loudness::{
     EqualLoudnessConfig, LoudnessResponse, iso_contour_difference_db,
 };
 
-use super::super::super::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
-use super::super::super::{EqMessage, Message};
-use super::format::{format_axis_freq, format_freq, grid_frequencies, spectrum_db_at};
-use super::{
+use crate::app::eq::{MAX_FREQ, MIN_FREQ, ZOOM_STEP, frequency_at, pan_view, zoom_view};
+use crate::app::view::eq::format::{
+    format_axis_freq, format_freq, grid_frequencies, spectrum_db_at,
+};
+use crate::app::view::eq::{
     HANDLE_HIT_RADIUS, ISO_COLOR, LOUDNESS_COLOR, MAX_DB, MIN_DB, PLOT_BOTTOM, PLOT_LEFT,
     PLOT_RIGHT, PLOT_TOP, SPECTRUM_COLOR, SPECTRUM_FLOOR_DB, SPECTRUM_TOP_INSET, WARNING_COLOR,
 };
+use crate::app::{EqMessage, Message};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LoudnessCurve {

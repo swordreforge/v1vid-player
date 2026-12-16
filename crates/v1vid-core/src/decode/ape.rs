@@ -20,7 +20,7 @@ use std::path::Path;
 use oxideav_ape::decoder::ApeDecoder;
 use oxideav_ape::file_header::FileInfo;
 
-use super::mmap::MappedFile;
+use crate::decode::mmap::MappedFile;
 use crate::error::{Error, Result};
 
 pub struct ApeReader {

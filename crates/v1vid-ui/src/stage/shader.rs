@@ -1398,7 +1398,7 @@ pub fn compile_with_depths(source: &str, depths: &[u32; 4]) -> Result<String, St
         HEADER_HELPERS.to_owned()
     };
     let body = format!("{helpers}{source}");
-    let (body, rewritten) = match super::glsl_fix::rewrite(&body) {
+    let (body, rewritten) = match crate::stage::glsl_fix::rewrite(&body) {
         Some(rewritten) => (rewritten, true),
         None => (body, false),
     };

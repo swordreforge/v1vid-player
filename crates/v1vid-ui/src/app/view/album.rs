@@ -2,8 +2,10 @@
 
 use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
+use v1vid_core::model::Track;
+use v1vid_core::variant::quality_label;
 
-use super::super::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
+use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
 use crate::library::track_artist;
 use crate::typography;
 
@@ -19,7 +21,11 @@ impl App {
         let accent = self.accent();
         let muted = self.muted();
         let text_color = self.text_color();
-        let tracks = self.album_tracks(key);
+        let groups = self.album_song_groups(key);
+        let tracks: Vec<&Track> = groups
+            .iter()
+            .map(|variants| self.selected_variant(variants))
+            .collect();
 
         let cover = self
             .wall_thumbs
@@ -38,9 +44,9 @@ impl App {
             .unwrap_or_default();
         let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
-        let matched = tracks
+        let matched = groups
             .iter()
-            .filter(|track| self.track_matches_query(track))
+            .filter(|variants| self.variants_match_query(variants))
             .count();
 
         // An album can be in the wall results because its own name or artist
@@ -52,7 +58,7 @@ impl App {
                 .color(accent),
             text(format!(
                 "{artist}  ·  {} 首  ·  {}",
-                tracks.len(),
+                groups.len(),
                 format_ms(total_ms)
             ))
             .font(typography::ui_font())
@@ -86,29 +92,35 @@ impl App {
 
         let row_height = self.px(ALBUM_ROW_HEIGHT);
         let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        for (position, track) in tracks.iter().enumerate() {
-            let is_playing = playing_path == Some(track.path.as_str());
-            let matched = self.track_matches_query(track);
+        for (position, variants) in groups.iter().enumerate() {
+            let selected = self.selected_variant(variants);
+            let is_playing = playing_path
+                .is_some_and(|playing| variants.iter().any(|track| track.path == playing));
+            let matched = self.variants_match_query(variants);
             let color = if is_playing || matched {
                 accent
             } else {
                 text_color
             };
 
-            let row_button = button(
+            let play_button = button(
                 row![
                     text(format!("{:>2}", position + 1))
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted)
                         .width(Length::Fixed(28.0)),
-                    text(track.title.clone())
+                    text(selected.title.clone())
                         .font(typography::ui_font())
                         .size(self.px(typography::CALLOUT))
                         .color(color)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
-                    text(format_ms(track.duration_ms))
+                    text(quality_label(selected))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .color(muted),
+                    text(format_ms(selected.duration_ms))
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted),
@@ -121,15 +133,42 @@ impl App {
             .height(Length::Fixed(row_height))
             .clip(true);
 
-            rows.push(if matched {
-                row_button
+            let play_button: Element<'_, Message> = if matched {
+                play_button
                     .style(crate::glass::glass_match(accent, 6.0))
                     .into()
             } else {
-                row_button
+                play_button
                     .style(crate::glass::glass_plain(accent, 6.0))
                     .into()
-            });
+            };
+
+            let mut entry = row![play_button]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .height(Length::Fixed(row_height));
+
+            if variants.len() > 1 {
+                let chips: Vec<Element<'_, Message>> = variants
+                    .iter()
+                    .map(|variant| {
+                        let chosen = variant.path == selected.path;
+                        button(
+                            text(quality_label(variant))
+                                .font(typography::ui_font())
+                                .size(self.px(typography::LABEL))
+                                .color(if chosen { accent } else { muted }),
+                        )
+                        .on_press(Message::SelectVariant(variant.path.clone()))
+                        .padding([4, 6])
+                        .style(crate::glass::glass_selected(accent, muted, 5.0, chosen))
+                        .into()
+                    })
+                    .collect();
+                entry = entry.push(row(chips).spacing(4).align_y(Alignment::Center));
+            }
+
+            rows.push(entry.into());
         }
 
         let back = button(

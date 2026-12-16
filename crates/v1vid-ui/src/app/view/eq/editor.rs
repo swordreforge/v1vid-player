@@ -6,10 +6,10 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::eq::{DynamicMode, EqBand, FilterKind};
 
-use super::super::super::eq::{MAX_FREQ, MIN_FREQ};
-use super::super::super::{App, EqMessage, Message};
-use super::format::format_freq;
-use super::{ISO_COLOR, WARNING_COLOR, choice, kind_label, note};
+use crate::app::eq::{MAX_FREQ, MIN_FREQ};
+use crate::app::view::eq::format::format_freq;
+use crate::app::view::eq::{ISO_COLOR, WARNING_COLOR, choice, kind_label, note};
+use crate::app::{App, EqMessage, Message};
 use crate::typography;
 
 struct SliderStyle {

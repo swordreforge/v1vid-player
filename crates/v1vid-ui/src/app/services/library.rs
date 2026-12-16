@@ -1,5 +1,6 @@
 //! Library refresh, filtering and album playback actions.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use iced::Task;
@@ -7,8 +8,9 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::model::Track;
 use v1vid_core::scan::ScanStatus;
+use v1vid_core::variant::{SongKey, best_variant};
 
-use super::super::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
+use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
 use crate::background;
 use crate::library::{AlbumGroup, WallEffect, WallFacet, wall_groups};
 use crate::wall;
@@ -36,6 +38,10 @@ impl App {
         match result {
             Ok(tracks) => {
                 self.tracks = tracks;
+                let existing: HashSet<String> =
+                    self.tracks.iter().map(|track| track.path.clone()).collect();
+                self.variant_choices
+                    .retain(|_, path| existing.contains(path));
                 self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
                 self.set_status(format!("{} tracks", self.tracks.len()));
                 if self.selected.is_none() && !self.tracks.is_empty() {
@@ -56,7 +62,7 @@ impl App {
         }
 
         self.wall_facet = facet;
-        super::super::prefs::save_wall_facet(facet);
+        crate::app::prefs::save_wall_facet(facet);
         self.wall_groups = wall_groups(&self.tracks, facet);
         self.wall_album = None;
         self.album_scroll_to = None;
@@ -79,7 +85,7 @@ impl App {
         }
 
         self.wall_effect = effect;
-        super::super::prefs::save_wall_effect(effect);
+        crate::app::prefs::save_wall_effect(effect);
 
         if effect == WallEffect::Duotone {
             self.wall_thumbs.clear();
@@ -221,7 +227,17 @@ impl App {
     }
 
     pub(crate) fn album_tracks(&self, key: &str) -> Vec<&Track> {
-        let mut tracks: Vec<&Track> = self
+        self.album_song_groups(key)
+            .iter()
+            .map(|variants| self.selected_variant(variants))
+            .collect()
+    }
+
+    /// Logical-song groups for an album in disc/track order. Each group holds
+    /// every quality variant of one song, so the album page can show one row
+    /// per song and offer the variants as a quality choice.
+    pub(crate) fn album_song_groups(&self, key: &str) -> Vec<Vec<&Track>> {
+        let mut raw: Vec<&Track> = self
             .wall_groups
             .iter()
             .find(|group| group.key == key)
@@ -234,8 +250,50 @@ impl App {
             })
             .unwrap_or_default();
 
-        tracks.sort_by_key(|track| (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0)));
-        tracks
+        raw.sort_by_key(|track| (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0)));
+
+        let mut order: Vec<SongKey> = Vec::new();
+        let mut groups: HashMap<SongKey, Vec<&Track>> = HashMap::new();
+        for track in raw {
+            let song = SongKey::from_track(track);
+            if !groups.contains_key(&song) {
+                order.push(song.clone());
+            }
+            groups.entry(song).or_default().push(track);
+        }
+
+        order
+            .into_iter()
+            .filter_map(|song| groups.remove(&song))
+            .collect()
+    }
+
+    /// The variant played for one logical song: a manual pick when it still
+    /// exists in the group, otherwise the lossless/high-bitrate default.
+    pub(crate) fn selected_variant<'a>(&self, variants: &[&'a Track]) -> &'a Track {
+        if let Some(first) = variants.first() {
+            let song = SongKey::from_track(first);
+            if let Some(path) = self.variant_choices.get(&song)
+                && let Some(track) = variants.iter().copied().find(|track| &track.path == path)
+            {
+                return track;
+            }
+        }
+        best_variant(variants.iter().copied()).expect("an album song group is never empty")
+    }
+
+    /// Remembers the user's quality choice for the song that owns `path`.
+    pub(crate) fn select_variant(&mut self, path: &str) {
+        let Some(track) = self.tracks.iter().find(|track| track.path == path) else {
+            return;
+        };
+        self.variant_choices
+            .insert(SongKey::from_track(track), track.path.clone());
+    }
+
+    /// Whether the current query matches any quality variant of this song.
+    pub(crate) fn variants_match_query(&self, variants: &[&Track]) -> bool {
+        variants.iter().any(|track| self.track_matches_query(track))
     }
 
     /// Whether the current query matches this track on its own (title, artist
@@ -253,9 +311,9 @@ impl App {
             return None;
         }
 
-        self.album_tracks(key)
+        self.album_song_groups(key)
             .iter()
-            .position(|track| self.track_matches_query(track))
+            .position(|variants| self.variants_match_query(variants))
     }
 
     /// Scrolls the album track list to the row remembered when it was opened.
@@ -373,5 +431,55 @@ mod tests {
             ..Track::default()
         };
         assert!(track_matches(&track, "老鹰"));
+    }
+
+    fn variant(path: &str, codec: &str, bitrate: u32) -> Track {
+        Track {
+            path: path.into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            codec: Some(codec.into()),
+            bitrate: Some(bitrate),
+            sample_rate: Some(44_100),
+            ..Track::default()
+        }
+    }
+
+    fn app_with_library(tracks: Vec<Track>) -> App {
+        let mut app = App {
+            tracks,
+            ..App::default()
+        };
+        app.wall_groups = wall_groups(&app.tracks, app.wall_facet);
+        app
+    }
+
+    #[test]
+    fn album_groups_variants_and_defaults_to_lossless() {
+        let app = app_with_library(vec![
+            variant("/music/song.mp3", "Mpeg", 320_000),
+            variant("/music/song.flac", "Flac", 950_000),
+        ]);
+
+        let groups = app.album_song_groups("Album");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 2);
+
+        let tracks = app.album_tracks("Album");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].path, "/music/song.flac");
+    }
+
+    #[test]
+    fn manual_variant_choice_overrides_the_default() {
+        let mut app = app_with_library(vec![
+            variant("/music/song.mp3", "Mpeg", 320_000),
+            variant("/music/song.flac", "Flac", 950_000),
+        ]);
+
+        app.select_variant("/music/song.mp3");
+        let tracks = app.album_tracks("Album");
+        assert_eq!(tracks[0].path, "/music/song.mp3");
     }
 }

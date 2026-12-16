@@ -2,7 +2,7 @@
 
 use v1vid_core::api;
 
-use super::super::super::App;
+use crate::app::App;
 
 impl App {
     pub(crate) fn set_eq_preset_name(&mut self, name: String) {

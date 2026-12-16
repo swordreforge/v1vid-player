@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 use crate::model::Track;
 
-use super::{Db, row_to_track};
+use crate::db::{Db, row_to_track};
 
 const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak, media_path, cue_start_ms, cue_end_ms";
 
@@ -140,9 +140,7 @@ impl Db {
 
     pub fn get_track_by_path(&self, path: &str) -> Result<Option<Track>> {
         let conn = self.lock()?;
-        let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE path = ?1");
-        let track = conn.query_row(&sql, [path], row_to_track).optional()?;
-        Ok(track)
+        track_by_path_on(&conn, path)
     }
 
     pub fn set_loudness(&self, path: &str, lufs: f32, peak: f32) -> Result<()> {
@@ -215,4 +213,11 @@ impl Db {
         let count = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
         Ok(count)
     }
+}
+
+/// Track lookup on a connection or transaction the caller already holds.
+pub(super) fn track_by_path_on(conn: &Connection, path: &str) -> Result<Option<Track>> {
+    let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE path = ?1");
+    let track = conn.query_row(&sql, [path], row_to_track).optional()?;
+    Ok(track)
 }

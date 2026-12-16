@@ -7,7 +7,7 @@
 
 use crate::error::{Error, Result};
 
-use super::process::AudioControl;
+use crate::player::output::process::AudioControl;
 
 pub(crate) fn run_audio(_consumer: rtrb::Consumer<f32>, _control: AudioControl) -> Result<()> {
     Err(Error::Audio(

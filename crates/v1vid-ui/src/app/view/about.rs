@@ -12,7 +12,7 @@
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
-use super::super::{App, Message};
+use crate::app::{App, Message};
 use crate::build_info;
 use crate::dependencies;
 use crate::license_texts;

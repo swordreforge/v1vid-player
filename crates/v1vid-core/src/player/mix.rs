@@ -9,7 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 use rtrb::{Producer, PushError};
 
-use super::{CHANNELS, PlayerCommand, RING_SAMPLES, RING_SECONDS};
+use crate::player::{CHANNELS, PlayerCommand, RING_SAMPLES, RING_SECONDS};
 
 pub(super) fn crossfade_mix(outgoing: &[f32], incoming: &[f32]) -> Vec<f32> {
     let frames = (outgoing.len() / 2).min(incoming.len() / 2);

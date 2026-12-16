@@ -3,7 +3,7 @@
 use iced::widget::{column, container, image, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
 
-use super::super::{App, Message, WallArt};
+use crate::app::{App, Message, WallArt};
 use crate::canvas::{Canvas, Placed};
 use crate::library::{AlbumGroup, WallEffect, wrap};
 use crate::typography;

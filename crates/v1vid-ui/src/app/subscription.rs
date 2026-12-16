@@ -6,7 +6,7 @@ use iced::Subscription;
 
 use v1vid_core::model::PlaybackStatus;
 
-use super::{App, EqMessage, Message, StageMessage, View};
+use crate::app::{App, EqMessage, Message, StageMessage, View};
 
 pub(super) fn subscription(state: &App) -> Subscription<Message> {
     let mut subscriptions = vec![

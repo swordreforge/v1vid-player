@@ -14,7 +14,7 @@ use iced::{Element, Length};
 use crate::ui_theme;
 use crate::watermark::WatermarkProgram;
 
-use super::super::{App, Message, View};
+use crate::app::{App, Message, View};
 
 impl App {
     pub(crate) fn watermark_layer(&self) -> Option<Element<'_, Message>> {

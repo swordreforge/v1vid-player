@@ -29,10 +29,10 @@ use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{DsdMode, PlayerState, Track};
 
-use super::PlayerCommand;
-use super::cpu::{isolated_cpus, pin_current_thread};
-use super::playback::Flow;
-use super::state::Shared;
+use crate::player::PlayerCommand;
+use crate::player::cpu::{isolated_cpus, pin_current_thread};
+use crate::player::playback::Flow;
+use crate::player::state::Shared;
 
 struct NativeAudioGuard {
     active: Arc<AtomicBool>,
@@ -59,7 +59,7 @@ impl Drop for NativeAudioGuard {
         // The card profile was restored above; re-resolve the sink so the PCM
         // stream (and its hardware mixer) go back to the current default, not
         // the DSD sink.
-        super::refresh_output_info(&self.output_card, &self.output_device);
+        crate::player::refresh_output_info(&self.output_card, &self.output_device);
         self.output_epoch.fetch_add(1, Ordering::Relaxed);
     }
 }

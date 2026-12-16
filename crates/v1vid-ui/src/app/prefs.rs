@@ -6,7 +6,7 @@
 use iced::Color;
 use serde_json::{Value, json};
 
-use super::types::{View, WindowMode, window_mode_from_key};
+use crate::app::types::{View, WindowMode, window_mode_from_key};
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};

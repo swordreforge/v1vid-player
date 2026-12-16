@@ -981,7 +981,7 @@ mod tests {
         let png = include_bytes!("../../../assets/icon/v1vid-16.png");
         let mut value = b"cover.png\0".to_vec();
         value.extend_from_slice(png);
-        bytes.extend_from_slice(&super::cover::ape_tag(&[(
+        bytes.extend_from_slice(&crate::scan::cover::ape_tag(&[(
             "Cover Art (Front)",
             value.as_slice(),
         )]));

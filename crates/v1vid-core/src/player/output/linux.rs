@@ -12,9 +12,9 @@ use pipewire::spa::pod::Pod;
 
 use crate::error::{Error, Result};
 
-use super::super::CHANNELS;
-use super::super::cpu::{isolated_cpus, pin_current_thread};
-use super::process::{AudioControl, Processor};
+use crate::player::CHANNELS;
+use crate::player::cpu::{isolated_cpus, pin_current_thread};
+use crate::player::output::process::{AudioControl, Processor};
 
 struct OutputData {
     processor: Processor,

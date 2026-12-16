@@ -12,7 +12,7 @@ use crate::art::ArtResult;
 use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
-use super::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
+use crate::app::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
 
 /// Everything the watermark form sends. Sliders edit a draft and commit on
 /// release; text and paths commit on Enter.
@@ -310,6 +310,8 @@ pub enum Message {
     /// deferred search jump can scroll it.
     AlbumScroll,
     PlayAlbum(String, usize),
+    /// Pick one quality variant of a logical song for later plays.
+    SelectVariant(String),
     WallHover(f32, f32, f32, f32),
     WallLeave,
     WallPress,

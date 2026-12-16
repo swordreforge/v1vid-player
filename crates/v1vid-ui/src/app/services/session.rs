@@ -3,7 +3,7 @@
 use v1vid_core::api;
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
-use super::super::{App, View};
+use crate::app::{App, View};
 
 impl App {
     /// Records routine feedback (a mode change, a scan that started).

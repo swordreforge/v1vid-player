@@ -17,8 +17,8 @@ use crate::platform::windows::audio::{
 use crate::platform::windows::notify::Notification;
 use crate::platform::windows::policy;
 
-use super::super::state::Shared;
-use super::watch::{ClaimStep, OutputWatch, claim_step};
+use crate::player::hotplug::watch::{ClaimStep, OutputWatch, claim_step};
+use crate::player::state::Shared;
 
 /// A failed claim is retried at most this often.
 const CLAIM_RETRY: Duration = Duration::from_secs(5);

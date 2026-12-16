@@ -2,7 +2,7 @@
 
 use v1vid_core::eq::{EqBand, FilterKind, MAX_BANDS};
 
-use super::super::super::App;
+use crate::app::App;
 
 impl App {
     /// Applies one slider step. The first change of a gesture records the

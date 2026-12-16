@@ -7,7 +7,7 @@
 
 use std::cmp::Ordering;
 
-use super::LyricLine;
+use crate::lyrics::LyricLine;
 
 /// Smallest gap a derived token gets when the line is long enough to spare it.
 const MIN_DWELL_MS: i64 = 60;

@@ -7,8 +7,8 @@ use std::time::Instant;
 use v1vid_core::api;
 use v1vid_core::model::PlaybackStatus;
 
-use super::super::types::{StageFileEdit, StageUndo};
-use super::super::{App, StageMessage};
+use crate::app::types::{StageFileEdit, StageUndo};
+use crate::app::{App, StageMessage};
 use crate::stage::scene::{Background, Scene};
 use crate::stage::scene_edit::{self, BackgroundKind, ElementKind, StageNumber};
 
@@ -230,7 +230,7 @@ impl App {
                 self.edit_stage_scene(|path| scene_edit::add_element(path, layer, kind, None));
             }
             StageMessage::ImageDraft { layer, text } => {
-                self.stage_image_draft = Some(super::super::types::StageImageDraft { layer, text });
+                self.stage_image_draft = Some(crate::app::types::StageImageDraft { layer, text });
             }
             StageMessage::ImageAdd { layer } => self.add_stage_image(layer),
             StageMessage::ImageDraftCancel => self.stage_image_draft = None,

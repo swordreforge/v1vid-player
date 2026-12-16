@@ -1,6 +1,6 @@
 //! Precomputed static magnitude response of a preset.
 
-use super::{Biquad, EqBand, EqPreset, MAX_MODEL_BANDS};
+use crate::eq::{Biquad, EqBand, EqPreset, MAX_MODEL_BANDS};
 
 /// trigonometric calls while zooming or dragging.
 pub struct EqResponse {
