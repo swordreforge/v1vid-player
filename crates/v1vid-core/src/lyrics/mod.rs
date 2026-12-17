@@ -160,6 +160,7 @@ fn count_kana_hangul(text: &str) -> usize {
 pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
     let mut offset_ms = 0;
     let mut lines = Vec::new();
+    let mut timestamps = Vec::new();
 
     for raw in input.lines() {
         let line = raw.trim_end_matches('\r').trim();
@@ -184,7 +185,7 @@ pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
         }
 
         let mut rest = line;
-        let mut timestamps = Vec::new();
+        timestamps.clear();
 
         while rest.starts_with('[') {
             let Some(end) = rest.find(']') else {
@@ -204,7 +205,7 @@ pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
 
         let (text, words) = parse_words(rest);
 
-        for start_ms in timestamps {
+        for &start_ms in &timestamps {
             lines.push(LyricLine {
                 start_ms,
                 end_ms: None,
@@ -238,37 +239,29 @@ fn parse_timestamp(value: &str) -> Option<i64> {
         return None;
     }
 
-    let parts: Vec<&str> = value.split(':').collect();
-    if parts.len() < 2 {
+    let mut parts = value.split(':');
+    let minutes_part = parts.next()?;
+    let second_part = parts.next()?;
+    let third_part = parts.next();
+    if parts.next().is_some() {
         return None;
     }
 
-    let minutes: i64 = parts[0].trim().parse().ok()?;
-
-    if parts.len() == 2 {
-        let seconds_part = parts[1];
-        let (seconds_text, fraction_text) = seconds_part
+    let minutes: i64 = minutes_part.trim().parse().ok()?;
+    let (seconds_text, fraction_text) = match third_part {
+        Some(fraction) => (second_part.trim(), fraction),
+        None => second_part
             .split_once('.')
-            .or_else(|| seconds_part.split_once(','))
-            .unwrap_or((seconds_part, ""));
-        let seconds: i64 = seconds_text.trim().parse().ok()?;
-        let fraction_ms = fraction_to_ms(fraction_text)?;
-        return minutes
-            .checked_mul(60_000)?
-            .checked_add(seconds.checked_mul(1000)?)?
-            .checked_add(fraction_ms);
-    }
+            .or_else(|| second_part.split_once(','))
+            .unwrap_or((second_part, "")),
+    };
+    let seconds: i64 = seconds_text.trim().parse().ok()?;
+    let fraction_ms = fraction_to_ms(fraction_text)?;
 
-    if parts.len() == 3 {
-        let seconds: i64 = parts[1].trim().parse().ok()?;
-        let fraction_ms = fraction_to_ms(parts[2])?;
-        return minutes
-            .checked_mul(60_000)?
-            .checked_add(seconds.checked_mul(1000)?)?
-            .checked_add(fraction_ms);
-    }
-
-    None
+    minutes
+        .checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1000)?)?
+        .checked_add(fraction_ms)
 }
 
 fn fraction_to_ms(fraction: &str) -> Option<i64> {
@@ -316,16 +309,16 @@ fn parse_words(rest: &str) -> (String, Vec<LyricWord>) {
             .map(|offset| end + 1 + offset)
             .unwrap_or(rest.len());
         let word_text = rest[end + 1..next_start].to_string();
+        text.push_str(&word_text);
 
         if let Some(start_ms) = parse_timestamp(timestamp) {
             words.push(LyricWord {
                 start_ms,
                 end_ms: None,
-                text: word_text.clone(),
+                text: word_text,
             });
         }
 
-        text.push_str(&word_text);
         cursor = next_start;
     }
 

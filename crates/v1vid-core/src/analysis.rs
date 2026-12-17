@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -186,8 +187,8 @@ fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
         );
 
         if skip {
-            for track in group {
-                job.set_current(&track);
+            for track in &group {
+                job.set_current(track);
                 job.finish_track(false, true, None);
             }
             continue;
@@ -196,15 +197,15 @@ fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
         let mut blocks = Vec::new();
         let mut peak = 0.0f32;
         let mut ids = Vec::new();
-        let mut measured: HashSet<String> = HashSet::new();
+        let mut measured: HashSet<&str> = HashSet::new();
 
-        for track in group {
-            job.set_current(&track);
+        for track in &group {
+            job.set_current(track);
 
             // Every CUE span of one media file measures the same signal; the
             // stored value already applies to all of them (`set_loudness`
             // updates by media path).
-            if track.media_path.is_some() && !measured.insert(track.media().to_string()) {
+            if track.media_path.is_some() && !measured.insert(track.media()) {
                 ids.push(track.id);
                 job.finish_track(false, true, None);
                 continue;
@@ -235,8 +236,8 @@ fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
 }
 
 fn group_tracks(tracks: Vec<Track>) -> Vec<Vec<Track>> {
-    let mut groups: HashMap<GroupKey, Vec<Track>> = HashMap::new();
-    let mut order = Vec::new();
+    let mut groups: Vec<Vec<Track>> = Vec::new();
+    let mut indices: HashMap<GroupKey, usize> = HashMap::new();
 
     for track in tracks {
         let key = if track.album.trim().is_empty() {
@@ -251,16 +252,19 @@ fn group_tracks(tracks: Vec<Track>) -> Vec<Vec<Track>> {
             )
         };
 
-        if !groups.contains_key(&key) {
-            order.push(key.clone());
+        // One hash lookup per track: the map stores the group's slot in the
+        // insertion-ordered Vec, so no second key copy or removal pass is
+        // needed to keep album order.
+        match indices.entry(key) {
+            Entry::Occupied(entry) => groups[*entry.get()].push(track),
+            Entry::Vacant(entry) => {
+                entry.insert(groups.len());
+                groups.push(vec![track]);
+            }
         }
-        groups.entry(key).or_default().push(track);
     }
 
-    order
-        .into_iter()
-        .filter_map(|key| groups.remove(&key))
-        .collect()
+    groups
 }
 
 #[cfg(test)]
@@ -290,5 +294,21 @@ mod tests {
         assert_eq!(groups[0].len(), 2);
         assert_eq!(groups[1].len(), 1);
         assert_eq!(groups[2].len(), 1);
+    }
+
+    #[test]
+    fn groups_keep_first_occurrence_order() {
+        let groups = group_tracks(vec![
+            track(1, "first", "a"),
+            track(2, "second", "b"),
+            track(3, "first", "c"),
+            track(4, "", "single"),
+        ]);
+
+        let ids = |group: &[Track]| group.iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(ids(&groups[0]), [1, 3]);
+        assert_eq!(ids(&groups[1]), [2]);
+        assert_eq!(ids(&groups[2]), [4]);
     }
 }

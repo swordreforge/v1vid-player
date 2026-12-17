@@ -69,8 +69,20 @@ impl LyricLine {
             .clamp(start, end);
 
         let mut tokens = Vec::new();
-        let covered: String = self.words.iter().map(|word| word.text.as_str()).collect();
-        let prefix = self.text.strip_suffix(&covered).unwrap_or("");
+        // Strip the timed words one by one from the end instead of building a
+        // concatenated copy just to compare it with `self.text`.
+        let mut prefix = self.text.as_str();
+        let mut suffix_matches = true;
+        for word in self.words.iter().rev() {
+            match prefix.strip_suffix(word.text.as_str()) {
+                Some(rest) => prefix = rest,
+                None => {
+                    suffix_matches = false;
+                    break;
+                }
+            }
+        }
+        let prefix = if suffix_matches { prefix } else { "" };
 
         if !prefix.trim().is_empty() && first_word_start > start {
             tokens.extend(distribute(split_pieces(prefix), start, first_word_start));

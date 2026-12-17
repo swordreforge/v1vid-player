@@ -483,8 +483,8 @@ mod tests {
     #[test]
     fn album_groups_variants_and_defaults_to_lossless() {
         let app = app_with_library(vec![
-            variant("/music/song.mp3", "Mpeg", 320_000),
-            variant("/music/song.flac", "Flac", 950_000),
+            variant("/music/song.mp3", "Mpeg", 320),
+            variant("/music/song.flac", "Flac", 950),
         ]);
 
         let groups = app.album_song_views("Album");
@@ -499,8 +499,8 @@ mod tests {
     #[test]
     fn manual_variant_choice_overrides_the_default() {
         let mut app = app_with_library(vec![
-            variant("/music/song.mp3", "Mpeg", 320_000),
-            variant("/music/song.flac", "Flac", 950_000),
+            variant("/music/song.mp3", "Mpeg", 320),
+            variant("/music/song.flac", "Flac", 950),
         ]);
 
         app.select_variant("/music/song.mp3");
@@ -512,8 +512,8 @@ mod tests {
     fn quality_preference_changes_the_default_selection() {
         crate::app::prefs::test_prefs::with_temp("quality-pref-album", || {
             let mut app = app_with_library(vec![
-                variant("/music/song.mp3", "Mpeg", 320_000),
-                variant("/music/song.flac", "Flac", 200_000),
+                variant("/music/song.mp3", "Mpeg", 320),
+                variant("/music/song.flac", "Flac", 200),
             ]);
 
             assert_eq!(app.album_tracks("Album")[0].path, "/music/song.flac");
@@ -529,15 +529,15 @@ mod tests {
     #[test]
     fn quality_labels_are_cached_with_the_library() {
         let app = app_with_library(vec![
-            variant("/music/song.mp3", "Mpeg", 320_000),
-            variant("/music/song.flac", "Flac", 950_000),
+            variant("/music/song.mp3", "Mpeg", 320),
+            variant("/music/song.flac", "Flac", 950),
         ]);
 
         let label = app.quality_label(&app.tracks[0]);
         assert_eq!(label.as_ref(), "MP3 44.1k 320k");
         assert!(matches!(label, Cow::Borrowed(_)));
 
-        let outside = variant("/outside/song.flac", "Flac", 950_000);
+        let outside = variant("/outside/song.flac", "Flac", 950);
         assert!(matches!(app.quality_label(&outside), Cow::Owned(_)));
     }
 }

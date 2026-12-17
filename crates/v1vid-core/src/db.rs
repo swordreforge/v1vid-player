@@ -177,6 +177,41 @@ mod tests {
     }
 
     #[test]
+    fn paths_under_root_range_stays_component_scoped() {
+        let (db, path) = open_temp("root-range");
+        let root = std::env::temp_dir().join(format!("v1vid-range-{}", std::process::id()));
+        let sibling = std::env::temp_dir().join(format!("v1vid-range-{}-2", std::process::id()));
+        let inside_a = root
+            .join("album")
+            .join("a.flac")
+            .to_string_lossy()
+            .into_owned();
+        let inside_b = root.join("b.flac").to_string_lossy().into_owned();
+        let outside = sibling.join("c.flac").to_string_lossy().into_owned();
+
+        for track_path in [&inside_a, &inside_b, &outside] {
+            db.upsert_track(&sample_track(track_path)).unwrap();
+        }
+
+        let trailing =
+            std::path::PathBuf::from(format!("{}{}", root.display(), std::path::MAIN_SEPARATOR));
+        for query_root in [&root, &trailing] {
+            let mut paths: Vec<String> = db
+                .paths_under_root(query_root)
+                .unwrap()
+                .into_iter()
+                .map(|(track_path, _)| track_path)
+                .collect();
+            paths.sort();
+            let mut expected = vec![inside_a.clone(), inside_b.clone()];
+            expected.sort();
+            assert_eq!(paths, expected);
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn batch_upsert_writes_every_track_in_one_go() {
         let (db, path) = open_temp("batch-upsert");
         let tracks: Vec<Track> = (0..300)

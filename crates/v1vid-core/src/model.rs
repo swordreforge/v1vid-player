@@ -23,8 +23,11 @@ pub struct Track {
     pub genre: Option<String>,
     #[serde(default)]
     pub duration_ms: u64,
+    /// Audio bitrate in kbps (lofty's unit; the DSD scan path derives the same
+    /// unit from its sample rate and channel count).
     #[serde(default)]
     pub bitrate: Option<u32>,
+    /// Sample rate in Hz.
     #[serde(default)]
     pub sample_rate: Option<u32>,
     #[serde(default)]

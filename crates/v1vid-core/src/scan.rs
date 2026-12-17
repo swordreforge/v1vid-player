@@ -1,29 +1,20 @@
 use std::collections::HashSet;
-use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
-use id3::TagLike;
-use lofty::config::{ParseOptions, ParsingMode};
-use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::Db;
-use crate::decode::dsd;
 use crate::error::Result;
 use crate::model::Track;
-use crate::replaygain::{parse_gain_db, parse_peak};
 
 mod cover;
+mod track;
 
-use cover::{
-    ape_cover, cover_extension, embedded_cover, magic_extension, save_cover, sidecar_cover,
-};
+use cover::SidecarCache;
+pub use track::read_track;
 
 /// Tracks per write transaction. Large enough to amortize the commit, small
 /// enough that the database lock is not held long while the daemon serves IPC.
@@ -66,29 +57,25 @@ impl Default for ScanOptions {
     }
 }
 
-pub fn is_audio(path: &Path) -> bool {
-    let extension = path
-        .extension()
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "dsf", "dff", "wv", "ape", "wav",
+    "aif", "aiff",
+];
+
+/// Case-insensitive extension check without allocating a lowercase copy for
+/// every file the directory walk visits.
+pub(super) fn extension_is(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
         .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase());
-    matches!(
-        extension.as_deref(),
-        Some("mp3")
-            | Some("flac")
-            | Some("m4a")
-            | Some("mp4")
-            | Some("aac")
-            | Some("ogg")
-            | Some("oga")
-            | Some("opus")
-            | Some("dsf")
-            | Some("dff")
-            | Some("wv")
-            | Some("ape")
-            | Some("wav")
-            | Some("aif")
-            | Some("aiff")
-    )
+        .is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+        })
+}
+
+pub fn is_audio(path: &Path) -> bool {
+    extension_is(path, AUDIO_EXTENSIONS)
 }
 
 /// Progress and outcome of the library scan, as clients see it.
@@ -199,9 +186,7 @@ impl ScanJob {
 }
 
 fn is_cue(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("cue"))
+    extension_is(path, &["cue"])
 }
 
 /// Scans every root. `progress` receives the running counts after each file.
@@ -250,10 +235,11 @@ pub fn scan_roots(
     // CUE sheets first: their spans claim the media files they describe.
     let mut covered: HashSet<PathBuf> = HashSet::new();
     let mut spans: Vec<Track> = Vec::new();
+    let mut sidecars = SidecarCache::default();
     for (_, _, cues) in &trees {
         for cue in cues {
             report.scanned += 1;
-            if let Some((media, tracks)) = cue_spans(cue, options)?
+            if let Some((media, tracks)) = cue_spans(cue, options, &mut sidecars)?
                 && covered.insert(identity(&media))
             {
                 spans.extend(tracks);
@@ -266,13 +252,15 @@ pub fn scan_roots(
     let mut batch: Vec<Track> = Vec::with_capacity(SCAN_BATCH);
     for (_, audio, _) in &trees {
         for path in audio {
-            if covered.contains(&identity(path)) {
+            // With no accepted CUE sheet there is nothing to match, so avoid a
+            // canonicalize syscall for every audio file in the library.
+            if !covered.is_empty() && covered.contains(&identity(path)) {
                 continue;
             }
 
             report.scanned += 1;
 
-            match read_track(path, options) {
+            match track::read_track_cached(path, options, &mut sidecars) {
                 Some(track) => batch.push(track),
                 None => report.errors += 1,
             }
@@ -308,7 +296,11 @@ pub fn scan_roots(
 /// not describe spans of one file (multi-file "tracks+.cue" rips, single-track
 /// sheets, unreadable media, offsets past the end). The media file itself is
 /// then indexed normally by the caller.
-fn cue_spans(path: &Path, options: ScanOptions) -> Result<Option<(PathBuf, Vec<Track>)>> {
+fn cue_spans(
+    path: &Path,
+    options: ScanOptions,
+    sidecars: &mut SidecarCache,
+) -> Result<Option<(PathBuf, Vec<Track>)>> {
     let Some(sheet) = crate::cue::load(path)? else {
         return Ok(None);
     };
@@ -326,7 +318,7 @@ fn cue_spans(path: &Path, options: ScanOptions) -> Result<Option<(PathBuf, Vec<T
         return Ok(None);
     }
 
-    let Some(base) = read_track(&media, options) else {
+    let Some(base) = track::read_track_cached(&media, options, sidecars) else {
         return Ok(None);
     };
     if base.duration_ms == 0 {
@@ -385,9 +377,7 @@ fn cue_spans(path: &Path, options: ScanOptions) -> Result<Option<(PathBuf, Vec<T
 }
 
 fn is_dsd(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
+    extension_is(path, &["dsf", "dff"])
 }
 
 /// Comparison key for a media file: symlinked roots and CUE `FILE` names can
@@ -420,7 +410,7 @@ fn flush_batch(db: &Db, batch: &mut Vec<Track>, report: &mut ScanReport) {
 }
 
 fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u64> {
-    let mut removed = 0;
+    let mut stale = Vec::new();
 
     for (path, media) in db.paths_under_root(root)? {
         // A span row is alive while its media exists and still belongs to a
@@ -428,355 +418,30 @@ fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u6
         // retire the old spans.
         let alive = match media {
             Some(media) => {
-                Path::new(&media).exists() && covered.contains(&identity(Path::new(&media)))
+                !covered.is_empty()
+                    && Path::new(&media).exists()
+                    && covered.contains(&identity(Path::new(&media)))
             }
             // A plain row whose file is now split by a CUE sheet gives way to
             // the spans; this is what retires it when a sheet appears later.
-            None => Path::new(&path).exists() && !covered.contains(&identity(Path::new(&path))),
+            None => {
+                Path::new(&path).exists()
+                    && (covered.is_empty() || !covered.contains(&identity(Path::new(&path))))
+            }
         };
 
-        if alive {
-            continue;
-        }
-
-        if db.remove_track_by_path(&path)? {
-            removed += 1;
+        if !alive {
+            stale.push(path);
         }
     }
 
-    Ok(removed)
-}
-
-pub fn read_track(path: &Path, options: ScanOptions) -> Option<Track> {
-    if path
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("dsf"))
-    {
-        return read_dsf_track(path, options);
-    }
-
-    if path
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("dff"))
-    {
-        return read_dff_track(path, options);
-    }
-
-    let metadata = std::fs::metadata(path).ok()?;
-
-    let tagged = read_tagged(path)?;
-    let properties = tagged.properties();
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
-    let id3_tag = tag.is_none().then(|| read_raw_id3(path)).flatten();
-
-    let fallback_title = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Unknown")
-        .to_string();
-
-    let title = tag
-        .and_then(|tag| tag.title().map(|value| value.to_string()))
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            id3_tag
-                .as_ref()
-                .and_then(|tag| tag.title())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| fallback_title.clone());
-    let artist = tag
-        .and_then(|tag| tag.artist().map(|value| value.to_string()))
-        .or_else(|| {
-            id3_tag
-                .as_ref()
-                .and_then(|tag| tag.artist())
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    let album = tag
-        .and_then(|tag| tag.album().map(|value| value.to_string()))
-        .or_else(|| {
-            id3_tag
-                .as_ref()
-                .and_then(|tag| tag.album())
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    let album_artist = tag
-        .and_then(|tag| tag.get_string(ItemKey::AlbumArtist))
-        .map(|value| value.to_string())
-        .filter(|value| !value.trim().is_empty());
-    let genre = tag
-        .and_then(|tag| tag.genre().map(|value| value.to_string()))
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            id3_tag
-                .as_ref()
-                .and_then(|tag| tag.genre())
-                .map(str::to_string)
-        });
-    let track_no = tag
-        .and_then(|tag| tag.track())
-        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.track()));
-    let disc_no = tag
-        .and_then(|tag| tag.disk())
-        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.disc()));
-    let year = tag
-        .and_then(|tag| tag.date())
-        .map(|date| date.year as i32)
-        .or_else(|| id3_tag.as_ref().and_then(|tag| tag.year()));
-    let cover_path = tag
-        .and_then(|tag| embedded_cover(tag, path))
-        // APEv2 pictures never reach `Tag::pictures()`; this covers WavPack,
-        // Monkey's Audio and MP3 files that carry the art there.
-        .or_else(|| ape_cover(path))
-        .or_else(|| sidecar_cover_if(path, options));
-    let replaygain_track_gain = tag
-        .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackGain))
-        .and_then(parse_gain_db);
-    let replaygain_track_peak = tag
-        .and_then(|tag| tag.get_string(ItemKey::ReplayGainTrackPeak))
-        .and_then(parse_peak);
-    let replaygain_album_gain = tag
-        .and_then(|tag| tag.get_string(ItemKey::ReplayGainAlbumGain))
-        .and_then(parse_gain_db);
-    let replaygain_album_peak = tag
-        .and_then(|tag| tag.get_string(ItemKey::ReplayGainAlbumPeak))
-        .and_then(parse_peak);
-
-    let mtime = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-
-    Some(Track {
-        id: 0,
-        path: path.to_string_lossy().to_string(),
-        title,
-        artist,
-        album,
-        album_artist,
-        track_no,
-        disc_no,
-        year,
-        genre,
-        duration_ms: properties.duration().as_millis() as u64,
-        bitrate: properties.audio_bitrate(),
-        sample_rate: properties.sample_rate(),
-        channels: properties.channels().map(|value| value as u32),
-        codec: Some(format!("{:?}", tagged.file_type())),
-        cover_path,
-        size: metadata.len(),
-        mtime,
-        replaygain_track_gain,
-        replaygain_track_peak,
-        replaygain_album_gain,
-        replaygain_album_peak,
-        lufs: None,
-        lufs_peak: None,
-        album_lufs: None,
-        album_lufs_peak: None,
-        media_path: None,
-        cue_start_ms: None,
-        cue_end_ms: None,
-    })
-}
-
-/// Sidecar lookup, unless the strict cover policy forbids guessing.
-fn sidecar_cover_if(path: &Path, options: ScanOptions) -> Option<String> {
-    if options.strict_covers {
-        None
+    // One transaction for the whole prune instead of one autocommit DELETE per
+    // missing file.
+    if stale.is_empty() {
+        Ok(0)
     } else {
-        sidecar_cover(path)
+        db.remove_tracks_by_paths(&stale)
     }
-}
-
-fn read_tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
-    if let Ok(tagged) = lofty::read_from_path(path) {
-        return Some(tagged);
-    }
-
-    // `Strict` skips lofty's second ID3v2 junk-window scan. That scan re-finds
-    // a tag we already know sits at offset 0 and emits a bogus warning for
-    // every MP3 in this library.
-    let without_tags = ParseOptions::new()
-        .read_tags(false)
-        .parsing_mode(ParsingMode::Strict);
-
-    Probe::open(path)
-        .and_then(|probe| probe.options(without_tags).read())
-        .ok()
-}
-
-fn read_raw_id3(path: &Path) -> Option<id3::Tag> {
-    id3::Tag::read_from_path(path).ok()
-}
-
-fn read_dsf_track(path: &Path, options: ScanOptions) -> Option<Track> {
-    let header = dsd::DsfHeader::read(path).ok()?;
-    let tag = read_dsf_tag(path, header.metadata_offset);
-    dsd_track(
-        path,
-        header.channels,
-        header.sample_rate,
-        header.duration_ms(),
-        tag,
-        options,
-    )
-}
-
-fn read_dff_track(path: &Path, options: ScanOptions) -> Option<Track> {
-    let header = dsd::DffHeader::read(path).ok()?;
-    let tag = header
-        .id3_offset
-        .and_then(|offset| read_dsf_tag(path, offset));
-    dsd_track(
-        path,
-        header.channels,
-        header.sample_rate,
-        header.duration_ms(),
-        tag,
-        options,
-    )
-}
-
-/// Track row for a DSD file. DSF and DSDIFF differ only in how the header and
-/// tag are found; everything the library shows is built here.
-fn dsd_track(
-    path: &Path,
-    channels: usize,
-    sample_rate: u32,
-    duration_ms: u64,
-    tag: Option<id3::Tag>,
-    options: ScanOptions,
-) -> Option<Track> {
-    let metadata = std::fs::metadata(path).ok()?;
-
-    let fallback_title = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Unknown")
-        .to_string();
-
-    let title = tag
-        .as_ref()
-        .and_then(|tag| tag.title())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or(fallback_title);
-    let artist = tag
-        .as_ref()
-        .and_then(|tag| tag.artist())
-        .unwrap_or_default()
-        .to_string();
-    let album = tag
-        .as_ref()
-        .and_then(|tag| tag.album())
-        .unwrap_or_default()
-        .to_string();
-    let album_artist = tag
-        .as_ref()
-        .and_then(|tag| tag.album_artist())
-        .map(str::to_string);
-    let track_no = tag.as_ref().and_then(|tag| tag.track());
-    let disc_no = tag.as_ref().and_then(|tag| tag.disc());
-    let year = tag.as_ref().and_then(|tag| tag.year());
-    let genre = tag.as_ref().and_then(|tag| tag.genre()).map(str::to_string);
-
-    let cover_path = tag
-        .as_ref()
-        .and_then(|tag| dsf_cover(tag, path))
-        .or_else(|| sidecar_cover_if(path, options));
-    let replaygain_track_gain = tag
-        .as_ref()
-        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_TRACK_GAIN"));
-    let replaygain_track_peak = tag
-        .as_ref()
-        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_TRACK_PEAK"));
-    let replaygain_album_gain = tag
-        .as_ref()
-        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_ALBUM_GAIN"));
-    let replaygain_album_peak = tag
-        .as_ref()
-        .and_then(|tag| dsf_replaygain(tag, "REPLAYGAIN_ALBUM_PEAK"));
-
-    let mtime = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-
-    Some(Track {
-        id: 0,
-        path: path.to_string_lossy().to_string(),
-        title,
-        artist,
-        album,
-        album_artist,
-        track_no,
-        disc_no,
-        year,
-        genre,
-        duration_ms,
-        bitrate: Some(sample_rate / 1000 * channels as u32),
-        sample_rate: Some(sample_rate),
-        channels: Some(channels as u32),
-        codec: Some("DSD".to_string()),
-        cover_path,
-        size: metadata.len(),
-        mtime,
-        replaygain_track_gain,
-        replaygain_track_peak,
-        replaygain_album_gain,
-        replaygain_album_peak,
-        lufs: None,
-        lufs_peak: None,
-        album_lufs: None,
-        album_lufs_peak: None,
-        media_path: None,
-        cue_start_ms: None,
-        cue_end_ms: None,
-    })
-}
-
-fn read_dsf_tag(path: &Path, offset: u64) -> Option<id3::Tag> {
-    if offset == 0 {
-        return None;
-    }
-
-    let mut file = std::fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    id3::Tag::read_from2(&mut file).ok()
-}
-
-fn dsf_replaygain(tag: &id3::Tag, description: &str) -> Option<f32> {
-    tag.frames().find_map(|frame| {
-        let id3::frame::Content::ExtendedText(text) = frame.content() else {
-            return None;
-        };
-        if !text.description.eq_ignore_ascii_case(description) {
-            return None;
-        }
-        parse_gain_db(&text.value)
-    })
-}
-
-fn dsf_cover(tag: &id3::Tag, audio_path: &Path) -> Option<String> {
-    let mut pictures = tag.pictures();
-    let picture = pictures
-        .find(|picture| picture.picture_type == id3::frame::PictureType::CoverFront)
-        .or_else(|| tag.pictures().next())?;
-
-    let extension =
-        cover_extension(&picture.mime_type).unwrap_or_else(|| magic_extension(&picture.data));
-
-    save_cover(&picture.data, extension, audio_path)
 }
 
 #[cfg(test)]
@@ -805,6 +470,13 @@ mod tests {
         assert!(status.last_error.is_none());
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn both_dsd_extensions_count_as_dsd() {
+        assert!(is_dsd(Path::new("album.dsf")));
+        assert!(is_dsd(Path::new("album.dff")));
+        assert!(!is_dsd(Path::new("album.flac")));
     }
 
     #[test]

@@ -1,21 +1,26 @@
 //! Cover extraction: embedded pictures, the on-disk cache, and sidecar files.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lofty::picture::{APE_PICTURE_TYPES, Picture, PictureType};
 use lofty::tag::Tag;
 
 use crate::paths;
 
+use super::extension_is;
+
 /// Extensions that store APEv2 tags in this library. Pictures in APEv2 are
 /// binary items, not a picture list, so the formats that use it need the
 /// fallback in [`ape_cover`]; every other format would only pay for a seek
 /// that can never find a tag.
-const APEV2_EXTENSIONS: [&str; 3] = ["wv", "ape", "mp3"];
+const APEV2_EXTENSIONS: &[&str] = &["wv", "ape", "mp3"];
+/// Image extensions a relaxed scan may borrow from the audio directory.
+const SIDECAR_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
 
 /// APEv2 footer/header size.
 const APE_FOOTER_LEN: u64 = 32;
@@ -66,14 +71,20 @@ pub(super) fn save_cover(data: &[u8], extension: &str, audio_path: &Path) -> Opt
 }
 
 pub(super) fn cover_extension(mime: &str) -> Option<&'static str> {
-    match mime.to_ascii_lowercase().as_str() {
-        "image/jpeg" | "image/jpg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tif"),
-        "image/webp" => Some("webp"),
-        _ => None,
+    if mime.eq_ignore_ascii_case("image/jpeg") || mime.eq_ignore_ascii_case("image/jpg") {
+        Some("jpg")
+    } else if mime.eq_ignore_ascii_case("image/png") {
+        Some("png")
+    } else if mime.eq_ignore_ascii_case("image/gif") {
+        Some("gif")
+    } else if mime.eq_ignore_ascii_case("image/bmp") {
+        Some("bmp")
+    } else if mime.eq_ignore_ascii_case("image/tiff") {
+        Some("tif")
+    } else if mime.eq_ignore_ascii_case("image/webp") {
+        Some("webp")
+    } else {
+        None
     }
 }
 
@@ -87,10 +98,32 @@ pub(super) fn magic_extension(data: &[u8]) -> &'static str {
     }
 }
 
+/// Caches the sidecar lookup per directory for one scan, so an album with no
+/// embedded art lists its directory once instead of once per track.
+#[derive(Default)]
+pub(super) struct SidecarCache {
+    directories: HashMap<PathBuf, Option<String>>,
+}
+
+impl SidecarCache {
+    pub(super) fn cover_for(&mut self, audio_path: &Path) -> Option<String> {
+        let directory = audio_path.parent()?;
+        if let Some(cover) = self.directories.get(directory) {
+            return cover.clone();
+        }
+
+        let cover = sidecar_cover(audio_path);
+        self.directories
+            .insert(directory.to_path_buf(), cover.clone());
+        cover
+    }
+}
+
 pub(super) fn sidecar_cover(audio_path: &Path) -> Option<String> {
     let directory = audio_path.parent()?;
     let mut best: Option<(u8, String)> = None;
-    let mut images = Vec::new();
+    let mut generic: Option<String> = None;
+    let mut generic_count = 0usize;
 
     for entry in std::fs::read_dir(directory).ok()?.flatten() {
         if !entry
@@ -102,40 +135,40 @@ pub(super) fn sidecar_cover(audio_path: &Path) -> Option<String> {
         }
 
         let path = entry.path();
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-
-        if !matches!(
-            extension.as_str(),
-            "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "tif" | "tiff"
-        ) {
+        if !extension_is(&path, SIDECAR_EXTENSIONS) {
             continue;
         }
 
         let stem = path
             .file_stem()
             .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .unwrap_or_default();
 
-        let priority = match stem.as_str() {
-            "cover" => 0,
-            "folder" => 1,
-            "front" => 2,
-            "album" => 3,
-            "albumart" | "album_art" => 4,
-            "artwork" => 5,
-            "封面" | "专辑封面" => 6,
-            _ => 7,
+        let priority = if stem.eq_ignore_ascii_case("cover") {
+            0
+        } else if stem.eq_ignore_ascii_case("folder") {
+            1
+        } else if stem.eq_ignore_ascii_case("front") {
+            2
+        } else if stem.eq_ignore_ascii_case("album") {
+            3
+        } else if stem.eq_ignore_ascii_case("albumart") || stem.eq_ignore_ascii_case("album_art") {
+            4
+        } else if stem.eq_ignore_ascii_case("artwork") {
+            5
+        } else if stem == "封面" || stem == "专辑封面" {
+            6
+        } else {
+            7
         };
 
         let value = path.to_string_lossy().into_owned();
 
         if priority == 7 {
-            images.push(value);
+            generic_count += 1;
+            if generic.is_none() {
+                generic = Some(value);
+            }
             continue;
         }
 
@@ -148,13 +181,8 @@ pub(super) fn sidecar_cover(audio_path: &Path) -> Option<String> {
         }
     }
 
-    best.map(|(_, path)| path).or_else(|| {
-        if images.len() == 1 {
-            images.pop()
-        } else {
-            None
-        }
-    })
+    best.map(|(_, path)| path)
+        .or_else(|| (generic_count == 1).then_some(generic).flatten())
 }
 
 /// APEv2 cover fallback.
@@ -194,10 +222,7 @@ pub(super) fn ape_cover(audio_path: &Path) -> Option<String> {
 }
 
 fn uses_apev2(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .is_some_and(|value| APEV2_EXTENSIONS.contains(&value.as_str()))
+    extension_is(path, APEV2_EXTENSIONS)
 }
 
 struct ApeFooter {
@@ -248,22 +273,28 @@ fn ape_picture(file: &mut File, footer: &ApeFooter) -> Option<(String, Vec<u8>)>
     let region = footer.size.checked_sub(APE_FOOTER_LEN)?;
     file.seek(SeekFrom::Start(footer.items_start)).ok()?;
 
-    let mut reader = BufReader::new(file.take(region));
+    let mut reader = BufReader::new(file);
+    let mut remaining = region;
     // Each item is at least an 8-byte head, one key byte and a NUL.
     let max_items = u64::from(footer.item_count).min(region / 9);
     let mut best: Option<(u8, String, Vec<u8>)> = None;
 
     for _ in 0..max_items {
+        if remaining < 8 {
+            break;
+        }
         let mut head = [0u8; 8];
         if reader.read_exact(&mut head).is_err() {
             break;
         }
+        remaining -= 8;
+
         let value_size = u64::from(u32::from_le_bytes([head[0], head[1], head[2], head[3]]));
-        let Some(key) = read_ape_key(&mut reader) else {
+        let Some(key) = read_ape_key(&mut reader, &mut remaining) else {
             break;
         };
         let Some(priority) = picture_priority(&key) else {
-            if skip_exact(&mut reader, value_size).is_err() {
+            if skip_exact(&mut reader, &mut remaining, value_size).is_err() {
                 break;
             }
             continue;
@@ -274,12 +305,19 @@ fn ape_picture(file: &mut File, footer: &ApeFooter) -> Option<(String, Vec<u8>)>
                 .as_ref()
                 .is_none_or(|(best_priority, _, _)| priority < *best_priority);
         if keep {
-            let mut value = vec![0u8; value_size as usize];
+            let Ok(size) = usize::try_from(value_size) else {
+                break;
+            };
+            if value_size > remaining {
+                break;
+            }
+            let mut value = vec![0u8; size];
             if reader.read_exact(&mut value).is_err() {
                 break;
             }
+            remaining -= value_size;
             best = Some((priority, key, value));
-        } else if skip_exact(&mut reader, value_size).is_err() {
+        } else if skip_exact(&mut reader, &mut remaining, value_size).is_err() {
             break;
         }
     }
@@ -299,12 +337,16 @@ fn picture_priority(key: &str) -> Option<u8> {
         .map(|index| (index + 1) as u8)
 }
 
-fn read_ape_key<R: Read>(reader: &mut R) -> Option<String> {
+fn read_ape_key<R: Read>(reader: &mut R, remaining: &mut u64) -> Option<String> {
     let mut key = Vec::new();
     let mut byte = [0u8; 1];
 
     loop {
+        if *remaining == 0 {
+            return None;
+        }
         reader.read_exact(&mut byte).ok()?;
+        *remaining -= 1;
         if byte[0] == 0 {
             break;
         }
@@ -317,13 +359,23 @@ fn read_ape_key<R: Read>(reader: &mut R) -> Option<String> {
     String::from_utf8(key).ok().filter(|key| !key.is_empty())
 }
 
-fn skip_exact<R: Read>(reader: &mut R, bytes: u64) -> std::io::Result<()> {
-    let copied = std::io::copy(&mut (&mut *reader).take(bytes), &mut std::io::sink())?;
-    if copied == bytes {
-        Ok(())
-    } else {
-        Err(std::io::ErrorKind::UnexpectedEof.into())
+/// Advances over a value without copying it through userspace. The tag region
+/// bound is tracked explicitly so `BufReader::seek` can skip large non-picture
+/// items (lyrics, cuesheets) in one syscall.
+fn skip_exact<R: Read + Seek>(
+    reader: &mut R,
+    remaining: &mut u64,
+    bytes: u64,
+) -> std::io::Result<()> {
+    if bytes > *remaining {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
     }
+    let offset = i64::try_from(bytes).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "APEv2 item too large")
+    })?;
+    reader.seek(SeekFrom::Current(offset))?;
+    *remaining -= bytes;
+    Ok(())
 }
 
 /// Builds an APEv2 tag for tests. Shared with the scan tests, which append one
@@ -421,6 +473,23 @@ mod tests {
 
         assert!(ape_cover(&path).is_none());
 
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn skips_a_large_non_picture_item_before_the_front_cover() {
+        let (directory, path) = temp_file("track-skip.wv");
+        let filler = vec![0xA5u8; 64 * 1024];
+        let tag = ape_tag(&[
+            ("Cuesheet", filler.as_slice()),
+            ("Cover Art (Front)", front_cover_value().as_slice()),
+        ]);
+        std::fs::write(&path, [b"AUDIO".as_slice(), &tag].concat()).unwrap();
+
+        let cover = ape_cover(&path).expect("cover after skipped item");
+        assert_eq!(std::fs::read(&cover).unwrap(), COVER_PNG);
+
+        let _ = std::fs::remove_file(&cover);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

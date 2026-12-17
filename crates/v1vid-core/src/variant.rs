@@ -57,10 +57,11 @@ pub fn is_dsd(track: &Track) -> bool {
     codec.contains("dsd") || has_extension(track, &["dsf", "dff"])
 }
 
-/// Bitrate floor (bits per second) above which an MP4/M4A container is
-/// treated as lossless-ish. The container does not say ALAC vs AAC, so this is
-/// a ranking hint only; the user can always switch manually.
-const MP4_LOSSLESS_HINT_BPS: u32 = 500_000;
+/// Bitrate floor (kbps, the unit `lofty` and the DSD scan path store) above
+/// which an MP4/M4A container is treated as lossless-ish. The container does
+/// not say ALAC vs AAC, so this is a ranking hint only; the user can always
+/// switch manually.
+const MP4_LOSSLESS_HINT_KBPS: u32 = 500;
 
 /// Whether the track uses a lossless codec.
 ///
@@ -86,7 +87,7 @@ pub fn is_lossless(track: &Track) -> bool {
             &["flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff"],
         )
         || ((codec.contains("mp4") || has_extension(track, &["m4a", "mp4"]))
-            && track.bitrate.unwrap_or(0) >= MP4_LOSSLESS_HINT_BPS)
+            && track.bitrate.unwrap_or(0) >= MP4_LOSSLESS_HINT_KBPS)
 }
 
 fn has_extension(track: &Track, extensions: &[&str]) -> bool {
@@ -324,7 +325,7 @@ pub fn quality_label(track: &Track) -> String {
     }
 
     if let Some(bitrate) = track.bitrate.filter(|rate| *rate > 0) {
-        let _ = write!(label, " {}k", bitrate / 1000);
+        let _ = write!(label, " {bitrate}k");
     }
 
     label
@@ -391,9 +392,9 @@ mod tests {
 
     #[test]
     fn lossless_beats_lossy_and_higher_bitrate_wins() {
-        let mp3 = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
-        let flac = track("/a.flac", "Flac", Some(900_000), Some(44_100));
-        let hi_res = track("/a-hires.flac", "Flac", Some(2_300_000), Some(96_000));
+        let mp3 = track("/a.mp3", "Mpeg", Some(320), Some(44_100));
+        let flac = track("/a.flac", "Flac", Some(900), Some(44_100));
+        let hi_res = track("/a-hires.flac", "Flac", Some(2300), Some(96_000));
 
         assert_eq!(best_variant([&mp3, &flac]).unwrap().path, "/a.flac");
         assert_eq!(
@@ -406,8 +407,8 @@ mod tests {
 
     #[test]
     fn bitrate_preference_orders_by_bitrate_before_lossless() {
-        let mp3 = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
-        let flac = track("/a.flac", "Flac", Some(200_000), Some(44_100));
+        let mp3 = track("/a.mp3", "Mpeg", Some(320), Some(44_100));
+        let flac = track("/a.flac", "Flac", Some(200), Some(44_100));
 
         assert_eq!(
             best_variant_with([&mp3, &flac], QualityPreference::LosslessFirst)
@@ -425,8 +426,8 @@ mod tests {
 
     #[test]
     fn mp4_is_lossless_hint_only_at_high_bitrate() {
-        let aac = track("/a.m4a", "Mp4", Some(256_000), Some(44_100));
-        let alac = track("/a-alac.m4a", "Mp4", Some(700_000), Some(44_100));
+        let aac = track("/a.m4a", "Mp4", Some(256), Some(44_100));
+        let alac = track("/a-alac.m4a", "Mp4", Some(700), Some(44_100));
 
         assert!(!is_lossless(&aac));
         assert!(is_lossless(&alac));
@@ -435,12 +436,12 @@ mod tests {
     #[test]
     fn dedupe_keeps_first_position_and_best_quality() {
         let tracks = vec![
-            track("/a.mp3", "Mpeg", Some(320_000), Some(44_100)),
+            track("/a.mp3", "Mpeg", Some(320), Some(44_100)),
             Track {
                 title: "Other".into(),
-                ..track("/b.flac", "Flac", Some(800_000), Some(48_000))
+                ..track("/b.flac", "Flac", Some(800), Some(48_000))
             },
-            track("/a.flac", "Flac", Some(950_000), Some(44_100)),
+            track("/a.flac", "Flac", Some(950), Some(44_100)),
         ];
 
         let deduped = dedupe_tracks(tracks);
@@ -450,11 +451,11 @@ mod tests {
 
     #[test]
     fn dedupe_maps_the_selected_variant_to_its_song_slot() {
-        let mut first_mp3 = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
+        let mut first_mp3 = track("/a.mp3", "Mpeg", Some(320), Some(44_100));
         first_mp3.title = "First".into();
-        let mut first_flac = track("/a.flac", "Flac", Some(950_000), Some(44_100));
+        let mut first_flac = track("/a.flac", "Flac", Some(950), Some(44_100));
         first_flac.title = "First".into();
-        let mut second = track("/b.flac", "Flac", Some(900_000), Some(48_000));
+        let mut second = track("/b.flac", "Flac", Some(900), Some(48_000));
         second.title = "Second".into();
 
         let (deduped, index) =
@@ -465,7 +466,7 @@ mod tests {
         let (deduped, index) = dedupe_tracks_with_index(
             vec![
                 {
-                    let mut track = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
+                    let mut track = track("/a.mp3", "Mpeg", Some(320), Some(44_100));
                     track.title = "First".into();
                     track
                 },
@@ -480,7 +481,7 @@ mod tests {
 
     #[test]
     fn quality_label_names_codec_and_rates() {
-        let track = track("/a.flac", "Flac", Some(1_014_000), Some(44_100));
+        let track = track("/a.flac", "Flac", Some(1014), Some(44_100));
         assert_eq!(quality_label(&track), "FLAC 44.1k 1014k");
     }
 }

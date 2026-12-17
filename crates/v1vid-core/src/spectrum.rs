@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
@@ -255,8 +255,10 @@ pub fn sample_starts(duration_ms: u64) -> Vec<u64> {
     let count = (duration / 10_000).clamp(MIN_WINDOWS, MAX_WINDOWS);
     let window = WINDOW_MS.min(duration);
     let last_start = duration.saturating_sub(window);
-    let first = (duration * 5 / 100).min(last_start);
-    let last = (duration * 95 / 100).min(last_start);
+    // Malformed headers can report an enormous duration; multiplying in u128
+    // keeps the percentage maths defined for the whole u64 range.
+    let first = ((u128::from(duration) * 5 / 100).min(u128::from(last_start))) as u64;
+    let last = ((u128::from(duration) * 95 / 100).min(u128::from(last_start))) as u64;
 
     if duration <= MAX_COVERAGE_MS || count <= 1 || last <= first {
         return vec![0];
@@ -264,7 +266,8 @@ pub fn sample_starts(duration_ms: u64) -> Vec<u64> {
 
     (0..count)
         .map(|index| {
-            let offset = (last - first) * index / (count - 1);
+            let offset =
+                (u128::from(last - first) * u128::from(index) / u128::from(count - 1)) as u64;
             (first + offset).min(last_start)
         })
         .collect()
@@ -405,10 +408,30 @@ impl Fft {
     }
 }
 
+/// The FFT plan is fixed-size and read-only, so every analysis shares one
+/// instance instead of recomputing 8k twiddles and the bit-reversal table.
+fn fft_plan() -> &'static Fft {
+    static PLAN: OnceLock<Fft> = OnceLock::new();
+    PLAN.get_or_init(|| Fft::new(FFT_SIZE))
+}
+
+/// Hann window for [`FFT_SIZE`], shared for the same reason as the plan.
+fn hann_window() -> &'static [f32] {
+    static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
+    WINDOW.get_or_init(|| {
+        (0..FFT_SIZE)
+            .map(|index| {
+                let phase = 2.0 * PI * index as f64 / (FFT_SIZE - 1) as f64;
+                (0.5 - 0.5 * phase.cos()) as f32
+            })
+            .collect()
+    })
+}
+
 /// Accumulates the average power spectrum of non-silent windows.
 struct Accumulator {
-    fft: Fft,
-    window: Vec<f32>,
+    fft: &'static Fft,
+    window: &'static [f32],
     power: Vec<f64>,
     frames: u64,
     samples: u64,
@@ -419,16 +442,9 @@ struct Accumulator {
 
 impl Accumulator {
     fn new(rate: u32) -> Self {
-        let window = (0..FFT_SIZE)
-            .map(|index| {
-                let phase = 2.0 * PI * index as f64 / (FFT_SIZE - 1) as f64;
-                (0.5 - 0.5 * phase.cos()) as f32
-            })
-            .collect();
-
         Self {
-            fft: Fft::new(FFT_SIZE),
-            window,
+            fft: fft_plan(),
+            window: hann_window(),
             power: vec![0.0; FFT_SIZE / 2],
             frames: 0,
             samples: 0,
@@ -584,6 +600,14 @@ mod tests {
         // A two-hour track gets the full 24 windows, the short one just zero.
         assert_eq!(sample_starts(7_200_000).len(), 24);
         assert_eq!(sample_starts(30_000), vec![0]);
+    }
+
+    #[test]
+    fn enormous_durations_do_not_overflow_window_positions() {
+        let starts = sample_starts(u64::MAX);
+        assert_eq!(starts.len(), MAX_WINDOWS as usize);
+        let last_start = u64::MAX - WINDOW_MS;
+        assert!(starts.iter().all(|&start| start <= last_start));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! that asks the online source. While that is pending the track reports no
 //! lyrics straight away; callers ask again and pick up the result from memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,6 +22,10 @@ use crate::paths;
 /// again, so a song that has no lyrics anywhere is not re-queried on each play.
 const MISSING_RETRY: Duration = Duration::from_secs(10 * 60);
 
+/// Number of parsed documents kept in memory. Older ones fall back to the
+/// on-disk cache, so this bounds memory without re-querying the network.
+const MAX_CACHED_DOCS: usize = 32;
+
 #[derive(Clone)]
 enum Slot {
     Found(LyricDoc),
@@ -29,7 +33,14 @@ enum Slot {
     Missing(Instant),
 }
 
-type Slots = Mutex<HashMap<String, Slot>>;
+#[derive(Default)]
+struct SlotCache {
+    entries: HashMap<String, Slot>,
+    /// FIFO order of the `Found` entries above, used to evict old documents.
+    found_order: VecDeque<String>,
+}
+
+type Slots = Mutex<SlotCache>;
 type Fetcher = Arc<dyn Fn(&str) -> Option<LyricDoc> + Send + Sync>;
 
 pub struct LyricsLookup {
@@ -49,7 +60,7 @@ impl LyricsLookup {
     }
 
     fn with_fetcher(fetcher: Fetcher, missing_retry: Duration) -> Self {
-        let slots: Arc<Slots> = Arc::new(Mutex::new(HashMap::new()));
+        let slots: Arc<Slots> = Arc::new(Mutex::new(SlotCache::default()));
         let (queue, receiver) = mpsc::channel::<String>();
 
         let worker_slots = slots.clone();
@@ -97,11 +108,11 @@ impl LyricsLookup {
 
     fn enqueue(&self, path: &str) {
         {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            if matches!(slots.get(path), Some(Slot::Pending)) {
+            let mut cache = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(cache.entries.get(path), Some(Slot::Pending)) {
                 return;
             }
-            slots.insert(path.to_string(), Slot::Pending);
+            cache.entries.insert(path.to_string(), Slot::Pending);
         }
 
         if self.queue.send(path.to_string()).is_err() {
@@ -120,15 +131,32 @@ fn slot(slots: &Slots, path: &str) -> Option<Slot> {
     slots
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+        .entries
         .get(path)
         .cloned()
 }
 
 fn put(slots: &Slots, path: &str, slot: Slot) {
-    slots
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(path.to_string(), slot);
+    let mut cache = slots.lock().unwrap_or_else(PoisonError::into_inner);
+    if !matches!(slot, Slot::Found(_)) {
+        cache.entries.insert(path.to_string(), slot);
+        return;
+    }
+
+    let already_found = matches!(cache.entries.get(path), Some(Slot::Found(_)));
+    cache.entries.insert(path.to_string(), slot);
+    if !already_found {
+        cache.found_order.push_back(path.to_string());
+    }
+
+    while cache.found_order.len() > MAX_CACHED_DOCS {
+        let Some(oldest) = cache.found_order.pop_front() else {
+            break;
+        };
+        if oldest != path && matches!(cache.entries.get(&oldest), Some(Slot::Found(_))) {
+            cache.entries.remove(&oldest);
+        }
+    }
 }
 
 /// Online source for one track. Only ever runs on the worker thread.
@@ -180,8 +208,16 @@ fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc>
 
 fn cache_lyrics(path: &str, doc: LyricDoc) -> Option<LyricDoc> {
     if let Ok(text) = serde_json::to_string(&doc) {
-        let _ = std::fs::create_dir_all(paths::lyrics_cache_dir());
-        let _ = std::fs::write(cache_file(path), text);
+        let file = cache_file(path);
+        if let Some(directory) = file.parent() {
+            let _ = std::fs::create_dir_all(directory);
+        }
+        let tmp = file.with_extension("json.tmp");
+        // Rename after the full write so a daemon killed mid-write cannot
+        // leave a truncated cache entry at the final path.
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
     }
 
     Some(doc)
@@ -332,5 +368,32 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn cached_documents_are_bounded_fifo() {
+        let fetcher: Fetcher = Arc::new(|_: &str| Some(doc()));
+        let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        let paths: Vec<String> = (0..=MAX_CACHED_DOCS)
+            .map(|index| format!("/nonexistent/v1vid-test/cache-{index}.flac"))
+            .collect();
+
+        for path in &paths {
+            assert!(
+                wait_until(|| lookup.get(path).is_some()),
+                "fetch for {path}"
+            );
+        }
+
+        let cache = lookup.slots.lock().unwrap();
+        let found = cache
+            .entries
+            .values()
+            .filter(|slot| matches!(slot, Slot::Found(_)))
+            .count();
+        assert_eq!(found, MAX_CACHED_DOCS);
+        assert_eq!(cache.found_order.len(), MAX_CACHED_DOCS);
+        assert!(!cache.entries.contains_key(&paths[0]));
+        assert!(cache.entries.contains_key(&paths[1]));
     }
 }

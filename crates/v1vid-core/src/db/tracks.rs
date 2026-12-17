@@ -155,13 +155,20 @@ impl Db {
     }
 
     pub fn set_album_loudness(&self, ids: &[i64], lufs: f32, peak: f32) -> Result<()> {
-        let conn = self.lock()?;
-        for id in ids {
-            conn.execute(
-                "UPDATE tracks SET album_lufs = ?1, album_lufs_peak = ?2 WHERE id = ?3",
-                params![lufs, peak, id],
-            )?;
+        if ids.is_empty() {
+            return Ok(());
         }
+
+        let conn = self.lock()?;
+        let transaction = conn.unchecked_transaction()?;
+        {
+            let mut statement = transaction
+                .prepare("UPDATE tracks SET album_lufs = ?1, album_lufs_peak = ?2 WHERE id = ?3")?;
+            for id in ids {
+                statement.execute(params![lufs, peak, id])?;
+            }
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -169,6 +176,25 @@ impl Db {
         let conn = self.lock()?;
         let removed = conn.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
         Ok(removed > 0)
+    }
+
+    /// Deletes a batch of rows in one transaction; returns how many existed.
+    pub fn remove_tracks_by_paths(&self, paths: &[String]) -> Result<u64> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+
+        let conn = self.lock()?;
+        let transaction = conn.unchecked_transaction()?;
+        let mut removed = 0u64;
+        {
+            let mut statement = transaction.prepare("DELETE FROM tracks WHERE path = ?1")?;
+            for path in paths {
+                removed += statement.execute([path])? as u64;
+            }
+        }
+        transaction.commit()?;
+        Ok(removed)
     }
 
     /// Every CUE span of `media`, in disc order.
@@ -190,22 +216,32 @@ impl Db {
     /// decide whether it still exists and is still covered by a cue sheet.
     pub fn paths_under_root(&self, root: &Path) -> Result<Vec<(String, Option<String>)>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare("SELECT path, media_path FROM tracks")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
+        let root_text = root.to_string_lossy();
+        // Drop trailing separators so the lower bound also includes a stored
+        // path equal to the root itself; the ordinary root directory has no
+        // non-separator prefix and keeps the full-scan fallback.
+        let trimmed = root_text.trim_end_matches(std::path::is_separator);
 
-        let mut paths = Vec::new();
-        for row in rows {
-            let (path, media) = row?;
-            // Compared by component, not by string prefix: a Windows root keeps
-            // its backslashes (the `{root}/` form matched nothing there), and
-            // `/music` still does not swallow `/music2`.
-            if Path::new(&path).starts_with(root) {
-                paths.push((path, media));
-            }
+        if trimmed.is_empty() {
+            let mut stmt = conn.prepare("SELECT path, media_path FROM tracks")?;
+            let rows = stmt.query_map([], path_and_media)?;
+            return filter_paths_under_root(rows, root);
         }
-        Ok(paths)
+
+        let Some(upper) = prefix_upper_bound(trimmed) else {
+            let mut stmt = conn.prepare("SELECT path, media_path FROM tracks")?;
+            let rows = stmt.query_map([], path_and_media)?;
+            return filter_paths_under_root(rows, root);
+        };
+
+        // The range uses the path index to avoid loading the whole table per
+        // root; the Rust component check still decides the exact matches so
+        // `/music` never swallows `/music2` and trailing separators/backslashes
+        // behave like `Path::starts_with`.
+        let mut stmt =
+            conn.prepare("SELECT path, media_path FROM tracks WHERE path >= ?1 AND path < ?2")?;
+        let rows = stmt.query_map(params![trimmed, upper], path_and_media)?;
+        filter_paths_under_root(rows, root)
     }
 
     pub fn count(&self) -> Result<i64> {
@@ -213,6 +249,40 @@ impl Db {
         let count = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
         Ok(count)
     }
+}
+
+fn path_and_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<String>)> {
+    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+}
+
+fn filter_paths_under_root(
+    rows: impl Iterator<Item = rusqlite::Result<(String, Option<String>)>>,
+    root: &Path,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut paths = Vec::new();
+    for row in rows {
+        let (path, media) = row?;
+        // Compared by component, not by string prefix: a Windows root keeps
+        // its backslashes (the `{root}/` form matched nothing there), and
+        // `/music` still does not swallow `/music2`.
+        if Path::new(&path).starts_with(root) {
+            paths.push((path, media));
+        }
+    }
+    Ok(paths)
+}
+
+/// Smallest string strictly larger than every string starting with `prefix`.
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(last) = chars.pop() {
+        if let Some(next) = char::from_u32(last as u32 + 1) {
+            let mut upper: String = chars.into_iter().collect();
+            upper.push(next);
+            return Some(upper);
+        }
+    }
+    None
 }
 
 /// Track lookup on a connection or transaction the caller already holds.

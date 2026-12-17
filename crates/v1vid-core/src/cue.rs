@@ -6,6 +6,7 @@
 //! rips) describe one track per file and add nothing on top of reading the
 //! files themselves, so they are parsed and then left alone.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
@@ -84,12 +85,12 @@ pub fn parse_str(text: &str) -> Option<CueSheet> {
         }
 
         let (keyword, rest) = match line.split_once(char::is_whitespace) {
-            Some((keyword, rest)) => (keyword.to_ascii_uppercase(), rest.trim()),
-            None => (line.to_ascii_uppercase(), ""),
+            Some((keyword, rest)) => (keyword, rest.trim()),
+            None => (line, ""),
         };
 
-        match keyword.as_str() {
-            "FILE" => {
+        match keyword {
+            word if word.eq_ignore_ascii_case("FILE") => {
                 if let Some(name) = file_argument(rest) {
                     sheet.files.push(CueFile {
                         name,
@@ -97,7 +98,7 @@ pub fn parse_str(text: &str) -> Option<CueSheet> {
                     });
                 }
             }
-            "TRACK" => {
+            word if word.eq_ignore_ascii_case("TRACK") => {
                 let Some(file) = sheet.files.last_mut() else {
                     continue;
                 };
@@ -115,15 +116,15 @@ pub fn parse_str(text: &str) -> Option<CueSheet> {
                     replaygain_peak: None,
                 });
             }
-            "TITLE" => match current_track(&mut sheet) {
+            word if word.eq_ignore_ascii_case("TITLE") => match current_track(&mut sheet) {
                 Some(track) => track.title = Some(clean_value(rest)),
                 None => sheet.title = Some(clean_value(rest)),
             },
-            "PERFORMER" => match current_track(&mut sheet) {
+            word if word.eq_ignore_ascii_case("PERFORMER") => match current_track(&mut sheet) {
                 Some(track) => track.performer = Some(clean_value(rest)),
                 None => sheet.performer = Some(clean_value(rest)),
             },
-            "INDEX" => {
+            word if word.eq_ignore_ascii_case("INDEX") => {
                 let Some(track) = current_track(&mut sheet) else {
                     continue;
                 };
@@ -138,7 +139,7 @@ pub fn parse_str(text: &str) -> Option<CueSheet> {
                     _ => {}
                 }
             }
-            "REM" => apply_rem(&mut sheet, rest),
+            word if word.eq_ignore_ascii_case("REM") => apply_rem(&mut sheet, rest),
             _ => {}
         }
     }
@@ -156,21 +157,25 @@ fn current_track(sheet: &mut CueSheet) -> Option<&mut CueTrack> {
 
 fn apply_rem(sheet: &mut CueSheet, rest: &str) {
     let (key, value) = match rest.split_once(char::is_whitespace) {
-        Some((key, value)) => (key.to_ascii_uppercase(), value.trim()),
-        None => (rest.to_ascii_uppercase(), ""),
+        Some((key, value)) => (key, value.trim()),
+        None => (rest, ""),
     };
 
-    match key.as_str() {
-        "DATE" => sheet.year = parse_year(value),
-        "GENRE" => sheet.genre = Some(clean_value(value)),
-        "REPLAYGAIN_ALBUM_GAIN" => sheet.album_gain = parse_gain(value),
-        "REPLAYGAIN_ALBUM_PEAK" => sheet.album_peak = parse_gain(value),
-        "REPLAYGAIN_TRACK_GAIN" => {
+    match key {
+        word if word.eq_ignore_ascii_case("DATE") => sheet.year = parse_year(value),
+        word if word.eq_ignore_ascii_case("GENRE") => sheet.genre = Some(clean_value(value)),
+        word if word.eq_ignore_ascii_case("REPLAYGAIN_ALBUM_GAIN") => {
+            sheet.album_gain = parse_gain(value);
+        }
+        word if word.eq_ignore_ascii_case("REPLAYGAIN_ALBUM_PEAK") => {
+            sheet.album_peak = parse_gain(value);
+        }
+        word if word.eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN") => {
             if let Some(track) = current_track(sheet) {
                 track.replaygain_gain = parse_gain(value);
             }
         }
-        "REPLAYGAIN_TRACK_PEAK" => {
+        word if word.eq_ignore_ascii_case("REPLAYGAIN_TRACK_PEAK") => {
             if let Some(track) = current_track(sheet) {
                 track.replaygain_peak = parse_gain(value);
             }
@@ -212,13 +217,13 @@ fn clean_value(value: &str) -> String {
 }
 
 fn parse_year(value: &str) -> Option<i32> {
-    let digits: String = value
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .take(4)
-        .collect();
-    digits.parse().ok()
+    let start = value.find(|ch: char| ch.is_ascii_digit())?;
+    let rest = &value[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len())
+        .min(4);
+    rest[..end].parse().ok()
 }
 
 fn parse_gain(value: &str) -> Option<f32> {
@@ -233,35 +238,42 @@ fn parse_gain(value: &str) -> Option<f32> {
 /// own stem, or exactly one audio file at all.
 pub fn resolve_media(cue_path: &Path, name: &str) -> Option<PathBuf> {
     let directory = cue_path.parent()?;
-    let relative = name.replace('\\', "/");
-    let direct = directory.join(&relative);
+    let relative = if name.contains('\\') {
+        Cow::Owned(name.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(name)
+    };
+    let direct = directory.join(relative.as_ref());
     if direct.is_file() {
         return Some(direct);
     }
 
     let stem = cue_path.file_stem()?.to_str()?;
-    let entries: Vec<PathBuf> = std::fs::read_dir(directory)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && crate::scan::is_audio(path))
-        .collect();
+    let mut only_audio = None;
+    let mut audio_count = 0usize;
 
-    let same_stem = entries.iter().find(|path| {
-        path.file_stem()
+    for entry in std::fs::read_dir(directory).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !crate::scan::is_audio(&path) {
+            continue;
+        }
+
+        audio_count += 1;
+        if path
+            .file_stem()
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case(stem))
-    });
-    if let Some(path) = same_stem {
-        return Some(path.clone());
+        {
+            return Some(path);
+        }
+        if audio_count == 1 {
+            only_audio = Some(path);
+        }
     }
 
     // A directory with a single audio file is unambiguous even when the sheet
     // names it differently.
-    match entries.as_slice() {
-        [only] => Some(only.clone()),
-        _ => None,
-    }
+    if audio_count == 1 { only_audio } else { None }
 }
 
 /// Expand a parsed sheet into one `(start_ms, end_ms)` span per track.
@@ -398,6 +410,44 @@ FILE \"a.flac\" WAVE
         assert_eq!(file.tracks[0].replaygain_gain, Some(-13.24));
         assert_eq!(file.tracks[0].replaygain_peak, Some(0.98));
         assert_eq!(file.tracks[0].start_ms, 2_000);
+    }
+
+    #[test]
+    fn resolve_media_falls_back_to_a_single_audio_file() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-cue-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let sheet = directory.join("sheet.cue");
+        let audio = directory.join("track.flac");
+        let other = directory.join("other.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        std::fs::write(&other, b"audio").unwrap();
+
+        assert_eq!(
+            resolve_media(&sheet, "missing.flac"),
+            None,
+            "two audio files make the fallback ambiguous"
+        );
+        std::fs::remove_file(&other).unwrap();
+        assert_eq!(resolve_media(&sheet, "missing.flac"), Some(audio));
+        assert_eq!(
+            resolve_media(&sheet, "track.flac"),
+            Some(directory.join("track.flac"))
+        );
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn mixed_case_keywords_parse_without_uppercasing() {
+        let sheet = parse_str(
+            "rem date 1999 (2004)\nFILE \"a.wv\" WAVE\n  Track 01 Audio\n    Title \"One\"\n    Index 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 01:00:00\n",
+        )
+        .unwrap();
+        assert_eq!(sheet.year, Some(1999));
+        let file = sheet.spans().unwrap();
+        assert_eq!(file.tracks[0].title.as_deref(), Some("One"));
     }
 
     #[test]

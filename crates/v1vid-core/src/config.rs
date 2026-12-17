@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -111,7 +111,7 @@ impl Default for Config {
             volume: default_volume(),
             hardware_volume: None,
             dsd_mode: DsdMode::Auto,
-            dsd_max: crate::model::DSD_MAX_DEFAULT,
+            dsd_max: default_dsd_max(),
             dsd_convert: false,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
@@ -122,22 +122,14 @@ impl Default for Config {
             lyrics_layer: LyricsLayer::Overlay,
             output_preferred: None,
             meting_url: String::new(),
-            strict_covers: true,
+            strict_covers: default_true(),
         }
     }
 }
 
 impl Config {
     pub fn load() -> Self {
-        let path = paths::config_path();
-        let mut config = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| Config::default()),
-            Err(_) => {
-                let config = Config::default();
-                let _ = config.save();
-                config
-            }
-        };
+        let mut config = Self::load_from(&paths::config_path());
 
         // A hand-edited file must not widen the ceiling past the rates the
         // readers accept, so an unknown value falls back to the default.
@@ -148,14 +140,43 @@ impl Config {
         config
     }
 
+    /// Loads one config file. Only a missing file is created as defaults; an
+    /// unreadable or malformed file falls back in memory and is left alone so
+    /// a transient I/O error cannot overwrite the user's settings.
+    fn load_from(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(config) => config,
+                Err(error) => {
+                    tracing::warn!("config {} is invalid: {error}", path.display());
+                    Config::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let config = Config::default();
+                if let Err(error) = config.save_to(path) {
+                    tracing::warn!("cannot write default config {}: {error}", path.display());
+                }
+                config
+            }
+            Err(error) => {
+                tracing::warn!("cannot read config {}: {error}", path.display());
+                Config::default()
+            }
+        }
+    }
+
     pub fn save(&self) -> Result<()> {
-        let path = paths::config_path();
+        self.save_to(&paths::config_path())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, &path)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 }
@@ -210,6 +231,38 @@ mod tests {
         for max in [0, 1, 96, 176, 300, 2048] {
             assert!(!crate::model::dsd_max_is_valid(max));
         }
+    }
+
+    #[test]
+    fn malformed_config_is_left_alone_on_load() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-config-{}-malformed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        std::fs::write(&path, "not json").unwrap();
+
+        let config = Config::load_from(&path);
+        assert_eq!(config.volume, default_volume());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_config_is_created_with_defaults() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-config-{}-missing", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+
+        let config = Config::load_from(&path);
+        assert_eq!(config.volume, default_volume());
+        let saved: Config = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.music_roots, config.music_roots);
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
