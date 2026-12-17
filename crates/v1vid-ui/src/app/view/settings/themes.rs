@@ -3,11 +3,10 @@
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
+use crate::app::view::settings::form::{choice, label_row, note, option, scope, slide_row};
 use crate::app::{App, Message, WatermarkMessage};
 use crate::typography;
 use crate::watermark::WatermarkKind;
-
-use super::form::{choice, label_row, note, option, scope, slide_row};
 
 pub(super) fn push<'a>(
     state: &'a App,

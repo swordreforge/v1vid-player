@@ -11,8 +11,7 @@ use lofty::picture::{APE_PICTURE_TYPES, Picture, PictureType};
 use lofty::tag::Tag;
 
 use crate::paths;
-
-use super::extension_is;
+use crate::scan::extension_is;
 
 /// Extensions that store APEv2 tags in this library. Pictures in APEv2 are
 /// binary items, not a picture list, so the formats that use it need the

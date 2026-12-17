@@ -6,7 +6,7 @@ use iced::{Alignment, Color, Element, Length};
 use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
 use v1vid_core::variant::QualityPreference;
 
-use super::header::shorten;
+use crate::app::view::shell::header::shorten;
 use crate::app::{App, Message, format_ms};
 use crate::typography;
 

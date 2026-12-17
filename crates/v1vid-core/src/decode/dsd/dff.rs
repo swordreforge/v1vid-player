@@ -2,10 +2,9 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::decode::dsd::DSD_RATES;
 use crate::decode::dst::frame_bytes_per_channel;
 use crate::error::{Error, Result};
-
-use super::DSD_RATES;
 
 /// How the DSD payload of a DSDIFF file is stored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

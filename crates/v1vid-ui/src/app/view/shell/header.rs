@@ -5,10 +5,9 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::model::NoticeLevel;
 
+use crate::app::view::shell::chrome::search_panel_style;
 use crate::app::{App, Message, View, WindowMode};
 use crate::typography::{self, TextScale};
-
-use super::chrome::search_panel_style;
 
 pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
     let search_label = if state.search_open {

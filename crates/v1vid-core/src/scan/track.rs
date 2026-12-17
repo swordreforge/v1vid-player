@@ -17,12 +17,11 @@ use lofty::tag::{Accessor, ItemKey};
 use crate::decode::dsd;
 use crate::model::Track;
 use crate::replaygain::{parse_gain_db, parse_peak};
-
-use super::ScanOptions;
-use super::cover::{
+use crate::scan::ScanOptions;
+use crate::scan::cover::{
     SidecarCache, ape_cover, cover_extension, embedded_cover, magic_extension, save_cover,
 };
-use super::extension_is;
+use crate::scan::extension_is;
 
 /// Reads one track with a fresh sidecar cache. The library scan uses the
 /// shared-cache form so an album's directory is listed once, not per track.

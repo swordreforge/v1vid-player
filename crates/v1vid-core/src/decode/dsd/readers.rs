@@ -2,16 +2,15 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::decode::dsd::OUTPUT_RATE;
+use crate::decode::dsd::dff::{DffCompression, DffHeader, DstFrame};
+use crate::decode::dsd::dsf::{DsfHeader, DsfRawReader};
+use crate::decode::dsd::filter::ChannelFilter;
 use crate::decode::dst::{DSD_SILENCE, DstDecoder, frame_bytes_per_channel};
 use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
 
-use super::OUTPUT_RATE;
-use super::dff::{DffCompression, DffHeader, DstFrame};
-use super::dsf::{DsfHeader, DsfRawReader};
-use super::filter::ChannelFilter;
-
-/// Streams a DSDIFF file to 176.4 kHz PCM, the same path as [`DsfReader`].
+/// Streams a DSDIFF file to 176.4 kHz PCM, the same path as [`DsfReader`](crate::decode::dsd::DsfReader).
 pub struct DffReader {
     file: BufReader<File>,
     channels: usize,

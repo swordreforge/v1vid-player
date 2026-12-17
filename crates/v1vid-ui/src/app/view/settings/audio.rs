@@ -6,10 +6,11 @@ use iced::{Alignment, Color, Element, Length};
 use v1vid_core::model::{AudioMode, DsdForm, DsdMode};
 use v1vid_core::variant::QualityPreference;
 
+use crate::app::view::settings::form::{
+    dsd_form_label, dsd_max_label, label_row, note, option, scope,
+};
 use crate::app::{App, Message, View};
 use crate::typography;
-
-use super::form::{dsd_form_label, dsd_max_label, label_row, note, option, scope};
 
 pub(super) fn push<'a>(
     state: &'a App,

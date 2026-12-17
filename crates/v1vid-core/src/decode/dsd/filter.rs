@@ -1,4 +1,4 @@
-use super::OUTPUT_RATE;
+use crate::decode::dsd::OUTPUT_RATE;
 
 /// DSD → PCM decimation.
 ///

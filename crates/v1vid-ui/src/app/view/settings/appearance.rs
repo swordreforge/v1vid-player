@@ -3,10 +3,9 @@
 use iced::widget::{column, row, slider};
 use iced::{Color, Element, Length};
 
+use crate::app::view::settings::form::{label_row, note, option, scope};
 use crate::app::{App, Message, View, WindowMode};
 use crate::typography;
-
-use super::form::{label_row, note, option, scope};
 
 pub(super) fn push<'a>(
     state: &'a App,

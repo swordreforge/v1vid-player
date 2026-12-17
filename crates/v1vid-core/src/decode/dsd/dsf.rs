@@ -2,11 +2,10 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::decode::dsd::filter::ChannelFilter;
+use crate::decode::dsd::{DSD_RATES, MAX_DSF_BLOCK_SIZE, OUTPUT_RATE, interleave};
 use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
-
-use super::filter::ChannelFilter;
-use super::{DSD_RATES, MAX_DSF_BLOCK_SIZE, OUTPUT_RATE, interleave};
 
 const DATA_OFFSET: u64 = 92;
 

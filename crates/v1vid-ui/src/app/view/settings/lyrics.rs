@@ -3,10 +3,9 @@
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
+use crate::app::view::settings::form::{font_choice, label_row, note, option, scope};
 use crate::app::{App, Message, TextScale};
 use crate::typography;
-
-use super::form::{font_choice, label_row, note, option, scope};
 
 /// The font list is filtered by name; showing every match would make the page
 /// thousands of pixels tall, so a narrower query is the way to reach the rest.
