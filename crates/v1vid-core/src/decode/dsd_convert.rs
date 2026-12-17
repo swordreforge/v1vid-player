@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use crate::decode::dsd::{ChannelFilter, DsdLayout, DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{ChannelFilter, DsdLayout, DsdRawSource, open_raw_with_layout};
 use crate::error::{Error, Result};
 
 /// Rate the bridge decodes to; matches the FIR reader's output rate.
@@ -41,7 +41,17 @@ pub fn open_converted(
     path: &Path,
     target_multiple: u32,
 ) -> Result<Option<(Box<dyn DsdRawSource>, DsdLayout)>> {
-    let file = read_layout(path)?;
+    let (source, file) = open_raw_with_layout(path)?;
+    convert_source(source, file, target_multiple)
+}
+
+/// Wraps an already opened raw source in the rate converter when its rate is
+/// above `target_multiple`; returns `None` when no conversion is needed.
+pub(crate) fn convert_source(
+    source: Box<dyn DsdRawSource>,
+    file: DsdLayout,
+    target_multiple: u32,
+) -> Result<Option<(Box<dyn DsdRawSource>, DsdLayout)>> {
     let file_multiple = file.sample_rate / DSD_UNIT;
 
     if file_multiple <= target_multiple {
@@ -61,7 +71,7 @@ pub fn open_converted(
         sample_rate: bit_rate,
     };
     let source = Box::new(ConvertedSource {
-        inner: open_raw(path)?,
+        inner: source,
         converter,
         channels: file.channels,
         pending: Vec::new(),
@@ -78,6 +88,10 @@ pub struct Converter {
     /// costs what a plain DSD decode costs instead of a bit-at-a-time loop.
     filter: Vec<ChannelFilter>,
     modulator: Modulator,
+    /// Reused per-block deinterleave, filter-output and interleave buffers.
+    channel_bytes: Vec<u8>,
+    channel_pcm: Vec<Vec<f32>>,
+    pcm: Vec<f32>,
 }
 
 impl Converter {
@@ -101,6 +115,9 @@ impl Converter {
                 .map(|_| ChannelFilter::new(source_rate))
                 .collect(),
             modulator: Modulator::new(channels, per_input as usize),
+            channel_bytes: Vec::new(),
+            channel_pcm: vec![Vec::new(); channels],
+            pcm: Vec::new(),
         })
     }
 
@@ -114,30 +131,40 @@ impl Converter {
 
         let per_channel_bytes = groups * 4;
         let bits = per_channel_bytes * 8;
-        let mut decoded: Vec<Vec<f32>> = Vec::with_capacity(self.channels);
+        let channels = self.channels;
+        let Self {
+            filter,
+            channel_bytes,
+            channel_pcm,
+            pcm,
+            modulator,
+            ..
+        } = self;
 
-        for channel in 0..self.channels {
-            let mut bytes = Vec::with_capacity(per_channel_bytes);
+        for channel in 0..channels {
+            channel_bytes.clear();
+            channel_bytes.reserve(per_channel_bytes);
             for index in 0..groups {
                 let start = index * group + channel * 4;
                 for &byte in &block[start..start + 4] {
                     // The bridge decodes least-significant-bit first; the
                     // stream is MSB-first in time.
-                    bytes.push(byte.reverse_bits());
+                    channel_bytes.push(byte.reverse_bits());
                 }
             }
-            decoded.push(self.filter[channel].process(&bytes, bits));
+            filter[channel].process_into(channel_bytes, bits, &mut channel_pcm[channel]);
         }
 
-        let frames = decoded.first().map(Vec::len).unwrap_or(0);
-        let mut pcm = Vec::with_capacity(frames * self.channels);
+        let frames = channel_pcm.first().map(Vec::len).unwrap_or(0);
+        pcm.clear();
+        pcm.reserve(frames * channels);
         for frame in 0..frames {
-            for channel in &decoded {
+            for channel in channel_pcm.iter() {
                 pcm.push(channel[frame]);
             }
         }
 
-        self.modulator.push(&pcm, self.channels)
+        modulator.push(pcm)
     }
 
     pub fn reset(&mut self) {
@@ -170,10 +197,17 @@ impl DsdRawSource for ConvertedSource {
             return Ok(None);
         }
 
-        // Whole four-byte runs only, so no channel's stream is split.
+        // Whole four-byte runs only, so no channel's stream is split. A
+        // partial group can only remain at EOF; drop it rather than returning
+        // an empty block forever.
         let group = 4 * self.channels;
         let take = self.pending.len() / group * group;
-        let output = self.pending.drain(..take).collect();
+        if take == 0 {
+            self.pending.clear();
+            return Ok(None);
+        }
+        let tail = self.pending.split_off(take);
+        let output = std::mem::replace(&mut self.pending, tail);
         Ok(Some(output))
     }
 
@@ -195,6 +229,9 @@ struct Modulator {
     channels: usize,
     per_input: usize,
     state: Vec<Quantizer>,
+    /// Channel-major output bits, reused between blocks before `regroup`
+    /// lays them out for the passthrough ring.
+    scratch: Vec<u8>,
 }
 
 impl Modulator {
@@ -203,6 +240,7 @@ impl Modulator {
             channels,
             per_input,
             state: (0..channels).map(|_| Quantizer::default()).collect(),
+            scratch: Vec::new(),
         }
     }
 
@@ -213,27 +251,39 @@ impl Modulator {
     }
 
     /// `pcm` is interleaved at [`BRIDGE_RATE`]; the result is `DSD_U32_BE`.
-    fn push(&mut self, pcm: &[f32], channels: usize) -> Vec<u8> {
+    fn push(&mut self, pcm: &[f32]) -> Vec<u8> {
+        let channels = self.channels;
         let frames = pcm.len() / channels;
         let bits_per_channel = frames * self.per_input;
         let bytes_per_channel = bits_per_channel.div_ceil(8);
-        let mut bytes = vec![0u8; bytes_per_channel * channels];
+        let total = bytes_per_channel * channels;
+        self.scratch.clear();
+        self.scratch.resize(total, 0);
 
-        for (frame, samples) in pcm.chunks_exact(channels).enumerate() {
-            for clock in 0..self.per_input {
-                let bit = frame * self.per_input + clock;
-
-                for channel in 0..self.channels {
-                    let value = samples.get(channel).copied().unwrap_or(0.0);
-                    if self.state[channel].step(value) {
-                        // Channel-major here; `regroup` lays the runs out.
-                        bytes[channel * bytes_per_channel + bit / 8] |= 0x80 >> (bit % 8);
+        // Each channel is an independent quantizer, so walk it end to end:
+        // this keeps its state and PCM samples hot instead of switching
+        // channels on every modulator clock.
+        for channel in 0..channels {
+            let base = channel * bytes_per_channel;
+            let state = &mut self.state[channel];
+            let mut byte = base;
+            let mut mask = 0x80u8;
+            for frame in 0..frames {
+                let value = pcm[frame * channels + channel];
+                for _ in 0..self.per_input {
+                    if state.step(value) {
+                        self.scratch[byte] |= mask;
+                    }
+                    mask >>= 1;
+                    if mask == 0 {
+                        mask = 0x80;
+                        byte += 1;
                     }
                 }
             }
         }
 
-        regroup(&bytes, bytes_per_channel, channels)
+        regroup(&self.scratch, bytes_per_channel, channels)
     }
 }
 
@@ -499,6 +549,74 @@ mod tests {
                 assert!(sample.abs() <= 1.5, "conversion ran away: {sample}");
             }
         }
+    }
+
+    struct BlockSource {
+        blocks: std::collections::VecDeque<Vec<u8>>,
+    }
+
+    impl DsdRawSource for BlockSource {
+        fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+            Ok(self.blocks.pop_front())
+        }
+
+        fn seek(&mut self, _position_ms: u64) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn converted_source(blocks: Vec<Vec<u8>>) -> ConvertedSource {
+        ConvertedSource {
+            inner: Box::new(BlockSource {
+                blocks: blocks.into(),
+            }),
+            converter: Converter::new(2, 5_644_800, 2_822_400).unwrap(),
+            channels: 2,
+            pending: Vec::new(),
+            eof: false,
+        }
+    }
+
+    #[test]
+    fn converted_source_discards_a_partial_tail_at_eof() {
+        // DSD128 -> DSD64 turns one 8-byte input group into half an output
+        // group; EOF with only a partial group left must end, not spin.
+        let mut partial = converted_source(vec![vec![0x69; 8]]);
+        assert!(partial.next_block().unwrap().is_none());
+
+        // Two groups make one full output group and are handed through.
+        let mut complete = converted_source(vec![vec![0x69; 8], vec![0x69; 8]]);
+        let block = complete.next_block().unwrap().expect("one full group");
+        assert_eq!(block.len(), 8);
+        assert!(complete.next_block().unwrap().is_none());
+    }
+
+    #[test]
+    fn modulator_packs_bits_in_channel_major_order_before_regroup() {
+        let channels = 2;
+        let per_input = 8;
+        let pcm = [0.25, -0.75, 0.5, -0.125, 0.0, 1.0, -0.5, 0.625];
+        let frames = pcm.len() / channels;
+        let bytes_per_channel = (frames * per_input).div_ceil(8);
+        let mut expected_bytes = vec![0u8; bytes_per_channel * channels];
+        let mut states = [Quantizer::default(), Quantizer::default()];
+
+        for (channel, state) in states.iter_mut().enumerate() {
+            for frame in 0..frames {
+                let value = pcm[frame * channels + channel];
+                for clock in 0..per_input {
+                    let bit = frame * per_input + clock;
+                    if state.step(value) {
+                        expected_bytes[channel * bytes_per_channel + bit / 8] |= 0x80 >> (bit % 8);
+                    }
+                }
+            }
+        }
+
+        let mut modulator = Modulator::new(channels, per_input);
+        let output = modulator.push(&pcm);
+        let expected = regroup(&expected_bytes, bytes_per_channel, channels);
+        assert_eq!(output, expected);
     }
 
     #[test]

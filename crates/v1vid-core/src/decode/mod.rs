@@ -43,6 +43,9 @@ use crate::resample::StreamResampler;
 /// player and its ring buffer are sized from the same value.
 pub(crate) const SAMPLE_RATE: u32 = 48_000;
 
+/// Largest Opus packet frame count (120 ms at 48 kHz).
+const OPUS_MAX_FRAMES: usize = 5760;
+
 pub(crate) struct DecodedAudio {
     pub(crate) samples: Vec<f32>,
     pub(crate) rate: u32,
@@ -88,7 +91,7 @@ impl Pipeline {
 
     fn convert(&mut self, decoded: DecodedAudio) -> DecodedAudio {
         let mono = decoded.channels == 1;
-        let stereo = to_stereo(&decoded.samples, decoded.channels);
+        let stereo = into_stereo(decoded.samples, decoded.channels);
 
         if decoded.rate == self.target_rate {
             return DecodedAudio {
@@ -164,40 +167,39 @@ pub(crate) enum Decoder {
     Opus {
         decoder: Box<rusty_opus::OpusDecoder>,
         channels: usize,
+        /// Decoder output buffer, sized once because `OpusDecoder::decode`
+        /// needs a full max-frame slice even when a packet is shorter.
+        scratch: Vec<f32>,
     },
 }
 
 impl Reader {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(|value| value.to_ascii_lowercase());
+        let extension = path.extension().and_then(|value| value.to_str());
 
-        match extension.as_deref() {
-            Some("dsf") => {
+        if let Some(extension) = extension {
+            if extension.eq_ignore_ascii_case("dsf") {
                 return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), Pipeline::new()));
             }
-            Some("dff") => {
+            if extension.eq_ignore_ascii_case("dff") {
                 return Ok(Self::Dff(Box::new(DffReader::open(path)?), Pipeline::new()));
             }
-            Some("wv") => {
+            if extension.eq_ignore_ascii_case("wv") {
                 return Ok(Self::Wavpack(
                     Box::new(WavpackReader::open(path)?),
                     Pipeline::new(),
                 ));
             }
-            Some("ape") => {
+            if extension.eq_ignore_ascii_case("ape") {
                 return Ok(Self::Ape(Box::new(ApeReader::open(path)?), Pipeline::new()));
             }
-            _ => {}
         }
 
         let file = std::fs::File::open(path)?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
 
         let mut hint = Hint::new();
-        if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
+        if let Some(extension) = extension {
             hint.with_extension(extension);
         }
 
@@ -245,6 +247,7 @@ impl Reader {
             Decoder::Opus {
                 decoder: Box::new(new_opus_decoder(channels)?),
                 channels,
+                scratch: vec![0.0f32; OPUS_MAX_FRAMES * channels],
             }
         } else {
             Decoder::Symphonia(
@@ -344,19 +347,15 @@ impl Reader {
     /// always f32.
     pub(crate) fn output_bits(&self) -> u32 {
         match self {
-            Self::Symphonia { format, .. } => format
-                .default_track(TrackType::Audio)
-                .and_then(|track| track.codec_params.as_ref())
-                .and_then(|params| params.audio())
-                .and_then(|audio| audio.bits_per_sample)
-                .or_else(|| {
-                    format
-                        .default_track(TrackType::Audio)
-                        .and_then(|track| track.codec_params.as_ref())
-                        .and_then(|params| params.audio())
-                        .and_then(|audio| audio.bits_per_coded_sample)
-                })
-                .unwrap_or(16),
+            Self::Symphonia { format, .. } => {
+                let audio = format
+                    .default_track(TrackType::Audio)
+                    .and_then(|track| track.codec_params.as_ref())
+                    .and_then(|params| params.audio());
+                audio
+                    .and_then(|audio| audio.bits_per_sample.or(audio.bits_per_coded_sample))
+                    .unwrap_or(16)
+            }
             // DSD reaches this path only through the FIR-to-PCM conversion;
             // raw DSD is a separate PipeWire path. 24 bits describes the
             // converted signal well enough and is the safe exclusive width.
@@ -633,12 +632,13 @@ impl Decoder {
                     mono: decoded.channels == 1,
                 }))
             }
-            Self::Opus { decoder, channels } => {
-                const MAX_FRAMES: usize = 5760;
-                let mut samples = vec![0.0f32; MAX_FRAMES * *channels];
-
+            Self::Opus {
+                decoder,
+                channels,
+                scratch,
+            } => {
                 let frames = decoder
-                    .decode(packet.data.as_ref(), MAX_FRAMES, &mut samples)
+                    .decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)
                     .map_err(|error| Error::Audio(format!("opus: {error}")))?;
 
                 let start = (packet.trim_start.get() as usize).min(frames);
@@ -648,7 +648,7 @@ impl Decoder {
                 let end = begin + valid * *channels;
 
                 Ok(Some(DecodedAudio {
-                    samples: samples[begin..end].to_vec(),
+                    samples: scratch[begin..end].to_vec(),
                     rate: SAMPLE_RATE,
                     channels: *channels,
                     mono: *channels == 1,
@@ -664,7 +664,9 @@ impl Decoder {
                 Ok(())
             }
             Self::Aac(decoder) => decoder.reset(),
-            Self::Opus { decoder, channels } => {
+            Self::Opus {
+                decoder, channels, ..
+            } => {
                 **decoder = new_opus_decoder(*channels)?;
                 Ok(())
             }
@@ -677,9 +679,16 @@ fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
         .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
 }
 
+/// Milliseconds converted to frames at `rate`, saturating instead of
+/// truncating when the product does not fit in `u64`.
+pub(crate) fn ms_to_frames(ms: u64, rate: u32) -> u64 {
+    let frames = u128::from(ms) * u128::from(rate) / 1000;
+    u64::try_from(frames).unwrap_or(u64::MAX)
+}
+
 /// Output frames for a millisecond duration at `rate`.
 fn frames_for_ms(ms: u64, rate: u32) -> u64 {
-    ms.saturating_mul(rate as u64) / 1000
+    ms_to_frames(ms, rate)
 }
 
 /// `UnexpectedEof` from a Symphonia format reader is a truncated final
@@ -695,18 +704,29 @@ fn is_clean_end(error: &SymphoniaError) -> bool {
     )
 }
 
-fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
+/// Folds decoded PCM to stereo, taking ownership so an already-stereo block
+/// moves without a copy and the other layouts allocate their exact length.
+fn into_stereo(samples: Vec<f32>, channels: usize) -> Vec<f32> {
     match channels {
         0 => Vec::new(),
-        1 => samples
-            .iter()
-            .flat_map(|&sample| [sample, sample])
-            .collect(),
-        2 => samples.to_vec(),
-        count => samples
-            .chunks_exact(count)
-            .flat_map(|frame| [frame[0], frame[1]])
-            .collect(),
+        1 => {
+            let mut out = Vec::with_capacity(samples.len() * 2);
+            for sample in samples {
+                out.push(sample);
+                out.push(sample);
+            }
+            out
+        }
+        2 => samples,
+        count => {
+            let frames = samples.len() / count;
+            let mut out = Vec::with_capacity(frames * 2);
+            for frame in samples.chunks_exact(count) {
+                out.push(frame[0]);
+                out.push(frame[1]);
+            }
+            out
+        }
     }
 }
 
@@ -753,6 +773,58 @@ mod tests {
 
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    #[test]
+    fn stereo_pcm_keeps_its_buffer_through_conversion() {
+        let mut pipeline = Pipeline::new();
+        let samples = vec![0.25, -0.5, 0.75, -1.0];
+        let ptr = samples.as_ptr();
+        let decoded = DecodedAudio {
+            samples,
+            rate: SAMPLE_RATE,
+            channels: 2,
+            mono: false,
+        };
+
+        let converted = pipeline.convert(decoded);
+        assert_eq!(converted.channels, 2);
+        assert_eq!(converted.rate, SAMPLE_RATE);
+        assert_eq!(converted.samples, vec![0.25, -0.5, 0.75, -1.0]);
+        assert_eq!(converted.samples.as_ptr(), ptr, "stereo block was copied");
+    }
+
+    #[test]
+    fn stereo_fold_supports_mono_and_multichannel_layouts() {
+        assert_eq!(into_stereo(vec![0.5, -0.5], 1), vec![0.5, 0.5, -0.5, -0.5]);
+        assert_eq!(
+            into_stereo(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3),
+            vec![1.0, 2.0, 4.0, 5.0]
+        );
+        assert!(into_stereo(vec![1.0, 2.0], 0).is_empty());
+    }
+
+    #[test]
+    fn millisecond_to_frame_conversion_saturates() {
+        assert_eq!(ms_to_frames(50, 1000), 50);
+        assert_eq!(ms_to_frames(1, 44_100), 44);
+        assert_eq!(ms_to_frames(u64::MAX, 48_000), u64::MAX);
+    }
+
+    #[test]
+    fn uppercase_extension_dispatches_to_the_container_reader() {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-upper-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("tone.WV");
+        std::fs::copy(source, &path).unwrap();
+
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(reader.rate(), 48_000);
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

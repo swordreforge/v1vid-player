@@ -508,7 +508,7 @@ impl Chan {
 
 fn reconstruct(ad: &mut Arithmetic, frame: &Frame, out: &mut [u8]) {
     let channels = frame.channels;
-    let mut chans: Vec<Chan> = (0..channels).map(|_| Chan::new()).collect();
+    let mut chans = std::array::from_fn::<Chan, MAX_CH, _>(|_| Chan::new());
 
     for r in 0..frame.brk.len().saturating_sub(1) {
         let b0 = frame.brk[r];
@@ -530,7 +530,16 @@ fn reconstruct(ad: &mut Arithmetic, frame: &Frame, out: &mut [u8]) {
             chan.steps = filter.steps;
             chan.start_stretch(frame.tab, filter.rows);
         }
-        run_bytes(ad, &mut chans, channels, frame.tab, frame.p8, out, b0, b1);
+        run_bytes(
+            ad,
+            &mut chans[..channels],
+            channels,
+            frame.tab,
+            frame.p8,
+            out,
+            b0,
+            b1,
+        );
     }
 }
 
@@ -610,7 +619,8 @@ impl DstDecoder {
     /// Decodes one DST frame into `out`, interleaved DSD, MSB first.
     ///
     /// `out` must be `channels * bytes_per_channel` long. Returns `false` when
-    /// the frame is malformed; the caller should substitute [`DSD_SILENCE`].
+    /// the frame is malformed and `out` must then be ignored (callers
+    /// substitute [`DSD_SILENCE`]); a successful decode overwrites every byte.
     ///
     /// The body follows ISO/IEC 14496-3 clause 10.5 and is split along the same
     /// seams as the specification: frame header, segment allocation, prediction
@@ -623,7 +633,6 @@ impl DstDecoder {
         if frame_len > MAX_BYTES_PER_CHANNEL || out.len() < frame_len * channels {
             return false;
         }
-        out[..frame_len * channels].fill(0);
 
         let mut br = BitReader::new(input);
         // Processing mode 0 means the frame is stored, not predicted.
@@ -718,7 +727,6 @@ impl DstDecoder {
             let base = f * MAX_PRED_ORDER;
             let order = br.bits(7) as i32 + 1;
             *order_slot = order;
-            self.coef[base..base + order as usize].fill(0);
 
             if br.bit() == 0 {
                 for i in 0..order as usize {
@@ -790,10 +798,10 @@ impl DstDecoder {
             let base = t * MAX_PTABLE_LEN;
             let len = br.bits(6) as usize + 1;
             *len_slot = len;
-            self.pone[base..base + len].fill(128);
 
             // A one-entry table is the flat 128 prior; nothing follows it.
             if len == 1 {
+                self.pone[base] = 128;
                 continue;
             }
 

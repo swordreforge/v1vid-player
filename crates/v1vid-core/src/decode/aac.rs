@@ -46,15 +46,9 @@ impl AacDecoder {
         {
             Ok(frame) => {
                 let info = self.decoder.stream_info();
-                let rate = info.sample_rate().max(1) as u32;
-                let channels = info.num_channels().max(1) as usize;
-
-                if rate > 0 {
-                    self.sample_rate = rate;
-                }
-                if channels > 0 {
-                    self.channels = channels;
-                }
+                self.sample_rate = info.sample_rate().max(1) as u32;
+                self.channels = info.num_channels().max(1) as usize;
+                let channels = self.channels;
 
                 let start = trim_start
                     .saturating_mul(channels)

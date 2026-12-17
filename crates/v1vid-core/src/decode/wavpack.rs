@@ -22,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use oxideav_wavpack::{SetEntry, StreamIndex, SubBlockId, parse_block, parse_block_header};
 
 use crate::decode::mmap::{Identity, MappedFile};
+use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
 
 const MAGIC: [u8; 4] = *b"wvpk";
@@ -81,15 +82,13 @@ fn lock_cache_tests() -> std::sync::MutexGuard<'static, ()> {
 
 fn scan_cached(map: &MappedFile) -> Result<std::sync::Arc<Scanned>> {
     let key = map.identity()?;
-    let bytes = map.bytes()?;
-
     let cache = SCANS.get_or_init(|| Mutex::new(HashMap::new()));
 
     if let Some(hit) = cache.lock().expect("scan cache").get(&key) {
         return Ok(hit.clone());
     }
 
-    let scanned = std::sync::Arc::new(scan_stream(bytes)?);
+    let scanned = std::sync::Arc::new(scan_stream(map.bytes()?)?);
 
     let mut guard = cache.lock().expect("scan cache");
     if guard.len() >= SCAN_CACHE_LIMIT {
@@ -196,8 +195,7 @@ impl WavpackReader {
     }
 
     pub fn seek(&mut self, position_ms: u64) -> Result<()> {
-        let target = (position_ms as u128 * self.sample_rate as u128 / 1000) as u64;
-        let target = target.min(self.total_frames());
+        let target = ms_to_frames(position_ms, self.sample_rate).min(self.total_frames());
         let sets = self.scan.index.sets();
 
         match sets.iter().position(|set| set.contains_frame(target)) {
@@ -299,20 +297,31 @@ fn decode_block(
 fn audio_region_end(map: &[u8]) -> Result<usize> {
     let mut offset = 0usize;
 
-    while offset + HEADER_LEN <= map.len() {
+    while offset
+        .checked_add(HEADER_LEN)
+        .is_some_and(|end| end <= map.len())
+    {
         if map[offset..offset + MAGIC.len()] != MAGIC {
             break;
         }
 
         let (header, _) = parse_block_header(&map[offset..])
             .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-        let length = 8 + header.ck_size as usize;
+        let length = 8usize
+            .checked_add(
+                usize::try_from(header.ck_size)
+                    .map_err(|_| Error::Audio("wavpack: block length overflows".into()))?,
+            )
+            .ok_or_else(|| Error::Audio("wavpack: block length overflows".into()))?;
+        let end = offset
+            .checked_add(length)
+            .ok_or_else(|| Error::Audio("wavpack: block length overflows".into()))?;
 
-        if offset + length > map.len() {
+        if end > map.len() {
             return Err(Error::Audio("wavpack: truncated block".into()));
         }
 
-        offset += length;
+        offset = end;
     }
 
     if offset == 0 {
@@ -424,6 +433,20 @@ mod tests {
         assert_eq!(second.unwrap().duration_ms(), first_frames);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_oversized_block_length_is_rejected() {
+        let mut header = [0u8; HEADER_LEN];
+        header[0..4].copy_from_slice(&MAGIC);
+        header[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        header[8..10].copy_from_slice(&0x0410u16.to_le_bytes());
+
+        let error = audio_region_end(&header).unwrap_err().to_string();
+        assert!(
+            error.contains("truncated block") || error.contains("overflows"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

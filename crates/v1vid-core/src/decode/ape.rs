@@ -21,6 +21,7 @@ use oxideav_ape::decoder::ApeDecoder;
 use oxideav_ape::file_header::FileInfo;
 
 use crate::decode::mmap::MappedFile;
+use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
 
 pub struct ApeReader {
@@ -81,8 +82,7 @@ impl ApeReader {
     }
 
     pub fn seek(&mut self, position_ms: u64) -> Result<()> {
-        let target = (position_ms as u128 * self.info.sample_rate as u128 / 1000) as u64;
-        let target = target.min(self.total_samples());
+        let target = ms_to_frames(position_ms, self.info.sample_rate).min(self.total_samples());
 
         if target >= self.total_samples() {
             self.frame_position = self.info.total_frames;

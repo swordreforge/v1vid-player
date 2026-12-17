@@ -23,7 +23,7 @@ use pipewire::spa::utils::Id as SpaId;
 use serde_json::Value as JsonValue;
 use spa::pod::Pod;
 
-use crate::decode::dsd::{DsdLayout, DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{DsdLayout, DsdRawSource, open_raw_with_layout};
 use crate::decode::dsd_convert;
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
@@ -337,8 +337,8 @@ pub(super) fn play_native_dsd(
     shared.clear_clock_force();
 
     let path = Path::new(track.media());
-    let header = match read_layout(path) {
-        Ok(header) => header,
+    let (raw_source, header) = match open_raw_with_layout(path) {
+        Ok(value) => value,
         Err(error) => {
             if mode == DsdMode::Native {
                 return Err(error);
@@ -374,7 +374,7 @@ pub(super) fn play_native_dsd(
         return Ok(None);
     }
 
-    let (reader, layout) = match open_native_source(path, &header, convert) {
+    let (reader, layout) = match open_native_source(raw_source, header, convert) {
         Ok(source) => source,
         Err(error) => {
             if mode == DsdMode::Native {
@@ -922,18 +922,16 @@ fn apply_command(state: &mut NativeDsdState, command: PlayerCommand) -> bool {
 /// so both the reported layout and the bytes change; `native_setup` must see the
 /// target rate, not the file's.
 fn open_native_source(
-    path: &Path,
-    file: &DsdLayout,
+    source: Box<dyn DsdRawSource>,
+    file: DsdLayout,
     convert: bool,
 ) -> Result<(Box<dyn DsdRawSource>, DsdLayout)> {
-    if convert
-        && let Some((reader, layout)) =
-            dsd_convert::open_converted(path, dsd_convert::TARGET_MULTIPLE)?
-    {
-        return Ok((reader, layout));
+    if convert {
+        return dsd_convert::convert_source(source, file, dsd_convert::TARGET_MULTIPLE)?
+            .ok_or_else(|| Error::Audio("DSD conversion was not applied".into()));
     }
 
-    Ok((open_raw(path)?, *file))
+    Ok((source, file))
 }
 
 fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
@@ -1397,6 +1395,7 @@ fn channel_id(name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode::dsd::open_raw;
     use crate::model::{LoopMode, PlaybackStatus};
     use crossbeam_channel::{Receiver, Sender, unbounded};
 

@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::platform::format::{DopPacker, dop_rate};
 
-use crate::decode::dsd::{DsdRawSource, open_raw, read_layout};
+use crate::decode::dsd::{DsdRawSource, open_raw_with_layout};
 
 pub(crate) struct DopReader {
     source: Box<dyn DsdRawSource>,
@@ -21,7 +21,7 @@ pub(crate) struct DopReader {
 
 impl DopReader {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let layout = read_layout(path)?;
+        let (source, layout) = open_raw_with_layout(path)?;
         let pcm_rate = dop_rate(layout.sample_rate).ok_or_else(|| {
             Error::Audio(format!(
                 "DoP: DSD{} is not supported ({} Hz)",
@@ -31,7 +31,7 @@ impl DopReader {
         })?;
 
         Ok(Self {
-            source: open_raw(path)?,
+            source,
             channels: layout.channels.max(1),
             pcm_rate,
             packer: DopPacker::new(),
