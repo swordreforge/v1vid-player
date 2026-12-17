@@ -52,7 +52,11 @@ impl App {
     /// track change.
     pub(crate) fn apply_spectrum(&mut self, result: Result<SpectrumResponse, String>) {
         self.eq_editor.spectrum_requested_for = None;
-        let current = self.player.track.as_ref().map(spectrum::track_key);
+        let current = self
+            .player
+            .track
+            .as_ref()
+            .map(|track| spectrum::track_key(track));
 
         match result {
             Ok(response) => {

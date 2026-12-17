@@ -30,7 +30,7 @@ use crate::decode::SAMPLE_RATE;
 use hotplug::OutputWatch;
 use output::{AudioControl, run_audio};
 use playback::run_decoder;
-use state::Shared;
+use state::{PendingTrack, Shared};
 
 /// Fastest rate the ring is sized for; `follow`/`bitperfect` fall back to
 /// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
@@ -45,8 +45,13 @@ const DEFAULT_VOLUME: f32 = 0.7;
 
 #[derive(Debug)]
 pub enum PlayerCommand {
-    Load { track: Box<Track> },
-    PlayQueue { tracks: Vec<Track>, index: usize },
+    Load {
+        track: Arc<Track>,
+    },
+    PlayQueue {
+        tracks: Vec<Arc<Track>>,
+        index: usize,
+    },
     JumpTo(usize),
     Play,
     Pause,
@@ -63,9 +68,9 @@ pub enum PlayerCommand {
 pub struct Player {
     tx: Sender<PlayerCommand>,
     state: Arc<Mutex<PlayerState>>,
-    queue_tracks: Arc<Mutex<Vec<Track>>>,
+    queue_tracks: Arc<Mutex<Arc<[Arc<Track>]>>>,
     position_frames: Arc<AtomicU64>,
-    pending_track: Arc<Mutex<Option<(Track, u64)>>>,
+    pending_track: PendingTrack,
     pending_start_frames: Arc<AtomicU64>,
     current_start_frames: Arc<AtomicU64>,
     finish_at_frames: Arc<AtomicU64>,
@@ -137,9 +142,9 @@ impl Player {
             dsd_max: crate::model::DSD_MAX_DEFAULT,
             ..Default::default()
         }));
-        let queue_tracks = Arc::new(Mutex::new(Vec::new()));
+        let queue_tracks: Arc<Mutex<Arc<[Arc<Track>]>>> = Arc::new(Mutex::new(Arc::from([])));
         let position_frames = Arc::new(AtomicU64::new(0));
-        let pending_track = Arc::new(Mutex::new(None));
+        let pending_track: PendingTrack = Arc::new(Mutex::new(None));
         let pending_start_frames = Arc::new(AtomicU64::new(0));
         let current_start_frames = Arc::new(AtomicU64::new(0));
         let finish_at_frames = Arc::new(AtomicU64::new(0));
@@ -531,6 +536,7 @@ impl Player {
     }
 
     pub fn load(&self, track: Track) -> Result<()> {
+        let track = Arc::new(track);
         if let Ok(mut state) = self.state.lock() {
             state.status = PlaybackStatus::Playing;
             state.track = Some(track.clone());
@@ -540,9 +546,7 @@ impl Player {
             state.queue_index = 0;
         }
 
-        self.send(PlayerCommand::Load {
-            track: Box::new(track),
-        })
+        self.send(PlayerCommand::Load { track })
     }
 
     pub fn play_queue(&self, tracks: Vec<Track>, index: usize) -> Result<()> {
@@ -551,6 +555,7 @@ impl Player {
         }
 
         let index = index.min(tracks.len() - 1);
+        let tracks: Vec<Arc<Track>> = tracks.into_iter().map(Arc::new).collect();
 
         if let Some(track) = tracks.get(index)
             && let Ok(mut state) = self.state.lock()
@@ -570,7 +575,7 @@ impl Player {
     pub fn queue(&self) -> Vec<Track> {
         self.queue_tracks
             .lock()
-            .map(|tracks| tracks.clone())
+            .map(|tracks| tracks.iter().map(|track| (**track).clone()).collect())
             .unwrap_or_default()
     }
 

@@ -1,6 +1,7 @@
 //! Decoder loop, gapless playback, crossfade mixing and seek handling.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -25,18 +26,23 @@ use crate::player::queue::QueueState;
 use crate::player::state::Shared;
 
 pub(super) enum Flow {
-    Done { tail: Vec<f32> },
+    Done {
+        tail: Vec<f32>,
+    },
     NextTrack,
     PreviousTrack,
     JumpTo(usize),
-    Load(Box<Track>),
-    PlayQueue { tracks: Vec<Track>, index: usize },
+    Load(Arc<Track>),
+    PlayQueue {
+        tracks: Vec<Arc<Track>>,
+        index: usize,
+    },
     Stop,
     Shutdown,
 }
 
 struct Pending {
-    track: Track,
+    track: Arc<Track>,
     tail: Vec<f32>,
     auto: bool,
 }
@@ -68,7 +74,7 @@ impl Step {
     }
 }
 
-fn pending(track: Track) -> Pending {
+fn pending(track: Arc<Track>) -> Pending {
     Pending {
         track,
         tail: Vec::new(),
@@ -150,8 +156,8 @@ fn after_flow(
             .jump(index)
             .map_or(Step::Idle, |track| Step::track(pending(track))),
         Flow::Load(track) => {
-            queue.set_single((*track).clone());
-            Step::track(pending(*track))
+            queue.set_single(track.clone());
+            Step::track(pending(track))
         }
         Flow::PlayQueue { tracks, index } => {
             queue.set(tracks, index);
@@ -225,8 +231,8 @@ fn previous_or_stop(queue: &mut QueueState, shared: &Shared) -> Step {
 fn idle_command(command: PlayerCommand, queue: &mut QueueState, shared: &Shared) -> Step {
     match command {
         PlayerCommand::Load { track } => {
-            queue.set_single((*track).clone());
-            Step::track(pending(*track))
+            queue.set_single(track.clone());
+            Step::track(pending(track))
         }
         PlayerCommand::PlayQueue { tracks, index } => {
             queue.set(tracks, index);
@@ -274,7 +280,7 @@ fn idle_command(command: PlayerCommand, queue: &mut QueueState, shared: &Shared)
 }
 
 struct PlaybackContext<'a> {
-    track: &'a Track,
+    track: &'a Arc<Track>,
     fade_start_frame: usize,
     hold_enabled: bool,
     decoded_frames: usize,
@@ -465,7 +471,7 @@ fn open_reader(track: &Track, shared: &Shared) -> Result<Opened> {
 /// The per-track state the decoder loop carries between chunks. `rate` is the
 /// output rate, not the source rate, because the fade position is in frames.
 fn start_context<'a>(
-    track: &'a Track,
+    track: &'a Arc<Track>,
     rate: u32,
     auto: bool,
     incoming_tail: &[f32],
@@ -647,7 +653,7 @@ fn decode_loop(
 }
 
 fn play_file(
-    track: &Track,
+    track: &Arc<Track>,
     producer: &mut Producer<f32>,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
@@ -918,11 +924,11 @@ mod tests {
         frames as usize
     }
 
-    fn track_at(dir: &Path, seconds: f32) -> (Track, usize) {
+    fn track_at(dir: &Path, seconds: f32) -> (Arc<Track>, usize) {
         let path = dir.join("tone.wav");
         let frames = write_tone(&path, seconds);
         (
-            scan::read_track(&path, Default::default()).expect("read the generated wav"),
+            Arc::new(scan::read_track(&path, Default::default()).expect("read the generated wav")),
             frames,
         )
     }
@@ -998,9 +1004,7 @@ mod tests {
         let (track, frames) = track_at(&dir, 0.1);
         let decoder = Decoder::start();
 
-        decoder.send(PlayerCommand::Load {
-            track: Box::new(track),
-        });
+        decoder.send(PlayerCommand::Load { track });
 
         // `finish_after_buffer` defers the stop to the audio thread, so the
         // watermark is the signal that the track ended with audio still queued.
@@ -1047,16 +1051,14 @@ mod tests {
         let decoder = Decoder::start();
 
         decoder.send(PlayerCommand::Load {
-            track: Box::new(Track {
+            track: Arc::new(Track {
                 path: "/nonexistent/v1vid-decode-test.wav".into(),
                 ..Track::default()
             }),
         });
         // The error must end the queue, not the decode thread: the next Load
         // has to be picked up and played.
-        decoder.send(PlayerCommand::Load {
-            track: Box::new(good),
-        });
+        decoder.send(PlayerCommand::Load { track: good });
 
         decoder.wait_for("the second track in the ring", |decoder| {
             decoder.buffered() == frames * 2
@@ -1227,7 +1229,9 @@ mod tests {
     fn replaygain_scales_blocks_in_place() {
         let dir = scratch("replaygain");
         let (mut track, frames) = track_at(&dir, 0.1);
-        track.replaygain_track_gain = Some(-6.020_6);
+        Arc::get_mut(&mut track)
+            .expect("unique track")
+            .replaygain_track_gain = Some(-6.020_6);
 
         let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
         let shared = Shared::for_test();

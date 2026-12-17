@@ -9,6 +9,8 @@
 //! itself is the last collapsible, which is where the attributions that are not
 //! a license grant (DST, Opus, the CA data agreement) are reachable.
 
+use std::sync::OnceLock;
+
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
@@ -29,18 +31,70 @@ const NOTICES_FILE: &str = include_str!("../../../../../THIRD_PARTY_NOTICES.md")
 /// ASCII SPDX expressions.
 const ALL_NOTICES: &str = "（完整声明）";
 
+/// SPDX token characters: the separators are `AND`/`OR`/`WITH`, `/` and
+/// whitespace, none of which are part of an identifier.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '.'
+}
+
+/// Whether `declaration` names the license `id` as a whole token.
+///
+/// Matches the old split-and-contains check without allocating a `Vec<&str>`
+/// for every license group on every frame.
+fn declaration_names(declaration: &str, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+
+    declaration.match_indices(id).any(|(start, found)| {
+        let before = declaration[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !token_char(c));
+        let after = declaration[start + found.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !token_char(c));
+        before && after
+    })
+}
+
 /// The texts whose identifier a declaration names, so "MIT OR Apache-2.0 OR
 /// Zlib" shows three and the old "MIT/Apache-2.0" spelling shows two.
-fn texts_for(declaration: &str) -> Vec<&'static license_texts::Notice> {
-    let identifiers: Vec<&str> = declaration
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
-        .filter(|token| !token.is_empty())
-        .collect();
+fn texts_for(declaration: &str) -> impl Iterator<Item = &'static license_texts::Notice> + '_ {
+    license_texts::NOTICES.iter().filter(move |notice| {
+        notice
+            .ids
+            .iter()
+            .any(|id| declaration_names(declaration, id))
+    })
+}
 
-    license_texts::NOTICES
-        .iter()
-        .filter(|notice| notice.ids.iter().any(|id| identifiers.contains(id)))
-        .collect()
+/// One SPDX declaration plus the crates compiled under it, in table order.
+pub(crate) type AboutGroup = (&'static str, Vec<&'static dependencies::Crate>);
+
+/// Filtered and grouped dependency rows for the current query, computed when
+/// the query changes instead of once per frame.
+pub(crate) fn groups_for_query(query: &str) -> Vec<AboutGroup> {
+    groups(filtered(query.trim()))
+}
+
+fn dependency_summary() -> (usize, usize) {
+    static SUMMARY: OnceLock<(usize, usize)> = OnceLock::new();
+    *SUMMARY.get_or_init(|| {
+        let total = dependencies::CRATES.len();
+        let kinds = dependencies::CRATES
+            .iter()
+            .map(|entry| entry.license)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        (total, kinds)
+    })
+}
+
+fn notices_lines() -> usize {
+    static LINES: OnceLock<usize> = OnceLock::new();
+    *LINES.get_or_init(|| NOTICES_FILE.lines().count())
 }
 
 /// Case-insensitive `contains` without allocating for every crate in the table.
@@ -147,12 +201,7 @@ impl App {
 
         rows.push(scope("第三方依赖", accent, self.px(typography::TITLE)));
 
-        let total = dependencies::CRATES.len();
-        let kinds = dependencies::CRATES
-            .iter()
-            .map(|entry| entry.license)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
+        let (total, kinds) = dependency_summary();
         rows.push(note(
             format!(
                 "构建过程中编译了 {total} 个第三方 crate（含过程宏与构建脚本），\
@@ -169,8 +218,7 @@ impl App {
                 .into(),
         );
 
-        let shown = filtered(self.about_query.trim());
-        if shown.is_empty() {
+        if self.about_groups.is_empty() {
             rows.push(note(
                 format!("没有匹配「{}」的 crate", self.about_query.trim()),
                 self.px(typography::CAPTION),
@@ -178,9 +226,10 @@ impl App {
             ));
         }
 
-        for (license, crates) in groups(shown) {
-            let texts = texts_for(license);
+        for (license, crates) in &self.about_groups {
+            let license = *license;
             let open = self.about_expanded.iter().any(|key| key == license);
+            let mut texts = texts_for(license).peekable();
 
             let mut heading = row![
                 text(license)
@@ -197,7 +246,7 @@ impl App {
             .align_y(Alignment::Center)
             .padding([8, 0]);
 
-            if !texts.is_empty() {
+            if texts.peek().is_some() {
                 heading = heading.push(toggle(
                     open,
                     Message::AboutToggle(license.to_string()),
@@ -249,7 +298,7 @@ impl App {
         rows.push(
             row![
                 container(note(
-                    format!("{} 行", NOTICES_FILE.lines().count()),
+                    format!("{} 行", notices_lines()),
                     self.px(typography::CAPTION),
                     muted,
                 ))
@@ -348,7 +397,6 @@ mod tests {
     #[test]
     fn a_dual_license_finds_every_text_it_names() {
         let titles: Vec<&str> = texts_for("MIT OR Apache-2.0")
-            .into_iter()
             .map(|notice| notice.title)
             .collect();
 
@@ -356,13 +404,12 @@ mod tests {
         assert!(titles.contains(&"Apache-2.0"), "{titles:?}");
 
         // The pre-SPDX spelling of the same grant, which some crates still use.
-        assert_eq!(texts_for("MIT/Apache-2.0").len(), titles.len());
+        assert_eq!(texts_for("MIT/Apache-2.0").count(), titles.len());
     }
 
     #[test]
     fn an_exception_clause_still_finds_its_base_text() {
         let titles: Vec<&str> = texts_for("Apache-2.0 WITH LLVM-exception")
-            .into_iter()
             .map(|notice| notice.title)
             .collect();
 
@@ -371,9 +418,21 @@ mod tests {
 
     #[test]
     fn a_fdk_crate_finds_the_fraunhofer_text() {
-        let found = texts_for("LicenseRef-FDK-AAC");
+        let found: Vec<_> = texts_for("LicenseRef-FDK-AAC").collect();
         assert_eq!(found.len(), 1);
         assert!(found[0].body.contains("Fraunhofer"));
+    }
+
+    #[test]
+    fn license_token_matching_respects_identifier_boundaries() {
+        assert!(declaration_names("MIT OR Apache-2.0", "MIT"));
+        assert!(declaration_names("MIT/Apache-2.0", "MIT"));
+        assert!(declaration_names(
+            "Apache-2.0 WITH LLVM-exception",
+            "Apache-2.0"
+        ));
+        assert!(!declaration_names("MIT-0 OR Apache-2.0", "MIT"));
+        assert!(!declaration_names("LicenseRef-FDK-AAC", "FDK"));
     }
 
     #[test]

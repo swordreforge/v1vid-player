@@ -114,6 +114,8 @@ pub fn load_state(path: &Path) -> DesiredState {
 }
 
 pub fn save_state(path: &Path, state: &DesiredState) -> Result<()> {
+    use std::io::Write;
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -121,12 +123,21 @@ pub fn save_state(path: &Path, state: &DesiredState) -> Result<()> {
     // during startup, and a fixed temp name would let the two writes clobber
     // each other before the rename.
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    let result = std::fs::write(&tmp, serde_json::to_vec_pretty(state)?)
-        .and_then(|()| std::fs::rename(&tmp, path));
+    // Stream the state directly into the temp file instead of materialising a
+    // full pretty-printed Vec<u8> first.
+    let result = (|| -> Result<()> {
+        let file = std::fs::File::create(&tmp)?;
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, state)?;
+        writer.flush()?;
+        drop(writer);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map_err(Into::into)
+    result
 }
 
 /// Toggles the main window the way both trays' "main window" entry does.

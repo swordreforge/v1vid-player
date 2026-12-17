@@ -79,7 +79,7 @@ impl App {
                     let is_playing = playing.as_deref() == Some(group.key.as_str());
                     let art = self
                         .wall_thumbs
-                        .get(&group.key)
+                        .get(group.key.as_str())
                         .and_then(|art| art.as_ref());
                     let dimmed = focus.as_deref().is_none_or(|focused| focused != group.key);
                     let treatment = dimmed.then_some(self.wall_effect);

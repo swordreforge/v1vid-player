@@ -93,7 +93,7 @@ impl iced_test::program::Program for WallProgram {
         ));
         for group in &app.wall_groups {
             app.wall_thumbs.insert(
-                group.key.clone(),
+                std::sync::Arc::from(group.key.as_str()),
                 Some(WallArt {
                     thumb: cover.clone(),
                     tone: None,

@@ -119,7 +119,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         #[cfg(target_os = "linux")]
         Message::ShellAction(_) => {}
         Message::FontQueryChanged(query) => state.font_query = query,
-        Message::AboutQuery(query) => state.about_query = query,
+        Message::AboutQuery(query) => {
+            state.about_groups = crate::app::view::about::groups_for_query(&query);
+            state.about_query = query;
+        }
         Message::AboutToggle(key) => {
             // One entry per open group: the page reads this as "is this
             // declaration expanded", and every group starts collapsed.

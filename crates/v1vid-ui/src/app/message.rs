@@ -1,6 +1,7 @@
 //! Main-window messages.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
@@ -349,8 +350,9 @@ pub enum Message {
     ConfirmDrawerNewList,
     CancelDrawerNewList,
     ClearSearch,
-    /// A wall tile arrived: thumbnail path, optional duotone path, accent.
-    ThumbReady(String, Option<(PathBuf, Option<PathBuf>, iced::Color)>),
+    /// A wall tile arrived: album key, thumbnail path, optional duotone path,
+    /// accent.
+    ThumbReady(Arc<str>, Option<(PathBuf, Option<PathBuf>, iced::Color)>),
     ArtReady(ArtResult),
     FontsReady(Vec<FontEntry>),
     LibraryLoaded(Result<Vec<Track>, String>),

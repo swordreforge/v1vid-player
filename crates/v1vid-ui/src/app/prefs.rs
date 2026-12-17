@@ -66,6 +66,16 @@ fn prefs_path() -> std::path::PathBuf {
     v1vid_core::paths::ui_path()
 }
 
+/// Cheap metadata fingerprint of `ui.json`, for long-running processes that
+/// poll a preference without re-reading and parsing the whole file each tick.
+pub(crate) type PrefsStamp = (std::time::SystemTime, u64);
+
+pub(crate) fn ui_stamp() -> Option<PrefsStamp> {
+    let metadata = std::fs::metadata(prefs_path()).ok()?;
+    let modified = metadata.modified().ok()?;
+    Some((modified, metadata.len()))
+}
+
 pub(super) fn read_prefs() -> Value {
     std::fs::read_to_string(prefs_path())
         .ok()
@@ -77,10 +87,21 @@ pub(super) fn read_prefs() -> Value {
 /// process or a full disk leaves the previous `ui.json` rather than a partial
 /// JSON document that the next launch would discard.
 pub(super) fn write_prefs(prefs: &Value) {
+    use std::io::Write;
+
     let path = prefs_path();
     let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    let result = std::fs::write(&temporary, prefs.to_string())
-        .and_then(|()| std::fs::rename(&temporary, &path));
+    // Stream the document into the temp file rather than building the whole
+    // JSON string in memory first.
+    let result = (|| -> std::io::Result<()> {
+        let file = std::fs::File::create(&temporary)?;
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, prefs).map_err(std::io::Error::other)?;
+        writer.flush()?;
+        drop(writer);
+        std::fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temporary);
         eprintln!("v1vid: ui.json: {error}");
@@ -533,6 +554,15 @@ pub(crate) fn save_window_mode(mode: WindowMode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ui_stamp_tracks_file_changes() {
+        test_prefs::with_temp("ui-stamp", || {
+            assert!(ui_stamp().is_none());
+            save_bar_blur(7);
+            assert!(ui_stamp().is_some());
+        });
+    }
 
     #[test]
     fn the_bar_blur_round_trips_and_is_capped() {

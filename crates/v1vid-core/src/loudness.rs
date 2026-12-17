@@ -125,30 +125,40 @@ impl EbuR128 {
 
 pub fn integrated_from_blocks(blocks: &[f64], peak: f32) -> Option<Loudness> {
     let absolute_gate = energy_for_lufs(ABSOLUTE_GATE_LUFS);
-    let absolute: Vec<f64> = blocks
-        .iter()
-        .copied()
-        .filter(|energy| *energy > absolute_gate)
-        .collect();
+    // Two passes over the block energies: the old code collected two
+    // intermediate `Vec<f64>` (tens of thousands of blocks on a long track)
+    // only to sum and count them.
+    let mut absolute_sum = 0.0;
+    let mut absolute_count = 0usize;
+    for &energy in blocks {
+        if energy > absolute_gate {
+            absolute_sum += energy;
+            absolute_count += 1;
+        }
+    }
 
-    if absolute.is_empty() {
+    if absolute_count == 0 {
         return None;
     }
 
-    let ungated_energy = absolute.iter().sum::<f64>() / absolute.len() as f64;
+    let ungated_energy = absolute_sum / absolute_count as f64;
     let ungated_lufs = lufs_for_energy(ungated_energy);
     let relative_gate = energy_for_lufs(ungated_lufs + RELATIVE_GATE_LU);
 
-    let gated: Vec<f64> = absolute
-        .into_iter()
-        .filter(|energy| *energy > relative_gate)
-        .collect();
+    let mut gated_sum = 0.0;
+    let mut gated_count = 0usize;
+    for &energy in blocks {
+        if energy > absolute_gate && energy > relative_gate {
+            gated_sum += energy;
+            gated_count += 1;
+        }
+    }
 
-    if gated.is_empty() {
+    if gated_count == 0 {
         return None;
     }
 
-    let integrated_energy = gated.iter().sum::<f64>() / gated.len() as f64;
+    let integrated_energy = gated_sum / gated_count as f64;
     Some(Loudness {
         lufs: lufs_for_energy(integrated_energy) as f32,
         peak,
@@ -226,6 +236,30 @@ mod tests {
         assert!(loudness.lufs.is_finite());
         assert!((-30.0..=-10.0).contains(&loudness.lufs));
         assert!(loudness.peak >= amplitude);
+    }
+
+    #[test]
+    fn integrated_loudness_matches_the_two_gate_reference() {
+        // Reference implementation of the two-stage EBU R128 gating used by
+        // `integrated_from_blocks`, kept explicit in the test.
+        let blocks = [1e-9, 1e-4, 3e-4, 2e-4, 4.5e-4, 1e-8];
+        let absolute_gate = energy_for_lufs(ABSOLUTE_GATE_LUFS);
+        let absolute: Vec<f64> = blocks
+            .into_iter()
+            .filter(|energy| *energy > absolute_gate)
+            .collect();
+        let ungated = absolute.iter().sum::<f64>() / absolute.len() as f64;
+        let relative_gate = energy_for_lufs(lufs_for_energy(ungated) + RELATIVE_GATE_LU);
+        let gated: Vec<f64> = absolute
+            .into_iter()
+            .filter(|energy| *energy > relative_gate)
+            .collect();
+        let expected = lufs_for_energy(gated.iter().sum::<f64>() / gated.len() as f64) as f32;
+
+        let actual = integrated_from_blocks(&blocks, 0.5).expect("integrated loudness");
+        assert!((actual.lufs - expected).abs() < 1e-6);
+        assert_eq!(actual.peak, 0.5);
+        assert!(integrated_from_blocks(&[0.0, 1e-12], 0.5).is_none());
     }
 
     #[test]

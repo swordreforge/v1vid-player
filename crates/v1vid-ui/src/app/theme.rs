@@ -361,10 +361,10 @@ mod tests {
 
     fn playing(cover: &str) -> App {
         let mut app = App::default();
-        app.player.track = Some(Track {
+        app.player.track = Some(std::sync::Arc::new(Track {
             cover_path: Some(cover.to_string()),
             ..Track::default()
-        });
+        }));
         app
     }
 
@@ -378,10 +378,10 @@ mod tests {
             Some(std::path::PathBuf::from("/last/cover.jpg"))
         );
 
-        app.player.track = Some(Track {
+        app.player.track = Some(std::sync::Arc::new(Track {
             cover_path: Some("/current/cover.jpg".into()),
             ..Track::default()
-        });
+        }));
         assert_eq!(
             app.stage_cover(),
             Some(std::path::PathBuf::from("/current/cover.jpg"))

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -365,8 +367,10 @@ pub enum NoticeLevel {
 pub struct PlayerState {
     #[serde(default)]
     pub status: PlaybackStatus,
+    /// Shared with the decoder's queue and pending state so polling the
+    /// player state clones a reference instead of every track field.
     #[serde(default)]
-    pub track: Option<Track>,
+    pub track: Option<Arc<Track>>,
     #[serde(default)]
     pub position_ms: u64,
     #[serde(default)]

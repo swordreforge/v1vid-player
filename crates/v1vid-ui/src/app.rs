@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use iced::widget::canvas;
@@ -40,9 +41,10 @@ pub(crate) use eq::EqEditor;
 pub(crate) use format::{TransportLabels, format_ms, format_ms_into};
 pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, WatermarkMessage};
 pub(crate) use prefs::{
-    MAX_BAR_BLUR, MAX_SAFE_INSET, load_font_family, load_text_scale, save_bar_blur, save_bar_hint,
-    save_default_view, save_font_family, save_frost, save_natural_scroll, save_quality_preference,
-    save_safe_inset, save_text_scale, save_view, save_window_mode,
+    MAX_BAR_BLUR, MAX_SAFE_INSET, PrefsStamp, load_font_family, load_text_scale, save_bar_blur,
+    save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,
+    save_quality_preference, save_safe_inset, save_text_scale, save_view, save_window_mode,
+    ui_stamp,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub use types::{BackgroundDraft, StageNumberDraft};
@@ -406,6 +408,7 @@ impl Default for App {
             font_family,
             font_query: String::new(),
             about_query: String::new(),
+            about_groups: crate::app::view::about::groups_for_query(""),
             about_expanded: Vec::new(),
             font_families: Vec::new(),
             fonts_requested: false,
@@ -637,6 +640,9 @@ pub struct App {
     font_query: String,
     /// Filter over the third-party table on the 「关于」 page.
     about_query: String,
+    /// Cached filtered/grouped table for `about_query`, recomputed only when
+    /// the query changes rather than on every redraw.
+    about_groups: Vec<crate::app::view::about::AboutGroup>,
     /// License groups whose text is expanded, keyed by the SPDX declaration.
     /// Collapsed by default: some of them are 373 lines.
     about_expanded: Vec<String>,
@@ -688,8 +694,8 @@ pub struct App {
     music_roots: Vec<String>,
     /// Path being typed into the "add root" field.
     root_draft: String,
-    wall_thumbs: HashMap<String, Option<WallArt>>,
-    wall_requested: HashSet<String>,
+    wall_thumbs: HashMap<Arc<str>, Option<WallArt>>,
+    wall_requested: HashSet<Arc<str>>,
     wall_tracks_seen: usize,
     /// Which field the cover wall groups by; persisted in `ui.json`.
     wall_facet: WallFacet,

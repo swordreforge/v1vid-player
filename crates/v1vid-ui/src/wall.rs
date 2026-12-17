@@ -232,9 +232,9 @@ fn gradient(dark: [u8; 3], light: [u8; 3]) -> [[u8; 3]; 256] {
 /// art, but one of them may fail to decode); the first that decodes wins and
 /// the result is reported under the album key.
 pub fn spawn(
-    albums: Vec<(String, Vec<String>)>,
+    albums: Vec<(std::sync::Arc<str>, std::sync::Arc<[String]>)>,
     with_tone: bool,
-) -> mpsc::UnboundedReceiver<(String, Option<WallThumb>)> {
+) -> mpsc::UnboundedReceiver<(std::sync::Arc<str>, Option<WallThumb>)> {
     let (sender, receiver) = mpsc::unbounded();
     let workers = THUMB_WORKERS.min(albums.len().max(1));
     let albums = std::sync::Arc::new(albums);

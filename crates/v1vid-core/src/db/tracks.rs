@@ -10,7 +10,32 @@ use crate::model::Track;
 
 use crate::db::{Db, row_to_track};
 
-const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak, media_path, cue_start_ms, cue_end_ms";
+/// Column list shared by the static SQL queries below. Kept in one macro so
+/// `concat!` can build every query at compile time instead of allocating a
+/// formatted SQL string on each lookup.
+macro_rules! track_cols {
+    () => {
+        "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, lufs, lufs_peak, album_lufs, album_lufs_peak, media_path, cue_start_ms, cue_end_ms"
+    };
+}
+
+const LIST_TRACKS_SQL: &str = concat!(
+    "SELECT ",
+    track_cols!(),
+    " FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+);
+const SEARCH_TRACKS_SQL: &str = concat!(
+    "SELECT ",
+    track_cols!(),
+    " FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR path LIKE ?1 OR media_path LIKE ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+);
+const GET_TRACK_SQL: &str = concat!("SELECT ", track_cols!(), " FROM tracks WHERE id = ?1");
+const TRACK_BY_PATH_SQL: &str = concat!("SELECT ", track_cols!(), " FROM tracks WHERE path = ?1");
+const SPANS_FOR_MEDIA_SQL: &str = concat!(
+    "SELECT ",
+    track_cols!(),
+    " FROM tracks WHERE media_path = ?1 ORDER BY track_no, id"
+);
 
 const UPSERT: &str = r#"
 INSERT INTO tracks (
@@ -105,10 +130,7 @@ impl Db {
 
     pub fn list_tracks(&self) -> Result<Vec<Track>> {
         let conn = self.lock()?;
-        let sql = format!(
-            "SELECT {TRACK_COLS} FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare(LIST_TRACKS_SQL)?;
         let rows = stmt.query_map([], row_to_track)?;
         let mut tracks = Vec::new();
         for row in rows {
@@ -120,10 +142,7 @@ impl Db {
     pub fn search(&self, query: &str) -> Result<Vec<Track>> {
         let pattern = format!("%{}%", query.trim());
         let conn = self.lock()?;
-        let sql = format!(
-            "SELECT {TRACK_COLS} FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR path LIKE ?1 OR media_path LIKE ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare(SEARCH_TRACKS_SQL)?;
         let rows = stmt.query_map([&pattern], row_to_track)?;
         let mut tracks = Vec::new();
         for row in rows {
@@ -134,8 +153,9 @@ impl Db {
 
     pub fn get_track(&self, id: i64) -> Result<Option<Track>> {
         let conn = self.lock()?;
-        let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE id = ?1");
-        let track = conn.query_row(&sql, [id], row_to_track).optional()?;
+        let track = conn
+            .query_row(GET_TRACK_SQL, [id], row_to_track)
+            .optional()?;
         Ok(track)
     }
 
@@ -152,8 +172,7 @@ impl Db {
             return Ok(found);
         }
         let conn = self.lock()?;
-        let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE path = ?1");
-        let mut statement = conn.prepare(&sql)?;
+        let mut statement = conn.prepare(TRACK_BY_PATH_SQL)?;
         for path in paths {
             if let Some(track) = statement
                 .query_row([path.as_str()], row_to_track)
@@ -222,9 +241,7 @@ impl Db {
     /// Every CUE span of `media`, in disc order.
     pub fn spans_for_media(&self, media: &str) -> Result<Vec<Track>> {
         let conn = self.lock()?;
-        let sql =
-            format!("SELECT {TRACK_COLS} FROM tracks WHERE media_path = ?1 ORDER BY track_no, id");
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare(SPANS_FOR_MEDIA_SQL)?;
         let rows = stmt.query_map([media], row_to_track)?;
         let mut tracks = Vec::new();
         for row in rows {
@@ -245,9 +262,7 @@ impl Db {
             return Ok(spans);
         }
         let conn = self.lock()?;
-        let sql =
-            format!("SELECT {TRACK_COLS} FROM tracks WHERE media_path = ?1 ORDER BY track_no, id");
-        let mut statement = conn.prepare(&sql)?;
+        let mut statement = conn.prepare(SPANS_FOR_MEDIA_SQL)?;
         let mut seen = HashSet::with_capacity(media_paths.len());
         for media in media_paths {
             if !seen.insert(media.as_str()) {
@@ -341,7 +356,8 @@ fn prefix_upper_bound(prefix: &str) -> Option<String> {
 
 /// Track lookup on a connection or transaction the caller already holds.
 pub(super) fn track_by_path_on(conn: &Connection, path: &str) -> Result<Option<Track>> {
-    let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE path = ?1");
-    let track = conn.query_row(&sql, [path], row_to_track).optional()?;
+    let track = conn
+        .query_row(TRACK_BY_PATH_SQL, [path], row_to_track)
+        .optional()?;
     Ok(track)
 }

@@ -28,16 +28,20 @@ const MAX_CACHED_DOCS: usize = 32;
 
 #[derive(Clone)]
 enum Slot {
-    Found(LyricDoc),
+    /// Shared so cache hits and lookups only bump a reference count instead
+    /// of cloning every line, word and translation string in the document.
+    Found(Arc<LyricDoc>),
     Pending,
     Missing(Instant),
 }
 
 #[derive(Default)]
 struct SlotCache {
-    entries: HashMap<String, Slot>,
+    /// Keys are shared with the queue message and FIFO order so one path
+    /// string allocation serves the entry, its lookup and the worker request.
+    entries: HashMap<Arc<str>, Slot>,
     /// FIFO order of the `Found` entries above, used to evict old documents.
-    found_order: VecDeque<String>,
+    found_order: VecDeque<Arc<str>>,
 }
 
 type Slots = Mutex<SlotCache>;
@@ -45,7 +49,7 @@ type Fetcher = Arc<dyn Fn(&str) -> Option<LyricDoc> + Send + Sync>;
 
 pub struct LyricsLookup {
     slots: Arc<Slots>,
-    queue: mpsc::Sender<String>,
+    queue: mpsc::Sender<Arc<str>>,
     missing_retry: Duration,
 }
 
@@ -61,7 +65,7 @@ impl LyricsLookup {
 
     fn with_fetcher(fetcher: Fetcher, missing_retry: Duration) -> Self {
         let slots: Arc<Slots> = Arc::new(Mutex::new(SlotCache::default()));
-        let (queue, receiver) = mpsc::channel::<String>();
+        let (queue, receiver) = mpsc::channel::<Arc<str>>();
 
         let worker_slots = slots.clone();
         // If the thread cannot start, the receiver is dropped with the closure,
@@ -71,10 +75,11 @@ impl LyricsLookup {
             .spawn(move || {
                 for path in receiver {
                     let slot = match fetcher(&path) {
-                        Some(doc) => Slot::Found(doc),
+                        Some(doc) => Slot::Found(Arc::new(doc)),
                         None => Slot::Missing(Instant::now()),
                     };
-                    put(&worker_slots, &path, slot);
+                    // The key and the queue message share the same allocation.
+                    put(&worker_slots, path, slot);
                 }
             });
 
@@ -87,7 +92,7 @@ impl LyricsLookup {
 
     /// Lyrics for `path`, or `None` while they are unknown or being fetched.
     /// Never waits on the network.
-    pub fn get(&self, path: &str) -> Option<LyricDoc> {
+    pub fn get(&self, path: &str) -> Option<Arc<LyricDoc>> {
         match slot(&self.slots, path) {
             Some(Slot::Found(doc)) => return Some(doc),
             Some(Slot::Pending) => return None,
@@ -98,7 +103,8 @@ impl LyricsLookup {
         if let Some(doc) =
             lyrics::load_for_track(Path::new(media_of(path))).or_else(|| read_online_cache(path))
         {
-            put(&self.slots, path, Slot::Found(doc.clone()));
+            let doc = Arc::new(doc);
+            put(&self.slots, Arc::from(path), Slot::Found(doc.clone()));
             return Some(doc);
         }
 
@@ -107,16 +113,18 @@ impl LyricsLookup {
     }
 
     fn enqueue(&self, path: &str) {
-        {
+        let key = {
             let mut cache = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(cache.entries.get(path), Some(Slot::Pending)) {
                 return;
             }
-            cache.entries.insert(path.to_string(), Slot::Pending);
-        }
+            let key: Arc<str> = Arc::from(path);
+            cache.entries.insert(key.clone(), Slot::Pending);
+            key
+        };
 
-        if self.queue.send(path.to_string()).is_err() {
-            put(&self.slots, path, Slot::Missing(Instant::now()));
+        if self.queue.send(key.clone()).is_err() {
+            put(&self.slots, key, Slot::Missing(Instant::now()));
         }
     }
 }
@@ -136,25 +144,27 @@ fn slot(slots: &Slots, path: &str) -> Option<Slot> {
         .cloned()
 }
 
-fn put(slots: &Slots, path: &str, slot: Slot) {
+fn put(slots: &Slots, path: Arc<str>, slot: Slot) {
     let mut cache = slots.lock().unwrap_or_else(PoisonError::into_inner);
     if !matches!(slot, Slot::Found(_)) {
-        cache.entries.insert(path.to_string(), slot);
+        cache.entries.insert(path, slot);
         return;
     }
 
-    let already_found = matches!(cache.entries.get(path), Some(Slot::Found(_)));
-    cache.entries.insert(path.to_string(), slot);
+    let already_found = matches!(cache.entries.get(path.as_ref()), Some(Slot::Found(_)));
+    cache.entries.insert(path.clone(), slot);
     if !already_found {
-        cache.found_order.push_back(path.to_string());
+        cache.found_order.push_back(path.clone());
     }
 
     while cache.found_order.len() > MAX_CACHED_DOCS {
         let Some(oldest) = cache.found_order.pop_front() else {
             break;
         };
-        if oldest != path && matches!(cache.entries.get(&oldest), Some(Slot::Found(_))) {
-            cache.entries.remove(&oldest);
+        if oldest.as_ref() != path.as_ref()
+            && matches!(cache.entries.get(oldest.as_ref()), Some(Slot::Found(_)))
+        {
+            cache.entries.remove(oldest.as_ref());
         }
     }
 }
@@ -363,8 +373,10 @@ mod tests {
         });
         let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
 
-        let found = lookup.get(audio.to_str().unwrap());
-        assert!(found.is_some_and(|doc| !doc.lines.is_empty()));
+        let first = lookup.get(audio.to_str().unwrap()).expect("local lyrics");
+        assert!(!first.lines.is_empty());
+        let found = lookup.get(audio.to_str().unwrap()).expect("cached lyrics");
+        assert!(Arc::ptr_eq(&first, &found));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         let _ = std::fs::remove_dir_all(&directory);
@@ -393,7 +405,7 @@ mod tests {
             .count();
         assert_eq!(found, MAX_CACHED_DOCS);
         assert_eq!(cache.found_order.len(), MAX_CACHED_DOCS);
-        assert!(!cache.entries.contains_key(&paths[0]));
-        assert!(cache.entries.contains_key(&paths[1]));
+        assert!(!cache.entries.contains_key(paths[0].as_str()));
+        assert!(cache.entries.contains_key(paths[1].as_str()));
     }
 }

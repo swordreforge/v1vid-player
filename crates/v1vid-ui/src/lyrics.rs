@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{column, container, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Subscription, Task, Theme};
@@ -11,7 +11,7 @@ use v1vid_core::api;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LyricsLayer, PlayerState};
 
-use crate::app::{load_font_family, load_text_scale};
+use crate::app::{PrefsStamp, load_font_family, load_text_scale, ui_stamp};
 use crate::typography::{self, TextScale};
 
 pub fn run() -> iced_exwlshell::Result {
@@ -44,6 +44,7 @@ pub fn run() -> iced_exwlshell::Result {
             background,
             text_scale: load_text_scale(),
             font_family,
+            font_stamp: ui_stamp(),
             ..Lyrics::default()
         }
     };
@@ -86,6 +87,10 @@ struct Lyrics {
     text_scale: TextScale,
     /// The family last applied, so a poll only reloads the font when it changed.
     font_family: Option<String>,
+    /// Metadata of `ui.json` at the last preference check, and when that check
+    /// ran. Polling at 5 Hz must not read and parse the whole file every tick.
+    font_stamp: Option<PrefsStamp>,
+    font_checked_at: Option<Instant>,
 }
 
 #[to_exwlshell_message]
@@ -105,32 +110,48 @@ fn update(state: &mut Lyrics, message: Message) -> Task<Message> {
 impl Lyrics {
     fn poll(&mut self) {
         // The settings page writes the choice to ui.json; this process is a
-        // separate window, so it picks the change up here.
-        let font_family = load_font_family();
-        if font_family != self.font_family {
-            typography::set_ui_font(font_family.as_deref());
-            self.font_family = font_family;
+        // separate window, so it picks the change up here. Check the file
+        // fingerprint at most once a second and only parse on an actual change.
+        let now = Instant::now();
+        if self
+            .font_checked_at
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+        {
+            self.font_checked_at = Some(now);
+            let stamp = ui_stamp();
+            if stamp != self.font_stamp {
+                self.font_stamp = stamp;
+                let font_family = load_font_family();
+                if font_family != self.font_family {
+                    typography::set_ui_font(font_family.as_deref());
+                    self.font_family = font_family;
+                }
+                let text_scale = load_text_scale();
+                if text_scale != self.text_scale {
+                    self.text_scale = text_scale;
+                }
+            }
         }
 
         let Ok(player) = api::player_state() else {
             return;
         };
-
         self.player = player;
 
-        let path = self.player.track.as_ref().map(|track| track.path.clone());
-
-        let track_changed = path != self.lyrics_for;
+        let track_path = self.player.track.as_ref().map(|track| track.path.as_str());
+        let track_changed = track_path != self.lyrics_for.as_deref();
         // Same as the main window: a track without lyrics is asked again each
         // poll, and the daemon answers from memory.
         let lyrics_missing = self.lyrics.is_none();
 
         if track_changed || lyrics_missing {
-            self.lyrics = match path.as_deref() {
+            self.lyrics = match track_path {
                 Some(path) => api::lyrics_get(path).ok().flatten(),
                 None => None,
             };
-            self.lyrics_for = path;
+            if track_changed {
+                self.lyrics_for = self.player.track.as_ref().map(|track| track.path.clone());
+            }
         }
     }
 }
@@ -139,29 +160,20 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
     let position = state.player.position_ms as i64;
 
     let active = state.lyrics.as_ref().and_then(|doc| doc.line_at(position));
-
-    let current = active
-        .map(|(_, line)| line.text.clone())
-        .unwrap_or_default();
+    let current = active.map(|(_, line)| line.text.as_str()).unwrap_or("");
+    if current.is_empty() {
+        return container(text("").font(typography::ui_font())).into();
+    }
 
     let translation = active
         .and_then(|(_, line)| line.translation.as_deref())
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string);
+        .filter(|text| !text.is_empty());
 
-    let next = state
-        .lyrics
-        .as_ref()
-        .and_then(|doc| {
-            let (index, _) = doc.line_at(position)?;
-            doc.lines.get(index + 1).map(|line| line.text.clone())
-        })
-        .unwrap_or_default();
-
-    if current.is_empty() {
-        return container(text("").font(typography::ui_font())).into();
-    }
+    let next = active
+        .and_then(|(index, _)| state.lyrics.as_ref()?.lines.get(index + 1))
+        .map(|line| line.text.as_str())
+        .unwrap_or("");
 
     let (current_size, next_size, panel_alpha) = if state.background {
         (

@@ -297,7 +297,7 @@ struct NativeDsdState {
     /// `None` once the stream is torn down, which also unblocks the producer.
     blocks: Option<Receiver<Chunk>>,
     seek: Sender<u64>,
-    track: Track,
+    track: Arc<Track>,
     channels: usize,
     frame_rate: u32,
     buffer: Vec<u8>,
@@ -318,7 +318,7 @@ struct NativeDsdState {
 }
 
 pub(super) fn play_native_dsd(
-    track: &Track,
+    track: &Arc<Track>,
     rx: &Receiver<PlayerCommand>,
     shared: &Shared,
 ) -> Result<Option<Flow>> {
@@ -450,7 +450,7 @@ pub(super) fn play_native_dsd(
     }
 
     let outcome = native_play(
-        track,
+        track.clone(),
         (blocks, seek, stop, producer),
         &layout,
         setup,
@@ -498,7 +498,7 @@ fn try_native<T, E: std::fmt::Display>(what: &str, result: std::result::Result<T
 }
 
 fn native_play(
-    track: &Track,
+    track: Arc<Track>,
     (blocks, seek, stop, producer): (
         Receiver<Chunk>,
         Sender<u64>,
@@ -554,7 +554,7 @@ fn native_play(
     let state = Arc::new(Mutex::new(NativeDsdState {
         blocks: Some(blocks.clone()),
         seek,
-        track: track.clone(),
+        track,
         channels: header.channels,
         frame_rate: header.sample_rate / 32,
         buffer: Vec::new(),
@@ -1454,10 +1454,10 @@ mod tests {
         NativeDsdState {
             blocks: Some(block_rx),
             seek: seek_tx,
-            track: Track {
+            track: Arc::new(Track {
                 path: path.display().to_string(),
                 ..Track::default()
-            },
+            }),
             channels: layout.channels,
             frame_rate: layout.sample_rate / 32,
             buffer: Vec::new(),

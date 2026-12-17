@@ -13,15 +13,18 @@ use crate::model::{
 use crate::decode::SAMPLE_RATE;
 use crate::player::MAX_RATE;
 
+/// Shared handle for the track promoted when its first frames reach output.
+pub(super) type PendingTrack = Arc<Mutex<Option<(Arc<Track>, u64)>>>;
+
 #[derive(Clone)]
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) struct Shared {
     pub(super) state: Arc<Mutex<PlayerState>>,
-    pub(super) queue_tracks: Arc<Mutex<Vec<Track>>>,
+    pub(super) queue_tracks: Arc<Mutex<Arc<[Arc<Track>]>>>,
     pub(super) paused: Arc<AtomicBool>,
     pub(super) volume: Arc<AtomicU32>,
     pub(super) position: Arc<AtomicU64>,
-    pub(super) pending_track: Arc<Mutex<Option<(Track, u64)>>>,
+    pub(super) pending_track: PendingTrack,
     pub(super) pending_start: Arc<AtomicU64>,
     pub(super) current_start: Arc<AtomicU64>,
     pub(super) finish_at: Arc<AtomicU64>,
@@ -75,16 +78,16 @@ pub(super) struct Shared {
 
 #[cfg_attr(windows, allow(dead_code))]
 impl Shared {
-    pub(super) fn begin(&self, track: &Track) {
+    pub(super) fn begin(&self, track: &Arc<Track>) {
         self.flush();
         self.begin_track_state(track);
     }
 
-    pub(super) fn begin_native(&self, track: &Track) {
+    pub(super) fn begin_native(&self, track: &Arc<Track>) {
         self.begin_track_state(track);
     }
 
-    fn begin_track_state(&self, track: &Track) {
+    fn begin_track_state(&self, track: &Arc<Track>) {
         self.position.store(0, Ordering::Relaxed);
         self.pending_start.store(0, Ordering::Relaxed);
         self.current_start.store(0, Ordering::Relaxed);
@@ -105,7 +108,7 @@ impl Shared {
         }
     }
 
-    pub(super) fn advance_to(&self, track: &Track, pending_frames: u64) {
+    pub(super) fn advance_to(&self, track: &Arc<Track>, pending_frames: u64) {
         let start = self
             .position
             .load(Ordering::Relaxed)
@@ -392,10 +395,9 @@ impl Shared {
         }
     }
 
-    pub(super) fn mirror_queue(&self, tracks: &[Track]) {
+    pub(super) fn mirror_queue(&self, tracks: &Arc<[Arc<Track>]>) {
         if let Ok(mut shared) = self.queue_tracks.lock() {
-            shared.clear();
-            shared.extend_from_slice(tracks);
+            *shared = tracks.clone();
         }
     }
 
@@ -491,7 +493,7 @@ impl Shared {
                 dsd_max: crate::model::DSD_MAX_DEFAULT,
                 ..PlayerState::default()
             })),
-            queue_tracks: Arc::new(Mutex::new(Vec::new())),
+            queue_tracks: Arc::new(Mutex::new(Arc::from([]))),
             paused: Arc::new(AtomicBool::new(false)),
             volume: Arc::new(AtomicU32::new(crate::player::DEFAULT_VOLUME.to_bits())),
             position: Arc::new(AtomicU64::new(0)),

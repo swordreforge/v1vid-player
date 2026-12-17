@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::Task;
@@ -181,14 +182,17 @@ impl App {
         }
         self.wall_tracks_seen = self.tracks.len();
 
-        let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+        let mut pending: Vec<(Arc<str>, Arc<[String]>)> = Vec::new();
         let with_tone = self.wall_effect == WallEffect::Duotone;
 
         for group in &self.wall_groups {
-            if self.wall_requested.contains(&group.key) {
+            if self.wall_requested.contains(group.key.as_str()) {
                 continue;
             }
-            self.wall_requested.insert(group.key.clone());
+            // One shared key allocation serves the requested set, the wall
+            // map and the worker message instead of cloning three strings.
+            let key: Arc<str> = Arc::from(group.key.as_str());
+            self.wall_requested.insert(key.clone());
 
             let mut covers: Vec<String> = Vec::new();
             for index in &group.indices {
@@ -200,13 +204,13 @@ impl App {
             }
 
             if covers.is_empty() {
-                self.wall_thumbs.insert(group.key.clone(), None);
+                self.wall_thumbs.insert(key, None);
             } else if let Some(cached) = wall::cached_thumb_for(&covers, with_tone) {
                 // Cached thumbnails are available immediately: put them in the
                 // wall before the first paint instead of making a cold start
                 // wait for a worker round trip.
                 self.wall_thumbs.insert(
-                    group.key.clone(),
+                    key,
                     Some(WallArt {
                         thumb: iced::widget::image::Handle::from_path(cached.thumb),
                         tone: cached.tone.map(iced::widget::image::Handle::from_path),
@@ -214,7 +218,7 @@ impl App {
                     }),
                 );
             } else {
-                pending.push((group.key.clone(), covers));
+                pending.push((key, covers.into()));
             }
         }
 

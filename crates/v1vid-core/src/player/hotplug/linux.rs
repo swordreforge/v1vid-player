@@ -273,7 +273,10 @@ fn run(
             return;
         }
 
-        let default = timer_default.borrow().clone();
+        // Borrow the default and sink table for the whole tick so the one-
+        // second timer only allocates when state actually changes.
+        let default = timer_default.borrow();
+        let default_str = default.as_deref();
         let sinks = timer_sinks.borrow();
         let Ok(mut watch) = timer_watch.lock() else {
             return;
@@ -291,11 +294,11 @@ fn run(
                 .values()
                 .any(|node| node.name == name && !sink::is_virtual_name(&node.name))
         };
-        let default_usable = default.as_deref().is_some_and(usable);
-        let default_changed = default != watch.seen_default;
+        let default_usable = default_str.is_some_and(usable);
+        let default_changed = default_str != watch.seen_default.as_deref();
         if default_changed {
-            tracing::debug!("default output: {default:?}");
-            watch.seen_default = default.clone();
+            tracing::debug!("default output: {default_str:?}");
+            watch.seen_default = default_str.map(str::to_string);
         }
         let native = timer_shared.native_active.load(Ordering::Relaxed);
         if default_changed {
@@ -305,28 +308,30 @@ fn run(
         }
 
         // Effective sink: the claimed preferred sink, otherwise the default.
-        let mut effective: Option<(String, Option<String>)> = None;
+        // These borrow from `sinks` / `default`; only a real state change
+        // clones a name into `watch`.
+        let mut effective: Option<&str> = None;
         let mut claimed = false;
-        let mut preferred_effective: Option<String> = None;
+        let mut preferred_effective: Option<&str> = None;
 
-        if let Some(preference) = watch.preferred.clone() {
-            let matched = sinks
-                .values()
-                .find(|node| {
-                    !sink::is_virtual_name(&node.name)
-                        && preference.matches(
-                            &node.name,
-                            node.card_name.as_deref(),
-                            node.description.as_deref(),
-                        )
-                })
-                .cloned();
+        // Take the preference out so `watch` can be mutated by the claim
+        // state machine without cloning its three strings every tick.
+        let preference = watch.preferred.take();
+        if let Some(preference) = preference.as_ref() {
+            let matched = sinks.values().find(|node| {
+                !sink::is_virtual_name(&node.name)
+                    && preference.matches(
+                        &node.name,
+                        node.card_name.as_deref(),
+                        node.description.as_deref(),
+                    )
+            });
 
             match matched {
                 Some(node) => {
                     let appeared = watch.preferred_name.as_deref() != Some(node.name.as_str());
-                    watch.preferred_name = Some(node.name.clone());
                     if appeared {
+                        watch.preferred_name = Some(node.name.clone());
                         watch.claim_pending = true;
                         // A device that just (re)appeared gets one clean
                         // attempt, even if the last one was overridden.
@@ -342,7 +347,7 @@ fn run(
                     let mut step = claim_step(
                         &mut watch,
                         &node.name,
-                        default.as_deref(),
+                        default_str,
                         default_usable,
                         retry_ready,
                         blocked,
@@ -374,15 +379,12 @@ fn run(
                     // just made the default is still the best answer, and
                     // treating the silence as "no output" would pause playback
                     // for no reason.
-                    let unknown_default = step == ClaimStep::Blocked && default.is_none();
+                    let unknown_default = step == ClaimStep::Blocked && default_str.is_none();
 
                     if step == ClaimStep::Settled || claimed || unknown_default {
-                        preferred_effective = Some(
-                            node.description
-                                .clone()
-                                .unwrap_or_else(|| node.name.clone()),
-                        );
-                        effective = Some((node.name.clone(), node.description.clone()));
+                        preferred_effective =
+                            Some(node.description.as_deref().unwrap_or(node.name.as_str()));
+                        effective = Some(node.name.as_str());
                     }
                 }
                 None => {
@@ -392,22 +394,19 @@ fn run(
                 }
             }
         }
+        watch.preferred = preference;
 
         if effective.is_none() {
-            effective = default.as_ref().map(|name| {
-                let description = sinks
-                    .values()
-                    .find(|node| &node.name == name)
-                    .and_then(|node| node.description.clone());
-                (name.clone(), description)
-            });
+            effective = default_str;
         }
 
         match effective {
-            Some((name, _)) => {
-                if usable(&name) {
-                    watch.watched = Some(name.clone());
-                    if let Some(description) = preferred_effective.as_deref() {
+            Some(name) => {
+                if usable(name) {
+                    if watch.watched.as_deref() != Some(name) {
+                        watch.watched = Some(name.to_string());
+                    }
+                    if let Some(description) = preferred_effective {
                         timer_shared.output_recovered(description);
                     }
                     watch.notice_active = false;

@@ -10,12 +10,27 @@ use crate::variant::{QualityRank, SongKey, quality_rank};
 
 use crate::db::{Db, row_to_track_at};
 
-const TRACK_COLUMNS: &str = "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
-     t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate, \
-     t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime, \
-     t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, \
-     t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak, \
-     t.media_path, t.cue_start_ms, t.cue_end_ms";
+macro_rules! playlist_track_columns {
+    () => {
+        "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
+         t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate, \
+         t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime, \
+         t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, \
+         t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak, \
+         t.media_path, t.cue_start_ms, t.cue_end_ms"
+    };
+}
+
+const DEDUPE_PLAYLIST_ITEMS_SQL: &str = concat!(
+    "SELECT i.rowid, i.path, ",
+    playlist_track_columns!(),
+    " FROM playlist_items i LEFT JOIN tracks t ON t.path = i.path WHERE i.playlist_id = ?1 ORDER BY i.position, i.rowid"
+);
+const PLAYLIST_ITEMS_SQL: &str = concat!(
+    "SELECT i.path, ",
+    playlist_track_columns!(),
+    " FROM playlist_items i LEFT JOIN tracks t ON t.path = i.path WHERE i.playlist_id = ?1 ORDER BY i.position"
+);
 
 /// Drops duplicate quality variants from playlists written by older builds.
 /// The first slot of each logical song stays; the best-quality file keeps it.
@@ -27,14 +42,7 @@ pub(super) fn dedupe_playlist_variants(conn: &Connection) -> Result<()> {
     };
 
     let tx = conn.unchecked_transaction()?;
-    let items_sql = format!(
-        "SELECT i.rowid, i.path, {TRACK_COLUMNS}
-         FROM playlist_items i
-         LEFT JOIN tracks t ON t.path = i.path
-         WHERE i.playlist_id = ?1
-         ORDER BY i.position, i.rowid"
-    );
-    let mut items_stmt = tx.prepare(&items_sql)?;
+    let mut items_stmt = tx.prepare(DEDUPE_PLAYLIST_ITEMS_SQL)?;
     for playlist_id in playlist_ids {
         let rows: Vec<(i64, String, Option<Track>)> = items_stmt
             .query_map([playlist_id], |row| {
@@ -276,14 +284,7 @@ impl Db {
     /// once the file is rescanned.
     pub fn playlist_items(&self, id: i64) -> Result<Vec<(String, Option<Track>)>> {
         let conn = self.lock()?;
-        let sql = format!(
-            "SELECT i.path, {TRACK_COLUMNS}
-             FROM playlist_items i
-             LEFT JOIN tracks t ON t.path = i.path
-             WHERE i.playlist_id = ?1
-             ORDER BY i.position"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare(PLAYLIST_ITEMS_SQL)?;
         let rows = stmt.query_map([id], |row| {
             let path: String = row.get(0)?;
             let track = if row.get::<_, Option<i64>>(1)?.is_some() {

@@ -3,17 +3,30 @@
 //! Kept free of audio and IO so the progression rules (manual next/previous,
 //! end-of-track advance and loop modes) can be exercised on their own.
 
+use std::sync::Arc;
+
 use crate::model::{LoopMode, Track};
 
-#[derive(Default)]
 pub(super) struct QueueState {
-    pub(super) tracks: Vec<Track>,
+    /// Shared queue entries: moving to the next track and mirroring the queue
+    /// to the player state only bumps reference counts instead of cloning
+    /// every `Track` (and its strings) for every transition.
+    pub(super) tracks: Arc<[Arc<Track>]>,
     index: usize,
 }
 
+impl Default for QueueState {
+    fn default() -> Self {
+        Self {
+            tracks: Arc::from([]),
+            index: 0,
+        }
+    }
+}
+
 impl QueueState {
-    pub(super) fn set(&mut self, tracks: Vec<Track>, index: usize) {
-        self.tracks = tracks;
+    pub(super) fn set(&mut self, tracks: Vec<Arc<Track>>, index: usize) {
+        self.tracks = tracks.into();
         self.index = if self.tracks.is_empty() {
             0
         } else {
@@ -21,12 +34,12 @@ impl QueueState {
         };
     }
 
-    pub(super) fn set_single(&mut self, track: Track) {
-        self.tracks = vec![track];
+    pub(super) fn set_single(&mut self, track: Arc<Track>) {
+        self.tracks = vec![track].into();
         self.index = 0;
     }
 
-    pub(super) fn jump(&mut self, index: usize) -> Option<Track> {
+    pub(super) fn jump(&mut self, index: usize) -> Option<Arc<Track>> {
         if index >= self.tracks.len() {
             return None;
         }
@@ -34,7 +47,7 @@ impl QueueState {
         self.current().cloned()
     }
 
-    pub(super) fn current(&self) -> Option<&Track> {
+    pub(super) fn current(&self) -> Option<&Arc<Track>> {
         self.tracks.get(self.index)
     }
 
@@ -42,7 +55,7 @@ impl QueueState {
         (self.tracks.len(), self.index)
     }
 
-    pub(super) fn next(&mut self, mode: LoopMode) -> Option<Track> {
+    pub(super) fn next(&mut self, mode: LoopMode) -> Option<Arc<Track>> {
         if self.tracks.is_empty() {
             return None;
         }
@@ -58,7 +71,7 @@ impl QueueState {
         }
     }
 
-    pub(super) fn previous(&mut self, mode: LoopMode) -> Option<Track> {
+    pub(super) fn previous(&mut self, mode: LoopMode) -> Option<Arc<Track>> {
         if self.tracks.is_empty() {
             return None;
         }
@@ -72,7 +85,7 @@ impl QueueState {
         self.current().cloned()
     }
 
-    pub(super) fn advance_on_eof(&mut self, mode: LoopMode) -> Option<Track> {
+    pub(super) fn advance_on_eof(&mut self, mode: LoopMode) -> Option<Arc<Track>> {
         if self.tracks.is_empty() {
             return None;
         }
@@ -95,12 +108,24 @@ impl QueueState {
 mod tests {
     use super::*;
 
-    fn track(name: &str) -> Track {
-        Track {
+    fn track(name: &str) -> Arc<Track> {
+        Arc::new(Track {
             path: name.into(),
             title: name.into(),
             ..Default::default()
-        }
+        })
+    }
+
+    #[test]
+    fn advancing_reuses_track_allocations() {
+        let mut queue = QueueState::default();
+        queue.set(vec![track("a"), track("b")], 0);
+        let first = Arc::as_ptr(queue.current().unwrap());
+        let second = queue.next(LoopMode::Off).unwrap();
+        assert_eq!(second.title, "b");
+        let second_stored = queue.current().unwrap();
+        assert!(Arc::ptr_eq(&second, second_stored));
+        assert_ne!(first, Arc::as_ptr(second_stored));
     }
 
     #[test]
