@@ -380,6 +380,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::LoudnessAmountCommit => state.commit_loudness_amount(),
         Message::CycleReplayGain => state.cycle_replaygain(),
         Message::CycleCrossfeed => state.cycle_crossfeed(),
+        Message::SetQualityPreference(preference) => state.set_quality_preference(preference),
+        Message::CycleQualityPreference => state.cycle_quality_preference(),
         Message::SeekChanged(position) => {
             state.seeking = true;
             state.seek_position = position;

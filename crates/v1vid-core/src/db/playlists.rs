@@ -2,14 +2,20 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Result;
 use crate::model::Track;
-use crate::variant::{SongKey, quality_rank};
+use crate::variant::{QualityRank, SongKey, quality_rank};
 
-use crate::db::tracks::track_by_path_on;
 use crate::db::{Db, row_to_track_at};
+
+const TRACK_COLUMNS: &str = "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
+     t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate, \
+     t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime, \
+     t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, \
+     t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak, \
+     t.media_path, t.cue_start_ms, t.cue_end_ms";
 
 /// Drops duplicate quality variants from playlists written by older builds.
 /// The first slot of each logical song stays; the best-quality file keeps it.
@@ -21,52 +27,60 @@ pub(super) fn dedupe_playlist_variants(conn: &Connection) -> Result<()> {
     };
 
     let tx = conn.unchecked_transaction()?;
+    let items_sql = format!(
+        "SELECT i.rowid, i.path, {TRACK_COLUMNS}
+         FROM playlist_items i
+         LEFT JOIN tracks t ON t.path = i.path
+         WHERE i.playlist_id = ?1
+         ORDER BY i.position, i.rowid"
+    );
+    let mut items_stmt = tx.prepare(&items_sql)?;
     for playlist_id in playlist_ids {
-        let rows: Vec<(i64, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT rowid, path FROM playlist_items
-                 WHERE playlist_id = ?1 ORDER BY position, rowid",
-            )?;
-            stmt.query_map([playlist_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        let rows: Vec<(i64, String, Option<Track>)> = items_stmt
+            .query_map([playlist_id], |row| {
+                let rowid: i64 = row.get(0)?;
+                let path: String = row.get(1)?;
+                let track = if row.get::<_, Option<i64>>(2)?.is_some() {
+                    Some(row_to_track_at(row, 2)?)
+                } else {
+                    None
+                };
+                Ok((rowid, path, track))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
+            .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut kept: Vec<(i64, String)> = Vec::new();
-        let mut slots: HashMap<SongKey, usize> = HashMap::new();
+        let mut kept: Vec<(i64, String, Option<QualityRank>)> = Vec::with_capacity(rows.len());
+        let mut slots: HashMap<SongKey, usize> = HashMap::with_capacity(rows.len());
         let mut delete_rowids: Vec<i64> = Vec::new();
 
-        for (rowid, path) in rows {
-            let Some(track) = track_by_path_on(&tx, &path)? else {
-                kept.push((rowid, path));
+        for (rowid, path, track) in rows {
+            let Some(track) = track else {
+                kept.push((rowid, path, None));
                 continue;
             };
             let key = SongKey::from_track(&track);
+            let rank = quality_rank(&track);
             if let Some(&slot) = slots.get(&key) {
-                let current_path = kept[slot].1.clone();
-                let current_rank =
-                    track_by_path_on(&tx, &current_path)?.map(|current| quality_rank(&current));
-                if current_rank.is_none_or(|current| quality_rank(&track) > current) {
+                let current_rank = kept[slot].2;
+                if current_rank.is_none_or(|current| rank > current) {
                     tx.execute(
                         "UPDATE playlist_items SET path = ?1 WHERE rowid = ?2",
                         params![path, kept[slot].0],
                     )?;
-                    delete_rowids.push(rowid);
                     kept[slot].1 = path;
-                } else {
-                    delete_rowids.push(rowid);
+                    kept[slot].2 = Some(rank);
                 }
+                delete_rowids.push(rowid);
                 continue;
             }
             slots.insert(key, kept.len());
-            kept.push((rowid, path));
+            kept.push((rowid, path, Some(rank)));
         }
 
         for rowid in delete_rowids {
             tx.execute("DELETE FROM playlist_items WHERE rowid = ?1", [rowid])?;
         }
-        for (position, (rowid, _)) in kept.iter().enumerate() {
+        for (position, (rowid, _, _)) in kept.iter().enumerate() {
             tx.execute(
                 "UPDATE playlist_items SET position = ?1 WHERE rowid = ?2",
                 params![position as i64, rowid],
@@ -74,8 +88,28 @@ pub(super) fn dedupe_playlist_variants(conn: &Connection) -> Result<()> {
         }
     }
 
+    drop(items_stmt);
     tx.commit()?;
     Ok(())
+}
+
+/// Normalized metadata key for a track path, queried with only the three tag
+/// columns needed by playlist deduplication.
+fn song_key_on(conn: &Connection, path: &str) -> Result<Option<SongKey>> {
+    let fields = conn
+        .query_row(
+            "SELECT title, artist, album FROM tracks WHERE path = ?1",
+            [path],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(fields.map(|(title, artist, album)| SongKey::from_fields(&title, &artist, &album)))
 }
 
 impl Db {
@@ -135,42 +169,44 @@ impl Db {
     /// path in place, keeping the playlist's order.
     pub fn append_playlist_item(&self, id: i64, path: &str) -> Result<bool> {
         let conn = self.lock()?;
-        let duplicate = conn.query_row(
-            "SELECT EXISTS(
-                 SELECT 1 FROM playlist_items WHERE playlist_id = ?1 AND path = ?2
-             )",
-            params![id, path],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if duplicate {
-            return Ok(false);
-        }
-
-        if let Some(new_track) = track_by_path_on(&conn, path)? {
-            let new_key = SongKey::from_track(&new_track);
-            let existing: Vec<(i64, String)> = {
-                let mut stmt = conn.prepare(
-                    "SELECT position, path FROM playlist_items
-                     WHERE playlist_id = ?1 ORDER BY position",
-                )?;
-                let rows = stmt.query_map([id], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-
-            for (position, existing_path) in existing {
-                let Some(track) = track_by_path_on(&conn, &existing_path)? else {
-                    continue;
+        let new_key = song_key_on(&conn, path)?;
+        let existing: Vec<(i64, String, Option<SongKey>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT i.position, i.path, t.title, t.artist, t.album
+                 FROM playlist_items i
+                 LEFT JOIN tracks t ON t.path = i.path
+                 WHERE i.playlist_id = ?1
+                 ORDER BY i.position",
+            )?;
+            stmt.query_map([id], |row| {
+                let track_key = match (
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ) {
+                    (Some(title), Some(artist), Some(album)) => {
+                        Some(SongKey::from_fields(&title, &artist, &album))
+                    }
+                    _ => None,
                 };
-                if SongKey::from_track(&track) == new_key {
-                    conn.execute(
-                        "UPDATE playlist_items SET path = ?3
-                         WHERE playlist_id = ?1 AND position = ?2",
-                        params![id, position, path],
-                    )?;
-                    return Ok(true);
-                }
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, track_key))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        for (position, existing_path, existing_key) in existing {
+            if existing_path == path {
+                return Ok(false);
+            }
+            if let (Some(new_key), Some(existing_key)) = (&new_key, &existing_key)
+                && new_key == existing_key
+            {
+                conn.execute(
+                    "UPDATE playlist_items SET path = ?3
+                     WHERE playlist_id = ?1 AND position = ?2",
+                    params![id, position, path],
+                )?;
+                return Ok(true);
             }
         }
 
@@ -202,16 +238,16 @@ impl Db {
         // Positions are assigned as the list is written: a duplicate path
         // collapses into its first occurrence, while another quality variant
         // replaces the previous variant in place.
-        let mut seen = HashSet::new();
-        let mut song_slots = HashMap::new();
-        let mut output: Vec<String> = Vec::new();
+        let mut seen = HashSet::with_capacity(paths.len());
+        let mut song_slots = HashMap::with_capacity(paths.len());
+        let mut output: Vec<String> = Vec::with_capacity(paths.len());
 
         for path in paths {
             if !seen.insert(path.as_str()) {
                 continue;
             }
 
-            let key = track_by_path_on(&tx, path)?.map(|track| SongKey::from_track(&track));
+            let key = song_key_on(&tx, path)?;
             if let Some(key) = key {
                 if let Some(&slot) = song_slots.get(&key) {
                     let previous = std::mem::replace(&mut output[slot], path.clone());
@@ -240,18 +276,14 @@ impl Db {
     /// once the file is rescanned.
     pub fn playlist_items(&self, id: i64) -> Result<Vec<(String, Option<Track>)>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT i.path, t.id, t.path, t.title, t.artist, t.album, t.album_artist,
-                    t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.bitrate,
-                    t.sample_rate, t.channels, t.codec, t.cover_path, t.size, t.mtime,
-                    t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak,
-                    t.lufs, t.lufs_peak, t.album_lufs, t.album_lufs_peak,
-                    t.media_path, t.cue_start_ms, t.cue_end_ms
+        let sql = format!(
+            "SELECT i.path, {TRACK_COLUMNS}
              FROM playlist_items i
              LEFT JOIN tracks t ON t.path = i.path
              WHERE i.playlist_id = ?1
-             ORDER BY i.position",
-        )?;
+             ORDER BY i.position"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([id], |row| {
             let path: String = row.get(0)?;
             let track = if row.get::<_, Option<i64>>(1)?.is_some() {
@@ -261,16 +293,13 @@ impl Db {
             };
             Ok((path, track))
         })?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(row?);
-        }
 
         // Older rows could hold both a FLAC and an MP3 of the same song. Read
         // them as one entry, keeping the first position and the better file.
         let mut result = Vec::new();
         let mut slots: HashMap<SongKey, usize> = HashMap::new();
-        for (path, track) in items {
+        for row in rows {
+            let (path, track) = row?;
             let Some(track) = track else {
                 result.push((path, None));
                 continue;

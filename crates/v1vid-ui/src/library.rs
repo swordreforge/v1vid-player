@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use v1vid_core::model::Track;
+use v1vid_core::variant::SongKey;
 
 /// Which field the wall groups and emphasises.
 ///
@@ -84,11 +85,21 @@ impl WallEffect {
     }
 }
 
+/// One logical song inside an album: quality variants of the same metadata
+/// point at the same normalized key, while `indices` stays in disc/track order.
+pub(crate) struct AlbumSongGroup {
+    pub(crate) key: SongKey,
+    pub(crate) indices: Vec<usize>,
+}
+
 pub(crate) struct AlbumGroup {
     pub(crate) key: String,
     pub(crate) album: String,
     pub(crate) artist: String,
     pub(crate) indices: Vec<usize>,
+    /// Logical songs grouped once with the library. Album rendering iterates
+    /// this instead of rebuilding metadata keys and hash maps on every frame.
+    pub(crate) songs: Vec<AlbumSongGroup>,
     /// Lowercase album name, so sorting and filtering never allocate per
     /// comparison. Computed once when the library changes.
     pub(crate) album_lower: String,
@@ -141,13 +152,14 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
             album,
             artist: String::new(),
             indices: vec![index],
+            songs: Vec::new(),
             album_lower,
             artist_lower: String::new(),
         });
     }
 
     for group in &mut groups {
-        let mut artists: Vec<String> = group
+        let mut artists: Vec<&str> = group
             .indices
             .iter()
             .filter_map(|index| tracks.get(*index))
@@ -155,15 +167,16 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
             .filter(|artist| !artist.trim().is_empty())
             .collect();
 
-        artists.sort();
+        artists.sort_unstable();
         artists.dedup();
 
-        group.artist = match artists.len() {
-            0 => String::new(),
-            1 => artists.remove(0),
+        group.artist = match artists.as_slice() {
+            [] => String::new(),
+            [artist] => (*artist).to_string(),
             _ => "群星".to_string(),
         };
         group.artist_lower = group.artist.to_lowercase();
+        group.songs = group_album_songs(tracks, &group.indices);
     }
 
     // 保留“未知专辑”在末尾，其余按专辑名排序
@@ -178,12 +191,44 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
     groups
 }
 
-pub(crate) fn track_artist(track: &Track) -> String {
+/// Groups an album's track indices by logical song once, preserving the
+/// disc/track order for the first occurrence of each song.
+fn group_album_songs(tracks: &[Track], indices: &[usize]) -> Vec<AlbumSongGroup> {
+    let mut ordered: Vec<usize> = indices.to_vec();
+    ordered.sort_by_key(|&index| {
+        tracks.get(index).map_or((0, 0), |track| {
+            (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0))
+        })
+    });
+
+    let mut order: Vec<SongKey> = Vec::with_capacity(ordered.len());
+    let mut variants: HashMap<SongKey, Vec<usize>> = HashMap::with_capacity(ordered.len());
+    for index in ordered {
+        let Some(track) = tracks.get(index) else {
+            continue;
+        };
+        let key = SongKey::from_track(track);
+        if !variants.contains_key(&key) {
+            order.push(key.clone());
+        }
+        variants.entry(key).or_default().push(index);
+    }
+
+    order
+        .into_iter()
+        .filter_map(|key| {
+            let indices = variants.remove(&key)?;
+            Some(AlbumSongGroup { key, indices })
+        })
+        .collect()
+}
+
+pub(crate) fn track_artist(track: &Track) -> &str {
     track
         .album_artist
-        .clone()
+        .as_deref()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| track.artist.clone())
+        .unwrap_or(&track.artist)
 }
 
 /// Albums in wall order.

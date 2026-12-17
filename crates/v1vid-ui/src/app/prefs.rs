@@ -6,6 +6,8 @@
 use iced::Color;
 use serde_json::{Value, json};
 
+use v1vid_core::variant::QualityPreference;
+
 use crate::app::types::{View, WindowMode, window_mode_from_key};
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
@@ -384,6 +386,21 @@ pub(crate) fn save_wall_effect(effect: WallEffect) {
     write_prefs(&prefs);
 }
 
+/// Default quality choice for a logical song with several files.
+pub(crate) fn load_quality_preference() -> QualityPreference {
+    read_prefs()
+        .get("quality_preference")
+        .and_then(Value::as_str)
+        .and_then(QualityPreference::from_key)
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_quality_preference(preference: QualityPreference) {
+    let mut prefs = read_prefs();
+    prefs["quality_preference"] = json!(preference.as_str());
+    write_prefs(&prefs);
+}
+
 /// Palette of the last track that was played.
 ///
 /// Kept so the idle window continues the colour of the music instead of
@@ -519,6 +536,19 @@ mod tests {
             // A hand-edited value past the slider's range is clamped on read.
             save_bar_blur(400);
             assert_eq!(load_bar_blur(), MAX_BAR_BLUR);
+        });
+    }
+
+    #[test]
+    fn quality_preference_round_trips_and_unknowns_fall_back() {
+        test_prefs::with_temp("quality-pref", || {
+            assert_eq!(load_quality_preference(), QualityPreference::LosslessFirst);
+
+            save_quality_preference(QualityPreference::BitrateFirst);
+            assert_eq!(load_quality_preference(), QualityPreference::BitrateFirst);
+
+            save_quality_preference(QualityPreference::LosslessFirst);
+            assert_eq!(load_quality_preference(), QualityPreference::LosslessFirst);
         });
     }
 

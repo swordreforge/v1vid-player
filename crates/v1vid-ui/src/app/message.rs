@@ -238,6 +238,10 @@ pub enum Message {
     LoudnessAmountCommit,
     CycleReplayGain,
     CycleCrossfeed,
+    /// Persisted default quality preference (settings page choice).
+    SetQualityPreference(v1vid_core::variant::QualityPreference),
+    /// Toolbar shortcut: toggle lossless-first / bitrate-first.
+    CycleQualityPreference,
     SeekChanged(f32),
     SeekCommit,
     Volume(f32),

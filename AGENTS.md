@@ -432,8 +432,10 @@ The workspace has three crates:
   them too: adding another variant replaces the stored path in place, and a
   reopen cleans legacy duplicates while keeping the best file. The album page
   shows one row per logical song with quality chips for every variant; the UI
-  keeps a session-local manual choice per song (`App::variant_choices`),
-  defaulting to the best-ranked file. Queue/playlist rows show the quality label.
+  keeps a session-local manual choice per song (`App::variant_choices`), while
+  `ui.json.quality_preference` (`lossless`/`bitrate`, default `lossless`) picks
+  the fallback default from both the settings page and the bottom toolbar's
+  `音质: 无损/码率` cycle button. Queue/playlist rows show the quality label.
 - **Data**: `~/.local/share/v1vid/{library.db,config.json,state.json,ui.json}`, plus
   `themes/` (UI theme JSON), `scenes/` (stage scene JSON) and `shaders/` (GLSL
   backgrounds); on Windows the same files live under `%APPDATA%\v1vid` and caches

@@ -6,7 +6,7 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
-use crate::variant::{SongKey, dedupe_tracks};
+use crate::variant::dedupe_tracks_with_index;
 
 use crate::engine::Engine;
 use crate::engine::handlers::{bool_param, f64_param, str_param, u64_param};
@@ -100,20 +100,12 @@ impl Engine {
             .unwrap_or_default();
         let index = u64_param(&params, "index").unwrap_or(0) as usize;
         let tracks = self.resolve_paths(&paths)?;
-        let selected = tracks.get(index).map(SongKey::from_track);
-        let tracks = dedupe_tracks(tracks);
+        // A collapsed variant can move the selected song's queue slot; dedupe
+        // maps the index to the surviving slot of that same logical song.
+        let (tracks, index) = dedupe_tracks_with_index(tracks, index);
         if tracks.is_empty() {
             return Err(Error::Other("no playable tracks".into()));
         }
-        // A collapsed variant can move the selected song's queue slot; follow
-        // the song it belonged to instead of keeping the old numeric index.
-        let index = selected
-            .and_then(|key| {
-                tracks
-                    .iter()
-                    .position(|track| SongKey::from_track(track) == key)
-            })
-            .unwrap_or_else(|| index.min(tracks.len() - 1));
         self.player.play_queue(tracks, index)?;
         Ok(json!({ "ok": true, "index": index }))
     }

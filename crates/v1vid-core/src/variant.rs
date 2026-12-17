@@ -24,20 +24,27 @@ pub struct SongKey {
 
 impl SongKey {
     pub fn from_track(track: &Track) -> Self {
+        Self::from_fields(&track.title, &track.artist, &track.album)
+    }
+
+    pub fn from_fields(title: &str, artist: &str, album: &str) -> Self {
         Self {
-            title: normalize(&track.title),
-            artist: normalize(&track.artist),
-            album: normalize(&track.album),
+            title: normalize(title),
+            artist: normalize(artist),
+            album: normalize(album),
         }
     }
 }
 
 fn normalize(value: &str) -> String {
-    value
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut normalized = String::with_capacity(value.len());
+    for word in value.split_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.extend(word.chars().flat_map(char::to_lowercase));
+    }
+    normalized
 }
 
 /// Whether the track is a DSD/DSF/DFF stream.
@@ -49,6 +56,11 @@ pub fn is_dsd(track: &Track) -> bool {
         .to_ascii_lowercase();
     codec.contains("dsd") || has_extension(track, &["dsf", "dff"])
 }
+
+/// Bitrate floor (bits per second) above which an MP4/M4A container is
+/// treated as lossless-ish. The container does not say ALAC vs AAC, so this is
+/// a ranking hint only; the user can always switch manually.
+const MP4_LOSSLESS_HINT_BPS: u32 = 500_000;
 
 /// Whether the track uses a lossless codec.
 ///
@@ -74,7 +86,7 @@ pub fn is_lossless(track: &Track) -> bool {
             &["flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff"],
         )
         || ((codec.contains("mp4") || has_extension(track, &["m4a", "mp4"]))
-            && track.bitrate.unwrap_or(0) >= 500)
+            && track.bitrate.unwrap_or(0) >= MP4_LOSSLESS_HINT_BPS)
 }
 
 fn has_extension(track: &Track, extensions: &[&str]) -> bool {
@@ -86,6 +98,43 @@ fn has_extension(track: &Track, extensions: &[&str]) -> bool {
                 .iter()
                 .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })
+}
+
+/// How the default quality variant is chosen when a logical song has several
+/// files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QualityPreference {
+    /// Prefer lossless (with DSD above ordinary lossless), then bitrate,
+    /// sample rate, channel count and file size.
+    #[default]
+    LosslessFirst,
+    /// Prefer the highest bitrate first, then lossless/efficiency and the
+    /// remaining properties.
+    BitrateFirst,
+}
+
+impl QualityPreference {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QualityPreference::LosslessFirst => "lossless",
+            QualityPreference::BitrateFirst => "bitrate",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "lossless" => Some(QualityPreference::LosslessFirst),
+            "bitrate" => Some(QualityPreference::BitrateFirst),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            QualityPreference::LosslessFirst => QualityPreference::BitrateFirst,
+            QualityPreference::BitrateFirst => QualityPreference::LosslessFirst,
+        }
+    }
 }
 
 /// Ordering key for the default quality choice. Larger is better: lossless
@@ -100,7 +149,7 @@ pub struct QualityRank {
     pub size: u64,
 }
 
-pub fn quality_rank(track: &Track) -> QualityRank {
+fn rank_parts(track: &Track) -> (u8, u32, u32, u32, u64) {
     let tier = if is_dsd(track) {
         3
     } else if is_lossless(track) {
@@ -111,20 +160,73 @@ pub fn quality_rank(track: &Track) -> QualityRank {
         0
     };
 
+    (
+        tier,
+        track.bitrate.unwrap_or(0),
+        track.sample_rate.unwrap_or(0),
+        track.channels.unwrap_or(0),
+        track.size,
+    )
+}
+
+pub fn quality_rank(track: &Track) -> QualityRank {
+    let (tier, bitrate, sample_rate, channels, size) = rank_parts(track);
     QualityRank {
         tier,
-        bitrate: track.bitrate.unwrap_or(0),
-        sample_rate: track.sample_rate.unwrap_or(0),
-        channels: track.channels.unwrap_or(0),
-        size: track.size,
+        bitrate,
+        sample_rate,
+        channels,
+        size,
     }
 }
 
-/// The best variant in an unordered set. Ties keep the first one.
+/// Compare two files under the selected preference. Larger means better.
+pub fn compare_quality(
+    left: &Track,
+    right: &Track,
+    preference: QualityPreference,
+) -> std::cmp::Ordering {
+    let (left_tier, left_bitrate, left_rate, left_channels, left_size) = rank_parts(left);
+    let (right_tier, right_bitrate, right_rate, right_channels, right_size) = rank_parts(right);
+
+    match preference {
+        QualityPreference::LosslessFirst => {
+            (left_tier, left_bitrate, left_rate, left_channels, left_size).cmp(&(
+                right_tier,
+                right_bitrate,
+                right_rate,
+                right_channels,
+                right_size,
+            ))
+        }
+        QualityPreference::BitrateFirst => {
+            (left_bitrate, left_tier, left_rate, left_channels, left_size).cmp(&(
+                right_bitrate,
+                right_tier,
+                right_rate,
+                right_channels,
+                right_size,
+            ))
+        }
+    }
+}
+
+/// The best variant in an unordered set using the default preference. Ties
+/// keep the first one.
 pub fn best_variant<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Option<&'a Track> {
+    best_variant_with(tracks, QualityPreference::LosslessFirst)
+}
+
+/// The best variant under an explicit preference. Ties keep the first one.
+pub fn best_variant_with<'a>(
+    tracks: impl IntoIterator<Item = &'a Track>,
+    preference: QualityPreference,
+) -> Option<&'a Track> {
     let mut best: Option<&Track> = None;
     for track in tracks {
-        if best.is_none_or(|current| quality_rank(track) > quality_rank(current)) {
+        if best.is_none_or(|current| {
+            compare_quality(track, current, preference) == std::cmp::Ordering::Greater
+        }) {
             best = Some(track);
         }
     }
@@ -134,11 +236,23 @@ pub fn best_variant<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Option<&
 /// Collapse variants of the same logical song, keeping the first occurrence's
 /// position and the best quality file within each group.
 pub fn dedupe_tracks(tracks: Vec<Track>) -> Vec<Track> {
-    let mut order: Vec<SongKey> = Vec::new();
-    let mut best: HashMap<SongKey, Track> = HashMap::new();
+    dedupe_tracks_with_index(tracks, 0).0
+}
 
-    for track in tracks {
+/// Collapse variants like [`dedupe_tracks`] and map `selected_index` onto the
+/// surviving slot of the same logical song. The lookup compares the cached
+/// keys kept in the order list, so the queue is not normalized a second time.
+pub fn dedupe_tracks_with_index(tracks: Vec<Track>, selected_index: usize) -> (Vec<Track>, usize) {
+    let capacity = tracks.len();
+    let mut order: Vec<SongKey> = Vec::with_capacity(capacity);
+    let mut best: HashMap<SongKey, Track> = HashMap::with_capacity(capacity);
+    let mut selected_key: Option<SongKey> = None;
+
+    for (index, track) in tracks.into_iter().enumerate() {
         let key = SongKey::from_track(&track);
+        if index == selected_index {
+            selected_key = Some(key.clone());
+        }
         match best.get(&key) {
             Some(current) if quality_rank(&track) > quality_rank(current) => {
                 best.insert(key, track);
@@ -151,68 +265,94 @@ pub fn dedupe_tracks(tracks: Vec<Track>) -> Vec<Track> {
         }
     }
 
-    order
-        .into_iter()
-        .filter_map(|key| best.remove(&key))
-        .collect()
+    let selected_slot = selected_key
+        .as_ref()
+        .and_then(|key| order.iter().position(|order_key| order_key == key));
+    let mut deduped = Vec::with_capacity(best.len());
+    for key in order {
+        if let Some(track) = best.remove(&key) {
+            deduped.push(track);
+        }
+    }
+
+    let index = selected_slot.unwrap_or_else(|| {
+        if deduped.is_empty() {
+            0
+        } else {
+            selected_index.min(deduped.len() - 1)
+        }
+    });
+    (deduped, index)
 }
 
 /// Compact quality label for display, e.g. `FLAC 44.1k 1014k`.
+///
+/// Built directly in one buffer: the album/queue views call this per row and
+/// chip, so avoiding temporary `format!` strings keeps redraws allocation-light.
 pub fn quality_label(track: &Track) -> String {
-    let mut label = codec_label(track);
+    use std::fmt::Write;
+
+    let mut label = String::with_capacity(24);
+    let raw = track.codec.as_deref().unwrap_or("").trim();
+    if raw.is_empty() {
+        if let Some(extension) = std::path::Path::new(&track.path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| !extension.is_empty())
+        {
+            label.extend(extension.chars().map(|ch| ch.to_ascii_uppercase()));
+        } else {
+            label.push_str("未知");
+        }
+    } else if let Some(name) = codec_name(raw) {
+        label.push_str(name);
+    } else {
+        label.extend(raw.chars().map(|ch| ch.to_ascii_uppercase()));
+    }
 
     if let Some(sample_rate) = track.sample_rate.filter(|rate| *rate > 0) {
-        label.push(' ');
-        label.push_str(&sample_rate_label(sample_rate));
+        if sample_rate >= 1_000_000 {
+            let _ = write!(label, " {:.1}M", sample_rate as f32 / 1_000_000.0);
+        } else {
+            let khz = sample_rate as f32 / 1000.0;
+            if (khz - khz.round()).abs() < 0.05 {
+                let _ = write!(label, " {}k", khz.round() as u32);
+            } else {
+                let _ = write!(label, " {khz:.1}k");
+            }
+        }
     }
 
     if let Some(bitrate) = track.bitrate.filter(|rate| *rate > 0) {
-        label.push(' ');
-        label.push_str(&format!("{}k", bitrate / 1000));
+        let _ = write!(label, " {}k", bitrate / 1000);
     }
 
     label
 }
 
-fn codec_label(track: &Track) -> String {
-    let raw = track.codec.as_deref().unwrap_or("").trim();
-    if raw.is_empty() {
-        return std::path::Path::new(&track.path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_uppercase)
-            .filter(|extension| !extension.is_empty())
-            .unwrap_or_else(|| "未知".to_string());
-    }
+fn codec_name(raw: &str) -> Option<&'static str> {
+    const CODECS: &[(&str, &str)] = &[
+        ("flac", "FLAC"),
+        ("mpeg", "MP3"),
+        ("mp3", "MP3"),
+        ("mp4", "M4A"),
+        ("m4a", "M4A"),
+        ("aac", "AAC"),
+        ("opus", "OPUS"),
+        ("ogg", "OGG"),
+        ("vorbis", "OGG"),
+        ("wavpack", "WV"),
+        ("wv", "WV"),
+        ("ape", "APE"),
+        ("wav", "WAV"),
+        ("aiff", "AIFF"),
+        ("dsd", "DSD"),
+        ("alac", "ALAC"),
+    ];
 
-    match raw.to_ascii_lowercase().as_str() {
-        "flac" => "FLAC".to_string(),
-        "mpeg" | "mp3" => "MP3".to_string(),
-        "mp4" | "m4a" => "M4A".to_string(),
-        "aac" => "AAC".to_string(),
-        "opus" => "OPUS".to_string(),
-        "ogg" | "vorbis" => "OGG".to_string(),
-        "wavpack" | "wv" => "WV".to_string(),
-        "ape" => "APE".to_string(),
-        "wav" => "WAV".to_string(),
-        "aiff" => "AIFF".to_string(),
-        "dsd" => "DSD".to_string(),
-        "alac" => "ALAC".to_string(),
-        _ => raw.to_ascii_uppercase(),
-    }
-}
-
-fn sample_rate_label(rate: u32) -> String {
-    if rate >= 1_000_000 {
-        format!("{:.1}M", rate as f32 / 1_000_000.0)
-    } else {
-        let khz = rate as f32 / 1000.0;
-        if (khz - khz.round()).abs() < 0.05 {
-            format!("{}k", khz.round() as u32)
-        } else {
-            format!("{khz:.1}k")
-        }
-    }
+    CODECS
+        .iter()
+        .find_map(|(key, label)| raw.eq_ignore_ascii_case(key).then_some(*label))
 }
 
 #[cfg(test)]
@@ -265,6 +405,34 @@ mod tests {
     }
 
     #[test]
+    fn bitrate_preference_orders_by_bitrate_before_lossless() {
+        let mp3 = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
+        let flac = track("/a.flac", "Flac", Some(200_000), Some(44_100));
+
+        assert_eq!(
+            best_variant_with([&mp3, &flac], QualityPreference::LosslessFirst)
+                .unwrap()
+                .path,
+            "/a.flac"
+        );
+        assert_eq!(
+            best_variant_with([&mp3, &flac], QualityPreference::BitrateFirst)
+                .unwrap()
+                .path,
+            "/a.mp3"
+        );
+    }
+
+    #[test]
+    fn mp4_is_lossless_hint_only_at_high_bitrate() {
+        let aac = track("/a.m4a", "Mp4", Some(256_000), Some(44_100));
+        let alac = track("/a-alac.m4a", "Mp4", Some(700_000), Some(44_100));
+
+        assert!(!is_lossless(&aac));
+        assert!(is_lossless(&alac));
+    }
+
+    #[test]
     fn dedupe_keeps_first_position_and_best_quality() {
         let tracks = vec![
             track("/a.mp3", "Mpeg", Some(320_000), Some(44_100)),
@@ -278,6 +446,36 @@ mod tests {
         let deduped = dedupe_tracks(tracks);
         let paths: Vec<&str> = deduped.iter().map(|track| track.path.as_str()).collect();
         assert_eq!(paths, ["/a.flac", "/b.flac"]);
+    }
+
+    #[test]
+    fn dedupe_maps_the_selected_variant_to_its_song_slot() {
+        let mut first_mp3 = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
+        first_mp3.title = "First".into();
+        let mut first_flac = track("/a.flac", "Flac", Some(950_000), Some(44_100));
+        first_flac.title = "First".into();
+        let mut second = track("/b.flac", "Flac", Some(900_000), Some(48_000));
+        second.title = "Second".into();
+
+        let (deduped, index) =
+            dedupe_tracks_with_index(vec![first_mp3, first_flac.clone(), second.clone()], 1);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[index].path, first_flac.path);
+
+        let (deduped, index) = dedupe_tracks_with_index(
+            vec![
+                {
+                    let mut track = track("/a.mp3", "Mpeg", Some(320_000), Some(44_100));
+                    track.title = "First".into();
+                    track
+                },
+                first_flac,
+                second,
+            ],
+            2,
+        );
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[index].path, "/b.flac");
     }
 
     #[test]

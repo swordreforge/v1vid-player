@@ -1,5 +1,9 @@
 //! Schema and migrations.
 
+use std::collections::HashSet;
+
+use rusqlite::Connection;
+
 use crate::error::Result;
 
 use crate::db::Db;
@@ -70,27 +74,37 @@ impl Db {
 
         // An earlier build created playlist_items with track_path/sort_order and
         // no path/position columns. Nothing reads that layout, so rebuild it.
-        let has_legacy_items = {
-            let mut stmt = conn.prepare("PRAGMA table_info(playlist_items)")?;
-            stmt.query_map([], |row| row.get::<_, String>(1))?
-                .flatten()
-                .any(|name| name == "track_path")
-        };
-        if has_legacy_items {
+        if table_columns(&conn, "playlist_items")?.contains("track_path") {
             conn.execute("DROP TABLE playlist_items", [])?;
         }
 
         conn.execute_batch(SCHEMA)?;
 
-        let has_cover_path = {
-            let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
-            stmt.query_map([], |row| row.get::<_, String>(1))?
-                .flatten()
-                .any(|name| name == "cover_path")
-        };
-
-        if !has_cover_path {
-            conn.execute("ALTER TABLE tracks ADD COLUMN cover_path TEXT", [])?;
+        // Gather the existing columns once instead of re-running
+        // `PRAGMA table_info` for every migration below.
+        let mut track_columns = table_columns(&conn, "tracks")?;
+        let migrations = [
+            ("cover_path", "TEXT"),
+            ("rg_track_gain", "REAL"),
+            ("rg_track_peak", "REAL"),
+            ("rg_album_gain", "REAL"),
+            ("rg_album_peak", "REAL"),
+            ("lufs", "REAL"),
+            ("lufs_peak", "REAL"),
+            ("album_lufs", "REAL"),
+            ("album_lufs_peak", "REAL"),
+            // CUE virtual tracks: one row per span of a whole-file album.
+            ("media_path", "TEXT"),
+            ("cue_start_ms", "INTEGER"),
+            ("cue_end_ms", "INTEGER"),
+        ];
+        for (column, kind) in migrations {
+            if track_columns.insert(column.to_string()) {
+                conn.execute(
+                    &format!("ALTER TABLE tracks ADD COLUMN {column} {kind}"),
+                    [],
+                )?;
+            }
         }
 
         // Older builds let the same song be added twice. Keep the first
@@ -115,50 +129,18 @@ impl Db {
             )?;
         }
 
-        for column in [
-            "rg_track_gain",
-            "rg_track_peak",
-            "rg_album_gain",
-            "rg_album_peak",
-            "lufs",
-            "lufs_peak",
-            "album_lufs",
-            "album_lufs_peak",
-        ] {
-            let exists = {
-                let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
-                stmt.query_map([], |row| row.get::<_, String>(1))?
-                    .flatten()
-                    .any(|name| name == column)
-            };
-
-            if !exists {
-                conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {column} REAL"), [])?;
-            }
-        }
-
-        // CUE virtual tracks: one row per span of a whole-file album.
-        for (column, kind) in [
-            ("media_path", "TEXT"),
-            ("cue_start_ms", "INTEGER"),
-            ("cue_end_ms", "INTEGER"),
-        ] {
-            let exists = {
-                let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
-                stmt.query_map([], |row| row.get::<_, String>(1))?
-                    .flatten()
-                    .any(|name| name == column)
-            };
-
-            if !exists {
-                conn.execute(
-                    &format!("ALTER TABLE tracks ADD COLUMN {column} {kind}"),
-                    [],
-                )?;
-            }
-        }
-
         crate::db::playlists::dedupe_playlist_variants(&conn)?;
         Ok(())
     }
+}
+
+/// Column names of `table` from `PRAGMA table_info`. `table` is always one of
+/// the fixed schema names passed by the migration caller.
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut columns = HashSet::new();
+    for name in stmt.query_map([], |row| row.get::<_, String>(1))? {
+        columns.insert(name?);
+    }
+    Ok(columns)
 }

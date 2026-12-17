@@ -3,7 +3,6 @@
 use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 use v1vid_core::model::Track;
-use v1vid_core::variant::quality_label;
 
 use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
 use crate::library::track_artist;
@@ -21,10 +20,10 @@ impl App {
         let accent = self.accent();
         let muted = self.muted();
         let text_color = self.text_color();
-        let groups = self.album_song_groups(key);
+        let groups = self.album_song_views(key);
         let tracks: Vec<&Track> = groups
             .iter()
-            .map(|variants| self.selected_variant(variants))
+            .map(|(song, variants)| self.selected_variant(song, variants))
             .collect();
 
         let cover = self
@@ -46,7 +45,7 @@ impl App {
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let matched = groups
             .iter()
-            .filter(|variants| self.variants_match_query(variants))
+            .filter(|(_, variants)| self.variants_match_query(variants))
             .count();
 
         // An album can be in the wall results because its own name or artist
@@ -92,8 +91,8 @@ impl App {
 
         let row_height = self.px(ALBUM_ROW_HEIGHT);
         let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        for (position, variants) in groups.iter().enumerate() {
-            let selected = self.selected_variant(variants);
+        for (position, (song, variants)) in groups.iter().enumerate() {
+            let selected = self.selected_variant(song, variants);
             let is_playing = playing_path
                 .is_some_and(|playing| variants.iter().any(|track| track.path == playing));
             let matched = self.variants_match_query(variants);
@@ -116,7 +115,7 @@ impl App {
                         .color(color)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
-                    text(quality_label(selected))
+                    text(self.quality_label(selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(muted),
@@ -154,7 +153,7 @@ impl App {
                     .map(|variant| {
                         let chosen = variant.path == selected.path;
                         button(
-                            text(quality_label(variant))
+                            text(self.quality_label(variant))
                                 .font(typography::ui_font())
                                 .size(self.px(typography::LABEL))
                                 .color(if chosen { accent } else { muted }),

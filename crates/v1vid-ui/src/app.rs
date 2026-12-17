@@ -9,7 +9,7 @@ use v1vid_core::api::SinkInfo;
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{NoticeLevel, PlayerState, Track};
-use v1vid_core::variant::SongKey;
+use v1vid_core::variant::{QualityPreference, SongKey};
 
 use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
@@ -41,8 +41,8 @@ pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, Watermark
 pub(crate) use prefs::{
     MAX_BAR_BLUR, MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll,
     load_text_scale, save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
-    save_natural_scroll, save_safe_inset, save_text_scale, save_view, save_window_mode,
-    startup_view,
+    save_natural_scroll, save_quality_preference, save_safe_inset, save_text_scale, save_view,
+    save_window_mode, startup_view,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub use types::{BackgroundDraft, StageNumberDraft};
@@ -322,6 +322,7 @@ impl Default for App {
 
         Self {
             tracks: Vec::new(),
+            quality_labels: HashMap::new(),
             selected: None,
             player: PlayerState {
                 loudness_amount: 1.0,
@@ -429,6 +430,7 @@ impl Default for App {
             wall_tracks_seen: usize::MAX,
             wall_facet: prefs::load_wall_facet(),
             wall_effect: prefs::load_wall_effect(),
+            quality_pref: prefs::load_quality_preference(),
             wall_groups: Vec::new(),
             variant_choices: HashMap::new(),
             wall_album: None,
@@ -468,6 +470,9 @@ const ALBUM_SCROLL_ID: &str = "album-tracks";
 
 pub struct App {
     tracks: Vec<Track>,
+    /// Preformatted quality badge per track path, rebuilt with the library so
+    /// album/queue/playlist rows do not allocate labels on every frame.
+    quality_labels: HashMap<String, String>,
     selected: Option<usize>,
     player: PlayerState,
     lyrics: Option<LyricDoc>,
@@ -658,6 +663,8 @@ pub struct App {
     wall_facet: WallFacet,
     /// Optional tint/duotone treatment for the non-focused tiles.
     wall_effect: WallEffect,
+    /// Default quality preference for logical songs with several files.
+    quality_pref: QualityPreference,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

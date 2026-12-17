@@ -5,6 +5,8 @@ use std::time::Instant;
 use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
+use v1vid_core::model::Track;
+
 use crate::app::{App, DrawerTab, Message, PlaylistSummary, WindowMode};
 use crate::library::track_artist;
 use crate::typography::{self, TextScale};
@@ -242,14 +244,7 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
                     } else {
                         state.text_color()
                     }),
-                text(format!(
-                    "{} · {}",
-                    track_artist(track),
-                    v1vid_core::variant::quality_label(track)
-                ))
-                .font(typography::ui_font())
-                .size(state.px(typography::LABEL))
-                .color(muted),
+                track_meta(state, track, muted),
             ]
             .spacing(2),
         )
@@ -370,6 +365,27 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
         .into()
 }
 
+/// Artist and cached quality badge on one line without per-frame `format!`.
+fn track_meta<'a>(state: &'a App, track: &'a Track, muted: Color) -> Element<'a, Message> {
+    row![
+        text(track_artist(track))
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL))
+            .color(muted),
+        text(" · ")
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL))
+            .color(muted),
+        text(state.quality_label(track))
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL))
+            .color(muted),
+    ]
+    .spacing(0)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn playlist_detail<'a>(
     state: &'a App,
     list: &'a PlaylistSummary,
@@ -381,16 +397,17 @@ fn playlist_detail<'a>(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let (title, artist) = match &entry.track {
-                Some(track) => (
-                    track.title.clone(),
-                    format!(
-                        "{} · {}",
-                        track_artist(track),
-                        v1vid_core::variant::quality_label(track)
-                    ),
-                ),
-                None => (entry.path.clone(), "文件缺失".to_string()),
+            let title = match &entry.track {
+                Some(track) => track.title.clone(),
+                None => entry.path.clone(),
+            };
+            let subtitle: Element<'_, Message> = match &entry.track {
+                Some(track) => track_meta(state, track, muted),
+                None => text("文件缺失")
+                    .font(typography::ui_font())
+                    .size(state.px(typography::LABEL))
+                    .color(muted)
+                    .into(),
             };
             let playable = entry.track.is_some();
             let mut row_button = button(
@@ -398,10 +415,7 @@ fn playlist_detail<'a>(
                     text(title)
                         .font(typography::ui_font())
                         .size(state.px(typography::SUBTITLE)),
-                    text(artist)
-                        .font(typography::ui_font())
-                        .size(state.px(typography::LABEL))
-                        .color(muted),
+                    subtitle,
                 ]
                 .spacing(2),
             )

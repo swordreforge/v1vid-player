@@ -8,11 +8,13 @@ use iced_exwlshell::actions::{
 
 use v1vid_core::api;
 use v1vid_core::model::{AudioMode, DsdMode, NoticeLevel};
+use v1vid_core::variant::QualityPreference;
 
 use crate::app::{
     App, DeviceUpdate, MAX_BAR_BLUR, MAX_SAFE_INSET, Message, TextScale, View, WindowMode,
     save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
-    save_natural_scroll, save_safe_inset, save_text_scale, save_window_mode,
+    save_natural_scroll, save_quality_preference, save_safe_inset, save_text_scale,
+    save_window_mode,
 };
 use crate::typography;
 
@@ -26,6 +28,13 @@ fn audio_mode_label(mode: AudioMode) -> &'static str {
         AudioMode::Fixed48 => "固定 48 kHz",
         AudioMode::Follow => "跟随采样率",
         AudioMode::Bitperfect => "bit-perfect",
+    }
+}
+
+fn quality_preference_label(preference: QualityPreference) -> &'static str {
+    match preference {
+        QualityPreference::LosslessFirst => "无损优先",
+        QualityPreference::BitrateFirst => "高码率优先",
     }
 }
 
@@ -59,6 +68,21 @@ impl App {
             },
             Message::DeviceChanged,
         )
+    }
+
+    /// Stores the default quality preference used when a logical song has
+    /// several quality variants. Per-song album choices still override it.
+    pub(crate) fn set_quality_preference(&mut self, preference: QualityPreference) {
+        save_quality_preference(preference);
+        self.quality_pref = preference;
+        self.set_status(format!(
+            "音质优先：{}",
+            quality_preference_label(preference)
+        ));
+    }
+
+    pub(crate) fn cycle_quality_preference(&mut self) {
+        self.set_quality_preference(self.quality_pref.next());
     }
 
     /// Chooses how DSD sources reach the output. The toolbar's DSD button and
