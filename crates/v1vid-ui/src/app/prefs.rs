@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use v1vid_core::variant::QualityPreference;
 
-use crate::app::types::{View, WindowMode, window_mode_from_key};
+use crate::app::types::{View, WindowMode};
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
@@ -17,18 +17,6 @@ use crate::watermark::WatermarkConfig;
 const LAST_VIEW: &str = "last";
 
 /// Default top inset in wallpaper mode; matches a 1x compositor bar.
-/// Window mode for this process. The supervisor's one-shot surface request
-/// (`V1VID_SURFACE`) wins over the saved preference, which is how the tray can
-/// open a normal window while the preference still says wallpaper.
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-pub(crate) fn launch_window_mode() -> WindowMode {
-    match std::env::var("V1VID_SURFACE").ok().as_deref() {
-        Some("window") => WindowMode::Window,
-        Some("wallpaper") => WindowMode::Wallpaper,
-        _ => load_window_mode(),
-    }
-}
-
 pub(crate) const DEFAULT_SAFE_INSET: f32 = 48.0;
 /// Upper bound for the inset, far past any real bar.
 pub(crate) const MAX_SAFE_INSET: f32 = 200.0;
@@ -85,8 +73,18 @@ pub(super) fn read_prefs() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Writes through a sibling temp file and renames it into place, so a killed
+/// process or a full disk leaves the previous `ui.json` rather than a partial
+/// JSON document that the next launch would discard.
 pub(super) fn write_prefs(prefs: &Value) {
-    let _ = std::fs::write(prefs_path(), prefs.to_string());
+    let path = prefs_path();
+    let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    let result = std::fs::write(&temporary, prefs.to_string())
+        .and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        eprintln!("v1vid: ui.json: {error}");
+    }
 }
 
 fn view_key(view: View) -> &'static str {
@@ -116,40 +114,232 @@ fn view_from_key(key: &str) -> Option<View> {
     }
 }
 
-/// Page the window opens on: the configured cold-start page, otherwise the
-/// page that was active when it last closed.
-/// The wallpaper page only exists in wallpaper mode, so a saved choice falls
-/// back to the player when the window opens as a normal toplevel.
-pub(crate) fn startup_view() -> View {
-    // Screenshot harnesses need to pin the opening page without rewriting the
-    // user's `ui.json`. An unknown value falls through to the stored choice.
-    let view = std::env::var("V1VID_VIEW")
-        .ok()
-        .and_then(|key| view_from_key(&key))
-        .or_else(load_default_view)
-        .unwrap_or_else(load_view);
+fn window_mode_from_key(key: &str) -> Option<WindowMode> {
+    crate::app::types::window_mode_from_key(key)
+}
 
-    if view == View::Wallpaper && load_window_mode() != WindowMode::Wallpaper {
-        View::Player
-    } else {
-        view
+/// One parsed `ui.json` snapshot. The startup path reads every preference from
+/// this instead of opening and parsing the same file once per field.
+pub(crate) struct PrefsSnapshot {
+    raw: Value,
+}
+
+impl PrefsSnapshot {
+    pub(crate) fn read() -> Self {
+        Self { raw: read_prefs() }
+    }
+
+    pub(crate) fn stage_scene(&self) -> Option<std::path::PathBuf> {
+        self.raw
+            .get("stage_scene")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    pub(crate) fn view(&self) -> View {
+        self.raw
+            .get("view")
+            .and_then(Value::as_str)
+            .and_then(view_from_key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn default_view(&self) -> Option<View> {
+        self.raw
+            .get("default_view")
+            .and_then(Value::as_str)
+            .and_then(view_from_key)
+    }
+
+    pub(crate) fn safe_inset(&self) -> f32 {
+        self.raw
+            .get("safe_inset")
+            .and_then(Value::as_f64)
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, MAX_SAFE_INSET))
+            .unwrap_or(DEFAULT_SAFE_INSET)
+    }
+
+    pub(crate) fn bar_hint(&self) -> bool {
+        self.raw
+            .get("bar_hint")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn frost(&self) -> bool {
+        self.raw
+            .get("frost")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn bar_blur(&self) -> u32 {
+        self.raw
+            .get("bar_blur")
+            .and_then(Value::as_u64)
+            .map(|value| value.min(u64::from(MAX_BAR_BLUR)) as u32)
+            .unwrap_or(crate::frost::WINDOW_BLUR as u32)
+    }
+
+    pub(crate) fn watermark(&self) -> WatermarkConfig {
+        self.raw
+            .get("watermark")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn ui_theme(&self) -> Option<String> {
+        self.raw
+            .get("ui_theme")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
+    pub(crate) fn natural_scroll(&self) -> bool {
+        self.raw
+            .get("natural_scroll")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn font_family(&self) -> Option<String> {
+        self.raw
+            .get("font_family")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
+    pub(crate) fn text_scale(&self) -> TextScale {
+        self.raw
+            .get("text_scale")
+            .and_then(Value::as_str)
+            .and_then(typography::text_scale_from_key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn wall_facet(&self) -> WallFacet {
+        self.raw
+            .get("wall_facet")
+            .and_then(Value::as_str)
+            .and_then(WallFacet::from_key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn wall_effect(&self) -> WallEffect {
+        self.raw
+            .get("wall_effect")
+            .and_then(Value::as_str)
+            .and_then(WallEffect::from_key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn quality_preference(&self) -> QualityPreference {
+        self.raw
+            .get("quality_preference")
+            .and_then(Value::as_str)
+            .and_then(QualityPreference::from_key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn last_palette(&self) -> Option<CoverPalette> {
+        let stored = self.raw.get("last_palette")?.as_object()?;
+        let channel =
+            |key: &str| -> Option<Color> { palette::from_hex(stored.get(key)?.as_str()?) };
+        Some(CoverPalette {
+            background: channel("background")?,
+            text: channel("text")?,
+            muted: channel("muted")?,
+            accent: channel("accent")?,
+        })
+    }
+
+    pub(crate) fn shader_scale(&self) -> f32 {
+        self.raw
+            .get("shader_scale")
+            .and_then(Value::as_f64)
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(MIN_SHADER_SCALE, 1.0))
+            .unwrap_or(DEFAULT_SHADER_SCALE)
+    }
+
+    pub(crate) fn image_scale(&self) -> f32 {
+        self.raw
+            .get("image_scale")
+            .and_then(Value::as_f64)
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(MIN_IMAGE_SCALE, 1.0))
+            .unwrap_or(1.0)
+    }
+
+    pub(crate) fn auto_scale(&self) -> bool {
+        self.raw
+            .get("auto_scale")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn last_cover(&self) -> Option<std::path::PathBuf> {
+        self.raw
+            .get("last_cover")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    pub(crate) fn window_mode(&self) -> WindowMode {
+        self.raw
+            .get("window_mode")
+            .and_then(Value::as_str)
+            .and_then(window_mode_from_key)
+            .unwrap_or_default()
+    }
+
+    /// Window mode for this process. The supervisor's one-shot surface request
+    /// (`V1VID_SURFACE`) wins over the saved preference, which is how the tray
+    /// can open a normal window while the preference still says wallpaper.
+    pub(crate) fn launch_window_mode(&self) -> WindowMode {
+        match std::env::var("V1VID_SURFACE").ok().as_deref() {
+            Some("window") => WindowMode::Window,
+            Some("wallpaper") => WindowMode::Wallpaper,
+            _ => self.window_mode(),
+        }
+    }
+
+    /// Page the window opens on: the environment override, configured
+    /// cold-start page, or last active page. The wallpaper page only exists in
+    /// wallpaper mode, so a choice of it falls back to the player otherwise.
+    pub(crate) fn startup_view(&self, window_mode: WindowMode) -> View {
+        let view = std::env::var("V1VID_VIEW")
+            .ok()
+            .and_then(|key| view_from_key(&key))
+            .or_else(|| self.default_view())
+            .unwrap_or_else(|| self.view());
+        if view == View::Wallpaper && window_mode != WindowMode::Wallpaper {
+            View::Player
+        } else {
+            view
+        }
     }
 }
 
-/// Scene file for the lyrics stage, relative to the data directory unless
-/// absolute. Read once at startup.
-pub(crate) fn load_stage_scene() -> Option<std::path::PathBuf> {
-    read_prefs()
-        .get("stage_scene")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
+/// Window mode for this process without constructing an `App`.
+#[cfg_attr(not(any(test, target_os = "linux", windows)), allow(dead_code))]
+pub(crate) fn launch_window_mode() -> WindowMode {
+    PrefsSnapshot::read().launch_window_mode()
 }
 
-/// Stores the scene choice relative to the data directory when it lives
-/// there, so `ui.json` stays readable instead of carrying an absolute home
-/// path. `None` clears the choice and falls back to the built-in scene.
 pub(crate) fn save_stage_scene(path: Option<&std::path::Path>) {
     let value = match path {
         Some(path) => {
@@ -165,26 +355,10 @@ pub(crate) fn save_stage_scene(path: Option<&std::path::Path>) {
     write_prefs(&prefs);
 }
 
-pub(crate) fn load_view() -> View {
-    read_prefs()
-        .get("view")
-        .and_then(Value::as_str)
-        .and_then(view_from_key)
-        .unwrap_or_default()
-}
-
 pub(crate) fn save_view(view: View) {
     let mut prefs = read_prefs();
     prefs["view"] = json!(view_key(view));
     write_prefs(&prefs);
-}
-
-/// `None` means "follow the last active page".
-pub(crate) fn load_default_view() -> Option<View> {
-    read_prefs()
-        .get("default_view")
-        .and_then(Value::as_str)
-        .and_then(view_from_key)
 }
 
 pub(crate) fn save_default_view(view: Option<View>) {
@@ -193,18 +367,9 @@ pub(crate) fn save_default_view(view: Option<View>) {
     write_prefs(&prefs);
 }
 
-/// Height reserved at the top of the wallpaper surface for the compositor bar.
-///
-/// Not a constant because the bar's height depends on the bar itself and on the
-/// output scale, so one number cannot fit every session.
+#[cfg(test)]
 pub(crate) fn load_safe_inset() -> f32 {
-    read_prefs()
-        .get("safe_inset")
-        .and_then(Value::as_f64)
-        .map(|value| value as f32)
-        .filter(|value| value.is_finite())
-        .map(|value| value.clamp(0.0, MAX_SAFE_INSET))
-        .unwrap_or(DEFAULT_SAFE_INSET)
+    PrefsSnapshot::read().safe_inset()
 }
 
 pub(crate) fn save_safe_inset(inset: f32) {
@@ -213,32 +378,10 @@ pub(crate) fn save_safe_inset(inset: f32) {
     write_prefs(&prefs);
 }
 
-/// Whether a collapsed floating bar keeps its accent hairline at the edge.
-///
-/// The hairline is the only hint that a bar is there, but it is a coloured line
-/// across the window, so it has to be possible to turn it off.
-pub(crate) fn load_bar_hint() -> bool {
-    read_prefs()
-        .get("bar_hint")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
-
 pub(crate) fn save_bar_hint(enabled: bool) {
     let mut prefs = read_prefs();
     prefs["bar_hint"] = json!(enabled);
     write_prefs(&prefs);
-}
-
-/// Whether the player page draws a blurred cover behind its content.
-///
-/// Defaults to on: the frost is what makes the window read as glass, but it
-/// also hides the wallpaper, so it has to be switchable.
-pub(crate) fn load_frost() -> bool {
-    read_prefs()
-        .get("frost")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
 }
 
 pub(crate) fn save_frost(enabled: bool) {
@@ -247,32 +390,15 @@ pub(crate) fn save_frost(enabled: bool) {
     write_prefs(&prefs);
 }
 
-/// Gaussian radius of the top bar's own backdrop. The default is the window's
-/// radius, which draws no extra layer (the page frost already sits behind the
-/// bar); 0 turns the layer off explicitly.
+#[cfg(test)]
 pub(crate) fn load_bar_blur() -> u32 {
-    read_prefs()
-        .get("bar_blur")
-        .and_then(Value::as_u64)
-        .map(|value| value.min(u64::from(MAX_BAR_BLUR)) as u32)
-        .unwrap_or(crate::frost::WINDOW_BLUR as u32)
+    PrefsSnapshot::read().bar_blur()
 }
 
 pub(crate) fn save_bar_blur(radius: u32) {
     let mut prefs = read_prefs();
     prefs["bar_blur"] = json!(radius);
     write_prefs(&prefs);
-}
-
-/// Watermark settings live with the other window preferences, not in the
-/// theme file: the mark is content, and switching a theme should not silently
-/// replace it.
-pub(crate) fn load_watermark() -> WatermarkConfig {
-    read_prefs()
-        .get("watermark")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
 }
 
 pub(crate) fn save_watermark(config: &WatermarkConfig) {
@@ -287,15 +413,8 @@ pub(crate) fn save_watermark(config: &WatermarkConfig) {
     write_prefs(&prefs);
 }
 
-/// Selected UI theme (`themes/<name>.json`); absent means the built-in
-/// cover-derived palette.
 pub(crate) fn load_ui_theme() -> Option<String> {
-    read_prefs()
-        .get("ui_theme")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
+    PrefsSnapshot::read().ui_theme()
 }
 
 pub(crate) fn save_ui_theme(name: Option<&str>) {
@@ -311,28 +430,14 @@ pub(crate) fn save_ui_theme(name: Option<&str>) {
     write_prefs(&prefs);
 }
 
-/// Reverses the custom wheel gestures (wall panning, lyric browsing).
-pub(crate) fn load_natural_scroll() -> bool {
-    read_prefs()
-        .get("natural_scroll")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 pub(crate) fn save_natural_scroll(enabled: bool) {
     let mut prefs = read_prefs();
     prefs["natural_scroll"] = json!(enabled);
     write_prefs(&prefs);
 }
 
-/// `None` follows the system default font.
 pub(crate) fn load_font_family() -> Option<String> {
-    read_prefs()
-        .get("font_family")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
+    PrefsSnapshot::read().font_family()
 }
 
 pub(crate) fn save_font_family(family: Option<&str>) {
@@ -342,11 +447,7 @@ pub(crate) fn save_font_family(family: Option<&str>) {
 }
 
 pub(crate) fn load_text_scale() -> TextScale {
-    read_prefs()
-        .get("text_scale")
-        .and_then(Value::as_str)
-        .and_then(typography::text_scale_from_key)
-        .unwrap_or_default()
+    PrefsSnapshot::read().text_scale()
 }
 
 pub(crate) fn save_text_scale(scale: TextScale) {
@@ -355,14 +456,9 @@ pub(crate) fn save_text_scale(scale: TextScale) {
     write_prefs(&prefs);
 }
 
-/// Which field the cover wall groups by. An unknown value falls back to
-/// albums, so an older or hand-edited `ui.json` still opens a sensible wall.
+#[cfg(test)]
 pub(crate) fn load_wall_facet() -> WallFacet {
-    read_prefs()
-        .get("wall_facet")
-        .and_then(Value::as_str)
-        .and_then(WallFacet::from_key)
-        .unwrap_or_default()
+    PrefsSnapshot::read().wall_facet()
 }
 
 pub(crate) fn save_wall_facet(facet: WallFacet) {
@@ -371,13 +467,9 @@ pub(crate) fn save_wall_facet(facet: WallFacet) {
     write_prefs(&prefs);
 }
 
-/// Optional treatment for the tiles the wall pointer is not on.
+#[cfg(test)]
 pub(crate) fn load_wall_effect() -> WallEffect {
-    read_prefs()
-        .get("wall_effect")
-        .and_then(Value::as_str)
-        .and_then(WallEffect::from_key)
-        .unwrap_or_default()
+    PrefsSnapshot::read().wall_effect()
 }
 
 pub(crate) fn save_wall_effect(effect: WallEffect) {
@@ -386,13 +478,9 @@ pub(crate) fn save_wall_effect(effect: WallEffect) {
     write_prefs(&prefs);
 }
 
-/// Default quality choice for a logical song with several files.
+#[cfg(test)]
 pub(crate) fn load_quality_preference() -> QualityPreference {
-    read_prefs()
-        .get("quality_preference")
-        .and_then(Value::as_str)
-        .and_then(QualityPreference::from_key)
-        .unwrap_or_default()
+    PrefsSnapshot::read().quality_preference()
 }
 
 pub(crate) fn save_quality_preference(preference: QualityPreference) {
@@ -401,42 +489,8 @@ pub(crate) fn save_quality_preference(preference: QualityPreference) {
     write_prefs(&prefs);
 }
 
-/// Palette of the last track that was played.
-///
-/// Kept so the idle window continues the colour of the music instead of
-/// snapping back to a theme tint the moment playback stops.
-pub(crate) fn load_last_palette() -> Option<CoverPalette> {
-    let prefs = read_prefs();
-    let stored = prefs.get("last_palette")?.as_object()?;
-
-    let channel = |key: &str| -> Option<Color> { palette::from_hex(stored.get(key)?.as_str()?) };
-
-    Some(CoverPalette {
-        background: channel("background")?,
-        text: channel("text")?,
-        muted: channel("muted")?,
-        accent: channel("accent")?,
-    })
-}
-
-/// Default scale for the offscreen shader passes.
-///
-/// A full-window raymarch at the physical resolution is far too heavy for an
-/// integrated GPU; half resolution costs a quarter of the fragments and is
-/// sampled back with linear filtering. The workbench exposes the value.
 pub(crate) const DEFAULT_SHADER_SCALE: f32 = 0.5;
-/// Below this the background turns into visible blocks.
 pub(crate) const MIN_SHADER_SCALE: f32 = 0.25;
-
-pub(crate) fn load_shader_scale() -> f32 {
-    read_prefs()
-        .get("shader_scale")
-        .and_then(Value::as_f64)
-        .map(|value| value as f32)
-        .filter(|value| value.is_finite())
-        .map(|value| value.clamp(MIN_SHADER_SCALE, 1.0))
-        .unwrap_or(DEFAULT_SHADER_SCALE)
-}
 
 pub(crate) fn save_shader_scale(scale: f32) {
     let mut prefs = read_prefs();
@@ -444,19 +498,7 @@ pub(crate) fn save_shader_scale(scale: f32) {
     write_prefs(&prefs);
 }
 
-/// The image pass renders at this fraction of the window. 1.0 keeps the
-/// direct-to-surface path; below it the pass renders offscreen and is upscaled.
 pub(crate) const MIN_IMAGE_SCALE: f32 = 0.25;
-
-pub(crate) fn load_image_scale() -> f32 {
-    read_prefs()
-        .get("image_scale")
-        .and_then(Value::as_f64)
-        .map(|value| value as f32)
-        .filter(|value| value.is_finite())
-        .map(|value| value.clamp(MIN_IMAGE_SCALE, 1.0))
-        .unwrap_or(1.0)
-}
 
 pub(crate) fn save_image_scale(scale: f32) {
     let mut prefs = read_prefs();
@@ -464,32 +506,10 @@ pub(crate) fn save_image_scale(scale: f32) {
     write_prefs(&prefs);
 }
 
-/// Whether the buffer scale follows the measured frame time.
-pub(crate) fn load_auto_scale() -> bool {
-    read_prefs()
-        .get("auto_scale")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 pub(crate) fn save_auto_scale(on: bool) {
     let mut prefs = read_prefs();
     prefs["auto_scale"] = json!(on);
     write_prefs(&prefs);
-}
-
-/// Cover of the last track whose artwork was prepared.
-///
-/// Kept beside the idle palette so a window with nothing playing still has a
-/// face, and so a shader `cover` channel keeps its artwork after a restart
-/// instead of falling back to a 1x1 placeholder.
-pub(crate) fn load_last_cover() -> Option<std::path::PathBuf> {
-    read_prefs()
-        .get("last_cover")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
 }
 
 pub(crate) fn save_last_art(palette: CoverPalette, cover: &str) {
@@ -502,14 +522,6 @@ pub(crate) fn save_last_art(palette: CoverPalette, cover: &str) {
         "accent": palette::to_hex(palette.accent),
     });
     write_prefs(&prefs);
-}
-
-pub(crate) fn load_window_mode() -> WindowMode {
-    read_prefs()
-        .get("window_mode")
-        .and_then(Value::as_str)
-        .and_then(window_mode_from_key)
-        .unwrap_or_default()
 }
 
 pub(crate) fn save_window_mode(mode: WindowMode) {

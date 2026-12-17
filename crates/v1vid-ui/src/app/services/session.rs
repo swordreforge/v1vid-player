@@ -56,10 +56,15 @@ impl App {
                 }
                 self.daemon_online = true;
 
-                let previous_path = self.player.track.as_ref().map(|track| track.path.clone());
-                let pending_amount = self.loudness_amount_pending;
-                self.player = player;
-                if let Some(amount) = pending_amount {
+                // Move the old state out instead of cloning its track path:
+                // polling runs every 500 ms, and the borrowed paths are enough
+                // to detect a track change.
+                let old = std::mem::replace(&mut self.player, player);
+                let previous_path = old.track.as_ref().map(|track| track.path.as_str());
+                let path_changed =
+                    self.player.track.as_ref().map(|track| track.path.as_str()) != previous_path;
+
+                if let Some(amount) = self.loudness_amount_pending {
                     // Keep the slider under the pointer while the daemon still
                     // reports the committed value.
                     self.player.loudness_amount = amount;
@@ -70,18 +75,24 @@ impl App {
                     self.eq_editor.enabled = self.player.eq_enabled;
                 }
 
-                if let Some(track) = self.player.track.as_ref()
-                    && let Some(index) = self
-                        .tracks
-                        .iter()
-                        .position(|candidate| candidate.path == track.path)
-                {
-                    self.selected = Some(index);
+                // The selected row only needs a full path scan when it is not
+                // already pointing at the playing track.
+                if let Some(track) = self.player.track.as_ref() {
+                    let selected_matches = self
+                        .selected
+                        .and_then(|index| self.tracks.get(index))
+                        .is_some_and(|selected| selected.path == track.path);
+                    if !selected_matches
+                        && let Some(index) = self
+                            .tracks
+                            .iter()
+                            .position(|candidate| candidate.path == track.path)
+                    {
+                        self.selected = Some(index);
+                    }
                 }
 
-                let path = self.player.track.as_ref().map(|track| track.path.clone());
-
-                if path != previous_path {
+                if path_changed {
                     self.seeking = false;
                     self.seek_position = 0.0;
                     self.lyrics_browse = 0.0;
@@ -97,19 +108,29 @@ impl App {
                     }
                 }
 
-                let track_changed = path != self.lyrics_for;
+                let path = self.player.track.as_ref().map(|track| track.path.as_str());
+                let track_changed = self.lyrics_for.as_deref() != path;
                 // While a track has no lyrics it is asked again on every poll: the
                 // daemon answers from memory, so an online result appears as soon
                 // as the background lookup finishes.
                 let lyrics_missing = self.lyrics.is_none();
 
                 if track_changed || lyrics_missing {
-                    self.lyrics = match path.as_deref() {
+                    let fetched = match path {
                         Some(path) => api::lyrics_get(path).ok().flatten(),
                         None => None,
                     };
-                    self.lyrics_for = path;
-                    self.stage.sync(self.lyrics.as_ref());
+                    let lyrics_changed = fetched.is_some() != self.lyrics.is_some();
+                    self.lyrics = fetched;
+                    if track_changed {
+                        self.lyrics_for = path.map(str::to_string);
+                    }
+                    // A failed lookup while the same track stays loaded must
+                    // not rebuild an empty timeline and reset the stage every
+                    // poll.
+                    if track_changed || lyrics_changed {
+                        self.stage.sync(self.lyrics.as_ref());
+                    }
                 }
             }
             Err(error) => {

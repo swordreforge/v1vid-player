@@ -409,6 +409,23 @@ impl ShaderBuffer {
         }
     }
 
+    /// The channel declarations of this buffer. A bare source path has none;
+    /// the runtime treats that as the legacy cover on channel 0.
+    pub fn channels(&self) -> &[ShaderChannel] {
+        match self {
+            Self::Source(_) => &[],
+            Self::Pass(pass) => &pass.channels,
+        }
+    }
+
+    /// Slice count of this buffer, without cloning a `ShaderPass`.
+    pub fn depth(&self) -> u32 {
+        match self {
+            Self::Source(_) => 1,
+            Self::Pass(pass) => pass.depth.clamp(1, 128),
+        }
+    }
+
     pub fn pass(&self) -> ShaderPass {
         match self {
             Self::Source(source) => ShaderPass {
@@ -1039,9 +1056,7 @@ pub fn pass_channel_depths(background: &Background, channels: &[ShaderChannel]) 
     let mut depths = [1; 4];
     for (index, channel) in channels.iter().take(4).enumerate() {
         depths[index] = match buffer_slot(channel.builtin) {
-            Some(slot) => {
-                buffers.iter()[slot].map_or(1, |buffer| buffer.pass().depth.clamp(1, 128))
-            }
+            Some(slot) => buffers.iter()[slot].map_or(1, ShaderBuffer::depth),
             None => channel_depth(channel),
         };
     }
@@ -1070,7 +1085,7 @@ fn validate_channels(
         // samples. Anything else has nothing to stack.
         let buffer_depth = buffer_slot(channel.builtin)
             .and_then(|slot| buffers.iter()[slot])
-            .map(|buffer| buffer.pass().depth.clamp(1, 128));
+            .map(ShaderBuffer::depth);
         if let Some(buffer_depth) = buffer_depth {
             let depth = channel_depth(channel);
             if depth > 1 && depth != buffer_depth {

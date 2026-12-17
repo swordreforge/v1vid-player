@@ -7,3 +7,5 @@ mod playlists;
 mod session;
 mod settings;
 mod stage;
+
+pub(crate) use stage::resolve_stage_channels_for_view;

@@ -26,12 +26,7 @@ impl App {
         let muted = self.muted();
         let playing = self.playing_album();
 
-        let groups = self.visible_groups();
-        let counts: Vec<(&str, usize)> = groups
-            .iter()
-            .map(|group| (group.key.as_str(), group.indices.len()))
-            .collect();
-        let (placements, total) = wall::pack(&counts, width);
+        let total = self.wall_total_height;
 
         // The tile under the pointer is the only one kept at full brightness.
         // With no tile under it (bar, search panel, outside the wall) the whole
@@ -64,7 +59,12 @@ impl App {
 
         for copy_y in copies {
             for copy_x in -1_i32..=1 {
-                for (group, placement) in groups.iter().zip(&placements) {
+                for (&group_index, placement) in
+                    self.visible_indices.iter().zip(&self.wall_placements)
+                {
+                    let Some(group) = self.wall_groups.get(group_index) else {
+                        continue;
+                    };
                     let x = placement.x + origin_x + copy_x as f32 * period_x;
                     let y = placement.y + origin_y + copy_y as f32 * period_y;
 
@@ -162,6 +162,7 @@ impl App {
 
         if width.is_finite() && height.is_finite() {
             self.wall_size = [width, height];
+            self.update_wall_width(width);
         }
     }
 
@@ -185,12 +186,8 @@ impl App {
     /// the tiles were built from.
     fn wall_tile_at(&self, x: f32, y: f32) -> Option<String> {
         let (width, height) = (self.wall_size[0], self.wall_size[1]);
-        let groups = self.visible_groups();
-        let counts: Vec<(&str, usize)> = groups
-            .iter()
-            .map(|group| (group.key.as_str(), group.indices.len()))
-            .collect();
-        let (placements, total) = wall::pack(&counts, width);
+        let total = self.wall_total_height;
+        let placements = &self.wall_placements;
 
         let period_x = width.max(1.0);
         let period_y = total + WALL_GAP;
@@ -207,18 +204,20 @@ impl App {
 
         for &copy_y in copies_y {
             for copy_x in -1_i32..=1 {
-                let found = groups.iter().zip(&placements).find(|(_, placement)| {
+                for (group_index, placement) in self.visible_indices.iter().zip(placements) {
                     let left = placement.x + origin_x + copy_x as f32 * period_x;
                     let top = placement.y + origin_y + copy_y as f32 * period_y;
 
-                    x >= left
+                    if x >= left
                         && x <= left + placement.width
                         && y >= top
                         && y <= top + placement.height
-                });
-
-                if let Some((group, _)) = found {
-                    return Some(group.key.clone());
+                    {
+                        return self
+                            .wall_groups
+                            .get(*group_index)
+                            .map(|group| group.key.clone());
+                    }
                 }
             }
         }
@@ -226,15 +225,15 @@ impl App {
         None
     }
 
-    fn tile(
-        &self,
-        group: &AlbumGroup,
+    fn tile<'a>(
+        &'a self,
+        group: &'a AlbumGroup,
         placement: &wall::Placement,
         art: Option<&WallArt>,
         is_playing: bool,
         accent: Color,
         treatment: Option<WallEffect>,
-    ) -> Element<'_, Message> {
+    ) -> Element<'a, Message> {
         let material = self.material();
         let size = Size::new(placement.width, placement.height);
         let title = group.title(self.wall_facet);
@@ -303,11 +302,11 @@ impl App {
 
         let caption = container(
             column![
-                text(title.to_string())
+                text(title)
                     .font(typography::ui_font())
                     .size(self.px(title_size))
                     .color(Color::WHITE),
-                text(subtitle.to_string())
+                text(subtitle)
                     .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),

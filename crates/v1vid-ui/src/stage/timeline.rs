@@ -9,20 +9,50 @@ pub struct LineTimeline {
     pub start_ms: i64,
     pub end_ms: i64,
     pub tokens: Vec<LyricToken>,
+    /// The line as one string, joined with a space where the source had
+    /// whitespace. Built once with the timeline instead of on every redraw.
+    text: String,
+    /// Fingerprint of the token texts and spacing, so the canvas layout cache
+    /// notices a lyric change even when the line timing and token count match.
+    layout_hash: u64,
 }
 
 impl LineTimeline {
     /// The line as text, with one space where the source had whitespace.
-    pub fn text(&self) -> String {
-        let mut text = String::new();
-        for (index, token) in self.tokens.iter().enumerate() {
-            if index > 0 && token.space_before {
-                text.push(' ');
-            }
-            text.push_str(&token.text);
-        }
-        text
+    pub fn text(&self) -> &str {
+        &self.text
     }
+
+    pub(crate) fn layout_hash(&self) -> u64 {
+        self.layout_hash
+    }
+}
+
+fn joined_text(tokens: &[LyricToken]) -> String {
+    let capacity = tokens.iter().map(|token| token.text.len()).sum::<usize>() + tokens.len();
+    let mut text = String::with_capacity(capacity);
+    for (index, token) in tokens.iter().enumerate() {
+        if index > 0 && token.space_before {
+            text.push(' ');
+        }
+        text.push_str(&token.text);
+    }
+    text
+}
+
+fn layout_hash(tokens: &[LyricToken]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for token in tokens {
+        for byte in token
+            .text
+            .bytes()
+            .chain(std::iter::once(u8::from(token.space_before)))
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
 }
 
 #[derive(Default)]
@@ -46,10 +76,15 @@ impl Timeline {
             .enumerate()
             .map(|(index, line)| {
                 let next_start = doc.lines.get(index + 1).map(|next| next.start_ms);
+                let tokens = line.tokens();
+                let text = joined_text(&tokens);
+                let layout_hash = layout_hash(&tokens);
                 LineTimeline {
                     start_ms: line.start_ms,
                     end_ms: line.effective_end(next_start),
-                    tokens: line.tokens(),
+                    tokens,
+                    text,
+                    layout_hash,
                 }
             })
             .collect();
@@ -184,6 +219,16 @@ mod tests {
 
         assert_eq!(cursor.line_index, 2);
         assert_eq!(cursor.line_progress, 1.0);
+    }
+
+    #[test]
+    fn a_line_layout_hash_changes_when_its_text_changes() {
+        let first = Timeline::new(&parse_lrc("[00:01.00]Hello world\n", "a"));
+        let second = Timeline::new(&parse_lrc("[00:01.00]Hello there\n", "b"));
+        let first_line = first.line(0).unwrap();
+        let second_line = second.line(0).unwrap();
+        assert_eq!(first_line.text(), "Hello world");
+        assert_ne!(first_line.layout_hash(), second_line.layout_hash());
     }
 
     #[test]

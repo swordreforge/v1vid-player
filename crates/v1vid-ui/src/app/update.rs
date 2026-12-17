@@ -14,6 +14,10 @@ const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     let task = route(state, message);
 
+    // Keep the stage's derived channels in step with scene and track changes
+    // before the next view reads them.
+    state.refresh_stage_channels();
+
     // Artwork is checked after every message, so a track change from any source
     // (poll, keyboard, playlist) picks up its cover without each caller knowing.
     Task::batch([task, state.ensure_palette()])
@@ -329,7 +333,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.expanded_albums.insert(key);
             }
         }
-        Message::Resized(width) => state.window_width = width,
+        Message::Resized(width) => {
+            state.window_width = width;
+            state.update_wall_width(width);
+        }
         Message::LyricsWheel(delta) => {
             let lines = match delta {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
@@ -348,7 +355,10 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::LyricSeek(index) => state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
         Message::Scan => state.scan(),
-        Message::SearchChanged(query) => state.query = query,
+        Message::SearchChanged(query) => {
+            state.query = query;
+            state.refresh_wall_view();
+        }
         Message::Search => {
             // Jump to the wall with the filter applied, but keep the panel open:
             // the point of the jump is to refine the query against the results.
@@ -362,6 +372,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::ClearSearch => {
             state.query.clear();
             state.album_scroll_to = None;
+            state.refresh_wall_view();
         }
         Message::Select(index) => state.select(index),
         Message::PlaySelected => state.play_selected(),

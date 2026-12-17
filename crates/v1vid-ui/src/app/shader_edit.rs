@@ -93,6 +93,13 @@ pub(crate) struct ShaderEditor {
     /// scrolling internally, which would desync the gutter.
     pub(crate) scroll_y: f32,
     pub(crate) viewport_height: f32,
+    /// Gutter text and counts cached with the active draft. Rebuilding line
+    /// numbers and counting characters from `content.text()` every redraw
+    /// would copy the whole shader on every cursor move.
+    line_numbers: String,
+    line_number_digits: usize,
+    line_count: usize,
+    character_count: usize,
 }
 
 impl ShaderEditor {
@@ -121,7 +128,7 @@ impl ShaderEditor {
         drafts.extend(read_draft(ShaderPass::Image, source, true));
 
         let content = text_editor::Content::with_text(&drafts.last()?.text);
-        Some(Self {
+        let mut editor = Self {
             pass: ShaderPass::Image,
             content,
             drafts,
@@ -130,7 +137,13 @@ impl ShaderEditor {
             cursor: (1, 1),
             scroll_y: 0.0,
             viewport_height: 0.0,
-        })
+            line_numbers: String::new(),
+            line_number_digits: 1,
+            line_count: 1,
+            character_count: 0,
+        };
+        editor.refresh_text_stats();
+        Some(editor)
     }
 
     /// The Common text the passes are compiled with: the Common tab's current
@@ -180,6 +193,48 @@ impl ShaderEditor {
         if let Some(draft) = self.drafts.iter_mut().find(|d| d.pass == self.pass) {
             draft.text = text;
         }
+        self.refresh_text_stats();
+    }
+
+    fn refresh_text_stats(&mut self) {
+        let Some(draft) = self.active() else {
+            self.line_numbers.clear();
+            self.line_number_digits = 1;
+            self.line_count = 1;
+            self.character_count = 0;
+            return;
+        };
+        let text = &draft.text;
+        let line_count = text.split('\n').count().max(1);
+        self.character_count = text.chars().count();
+        self.line_count = line_count;
+        let digits = line_count.to_string().len();
+        if self.line_count != line_count
+            || self.line_number_digits != digits
+            || self.line_numbers.is_empty()
+        {
+            let mut numbers = String::with_capacity(line_count * (digits + 1));
+            for line in 1..=line_count {
+                if line > 1 {
+                    numbers.push('\n');
+                }
+                numbers.push_str(&line.to_string());
+            }
+            self.line_numbers = numbers;
+            self.line_number_digits = digits;
+        }
+    }
+
+    pub(crate) fn line_numbers(&self) -> &str {
+        &self.line_numbers
+    }
+
+    pub(crate) fn line_number_digits(&self) -> usize {
+        self.line_number_digits
+    }
+
+    pub(crate) fn character_count(&self) -> usize {
+        self.character_count
     }
 
     pub(crate) fn select(&mut self, pass: ShaderPass) {
@@ -196,6 +251,7 @@ impl ShaderEditor {
         self.cursor = (1, 1);
         self.status = EditStatus::Idle;
         self.armed_delete = None;
+        self.refresh_text_stats();
     }
 
     /// Drops one tab. The active tab falls back to the image, which every
@@ -218,6 +274,7 @@ impl ShaderEditor {
         self.content = text_editor::Content::with_text(&image.text);
         self.cursor = (1, 1);
         self.status = EditStatus::Idle;
+        self.refresh_text_stats();
     }
 
     /// Brings the tabs in line with a scene that was just loaded. A pass whose
@@ -225,25 +282,41 @@ impl ShaderEditor {
     /// new or moved pass is read from disk and a removed one is dropped. Returns
     /// `false` when the scene has no shader any more, so the workbench closes.
     pub(crate) fn reconcile(&mut self, scene: &Scene) -> bool {
-        let Some(fresh) = Self::new(scene) else {
+        let Background::Shader {
+            source,
+            buffers,
+            common,
+            ..
+        } = &scene.background
+        else {
             return false;
         };
 
         self.sync();
         let mut kept = std::mem::take(&mut self.drafts);
-        self.drafts = fresh
-            .drafts
-            .into_iter()
-            .map(|draft| {
-                match kept
+        let mut drafts = Vec::new();
+        let mut keep =
+            |pass: ShaderPass, source: &str, keep_missing: bool, kept: &mut Vec<ShaderDraft>| {
+                let path = Scene::resolve_path(Path::new(source));
+                if let Some(index) = kept
                     .iter()
-                    .position(|old| old.pass == draft.pass && old.path == draft.path)
+                    .position(|old| old.pass == pass && old.path == path)
                 {
-                    Some(index) => kept.swap_remove(index),
-                    None => draft,
+                    drafts.push(kept.swap_remove(index));
+                } else if let Some(draft) = read_draft(pass, source, keep_missing) {
+                    drafts.push(draft);
                 }
-            })
-            .collect();
+            };
+        if let Some(common) = common {
+            keep(ShaderPass::Common, common, false, &mut kept);
+        }
+        for (slot, buffer) in buffers.iter().iter().enumerate() {
+            if let Some(buffer) = buffer {
+                keep(ShaderPass::Buffer(slot), buffer.source(), false, &mut kept);
+            }
+        }
+        keep(ShaderPass::Image, source, true, &mut kept);
+        self.drafts = drafts;
 
         if !self.drafts.iter().any(|draft| draft.pass == self.pass)
             && let Some(image) = self
@@ -257,6 +330,7 @@ impl ShaderEditor {
             self.status = EditStatus::Idle;
             self.armed_delete = None;
         }
+        self.refresh_text_stats();
         true
     }
 
@@ -280,6 +354,7 @@ impl ShaderEditor {
                 self.status = EditStatus::Failed(format!("{}: {error}", path.display()));
             }
         }
+        self.refresh_text_stats();
     }
 
     fn mark_saved(&mut self) {

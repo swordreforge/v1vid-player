@@ -1651,10 +1651,38 @@ impl BackgroundShader {
     /// channel declarations are fixed, but the cover they may point at changes
     /// with the track.
     pub fn with_pass_channels(self, image: Channels, buffers: [Option<Channels>; 4]) -> Self {
+        self.with_pass_channels_ref(&image, &buffers)
+    }
+
+    /// Borrowing form used by the stage view every frame. When every pass
+    /// already has these channels this returns `self` without cloning the
+    /// compiled `ShaderSpec` (and its WGSL strings) or recomputing the key.
+    pub fn with_pass_channels_ref(self, image: &Channels, buffers: &[Option<Channels>; 4]) -> Self {
+        let image_same = self.spec.image.channels == *image;
+        let buffers_same = self
+            .spec
+            .buffers
+            .iter()
+            .zip(buffers)
+            .all(|(pass, incoming)| match (pass, incoming) {
+                (None, None) => true,
+                (Some(pass), Some(channels)) => pass.channels == *channels,
+                _ => false,
+            });
+        if image_same && buffers_same {
+            return self;
+        }
+
         let mut spec = (*self.spec).clone();
-        spec.image = spec.image.with_channels(image);
-        for (slot, channels) in buffers.iter().enumerate() {
-            if let (Some(pass), Some(channels)) = (&mut spec.buffers[slot], channels) {
+        if !image_same {
+            spec.image = spec.image.with_channels(image.clone());
+        }
+        for (slot, incoming) in buffers.iter().enumerate() {
+            let same = matches!(
+                (&spec.buffers[slot], incoming),
+                (Some(pass), Some(channels)) if pass.channels == *channels
+            );
+            if !same && let (Some(pass), Some(channels)) = (&mut spec.buffers[slot], incoming) {
                 *pass = pass.with_channels(channels.clone());
             }
         }
@@ -3340,6 +3368,24 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(b.spec.image_scale, 0.5);
         // The default path is untouched.
         assert_eq!(a.spec.image_scale, 1.0);
+    }
+
+    #[test]
+    fn unchanged_pass_channels_reuse_the_compiled_spec() {
+        let shader = BackgroundShader::new("// wgsl".into());
+        let channels = empty_channels();
+        let unchanged = shader
+            .clone()
+            .with_pass_channels_ref(&channels, &[None, None, None, None]);
+        assert!(Arc::ptr_eq(&shader.spec, &unchanged.spec));
+
+        let mut changed_channels = empty_channels();
+        changed_channels[0] = ChannelSpec::file("/tmp/cover.jpg");
+        let changed = shader
+            .clone()
+            .with_pass_channels_ref(&changed_channels, &[None, None, None, None]);
+        assert!(!Arc::ptr_eq(&shader.spec, &changed.spec));
+        assert_eq!(changed.spec.image.channels, changed_channels);
     }
 
     #[test]

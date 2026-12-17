@@ -39,10 +39,9 @@ pub(crate) use eq::EqEditor;
 pub(crate) use format::format_ms;
 pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, WatermarkMessage};
 pub(crate) use prefs::{
-    MAX_BAR_BLUR, MAX_SAFE_INSET, load_default_view, load_font_family, load_natural_scroll,
-    load_text_scale, save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
-    save_natural_scroll, save_quality_preference, save_safe_inset, save_text_scale, save_view,
-    save_window_mode, startup_view,
+    MAX_BAR_BLUR, MAX_SAFE_INSET, load_font_family, load_text_scale, save_bar_blur, save_bar_hint,
+    save_default_view, save_font_family, save_frost, save_natural_scroll, save_quality_preference,
+    save_safe_inset, save_text_scale, save_view, save_window_mode,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub use types::{BackgroundDraft, StageNumberDraft};
@@ -254,13 +253,14 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
-        // Read once: the idle palette is consulted on every frame and the
-        // themed sources live in files.
-        let (idle, idle_source) = theme::resolve_idle_palette();
-        let font_family = load_font_family();
+        // Parse `ui.json` once for all startup fields: the old path opened and
+        // parsed the same file once per preference.
+        let prefs = prefs::PrefsSnapshot::read();
+        let (idle, idle_source) = theme::resolve_idle_palette(prefs.last_palette());
+        let font_family = prefs.font_family();
         typography::set_ui_font(font_family.as_deref());
-        let last_cover = prefs::load_last_cover();
-        let scene_path = prefs::load_stage_scene();
+        let last_cover = prefs.last_cover();
+        let scene_path = prefs.stage_scene();
         // Resolved once so the editor can compare it with the scene list,
         // which `read_dir` returns as absolute paths.
         let scene_path = scene_path
@@ -283,7 +283,7 @@ impl Default for App {
         // host on Windows; elsewhere it is always `Window`, even if a stale
         // `ui.json` says otherwise.
         #[cfg(any(target_os = "linux", windows))]
-        let window_mode = prefs::launch_window_mode();
+        let window_mode = prefs.launch_window_mode();
         #[cfg(not(any(target_os = "linux", windows)))]
         let window_mode = WindowMode::Window;
 
@@ -303,7 +303,7 @@ impl Default for App {
         // A missing or broken theme must not stop the window: the built-in
         // cover palette stays in use and the settings page shows why the file
         // was refused.
-        let (ui_theme, ui_theme_error) = match prefs::load_ui_theme() {
+        let (ui_theme, ui_theme_error) = match prefs.ui_theme() {
             Some(name) => match ui_theme::load(&name) {
                 Ok(theme) => (Some(theme), None),
                 Err(error) => {
@@ -315,12 +315,12 @@ impl Default for App {
         };
         let ui_theme_files = ui_theme::list();
 
-        let watermark = prefs::load_watermark();
+        let watermark = prefs.watermark();
         let watermark_draft = watermark.clone();
         let watermark_font = typography::watermark_font(watermark.font.as_deref());
         let (watermark_images, watermark_notice) = watermark::load_images(&watermark);
 
-        Self {
+        let mut app = Self {
             tracks: Vec::new(),
             quality_labels: HashMap::new(),
             selected: None,
@@ -344,10 +344,11 @@ impl Default for App {
             idle_source,
             last_cover,
             art_requested: None,
+            art_checked_at: None,
             now_art: None,
             frost: None,
             bar_frost: None,
-            bar_blur: prefs::load_bar_blur(),
+            bar_blur: prefs.bar_blur(),
             bar_blur_pending: None,
             theme: None,
             ui_theme,
@@ -359,11 +360,12 @@ impl Default for App {
             watermark_font,
             watermark_images,
             watermark_notice,
-            view: startup_view(),
+            view: prefs.startup_view(window_mode),
             eq_editor: EqEditor::default(),
             stage,
             stage_notice,
             shader,
+            stage_channels: None,
             stage_editor: false,
             stage_editor_error: None,
             stage_scene: scene_path,
@@ -379,22 +381,22 @@ impl Default for App {
             stage_number: None,
             stage_image_draft: None,
             shader_edit: None,
-            shader_scale: prefs::load_shader_scale(),
-            image_scale: prefs::load_image_scale(),
-            auto_scale: prefs::load_auto_scale(),
-            stage_auto_scale: prefs::load_shader_scale(),
+            shader_scale: prefs.shader_scale(),
+            image_scale: prefs.image_scale(),
+            auto_scale: prefs.auto_scale(),
+            stage_auto_scale: prefs.shader_scale(),
             stage_frame_ema: 0.0,
             stage_last_frame: None,
             stage_scale_changed: None,
-            stage_scale_ceiling: prefs::load_shader_scale(),
+            stage_scale_ceiling: prefs.shader_scale(),
             stage_last_raise: None,
             loudness: 0.0,
-            default_view: load_default_view(),
-            natural_scroll: load_natural_scroll(),
-            frost_enabled: prefs::load_frost(),
-            safe_inset: prefs::load_safe_inset(),
-            bar_hint: prefs::load_bar_hint(),
-            text_scale: load_text_scale(),
+            default_view: prefs.default_view(),
+            natural_scroll: prefs.natural_scroll(),
+            frost_enabled: prefs.frost(),
+            safe_inset: prefs.safe_inset(),
+            bar_hint: prefs.bar_hint(),
+            text_scale: prefs.text_scale(),
             font_family,
             font_query: String::new(),
             about_query: String::new(),
@@ -428,10 +430,15 @@ impl Default for App {
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
             wall_tracks_seen: usize::MAX,
-            wall_facet: prefs::load_wall_facet(),
-            wall_effect: prefs::load_wall_effect(),
-            quality_pref: prefs::load_quality_preference(),
+            wall_facet: prefs.wall_facet(),
+            wall_effect: prefs.wall_effect(),
+            quality_pref: prefs.quality_preference(),
             wall_groups: Vec::new(),
+            query_lower: String::new(),
+            visible_indices: Vec::new(),
+            wall_placements: Vec::new(),
+            wall_total_height: 0.0,
+            wall_layout_width: 1100.0,
             variant_choices: HashMap::new(),
             wall_album: None,
             album_scroll_to: None,
@@ -455,7 +462,10 @@ impl Default for App {
             wall_dragging: false,
             wall_moved: 0.0,
             shift_held: false,
-        }
+        };
+        app.refresh_wall_view();
+        app.refresh_stage_channels();
+        app
     }
 }
 
@@ -499,6 +509,10 @@ pub struct App {
     idle_source: &'static str,
     /// Cover whose art is being prepared; only this request is applied.
     art_requested: Option<(String, u64, u32)>,
+    /// When the cover file's modification time was last checked. Artwork is
+    /// prepared after every message, so an unthrottled check would stat the
+    /// cover file on every hover, frame tick and key press.
+    art_checked_at: Option<Instant>,
     /// 480px thumbnail of the current cover, for the player page.
     now_art: Option<ImageHandle>,
     frost: Option<ImageHandle>,
@@ -536,6 +550,8 @@ pub struct App {
     stage_notice: Option<String>,
     /// Compiled background shader, when the scene asks for one.
     shader: Option<crate::stage::shader::BackgroundShader>,
+    /// Resolved shader channels for the current scene revision and cover.
+    stage_channels: Option<types::StageChannelsCache>,
     /// Whether the scene picker is open on the stage page.
     stage_editor: bool,
     /// Why the last scene switch failed; kept until the next attempt so the
@@ -668,6 +684,16 @@ pub struct App {
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,
+    /// Trimmed lowercase search query, derived when the query or library
+    /// changes so filtering never lowercases it per track or per frame.
+    query_lower: String,
+    /// Indices into `wall_groups` matching the current query. Cached with the
+    /// wall layout so pointer moves and search overlays do not refilter.
+    visible_indices: Vec<usize>,
+    /// Packed tile positions for `visible_indices` at `wall_layout_width`.
+    wall_placements: Vec<crate::wall::Placement>,
+    wall_total_height: f32,
+    wall_layout_width: f32,
     /// Manually chosen quality variant per logical song, keyed by metadata.
     /// Missing entries fall back to the best-ranked file.
     variant_choices: HashMap<SongKey, String>,

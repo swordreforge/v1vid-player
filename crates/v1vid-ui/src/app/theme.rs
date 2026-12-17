@@ -1,7 +1,7 @@
 //! Cover-derived palette, window tint and the frosted backdrop layer.
 
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use iced::theme::Palette;
 use iced::widget::image::Handle as ImageHandle;
@@ -46,13 +46,20 @@ impl App {
     /// and is applied by `apply_art`. Only the newest request is kept, so a cover
     /// that finishes after the track changed is dropped.
     pub(super) fn ensure_palette(&mut self) -> Task<Message> {
+        self.ensure_palette_at(Instant::now())
+    }
+
+    /// `ensure_palette` with an explicit clock, so tests can advance past the
+    /// cover-stamp check interval without sleeping.
+    fn ensure_palette_at(&mut self, now: Instant) -> Task<Message> {
         let Some(cover) = self
             .player
             .track
             .as_ref()
-            .and_then(|track| track.cover_path.clone())
+            .and_then(|track| track.cover_path.as_deref())
         else {
             self.art_requested = None;
+            self.art_checked_at = None;
             if self.palette_for.is_some() {
                 self.palette = Some(self.idle_palette());
                 self.palette_for = None;
@@ -64,11 +71,29 @@ impl App {
             return Task::none();
         };
 
-        let key = (cover.clone(), cover_stamp(&cover), self.bar_blur);
+        // The cover path and blur are cheap, in-memory checks. Only when both
+        // match an existing key do we need to stat the file, and that check is
+        // throttled so pointer moves and stage frames do not hit the disk.
+        let known = [&self.palette_for, &self.art_requested]
+            .into_iter()
+            .flatten()
+            .any(|key| key.0 == cover && key.2 == self.bar_blur);
+        if known
+            && self
+                .art_checked_at
+                .is_some_and(|checked| now.duration_since(checked) < COVER_CHECK_INTERVAL)
+        {
+            return Task::none();
+        }
+
+        let stamp = cover_stamp(cover);
+        let key = (cover.to_string(), stamp, self.bar_blur);
+        self.art_checked_at = Some(now);
         if Some(&key) == self.palette_for.as_ref() || Some(&key) == self.art_requested.as_ref() {
             return Task::none();
         }
 
+        let cover = key.0.clone();
         self.art_requested = Some(key.clone());
         Task::run(art::spawn(cover, key), Message::ArtReady)
     }
@@ -97,15 +122,17 @@ impl App {
     /// The idle palette already keeps the colour of the last track, so keeping
     /// its artwork is the same idea: a window with no track should not turn a
     /// cover channel into a 1x1 black texture.
-    pub(super) fn stage_cover(&self) -> Option<std::path::PathBuf> {
-        let current = self
-            .player
+    pub(super) fn stage_cover_ref(&self) -> Option<&Path> {
+        self.player
             .track
             .as_ref()
             .and_then(|track| track.cover_path.as_deref())
-            .map(std::path::PathBuf::from);
+            .map(Path::new)
+            .or(self.last_cover.as_deref())
+    }
 
-        current.or_else(|| self.last_cover.clone())
+    pub(super) fn stage_cover(&self) -> Option<std::path::PathBuf> {
+        self.stage_cover_ref().map(Path::to_path_buf)
     }
 
     /// The active palette, falling back to the app's own deep tint so surfaces
@@ -290,8 +317,8 @@ impl App {
 /// desktop's own theme, and the built-in tint. The first two keep the window
 /// looking like part of the session; the last one only appears on a desktop
 /// that publishes no palette at all.
-pub(super) fn resolve_idle_palette() -> (CoverPalette, &'static str) {
-    if let Some(last) = crate::app::prefs::load_last_palette() {
+pub(super) fn resolve_idle_palette(last: Option<CoverPalette>) -> (CoverPalette, &'static str) {
+    if let Some(last) = last {
         return (last, "上次播放的封面");
     }
 
@@ -311,6 +338,10 @@ fn theme_for(cover: CoverPalette) -> Theme {
     theme.primary = cover.accent;
     Theme::custom("v1vid", theme)
 }
+
+/// Minimum interval between cover-file modification checks. Track changes and
+/// blur changes still check immediately because their path/blur key differs.
+const COVER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Modification time of the cover, so an edited file is prepared again.
 fn cover_stamp(cover: &str) -> u64 {
@@ -451,6 +482,34 @@ mod tests {
         });
 
         assert_eq!(app.accent(), cover_accent);
+    }
+
+    #[test]
+    fn the_cover_stamp_check_is_throttled_between_changes() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-cover-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let cover = directory.join("cover.jpg");
+        std::fs::write(&cover, b"art").unwrap();
+
+        let mut app = playing(&cover.to_string_lossy());
+        let start = std::time::Instant::now();
+        let _ = app.ensure_palette_at(start);
+        let first = app.art_requested.clone().expect("initial request");
+
+        // Removing the file is an observable metadata change, but the next
+        // message inside the interval must not pay for another stat.
+        std::fs::remove_file(&cover).unwrap();
+        let _ = app.ensure_palette_at(start + Duration::from_millis(100));
+        assert_eq!(app.art_requested.as_ref(), Some(&first));
+
+        // Once the interval passes, the changed stamp is noticed.
+        let _ = app.ensure_palette_at(start + COVER_CHECK_INTERVAL + Duration::from_millis(1));
+        assert_ne!(app.art_requested.as_ref(), Some(&first));
+        assert_eq!(app.art_requested.as_ref().map(|key| key.1), Some(0));
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

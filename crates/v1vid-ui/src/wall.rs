@@ -228,23 +228,16 @@ fn bisect(items: &[(usize, &str, usize)]) -> usize {
 /// the parent exactly: the wall has no gaps by construction. The cut position
 /// follows the weight ratio and is kept away from the edges, which stops the
 /// layout from degenerating into slivers.
-fn divide(
-    items: &[(usize, &str, usize)],
-    rect: (f32, f32, f32, f32),
-    out: &mut Vec<(usize, Placement)>,
-) {
+fn divide(items: &[(usize, &str, usize)], rect: (f32, f32, f32, f32), out: &mut [Placement]) {
     let (x, y, width, height) = rect;
 
     if items.len() == 1 {
-        out.push((
-            items[0].0,
-            Placement {
-                x,
-                y,
-                width,
-                height,
-            },
-        ));
+        out[items[0].0] = Placement {
+            x,
+            y,
+            width,
+            height,
+        };
         return;
     }
 
@@ -298,20 +291,18 @@ pub fn pack<S: AsRef<str>>(counts: &[(S, usize)], width: f32) -> (Vec<Placement>
         .enumerate()
         .map(|(index, (key, count))| (index, key.as_ref(), *count))
         .collect();
-    let mut placed: Vec<(usize, Placement)> = Vec::with_capacity(counts.len());
-    divide(&items, (0.0, 0.0, width, height), &mut placed);
-
-    // Placements were produced in split order; restore input order by index.
-    let empty = Placement {
-        x: 0.0,
-        y: 0.0,
-        width: 0.0,
-        height: 0.0,
-    };
-    let mut order: Vec<Placement> = vec![empty; counts.len()];
-    for (index, placement) in placed {
-        order[index] = placement;
-    }
+    // `divide` writes each tile at its input index, so no split-order list has
+    // to be allocated and copied back into order.
+    let mut order = vec![
+        Placement {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        counts.len()
+    ];
+    divide(&items, (0.0, 0.0, width, height), &mut order);
 
     (order, height)
 }

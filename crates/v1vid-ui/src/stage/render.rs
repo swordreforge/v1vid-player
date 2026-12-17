@@ -67,6 +67,7 @@ pub struct StageCanvasState {
     key: Option<LayoutKey>,
     widths: Vec<f32>,
     rows: Vec<Vec<usize>>,
+    row_widths: Vec<f32>,
 }
 
 /// What the measured layout depends on. Floats are compared by bits so a
@@ -76,11 +77,23 @@ struct LayoutKey {
     start: i64,
     end: i64,
     count: usize,
+    text_hash: u64,
     font: Font,
     size: u32,
     width: u32,
     max_width: u32,
     space: u32,
+}
+
+/// Cached width for a plain text element. A text element can show the whole
+/// line or one token; both are borrowed from the timeline now, and only the
+/// shaping measurement is cached here.
+#[derive(Default)]
+pub struct TextLayoutCache {
+    text: String,
+    font: Option<Font>,
+    size: u32,
+    width: f32,
 }
 
 impl<Message> canvas::Program<Message> for StageProgram<'_> {
@@ -119,6 +132,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             start: line.start_ms,
             end: line.end_ms,
             count: line.tokens.len(),
+            text_hash: line.layout_hash(),
             font,
             size: size.to_bits(),
             width: bounds.width.to_bits(),
@@ -138,30 +152,30 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
             } else {
                 vec![(0..line.tokens.len()).collect()]
             };
+            state.row_widths = state
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .enumerate()
+                        .map(|(position, index)| {
+                            state.widths[*index]
+                                + leading_space(&line.tokens[*index], position == 0, space)
+                        })
+                        .sum()
+                })
+                .collect();
             state.key = Some(key);
         }
 
         let line_height = size * LINE_HEIGHT_FACTOR;
-        let row_widths: Vec<f32> = state
-            .rows
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .enumerate()
-                    .map(|(position, index)| {
-                        state.widths[*index]
-                            + leading_space(&line.tokens[*index], position == 0, space)
-                    })
-                    .sum()
-            })
-            .collect();
-        let block_width = row_widths.iter().copied().fold(0.0, f32::max);
+        let block_width = state.row_widths.iter().copied().fold(0.0, f32::max);
         let block_height = state.rows.len() as f32 * line_height;
 
         let (block_x, block_y) = block_origin(bounds, element.anchor, block_width, block_height);
         let block_y = block_y + self.camera * self.parallax + self.line_motion.dy;
 
-        for (row_index, (row, row_width)) in state.rows.iter().zip(&row_widths).enumerate() {
+        for (row_index, (row, row_width)) in state.rows.iter().zip(&state.row_widths).enumerate() {
             let x = match element.anchor.h {
                 Horizontal::Left => block_x,
                 Horizontal::Center => block_x + (block_width - row_width) / 2.0,
@@ -193,7 +207,7 @@ impl<Message> canvas::Program<Message> for StageProgram<'_> {
                 };
 
                 frame.fill_text(canvas::Text {
-                    content: token.text.clone(),
+                    content: token.text.as_str().into(),
                     position: Point::new(x, y + lift),
                     max_width: bounds.width,
                     color,
@@ -228,7 +242,7 @@ impl<Message> canvas::Program<Message> for HintProgram<'_> {
 
         if let Some(notice) = self.notice {
             frame.fill_text(canvas::Text {
-                content: notice.to_string(),
+                content: notice.into(),
                 position: Point::new(bounds.width / 2.0, MARGIN / 2.0),
                 max_width: bounds.width - MARGIN * 2.0,
                 color: Color {
@@ -273,11 +287,11 @@ pub struct TextProgram<'a> {
 }
 
 impl<Message> canvas::Program<Message> for TextProgram<'_> {
-    type State = ();
+    type State = std::cell::RefCell<TextLayoutCache>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: Rectangle,
@@ -300,7 +314,20 @@ impl<Message> canvas::Program<Message> for TextProgram<'_> {
             weight: weight(self.element.font.weight),
             ..self.font
         };
-        let width = measure(&content, size, font);
+        let size_bits = size.to_bits();
+        let mut cache = state.borrow_mut();
+        let width = if cache.font == Some(font) && cache.size == size_bits && cache.text == content
+        {
+            cache.width
+        } else {
+            let width = measure(content, size, font);
+            cache.text.clear();
+            cache.text.push_str(content);
+            cache.font = Some(font);
+            cache.size = size_bits;
+            cache.width = width;
+            width
+        };
         let (x, y) = block_origin(
             bounds,
             self.element.anchor,
@@ -314,7 +341,7 @@ impl<Message> canvas::Program<Message> for TextProgram<'_> {
         };
 
         frame.fill_text(canvas::Text {
-            content,
+            content: content.into(),
             position: Point::new(x, y + self.camera * self.parallax + self.motion.dy),
             max_width: (bounds.width - MARGIN * 2.0).max(1.0),
             color,
@@ -515,10 +542,10 @@ fn halo_path(radius: f32, wobble: f32, clock: f32, level: f32) -> canvas::Path {
 }
 
 /// The text a `Text` element shows. Loading rejects every other binding.
-fn text_content(bind: &TextBind, line: &LineTimeline) -> Option<String> {
+fn text_content<'a>(bind: &TextBind, line: &'a LineTimeline) -> Option<&'a str> {
     match bind {
         TextBind::Line => Some(line.text()),
-        TextBind::Token { index } => line.tokens.get(*index).map(|token| token.text.clone()),
+        TextBind::Token { index } => line.tokens.get(*index).map(|token| token.text.as_str()),
     }
 }
 
@@ -668,7 +695,7 @@ fn draw_hint(
     scale: f32,
 ) {
     frame.fill_text(canvas::Text {
-        content: content.to_string(),
+        content: content.into(),
         position: Point::new(bounds.width / 2.0, bounds.height / 2.0),
         max_width: bounds.width,
         color: Color { a: 0.45, ..muted },
@@ -1063,12 +1090,9 @@ mod tests {
         let timeline = crate::stage::timeline::Timeline::new(&doc);
         let line = timeline.line(0).unwrap();
 
+        assert_eq!(text_content(&TextBind::Line, line), Some("Hello world"));
         assert_eq!(
-            text_content(&TextBind::Line, line).as_deref(),
-            Some("Hello world")
-        );
-        assert_eq!(
-            text_content(&TextBind::Token { index: 1 }, line).as_deref(),
+            text_content(&TextBind::Token { index: 1 }, line),
             Some("world")
         );
     }

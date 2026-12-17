@@ -15,76 +15,13 @@ use crate::app::types::{BackgroundDraft, StageNumberDraft};
 use crate::app::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
 use crate::stage::scene::{
-    Background, ChannelBuiltin, ChannelFilter, ChannelWrap, Element as SceneElement, Horizontal,
-    Motion, Scene, ShaderChannel, TextBind, Vertical,
+    Background, Element as SceneElement, Horizontal, Motion, TextBind, Vertical,
 };
 use crate::stage::scene_edit::{
     self, BackgroundKind, ElementEdit, ElementKind, MotionField, MotionSlot, OffsetAxis, Parallax,
     StageNumber,
 };
-use crate::stage::shader::{ChannelKey, ChannelSpec, Channels, empty_channels};
 use crate::typography;
-
-/// Resolves declared channels against the current cover. With no channels
-/// declared, channel 0 stays the album cover, which is what scenes written
-/// before the channel system expect.
-fn resolve_channels(
-    declared: &[ShaderChannel],
-    cover: &Option<std::path::PathBuf>,
-    buffers: &crate::stage::scene::ShaderBuffers,
-) -> Channels {
-    let mut channels = empty_channels();
-
-    if declared.is_empty() {
-        if let Some(path) = cover {
-            channels[0] = ChannelSpec::file(path.clone());
-        }
-        return channels;
-    }
-
-    for (index, channel) in declared.iter().take(4).enumerate() {
-        let spec = if let Some(source) = &channel.source {
-            ChannelSpec::file(Scene::resolve_path(std::path::Path::new(source)))
-        } else {
-            match channel.builtin {
-                Some(ChannelBuiltin::Noise) => ChannelSpec {
-                    key: ChannelKey::Noise,
-                    ..ChannelSpec::none()
-                },
-                Some(ChannelBuiltin::Cover) => cover
-                    .clone()
-                    .map_or_else(ChannelSpec::none, ChannelSpec::file),
-                Some(ChannelBuiltin::BufferA) => ChannelSpec::buffer(0),
-                Some(ChannelBuiltin::BufferB) => ChannelSpec::buffer(1),
-                Some(ChannelBuiltin::BufferC) => ChannelSpec::buffer(2),
-                Some(ChannelBuiltin::BufferD) => ChannelSpec::buffer(3),
-                None => ChannelSpec::none(),
-            }
-        };
-
-        // A channel sampling a buffer takes the buffer's slice count: that
-        // is what the target actually holds.
-        let depth = crate::stage::scene::buffer_slot(channel.builtin)
-            .and_then(|slot| buffers.iter()[slot])
-            .map_or_else(
-                || crate::stage::scene::channel_depth(channel),
-                |buffer| {
-                    buffer
-                        .pass()
-                        .depth
-                        .clamp(1, crate::stage::shader::MAX_VOLUME_SLICES)
-                },
-            );
-        channels[index] = spec
-            .with_sampling(
-                matches!(channel.wrap, ChannelWrap::Repeat),
-                matches!(channel.filter, ChannelFilter::Linear),
-            )
-            .with_depth(depth);
-    }
-
-    channels
-}
 
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
@@ -120,42 +57,47 @@ impl App {
 
         // The shader sits above the canvas backdrop so a translucent shader
         // still shows the cover, and below the words.
-        if let Some(program) = &self.shader {
-            let cover = self.stage_cover();
-
-            if let Background::Shader {
-                channels, buffers, ..
-            } = &scene.background
-            {
-                let image_channels = resolve_channels(channels, &cover, buffers);
-                let mut buffer_channels: [Option<Channels>; 4] = [None, None, None, None];
-                for (slot, buffer) in buffers.iter().iter().enumerate() {
-                    if let Some(buffer) = buffer {
-                        buffer_channels[slot] =
-                            Some(resolve_channels(&buffer.pass().channels, &cover, buffers));
-                    }
+        if let Some(program) = &self.shader
+            && let Background::Shader { .. } = &scene.background
+        {
+            let revision = self.stage.revision();
+            let cover = self.stage_cover_ref();
+            let cached = self
+                .stage_channels
+                .as_ref()
+                .filter(|cache| cache.revision == revision && cache.cover.as_deref() == cover);
+            // A test or a paint before the next `update` can ask for the
+            // view without a cache; resolve locally without storing.
+            let fallback;
+            let (image_channels, buffer_channels) = match cached {
+                Some(cache) => (&cache.image, &cache.buffers),
+                None => {
+                    fallback = crate::app::services::resolve_stage_channels_for_view(
+                        scene, revision, cover,
+                    );
+                    (&fallback.image, &fallback.buffers)
                 }
+            };
 
-                // Auto DRS only lowers the buffer scale; the image pass has
-                // its own fixed ratio so its softness does not drift.
-                let buffer_scale = if self.auto_scale {
-                    self.stage_auto_scale
-                } else {
-                    self.shader_scale
-                };
-                let program = program
-                    .clone()
-                    .with_pass_channels(image_channels, buffer_channels)
-                    .with_buffer_scale(buffer_scale)
-                    .with_image_scale(self.image_scale)
-                    .with_clock(self.stage.clock(), self.loudness);
-                layers.push(
-                    iced::widget::shader::Shader::new(program)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into(),
-                );
-            }
+            // Auto DRS only lowers the buffer scale; the image pass has
+            // its own fixed ratio so its softness does not drift.
+            let buffer_scale = if self.auto_scale {
+                self.stage_auto_scale
+            } else {
+                self.shader_scale
+            };
+            let program = program
+                .clone()
+                .with_pass_channels_ref(image_channels, buffer_channels)
+                .with_buffer_scale(buffer_scale)
+                .with_image_scale(self.image_scale)
+                .with_clock(self.stage.clock(), self.loudness);
+            layers.push(
+                iced::widget::shader::Shader::new(program)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
         }
 
         // One canvas per element, each following its own layer's parallax.

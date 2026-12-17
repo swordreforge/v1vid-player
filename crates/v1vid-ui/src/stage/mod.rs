@@ -67,6 +67,9 @@ pub struct StageState {
     /// while a track has no lyrics, which would turn a shader into a short
     /// loop.
     clock: Duration,
+    /// Bumped whenever the scene is replaced, so the app knows when cached
+    /// channel bindings must be resolved again.
+    revision: u64,
 }
 
 /// Loads the configured scene, falling back to the built-in one with a
@@ -558,6 +561,7 @@ impl StageState {
             position_ms: 0,
             last_frame: None,
             clock: Duration::ZERO,
+            revision: 0,
         };
         state.rebuild_scene();
         state
@@ -566,11 +570,17 @@ impl StageState {
     /// Replaces the scene and rebuilds the animators that depend on it.
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene.sanitized();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_scene();
     }
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    /// Generation of the current scene, for caches derived from it.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Rebuilds the token timeline and clears the presentation. Called when the

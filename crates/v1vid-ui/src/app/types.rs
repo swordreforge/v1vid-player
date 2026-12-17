@@ -10,6 +10,17 @@ use v1vid_core::model::NoticeLevel;
 
 use crate::stage::scene::Background;
 use crate::stage::scene_edit::StageNumber;
+use crate::stage::shader::Channels;
+
+/// Resolved shader channel bindings for one scene revision and cover. Kept
+/// on the app so a stage frame does not rebuild `PathBuf`s and compare every
+/// pass's channels.
+pub(crate) struct StageChannelsCache {
+    pub(crate) revision: u64,
+    pub(crate) cover: Option<PathBuf>,
+    pub(crate) image: Channels,
+    pub(crate) buffers: [Option<Channels>; 4],
+}
 
 /// One tile's artwork: the cached thumbnail, its optional duotone variant and
 /// the accent extracted from the cover while the thumbnail was built.

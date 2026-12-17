@@ -184,10 +184,9 @@ pub(super) fn search_overlay<'a>(
     muted: Color,
 ) -> Element<'a, Message> {
     let search: Element<'_, Message> = if state.search_open {
-        let query = state.query.trim().to_lowercase();
-        let matches = state.visible_groups().len();
+        let matches = state.visible_group_count();
 
-        let summary = if query.is_empty() {
+        let summary = if state.query_lower.is_empty() {
             format!("{} 个专辑", matches)
         } else {
             format!("{matches} 个匹配专辑")

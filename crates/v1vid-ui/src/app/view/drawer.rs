@@ -233,17 +233,29 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
     let current = state.player.queue_index;
     let rows = state.queue.iter().enumerate().map(|(index, track)| {
         let is_current = index == current;
-        let label = format!("{:>3}  {}", index + 1, track.title);
+        let number = format!("{:>3}", index + 1);
         button(
             column![
-                text(label)
-                    .font(typography::ui_font())
-                    .size(state.px(typography::SUBTITLE))
-                    .color(if is_current {
-                        accent
-                    } else {
-                        state.text_color()
-                    }),
+                row![
+                    text(number)
+                        .font(typography::ui_font())
+                        .size(state.px(typography::SUBTITLE))
+                        .color(if is_current {
+                            accent
+                        } else {
+                            state.text_color()
+                        }),
+                    text(track.title.as_str())
+                        .font(typography::ui_font())
+                        .size(state.px(typography::SUBTITLE))
+                        .color(if is_current {
+                            accent
+                        } else {
+                            state.text_color()
+                        }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
                 track_meta(state, track, muted),
             ]
             .spacing(2),
@@ -398,8 +410,8 @@ fn playlist_detail<'a>(
         .enumerate()
         .map(|(index, entry)| {
             let title = match &entry.track {
-                Some(track) => track.title.clone(),
-                None => entry.path.clone(),
+                Some(track) => track.title.as_str(),
+                None => entry.path.as_str(),
             };
             let subtitle: Element<'_, Message> = match &entry.track {
                 Some(track) => track_meta(state, track, muted),

@@ -66,6 +66,8 @@ impl iced_test::program::Program for WallProgram {
         app.bar_hover = None;
         app.wall_hover = None;
         app.wall_size = [WIDTH, HEIGHT];
+        app.window_width = WIDTH;
+        app.refresh_wall_view();
         app.status = format!("{} tracks", app.tracks.len());
         app.window_mode = crate::app::WindowMode::Window;
 

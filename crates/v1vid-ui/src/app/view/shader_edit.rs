@@ -332,12 +332,8 @@ impl App {
         // The editor sizes itself to its content and both it and the gutter
         // live in one scrollable, so the numbers cannot drift out of sync the
         // way a separately scrolled gutter would.
-        let line_count = editor.content.line_count().max(1);
-        let digits = line_count.to_string().len();
-        let numbers = (1..=line_count)
-            .map(|number| number.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let digits = editor.line_number_digits();
+        let numbers = editor.line_numbers();
         let line_height = iced::widget::text::LineHeight::Relative(CODE_LINE_HEIGHT);
 
         let gutter = container(
@@ -408,7 +404,7 @@ impl App {
             .into(),
         );
 
-        let characters = editor.content.text().chars().count();
+        let characters = editor.character_count();
         rows.push(
             row![
                 text(format!("光标 {}:{}", editor.cursor.0, editor.cursor.1))
@@ -649,24 +645,31 @@ fn relative_to_data_dir(path: &Path, data_dir: &Path) -> String {
 /// drop the end of the one part that says which file this is, so only the
 /// folder in front of it is cut.
 fn elide_middle(text: &str, width: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= width {
+    if width <= 1 {
+        return "…".to_owned();
+    }
+    if text.chars().count() <= width {
         return text.to_owned();
     }
     let file = text.rsplit('/').next().unwrap_or(text);
     let file_len = file.chars().count();
-    if width <= 1 {
-        return "…".to_owned();
-    }
     if file_len + 1 >= width {
         // Even the name alone does not fit; keep its end, where the extension
         // and the distinguishing part usually are.
-        let tail: String = chars[chars.len() - (width - 1)..].iter().collect();
-        return format!("…{tail}");
+        let keep = width - 1;
+        let start = text
+            .char_indices()
+            .rev()
+            .nth(keep - 1)
+            .map_or(0, |(index, _)| index);
+        return format!("…{}", &text[start..]);
     }
     let head_len = width - file_len - 1;
-    let head: String = chars[..head_len].iter().collect();
-    format!("{head}…{file}")
+    let head_end = text
+        .char_indices()
+        .nth(head_len)
+        .map_or(text.len(), |(index, _)| index);
+    format!("{}…{file}", &text[..head_end])
 }
 
 fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (String, Color) {
@@ -745,6 +748,10 @@ mod tests {
         );
         // A name that cannot fit at all keeps its end.
         assert_eq!(elide_middle("a/very-long-file-name.glsl", 10), "…name.glsl");
+
+        let unicode = elide_middle("场景/非常长的文件名.glsl", 10);
+        assert!(unicode.chars().count() <= 10, "{unicode}");
+        assert!(unicode.starts_with('…'), "{unicode}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Now-playing page: cover, track identity and the lyric panel.
 
-use iced::widget::{button, column, container, image, text};
+use iced::widget::{button, column, container, image, row, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 
 use crate::app::{App, Message};
@@ -29,11 +29,11 @@ impl App {
     pub(crate) fn now_playing(&self) -> Element<'_, Message> {
         let (title, artist, album) = match &self.player.track {
             Some(track) => (
-                track.title.clone(),
-                track.artist.clone(),
-                track.album.clone(),
+                track.title.as_str(),
+                track.artist.as_str(),
+                track.album.as_str(),
             ),
-            None => ("未播放".to_string(), String::new(), String::new()),
+            None => ("未播放", "", ""),
         };
 
         let position_ms = self.display_position() as i64;
@@ -60,11 +60,21 @@ impl App {
                 .size(self.px(typography::SUBHEADING))
                 .color(accent)
                 .align_x(Alignment::Center),
-            text(format!("{artist}  ·  {album}"))
-                .font(typography::ui_font())
-                .size(self.px(typography::BODY))
-                .color(muted)
-                .align_x(Alignment::Center),
+            row![
+                text(artist)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted),
+                text("  ·  ")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted),
+                text(album)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted),
+            ]
+            .align_y(Alignment::Center),
         ]
         .spacing(6)
         .width(Length::Fill)
@@ -125,9 +135,9 @@ impl App {
                     };
 
                     let label = if line.text.trim().is_empty() {
-                        "· · ·".to_string()
+                        "· · ·"
                     } else {
-                        line.text.clone()
+                        line.text.as_str()
                     };
 
                     let hovered = self.lyric_hover == Some(index);
@@ -168,7 +178,7 @@ impl App {
                         .filter(|text| !text.is_empty())
                     {
                         body = body.push(
-                            text(translation.to_string())
+                            text(translation)
                                 .font(typography::ui_font())
                                 .size(self.px(translation_size(size)))
                                 .color(Color {

@@ -2,7 +2,6 @@
 
 use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
-use v1vid_core::model::Track;
 
 use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
 use crate::library::track_artist;
@@ -16,15 +15,17 @@ impl App {
         }
     }
 
-    fn album_page(&self, key: &str) -> Element<'_, Message> {
+    fn album_page<'a>(&'a self, key: &'a str) -> Element<'a, Message> {
         let accent = self.accent();
         let muted = self.muted();
         let text_color = self.text_color();
-        let groups = self.album_song_views(key);
-        let tracks: Vec<&Track> = groups
-            .iter()
-            .map(|(song, variants)| self.selected_variant(song, variants))
-            .collect();
+        let Some(group) = self.album_group(key) else {
+            return text("专辑不存在")
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE))
+                .color(muted)
+                .into();
+        };
 
         let cover = self
             .wall_thumbs
@@ -37,27 +38,40 @@ impl App {
                     .content_fit(ContentFit::Cover)
             });
 
-        let artist = tracks
-            .first()
-            .map(|track| track_artist(track))
-            .unwrap_or_default();
-        let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
-        let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
-        let matched = groups
+        let total_ms: u64 = group
+            .songs
             .iter()
-            .filter(|(_, variants)| self.variants_match_query(variants))
-            .count();
+            .filter_map(|song| self.selected_song_track(song))
+            .map(|track| track.duration_ms)
+            .sum();
+        let artist = group
+            .songs
+            .iter()
+            .find_map(|song| self.selected_song_track(song))
+            .map(track_artist)
+            .unwrap_or_default();
+        let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
+        let has_query = !self.query_lower.is_empty();
+        let matched = if has_query {
+            group
+                .songs
+                .iter()
+                .filter(|song| self.song_matches_query(song))
+                .count()
+        } else {
+            0
+        };
 
         // An album can be in the wall results because its own name or artist
         // matched; only the tracks that match on their own get a row highlight.
         let mut head = column![
-            text(key.to_string())
+            text(key)
                 .font(typography::ui_font())
                 .size(self.px(typography::HEADING_LARGE))
                 .color(accent),
             text(format!(
                 "{artist}  ·  {} 首  ·  {}",
-                groups.len(),
+                group.songs.len(),
                 format_ms(total_ms)
             ))
             .font(typography::ui_font())
@@ -90,12 +104,19 @@ impl App {
         }
 
         let row_height = self.px(ALBUM_ROW_HEIGHT);
-        let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        for (position, (song, variants)) in groups.iter().enumerate() {
-            let selected = self.selected_variant(song, variants);
-            let is_playing = playing_path
-                .is_some_and(|playing| variants.iter().any(|track| track.path == playing));
-            let matched = self.variants_match_query(variants);
+        let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(group.songs.len());
+        for (position, song) in group.songs.iter().enumerate() {
+            let Some(selected) = self.selected_song_track(song) else {
+                continue;
+            };
+            let is_playing = playing_path.is_some_and(|playing| {
+                song.indices.iter().any(|&index| {
+                    self.tracks
+                        .get(index)
+                        .is_some_and(|track| track.path == playing)
+                })
+            });
+            let matched = has_query && self.song_matches_query(song);
             let color = if is_playing || matched {
                 accent
             } else {
@@ -109,7 +130,7 @@ impl App {
                         .size(self.px(typography::BODY))
                         .color(muted)
                         .width(Length::Fixed(28.0)),
-                    text(selected.title.clone())
+                    text(selected.title.as_str())
                         .font(typography::ui_font())
                         .size(self.px(typography::CALLOUT))
                         .color(color)
@@ -147,9 +168,11 @@ impl App {
                 .align_y(Alignment::Center)
                 .height(Length::Fixed(row_height));
 
-            if variants.len() > 1 {
-                let chips: Vec<Element<'_, Message>> = variants
+            if song.indices.len() > 1 {
+                let chips: Vec<Element<'_, Message>> = song
+                    .indices
                     .iter()
+                    .filter_map(|&index| self.tracks.get(index))
                     .map(|variant| {
                         let chosen = variant.path == selected.path;
                         button(

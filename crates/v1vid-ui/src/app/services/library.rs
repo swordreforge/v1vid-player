@@ -42,13 +42,16 @@ impl App {
                 for track in &tracks {
                     labels.insert(track.path.clone(), quality_label(track));
                 }
+                // Borrow the paths while retaining manual choices; cloning
+                // every library path into a second set is wasted work.
+                let existing: HashSet<&str> =
+                    tracks.iter().map(|track| track.path.as_str()).collect();
+                self.variant_choices
+                    .retain(|_, path| existing.contains(path.as_str()));
                 self.tracks = tracks;
                 self.quality_labels = labels;
-                let existing: HashSet<String> =
-                    self.tracks.iter().map(|track| track.path.clone()).collect();
-                self.variant_choices
-                    .retain(|_, path| existing.contains(path));
                 self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
+                self.refresh_wall_view();
                 self.set_status(format!("{} tracks", self.tracks.len()));
                 if self.selected.is_none() && !self.tracks.is_empty() {
                     self.selected = Some(0);
@@ -70,6 +73,7 @@ impl App {
         self.wall_facet = facet;
         crate::app::prefs::save_wall_facet(facet);
         self.wall_groups = wall_groups(&self.tracks, facet);
+        self.refresh_wall_view();
         self.wall_album = None;
         self.album_scroll_to = None;
         self.wall_offset = [0.0, 0.0];
@@ -204,32 +208,53 @@ impl App {
         })
     }
 
-    /// Albums matching the current query, borrowed from the cache.
-    ///
-    /// Filtering happens here, at the view layer, so the library itself is
-    /// never replaced by search results. The album/artist checks use the
-    /// lowercase fields cached in `AlbumGroup`; the per-track fallback
-    /// lowercases the title, artist and file name only for groups that missed
-    /// at the group level, so a file named differently from its tags is still
-    /// findable.
-    pub(crate) fn visible_groups(&self) -> Vec<&AlbumGroup> {
-        let query = self.query.trim().to_lowercase();
-        if query.is_empty() {
-            return self.wall_groups.iter().collect();
-        }
-
-        self.wall_groups
-            .iter()
-            .filter(|group| {
-                group.album_lower.contains(&query)
-                    || group.artist_lower.contains(&query)
-                    || group.indices.iter().any(|index| {
+    /// Recomputes the filtered wall groups and their packed layout. Called
+    /// only when the library, query, facet or window width changes; redraws
+    /// and pointer moves reuse the result.
+    pub(crate) fn refresh_wall_view(&mut self) {
+        self.query_lower = self.query.trim().to_lowercase();
+        let mut visible = Vec::with_capacity(self.wall_groups.len());
+        if self.query_lower.is_empty() {
+            visible.extend(0..self.wall_groups.len());
+        } else {
+            for (index, group) in self.wall_groups.iter().enumerate() {
+                let matches = group.album_lower.contains(&self.query_lower)
+                    || group.artist_lower.contains(&self.query_lower)
+                    || group.indices.iter().any(|&track_index| {
                         self.tracks
-                            .get(*index)
-                            .is_some_and(|track| track_matches(track, &query))
-                    })
-            })
-            .collect()
+                            .get(track_index)
+                            .is_some_and(|track| track_matches(track, &self.query_lower))
+                    });
+                if matches {
+                    visible.push(index);
+                }
+            }
+        }
+        self.visible_indices = visible;
+        self.repack_wall(self.window_width);
+    }
+
+    pub(crate) fn update_wall_width(&mut self, width: f32) {
+        if width.is_finite() && (width - self.wall_layout_width).abs() > 0.5 {
+            self.repack_wall(width);
+        }
+    }
+
+    fn repack_wall(&mut self, width: f32) {
+        let counts: Vec<(&str, usize)> = self
+            .visible_indices
+            .iter()
+            .filter_map(|&index| self.wall_groups.get(index))
+            .map(|group| (group.key.as_str(), group.indices.len()))
+            .collect();
+        let (placements, total) = crate::wall::pack(&counts, width.max(1.0));
+        self.wall_placements = placements;
+        self.wall_total_height = total;
+        self.wall_layout_width = width.max(1.0);
+    }
+
+    pub(crate) fn visible_group_count(&self) -> usize {
+        self.visible_indices.len()
     }
 
     pub(crate) fn album_tracks(&self, key: &str) -> Vec<&Track> {
@@ -243,11 +268,11 @@ impl App {
             .collect()
     }
 
-    fn album_group(&self, key: &str) -> Option<&AlbumGroup> {
+    pub(crate) fn album_group(&self, key: &str) -> Option<&AlbumGroup> {
         self.wall_groups.iter().find(|group| group.key == key)
     }
 
-    fn selected_song_track<'a>(&'a self, song: &AlbumSongGroup) -> Option<&'a Track> {
+    pub(crate) fn selected_song_track<'a>(&'a self, song: &AlbumSongGroup) -> Option<&'a Track> {
         if let Some(path) = self.variant_choices.get(&song.key)
             && let Some(track) = song
                 .indices
@@ -265,8 +290,10 @@ impl App {
         )
     }
 
-    /// Cached logical-song groups paired with their normalized keys, so the
-    /// album view does not rebuild `SongKey`s on every frame.
+    /// Cached logical-song groups paired with their normalized keys. Used by
+    /// the grouping tests; the album view iterates the cached groups directly
+    /// without building a per-frame `Vec<&Track>` for every song.
+    #[cfg(test)]
     pub(crate) fn album_song_views<'a>(&'a self, key: &str) -> Vec<(&'a SongKey, Vec<&'a Track>)> {
         let Some(group) = self.album_group(key) else {
             return Vec::new();
@@ -283,18 +310,6 @@ impl App {
                 (&song.key, variants)
             })
             .collect()
-    }
-
-    /// The variant played for one logical song: a manual pick when it still
-    /// exists in the group, otherwise the lossless/high-bitrate default.
-    pub(crate) fn selected_variant<'a>(&self, song: &SongKey, variants: &[&'a Track]) -> &'a Track {
-        if let Some(path) = self.variant_choices.get(song)
-            && let Some(track) = variants.iter().copied().find(|track| &track.path == path)
-        {
-            return track;
-        }
-        best_variant_with(variants.iter().copied(), self.quality_pref)
-            .expect("an album song group is never empty")
     }
 
     /// Cached quality badge for a track; a path from outside the loaded
@@ -316,17 +331,15 @@ impl App {
     }
 
     /// Whether the current query matches any quality variant of this song.
-    pub(crate) fn variants_match_query(&self, variants: &[&Track]) -> bool {
-        variants.iter().any(|track| self.track_matches_query(track))
-    }
-
-    /// Whether the current query matches this track on its own (title, artist
-    /// or file name) rather than through its album or artist group. The album
-    /// page uses this to highlight rows; the album/artist match alone is why
-    /// the album is in the wall results, not a reason to mark every row.
-    pub(crate) fn track_matches_query(&self, track: &Track) -> bool {
-        let query = self.query.trim().to_lowercase();
-        !query.is_empty() && track_matches(track, &query)
+    pub(crate) fn song_matches_query(&self, song: &AlbumSongGroup) -> bool {
+        if self.query_lower.is_empty() {
+            return false;
+        }
+        song.indices.iter().any(|&index| {
+            self.tracks
+                .get(index)
+                .is_some_and(|track| track_matches(track, &self.query_lower))
+        })
     }
 
     /// Display index of the first track-level match in the album, if any.
@@ -336,12 +349,10 @@ impl App {
         }
 
         let group = self.album_group(key)?;
-        group.songs.iter().position(|song| {
-            song.indices
-                .iter()
-                .filter_map(|&index| self.tracks.get(index))
-                .any(|track| self.track_matches_query(track))
-        })
+        group
+            .songs
+            .iter()
+            .position(|song| self.song_matches_query(song))
     }
 
     /// Scrolls the album track list to the row remembered when it was opened.
@@ -400,17 +411,36 @@ impl App {
     }
 }
 
-/// Whether one track matches a lowercased search query. The file name is part
-/// of the identity, so a track tagged in a different language than its file
-/// name is still findable.
-fn track_matches(track: &Track, query: &str) -> bool {
-    track.title.to_lowercase().contains(query)
-        || track.artist.to_lowercase().contains(query)
-        || track.path.to_lowercase().contains(query)
+/// Case-insensitive `contains` against an already-lowercased query, without
+/// allocating a lowercase copy for every field of every track.
+fn contains_lower(haystack: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() {
+        return query_lower.is_ascii()
+            && haystack
+                .as_bytes()
+                .windows(query_lower.len())
+                .any(|window| window.eq_ignore_ascii_case(query_lower.as_bytes()));
+    }
+    if !haystack.chars().any(char::is_uppercase) {
+        return haystack.contains(query_lower);
+    }
+    haystack.to_lowercase().contains(query_lower)
+}
+
+/// Whether one track matches an already-lowercased search query. The file
+/// name is part of the identity, so a track tagged in a different language
+/// than its file name is still findable.
+fn track_matches(track: &Track, query_lower: &str) -> bool {
+    contains_lower(&track.title, query_lower)
+        || contains_lower(&track.artist, query_lower)
+        || contains_lower(&track.path, query_lower)
         || track
             .media_path
             .as_deref()
-            .is_some_and(|path| path.to_lowercase().contains(query))
+            .is_some_and(|path| contains_lower(path, query_lower))
 }
 
 #[cfg(test)]
@@ -459,6 +489,16 @@ mod tests {
             ..Track::default()
         };
         assert!(track_matches(&track, "老鹰"));
+    }
+
+    #[test]
+    fn case_insensitive_matching_handles_ascii_and_cjk() {
+        assert!(contains_lower("Hotel California", "california"));
+        assert!(contains_lower("老鹰乐队 - Hotel California", "hotel"));
+        assert!(contains_lower("雨の音", "雨"));
+        assert!(contains_lower("Straße", "straße"));
+        assert!(!contains_lower("Hotel", "jazz"));
+        assert!(!contains_lower("雨の音", "hotel"));
     }
 
     fn variant(path: &str, codec: &str, bitrate: u32) -> Track {
@@ -524,6 +564,49 @@ mod tests {
             app.cycle_quality_preference();
             assert_eq!(app.album_tracks("Album")[0].path, "/music/song.flac");
         });
+    }
+
+    #[test]
+    fn the_visible_wall_index_is_rebuilt_on_query_and_width_changes() {
+        let mut app = app_with_library(vec![
+            Track {
+                path: "/music/a/one.flac".into(),
+                title: "One".into(),
+                artist: "Alice".into(),
+                album: "First".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b/two.flac".into(),
+                title: "Two".into(),
+                artist: "Bob".into(),
+                album: "Second".into(),
+                ..Track::default()
+            },
+        ]);
+
+        assert_eq!(app.visible_group_count(), 2);
+        assert_eq!(app.wall_placements.len(), 2);
+
+        let old_width = app.wall_layout_width;
+        app.update_wall_width(old_width + 120.0);
+        assert_eq!(app.wall_layout_width, old_width + 120.0);
+        assert_eq!(app.wall_placements.len(), 2);
+
+        app.query = "  ALICE  ".into();
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 1);
+        assert_eq!(app.wall_placements.len(), 1);
+        assert_eq!(app.wall_groups[app.visible_indices[0]].key, "First");
+
+        app.query = "没有这个".into();
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 0);
+        assert!(app.wall_placements.is_empty());
+
+        app.query.clear();
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 2);
     }
 
     #[test]
