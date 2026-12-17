@@ -101,32 +101,27 @@ impl App {
                 muted,
                 self.px(typography::LABEL),
             ),
-            text(format!("预设：{}", editor.draft.name))
-                .font(typography::ui_font())
-                .size(self.px(typography::LABEL))
-                .color(text_color),
+            row![
+                text("预设：")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(text_color),
+                text(editor.draft.name.as_str())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(text_color),
+            ]
+            .spacing(0)
+            .align_y(Alignment::Center),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let saved: Vec<String> = editor
-            .config
-            .as_ref()
-            .map(|config| {
-                config
-                    .saved
-                    .iter()
-                    .map(|preset| preset.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let saved = editor.saved_names();
         if !saved.is_empty() {
-            let selected = saved
-                .iter()
-                .find(|name| name.as_str() == editor.draft.name)
-                .cloned();
+            let selected = saved.iter().find(|name| name.as_str() == editor.draft.name);
             toolbar = toolbar.push(
-                pick_list(saved, selected, |name| {
+                pick_list(saved, selected, |name: String| {
                     Message::Eq(EqMessage::PresetLoad(name))
                 })
                 .placeholder("加载预设")

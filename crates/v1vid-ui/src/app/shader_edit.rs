@@ -7,7 +7,9 @@
 //! The editor is a draft, not a second source of truth: the file on disk stays
 //! authoritative, and `还原` re-reads it.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use iced::widget::text_editor;
@@ -100,6 +102,11 @@ pub(crate) struct ShaderEditor {
     line_number_digits: usize,
     line_count: usize,
     character_count: usize,
+    character_label: String,
+    cursor_label: String,
+    /// iChannel picker choices for the current scene, rebuilt only when the
+    /// scene is loaded/reconciled instead of on every workbench redraw.
+    channel_options: Arc<[ChannelSource]>,
 }
 
 impl ShaderEditor {
@@ -134,14 +141,19 @@ impl ShaderEditor {
             drafts,
             status: EditStatus::Idle,
             armed_delete: None,
-            cursor: (1, 1),
+            cursor: (0, 0),
             scroll_y: 0.0,
             viewport_height: 0.0,
             line_numbers: String::new(),
             line_number_digits: 1,
             line_count: 1,
             character_count: 0,
+            character_label: String::new(),
+            cursor_label: String::new(),
+            channel_options: Arc::new([]),
         };
+        editor.channel_options = channel_options(scene).into();
+        editor.set_cursor((1, 1));
         editor.refresh_text_stats();
         Some(editor)
     }
@@ -202,13 +214,23 @@ impl ShaderEditor {
             self.line_number_digits = 1;
             self.line_count = 1;
             self.character_count = 0;
+            self.character_label.clear();
             return;
         };
         let text = &draft.text;
         let line_count = text.split('\n').count().max(1);
-        self.character_count = text.chars().count();
-        self.line_count = line_count;
-        let digits = line_count.to_string().len();
+        let character_count = text.chars().count();
+        if self.character_count != character_count || self.character_label.is_empty() {
+            self.character_count = character_count;
+            self.character_label.clear();
+            let _ = write!(self.character_label, "{character_count} 字符");
+        }
+        let mut digits = 1usize;
+        let mut remaining = line_count;
+        while remaining >= 10 {
+            remaining /= 10;
+            digits += 1;
+        }
         if self.line_count != line_count
             || self.line_number_digits != digits
             || self.line_numbers.is_empty()
@@ -218,11 +240,33 @@ impl ShaderEditor {
                 if line > 1 {
                     numbers.push('\n');
                 }
-                numbers.push_str(&line.to_string());
+                let _ = write!(numbers, "{line}");
             }
             self.line_numbers = numbers;
             self.line_number_digits = digits;
+            self.line_count = line_count;
         }
+    }
+
+    pub(crate) fn channel_options(&self) -> &[ChannelSource] {
+        &self.channel_options
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: (usize, usize)) {
+        if self.cursor == cursor && !self.cursor_label.is_empty() {
+            return;
+        }
+        self.cursor = cursor;
+        self.cursor_label.clear();
+        let _ = write!(self.cursor_label, "光标 {}:{}", cursor.0, cursor.1);
+    }
+
+    pub(crate) fn cursor_label(&self) -> &str {
+        &self.cursor_label
+    }
+
+    pub(crate) fn character_label(&self) -> &str {
+        &self.character_label
     }
 
     pub(crate) fn line_numbers(&self) -> &str {
@@ -231,10 +275,6 @@ impl ShaderEditor {
 
     pub(crate) fn line_number_digits(&self) -> usize {
         self.line_number_digits
-    }
-
-    pub(crate) fn character_count(&self) -> usize {
-        self.character_count
     }
 
     pub(crate) fn select(&mut self, pass: ShaderPass) {
@@ -248,7 +288,7 @@ impl ShaderEditor {
         };
         self.pass = pass;
         self.content = text_editor::Content::with_text(&draft.text);
-        self.cursor = (1, 1);
+        self.set_cursor((1, 1));
         self.status = EditStatus::Idle;
         self.armed_delete = None;
         self.refresh_text_stats();
@@ -272,7 +312,7 @@ impl ShaderEditor {
         };
         self.pass = image.pass;
         self.content = text_editor::Content::with_text(&image.text);
-        self.cursor = (1, 1);
+        self.set_cursor((1, 1));
         self.status = EditStatus::Idle;
         self.refresh_text_stats();
     }
@@ -326,10 +366,11 @@ impl ShaderEditor {
         {
             self.pass = image.pass;
             self.content = text_editor::Content::with_text(&image.text);
-            self.cursor = (1, 1);
+            self.set_cursor((1, 1));
             self.status = EditStatus::Idle;
             self.armed_delete = None;
         }
+        self.channel_options = channel_options(scene).into();
         self.refresh_text_stats();
         true
     }
@@ -347,7 +388,7 @@ impl ShaderEditor {
                     draft.load_error = None;
                 }
                 self.content = text_editor::Content::with_text(&text);
-                self.cursor = (1, 1);
+                self.set_cursor((1, 1));
                 self.status = EditStatus::Idle;
             }
             Err(error) => {
@@ -494,7 +535,7 @@ impl App {
                 let scrolled = matches!(action, text_editor::Action::Scroll { .. });
                 editor.content.perform(action);
                 let cursor = editor.content.cursor();
-                editor.cursor = (cursor.position.line + 1, cursor.position.column + 1);
+                editor.set_cursor((cursor.position.line + 1, cursor.position.column + 1));
                 if edited {
                     editor.sync();
                     // The previous result described other text.

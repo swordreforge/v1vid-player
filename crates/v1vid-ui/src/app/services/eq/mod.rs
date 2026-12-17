@@ -201,6 +201,7 @@ impl App {
                 });
             }
         }
+        self.eq_editor.refresh_saved_names();
     }
 
     /// Controls stay inert while the first `player.eq.get` is in flight, so an
@@ -210,56 +211,61 @@ impl App {
     }
 
     pub(crate) fn send_eq(&mut self, persist: bool) {
-        let full = self.eq_editor.draft.clone();
         let enabled = self.eq_editor.enabled;
 
         if persist {
-            match api::player_eq_set(&full, enabled, true) {
-                Ok(()) => self.record_eq_sent(&full),
-                Err(error) => {
-                    self.note_eq_error("均衡", error);
-                    return;
-                }
+            if let Err(error) = api::player_eq_set(&self.eq_editor.draft, enabled, true) {
+                self.note_eq_error("均衡", error);
+                return;
             }
+            self.record_eq_sent(true);
             self.eq_editor.status = None;
-            if self.eq_editor.solo.is_some() {
+            if let Some(solo) = self.solo_preset() {
                 // The full draft is what config.json stores; the runtime goes
                 // back to the one-band preview so solo stays a UI-only state.
-                let solo = self.solo_preset(&full);
                 if let Err(error) = api::player_eq_set(&solo, enabled, false) {
                     self.note_eq_error("均衡", error);
                 }
             }
         } else {
-            let preset = self.solo_preset(&full);
-            match api::player_eq_set(&preset, enabled, false) {
-                Ok(()) => self.record_eq_sent(&full),
+            let result = {
+                let solo = self.solo_preset();
+                let preset = solo.as_ref().unwrap_or(&self.eq_editor.draft);
+                api::player_eq_set(preset, enabled, false)
+            };
+            match result {
+                Ok(()) => self.record_eq_sent(false),
                 Err(error) => self.note_eq_error("均衡", error),
             }
         }
     }
 
-    /// The runtime preset used for preview: the full draft, or only the soloed
-    /// band while solo is active. Preamp is kept so solo does not jump level.
-    fn solo_preset(&self, full: &EqPreset) -> EqPreset {
-        let Some(index) = self
+    /// The runtime preset used for solo preview: only the soloed band while
+    /// solo is active, otherwise `None` (callers borrow the full draft).
+    fn solo_preset(&self) -> Option<EqPreset> {
+        let full = &self.eq_editor.draft;
+        let index = self
             .eq_editor
             .solo
-            .filter(|index| *index < full.bands.len())
-        else {
-            return full.clone();
-        };
-        let mut preset = full.clone();
-        preset.bands = vec![full.bands[index].clone()];
-        preset
+            .filter(|index| *index < full.bands.len())?;
+        Some(EqPreset {
+            name: full.name.clone(),
+            preamp_db: full.preamp_db,
+            bands: vec![full.bands[index].clone()],
+        })
     }
 
-    fn record_eq_sent(&mut self, full: &EqPreset) {
-        self.player.eq_enabled = self.eq_editor.enabled;
-        self.player.eq_preset = full.name.clone();
+    fn record_eq_sent(&mut self, persist: bool) {
+        let enabled = self.eq_editor.enabled;
+        self.player.eq_enabled = enabled;
+        self.player.eq_preset = self.eq_editor.draft.name.clone();
         if let Some(config) = self.eq_editor.config.as_mut() {
-            config.enabled = self.eq_editor.enabled;
-            config.preset = full.clone();
+            config.enabled = enabled;
+            // A preview is runtime-only; replacing config.preset here cloned
+            // the whole preset on every 60 ms drag tick for no reader.
+            if persist {
+                config.preset = self.eq_editor.draft.clone();
+            }
         }
     }
     /// Routes one EQ message. `update.rs` keeps a single arm for the page.

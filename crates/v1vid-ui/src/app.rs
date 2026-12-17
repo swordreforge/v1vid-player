@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use iced::widget::canvas;
@@ -36,7 +37,7 @@ mod update;
 mod view;
 
 pub(crate) use eq::EqEditor;
-pub(crate) use format::format_ms;
+pub(crate) use format::{TransportLabels, format_ms, format_ms_into};
 pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, WatermarkMessage};
 pub(crate) use prefs::{
     MAX_BAR_BLUR, MAX_SAFE_INSET, load_font_family, load_text_scale, save_bar_blur, save_bar_hint,
@@ -323,6 +324,11 @@ impl Default for App {
         let mut app = Self {
             tracks: Vec::new(),
             quality_labels: HashMap::new(),
+            duration_labels: HashMap::new(),
+            transport: TransportLabels::default(),
+            library_summary: "0 首 · 0 专辑".into(),
+            search_summary: "0 个专辑".into(),
+            data_dir: v1vid_core::paths::data_dir(),
             selected: None,
             player: PlayerState {
                 loudness_amount: 1.0,
@@ -463,6 +469,7 @@ impl Default for App {
             wall_moved: 0.0,
             shift_held: false,
         };
+        app.sync_transport_labels();
         app.refresh_wall_view();
         app.refresh_stage_channels();
         app
@@ -483,6 +490,15 @@ pub struct App {
     /// Preformatted quality badge per track path, rebuilt with the library so
     /// album/queue/playlist rows do not allocate labels on every frame.
     quality_labels: HashMap<String, String>,
+    /// Preformatted durations per track path for the album rows.
+    duration_labels: HashMap<String, String>,
+    /// Cached labels for the toolbar's play time and queue counter.
+    transport: TransportLabels,
+    library_summary: String,
+    search_summary: String,
+    /// Resolved data directory, consulted by the shader workbench on every
+    /// redraw instead of resolving the XDG path per pass.
+    data_dir: PathBuf,
     selected: Option<usize>,
     player: PlayerState,
     lyrics: Option<LyricDoc>,

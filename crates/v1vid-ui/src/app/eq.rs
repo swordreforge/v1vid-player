@@ -33,6 +33,9 @@ pub(crate) struct CurvePress {
 pub(crate) struct EqEditor {
     /// Latest `player.eq.get`; `saved` is the preset picker source.
     pub(crate) config: Option<EqConfig>,
+    /// Names of `config.saved`, in the same order, cached for the preset
+    /// picker so the page does not rebuild a Vec<String> on every redraw.
+    saved_names: Vec<String>,
     pub(crate) draft: EqPreset,
     pub(crate) enabled: bool,
     pub(crate) selected: Option<usize>,
@@ -89,6 +92,7 @@ impl Default for EqEditor {
     fn default() -> Self {
         Self {
             config: None,
+            saved_names: Vec::new(),
             draft: EqPreset::flat(),
             enabled: false,
             selected: Some(0),
@@ -137,6 +141,7 @@ impl EqEditor {
         self.preset_name = config.preset.name.clone();
         self.clamp_selection();
         self.config = Some(config);
+        self.refresh_saved_names();
         self.loaded = true;
         self.loading = false;
         self.status = None;
@@ -152,6 +157,19 @@ impl EqEditor {
         self.undo.clear();
         self.redo.clear();
         self.touch();
+    }
+
+    /// Rebuilds the cached picker names after the saved list changes.
+    pub(crate) fn refresh_saved_names(&mut self) {
+        self.saved_names.clear();
+        if let Some(config) = &self.config {
+            self.saved_names
+                .extend(config.saved.iter().map(|preset| preset.name.clone()));
+        }
+    }
+
+    pub(crate) fn saved_names(&self) -> &[String] {
+        &self.saved_names
     }
 
     /// Keeps `selected` pointing at an existing band after a preset change.
@@ -604,6 +622,26 @@ mod tests {
         assert_close(q_from_log(0.0), 1.0);
         assert_close(q_from_log(-10.0), 0.1);
         assert_close(q_from_log(10.0), 10.0);
+    }
+
+    #[test]
+    fn saved_preset_names_are_cached_with_the_config() {
+        let mut editor = EqEditor::default();
+        let config = EqConfig {
+            saved: vec![
+                EqPreset {
+                    name: "Warm".into(),
+                    ..EqPreset::flat()
+                },
+                EqPreset {
+                    name: "Bright".into(),
+                    ..EqPreset::flat()
+                },
+            ],
+            ..EqConfig::default()
+        };
+        editor.apply_config(config);
+        assert_eq!(editor.saved_names(), ["Warm", "Bright"]);
     }
 
     #[test]

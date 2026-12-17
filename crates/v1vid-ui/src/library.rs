@@ -37,14 +37,6 @@ impl WallFacet {
         }
     }
 
-    /// Name of the mode on the switch button.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            WallFacet::Album => "专辑",
-            WallFacet::Artist => "艺术家",
-        }
-    }
-
     pub(crate) fn next(self) -> Self {
         match self {
             WallFacet::Album => WallFacet::Artist,
@@ -90,6 +82,8 @@ impl WallEffect {
 pub(crate) struct AlbumSongGroup {
     pub(crate) key: SongKey,
     pub(crate) indices: Vec<usize>,
+    /// Preformatted 1-based row number for the album page.
+    pub(crate) number_label: String,
 }
 
 pub(crate) struct AlbumGroup {
@@ -214,13 +208,21 @@ fn group_album_songs(tracks: &[Track], indices: &[usize]) -> Vec<AlbumSongGroup>
         variants.entry(key).or_default().push(index);
     }
 
-    order
+    let mut songs: Vec<AlbumSongGroup> = order
         .into_iter()
         .filter_map(|key| {
             let indices = variants.remove(&key)?;
-            Some(AlbumSongGroup { key, indices })
+            Some(AlbumSongGroup {
+                key,
+                indices,
+                number_label: String::new(),
+            })
         })
-        .collect()
+        .collect();
+    for (position, song) in songs.iter_mut().enumerate() {
+        song.number_label = format!("{:>2}", position + 1);
+    }
+    songs
 }
 
 pub(crate) fn track_artist(track: &Track) -> &str {

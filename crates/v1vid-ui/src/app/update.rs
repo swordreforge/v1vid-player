@@ -14,8 +14,9 @@ const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     let task = route(state, message);
 
-    // Keep the stage's derived channels in step with scene and track changes
-    // before the next view reads them.
+    // Keep cached formatter output and the stage's derived channels in step
+    // with state changes before the next view reads them.
+    state.sync_transport_labels();
     state.refresh_stage_channels();
 
     // Artwork is checked after every message, so a track change from any source
@@ -80,7 +81,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             return Task::batch([device, scan, thumbs, eq, spectrum]);
         }
         Message::Refresh => return state.refresh_library(),
-        Message::LibraryLoaded(result) => state.apply_library(result),
+        Message::LibraryLoaded(result) => {
+            state.apply_library(result);
+            if state.view == View::Library {
+                return state.request_thumbs();
+            }
+        }
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
         Message::SetFrost(enabled) => state.set_frost(enabled),
@@ -317,7 +323,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.wall_thumbs.insert(key, art);
         }
         Message::PlayAlbum(key, start) => state.play_album(&key, start),
-        Message::SelectVariant(path) => state.select_variant(&path),
+        Message::PlayAlbumAt(start) => state.play_open_album(start),
+        Message::SelectVariant(index) => state.select_variant_index(index),
         Message::RefreshDevice => return state.refresh_device(),
         Message::DeviceRefreshed(update) => {
             state.device_refreshing = false;

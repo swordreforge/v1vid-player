@@ -51,14 +51,85 @@ pub struct WallThumb {
     pub accent: Color,
 }
 
+/// Sidecar next to a thumbnail holding its extracted accent as `#rrggbb`.
+fn accent_path(thumb: &Path) -> PathBuf {
+    thumb.with_extension("accent")
+}
+
+fn read_cached_accent(thumb: &Path) -> Option<Color> {
+    let text = std::fs::read_to_string(accent_path(thumb)).ok()?;
+    palette::from_hex(text.trim())
+}
+
+fn write_cached_accent(thumb: &Path, accent: Color) {
+    let target = accent_path(thumb);
+    let Some(parent) = target.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let temporary = temp_path(&target);
+    let result = std::fs::write(&temporary, palette::to_hex(accent))
+        .and_then(|()| std::fs::rename(&temporary, &target));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+}
+
+/// Returns a cached thumbnail without decoding its JPEG. A cold start can
+/// therefore fill the wall immediately from disk; the small accent sidecar
+/// replaces re-running the palette extractor over every image.
+pub fn cached_thumb(cover: &str, with_tone: bool) -> Option<WallThumb> {
+    let thumb = thumb_path(cover)?;
+    if !thumb.is_file() {
+        return None;
+    }
+    let accent = read_cached_accent(&thumb)?;
+    let tone = if with_tone {
+        let tone = tone_path(cover)?;
+        if !tone.is_file() {
+            return None;
+        }
+        Some(tone)
+    } else {
+        None
+    };
+    Some(WallThumb {
+        thumb,
+        tone,
+        accent,
+    })
+}
+
+/// First cached candidate among the same covers `make_thumb` would try.
+pub fn cached_thumb_for(candidates: &[String], with_tone: bool) -> Option<WallThumb> {
+    candidates
+        .iter()
+        .take(MAX_CANDIDATES)
+        .find_map(|cover| cached_thumb(cover, with_tone))
+}
+
 /// Cached 480px thumbnail of `cover`, generated on first use.
 ///
 /// `with_tone` also builds the duotone variant. It is only requested while the
 /// wall uses that effect, so a normal library never pays for the second encode.
 pub fn make_thumb(cover: &str, with_tone: bool) -> Option<WallThumb> {
     let target = thumb_path(cover)?;
+    let cached_accent = read_cached_accent(&target);
+    let tone_ready = tone_path(cover).is_some_and(|path| path.is_file());
+    if target.is_file()
+        && (!with_tone || tone_ready)
+        && let Some(accent) = cached_accent
+    {
+        return Some(WallThumb {
+            thumb: target,
+            tone: with_tone.then(|| tone_path(cover)).flatten(),
+            accent,
+        });
+    }
 
-    let image = if target.exists() {
+    let image = if target.is_file() {
         image::open(&target).ok()?.to_rgb8()
     } else {
         let thumb = fit(&image::open(cover).ok()?);
@@ -70,9 +141,15 @@ pub fn make_thumb(cover: &str, with_tone: bool) -> Option<WallThumb> {
         thumb
     };
 
-    let palette = palette::from_image(&image).unwrap_or_else(palette::fallback);
+    let accent = cached_accent.unwrap_or_else(|| {
+        let accent = palette::from_image(&image)
+            .unwrap_or_else(palette::fallback)
+            .accent;
+        write_cached_accent(&target, accent);
+        accent
+    });
     let tone = if with_tone {
-        make_tone(cover, &image, palette.accent)
+        make_tone(cover, &image, accent)
     } else {
         None
     };
@@ -80,7 +157,7 @@ pub fn make_thumb(cover: &str, with_tone: bool) -> Option<WallThumb> {
     Some(WallThumb {
         thumb: target,
         tone,
-        accent: palette.accent,
+        accent,
     })
 }
 
@@ -160,24 +237,21 @@ pub fn spawn(
 ) -> mpsc::UnboundedReceiver<(String, Option<WallThumb>)> {
     let (sender, receiver) = mpsc::unbounded();
     let workers = THUMB_WORKERS.min(albums.len().max(1));
+    let albums = std::sync::Arc::new(albums);
 
     for worker in 0..workers {
         let sender = sender.clone();
-        let share: Vec<(String, Vec<String>)> = albums
-            .iter()
-            .skip(worker)
-            .step_by(workers)
-            .cloned()
-            .collect();
+        let albums = albums.clone();
 
         std::thread::spawn(move || {
-            for (key, candidates) in share {
+            for index in (worker..albums.len()).step_by(workers) {
+                let (key, candidates) = &albums[index];
                 let thumb = candidates
                     .iter()
                     .take(MAX_CANDIDATES)
                     .find_map(|cover| make_thumb(cover, with_tone));
 
-                if sender.unbounded_send((key, thumb)).is_err() {
+                if sender.unbounded_send((key.clone(), thumb)).is_err() {
                     break;
                 }
             }
@@ -317,6 +391,46 @@ mod tests {
             .enumerate()
             .map(|(index, count)| (format!("album-{index}"), *count))
             .collect()
+    }
+
+    #[test]
+    fn cached_thumbnails_keep_their_accent_in_a_sidecar() {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-wall-thumb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        // The cache is keyed by the cover stem, so use a unique name and
+        // clear any previous run's files before generating.
+        let cover = directory.join(format!("v1vid-wall-accent-{}.png", std::process::id()));
+        let cleanup_cached = || {
+            if let Some(thumb) = thumb_path(cover.to_str().unwrap()) {
+                let _ = std::fs::remove_file(&thumb);
+                let _ = std::fs::remove_file(accent_path(&thumb));
+            }
+        };
+        cleanup_cached();
+        let image = DynamicImage::new_rgb8(64, 48);
+        image.save(&cover).unwrap();
+
+        let first = make_thumb(cover.to_str().unwrap(), false).expect("generated thumbnail");
+        assert!(accent_path(&first.thumb).is_file());
+
+        let cached = cached_thumb(cover.to_str().unwrap(), false).expect("cached thumbnail");
+        assert_eq!(cached.thumb, first.thumb);
+        assert_eq!(read_cached_accent(&first.thumb), Some(cached.accent));
+        // The sidecar stores 8-bit channels; the palette's float accent is
+        // within one quantisation step of the cached value.
+        assert!((cached.accent.r - first.accent.r).abs() <= 1.0 / 255.0);
+        assert!((cached.accent.g - first.accent.g).abs() <= 1.0 / 255.0);
+        assert!((cached.accent.b - first.accent.b).abs() <= 1.0 / 255.0);
+        assert_eq!(
+            cached_thumb_for(&[cover.to_string_lossy().into_owned()], false)
+                .map(|thumb| thumb.thumb),
+            Some(first.thumb.clone())
+        );
+
+        cleanup_cached();
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

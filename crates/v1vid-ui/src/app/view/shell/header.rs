@@ -1,5 +1,7 @@
 //! Top-bar header, mini-search overlay and their small helpers.
 
+use std::borrow::Cow;
+
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
@@ -7,6 +9,7 @@ use v1vid_core::model::NoticeLevel;
 
 use crate::app::view::shell::chrome::search_panel_style;
 use crate::app::{App, Message, View, WindowMode};
+use crate::library::WallFacet;
 use crate::typography::{self, TextScale};
 
 pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Message> {
@@ -149,9 +152,13 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
     // modes would close it. This is the compact form of the side rail the wall
     // may grow later.
     if state.view == View::Library && state.wall_album.is_none() {
+        let facet_label = match state.wall_facet {
+            WallFacet::Album => "分组: 专辑",
+            WallFacet::Artist => "分组: 艺术家",
+        };
         actions = actions.push(
             button(
-                text(format!("分组: {}", state.wall_facet.label()))
+                text(facet_label)
                     .font(typography::ui_font())
                     .size(state.px(typography::SUBTITLE)),
             )
@@ -184,13 +191,7 @@ pub(super) fn search_overlay<'a>(
     muted: Color,
 ) -> Element<'a, Message> {
     let search: Element<'_, Message> = if state.search_open {
-        let matches = state.visible_group_count();
-
-        let summary = if state.query_lower.is_empty() {
-            format!("{} 个专辑", matches)
-        } else {
-            format!("{matches} 个匹配专辑")
-        };
+        let summary = state.search_summary.as_str();
 
         let panel = container(
             column![
@@ -356,7 +357,7 @@ fn nav_style(
 /// the bar. Warnings and errors take the tail over, because a disconnected
 /// sink matters more than the number of tracks.
 fn status_tail<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
-    let (label, color) = if state.status_level != NoticeLevel::Info {
+    let (label, color): (Cow<'a, str>, Color) = if state.status_level != NoticeLevel::Info {
         (
             shorten(&state.status, 200.0, state.px(typography::LABEL)),
             notice_color(state.status_level, muted),
@@ -367,14 +368,7 @@ fn status_tail<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
             notice_color(state.player.notice_level, muted),
         )
     } else {
-        (
-            format!(
-                "{} 首 · {} 专辑",
-                state.tracks.len(),
-                state.wall_groups.len()
-            ),
-            muted,
-        )
+        (Cow::Borrowed(state.library_summary.as_str()), muted)
     };
 
     text(label)
@@ -400,22 +394,25 @@ fn notice_color(level: NoticeLevel, muted: Color) -> Color {
 /// The tail shares the bar with the tabs, so a long error has to stop before
 /// it reaches the window edge; there is no ellipsis support in the widget, so
 /// the cut is made here with a rough CJK/Latin advance estimate.
-pub(super) fn shorten(text: &str, max_width: f32, size: f32) -> String {
+pub(super) fn shorten<'a>(text: &'a str, max_width: f32, size: f32) -> Cow<'a, str> {
     let advance = |ch: char| if ch.is_ascii() { size * 0.55 } else { size };
-    if text.chars().map(advance).sum::<f32>() <= max_width {
-        return text.to_string();
-    }
-
-    let mut width = 0.0;
-    let mut short = String::new();
+    let mut total = 0.0;
     for ch in text.chars() {
-        let step = advance(ch);
-        if width + step + size > max_width {
-            break;
+        total += advance(ch);
+        if total > max_width {
+            let mut width = 0.0;
+            let mut short = String::new();
+            for ch in text.chars() {
+                let step = advance(ch);
+                if width + step + size > max_width {
+                    break;
+                }
+                short.push(ch);
+                width += step;
+            }
+            short.push('…');
+            return Cow::Owned(short);
         }
-        short.push(ch);
-        width += step;
     }
-    short.push('…');
-    short
+    Cow::Borrowed(text)
 }

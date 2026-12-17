@@ -11,7 +11,9 @@ use v1vid_core::model::Track;
 use v1vid_core::scan::ScanStatus;
 use v1vid_core::variant::{SongKey, best_variant_with, quality_label};
 
-use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message};
+use crate::app::{
+    ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, WallArt, format_ms,
+};
 use crate::background;
 use crate::library::{AlbumGroup, AlbumSongGroup, WallEffect, WallFacet, wall_groups};
 use crate::wall;
@@ -39,8 +41,10 @@ impl App {
         match result {
             Ok(tracks) => {
                 let mut labels = HashMap::with_capacity(tracks.len());
+                let mut durations = HashMap::with_capacity(tracks.len());
                 for track in &tracks {
                     labels.insert(track.path.clone(), quality_label(track));
+                    durations.insert(track.path.clone(), format_ms(track.duration_ms));
                 }
                 // Borrow the paths while retaining manual choices; cloning
                 // every library path into a second set is wasted work.
@@ -50,7 +54,10 @@ impl App {
                     .retain(|_, path| existing.contains(path.as_str()));
                 self.tracks = tracks;
                 self.quality_labels = labels;
+                self.duration_labels = durations;
                 self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
+                self.library_summary =
+                    format!("{} 首 · {} 专辑", self.tracks.len(), self.wall_groups.len());
                 self.refresh_wall_view();
                 self.set_status(format!("{} tracks", self.tracks.len()));
                 if self.selected.is_none() && !self.tracks.is_empty() {
@@ -175,6 +182,7 @@ impl App {
         self.wall_tracks_seen = self.tracks.len();
 
         let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+        let with_tone = self.wall_effect == WallEffect::Duotone;
 
         for group in &self.wall_groups {
             if self.wall_requested.contains(&group.key) {
@@ -193,6 +201,18 @@ impl App {
 
             if covers.is_empty() {
                 self.wall_thumbs.insert(group.key.clone(), None);
+            } else if let Some(cached) = wall::cached_thumb_for(&covers, with_tone) {
+                // Cached thumbnails are available immediately: put them in the
+                // wall before the first paint instead of making a cold start
+                // wait for a worker round trip.
+                self.wall_thumbs.insert(
+                    group.key.clone(),
+                    Some(WallArt {
+                        thumb: iced::widget::image::Handle::from_path(cached.thumb),
+                        tone: cached.tone.map(iced::widget::image::Handle::from_path),
+                        accent: cached.accent,
+                    }),
+                );
             } else {
                 pending.push((group.key.clone(), covers));
             }
@@ -202,7 +222,6 @@ impl App {
             return Task::none();
         }
 
-        let with_tone = self.wall_effect == WallEffect::Duotone;
         Task::run(wall::spawn(pending, with_tone), |(key, art)| {
             Message::ThumbReady(key, art.map(|art| (art.thumb, art.tone, art.accent)))
         })
@@ -231,6 +250,11 @@ impl App {
             }
         }
         self.visible_indices = visible;
+        self.search_summary = if self.query_lower.is_empty() {
+            format!("{} 个专辑", self.visible_indices.len())
+        } else {
+            format!("{} 个匹配专辑", self.visible_indices.len())
+        };
         self.repack_wall(self.window_width);
     }
 
@@ -253,6 +277,7 @@ impl App {
         self.wall_layout_width = width.max(1.0);
     }
 
+    #[cfg(test)]
     pub(crate) fn visible_group_count(&self) -> usize {
         self.visible_indices.len()
     }
@@ -321,13 +346,40 @@ impl App {
         }
     }
 
+    /// Cached formatted duration for a track, mirroring `quality_label`.
+    pub(crate) fn duration_label<'a>(&'a self, track: &'a Track) -> Cow<'a, str> {
+        match self.duration_labels.get(&track.path) {
+            Some(label) => Cow::Borrowed(label),
+            None => Cow::Owned(format_ms(track.duration_ms)),
+        }
+    }
+
     /// Remembers the user's quality choice for the song that owns `path`.
+    #[cfg(test)]
     pub(crate) fn select_variant(&mut self, path: &str) {
         let Some(track) = self.tracks.iter().find(|track| track.path == path) else {
             return;
         };
         self.variant_choices
             .insert(SongKey::from_track(track), track.path.clone());
+    }
+
+    /// Chooses a variant by its index in the loaded library; the album page
+    /// uses this so its chips do not clone a path on every frame.
+    pub(crate) fn select_variant_index(&mut self, index: usize) {
+        let Some(track) = self.tracks.get(index) else {
+            return;
+        };
+        let key = SongKey::from_track(track);
+        let path = track.path.clone();
+        self.variant_choices.insert(key, path);
+    }
+
+    /// Plays the album detail page currently open at the given row.
+    pub(crate) fn play_open_album(&mut self, start: usize) {
+        if let Some(key) = self.wall_album.clone() {
+            self.play_album(&key, start);
+        }
     }
 
     /// Whether the current query matches any quality variant of this song.
@@ -607,6 +659,45 @@ mod tests {
         app.query.clear();
         app.refresh_wall_view();
         assert_eq!(app.visible_group_count(), 2);
+    }
+
+    #[test]
+    fn duration_labels_are_cached_with_the_library() {
+        let app = app_with_library(vec![Track {
+            path: "/music/song.flac".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration_ms: 61_000,
+            ..Track::default()
+        }]);
+
+        let label = app.duration_label(&app.tracks[0]);
+        assert_eq!(label.as_ref(), "01:01");
+        assert!(matches!(label, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn album_song_rows_have_preformatted_numbers() {
+        let app = app_with_library(vec![
+            Track {
+                path: "/music/a.flac".into(),
+                title: "One".into(),
+                album: "Album".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b.flac".into(),
+                title: "Two".into(),
+                album: "Album".into(),
+                ..Track::default()
+            },
+        ]);
+        let groups = app.album_song_views("Album");
+        let group = app.album_group("Album").unwrap();
+        assert_eq!(group.songs[0].number_label, " 1");
+        assert_eq!(group.songs[1].number_label, " 2");
+        assert_eq!(groups.len(), 2);
     }
 
     #[test]

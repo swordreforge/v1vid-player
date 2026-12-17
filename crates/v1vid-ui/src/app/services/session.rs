@@ -42,6 +42,22 @@ impl App {
         self.eq_editor.status = Some(format!("{label}: {error}"));
     }
 
+    /// Refreshes the toolbar's cached time/queue labels after a state change.
+    /// Formatting only happens when one of the underlying values changed.
+    pub(crate) fn sync_transport_labels(&mut self) {
+        let position_ms = if self.seeking {
+            self.seek_position.max(0.0) as u64
+        } else {
+            self.player.position_ms
+        };
+        self.transport.update(
+            position_ms,
+            self.player.duration_ms,
+            self.player.queue_index,
+            self.player.queue_len,
+        );
+    }
+
     pub(crate) fn poll(&mut self) {
         // The level subscription stops with playback; do not leave the orb
         // frozen at the last peak.

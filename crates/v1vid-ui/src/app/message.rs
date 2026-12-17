@@ -314,8 +314,10 @@ pub enum Message {
     /// deferred search jump can scroll it.
     AlbumScroll,
     PlayAlbum(String, usize),
-    /// Pick one quality variant of a logical song for later plays.
-    SelectVariant(String),
+    /// Play the album detail page currently open at a row index.
+    PlayAlbumAt(usize),
+    /// Pick one quality variant of a logical song by library track index.
+    SelectVariant(usize),
     WallHover(f32, f32, f32, f32),
     WallLeave,
     WallPress,

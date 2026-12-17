@@ -1,9 +1,11 @@
 //! Library entry point and the album detail page.
 
+use std::fmt::Write as _;
+
 use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
-use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
+use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms_into};
 use crate::library::track_artist;
 use crate::typography;
 
@@ -64,19 +66,18 @@ impl App {
 
         // An album can be in the wall results because its own name or artist
         // matched; only the tracks that match on their own get a row highlight.
+        let mut summary = String::with_capacity(artist.len() + 32);
+        let _ = write!(summary, "{artist}  ·  {} 首  ·  ", group.songs.len());
+        format_ms_into(&mut summary, total_ms);
         let mut head = column![
             text(key)
                 .font(typography::ui_font())
                 .size(self.px(typography::HEADING_LARGE))
                 .color(accent),
-            text(format!(
-                "{artist}  ·  {} 首  ·  {}",
-                group.songs.len(),
-                format_ms(total_ms)
-            ))
-            .font(typography::ui_font())
-            .size(self.px(typography::BODY))
-            .color(muted),
+            text(summary)
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY))
+                .color(muted),
         ]
         .spacing(10);
 
@@ -95,7 +96,7 @@ impl App {
                     .font(typography::ui_font())
                     .size(self.px(typography::SUBTITLE)),
             )
-            .on_press(Message::PlayAlbum(key.to_string(), 0))
+            .on_press(Message::PlayAlbumAt(0))
             .padding([6, 14]),
         );
 
@@ -125,7 +126,7 @@ impl App {
 
             let play_button = button(
                 row![
-                    text(format!("{:>2}", position + 1))
+                    text(song.number_label.as_str())
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted)
@@ -140,7 +141,7 @@ impl App {
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(muted),
-                    text(format_ms(selected.duration_ms))
+                    text(self.duration_label(selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted),
@@ -148,7 +149,7 @@ impl App {
                 .spacing(10)
                 .align_y(Alignment::Center),
             )
-            .on_press(Message::PlayAlbum(key.to_string(), position))
+            .on_press(Message::PlayAlbumAt(position))
             .width(Length::Fill)
             .height(Length::Fixed(row_height))
             .clip(true);
@@ -172,8 +173,8 @@ impl App {
                 let chips: Vec<Element<'_, Message>> = song
                     .indices
                     .iter()
-                    .filter_map(|&index| self.tracks.get(index))
-                    .map(|variant| {
+                    .filter_map(|&index| self.tracks.get(index).map(|variant| (index, variant)))
+                    .map(|(index, variant)| {
                         let chosen = variant.path == selected.path;
                         button(
                             text(self.quality_label(variant))
@@ -181,7 +182,7 @@ impl App {
                                 .size(self.px(typography::LABEL))
                                 .color(if chosen { accent } else { muted }),
                         )
-                        .on_press(Message::SelectVariant(variant.path.clone()))
+                        .on_press(Message::SelectVariant(index))
                         .padding([4, 6])
                         .style(crate::glass::glass_selected(accent, muted, 5.0, chosen))
                         .into()

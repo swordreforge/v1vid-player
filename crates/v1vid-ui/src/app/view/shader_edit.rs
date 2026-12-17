@@ -7,7 +7,8 @@
 //! state to keep the cursor on screen. The pane's own surface draws the fill
 //! and border, because on a short file the editor box would end mid-pane.
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
@@ -66,6 +67,7 @@ impl App {
         let muted = self.muted();
         let danger = Color::from_rgb(0.95, 0.55, 0.45);
 
+        let workspace = self.shader_workspace();
         let mut passes: Vec<Element<'_, Message>> = Vec::new();
         for draft in editor.drafts() {
             let selected = editor.pass == draft.pass;
@@ -74,10 +76,17 @@ impl App {
             // scenes and two custom names apart, so it gets its own line.
             let select = button(
                 column![
-                    text(format!("{}{mark}", draft.pass.label()))
-                        .font(typography::ui_font())
-                        .size(self.px(typography::LABEL)),
-                    text(self.draft_file_label(&draft.path))
+                    row![
+                        text(draft.pass.label())
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL)),
+                        text(mark)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL)),
+                    ]
+                    .spacing(0)
+                    .align_y(Alignment::Center),
+                    text(self.draft_file_label_at(&draft.path, workspace.as_deref()))
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
                         .color(muted)
@@ -121,15 +130,13 @@ impl App {
             );
         }
 
-        let scene_name = self.stage_scene.as_ref().map_or_else(
-            || "内置场景".to_string(),
-            |path| {
-                path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                )
+        let scene_name: Cow<'_, str> = match self.stage_scene.as_ref() {
+            None => Cow::Borrowed("内置场景"),
+            Some(path) => match path.file_name() {
+                Some(name) => name.to_string_lossy(),
+                None => Cow::Owned(path.display().to_string()),
             },
-        );
+        };
 
         container(
             column![
@@ -176,10 +183,10 @@ impl App {
         let text_color = self.text_color();
         let danger = Color::from_rgb(0.95, 0.55, 0.45);
 
-        let path = editor
+        let path: Cow<'_, str> = editor
             .active()
             .map(|draft| self.draft_path_label(&draft.path))
-            .unwrap_or_default();
+            .unwrap_or(Cow::Borrowed(""));
         let dirty = editor.active().is_some_and(|draft| draft.dirty());
 
         let header = row![
@@ -404,14 +411,13 @@ impl App {
             .into(),
         );
 
-        let characters = editor.character_count();
         rows.push(
             row![
-                text(format!("光标 {}:{}", editor.cursor.0, editor.cursor.1))
+                text(editor.cursor_label())
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
-                text(format!("{characters} 字符"))
+                text(editor.character_label())
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
@@ -459,10 +465,10 @@ impl App {
                 .into(),
             );
         }
-        let auto_label = if self.auto_scale {
-            format!("开 · {:.0}%", self.stage_auto_scale * 100.0)
+        let auto_label: Cow<'static, str> = if self.auto_scale {
+            Cow::Owned(format!("开 · {:.0}%", self.stage_auto_scale * 100.0))
         } else {
-            "关".to_string()
+            Cow::Borrowed("关")
         };
         // Three groups on one row in a wide window. Below that they reflow:
         // squeezing them into one row pushed the DRS button into three lines
@@ -533,18 +539,19 @@ impl App {
         // written to the scene file and the scene reloads, so the stage shows
         // it straight away.
         let declared = pass_channels(self.stage.scene(), editor.pass);
-        let options = crate::app::shader_edit::channel_options(self.stage.scene());
+        let options = editor.channel_options();
+        const CHANNEL_LABELS: [&str; 4] = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
         let mut channel_boxes: Vec<Element<'_, Message>> = Vec::new();
-        for index in 0..4 {
+        for (index, label) in CHANNEL_LABELS.iter().copied().enumerate() {
             let selected = crate::app::shader_edit::channel_source(declared, index);
             channel_boxes.push(
                 container(
                     column![
-                        text(format!("iChannel{index}"))
+                        text(label)
                             .font(typography::ui_font())
                             .size(self.px(typography::CAPTION))
                             .color(accent),
-                        pick_list(options.clone(), Some(selected), move |choice| {
+                        pick_list(options, Some(selected), move |choice| {
                             Message::ShaderEdit(ShaderEditMessage::Channel { index, choice })
                         })
                         .font(typography::ui_font())
@@ -584,28 +591,26 @@ impl App {
 }
 
 impl App {
-    /// The file name of a pass, plus its folder when the pass lives outside
-    /// the scene's own `shaders/<scene>/`. The sidebar is too narrow for a
-    /// full path, and the scene workbench already names the scene above.
-    fn draft_file_label(&self, path: &Path) -> String {
-        let file = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        let workspace = self
-            .stage_scene
+    fn shader_workspace(&self) -> Option<PathBuf> {
+        self.stage_scene
             .as_ref()
             .and_then(|scene| scene.file_stem())
-            .map(|stem| v1vid_core::paths::data_dir().join("shaders").join(stem));
-        let label = if workspace.as_deref() == path.parent() {
+            .map(|stem| self.data_dir.join("shaders").join(stem))
+    }
+
+    /// The file name of a pass, plus its folder when the pass lives outside
+    /// the scene's own `shaders/<scene>/`. Borrows the file name when it fits,
+    /// so a redraw of an ordinary workspace pass does not allocate.
+    fn draft_file_label_at<'a>(&self, path: &'a Path, workspace: Option<&Path>) -> Cow<'a, str> {
+        let file: Cow<'a, str> = match path.file_name() {
+            Some(name) => name.to_string_lossy(),
+            None => Cow::Owned(path.display().to_string()),
+        };
+        let label: Cow<'a, str> = if workspace == path.parent() {
             file
         } else {
-            match path
-                .parent()
-                .and_then(|parent| parent.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-            {
-                Some(parent) => format!("{parent}/{file}"),
+            match path.parent().and_then(|parent| parent.file_name()) {
+                Some(parent) => Cow::Owned(format!("{}/{}", parent.to_string_lossy(), file)),
                 None => file,
             }
         };
@@ -613,45 +618,52 @@ impl App {
         // wrapped label turns one row into three. Fold the folder instead and
         // keep the line single: the file name is what the row is for.
         let budget = (19.0 / self.text_scale.factor().max(0.1)).floor() as usize;
-        elide_middle(&label, budget.max(8))
+        elide_cow(label, budget.max(8))
+    }
+
+    #[cfg(test)]
+    fn draft_file_label<'a>(&self, path: &'a Path) -> Cow<'a, str> {
+        let workspace = self.shader_workspace();
+        self.draft_file_label_at(path, workspace.as_deref())
     }
 
     /// The header path: relative to the data directory when it is inside it,
     /// folded in the middle to the width the header has room for. Paths read
     /// left to right, so clipping the tail would drop the file name.
-    fn draft_path_label(&self, path: &Path) -> String {
-        let shown = relative_to_data_dir(path, &v1vid_core::paths::data_dir());
+    fn draft_path_label<'a>(&self, path: &'a Path) -> Cow<'a, str> {
+        let shown = relative_to_data_dir(path, &self.data_dir);
         // Rough glyph width for the caption font, and the row's fixed parts:
         // the sidebar, the pass name in front and the close button. Over-
         // estimating the glyphs only folds a path a little early.
         let room = self.px(typography::CAPTION).max(1.0);
         let available = (self.window_width - 184.0 - 110.0).max(160.0);
         let budget = (available / (room * 0.68)).floor().max(24.0) as usize;
-        elide_middle(&shown, budget)
+        elide_cow(shown, budget)
     }
 }
 
 /// `path` without the data directory prefix, so the header does not spend its
 /// width on `/home/<user>/.local/share/v1vid/` on every pass.
-fn relative_to_data_dir(path: &Path, data_dir: &Path) -> String {
-    path.strip_prefix(data_dir)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+fn relative_to_data_dir<'a>(path: &'a Path, data_dir: &Path) -> Cow<'a, str> {
+    let relative = path.strip_prefix(data_dir).unwrap_or(path);
+    match relative.to_str() {
+        Some(text) => Cow::Borrowed(text),
+        None => Cow::Owned(relative.display().to_string()),
+    }
 }
 
 /// Folds a path down to `width` characters, keeping the file name whole:
 /// `shaders/aurora…main.glsl`. Gluing an ellipsis into the name itself would
 /// drop the end of the one part that says which file this is, so only the
 /// folder in front of it is cut.
-fn elide_middle(text: &str, width: usize) -> String {
+fn elide_cow<'a>(text: Cow<'a, str>, width: usize) -> Cow<'a, str> {
     if width <= 1 {
-        return "…".to_owned();
+        return Cow::Borrowed("…");
     }
     if text.chars().count() <= width {
-        return text.to_owned();
+        return text;
     }
-    let file = text.rsplit('/').next().unwrap_or(text);
+    let file = text.rsplit('/').next().unwrap_or(&text);
     let file_len = file.chars().count();
     if file_len + 1 >= width {
         // Even the name alone does not fit; keep its end, where the extension
@@ -662,25 +674,30 @@ fn elide_middle(text: &str, width: usize) -> String {
             .rev()
             .nth(keep - 1)
             .map_or(0, |(index, _)| index);
-        return format!("…{}", &text[start..]);
+        return Cow::Owned(format!("…{}", &text[start..]));
     }
     let head_len = width - file_len - 1;
     let head_end = text
         .char_indices()
         .nth(head_len)
         .map_or(text.len(), |(index, _)| index);
-    format!("{}…{file}", &text[..head_end])
+    Cow::Owned(format!("{}…{file}", &text[..head_end]))
 }
 
-fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (String, Color) {
+#[cfg(test)]
+fn elide_middle(text: &str, width: usize) -> String {
+    elide_cow(Cow::Borrowed(text), width).into_owned()
+}
+
+fn status_line(editor: &crate::app::ShaderEditor, accent: Color) -> (Cow<'_, str>, Color) {
     use crate::app::shader_edit::EditStatus;
 
     match &editor.status {
-        EditStatus::Idle => ("未编译".to_string(), Color { a: 0.65, ..accent }),
-        EditStatus::Compiled { millis } => (format!("编译通过 · {millis} ms"), accent),
-        EditStatus::Applied { millis } => (format!("已应用 · {millis} ms"), accent),
-        EditStatus::Failed(_) => ("编译失败".to_string(), Color::from_rgb(0.95, 0.55, 0.45)),
-        EditStatus::Notice(message) => (message.clone(), accent),
+        EditStatus::Idle => (Cow::Borrowed("未编译"), Color { a: 0.65, ..accent }),
+        EditStatus::Compiled { millis } => (Cow::Owned(format!("编译通过 · {millis} ms")), accent),
+        EditStatus::Applied { millis } => (Cow::Owned(format!("已应用 · {millis} ms")), accent),
+        EditStatus::Failed(_) => (Cow::Borrowed("编译失败"), Color::from_rgb(0.95, 0.55, 0.45)),
+        EditStatus::Notice(message) => (Cow::Borrowed(message.as_str()), accent),
     }
 }
 
@@ -728,6 +745,22 @@ mod tests {
         app.shader_edit = crate::app::ShaderEditor::new(app.stage.scene());
         assert!(app.shader_edit.is_some(), "the scene has a shader pass");
         (app, dir)
+    }
+
+    #[test]
+    fn workbench_labels_follow_cursor_and_line_changes() {
+        let (app, _dir) = workbench_app("labels");
+        let mut editor = app.shader_edit.expect("editor");
+        assert_eq!(editor.cursor_label(), "光标 1:1");
+        assert!(editor.character_label().ends_with("字符"));
+        assert_eq!(editor.line_numbers(), "1\n2\n3\n4\n5\n6");
+
+        editor.content = iced::widget::text_editor::Content::with_text("one\ntwo\n");
+        editor.sync();
+        assert_eq!(editor.line_numbers(), "1\n2\n3");
+
+        editor.set_cursor((2, 3));
+        assert_eq!(editor.cursor_label(), "光标 2:3");
     }
 
     #[test]
