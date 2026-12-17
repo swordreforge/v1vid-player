@@ -29,11 +29,11 @@ use windows::Win32::System::Pipes::{
 use windows::core::{Error as WinError, HRESULT, PCWSTR};
 
 use crate::error::{Error, Result};
-use crate::ipc::protocol::{Request, Response};
+use crate::ipc::pool::{WorkerPool, worker_count};
+use crate::ipc::protocol::{MAX_MESSAGE, Request, Response};
 use crate::platform::windows::identity;
 
 const BUFFER_SIZE: u32 = 64 * 1024;
-const MAX_MESSAGE: usize = 1 << 20;
 
 pub fn request(method: &str, params: Value) -> Result<Value> {
     request_with_timeout(method, params, Duration::from_secs(15))
@@ -132,9 +132,30 @@ where
 {
     let wide = identity::wide(&identity::pipe_name());
     let handler: Arc<Handler> = Arc::new(handler);
+    let pool = WorkerPool::new("v1vid-ipc", worker_count(), move |raw: usize| {
+        let handle = HANDLE(raw as *mut std::ffi::c_void);
+        let result = handle_connection(handle, handler.as_ref());
+        unsafe {
+            let _ = DisconnectNamedPipe(handle);
+            let _ = CloseHandle(handle);
+        }
+        if let Err(error) = result {
+            tracing::warn!("ipc connection: {error}");
+        }
+    })
+    .ok_or_else(|| Error::Ipc("could not start IPC workers".into()))?;
 
     loop {
-        let handle = create_instance(&wide)?;
+        let handle = match create_instance(&wide) {
+            Ok(handle) => handle,
+            Err(error) => {
+                // Resource pressure can make instance creation fail
+                // transiently; keep the server alive and retry shortly.
+                tracing::warn!("ipc create instance: {error}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
         match unsafe { ConnectNamedPipe(handle, None) } {
             Ok(()) => {}
             // A client can connect between CreateNamedPipe and ConnectNamedPipe;
@@ -149,21 +170,9 @@ where
             }
         }
 
-        // The instance moves to exactly one thread and is closed there, so the
+        // The instance moves to exactly one worker and is closed there, so the
         // raw handle is sound to carry across; `HANDLE` itself is not `Send`.
-        let raw = handle.0 as usize;
-        let handler = handler.clone();
-        std::thread::spawn(move || {
-            let handle = HANDLE(raw as *mut std::ffi::c_void);
-            let result = handle_connection(handle, handler);
-            unsafe {
-                let _ = DisconnectNamedPipe(handle);
-                let _ = CloseHandle(handle);
-            }
-            if let Err(error) = result {
-                tracing::warn!("ipc connection: {error}");
-            }
-        });
+        pool.submit(handle.0 as usize);
     }
 }
 
@@ -189,7 +198,7 @@ fn create_instance(wide: &[u16]) -> Result<HANDLE> {
     Ok(handle)
 }
 
-fn handle_connection(handle: HANDLE, handler: Arc<Handler>) -> Result<()> {
+fn handle_connection(handle: HANDLE, handler: &Handler) -> Result<()> {
     let line = read_line(handle, Duration::from_secs(30))?;
     let request: Request = match serde_json::from_slice(&line) {
         Ok(request) => request,
@@ -260,7 +269,7 @@ fn read_line(handle: HANDLE, timeout: Duration) -> Result<Vec<u8>> {
         }
         line.extend_from_slice(&chunk[..read as usize]);
         if line.len() > MAX_MESSAGE {
-            return Err(Error::Ipc("request is too large".into()));
+            return Err(Error::Ipc("message is too large".into()));
         }
     }
 }

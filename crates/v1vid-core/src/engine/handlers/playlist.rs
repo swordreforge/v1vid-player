@@ -81,12 +81,7 @@ impl Engine {
 
     fn playlist_save_queue(&self, params: Value) -> Result<Value> {
         let name = playlist_name(&params)?;
-        let paths: Vec<String> = self
-            .player
-            .queue()
-            .into_iter()
-            .map(|track| track.path)
-            .collect();
+        let paths = self.player.queue_paths();
         if paths.is_empty() {
             return Err(Error::Other("queue is empty".into()));
         }

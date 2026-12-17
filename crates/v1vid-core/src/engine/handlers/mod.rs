@@ -5,7 +5,13 @@ mod output;
 mod player;
 mod playlist;
 
+use std::sync::MutexGuard;
+
 use serde_json::Value;
+
+use crate::config::Config;
+use crate::engine::Engine;
+use crate::error::{Error, Result};
 
 /// Parameter readers shared by the `Engine` handlers.
 ///
@@ -27,4 +33,15 @@ fn f64_param(params: &Value, key: &str) -> Option<f64> {
 
 fn bool_param(params: &Value, key: &str) -> Option<bool> {
     params.get(key).and_then(Value::as_bool)
+}
+
+impl Engine {
+    /// Locks the shared config, reporting a poisoned mutex instead of
+    /// silently skipping a read or a save. Handler modules share this so a
+    /// failed lock cannot look like a successful write.
+    pub(crate) fn config_lock(&self) -> Result<MutexGuard<'_, Config>> {
+        self.config
+            .lock()
+            .map_err(|_| Error::Other("config lock poisoned".into()))
+    }
 }

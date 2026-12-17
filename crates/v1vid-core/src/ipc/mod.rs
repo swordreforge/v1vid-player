@@ -6,6 +6,9 @@
 
 pub(crate) mod protocol;
 
+#[cfg(any(unix, windows))]
+mod pool;
+
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod imp;

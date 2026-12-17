@@ -45,10 +45,12 @@ impl Engine {
     }
 
     fn library_scan(&self, _params: Value) -> Result<Value> {
+        let roots = self.music_roots()?;
+        let options = self.scan_options()?;
         Ok(serde_json::to_value(self.scan_job.start(
             self.db.clone(),
-            self.music_roots(),
-            self.scan_options(),
+            roots,
+            options,
         ))?)
     }
 
@@ -70,7 +72,7 @@ impl Engine {
     }
 
     fn library_roots(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.music_roots())?)
+        Ok(serde_json::to_value(self.music_roots()?)?)
     }
 
     fn library_roots_add(&self, params: Value) -> Result<Value> {
@@ -83,10 +85,7 @@ impl Engine {
         }
 
         let roots = {
-            let mut config = self
-                .config
-                .lock()
-                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            let mut config = self.config_lock()?;
             if !config.music_roots.iter().any(|root| root == &path) {
                 config.music_roots.push(path);
                 config.save()?;
@@ -96,8 +95,8 @@ impl Engine {
 
         // Adding a root is pointless without indexing it, so the scan starts
         // here instead of waiting for the next manual scan.
-        self.scan_job
-            .start(self.db.clone(), roots.clone(), self.scan_options());
+        let options = self.scan_options()?;
+        self.scan_job.start(self.db.clone(), roots.clone(), options);
         Ok(serde_json::to_value(roots)?)
     }
 
@@ -106,14 +105,11 @@ impl Engine {
     /// cover until they are read again.
     fn library_covers(&self, params: Value) -> Result<Value> {
         let Some(strict) = bool_param(&params, "strict") else {
-            return Ok(json!({ "strict": self.scan_options().strict_covers }));
+            return Ok(json!({ "strict": self.scan_options()?.strict_covers }));
         };
 
         let (roots, changed) = {
-            let mut config = self
-                .config
-                .lock()
-                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            let mut config = self.config_lock()?;
             let changed = config.strict_covers != strict;
             if changed {
                 config.strict_covers = strict;
@@ -139,10 +135,7 @@ impl Engine {
         let path = root_argument(&params)?;
 
         let roots = {
-            let mut config = self
-                .config
-                .lock()
-                .map_err(|_| Error::Other("config lock poisoned".into()))?;
+            let mut config = self.config_lock()?;
             let before = config.music_roots.len();
             config.music_roots.retain(|root| root != &path);
             if config.music_roots.len() != before {
@@ -156,26 +149,17 @@ impl Engine {
         Ok(serde_json::to_value(roots)?)
     }
 
-    /// The configured scan roots, empty when the lock is poisoned. Both
-    /// `library.scan` and `library.roots` treat that as "nothing to scan"
-    /// rather than failing the call.
-    fn music_roots(&self) -> Vec<PathBuf> {
-        self.config
-            .lock()
-            .map(|config| config.music_roots.clone())
-            .unwrap_or_default()
+    /// The configured scan roots.
+    fn music_roots(&self) -> Result<Vec<PathBuf>> {
+        Ok(self.config_lock()?.music_roots.clone())
     }
 
-    /// The scan options in force. A poisoned lock keeps the honest default
-    /// (strict covers) instead of silently guessing.
-    pub(crate) fn scan_options(&self) -> ScanOptions {
-        ScanOptions {
-            strict_covers: self
-                .config
-                .lock()
-                .map(|config| config.strict_covers)
-                .unwrap_or(true),
-        }
+    /// The scan options in force. A poisoned config lock is reported instead
+    /// of silently falling back to a different scan policy.
+    pub(crate) fn scan_options(&self) -> Result<ScanOptions> {
+        Ok(ScanOptions {
+            strict_covers: self.config_lock()?.strict_covers,
+        })
     }
 }
 

@@ -647,4 +647,42 @@ mod tests {
 
         let _ = std::fs::remove_file(file);
     }
+    #[test]
+    fn batch_lookups_return_present_tracks_and_group_cue_spans() {
+        let (db, file) = open_temp("batch-tracks");
+        db.upsert_track(&sample_track("/music/one.flac")).unwrap();
+        for (no, suffix) in [(2, "cue2"), (1, "cue1")] {
+            db.upsert_track(&Track {
+                path: format!("/music/album.wv#{suffix}"),
+                media_path: Some("/music/album.wv".into()),
+                track_no: Some(no),
+                ..Track::default()
+            })
+            .unwrap();
+        }
+
+        let found = db
+            .tracks_by_paths(&[
+                "/music/one.flac".to_string(),
+                "/music/missing.flac".to_string(),
+            ])
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["/music/one.flac"].path, "/music/one.flac");
+
+        let spans = db
+            .spans_for_media_many(&[
+                "/music/album.wv".to_string(),
+                "/music/album.wv".to_string(),
+                "/music/other.wv".to_string(),
+            ])
+            .unwrap();
+        let album = &spans["/music/album.wv"];
+        assert_eq!(album.len(), 2);
+        assert_eq!(album[0].path, "/music/album.wv#cue1");
+        assert_eq!(album[1].path, "/music/album.wv#cue2");
+        assert!(!spans.contains_key("/music/other.wv"));
+
+        let _ = std::fs::remove_file(file);
+    }
 }

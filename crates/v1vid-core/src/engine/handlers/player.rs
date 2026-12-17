@@ -477,12 +477,6 @@ impl Engine {
         edit(&mut config);
         config.save()
     }
-
-    fn config_lock(&self) -> Result<std::sync::MutexGuard<'_, crate::config::Config>> {
-        self.config
-            .lock()
-            .map_err(|_| Error::Other("config lock poisoned".into()))
-    }
 }
 
 impl Engine {
@@ -507,12 +501,10 @@ impl Engine {
             return Ok(track);
         }
 
-        let track = scan::read_track(Path::new(path), self.scan_options())
+        let mut track = scan::read_track(Path::new(path), self.scan_options()?)
             .ok_or_else(|| Error::Other(format!("cannot read track: {path}")))?;
-        let id = self.db.upsert_track(&track)?;
-        self.db
-            .get_track(id)?
-            .ok_or_else(|| Error::Other(format!("track id {id} disappeared")))
+        track.id = self.db.upsert_track(&track)?;
+        Ok(track)
     }
 
     /// EQ state for the editor: `saved` and `version` come from `config.json`,
@@ -528,32 +520,41 @@ impl Engine {
     }
 
     fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {
-        let mut tracks = Vec::with_capacity(paths.len());
+        let mut existing = self.db.tracks_by_paths(paths)?;
+        let scan_options = self.scan_options()?;
+        let mut resolved = Vec::with_capacity(paths.len());
 
         for path in paths {
-            let track = match self.db.get_track_by_path(path)? {
+            let track = match existing.remove(path) {
                 Some(track) => track,
                 None => {
-                    let Some(track) = scan::read_track(Path::new(path), self.scan_options()) else {
+                    let Some(mut track) = scan::read_track(Path::new(path), scan_options) else {
                         continue;
                     };
-                    let id = self.db.upsert_track(&track)?;
-                    match self.db.get_track(id)? {
-                        Some(track) => track,
-                        None => continue,
-                    }
+                    track.id = self.db.upsert_track(&track)?;
+                    track
                 }
             };
+            resolved.push(track);
+        }
 
-            // A bare media path expands to the spans its CUE sheet defines.
-            if track.media_path.is_none() {
-                let spans = self.db.spans_for_media(&track.path)?;
-                if !spans.is_empty() {
-                    tracks.extend(spans);
-                    continue;
-                }
+        // A bare media path expands to the spans its CUE sheet defines. Query
+        // all candidate media paths under one connection/prepared statement so
+        // an ordinary queue does not pay one SQLite round trip per track.
+        let media_paths: Vec<String> = resolved
+            .iter()
+            .filter(|track| track.media_path.is_none())
+            .map(|track| track.path.clone())
+            .collect();
+        let mut spans = self.db.spans_for_media_many(&media_paths)?;
+        let mut tracks = Vec::with_capacity(resolved.len());
+        for track in resolved {
+            if track.media_path.is_none()
+                && let Some(expanded) = spans.remove(&track.path)
+            {
+                tracks.extend(expanded);
+                continue;
             }
-
             tracks.push(track);
         }
 

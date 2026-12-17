@@ -14,7 +14,8 @@ impl Engine {
                     _ => LyricsLayer::Overlay,
                 };
 
-                if let Ok(mut config) = self.config.lock() {
+                {
+                    let mut config = self.config_lock()?;
                     config.lyrics_layer = layer;
                     config.save()?;
                 }
@@ -32,7 +33,8 @@ impl Engine {
                 match params.get("url").and_then(|value| value.as_str()) {
                     Some(url) => {
                         let url = url.trim().to_string();
-                        if let Ok(mut config) = self.config.lock() {
+                        {
+                            let mut config = self.config_lock()?;
                             config.meting_url = url.clone();
                             config.save()?;
                         }
@@ -41,11 +43,7 @@ impl Engine {
                     // Read back, so the settings page can show what is stored
                     // instead of only what it last typed.
                     None => {
-                        let url = self
-                            .config
-                            .lock()
-                            .map(|config| config.meting_url.clone())
-                            .unwrap_or_default();
+                        let url = self.config_lock()?.meting_url.clone();
                         Ok(json!({ "url": url }))
                     }
                 }

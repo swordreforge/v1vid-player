@@ -11,11 +11,7 @@ impl Engine {
         match method {
             "output.sinks" => {
                 let mut sinks = sink::list_sinks()?;
-                let preference = self
-                    .config
-                    .lock()
-                    .ok()
-                    .and_then(|config| config.output_preferred.clone());
+                let preference = self.config_lock()?.output_preferred.clone();
                 sink::mark_preferred(&mut sinks, preference.as_ref());
                 Ok(serde_json::to_value(sinks)?)
             }
@@ -32,7 +28,8 @@ impl Engine {
                 self.player.watch_output(Some(sink.node_name.clone()));
                 self.player.reconnect_output()?;
 
-                if let Ok(mut config) = self.config.lock() {
+                {
+                    let mut config = self.config_lock()?;
                     config.output_preferred = Some(preference);
                     config.save()?;
                 }
@@ -40,11 +37,7 @@ impl Engine {
                 Ok(json!({ "ok": true, "default": sink.node_name }))
             }
             "output.preferred" => {
-                let preference = self
-                    .config
-                    .lock()
-                    .ok()
-                    .and_then(|config| config.output_preferred.clone());
+                let preference = self.config_lock()?.output_preferred.clone();
 
                 let resolved = preference.as_ref().and_then(|preference| {
                     sink::list_sinks()
@@ -59,7 +52,8 @@ impl Engine {
             "output.preferred.clear" => {
                 self.player.set_output_preference(None);
 
-                if let Ok(mut config) = self.config.lock() {
+                {
+                    let mut config = self.config_lock()?;
                     config.output_preferred = None;
                     config.save()?;
                 }

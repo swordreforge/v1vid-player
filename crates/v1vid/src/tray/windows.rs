@@ -13,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
@@ -260,18 +260,11 @@ fn dispatch(engine: &Engine, method: &str) {
 }
 
 fn now_playing(engine: &Engine) -> Option<Snapshot> {
-    let value = engine.dispatch("player.state", json!({})).ok()?;
-    let playback_status = value
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("stopped");
-    let track = value.get("track").filter(|track| !track.is_null());
-    let title = track
-        .and_then(|track| track.get("title"))
-        .and_then(Value::as_str);
-    let artist = track
-        .and_then(|track| track.get("artist"))
-        .and_then(Value::as_str);
+    let player = engine.player.state();
+    let playback_status = player.status.as_str();
+    let track = player.track.as_ref();
+    let title = track.map(|track| track.title.as_str());
+    let artist = track.map(|track| track.artist.as_str());
 
     Some(Snapshot {
         status: playback_status.to_string(),

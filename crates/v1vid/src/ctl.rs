@@ -101,9 +101,9 @@ pub fn run() -> anyhow::Result<()> {
         let path = state
             .track
             .as_ref()
-            .map(|track| track.path.clone())
+            .map(|track| track.path.as_str())
             .ok_or_else(|| anyhow::anyhow!("no track is loaded"))?;
-        let lyrics = api::lyrics_get(&path).map_err(ctl_err)?;
+        let lyrics = api::lyrics_get(path).map_err(ctl_err)?;
         show!(lyrics);
         return Ok(());
     }
@@ -320,7 +320,7 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if command == "analyze" || command == "loudness" {
+    if command == "analyze" {
         if second == Some("status") {
             let status = api::library_analyze_status().map_err(ctl_err)?;
             show!(status);

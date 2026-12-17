@@ -574,6 +574,15 @@ impl Player {
             .unwrap_or_default()
     }
 
+    /// Paths of the decoder's current queue, for saving a playlist without
+    /// cloning every track's metadata.
+    pub fn queue_paths(&self) -> Vec<String> {
+        self.queue_tracks
+            .lock()
+            .map(|tracks| tracks.iter().map(|track| track.path.clone()).collect())
+            .unwrap_or_default()
+    }
+
     pub fn jump_to(&self, index: usize) -> Result<()> {
         self.send(PlayerCommand::JumpTo(index))
     }

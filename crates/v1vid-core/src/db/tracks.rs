@@ -1,5 +1,6 @@
 //! Track rows.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -143,6 +144,27 @@ impl Db {
         track_by_path_on(&conn, path)
     }
 
+    /// Looks up several stored paths under one connection and one prepared
+    /// statement. Queue resolution uses it to avoid a lock + prepare per track.
+    pub fn tracks_by_paths(&self, paths: &[String]) -> Result<HashMap<String, Track>> {
+        let mut found = HashMap::with_capacity(paths.len());
+        if paths.is_empty() {
+            return Ok(found);
+        }
+        let conn = self.lock()?;
+        let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE path = ?1");
+        let mut statement = conn.prepare(&sql)?;
+        for path in paths {
+            if let Some(track) = statement
+                .query_row([path.as_str()], row_to_track)
+                .optional()?
+            {
+                found.insert(path.clone(), track);
+            }
+        }
+        Ok(found)
+    }
+
     pub fn set_loudness(&self, path: &str, lufs: f32, peak: f32) -> Result<()> {
         let conn = self.lock()?;
         // A CUE virtual track stores the analysis of its whole media file, so
@@ -209,6 +231,38 @@ impl Db {
             tracks.push(row?);
         }
         Ok(tracks)
+    }
+
+    /// CUE spans for several media paths, keyed by media path. Media without
+    /// spans are omitted, so an ordinary track queue pays one connection and
+    /// one prepared statement instead of one per track.
+    pub fn spans_for_media_many(
+        &self,
+        media_paths: &[String],
+    ) -> Result<HashMap<String, Vec<Track>>> {
+        let mut spans = HashMap::new();
+        if media_paths.is_empty() {
+            return Ok(spans);
+        }
+        let conn = self.lock()?;
+        let sql =
+            format!("SELECT {TRACK_COLS} FROM tracks WHERE media_path = ?1 ORDER BY track_no, id");
+        let mut statement = conn.prepare(&sql)?;
+        let mut seen = HashSet::with_capacity(media_paths.len());
+        for media in media_paths {
+            if !seen.insert(media.as_str()) {
+                continue;
+            }
+            let rows = statement.query_map([media.as_str()], row_to_track)?;
+            let mut tracks = Vec::new();
+            for row in rows {
+                tracks.push(row?);
+            }
+            if !tracks.is_empty() {
+                spans.insert(media.clone(), tracks);
+            }
+        }
+        Ok(spans)
     }
 
     /// Every indexed row under `root`, as `(path, media_path)`. A CUE virtual
