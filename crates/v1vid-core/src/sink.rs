@@ -181,16 +181,14 @@ pub fn list_sinks() -> Result<Vec<SinkInfo>> {
     }
 
     // Keep the default sink first, then real devices, then virtual ones.
-    sinks.sort_by(|left, right| {
-        right
-            .is_default
-            .cmp(&left.is_default)
-            .then_with(|| left.is_virtual.cmp(&right.is_virtual))
-            .then_with(|| {
-                left.description
-                    .to_lowercase()
-                    .cmp(&right.description.to_lowercase())
-            })
+    // The lowercase descriptions are cached per element once instead of being
+    // allocated on every comparator call.
+    sinks.sort_by_cached_key(|sink| {
+        (
+            !sink.is_default,
+            sink.is_virtual,
+            sink.description.to_lowercase(),
+        )
     });
 
     Ok(sinks)
@@ -262,9 +260,19 @@ fn prop_bool(props: &Value, key: &str) -> Option<bool> {
     }
 }
 
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    !needle.is_empty()
+        && haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 pub fn is_virtual_name(node_name: &str) -> bool {
-    let name = node_name.to_ascii_lowercase();
-    name.contains("auto_null") || name.contains("dummy") || name.contains("null_sink")
+    ["auto_null", "dummy", "null_sink"]
+        .iter()
+        .any(|needle| contains_ascii_ignore_case(node_name, needle))
 }
 
 /// The system default sink together with the ALSA card behind it.
@@ -498,6 +506,15 @@ Sink #71
 	Name: alsa_output.pci.HDMI
 	Sample Specification: s32le 2ch 48000Hz
 ";
+
+    #[test]
+    fn virtual_names_match_without_allocating_a_lowercase_copy() {
+        assert!(is_virtual_name("auto_null"));
+        assert!(is_virtual_name("ALSA_DUMMY_BUS"));
+        assert!(is_virtual_name("Sink.Null_Sink"));
+        assert!(!is_virtual_name("alsa_output.usb-DAC.analog-stereo"));
+        assert!(!is_virtual_name(""));
+    }
 
     #[test]
     fn reads_the_rate_of_one_sink_only() {

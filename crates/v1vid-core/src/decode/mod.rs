@@ -106,11 +106,10 @@ impl Pipeline {
             self.resampler = Some(StreamResampler::new_to(decoded.rate, self.target_rate));
         }
 
-        let samples = self
-            .resampler
-            .as_mut()
-            .map(|resampler| resampler.push(&stereo))
-            .unwrap_or(stereo);
+        let samples = match self.resampler.as_mut() {
+            Some(resampler) => resampler.push_owned(stereo),
+            None => stereo,
+        };
 
         DecodedAudio {
             samples,

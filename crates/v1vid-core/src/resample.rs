@@ -12,6 +12,8 @@
 //! the same idea, one level up). The phase table is exact here, so it is one
 //! dot product and the ratio has no rounding error.
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 use crate::simd::dot;
 
 const TARGET_RATE: u32 = 48_000;
@@ -27,6 +29,10 @@ const BETA: f32 = 8.6;
 /// ratios do not occur between real rates (the worst common pair, 44.1 → 48,
 /// needs 160 phases).
 const MAX_PHASES: u32 = 4096;
+/// Recent rates keep their coefficient table in memory. A track normally uses
+/// one rate pair, and rebuilding tens of thousands of `sin`/`bessel` calls per
+/// track was pure startup latency.
+const MAX_CACHED_TABLES: usize = 16;
 
 pub struct StreamResampler {
     inner: Option<Polyphase>,
@@ -59,17 +65,28 @@ impl StreamResampler {
         Self { inner, pending }
     }
 
-    pub fn push(&mut self, stereo: &[f32]) -> Vec<f32> {
-        let Some(inner) = &mut self.inner else {
-            return stereo.to_vec();
-        };
+    fn push_frames(&mut self, stereo: &[f32]) -> Option<Vec<f32>> {
+        let inner = self.inner.as_mut()?;
+        let frames = stereo.len() / CHANNELS;
+        self.pending[0].reserve(frames);
+        self.pending[1].reserve(frames);
 
         for frame in stereo.as_chunks::<CHANNELS>().0 {
             self.pending[0].push(frame[0]);
             self.pending[1].push(frame[1]);
         }
 
-        inner.process(&mut self.pending)
+        Some(inner.process(&mut self.pending))
+    }
+
+    pub fn push(&mut self, stereo: &[f32]) -> Vec<f32> {
+        self.push_frames(stereo).unwrap_or_else(|| stereo.to_vec())
+    }
+
+    /// Takes ownership of a decoded block so a passthrough resampler (no
+    /// usable phase table) does not copy it.
+    pub fn push_owned(&mut self, stereo: Vec<f32>) -> Vec<f32> {
+        self.push_frames(&stereo).unwrap_or(stereo)
     }
 
     pub fn finish(&mut self) -> Vec<f32> {
@@ -84,7 +101,7 @@ impl StreamResampler {
 /// Rational resampler with an exact phase table.
 struct Polyphase {
     /// One row of `TAPS` coefficients per phase, oldest sample first.
-    table: Vec<f32>,
+    table: Arc<[f32]>,
     /// Numerator of the reduced output/input ratio (output += 1 per step).
     step_whole: usize,
     /// Position inside the input stream, in `1 / phases` samples.
@@ -109,7 +126,7 @@ impl Polyphase {
 
         let phases = l;
         let cutoff = 0.95 * (source_rate.min(target_rate) as f32) / 2.0;
-        let table = phase_table(source_rate as f32, phases, cutoff);
+        let table = cached_phase_table(source_rate, target_rate, phases, cutoff);
 
         Some(Self {
             table,
@@ -172,7 +189,6 @@ impl Polyphase {
         let mut output = Vec::new();
         let length = pending[0].len();
         self.index = length.saturating_sub(TAPS);
-        let rows = TAPS * self.phases as usize;
         let mut padded = [vec![0.0f32; TAPS], vec![0.0f32; TAPS]];
 
         while self.index < length {
@@ -190,7 +206,6 @@ impl Polyphase {
             self.advance();
         }
 
-        debug_assert!(rows > 0);
         for channel in pending.iter_mut() {
             channel.clear();
         }
@@ -199,6 +214,35 @@ impl Polyphase {
 
         output
     }
+}
+
+type PhaseTableKey = (u32, u32);
+type PhaseTableCache = Mutex<Vec<(PhaseTableKey, Arc<[f32]>)>>;
+
+fn cached_phase_table(source_rate: u32, target_rate: u32, phases: u32, cutoff: f32) -> Arc<[f32]> {
+    static CACHE: OnceLock<PhaseTableCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let key = (source_rate, target_rate);
+
+    if let Ok(guard) = cache.lock()
+        && let Some((_, table)) = guard.iter().find(|(entry, _)| *entry == key)
+    {
+        return table.clone();
+    }
+
+    let built = Arc::<[f32]>::from(phase_table(source_rate as f32, phases, cutoff));
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some((_, existing)) = guard.iter().find(|(entry, _)| *entry == key) {
+            return existing.clone();
+        }
+        if guard.len() >= MAX_CACHED_TABLES {
+            guard.remove(0);
+        }
+        guard.push((key, built.clone()));
+    }
+
+    built
 }
 
 /// One `TAPS`-coefficient sinc per phase, each normalised to unit DC gain.
@@ -283,6 +327,15 @@ mod tests {
             frames.abs_diff(48_000) < 2_000,
             "got {frames} frames for one second"
         );
+    }
+
+    #[test]
+    fn resampler_tables_are_shared_between_tracks() {
+        let first = StreamResampler::new_to(44_100, 48_000);
+        let second = StreamResampler::new_to(44_100, 48_000);
+        let first_table = &first.inner.as_ref().unwrap().table;
+        let second_table = &second.inner.as_ref().unwrap().table;
+        assert!(Arc::ptr_eq(first_table, second_table));
     }
 
     #[test]

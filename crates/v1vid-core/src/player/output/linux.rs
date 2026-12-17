@@ -106,7 +106,7 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
         .process(move |stream, data| {
             if !pinned.swap(true, Ordering::Relaxed) {
                 enable_flush_to_zero();
-                if pin_current_thread(&pin_cpus) {
+                if pin_current_thread(pin_cpus) {
                     tracing::info!("audio thread pinned to CPUs {pin_cpus:?}");
                 }
             }
@@ -138,10 +138,12 @@ pub(crate) fn run_audio(consumer: rtrb::Consumer<f32>, control: AudioControl) ->
 
             let frames = output.data().map(|slice| slice.len() / stride).unwrap_or(0);
             if let Some(slice) = output.data() {
-                data.processor.process(frames, |frame, left, right| {
-                    let offset = frame * stride;
-                    slice[offset..offset + 4].copy_from_slice(&left.to_le_bytes());
-                    slice[offset + 4..offset + 8].copy_from_slice(&right.to_le_bytes());
+                let mut chunks = slice.chunks_exact_mut(stride);
+                data.processor.process(frames, |_, left, right| {
+                    if let Some(chunk) = chunks.next() {
+                        chunk[..4].copy_from_slice(&left.to_le_bytes());
+                        chunk[4..8].copy_from_slice(&right.to_le_bytes());
+                    }
                 });
             } else {
                 data.processor.process(0, |_, _, _| {});

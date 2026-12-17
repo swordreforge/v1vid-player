@@ -193,6 +193,10 @@ impl DynamicBand {
         self.bell_right.set(rate, band.freq, band.q);
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
     fn disable(&mut self) {
         self.active = false;
         self.reset();
@@ -354,6 +358,13 @@ fn lerp_log(a: f32, b: f32, t: f32) -> f32 {
     (a.ln() + (b.ln() - a.ln()) * t).exp()
 }
 
+/// Whether this enabled band needs its static biquad stage. A peaking or
+/// shelving band at 0 dB is mathematically identity, and the flat preset has
+/// sixteen of them, so they should not run through a biquad in the callback.
+fn static_stage_active(spec: &BandSpec) -> bool {
+    spec.enabled && !(spec.kind.uses_gain() && spec.gain_db == 0.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Steady,
@@ -384,6 +395,10 @@ pub struct EqProcessor {
     target: [BandSpec; MAX_MODEL_BANDS],
     applied_count: usize,
     target_count: usize,
+    /// Bands that actually have a static or dynamic stage, in chain order.
+    chain: [u8; MAX_MODEL_BANDS],
+    chain_len: usize,
+    static_active: [bool; MAX_MODEL_BANDS],
     applied_preamp_db: f32,
     ramp_start_preamp_db: f32,
     target_preamp_db: f32,
@@ -412,6 +427,9 @@ impl Default for EqProcessor {
             target: [spec; MAX_MODEL_BANDS],
             applied_count: 0,
             target_count: 0,
+            chain: [0; MAX_MODEL_BANDS],
+            chain_len: 0,
+            static_active: [false; MAX_MODEL_BANDS],
             applied_preamp_db: 0.0,
             ramp_start_preamp_db: 0.0,
             target_preamp_db: 0.0,
@@ -504,11 +522,15 @@ impl EqProcessor {
         let mut left = left * self.preamp;
         let mut right = right * self.preamp;
 
-        for index in 0..self.applied_count {
-            left = self.left[index].process(left);
-            right = self.right[index].process(right);
+        for position in 0..self.chain_len {
+            let index = self.chain[position] as usize;
 
-            if self.dynamic[index].active {
+            if self.static_active[index] {
+                left = self.left[index].process(left);
+                right = self.right[index].process(right);
+            }
+
+            if self.dynamic[index].is_active() {
                 let (next_left, next_right) =
                     self.dynamic[index].process(dry_left, dry_right, left, right);
                 left = next_left;
@@ -603,31 +625,37 @@ impl EqProcessor {
             // A disabled band is identity; interpolating its parameters must
             // not install a real filter into the chain.
             if !spec.enabled {
+                self.static_active[index] = false;
                 self.applied[index] = spec;
                 continue;
             }
 
+            let static_active = static_stage_active(&spec);
+            self.static_active[index] = static_active;
             if moving {
-                self.left[index].retune(
-                    spec.kind,
-                    self.sample_rate,
-                    spec.freq,
-                    spec.gain_db,
-                    spec.q,
-                );
-                self.right[index].retune(
-                    spec.kind,
-                    self.sample_rate,
-                    spec.freq,
-                    spec.gain_db,
-                    spec.q,
-                );
+                if static_active {
+                    let coefficients = Biquad::coefficients(
+                        spec.kind,
+                        self.sample_rate,
+                        spec.freq,
+                        spec.gain_db,
+                        spec.q,
+                    );
+                    self.left[index].set_coefficients(coefficients);
+                    self.right[index].set_coefficients(coefficients);
+                } else {
+                    // Reset at the identity point so a later ramp up does not
+                    // resume state frozen from before the band went silent.
+                    self.left[index] = Biquad::identity();
+                    self.right[index] = Biquad::identity();
+                }
             }
             if spec.dynamic.is_some() && (moving || dynamic_changed) {
                 self.dynamic[index].configure(&spec.to_band(), self.sample_rate);
             }
             self.applied[index] = spec;
         }
+        self.rebuild_chain();
 
         let preamp_db = lerp(self.ramp_start_preamp_db, self.target_preamp_db, t);
         if (preamp_db - self.applied_preamp_db).abs() > 1e-5 {
@@ -676,22 +704,39 @@ impl EqProcessor {
 
         for index in 0..MAX_MODEL_BANDS {
             let spec = self.target[index];
-            if index < self.target_count && spec.enabled {
+            let enabled = index < self.target_count && spec.enabled;
+            let static_active = enabled && static_stage_active(&spec);
+            self.static_active[index] = static_active;
+            if static_active {
                 let filter =
                     Biquad::design(spec.kind, self.sample_rate, spec.freq, spec.gain_db, spec.q);
                 self.left[index] = filter;
                 self.right[index] = filter;
-                self.dynamic[index].configure(&spec.to_band(), self.sample_rate);
             } else {
                 self.left[index] = Biquad::identity();
                 self.right[index] = Biquad::identity();
+            }
+            if enabled {
+                self.dynamic[index].configure(&spec.to_band(), self.sample_rate);
+            } else {
                 self.dynamic[index].disable();
             }
             self.applied[index] = spec;
         }
+        self.rebuild_chain();
 
         self.ramp_start = self.applied;
         self.ramp_start_preamp_db = self.applied_preamp_db;
+    }
+
+    fn rebuild_chain(&mut self) {
+        self.chain_len = 0;
+        for index in 0..self.applied_count {
+            if self.static_active[index] || self.dynamic[index].is_active() {
+                self.chain[self.chain_len] = index as u8;
+                self.chain_len += 1;
+            }
+        }
     }
 
     fn advance(&mut self) {

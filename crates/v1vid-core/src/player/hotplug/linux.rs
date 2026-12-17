@@ -274,21 +274,21 @@ fn run(
         }
 
         let default = timer_default.borrow().clone();
-        let snapshot: Vec<SinkNode> = timer_sinks.borrow().values().cloned().collect();
+        let sinks = timer_sinks.borrow();
         let Ok(mut watch) = timer_watch.lock() else {
             return;
         };
 
         if !watch.seen_sinks {
-            if snapshot.is_empty() {
+            if sinks.is_empty() {
                 return;
             }
             watch.seen_sinks = true;
         }
 
         let usable = |name: &str| {
-            snapshot
-                .iter()
+            sinks
+                .values()
                 .any(|node| node.name == name && !sink::is_virtual_name(&node.name))
         };
         let default_usable = default.as_deref().is_some_and(usable);
@@ -310,8 +310,8 @@ fn run(
         let mut preferred_effective: Option<String> = None;
 
         if let Some(preference) = watch.preferred.clone() {
-            let matched = snapshot
-                .iter()
+            let matched = sinks
+                .values()
                 .find(|node| {
                     !sink::is_virtual_name(&node.name)
                         && preference.matches(
@@ -395,8 +395,8 @@ fn run(
 
         if effective.is_none() {
             effective = default.as_ref().map(|name| {
-                let description = snapshot
-                    .iter()
+                let description = sinks
+                    .values()
                     .find(|node| &node.name == name)
                     .and_then(|node| node.description.clone());
                 (name.clone(), description)

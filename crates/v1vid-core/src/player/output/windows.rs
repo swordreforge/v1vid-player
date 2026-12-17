@@ -675,9 +675,11 @@ fn fill(
         bytes.fill(0);
         processor.native_silence();
     } else {
-        processor.process(frames as usize, |frame, left, right| {
-            let offset = frame * stride;
-            write_stereo_frame(format, &mut bytes[offset..offset + stride], left, right);
+        let mut chunks = bytes.chunks_exact_mut(stride);
+        processor.process(frames as usize, |_, left, right| {
+            if let Some(chunk) = chunks.next() {
+                write_stereo_frame(format, chunk, left, right);
+            }
         });
     }
 

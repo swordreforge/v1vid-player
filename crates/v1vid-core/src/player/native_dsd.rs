@@ -584,7 +584,7 @@ fn native_play(
             }
         })
         .process(move |stream, state| {
-            if !pinned.swap(true, Ordering::Relaxed) && pin_current_thread(&pin_cpus) {
+            if !pinned.swap(true, Ordering::Relaxed) && pin_current_thread(pin_cpus) {
                 tracing::info!("native DSD thread pinned to CPUs {pin_cpus:?}");
             }
 

@@ -372,30 +372,11 @@ impl EqPreset {
             return 0.0;
         }
 
-        let response = EqResponse::new(self, sample_rate);
+        let response = EqResponse::with_dynamic_boost(self, sample_rate);
         let mut max_gain = 0.0f32;
         for step in 0..=300 {
             let freq = 20.0 * (max_freq / 20.0).powf(step as f32 / 300.0);
-            let mut gain = response.response_db(freq);
-            for band in &self.bands {
-                if !band.enabled {
-                    continue;
-                }
-                if let Some(dynamic) = &band.dynamic
-                    && dynamic.mode == DynamicMode::Boost
-                    && dynamic.range_db > 0.0
-                {
-                    gain += Biquad::design(
-                        FilterKind::Peaking,
-                        sample_rate,
-                        band.freq,
-                        dynamic.range_db,
-                        band.q,
-                    )
-                    .magnitude_db(freq, sample_rate);
-                }
-            }
-            max_gain = max_gain.max(gain);
+            max_gain = max_gain.max(response.response_db(freq));
         }
 
         if max_gain > 0.0 {
@@ -447,11 +428,7 @@ impl EqPreset {
     }
 }
 
-/// Precomputed static response of a preset.
-///
-/// Coefficients depend only on the band parameters, not on the evaluation
-/// frequency. The editor draws a few hundred points per redraw, so designing
-/// each band once and only evaluating the magnitude avoids thousands of
+/// Returns the token following `key` in an AutoEQ filter line.
 fn token_after<'a>(tokens: &'a [&str], key: &str) -> Option<&'a str> {
     let index = tokens.iter().position(|token| *token == key)?;
     tokens.get(index + 1).copied()
@@ -592,7 +569,7 @@ fn identity_coefficients() -> Coefficients<f32> {
 }
 
 impl Biquad {
-    fn identity() -> Self {
+    pub(crate) fn identity() -> Self {
         let coefficients = identity_coefficients();
         Self {
             coefficients,
@@ -600,7 +577,7 @@ impl Biquad {
         }
     }
 
-    fn coefficients(
+    pub(crate) fn coefficients(
         kind: FilterKind,
         sample_rate: f32,
         freq: f32,
@@ -630,18 +607,10 @@ impl Biquad {
         }
     }
 
-    /// Changes a filter's coefficients while keeping its state. Used by the
-    /// volume-dependent loudness shelves, whose gain follows the volume in
-    /// small steps; rebuilding the state would click on every update.
-    pub(crate) fn retune(
-        &mut self,
-        kind: FilterKind,
-        sample_rate: f32,
-        freq: f32,
-        gain_db: f32,
-        q: f32,
-    ) {
-        let coefficients = Self::coefficients(kind, sample_rate, freq, gain_db, q);
+    /// Installs coefficients designed once for both stereo channels while
+    /// keeping the filter state; rebuilding state would click on every glide
+    /// update.
+    pub(crate) fn set_coefficients(&mut self, coefficients: Coefficients<f32>) {
         self.coefficients = coefficients;
         self.state.update_coefficients(coefficients);
     }
@@ -652,8 +621,15 @@ impl Biquad {
 
     pub(crate) fn magnitude_db(&self, freq: f32, sample_rate: f32) -> f32 {
         let w = 2.0 * PI * freq / sample_rate.max(1.0);
-        let (sin1, cos1) = (w.sin(), w.cos());
-        let (sin2, cos2) = (2.0 * w).sin_cos();
+        let (sin1, cos1) = w.sin_cos();
+        self.magnitude_db_at(sin1, cos1)
+    }
+
+    /// Evaluates the magnitude with `sin/cos(w)` precomputed, so a response
+    /// curve with many bands only calls the trig functions once per point.
+    pub(crate) fn magnitude_db_at(&self, sin1: f32, cos1: f32) -> f32 {
+        let sin2 = 2.0 * sin1 * cos1;
+        let cos2 = cos1 * cos1 - sin1 * sin1;
         let numerator =
             (self.coefficients.b0 + self.coefficients.b1 * cos1 + self.coefficients.b2 * cos2)
                 .hypot(self.coefficients.b1 * sin1 + self.coefficients.b2 * sin2);

@@ -1,25 +1,24 @@
 //! Decoder loop, gapless playback, crossfade mixing and seek handling.
 
-use std::borrow::Cow;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
-use rtrb::{Producer, PushError};
+use rtrb::Producer;
 
 use crate::error::Result;
 #[cfg(windows)]
 use crate::model::DsdMode;
-use crate::model::Track;
+use crate::model::{ReplayGainMode, Track};
 use crate::replaygain;
 
 use crate::decode::Reader;
 #[cfg(windows)]
 use crate::hardware_volume::HardwareVolume;
 use crate::player::PlayerCommand;
-use crate::player::mix::{crossfade_mix, pending_frames, push_blocking, ring_limit, used_samples};
+use crate::player::mix::{crossfade_mix, pending_frames, push_blocking, push_limited, ring_limit};
 #[cfg(target_os = "linux")]
 use crate::player::native_dsd::play_native_dsd;
 use crate::player::queue::QueueState;
@@ -281,6 +280,29 @@ struct PlaybackContext<'a> {
     decoded_frames: usize,
     tail_hold: Vec<f32>,
     started: bool,
+    replaygain_mode: ReplayGainMode,
+    replaygain_target_lufs: f32,
+    replaygain_gain: f32,
+}
+
+impl PlaybackContext<'_> {
+    /// The track's ReplayGain multiplier, recomputed only when the mode or
+    /// target changes instead of calling `powf` on every decoded block.
+    fn replaygain_gain(&mut self, shared: &Shared) -> f32 {
+        let mode = shared.replaygain_mode();
+        let target = shared.replaygain_target_lufs();
+        if mode != self.replaygain_mode || target.to_bits() != self.replaygain_target_lufs.to_bits()
+        {
+            self.replaygain_mode = mode;
+            self.replaygain_target_lufs = target;
+            self.replaygain_gain = replaygain::gain_for_track(self.track, mode, target);
+        }
+        if shared.bypassing() {
+            1.0
+        } else {
+            self.replaygain_gain
+        }
+    }
 }
 
 /// Whether a track may use the native DSD passthrough.
@@ -468,13 +490,22 @@ fn start_context<'a>(
         duration_frames
     );
 
+    let replaygain_mode = shared.replaygain_mode();
+    let replaygain_target_lufs = shared.replaygain_target_lufs();
+    let replaygain_gain =
+        replaygain::gain_for_track(track, replaygain_mode, replaygain_target_lufs);
+    let tail_capacity = if hold_enabled { fade_frames * 2 } else { 0 };
+
     PlaybackContext {
         track,
         fade_start_frame: duration_frames.saturating_sub(fade_frames),
         hold_enabled,
         decoded_frames: 0,
-        tail_hold: Vec::new(),
+        tail_hold: Vec::with_capacity(tail_capacity),
         started: !auto,
+        replaygain_mode,
+        replaygain_target_lufs,
+        replaygain_gain,
     }
 }
 
@@ -488,17 +519,9 @@ fn crossfade_head(
     shared: &Shared,
 ) -> Result<Option<Flow>> {
     let wanted_frames = incoming_tail.len() / 2;
-    let (mut head, remainder) = decode_head(reader, wanted_frames)?;
+    let (mut head, mut remainder) = decode_head(reader, wanted_frames)?;
 
-    let rg_gain = if shared.bypassing() {
-        1.0
-    } else {
-        replaygain::gain_for_track(
-            ctx.track,
-            shared.replaygain_mode(),
-            shared.replaygain_target_lufs(),
-        )
-    };
+    let rg_gain = ctx.replaygain_gain(shared);
     if (rg_gain - 1.0).abs() > 1e-6 {
         for sample in &mut head {
             *sample *= rg_gain;
@@ -525,7 +548,7 @@ fn crossfade_head(
     }
 
     if !remainder.is_empty()
-        && let Some(flow) = process_pcm(&remainder, ctx, producer, reader, rx, shared)?
+        && let Some(flow) = process_pcm(&mut remainder, ctx, producer, reader, rx, shared)?
     {
         return Ok(Some(flow));
     }
@@ -598,10 +621,10 @@ fn decode_loop(
             continue;
         }
 
-        let Some(decoded) = reader.next_audio()? else {
-            let tail_pcm = reader.finish_audio();
+        let Some(mut decoded) = reader.next_audio()? else {
+            let mut tail_pcm = reader.finish_audio();
             if !tail_pcm.is_empty()
-                && let Some(flow) = process_pcm(&tail_pcm, ctx, producer, reader, rx, shared)?
+                && let Some(flow) = process_pcm(&mut tail_pcm, ctx, producer, reader, rx, shared)?
             {
                 return Ok(flow);
             }
@@ -617,7 +640,7 @@ fn decode_loop(
             });
         };
 
-        if let Some(flow) = process_pcm(&decoded.samples, ctx, producer, reader, rx, shared)? {
+        if let Some(flow) = process_pcm(&mut decoded.samples, ctx, producer, reader, rx, shared)? {
             return Ok(flow);
         }
     }
@@ -665,7 +688,7 @@ fn play_file(
 }
 
 fn process_pcm(
-    pcm: &[f32],
+    pcm: &mut [f32],
     ctx: &mut PlaybackContext<'_>,
     producer: &mut Producer<f32>,
     reader: &mut Reader,
@@ -676,21 +699,13 @@ fn process_pcm(
         return Ok(None);
     }
 
-    let rg_gain = if shared.bypassing() {
-        1.0
-    } else {
-        replaygain::gain_for_track(
-            ctx.track,
-            shared.replaygain_mode(),
-            shared.replaygain_target_lufs(),
-        )
-    };
-    let pcm = if (rg_gain - 1.0).abs() > 1e-6 {
-        Cow::Owned(pcm.iter().map(|sample| sample * rg_gain).collect())
-    } else {
-        Cow::Borrowed(pcm)
-    };
-    let pcm = pcm.as_ref();
+    let rg_gain = ctx.replaygain_gain(shared);
+    if (rg_gain - 1.0).abs() > 1e-6 {
+        for sample in pcm.iter_mut() {
+            *sample *= rg_gain;
+        }
+    }
+    let pcm: &[f32] = pcm;
 
     let frames = pcm.len() / 2;
 
@@ -775,58 +790,54 @@ fn push_pcm(
     shared: &Shared,
 ) -> Result<PushOutcome> {
     let limit = ring_limit(shared.rate());
+    let mut remaining = pcm;
 
-    for &sample in pcm {
-        let mut sample = sample;
-        loop {
-            if used_samples(producer) < limit {
-                match producer.push(sample) {
-                    Ok(()) => break,
-                    Err(PushError::Full(returned)) => sample = returned,
-                }
-            }
-
-            match rx.try_recv() {
-                Ok(PlayerCommand::Stop) => return Ok(PushOutcome::Flow(Flow::Stop)),
-                Ok(PlayerCommand::Next) => {
-                    return Ok(PushOutcome::Flow(Flow::NextTrack));
-                }
-                Ok(PlayerCommand::Previous) => {
-                    return Ok(PushOutcome::Flow(Flow::PreviousTrack));
-                }
-                Ok(PlayerCommand::JumpTo(index)) => {
-                    return Ok(PushOutcome::Flow(Flow::JumpTo(index)));
-                }
-                Ok(PlayerCommand::Seek(position_ms)) => {
-                    seek_to(reader, position_ms, shared)?;
-                    return Ok(PushOutcome::Seeked);
-                }
-                Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
-                Ok(PlayerCommand::PlayQueue { tracks, index }) => {
-                    return Ok(PushOutcome::Flow(Flow::PlayQueue { tracks, index }));
-                }
-                Ok(PlayerCommand::Load { track }) => {
-                    return Ok(PushOutcome::Flow(Flow::Load(track)));
-                }
-                Ok(PlayerCommand::Shutdown) => {
-                    return Ok(PushOutcome::Flow(Flow::Shutdown));
-                }
-                Ok(PlayerCommand::Pause) => shared.pause(),
-                Ok(PlayerCommand::Resume) => shared.resume(),
-                Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
-                Ok(PlayerCommand::Play) => {}
-                Err(_) => {}
-            }
-
-            thread::sleep(Duration::from_millis(2));
+    while !remaining.is_empty() {
+        remaining = push_limited(producer, remaining, limit);
+        if remaining.is_empty() {
+            break;
         }
+
+        match rx.try_recv() {
+            Ok(PlayerCommand::Stop) => return Ok(PushOutcome::Flow(Flow::Stop)),
+            Ok(PlayerCommand::Next) => {
+                return Ok(PushOutcome::Flow(Flow::NextTrack));
+            }
+            Ok(PlayerCommand::Previous) => {
+                return Ok(PushOutcome::Flow(Flow::PreviousTrack));
+            }
+            Ok(PlayerCommand::JumpTo(index)) => {
+                return Ok(PushOutcome::Flow(Flow::JumpTo(index)));
+            }
+            Ok(PlayerCommand::Seek(position_ms)) => {
+                seek_to(reader, position_ms, shared)?;
+                return Ok(PushOutcome::Seeked);
+            }
+            Ok(PlayerCommand::SetLoop(mode)) => shared.set_loop(mode),
+            Ok(PlayerCommand::PlayQueue { tracks, index }) => {
+                return Ok(PushOutcome::Flow(Flow::PlayQueue { tracks, index }));
+            }
+            Ok(PlayerCommand::Load { track }) => {
+                return Ok(PushOutcome::Flow(Flow::Load(track)));
+            }
+            Ok(PlayerCommand::Shutdown) => {
+                return Ok(PushOutcome::Flow(Flow::Shutdown));
+            }
+            Ok(PlayerCommand::Pause) => shared.pause(),
+            Ok(PlayerCommand::Resume) => shared.resume(),
+            Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
+            Ok(PlayerCommand::Play) => {}
+            Err(_) => {}
+        }
+
+        thread::sleep(Duration::from_millis(2));
     }
 
     Ok(PushOutcome::Complete)
 }
 
 fn decode_head(reader: &mut Reader, frames_wanted: usize) -> Result<(Vec<f32>, Vec<f32>)> {
-    let mut all = Vec::new();
+    let mut all = Vec::with_capacity(frames_wanted.saturating_mul(2));
 
     while all.len() / 2 < frames_wanted {
         let Some(decoded) = reader.next_audio()? else {
@@ -1210,6 +1221,30 @@ mod tests {
 
         let (mixed, _peak) = drain(&mut consumer);
         assert_eq!(mixed, frames, "the mixed head is what gets played");
+    }
+
+    #[test]
+    fn replaygain_scales_blocks_in_place() {
+        let dir = scratch("replaygain");
+        let (mut track, frames) = track_at(&dir, 0.1);
+        track.replaygain_track_gain = Some(-6.020_6);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
+        let shared = Shared::for_test();
+        shared
+            .replaygain_mode
+            .store(ReplayGainMode::Track.as_u8(), Ordering::Relaxed);
+        let (_tx, rx) = unbounded();
+
+        let flow = play_file(&track, &mut producer, &rx, &shared, false, Vec::new());
+        assert!(matches!(flow, Ok(Flow::Done { .. })), "flow was not Done");
+
+        let (samples, peak) = drain(&mut consumer);
+        assert_eq!(samples, frames * 2, "the track length is unchanged");
+        assert!(
+            (0.20..0.30).contains(&peak),
+            "half-scale ReplayGain should leave a ~0.25 peak, got {peak}"
+        );
     }
 
     #[test]

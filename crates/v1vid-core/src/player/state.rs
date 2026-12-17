@@ -77,27 +77,14 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn begin(&self, track: &Track) {
         self.flush();
-        self.position.store(0, Ordering::Relaxed);
-        self.pending_start.store(0, Ordering::Relaxed);
-        self.current_start.store(0, Ordering::Relaxed);
-        self.finish_at.store(0, Ordering::Relaxed);
-        self.paused.store(false, Ordering::Relaxed);
-
-        if let Ok(mut pending) = self.pending_track.lock() {
-            *pending = None;
-        }
-
-        if let Ok(mut state) = self.state.lock() {
-            state.status = PlaybackStatus::Playing;
-            state.track = Some(track.clone());
-            state.position_ms = 0;
-            state.duration_ms = track.duration_ms;
-            state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
-            state.output_notice = None;
-        }
+        self.begin_track_state(track);
     }
 
     pub(super) fn begin_native(&self, track: &Track) {
+        self.begin_track_state(track);
+    }
+
+    fn begin_track_state(&self, track: &Track) {
         self.position.store(0, Ordering::Relaxed);
         self.pending_start.store(0, Ordering::Relaxed);
         self.current_start.store(0, Ordering::Relaxed);

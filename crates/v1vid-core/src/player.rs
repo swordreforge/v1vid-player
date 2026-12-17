@@ -455,7 +455,8 @@ impl Player {
             }
         }
 
-        let rate = self.stream_rate.load(Ordering::Relaxed).max(1) as u64;
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed);
+        let rate = stream_rate.max(1) as u64;
         let current_start = self.current_start_frames.load(Ordering::Relaxed);
         state.position_ms = if state.status == PlaybackStatus::Stopped {
             if finished { state.duration_ms } else { 0 }
@@ -467,7 +468,7 @@ impl Player {
         state.dsd_max = self.dsd_max.load(Ordering::Relaxed);
         state.dsd_convert = self.dsd_convert.load(Ordering::Relaxed);
         state.audio_mode = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed));
-        state.output_rate = self.stream_rate.load(Ordering::Relaxed);
+        state.output_rate = stream_rate;
         state.eq_enabled = self.eq.enabled();
         state.eq_preset = self.eq.preset_name();
         state.replaygain_mode =
@@ -774,20 +775,15 @@ impl Player {
     }
 
     pub fn resume(&self) -> Result<()> {
-        let needs_reconnect = self
+        let (needs_reconnect, status) = self
             .state
             .lock()
-            .map(|state| state.output_notice.is_some())
-            .unwrap_or(false);
+            .map(|state| (state.output_notice.is_some(), state.status))
+            .unwrap_or((false, PlaybackStatus::Stopped));
         if needs_reconnect {
             self.output_epoch.fetch_add(1, Ordering::Relaxed);
         }
 
-        let status = self
-            .state
-            .lock()
-            .map(|state| state.status)
-            .unwrap_or(PlaybackStatus::Stopped);
         if status == PlaybackStatus::Stopped {
             self.send(PlayerCommand::Play)
         } else {

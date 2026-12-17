@@ -8,6 +8,7 @@
 //! boundary.
 
 use std::ffi::c_void;
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree,
@@ -56,8 +57,11 @@ pub fn claim_daemon() -> crate::Result<Option<InstanceGuard>> {
     Ok(Some(InstanceGuard(handle)))
 }
 
-fn scope() -> String {
-    sid_string().unwrap_or_else(user_name)
+fn scope() -> &'static str {
+    static SCOPE: OnceLock<String> = OnceLock::new();
+    SCOPE
+        .get_or_init(|| sid_string().unwrap_or_else(user_name))
+        .as_str()
 }
 
 fn sid_string() -> Option<String> {

@@ -130,6 +130,14 @@ impl Processor {
         }
 
         let paused = self.paused.load(Ordering::Relaxed);
+        if paused {
+            for frame in 0..frames {
+                write(frame, 0.0, 0.0);
+            }
+            self.level.store(0.0f32.to_bits(), Ordering::Relaxed);
+            return;
+        }
+
         // Bit-perfect output must not modify the samples at all, and a DoP
         // stream is DSD data wearing a 24-bit PCM costume: any gain or filter
         // would destroy the markers.
@@ -137,49 +145,56 @@ impl Processor {
             AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed)) == AudioMode::Bitperfect;
         let dop = self.dop_active.load(Ordering::Relaxed);
         let bypass = bitperfect || dop;
-        let gain = if bypass {
-            1.0
-        } else {
-            f32::from_bits(self.volume.load(Ordering::Relaxed))
-        };
-        let eq_enabled = !bypass && self.eq_control.enabled();
+        // `follow` reconnects at the track rate without bumping the preset
+        // version, so pass the connected rate and let `apply` rebuild.
+        let sample_rate = self.stream_rate.load(Ordering::Relaxed).max(1) as f32;
+        self.crossfeed.set_sample_rate(sample_rate);
         let crossfeed_mode = if bypass {
             CrossfeedMode::Off
         } else {
             CrossfeedMode::from_u8(self.crossfeed_mode.load(Ordering::Relaxed))
         };
         self.crossfeed.set_mode(crossfeed_mode);
-        // `follow` reconnects at the track rate without bumping the preset
-        // version, so pass the connected rate and let `apply` rebuild.
-        let sample_rate = self.stream_rate.load(Ordering::Relaxed).max(1) as f32;
         self.eq_control.apply(
             &mut self.eq,
             &mut self.seen_eq_version,
             sample_rate,
             &mut self.seen_eq_rate,
         );
+
         if bypass {
             // Bit-perfect and DoP must not touch the samples, including the
             // loudness shelves' state.
             self.equal_loudness.reset();
-        } else {
-            self.equal_loudness_control
-                .apply(&mut self.equal_loudness, sample_rate, gain);
+            let mut peak = 0.0f32;
+            for frame in 0..frames {
+                let left = self.consumer.pop().unwrap_or(0.0);
+                let right = self.consumer.pop().unwrap_or(0.0);
+                if !dop {
+                    peak = peak.max(left.abs()).max(right.abs());
+                }
+                write(frame, left, right);
+            }
+            // DoP words are tiny marker-bearing samples, not audio levels: a
+            // meter driven by them would sit at a constant ~5% and mean nothing.
+            self.level
+                .store(if dop { 0.0 } else { peak }.to_bits(), Ordering::Relaxed);
+            self.position.fetch_add(frames as u64, Ordering::Relaxed);
+            return;
         }
+
+        let gain = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        self.equal_loudness_control
+            .apply(&mut self.equal_loudness, sample_rate, gain);
+        let eq_enabled = self.eq_control.enabled();
         // The processor stays active while it fades out after the switch is
         // turned off; `process` becomes a passthrough once it settles.
-        let loudness_enabled = !bypass && self.equal_loudness.active();
+        let loudness_enabled = self.equal_loudness.active();
         let effects_enabled =
             eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
 
         let mut peak = 0.0f32;
-
         for frame in 0..frames {
-            if paused {
-                write(frame, 0.0, 0.0);
-                continue;
-            }
-
             let left = self.consumer.pop().unwrap_or(0.0);
             let right = self.consumer.pop().unwrap_or(0.0);
             let (left, right) = if eq_enabled {
@@ -197,32 +212,21 @@ impl Processor {
             } else {
                 (left, right)
             };
-
-            let left = if effects_enabled {
-                soft_limit(left * gain)
+            let (left, right) = if effects_enabled {
+                (soft_limit(left * gain), soft_limit(right * gain))
             } else {
-                (left * gain).clamp(-1.0, 1.0)
-            };
-            let right = if effects_enabled {
-                soft_limit(right * gain)
-            } else {
-                (right * gain).clamp(-1.0, 1.0)
+                (
+                    (left * gain).clamp(-1.0, 1.0),
+                    (right * gain).clamp(-1.0, 1.0),
+                )
             };
 
             peak = peak.max(left.abs()).max(right.abs());
             write(frame, left, right);
         }
 
-        // DoP words are tiny marker-bearing samples, not audio levels: a meter
-        // driven by them would sit at a constant ~5% and mean nothing.
-        self.level.store(
-            if paused || dop { 0.0f32 } else { peak }.to_bits(),
-            Ordering::Relaxed,
-        );
-
-        if !paused {
-            self.position.fetch_add(frames as u64, Ordering::Relaxed);
-        }
+        self.level.store(peak.to_bits(), Ordering::Relaxed);
+        self.position.fetch_add(frames as u64, Ordering::Relaxed);
     }
 }
 
@@ -287,6 +291,19 @@ mod tests {
         let (out, _) = run(&control, &[(1.0, -1.0)], 1);
 
         assert_eq!(out[0], (1.0, -1.0));
+    }
+
+    #[test]
+    fn bitperfect_keeps_samples_outside_unit_range_untouched() {
+        let control = control();
+        control
+            .audio_mode
+            .store(AudioMode::Bitperfect.as_u8(), Ordering::Relaxed);
+        control.volume.store(0.25f32.to_bits(), Ordering::Relaxed);
+
+        let (out, _) = run(&control, &[(2.0, -1.5)], 1);
+
+        assert_eq!(out[0], (2.0, -1.5));
     }
 
     #[test]

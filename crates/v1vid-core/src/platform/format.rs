@@ -225,6 +225,7 @@ impl Default for DopPacker {
 /// Clamps one f32 sample to [-1, 1] and scales it to `bits` signed integer
 /// range. Rust's float-to-integer cast saturates, so full scale on the
 /// positive end lands on the largest representable integer.
+#[inline]
 fn quantize(sample: f32, bits: u32) -> i32 {
     let sample = if sample.is_finite() {
         sample.clamp(-1.0, 1.0)
@@ -241,6 +242,7 @@ fn quantize(sample: f32, bits: u32) -> i32 {
 /// `out` must be at least [`PcmFormat::block_align`] bytes long. Integer
 /// samples are left-aligned in their container, as `WAVEFORMATEXTENSIBLE`
 /// requires: a 24-in-32 sample keeps its low byte zero.
+#[inline]
 pub fn write_stereo_frame(format: PcmFormat, out: &mut [u8], left: f32, right: f32) {
     debug_assert!(out.len() >= format.block_align() as usize);
 

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
-use rtrb::{Producer, PushError};
+use rtrb::Producer;
 
 use crate::player::{CHANNELS, PlayerCommand, RING_SAMPLES, RING_SECONDS};
 
@@ -61,6 +61,26 @@ pub(super) fn ring_limit(rate: u32) -> usize {
         .min(RING_SAMPLES)
 }
 
+/// Copies as much of `pcm` as the soft `limit` and the ring allow, returning
+/// the unwritten remainder.
+///
+/// The ring side is a slice copy (`push_partial_slice`) instead of one
+/// `used_samples`/`push` pair per sample, so a decoder block crosses the ring
+/// in a handful of operations rather than thousands.
+pub(super) fn push_limited<'a>(
+    producer: &mut Producer<f32>,
+    pcm: &'a [f32],
+    limit: usize,
+) -> &'a [f32] {
+    let used = used_samples(producer);
+    let room = limit.saturating_sub(used).min(pcm.len());
+    if room == 0 {
+        return pcm;
+    }
+    let (pushed, _) = producer.push_partial_slice(&pcm[..room]);
+    &pcm[pushed.len()..]
+}
+
 /// Pushes `pcm` into the ring, waiting for the audio thread to make room.
 ///
 /// Returns `false` when a control command is waiting, and leaves it queued for
@@ -75,23 +95,18 @@ pub(super) fn push_blocking(
     limit: usize,
     rx: &Receiver<PlayerCommand>,
 ) -> bool {
-    for &sample in pcm {
-        let mut sample = sample;
-
-        loop {
-            if used_samples(producer) < limit {
-                match producer.push(sample) {
-                    Ok(()) => break,
-                    Err(PushError::Full(returned)) => sample = returned,
-                }
-            }
-
-            if !rx.is_empty() {
-                return false;
-            }
-
-            thread::sleep(Duration::from_millis(2));
+    let mut remaining = pcm;
+    while !remaining.is_empty() {
+        remaining = push_limited(producer, remaining, limit);
+        if remaining.is_empty() {
+            break;
         }
+
+        if !rx.is_empty() {
+            return false;
+        }
+
+        thread::sleep(Duration::from_millis(2));
     }
 
     true
@@ -133,6 +148,19 @@ mod tests {
         assert!(push_blocking(&mut producer, &[0.25, 0.5], 64, &rx));
         assert_eq!(consumer.pop(), Ok(0.25));
         assert_eq!(consumer.pop(), Ok(0.5));
+    }
+
+    #[test]
+    fn push_limited_stops_at_the_limit_and_returns_the_remainder() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
+        let pcm = [1.0, 2.0, 3.0, 4.0];
+
+        let remainder = push_limited(&mut producer, &pcm, 3);
+
+        assert_eq!(remainder, &[4.0]);
+        assert_eq!(consumer.pop(), Ok(1.0));
+        assert_eq!(consumer.pop(), Ok(2.0));
+        assert_eq!(consumer.pop(), Ok(3.0));
     }
 
     #[test]

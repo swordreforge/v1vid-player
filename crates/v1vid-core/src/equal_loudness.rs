@@ -151,17 +151,26 @@ impl LoudnessResponse {
         } else {
             48_000.0
         };
+        let flat = low.abs() < 1e-4 && high.abs() < 1e-4;
+        let (low_filter, high_filter) = if flat {
+            (Biquad::identity(), Biquad::identity())
+        } else {
+            (
+                Biquad::design(FilterKind::LowShelf, rate, LOW_SHELF_HZ, low, LOW_SHELF_Q),
+                Biquad::design(
+                    FilterKind::HighShelf,
+                    rate,
+                    HIGH_SHELF_HZ,
+                    high,
+                    HIGH_SHELF_Q,
+                ),
+            )
+        };
         Self {
-            low: Biquad::design(FilterKind::LowShelf, rate, LOW_SHELF_HZ, low, LOW_SHELF_Q),
-            high: Biquad::design(
-                FilterKind::HighShelf,
-                rate,
-                HIGH_SHELF_HZ,
-                high,
-                HIGH_SHELF_Q,
-            ),
+            low: low_filter,
+            high: high_filter,
             rate,
-            flat: low.abs() < 1e-4 && high.abs() < 1e-4,
+            flat,
         }
     }
 
@@ -192,6 +201,7 @@ pub struct EqualLoudness {
     designed_high_db: f32,
     frames: u32,
     active: bool,
+    smoothing_alpha: f32,
 }
 
 impl Default for EqualLoudness {
@@ -220,6 +230,7 @@ impl Default for EqualLoudness {
             designed_high_db: 0.0,
             frames: 0,
             active: false,
+            smoothing_alpha: 0.0,
         }
     }
 }
@@ -281,6 +292,8 @@ impl EqualLoudness {
             // A rate change reconnects the stream; start the new filters at
             // the current target instead of ramping from the old rate.
             self.sample_rate = rate;
+            let dt = CONTROL_FRAMES as f32 / rate.max(1.0);
+            self.smoothing_alpha = 1.0 - (-dt / (SMOOTHING_MS / 1000.0)).exp();
             self.applied_low_db = self.target_low_db;
             self.applied_high_db = self.target_high_db;
             self.retune();
@@ -317,8 +330,7 @@ impl EqualLoudness {
     }
 
     fn update_gains(&mut self) {
-        let dt = CONTROL_FRAMES as f32 / self.sample_rate.max(1.0);
-        let alpha = 1.0 - (-dt / (SMOOTHING_MS / 1000.0)).exp();
+        let alpha = self.smoothing_alpha;
         self.applied_low_db += (self.target_low_db - self.applied_low_db) * alpha;
         self.applied_high_db += (self.target_high_db - self.applied_high_db) * alpha;
 
@@ -342,21 +354,23 @@ impl EqualLoudness {
     }
 
     fn retune(&mut self) {
+        let low = Biquad::coefficients(
+            FilterKind::LowShelf,
+            self.sample_rate,
+            LOW_SHELF_HZ,
+            self.applied_low_db,
+            LOW_SHELF_Q,
+        );
+        let high = Biquad::coefficients(
+            FilterKind::HighShelf,
+            self.sample_rate,
+            HIGH_SHELF_HZ,
+            self.applied_high_db,
+            HIGH_SHELF_Q,
+        );
         for channel in 0..2 {
-            self.low[channel].retune(
-                FilterKind::LowShelf,
-                self.sample_rate,
-                LOW_SHELF_HZ,
-                self.applied_low_db,
-                LOW_SHELF_Q,
-            );
-            self.high[channel].retune(
-                FilterKind::HighShelf,
-                self.sample_rate,
-                HIGH_SHELF_HZ,
-                self.applied_high_db,
-                HIGH_SHELF_Q,
-            );
+            self.low[channel].set_coefficients(low);
+            self.high[channel].set_coefficients(high);
         }
         self.designed_low_db = self.applied_low_db;
         self.designed_high_db = self.applied_high_db;
