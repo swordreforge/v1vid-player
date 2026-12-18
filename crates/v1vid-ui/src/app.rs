@@ -45,11 +45,14 @@ pub use message::{
     EqMessage, Message, ShaderEditMessage, SpatialMessage, StageMessage, WatermarkMessage,
 };
 pub(crate) use prefs::{
-    MAX_BAR_BLUR, MAX_SAFE_INSET, PrefsStamp, load_font_family, load_text_scale, save_bar_blur,
-    save_bar_hint, save_default_view, save_eq_section, save_font_family, save_frost,
-    save_natural_scroll, save_quality_preference, save_safe_inset, save_text_scale, save_view,
-    save_window_mode, ui_stamp,
+    MAX_BAR_BLUR, MAX_SAFE_INSET, load_font_family, save_bar_blur, save_bar_hint,
+    save_default_view, save_eq_section, save_font_family, save_frost, save_natural_scroll,
+    save_quality_preference, save_safe_inset, save_text_scale, save_view, save_window_mode,
 };
+// The desktop lyrics overlay is Linux-only; these helpers are only used there
+// (the stamp is also exercised by unit tests on every target).
+#[cfg(target_os = "linux")]
+pub(crate) use prefs::{PrefsStamp, load_text_scale, ui_stamp};
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub(crate) use spatial::SpatialEditor;
 pub use types::{BackgroundDraft, StageNumberDraft};

@@ -68,8 +68,10 @@ fn prefs_path() -> std::path::PathBuf {
 
 /// Cheap metadata fingerprint of `ui.json`, for long-running processes that
 /// poll a preference without re-reading and parsing the whole file each tick.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) type PrefsStamp = (std::time::SystemTime, u64);
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn ui_stamp() -> Option<PrefsStamp> {
     let metadata = std::fs::metadata(prefs_path()).ok()?;
     let modified = metadata.modified().ok()?;
@@ -486,6 +488,7 @@ pub(crate) fn save_font_family(family: Option<&str>) {
     write_prefs(&prefs);
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn load_text_scale() -> TextScale {
     PrefsSnapshot::read().text_scale()
 }
