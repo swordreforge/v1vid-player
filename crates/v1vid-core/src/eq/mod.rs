@@ -213,6 +213,11 @@ pub struct EqPreset {
     pub preamp_db: f32,
     #[serde(default)]
     pub bands: Vec<EqBand>,
+    /// Optional spatial preset name bound to this EQ preset. Loading the EQ
+    /// preset through `player.eq.preset.load` applies the bound spatial preset
+    /// when it still exists; missing bindings leave spatial unchanged.
+    #[serde(default)]
+    pub spatial_preset: Option<String>,
 }
 
 fn default_name() -> String {
@@ -239,6 +244,7 @@ impl EqPreset {
             name: "Flat".into(),
             preamp_db: 0.0,
             bands,
+            spatial_preset: None,
         }
     }
 
@@ -258,6 +264,7 @@ impl EqPreset {
                 EqBand::peaking(161.0, 0.5, 1.42),
                 EqBand::peaking(64.0, -0.9, 1.51),
             ],
+            spatial_preset: None,
         }
     }
 
@@ -270,6 +277,7 @@ impl EqPreset {
             name: name.into(),
             preamp_db: 0.0,
             bands: Vec::new(),
+            spatial_preset: None,
         };
         let mut preamp_seen = false;
 

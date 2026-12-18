@@ -252,6 +252,7 @@ impl App {
             name: full.name.clone(),
             preamp_db: full.preamp_db,
             bands: vec![full.bands[index].clone()],
+            spatial_preset: None,
         })
     }
 

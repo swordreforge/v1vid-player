@@ -31,6 +31,7 @@ fn peak_preset(freq: f32, gain_db: f32) -> EqPreset {
         name: "test".into(),
         preamp_db: 0.0,
         bands: vec![EqBand::peaking(freq, gain_db, 1.0)],
+        spatial_preset: None,
     }
 }
 
@@ -56,6 +57,7 @@ fn dynamic_preset(
         name: "dynamic".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     }
 }
 
@@ -144,6 +146,7 @@ fn disabled_band_is_bypassed() {
         name: "bypass".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     };
 
     assert!(preset.response_db(1_000.0, rate).abs() < 1e-6);
@@ -190,6 +193,7 @@ fn response_matches_enabled_bands() {
         name: "response".into(),
         preamp_db: 0.0,
         bands: vec![EqBand::peaking(80.0, 5.0, 0.8), low_shelf, disabled],
+        spatial_preset: None,
     };
 
     for freq in [20.0, 80.0, 200.0, 1_000.0, 5_000.0, 10_000.0, 20_000.0] {
@@ -243,6 +247,7 @@ fn auto_preamp_ignores_disabled_bands() {
         name: "disabled boost".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     };
     assert_eq!(preset.auto_preamp(rate), 0.0);
 
@@ -556,6 +561,7 @@ fn validate_rejects_too_many_bands() {
         name: "too many".into(),
         preamp_db: 0.0,
         bands,
+        spatial_preset: None,
     };
     assert!(preset.validate().is_err());
 }
@@ -571,6 +577,7 @@ fn validate_rejects_bad_dynamic_params() {
         name: "dynamic".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     };
     assert!(preset.validate().is_err());
 }
@@ -602,6 +609,7 @@ fn dynamic_params_roundtrip() {
         name: "dynamic".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     };
     preset.validate().unwrap();
 
@@ -787,6 +795,7 @@ fn auto_preamp_reserves_dynamic_boost_headroom() {
         name: "boost".into(),
         preamp_db: 0.0,
         bands: vec![band],
+        spatial_preset: None,
     };
     let preamp = preset.auto_preamp(DEFAULT_SAMPLE_RATE);
     assert!(preamp < -9.0, "preamp {preamp} dB");
@@ -838,6 +847,7 @@ fn dynamic_bands_stay_finite_on_extreme_input() {
         name: "stress".into(),
         preamp_db: 0.0,
         bands: Vec::new(),
+        spatial_preset: None,
     };
     for index in 0..MAX_BANDS {
         let position = index as f32 / (MAX_BANDS - 1) as f32;
@@ -890,6 +900,7 @@ fn dynamic_processor_realtime_budget() {
         name: "static".into(),
         preamp_db: -6.0,
         bands: Vec::new(),
+        spatial_preset: None,
     };
     let mut with_dynamic = static_preset.clone();
     with_dynamic.name = "dynamic".into();
@@ -928,4 +939,18 @@ fn dynamic_processor_realtime_budget() {
             preset.name
         );
     }
+}
+
+#[test]
+fn spatial_binding_defaults_none_and_round_trips() {
+    let preset: EqPreset = serde_json::from_str(r#"{"name":"x","bands":[]}"#).unwrap();
+    assert_eq!(preset.spatial_preset, None);
+
+    let bound = EqPreset {
+        spatial_preset: Some("Room".into()),
+        ..EqPreset::flat()
+    };
+    let text = serde_json::to_string(&bound).unwrap();
+    let parsed: EqPreset = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed.spatial_preset.as_deref(), Some("Room"));
 }

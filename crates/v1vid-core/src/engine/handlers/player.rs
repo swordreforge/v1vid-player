@@ -6,6 +6,7 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
+use crate::spatial::{SpatialConfig, SpatialPreset};
 use crate::variant::dedupe_tracks_with_index;
 
 use crate::engine::Engine;
@@ -56,6 +57,25 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.eq.preset.save", Engine::player_eq_preset_save),
     ("player.eq.preset.load", Engine::player_eq_preset_load),
     ("player.eq.preset.delete", Engine::player_eq_preset_delete),
+    ("player.spatial", Engine::player_spatial),
+    ("player.spatial.get", Engine::player_spatial_get),
+    ("player.spatial.set", Engine::player_spatial_set),
+    (
+        "player.spatial.preset.list",
+        Engine::player_spatial_preset_list,
+    ),
+    (
+        "player.spatial.preset.save",
+        Engine::player_spatial_preset_save,
+    ),
+    (
+        "player.spatial.preset.load",
+        Engine::player_spatial_preset_load,
+    ),
+    (
+        "player.spatial.preset.delete",
+        Engine::player_spatial_preset_delete,
+    ),
 ];
 
 impl Engine {
@@ -434,6 +454,7 @@ impl Engine {
         }
         .ok_or_else(|| Error::Other(format!("unknown preset: {name}")))?;
 
+        let spatial_binding = preset.spatial_preset.clone();
         preset
             .validate()
             .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
@@ -446,7 +467,53 @@ impl Engine {
             config.save()?;
         }
 
+        // An optional bound spatial preset loads together with the EQ preset.
+        // A stale binding must not break the EQ load: keep the current spatial
+        // configuration and leave a warning for the caller/log.
+        if let Some(name) = spatial_binding {
+            self.apply_bound_spatial_preset(&name);
+        }
+
         Ok(json!(self.eq_state()?))
+    }
+
+    /// Applies a spatial preset referenced by an EQ preset binding. Missing or
+    /// invalid targets are ignored so loading the EQ preset still succeeds.
+    fn apply_bound_spatial_preset(&self, name: &str) {
+        let spatial_preset = match self.config_lock() {
+            Ok(config) => config
+                .spatial
+                .saved
+                .iter()
+                .find(|saved| saved.name == name)
+                .cloned(),
+            Err(error) => {
+                tracing::warn!("spatial binding: cannot read config: {error}");
+                return;
+            }
+        };
+        let Some(spatial_preset) = spatial_preset else {
+            tracing::warn!("spatial binding: preset not found: {name}");
+            return;
+        };
+        if let Err(error) = spatial_preset.validate() {
+            tracing::warn!("spatial binding: invalid preset {name}: {error}");
+            return;
+        }
+        if let Err(error) = self.player.set_spatial(true, Some(spatial_preset.clone())) {
+            tracing::warn!("spatial binding: cannot apply {name}: {error}");
+            return;
+        }
+        match self.config_lock() {
+            Ok(mut config) => {
+                config.spatial.enabled = true;
+                config.spatial.preset = spatial_preset;
+                if let Err(error) = config.save() {
+                    tracing::warn!("spatial binding: cannot save config: {error}");
+                }
+            }
+            Err(error) => tracing::warn!("spatial binding: cannot save config: {error}"),
+        }
     }
 
     fn player_eq_preset_delete(&self, params: Value) -> Result<Value> {
@@ -464,6 +531,109 @@ impl Engine {
         }
 
         Ok(json!(self.eq_state()?))
+    }
+
+    fn player_spatial(&self, params: Value) -> Result<Value> {
+        let enabled = bool_param(&params, "enabled").unwrap_or(false);
+        self.player.set_spatial(enabled, None)?;
+        self.update_config(|config| config.spatial.enabled = enabled)?;
+        Ok(json!({ "ok": true, "enabled": enabled }))
+    }
+
+    fn player_spatial_get(&self, _params: Value) -> Result<Value> {
+        Ok(json!(self.spatial_state()?))
+    }
+
+    fn player_spatial_set(&self, params: Value) -> Result<Value> {
+        let preset = spatial_preset_from_params(&params)?;
+        let enabled = bool_param(&params, "enabled").unwrap_or(true);
+        let persist = bool_param(&params, "persist").unwrap_or(true);
+
+        self.player.set_spatial(enabled, Some(preset.clone()))?;
+
+        if persist {
+            self.update_config(|config| {
+                config.spatial.enabled = enabled;
+                config.spatial.preset = preset;
+            })?;
+        }
+
+        Ok(json!({ "ok": true, "enabled": enabled }))
+    }
+
+    fn player_spatial_preset_list(&self, _params: Value) -> Result<Value> {
+        Ok(json!(self.spatial_state()?))
+    }
+
+    fn player_spatial_preset_save(&self, params: Value) -> Result<Value> {
+        let preset = spatial_preset_from_params(&params)?;
+        let name = preset.name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::Other("spatial preset name is empty".into()));
+        }
+
+        {
+            let mut config = self.config_lock()?;
+            if let Some(slot) = config
+                .spatial
+                .saved
+                .iter_mut()
+                .find(|saved| saved.name == name)
+            {
+                *slot = preset;
+            } else {
+                config.spatial.saved.push(preset);
+            }
+            config.save()?;
+        }
+
+        Ok(json!(self.spatial_state()?))
+    }
+
+    fn player_spatial_preset_load(&self, params: Value) -> Result<Value> {
+        let name = str_param(&params, "name")
+            .ok_or_else(|| Error::Other("missing spatial preset name".into()))?;
+        let preset = {
+            let config = self.config_lock()?;
+            config
+                .spatial
+                .saved
+                .iter()
+                .find(|saved| saved.name == name)
+                .cloned()
+        }
+        .ok_or_else(|| Error::Other(format!("unknown spatial preset: {name}")))?;
+
+        preset
+            .validate()
+            .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
+        self.player.set_spatial(true, Some(preset.clone()))?;
+
+        {
+            let mut config = self.config_lock()?;
+            config.spatial.enabled = true;
+            config.spatial.preset = preset;
+            config.save()?;
+        }
+
+        Ok(json!(self.spatial_state()?))
+    }
+
+    fn player_spatial_preset_delete(&self, params: Value) -> Result<Value> {
+        let name = str_param(&params, "name")
+            .ok_or_else(|| Error::Other("missing spatial preset name".into()))?;
+
+        {
+            let mut config = self.config_lock()?;
+            let before = config.spatial.saved.len();
+            config.spatial.saved.retain(|saved| saved.name != name);
+            if config.spatial.saved.len() == before {
+                return Err(Error::Other(format!("unknown spatial preset: {name}")));
+            }
+            config.save()?;
+        }
+
+        Ok(json!(self.spatial_state()?))
     }
 
     /// Applies one edit to `config.json`.
@@ -514,6 +684,16 @@ impl Engine {
     fn eq_state(&self) -> Result<EqConfig> {
         let mut config = self.config_lock()?.eq.clone();
         let (enabled, preset) = self.player.eq_runtime();
+        config.enabled = enabled;
+        config.preset = preset;
+        Ok(config)
+    }
+
+    /// Spatial state for the editor: saved presets and version come from
+    /// `config.json`, while `enabled` and `preset` come from the live control.
+    fn spatial_state(&self) -> Result<SpatialConfig> {
+        let mut config = self.config_lock()?.spatial.clone();
+        let (enabled, preset) = self.player.spatial_runtime();
         config.enabled = enabled;
         config.preset = preset;
         Ok(config)
@@ -580,6 +760,19 @@ fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
     preset
         .validate()
         .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
+    Ok(preset)
+}
+
+fn spatial_preset_from_params(params: &Value) -> Result<SpatialPreset> {
+    let value = params
+        .get("preset")
+        .cloned()
+        .ok_or_else(|| Error::Other("missing spatial preset".into()))?;
+    let preset: SpatialPreset = serde_json::from_value(value)
+        .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
+    preset
+        .validate()
+        .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
     Ok(preset)
 }
 

@@ -226,3 +226,251 @@ fn spatial_control_rebuilds_on_rate_change() {
     control.apply(&mut processor, &mut seen_version, 96_000.0, &mut seen_rate);
     assert!((processor.sample_rate() - 96_000.0).abs() < 1.0);
 }
+
+fn sine_gain(
+    processor: &mut SpatialProcessor,
+    frequency: f32,
+    left_amplitude: f32,
+    right_amplitude: f32,
+    sample_rate: f32,
+    seconds: f32,
+) -> (f32, f32) {
+    let total = (sample_rate * seconds) as usize;
+    let window = total / 4;
+    let step = std::f32::consts::TAU * frequency / sample_rate;
+    let mut phase = 0.0f32;
+    let mut left_in = 0.0f64;
+    let mut right_in = 0.0f64;
+    let mut left_out = 0.0f64;
+    let mut right_out = 0.0f64;
+    for index in 0..total {
+        let left = phase.sin() * left_amplitude;
+        let right = phase.sin() * right_amplitude;
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        let (out_left, out_right) = processor.process(left, right);
+        if index >= total - window {
+            left_in += f64::from(left * left);
+            right_in += f64::from(right * right);
+            left_out += f64::from(out_left * out_left);
+            right_out += f64::from(out_right * out_right);
+        }
+    }
+    let db = |input: f64, output: f64| 10.0 * (output / input.max(1e-30)).log10() as f32;
+    (db(left_in, left_out), db(right_in, right_out))
+}
+
+#[test]
+fn stereo_channel_eq_only_changes_the_selected_channel() {
+    let preset = SpatialPreset {
+        left_eq: vec![SpatialEqBand::peaking(1_000.0, 6.0, 1.4)],
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset, 48_000.0);
+    let (left_gain, right_gain) = sine_gain(&mut processor, 1_000.0, 0.1, 0.1, 48_000.0, 0.4);
+    assert!((left_gain - 6.0).abs() < 0.2, "left gain {left_gain}");
+    assert!(right_gain.abs() < 0.05, "right gain {right_gain}");
+}
+
+#[test]
+fn mid_side_eq_boosts_both_channels_for_centered_content() {
+    let preset = SpatialPreset {
+        channel_mode: ChannelMode::MidSide,
+        mid_eq: vec![SpatialEqBand::peaking(1_000.0, 6.0, 1.4)],
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset, 48_000.0);
+    let (left_gain, right_gain) = sine_gain(&mut processor, 1_000.0, 0.1, 0.1, 48_000.0, 0.4);
+    assert!((left_gain - 6.0).abs() < 0.2, "left gain {left_gain}");
+    assert!((right_gain - 6.0).abs() < 0.2, "right gain {right_gain}");
+}
+
+#[test]
+fn matrix_presets_are_exact() {
+    let swap = SpatialPreset {
+        channel_mode: ChannelMode::Matrix,
+        matrix: MatrixConfig {
+            ll: 0.0,
+            lr: 1.0,
+            rl: 1.0,
+            rr: 0.0,
+        },
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&swap, 48_000.0);
+    assert_eq!(processor.process(0.25, -0.75), (-0.75, 0.25));
+
+    let mono = SpatialPreset {
+        channel_mode: ChannelMode::Matrix,
+        matrix: MatrixConfig {
+            ll: 0.5,
+            lr: 0.5,
+            rl: 0.5,
+            rr: 0.5,
+        },
+        ..SpatialPreset::default()
+    };
+    processor.set_preset(&mono, 48_000.0);
+    let (left, right) = processor.process(0.25, -0.75);
+    assert!((left + 0.25).abs() < 1e-6 && (right + 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn width_and_balance_affect_side_and_pan() {
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(
+        &SpatialPreset {
+            width: 0.0,
+            ..SpatialPreset::default()
+        },
+        48_000.0,
+    );
+    assert_eq!(processor.process(0.25, -0.75), (-0.25, -0.25));
+
+    processor.set_preset(
+        &SpatialPreset {
+            width: 2.0,
+            ..SpatialPreset::default()
+        },
+        48_000.0,
+    );
+    assert_eq!(processor.process(0.25, -0.75), (0.75, -1.25));
+
+    processor.set_preset(
+        &SpatialPreset {
+            balance: 0.5,
+            ..SpatialPreset::default()
+        },
+        48_000.0,
+    );
+    let (left, right) = processor.process(1.0, 1.0);
+    assert!((left - 0.5).abs() < 1e-6);
+    assert!((right - 1.0).abs() < 1e-6);
+
+    processor.set_preset(
+        &SpatialPreset {
+            balance: -0.25,
+            ..SpatialPreset::default()
+        },
+        48_000.0,
+    );
+    let (left, right) = processor.process(1.0, 1.0);
+    assert!((left - 1.0).abs() < 1e-6);
+    assert!((right - 0.75).abs() < 1e-6);
+}
+
+#[test]
+fn bass_mono_removes_low_side_content_but_keeps_high_side() {
+    let preset = SpatialPreset {
+        bass_mono: BassMonoConfig {
+            enabled: true,
+            freq_hz: 120.0,
+        },
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset, 48_000.0);
+    // Pure side: +amplitude on L, -amplitude on R.
+    let (low_left, _) = sine_gain(&mut processor, 40.0, 0.1, -0.1, 48_000.0, 0.6);
+    assert!(low_left < -6.0, "low side gain {low_left} dB");
+
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset, 48_000.0);
+    let (high_left, _) = sine_gain(&mut processor, 5_000.0, 0.1, -0.1, 48_000.0, 0.4);
+    assert!(high_left.abs() < 1.0, "high side gain {high_left} dB");
+}
+
+#[test]
+fn numeric_edit_ramps_and_structural_edit_fades_without_spikes() {
+    let rate = 48_000.0;
+    let step = std::f32::consts::TAU * 1_000.0 / rate;
+    let amplitude = 0.05f32;
+
+    // Pure side input: changing width from 1 to 0 is a numeric edit and must
+    // glide instead of jumping.
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&SpatialPreset::default(), rate);
+    let mut phase = 0.0f32;
+    for _ in 0..(rate as usize / 100) {
+        let input = amplitude * phase.sin();
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        let _ = processor.process(input, -input);
+    }
+    processor.queue_preset(
+        &SpatialPreset {
+            width: 0.0,
+            ..SpatialPreset::default()
+        },
+        rate,
+    );
+    let mut previous = 0.0f32;
+    let mut max_delta = 0.0f32;
+    for _ in 0..(rate as usize / 10) {
+        let input = amplitude * phase.sin();
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        let (left, _) = processor.process(input, -input);
+        if previous != 0.0 {
+            max_delta = max_delta.max((left - previous).abs());
+        }
+        previous = left;
+    }
+    // The input sine itself changes by at most amplitude * step (~0.0065);
+    // the 30 ms glide adds only a small fraction of that.
+    assert!(max_delta < 2.0 * amplitude * step, "max delta {max_delta}");
+    let after = sine_gain(&mut processor, 1_000.0, amplitude, -amplitude, rate, 0.2).0;
+    assert!(after < -40.0, "width 0 after ramp gain {after}");
+
+    // Structural edit: switch from stereo to swapped matrix. Fade out/in must
+    // not introduce a discontinuity larger than the input derivative.
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&SpatialPreset::default(), rate);
+    let mut phase = 0.0f32;
+    for _ in 0..(rate as usize / 100) {
+        let input = amplitude * phase.sin();
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        let _ = processor.process(input, -input);
+    }
+    processor.queue_preset(
+        &SpatialPreset {
+            channel_mode: ChannelMode::Matrix,
+            matrix: MatrixConfig {
+                ll: 0.0,
+                lr: 1.0,
+                rl: 1.0,
+                rr: 0.0,
+            },
+            ..SpatialPreset::default()
+        },
+        rate,
+    );
+    let mut previous_left = amplitude * phase.sin();
+    let mut max_delta = 0.0f32;
+    for _ in 0..(rate as usize / 50) {
+        let input = amplitude * phase.sin();
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        let (left, _) = processor.process(input, -input);
+        max_delta = max_delta.max((left - previous_left).abs());
+        previous_left = left;
+    }
+    assert!(
+        max_delta < 2.0 * amplitude * step,
+        "structural max delta {max_delta}"
+    );
+}

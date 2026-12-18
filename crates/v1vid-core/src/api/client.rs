@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
+use crate::spatial::{SpatialConfig, SpatialPreset};
 use crate::spectrum::SpectrumResponse;
 
 /// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
@@ -301,6 +302,39 @@ pub fn player_eq_preset_delete(name: &str) -> Result<EqConfig> {
 
 pub fn player_eq_import(path: &str) -> Result<()> {
     send("player.eq.import", json!({ "path": path }))
+}
+
+pub fn player_spatial(enabled: bool) -> Result<()> {
+    send("player.spatial", json!({ "enabled": enabled }))
+}
+
+pub fn player_spatial_get() -> Result<SpatialConfig> {
+    get("player.spatial.get", json!({}))
+}
+
+/// Stores a spatial preset at runtime. `persist=false` is the UI preview path;
+/// `true` writes `config.json`.
+pub fn player_spatial_set(preset: &SpatialPreset, enabled: bool, persist: bool) -> Result<()> {
+    send(
+        "player.spatial.set",
+        json!({ "preset": preset, "enabled": enabled, "persist": persist }),
+    )
+}
+
+pub fn player_spatial_preset_list() -> Result<SpatialConfig> {
+    get("player.spatial.preset.list", json!({}))
+}
+
+pub fn player_spatial_preset_save(preset: &SpatialPreset) -> Result<SpatialConfig> {
+    get("player.spatial.preset.save", json!({ "preset": preset }))
+}
+
+pub fn player_spatial_preset_load(name: &str) -> Result<SpatialConfig> {
+    get("player.spatial.preset.load", json!({ "name": name }))
+}
+
+pub fn player_spatial_preset_delete(name: &str) -> Result<SpatialConfig> {
+    get("player.spatial.preset.delete", json!({ "name": name }))
 }
 
 /// Cached average spectrum of the current track; starts a background analysis

@@ -416,6 +416,21 @@ mod tests {
     }
 
     #[test]
+    fn spatial_stage_applies_width_before_the_limiter() {
+        let control = control();
+        control.spatial.set(
+            true,
+            Some(SpatialPreset {
+                width: 0.0,
+                ..SpatialPreset::default()
+            }),
+        );
+        let (out, _) = run(&control, &[(0.4, 0.0)], 1);
+        assert!((out[0].0 - 0.2).abs() < 1e-6, "left {:?}", out[0]);
+        assert!((out[0].1 - 0.2).abs() < 1e-6, "right {:?}", out[0]);
+    }
+
+    #[test]
     fn native_silence_resets_the_level_without_moving_the_ring() {
         let control = control();
         let (mut producer, consumer) = rtrb::RingBuffer::new(8);

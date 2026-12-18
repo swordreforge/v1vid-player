@@ -7,6 +7,7 @@ use serde_json::json;
 use v1vid_core::api;
 use v1vid_core::eq::{DynamicMode, DynamicParams, EqPreset, FilterKind};
 use v1vid_core::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode};
+use v1vid_core::spatial::SpatialPreset;
 
 macro_rules! show {
     ($value:expr) => {
@@ -235,9 +236,36 @@ pub fn run() -> anyhow::Result<()> {
                     let state = api::player_eq_preset_delete(name).map_err(ctl_err)?;
                     show!(state.saved);
                 }
+                Some("bind") => {
+                    let eq_name = args
+                        .get(3)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("usage: v1vid ctl eq preset bind <eq> <spatial|none>")
+                        })?
+                        .clone();
+                    let spatial = args
+                        .get(4)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("usage: v1vid ctl eq preset bind <eq> <spatial|none>")
+                        })?
+                        .clone();
+                    let state = api::player_eq_preset_list().map_err(ctl_err)?;
+                    let mut preset = state
+                        .saved
+                        .into_iter()
+                        .find(|preset| preset.name == eq_name)
+                        .ok_or_else(|| anyhow::anyhow!("unknown EQ preset: {eq_name}"))?;
+                    preset.spatial_preset = if spatial == "none" {
+                        None
+                    } else {
+                        Some(spatial)
+                    };
+                    let state = api::player_eq_preset_save(&preset).map_err(ctl_err)?;
+                    show!(state.saved);
+                }
                 _ => {
                     return Err(anyhow::anyhow!(
-                        "usage: v1vid ctl eq preset list|save <name>|load <name>|delete <name>"
+                        "usage: v1vid ctl eq preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>"
                     ));
                 }
             },
@@ -254,6 +282,71 @@ pub fn run() -> anyhow::Result<()> {
             }
             _ => {
                 let state = api::player_eq_get().map_err(ctl_err)?;
+                show!(state);
+            }
+        }
+        return Ok(());
+    }
+
+    if command == "spatial" {
+        match second {
+            Some("on") => {
+                api::player_spatial(true).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": true }));
+            }
+            Some("off") => {
+                api::player_spatial(false).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "enabled": false }));
+            }
+            Some("get") => {
+                let state = api::player_spatial_get().map_err(ctl_err)?;
+                show!(state);
+            }
+            Some("set") => {
+                let path = args
+                    .get(2)
+                    .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl spatial set <file>"))?;
+                let text = std::fs::read_to_string(path)?;
+                let preset: SpatialPreset = serde_json::from_str(&text)?;
+                api::player_spatial_set(&preset, true, true).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "preset": preset.name }));
+            }
+            Some("preset") => match third {
+                Some("list") => {
+                    let state = api::player_spatial_preset_list().map_err(ctl_err)?;
+                    show!(state.saved);
+                }
+                Some("save") => {
+                    let name = args.get(3).ok_or_else(|| {
+                        anyhow::anyhow!("usage: v1vid ctl spatial preset save <name>")
+                    })?;
+                    let mut preset = api::player_spatial_get().map_err(ctl_err)?.preset;
+                    preset.name = name.clone();
+                    let state = api::player_spatial_preset_save(&preset).map_err(ctl_err)?;
+                    show!(state.saved);
+                }
+                Some("load") => {
+                    let name = args.get(3).ok_or_else(|| {
+                        anyhow::anyhow!("usage: v1vid ctl spatial preset load <name>")
+                    })?;
+                    let state = api::player_spatial_preset_load(name).map_err(ctl_err)?;
+                    show!(state.preset);
+                }
+                Some("delete") => {
+                    let name = args.get(3).ok_or_else(|| {
+                        anyhow::anyhow!("usage: v1vid ctl spatial preset delete <name>")
+                    })?;
+                    let state = api::player_spatial_preset_delete(name).map_err(ctl_err)?;
+                    show!(state.saved);
+                }
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "usage: v1vid ctl spatial preset list|save <name>|load <name>|delete <name>"
+                    ));
+                }
+            },
+            _ => {
+                let state = api::player_spatial_get().map_err(ctl_err)?;
                 show!(state);
             }
         }
