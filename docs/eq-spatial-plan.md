@@ -1,8 +1,8 @@
 # v1vid 高级空间 EQ / 空间处理方案
 
-- 状态：计划阶段，仅文档，未写代码
+- 状态：计划阶段，开放问题已确认（2026-12-18），未写代码
 - 日期：2026-12-18
-- 基线：`25b0e49`
+- 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
 - 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/crossfeed.rs`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
 - 目标：在保持现有参数 EQ / 动态 EQ 与 bit-perfect 语义不变的前提下，补齐「通道级 EQ + M/S + 立体声宽度 + 可配置 crossfeed + FIR 房间校正卷积」这一层空间处理能力，达到 Foobar2000 搭配矩阵混音 / crossfeed / 卷积器组件的 prosumer 深度。
 - 非目标：不做 VST/CLAP 宿主、不做多声道/环绕/Atmos 解码与输出、不做实时麦克风测量与自动房间拟合、首版不做头动 HRTF。
@@ -14,13 +14,18 @@
 | 空间处理归属 | 独立模块与独立 DSP 阶段，不把空间字段塞进 `EqBand` / `EqPreset` |
 | 能力边界 | 做到 FIR 房间校正卷积（真立体声）为止；HRTF/头动、多声道列为远期可选 |
 | 信号位置 | `EQ(静态+动态) → spatial 阶段（矩阵/每声道 EQ/M-S/width/bass mono/crossfeed/FIR）→ 响度补偿 → 音量 → soft_limit` |
-| Crossfeed | 迁入 spatial 阶段并保留旧 `CrossfeedMode` 配置映射，升级为可调参数 + 内置风格预设 |
-| 每声道 EQ | 首版支持 L/R 独立与 M/S 两套视图；动态段检测策略显式可选（联动 / 独立），默认沿用联动 |
-| FIR 房间校正 | 首版只做 IR 文件导入（WAV/AIFF），不做麦克风测量；使用分块 FFT 卷积，回调内零分配 |
-| 延迟 | FIR 引入可报告延迟；seek/flush/切 IR 需要对齐；bitperfect/DoP/native DSD 继续完全旁路 |
+| Crossfeed | 迁入 spatial 阶段；旧 `Config.crossfeed` / `CrossfeedMode` 字段彻底迁移到 `SpatialConfig.crossfeed` 后移除旧字段，不做长期双字段兼容；`Weak` / `Strong` 作为内置预设保留 |
+| 每声道 EQ | 首版只做静态段；L/R 与 M/S 采用互斥模式；每声道/每声像至少支持 16 段；动态每声道延后 |
+| bass mono | 首版用 IIR 分频实现；短 FIR 方案后续再评估 |
+| FIR 房间校正 | 首版做 IR 文件导入（WAV 与 32-bit float 必须支持），不做麦克风测量；使用分块 FFT 卷积，回调内零分配；AIFF 与多声道 IR（后续取前两路）分阶段后补，首版多声道先拒绝 |
+| 延迟 | 若 FIR 延迟可感知/明显，则对播放进度做补偿，目标是和不过 FIR 时的播放位置对齐；seek/flush/切 IR 需要对齐；bitperfect/DoP/native DSD 继续完全旁路 |
 | 采样率 | IIR 参数按实际流率设计；IR 在加载/重建时按流率处理（重采样或离线设计），换率重建并淡入淡出 |
-| 配置存储 | `config.json` 新增独立 `spatial`/`spatial` 配置与版本号，独立 IPC / CLI |
+| 命名预设 | 空间配置有独立命名预设；建议与 EQ 预设绑定（EQ 预设记录可选空间预设名，加载时联动加载，缺失时回退并提示） |
+| FFT / 依赖 | 基准比较自研 FFT 与 `rustfft` / `realfft` / `fft-convolver`；许可证要求宽松（MIT / Apache-2.0）；实现前更新依赖与许可证记录 |
+| 配置存储 | `config.json` 新增独立 `spatial` 配置与版本号，独立 IPC / CLI；旧 `crossfeed` 一次性迁移后删除旧字段 |
 | 拆 crate | 暂不拆；保持 `spatial/` 为 crate-ready module，规则同 `eq/` |
+| 验收方式 | 先通过自动化检查（单测、fmt/clippy、依赖与许可证检查），平台矩阵由现有 CI/CD 兜底（含 Linux/Windows 及相关目标） |
+| HRTF 资产 | 已有本地数据（`/home/swordreforge/下载/dataset`）：MIT KEMAR SOFA 与 SADIE II SOFA（CC BY 4.0）；M4.5 优先 MIT，其次 CC BY 4.0 并保留署名 |
 | 实施节奏 | 先文档评审；M4.1 矩阵/每声道 EQ → M4.2 crossfeed → M4.3 FIR → M4.4 UI → M4.5 可选 HRTF |
 
 ## 1. 现状审视
@@ -104,7 +109,7 @@ ReplayGain（解码侧）→ ring
 - 结构变化（开关空间处理、切矩阵模式、切 IR）走淡出/替换/淡入。
 - 数值变化（width、干湿比、EQ 参数）走滑音或短平滑。
 - `bitperfect`、DoP、native DSD 继续旁路整个 spatial 阶段。
-- 低频单声道化（bass mono）首版用 IIR 分频或短 FIR；若用 FIR 必须计入延迟预算。
+- 低频单声道化（bass mono）首版用 IIR 分频实现；短 FIR 方案后续再评估，不进入首版延迟预算。
 
 ### 3.2 模块边界
 
@@ -115,7 +120,7 @@ spatial/
   mod.rs        // 数据模型、校验、SpatialControl、配置版本
   matrix.rs     // 通道矩阵、M/S 变换、width、balance
   channel_eq.rs // 每声道/每声像 IIR 与响应
-  crossfeed.rs  // 可配置 crossfeed（或从旧 crossfeed.rs 迁移并保留兼容导出）
+  crossfeed.rs  // 可配置 crossfeed（由旧 crossfeed.rs 迁入，旧配置字段一次性迁移）
   convolution.rs// IR 解析、分块 FFT 卷积、延迟/干湿比
   response.rs   // 空间阶段响应计算（IIR 幅频、FIR 频响）
   tests.rs
@@ -125,29 +130,32 @@ spatial/
 
 - `spatial/` 不依赖 `player`、`engine`、`config`、PipeWire、UI。
 - 依赖限制：`std`、`serde`、现有 `biquad`；FFT 依赖需单独评估（见第 10 节）。
-- 对外只暴露小 API：`SpatialConfig` / `SpatialProcessor` / `SpatialControl`。
-- `Crossfeed` 旧 API 可保留一层薄封装，避免一次改动波及现有测试与配置。
+- 对外只暴露小 API：`SpatialConfig` / `SpatialPreset` / `SpatialProcessor` / `SpatialControl`。
+- 旧 `Crossfeed` 旧 API 在迁移期通过测试后移除，不长期保留双配置字段；`Weak` / `Strong` 的听感由新 `CrossfeedConfig` 预设覆盖。
 
 ## 4. 数据模型
 
 ### 4.1 `SpatialConfig`
 
-建议结构（字段名可在实现前再定，原则不变）：
+`SpatialConfig` 采用与 `EqConfig` 相近的结构：`enabled`、`version`、`preset: SpatialPreset`、`saved: Vec<SpatialPreset>`；其中 `SpatialPreset` 承载下列 DSP 参数（也可先平铺在 `SpatialConfig`，但活动配置与命名预设的字段必须可无损往返）：
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `enabled` | bool | false | 总开关 |
 | `version` | u32 | 1 | schema 版本 |
-| `matrix` | `MatrixConfig` | 直通 | 通道混合与 M/S 模式 |
-| `left_eq` / `right_eq` | `Vec<SpatialEqBand>` | 空 | L/R 独立参数 EQ |
-| `mid_eq` / `side_eq` | `Vec<SpatialEqBand>` | 空 | M/S 参数 EQ，与 L/R 二选一或串接需明确 |
-| `width` | f32 | 1.0 | 立体声宽度，0–2（范围待定） |
+| `channel_mode` | enum | `Stereo` | `Stereo` / `MidSide` / `Matrix`；L/R 与 M/S 互斥 |
+| `matrix` | `MatrixConfig` | 直通 | 通道混合 2×2 |
+| `left_eq` / `right_eq` | `Vec<SpatialEqBand>` | 空 | L/R 独立参数 EQ（`Stereo` 模式） |
+| `mid_eq` / `side_eq` | `Vec<SpatialEqBand>` | 空 | M/S 参数 EQ（`MidSide` 模式），与 L/R 互斥 |
+| `width` | f32 | 1.0 | 立体声宽度，0–2（范围实现前定稿） |
 | `balance` | f32 | 0.0 | 左右平衡，-1…+1 |
-| `bass_mono` | `Option<BassMonoConfig>` | None | 截止频率、斜率 |
+| `bass_mono` | `Option<BassMonoConfig>` | None | 截止频率、斜率（首版 IIR） |
 | `crossfeed` | `CrossfeedConfig` | Off | 可配置参数或预设引用 |
 | `convolution` | `Option<ConvolutionConfig>` | None | IR 路径、干湿比、预延迟、增益 |
+| `preset` / `saved` | `SpatialPreset` / `Vec<SpatialPreset>` | 当前配置 / 空 | 活动配置与独立命名预设 |
 
-`SpatialEqBand` 可复用现有 `FilterKind`、`freq/gain_db/q/enabled`，但**不包含** `dynamic`（首版空间 EQ 只做静态；动态每声道涉及检测联动策略，放后续）。如果后续要加动态，单独定义检测通道（L/R/M/S/linked）而不是复用 `EqBand.dynamic`。
+- `SpatialEqBand` 可复用现有 `FilterKind`、`freq/gain_db/q/enabled`，但**不包含** `dynamic`（首版空间 EQ 只做静态；动态每声道涉及检测联动策略，放后续）。如果后续要加动态，单独定义检测通道（L/R/M/S/linked）而不是复用 `EqBand.dynamic`；每声道/每声像至少支持 16 段。
+- 与 EQ 预设绑定：`EqPreset` 增加可选字段（如 `spatial_preset: Option<String>`，`serde(default)`），指向 `SpatialConfig.saved` 的名字；加载 EQ 预设时若绑定存在则联动加载对应空间预设，不存在则保留当前空间配置并在 UI 提示。无绑定不改变当前空间配置。
 
 ### 4.2 通道模式
 
@@ -156,7 +164,7 @@ spatial/
 - 方案 A：`Stereo` 模式（L/R 独立 EQ）与 `MidSide` 模式（M/S EQ）互斥选择，曲线显示对应声道。
 - 方案 B：串联：L/R 先做，再转 M/S 做，最后转回。灵活但参数多、响应难直观展示。
 
-**建议首版采用方案 A（互斥），降低 UI 和曲线复杂度；矩阵混合单独提供直通/交换/单声道/自定义 2×2 矩阵。**
+**已确认采用方案 A（互斥）：`Stereo` 与 `MidSide` 二选一，曲线显示对应声道；矩阵混合单独提供直通/交换/单声道/自定义 2×2 矩阵（UI 自定义矩阵延后）。**
 
 ### 4.3 Crossfeed 配置
 
@@ -169,13 +177,13 @@ spatial/
 | `direct_gain_comp` | f32 | 1.0 | 或由增益公式自动推导 |
 | `headphone_profile` | Option<String> | None | 可选预设名，不参与 DSP 校验 |
 
-旧 `Config.crossfeed` / `CrossfeedMode` 加载时迁移到 `SpatialConfig.crossfeed`，或保留旧字段并在处理器中映射；迁移规则必须在实现前测试旧配置向后兼容。
+旧 `Config.crossfeed` / `CrossfeedMode` 按「彻底迁移」处理：首次加载旧配置时转换到 `SpatialConfig.crossfeed` 并写回新格式；此后只读写新字段，旧字段不再序列化输出，迁移代码在兼容窗口结束后删除。迁移后的 `Weak` / `Strong` 听感必须与旧行为做回归对比。
 
 ### 4.4 FIR 卷积配置
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `ir_path` | String | 空 | WAV/AIFF 路径；相对/绝对路径规则与现有预设一致 |
+| `ir_path` | String | 空 | IR 路径；首版 WAV（PCM int + 32/64-bit float）；AIFF 分阶段后补；相对/绝对路径规则与现有预设一致 |
 | `mix` | f32 | 100% | 0–100%，干湿比 |
 | `preamp_db` | f32 | 0 | 防止卷积后削波 |
 | `pre_delay_ms` | f32 | 0 | 可选额外预延迟，0–100 ms |
@@ -183,7 +191,7 @@ spatial/
 | `normalize` | bool | true | 按 IR 能量或峰值归一化，策略需固定并测试 |
 | `latency_frames` | u32 | 只读 | 由 IR 长度与分块算法推导，运行时报告，不手填 |
 
-IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重启后若 IR 缺失则回退旁路并给出状态提示，不阻塞播放。
+IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重启后若 IR 缺失则回退旁路并给出状态提示，不阻塞播放。多声道 IR 首版拒绝并提示；后续阶段改为取前两路并同样提示。
 
 ## 5. DSP 设计
 
@@ -199,7 +207,8 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 ### 5.2 每声道 / 每声像 EQ
 
 - 复用 `biquad` 的 RBJ 系数与 TDF2，或复用现有 `Biquad` 封装。
-- 每声道独立固定数组状态，`MAX_SPATIAL_BANDS` 初期建议 16（每声道/每声像各自上限需明确，避免总 CPU 失控）。
+- 每声道独立固定数组状态；每声道/每声像至少支持 16 段，具体 CPU 预算与固定数组上限在实现前实测确认。
+- 首版只做静态段，动态每声道延后。
 - 参数更新沿用 30 ms 滑音、每 32 样本重算系数并保留状态；增删段/换类型/开关走 5 ms 淡入淡出。
 - L/R 或 M/S 响应曲线分别计算、分别显示；跨声道总响应需要矩阵合成，不在首版强求单条曲线。
 - 动态检测策略：若后续给空间 EQ 加动态，必须定义检测取自 L、R、M、S 还是联动；不得直接复用当前“取左右较大者”的隐含行为。
@@ -232,24 +241,25 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - 参数（mix、preamp、pre_delay）可平滑；切换/清空 IR 走淡出/淡入。
 - 换采样率：经 `EqControl::apply` 同样的版本/采样率检查路径，重新处理 IR（建议离线重采样到流率或按流率重新分块设计），期间淡出淡入。
 - 旁路：`bitperfect`、DoP、native DSD 完全跳过，不引入延迟也不改动样本。
-- 延迟：FIR 会带来固定处理延迟；`PlayerState` 应能报告 `spatial_latency_frames`/毫秒，实现时再决定位置显示是否补偿。seek/flush 必须清空卷积历史并保证时间轴一致。
+- 延迟：FIR 会带来固定处理延迟；`PlayerState` 应能报告 `spatial_latency_frames`/毫秒。若延迟可感知/明显（阈值在 M4.3 实测后确定，例如影响进度显示或 seek 定位），需要对播放进度做补偿，目标是和不过 FIR 时的播放位置对齐（不是额外追求视频/歌词同步）；若延迟很小则至少显示提示。seek/flush 必须清空卷积历史并保证时间轴一致。
 - 与 crossfade/gapless 的交互：ring 不 flush 时卷积状态连续；跨曲淡入淡出不得让旧曲尾音无限循环。
 
 #### IR 导入与解析
 
-- 支持 PCM WAV（16/24/32-bit int、32/64-bit float）与常见 AIFF；单声道 IR 可复制到双声道并提示，多声道 IR 需明确拒绝或映射规则。
+- 首版支持 PCM WAV（16/24/32-bit int、32/64-bit float）；AIFF 需要在后续阶段补齐（首版可先报清晰的不支持错误）。
+- 单声道 IR 可复制到双声道并提示；多声道 IR 首版拒绝并说明原因，后续阶段改为取前两路并提示。
 - 按项目规范把长度/块大小/声道数当敌意输入：`checked_add`/`saturating_add`、上限（IR 时长、声道数、采样率、文件大小）。
 - 解析错误带原因；daemon 侧加载并缓存，配置写入失败或文件缺失要反馈到 UI/CLI。
 - IR 资源随配置路径引用；删除/移动文件后进入明确回退状态。
 
 #### 依赖评估
 
-项目已有自研 FFT 用于 `spectrum`（16384 点真实信号）。卷积需要复数 FFT 与正反变换，可选：
+项目已有自研 FFT 用于 `spectrum`（16384 点真实信号），同时 `rustfft` 已作为 `symphonia-core` 的传递依赖存在于 `Cargo.lock`。卷积需要复数/实数 FFT 与正反变换，已确认方向：
 
-1. 复用/扩展现有 FFT（无新依赖，但需验证性能与正确性）；
-2. 引入 `rustfft`（MIT，需查许可证并更新 `THIRD_PARTY_NOTICES.md` 与 `deny.toml` 允许列表，若允许）。
+1. 方案一：复用/扩展现有 FFT（无新依赖，需验证性能与正确性）；
+2. 方案二：使用 `realfft` (MIT) / `rustfft` (MIT OR Apache-2.0)，或更省事的 `fft-convolver` (MIT，纯 Rust，内部分块卷积封装，依赖 `realfft` + `thiserror` + `rtsan-standalone`)。
 
-实现 M4.3 前先做小型基准：在 48/96/192 kHz 下比较块长与 CPU，再定依赖。不得未经测量承诺 CPU 数字。
+**选型前必须做基准对比（自研 vs `fft-convolver`/`realfft`），许可证只接受 MIT / Apache-2.0 等宽松许可**；引入后更新 `THIRD_PARTY_NOTICES.md`（`scripts/third-party.py` 重新生成依赖表）与 `deny.toml` 检查。基准在 48/96/192 kHz 下比较不同块长与 IR 长度的 CPU/内存，再定最终依赖；不得未经测量承诺 CPU 数字。
 
 ### 5.5 平滑与切换
 
@@ -272,17 +282,18 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 建议接口（实现前可再定命名）：
 
-- `player.spatial.get`：返回当前配置与运行时状态（IR 是否已加载、延迟、错误信息）。
+- `player.spatial.get`：返回当前配置、命名预设列表与运行时状态（IR 是否已加载、延迟、错误信息）。
 - `player.spatial.set`：接收完整 config 与 `persist` 标志，校验后写入；`persist=false` 用于 UI 预览。
 - `player.spatial.ir.load` / 也可由 `set` 携带路径并返回加载结果（需明确文件读取在 daemon 侧、返回错误）。
-- CLI：`ctl spatial get|set|on|off|ir <file>|crossfeed <off|weak|strong|custom>` 等，保持与现有 `ctl eq *` 风格一致。
+- `player.spatial.preset.*`（list/save/load/rename/delete）与 EQ 预设绑定字段随 `player.eq.get/set` 一起往返。
+- CLI：`ctl spatial get|set|on|off|ir <file>|crossfeed <off|weak|strong|custom>` 及 `ctl spatial preset list|save|load|delete`，保持与现有 `ctl eq *` 风格一致。
 - `Engine` 侧负责 serde 解析、校验、写 `config.json`；失败返回错误而不是静默忽略。
 - `bitperfect` / native DSD 旁路提示由 UI/CLI 读取模式状态展示，不改变现有语义。
 
 ### 6.3 配置兼容
 
 - `Config` 新增 `spatial: SpatialConfig`，`serde(default)`，旧配置无损加载为关闭。
-- 旧 `crossfeed` 字段处理：保留反序列化兼容并迁移/映射到 `SpatialConfig.crossfeed`，或双写期间以新字段为准；迁移表见第 13 节风险。
+- 旧 `crossfeed` 字段彻底迁移：旧 `Config.crossfeed` 转换到 `SpatialConfig.crossfeed` 后写回新格式，之后不再输出旧字段；不做长期双字段兼容。迁移测试覆盖旧配置的 off/weak/strong 及未知值。
 - `SpatialConfig.version` 预留迁移；未知更高版本拒绝而不是猜字段。
 - 所有新增参数范围在 IPC/导入边界校验，音频回调再做防御性 clamp。
 
@@ -300,7 +311,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 3. **EQ 编辑**：复用曲线绘制与拖拽交互；在 L/R 或 M/S 视图下分别显示对应两声道曲线；支持段增删、类型、频率/增益/Q、启用、solo（仅预览，不落盘）。
 4. **Crossfeed**：预设与自定义参数滑条/数值，保留旧 weak/strong 选择。
 5. **房间校正**：IR 路径输入与加载按钮、加载错误、干湿比、preamp、预延迟；展示 IR 长度/采样率/延迟；显示由 IR FFT 得到的频响预览（如有需要单独刻度或归一化说明）。
-6. **预设/配置**：保存为命名预设、加载、删除、A/B、undo/redo 与 EQ 页体验一致；若首版不做空间预设管理，至少支持配置保存与重置为默认，计划需明确取舍。
+6. **预设/配置**：数据模型与 IPC/CLI 支持独立命名空间预设（保存为/重命名/删除/加载）以及与 EQ 预设的可选绑定；UI 首版先做活动配置 + 模块预设 + reset/undo，命名预设管理与绑定界面放在 M4.4 后续步骤（避免把预设列表与 IR 依赖关系挤进首版），详见 `docs/eq-spatial-ui-plan.md`。
 
 ### 7.3 交互注意
 
@@ -324,10 +335,10 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| 1 | 2×2 矩阵、M/S 变换、width、balance 的纯 DSP 与单元测试 | 直通/交换/单声道/width/balance 数学正确；无 NaN；旁路逐位一致 |
-| 2 | L/R 或 M/S 每声道静态参数 EQ（复用 biquad 与响应计算），含无爆音参数更新 | 与解析响应误差 < 0.01 dB；切换/拖动无 click；CPU 预算实测 |
-| 3 | bass mono（IIR 分频实现，若改为 FIR 需在文档更新延迟说明） | 频率响应测试；与矩阵/width 顺序固定并有测试 |
-| 4 | 接入 `process.rs`、`SpatialControl`、IPC/CLI/配置持久化 | 预览 `persist=false` 不写盘；`persist=true` 往返；重启保留；bitperfect/DoP/DSD 旁路 |
+| 1 | 2×2 矩阵、M/S 变换、width、balance 的纯 DSP 与单元测试；`Stereo` 与 `MidSide` 互斥 | 直通/交换/单声道/width/balance 数学正确；无 NaN；旁路逐位一致 |
+| 2 | L/R 或 M/S 每声道静态参数 EQ（每边至少 16 段，复用 biquad 与响应计算），含无爆音参数更新 | 与解析响应误差 < 0.01 dB；切换/拖动无 click；CPU 预算实测 |
+| 3 | bass mono（首版 IIR 分频实现；短 FIR 后续再评估） | 频率响应测试；与矩阵/width 顺序固定并有测试 |
+| 4 | 接入 `process.rs`、`SpatialControl`、命名预设与 EQ 绑定字段、IPC/CLI/配置持久化 | 预览 `persist=false` 不写盘；`persist=true` 往返；命名预设/绑定往返；重启保留；bitperfect/DoP/DSD 旁路 |
 
 ### M4.2：Crossfeed 升级与迁移
 
@@ -335,17 +346,19 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 |---|---|---|
 | 1 | 可配置 crossfeed 参数与 `Weak/Strong` 兼容映射；延迟/低通随流率缩放 | 旧配置/旧模式行为保持；多采样率测试 |
 | 2 | 参数平滑与模式切换淡入淡出；迁入 spatial 阶段 | 切换无 click；与旧链路对比无明显回退 |
-| 3 | 内置风格预设与 UI/CLI 接线 | 参数校验；预设切换测试 |
+| 3 | 旧 `Config.crossfeed` / `CrossfeedMode` 一次性迁移并移除旧字段，不长期双写 | 旧配置迁移测试（off/weak/strong/未知值）；新格式不再输出旧字段 |
+| 4 | 内置风格预设与 UI/CLI 接线 | 参数校验；预设切换测试 |
 
 ### M4.3：FIR 房间校正
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| 1 | WAV/AIFF IR 解析（严格边界检查与 fuzz/回归测试） | 恶意长度/声道数不 panic、不 OOM；错误信息明确 |
+| 1 | WAV IR 解析（PCM 16/24/32-bit int、32/64-bit float；严格边界检查与 fuzz/回归测试）；多声道首版拒绝并提示 | 恶意长度/声道数不 panic、不 OOM；错误信息明确；多声道错误可读 |
 | 2 | 分块 FFT 卷积离线原型与参考直接卷积对比 | 输出误差在目标范围内；立体声/真立体声路径正确 |
-| 3 | 实时无分配卷积接入处理器；换率、flush/seek、切 IR 淡入淡出；延迟报告 | 回调零分配；切换无 click；旁路逐位一致；位置/延迟符合设计 |
+| 3 | 实时无分配卷积接入处理器；换率、flush/seek、切 IR 淡入淡出；延迟报告与必要时进度补偿 | 回调零分配；切换无 click；旁路逐位一致；有/无 FIR 进度位置对齐符合设计 |
 | 4 | 干湿比、preamp、预延迟、缺失 IR 回退、状态回报 | 文件缺失不阻塞播放；错误在 UI/CLI 可见 |
-| 5 | CPU/内存基准与依赖决策记录（自研 FFT 或 `rustfft` + 许可证更新） | 48/96/192 kHz 实测数据落文档；门禁内 |
+| 5 | CPU/内存基准与依赖决策记录（自研 FFT vs `fft-convolver`/`realfft`/`rustfft`，许可证审计与通知更新） | 48/96/192 kHz 实测数据落文档；许可证检查通过 |
+| 6 | 后续阶段：AIFF IR、多声道 IR 取前两路并提示 | 格式/声道兼容测试；错误/提示符合文档 |
 
 ### M4.4：空间页 UI
 
@@ -354,13 +367,14 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 1 | 页面骨架、入口、状态同步、草稿/预览/提交机制 | 页面可开；窄窗口入口可用；离开页面保存 |
 | 2 | 通道/声场控件与 L/R 或 M/S 曲线编辑（复用 eq 编辑交互） | 交互与曲线一致；切换声道视图缓存正确 |
 | 3 | Crossfeed 控件、IR 导入与频响预览、错误提示 | 导入错误不破坏当前配置；延迟/状态可见 |
-| 4 | 预设/重置/undo/A-B（范围按决策记录确认）与文档收尾 | UI 测试通过；手工听感与长跑记录 |
+| 4 | 预设/重置/undo/命名预设与 EQ 绑定 UI（核心预设与绑定先完成，UI 管理界面按 UI 文档排期；A/B 如做沿用 eq 语义）与文档收尾 | UI 测试通过；手工听感与长跑记录 |
 
 ### M4.5（可选远期）：静态 HRTF / SOFA
 
-- 仅在明确需求与 HRTF 资产许可确认后启动。
-- 首版只做固定预设静态双耳，不做头动追踪。
-- 需单独评估资产许可、重采样/延迟、与现有 crossfeed 的互斥关系和 CPU。
+- 本地已有 SOFA 资产：`/home/swordreforge/下载/dataset/MIT KEYMAR/`（Normal Pinna、Large Pinna 两个 MIT KEMAR `.sofa`）与 `/home/swordreforge/下载/dataset/SADIE II/`（D1、D2、H3–H20 共 20 个 48 kHz/24-bit/256-tap `.sofa`，随附 `CC BY 4.0 Attribution`）。
+- 许可优先级：MIT 优先（KEMAR），其次 CC BY 4.0（SADIE II）；若随发行包分发必须保留署名/许可文本，并在 `THIRD_PARTY_NOTICES.md` 或资源 NOTICE 中记录；资产文件较大（数据集约 242 MB）不直接整包进仓库，按需选择并写清来源与许可。
+- 仅在明确需求与 HRTF 资产许可确认后启动；首版只做固定预设静态双耳，不做头动追踪。
+- 需单独评估重采样/延迟、与现有 crossfeed 的互斥关系和 CPU；SOFA 解析库候选 `sofar`（MIT/Apache-2.0，纯 Rust）。
 
 ## 9. 质量门禁
 
@@ -369,79 +383,104 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 关闭/旁路 | bit-exact | null test（含 bitperfect/DoP/DSD 路径） |
 | 默认关闭透传 | 与当前输出逐位一致 | 现有 process 测试 + 新增 null test |
 | 矩阵/M-S | 各模式数学关系误差 < 1e-5（浮点容差内）；无幅度约定错误 | 单元测试 |
-| 每声道 EQ | 解析响应误差 < 0.01 dB；实测 ≤ 0.1 dB | 解析 + 离线扫频 |
+| 每声道 EQ | 解析响应误差 < 0.01 dB；实测 ≤ 0.1 dB；每声道/每声像至少支持 16 段 | 解析 + 离线扫频 + 段数测试 |
 | 参数平滑 | 拖动/切换最大样本差分 ≤ 1.5× 稳态目标（沿用 EQ 门禁） | 离线正弦测试 |
 | 结构性切换 | 无尖峰/click | 5 ms 淡入淡出 + 听感 |
-| Crossfeed 兼容 | 旧 weak/strong 行为不退化；多采样率缩放正确 | 回归测试 |
+| Crossfeed 迁移 | 旧 weak/strong 听感/行为不退化；多采样率缩放正确；旧字段迁移后不再输出 | 回归测试 + 旧配置迁移测试 |
+| 命名预设与绑定 | 空间预设保存/重命名/删除/加载往返；EQ 预设绑定联动与缺失回退 | 序列化/IPC/UI 测试 |
 | 卷积正确性 | 与直接卷积参考误差在设定阈值内（离线/单测） | 单测 + 参考实现 |
-| IR 解析健壮性 | 任意畸形 IR 不 panic、不 OOM、耗时受限 | 单测 + fuzz 目标（若加解析器） |
+| IR 解析健壮性 | 首版 WAV PCM/32-bit float 正确，畸形输入不 panic、不 OOM、耗时受限；多声道首版拒绝可读 | 单测 + fuzz 目标（若加解析器） |
 | 换采样率 | 44.1/48/88.2/96/176.4/192 kHz 正确重建 | 单测 |
-| 延迟 | 报告值与实际冲激响应位置一致 | 冲激测试 |
+| 延迟 | 报告值与实际冲激响应位置一致；需要补偿时播放进度与不过 FIR 时对齐 | 冲激测试 + 位置测试 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic、无文件 IO | 代码审查 + 长跑 |
 | CPU | 16 段每声道 EQ 与卷积在预算内（预算在 M4.3 基准后确定并写入文档） | release 实测 |
 | 内存 | 卷积缓冲有上限；IR 长度/声道数限制明确 | 代码审查 + 测试 |
 | 稳定性 | 连续 1 小时无 NaN/denormal/漂移/爆音 | 长跑测试 |
-| 配置兼容 | 旧配置无损加载；新字段默认关闭；缺失 IR 可恢复 | 序列化往返 + 隔离 daemon |
+| 配置兼容 | 旧配置无损加载；默认关闭空间处理且输出逐位不变；旧 crossfeed 一次性迁移；缺失 IR 可恢复 | 序列化往返 + 迁移测试 + 隔离 daemon |
 | UI 预览节流 | 拖动期间 IPC ≤ ~17 次/s；IR 只在提交时加载 | 订阅计数/日志 |
+| 自动化/平台 | 单测、fmt、clippy、deny 通过；平台矩阵由现有 CI/CD 兜底（Linux/Windows 等） | CI 记录 |
 
 ## 10. 依赖与许可证
 
-| 候选 | 许可证 | 用途 | 决策 |
-|---|---|---|---|
-| `biquad 0.6` | MIT/Apache-2.0 | 每声道静态 EQ 系数 + TDF2 | 已有，复用 |
-| 自研 FFT（`spectrum` 现有） | 项目 MIT | 卷积 FFT（如需扩展为复数 IFFT） | 优先评估性能后决定 |
-| `rustfft` | MIT | 分块卷积 FFT | 若自研不满足性能/正确性要求再引入；引入需更新 `THIRD_PARTY_NOTICES.md`、`deny.toml` 与 UI 依赖表 |
-| HRTF/SOFA 资产 | 取决于来源 | M4.5 | 未确认前不引入；不得使用许可不明数据 |
+已确认选型方向与许可证偏好：纯 Rust 优先，许可证接受 MIT / Apache-2.0 等宽松许可；具体 FFT/卷积方案须先做基准对比再定稿。
+
+| 候选 | 版本 | 许可证 | 用途 | 决策 |
+|---|---|---|---|---|
+| `biquad` | 0.6 | MIT/Apache-2.0 | 每声道静态 EQ 系数 + TDF2、bass mono 分频 | **已有，复用** |
+| `symphonia` | 0.6.1 | MPL-2.0（现有依赖，不修改源码） | IR 文件解码（WAV/AIFF、PCM/float，已有全部 features） | **已有，优先复用**，不新增 `hound` |
+| `rustfft` | 6.4.1 | MIT OR Apache-2.0 | 底层复数 FFT（当前已通过 `symphonia-core` 在锁文件中） | 基准对比后可用；引入需记录通知/依赖表 |
+| `realfft` | 3.5.1 | MIT | 实数 FFT、IR 频响计算 | 候选引入（`fft-convolver` 的依赖） |
+| `fft-convolver` | 0.4.0 | MIT | 纯 Rust 分块 FFT 卷积（uniform/two-stage，回调内零分配，真实时安全） | **首选候选**；与自研方案做基准后定稿 |
+| `rtsan-standalone` | 0.3.0 | Apache-2.0 | `fft-convolver` 的实时安全检查依赖 | 随 `fft-convolver` 引入；默认不启用 C runtime（仅设 `RTSAN_ENABLE` 才链接） |
+| 自研 FFT（`spectrum` 现有） | 项目 MIT | 项目 MIT | 扩展为卷积 FFT | 与 `fft-convolver`/`realfft` 基准对比后决定 |
+| `rubato` | 5.1.x | MIT/Apache-2.0 | IR 离线重采样 | 不优先；项目已为 CPU 换掉它，优先复用现有重采样/离线设计 |
+| `fundsp` / `dasp` | — | MIT/Apache-2.0 | 整套 DSP 框架 | 不引入（过重/不维护） |
+| `audionimbus` | 0.18 | MIT/Apache-2.0 包装 | Steam Audio FFI | 不引入（非纯 Rust 后端） |
+| `sofar` | 0.4.1 | MIT/Apache-2.0 | M4.5 的 SOFA 读取与 HRTF 渲染候选（纯 Rust） | 远期候选，不在 M4.1–M4.4 引入 |
+| `hrtf` | 0.10.0 | MIT | M4.5 备选 | 不如 `sofar` 标准，备选 |
+| HRTF/SOFA 资产 | — | MIT KEMAR 优先；SADIE II 为 CC BY 4.0 | M4.5 | 本地已有数据集；分发时保留署名/许可，不整包塞仓库 |
+
+说明：`rustfft` 实际为 `MIT OR Apache-2.0` 双许可（宽松），`realfft` MIT，`fft-convolver` MIT，`rtsan-standalone` 及其子 crate Apache-2.0；均在现有 `deny.toml` 允许列表范围内。引入后必须运行 `scripts/third-party.py` 更新 `THIRD_PARTY_NOTICES.md` 与 UI 依赖表，并跑 `cargo deny check`。`symphonia` 已存在且为 MPL-2.0 文件级 copyleft（不修改其源码）。
 
 ## 11. 风险与边界
 
-- **延迟与时间轴**：FIR 会引入固定延迟；seek/flush/切 IR/换率/跨曲淡出都必须对齐，否则出现定位偏移或残留尾音。
-- **内存与 CPU**：长 IR 在 192 kHz 下频域缓冲与乘法成本上升；必须设 IR 时长/声道/采样率上限并实测。
+- **延迟与时间轴**：FIR 会引入固定延迟；若明显需对播放进度/seek 做补偿以对齐不过 FIR 的播放，seek/flush/切 IR/换率/跨曲淡出也都必须对齐，否则出现定位偏移或残留尾音。
+- **内存与 CPU**：长 IR 在 192 kHz 下频域缓冲与乘法成本上升；必须设 IR 时长/声道/采样率上限并实测；每声道至少 16 段 EQ 的预算也要实测。
 - **音频回调安全**：IR 加载、解析、重采样不能在回调内发生；共享状态释放必须保证回调侧不会悬垂。
 - **旁路一致性**：bitperfect/DoP/native DSD 的逐位保证不能被空间阶段破坏；关闭与稳定后必须回到零成本透传路径。
-- **配置迁移**：旧 `crossfeed` 字段与新 `SpatialConfig` 的优先级、双写或迁移规则要明确，避免用户听感突然变化。
+- **配置迁移**：旧 `crossfeed` 字段彻底迁移并在迁移窗口内充分测试，避免用户听感突然变化；迁移后删除旧字段与双写逻辑。
+- **预设绑定**：EQ 预设与空间预设的绑定引用可能失效（空间预设被删/重命名），加载时需回退并提示；命名预设管理不阻塞首版 DSP。
 - **UI 复杂度**：L/R 与 M/S 两套曲线、矩阵模式、IR 预览容易让页面拥挤；首版坚持互斥模式并复用 eq 页交互。
 - **响应展示**：M/S/矩阵是二维转移关系，不能只画一条“总响应”误导用户；文档和 UI 图例要说明。
-- **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic。
+- **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic；AIFF/多声道按阶段实现，首版拒绝要给出清晰原因。
+- **HRTF 资产许可**：M4.5 使用 MIT KEMAR 优先、SADIE II CC BY 4.0 次之；SADIE II 分发必须带署名文本，KEMAR 需核对来源许可文件；不要提交许可不明或整包大体积数据。
 - **不要过度承诺**：不称“母带级”或“专业校准”，用门禁与实测数据说话。
 
 ## 12. 验证方法
 
-- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应、crossfeed 多采样率缩放、IR 解析边界、卷积与参考实现对比、延迟位置。
+- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应（每边 ≥16 段）、crossfeed 多采样率缩放与旧配置迁移、IR 解析边界（WAV/float/多声道拒绝）、卷积与参考实现对比、延迟/补偿位置、命名预设与 EQ 绑定往返。
 - **Null test**：空间关闭、默认配置、bitperfect/DoP/DSD 路径逐位一致；检测透传与旁路无隐藏增益或延迟。
-- **离线端到端**：用冲激响应与扫频/白噪声验证频响、干湿比与卷积幅度；对 IR 卷积用直接卷积作 oracle。
+- **离线端到端**：用冲激响应与扫频/白噪声验证频响、干湿比与卷积幅度；对 IR 卷积用直接卷积作 oracle；验证有/无 FIR 的播放进度位置对齐。
 - **实时性能**：release 构建在 48/96/192 kHz 实测每声道 16 段 EQ、crossfeed、不同 IR 长度卷积的单核占用与内存；记录到本文件。
 - **长跑**：至少 1 小时播放，含切 IR、切模式、换率、seek、跨曲，观察 NaN/CPU/内存/爆音。
 - **实机**：隔离 daemon + 真实 DAC/耳机/音箱，验证听感、模式切换与 bitperfect 行为；用户做听感确认。
 - **UI 测试**：空间页草稿/预览/提交、离开页面保存、IR 错误提示、曲线视图切换、窄窗口入口。
+- **自动化**：单测/fmt/clippy/deny/依赖表检查进本地与 CI，平台矩阵由现有 CI/CD 兜底。
 
-## 13. 开放问题
+## 13. 已确认问题（2026-12-18）
 
-1. 首版空间 EQ 是否只做静态、动态每声道延后？当前计划建议首版静态。
-2. L/R 与 M/S 采用互斥模式（建议）还是串联？
-3. IR 文件格式最小集合：WAV 是否必须支持 AIFF？是否支持 32-bit float？多声道 IR 拒绝还是取前两路？
-4. FIR 延迟是否在 UI 播放进度中补偿，还是仅显示提示？是否需要整体延迟校准（视频/歌词同步）？
-5. 卷积 FFT 用自研扩展还是引入 `rustfft`？需先做基准与许可证检查。
-6. 空间配置是否需要独立命名预设，还是复用式「当前配置 + 保存为」管理？是否与 EQ 预设绑定？
-7. bass mono 用 IIR 分频还是短 FIR？若用 FIR 会增加延迟预算。
-8. 是否需要把旧 `crossfeed` 字段彻底迁移，还是长期保留双字段兼容？
-9. 耳机目标用户是否足以支撑 M4.5 静态 HRTF？资产来源与许可如何解决？
-10. CPU/内存预算与最低支持平台（包括 Windows WASAPI、aarch64/riscv64）由谁验收？
+1. **空间 EQ 动态**：首版只做静态每声道 EQ，动态每声道延后。
+2. **L/R 与 M/S**：互斥模式（`Stereo` / `MidSide`），不串联。
+3. **IR 格式与声道**：WAV + 32-bit float 首版必须支持；AIFF 需要但分阶段偏后；多声道 IR 首版先拒绝，后续再实现「取前两路」。
+4. **FIR 延迟**：若延迟明显/可感知则需要补偿，目标是与不过 FIR 时的正常播放位置对齐，不仅是显示提示。
+5. **卷积 FFT**：先比较自研方案与 `rustfft` / `realfft` / `fft-convolver` 基准与性能，再决定依赖；许可证要求 Apache-2.0/MIT 等宽松许可。
+6. **命名预设**：独立命名空间预设；建议与 EQ 预设绑定（EQ 预设记录可选空间预设名，加载联动，缺失回退提示）。
+7. **bass mono**：首版 IIR 分频优先，短 FIR 后续考虑。
+8. **旧 crossfeed 字段**：彻底迁移到 `spatial.crossfeed` 后移除旧字段，不做长期双字段兼容。
+9. **HRTF 资产**：本地已有 `/home/swordreforge/下载/dataset`；优先 MIT（MIT KEMAR），其次 CC BY 4.0（SADIE II，保留署名）。
+10. **验收/平台**：先通过自动化检查（单测、fmt/clippy、依赖与许可证），平台支持由现有 CI/CD 兜底。
 
+仍待实现前细化：
+- 「延迟明显」的阈值与进度补偿具体公式（M4.3 实测后定）。
+- 每声道 EQ 超过 16 段后的上限/CPU 预算具体数值。
+- EQ 预设绑定的具体交互与默认行为（是否自动同步加载、修改是否反向写回绑定）。
+- UI 首版对命名预设管理的排期（核心/API 先支持，见 `docs/eq-spatial-ui-plan.md`）。
 ## 14. Definition of Done（M4.1–M4.3 核心部分）
 
-- 旧配置无损加载；默认关闭空间处理且输出逐位不变。
-- 支持 2×2 矩阵、M/S、width、balance、bass mono、L/R 或 M/S 静态每声道 EQ，参数范围受校验。
-- Crossfeed 可配置并与旧 weak/strong 兼容；延迟/低通随流率缩放。
-- 支持 WAV/AIFF IR 导入、立体声与真立体声分块 FFT 卷积、干湿比、preamp、预延迟、延迟报告与缺失回退。
+- 旧配置无损加载；默认关闭空间处理且输出逐位不变；旧 `crossfeed` 一次性迁移后不再输出旧字段。
+- 支持 2×2 矩阵、M/S、width、balance、bass mono（IIR）、L/R 或 M/S 静态每声道 EQ（每边至少 16 段），参数范围受校验。
+- 支持独立命名空间预设及与 EQ 预设的可选绑定（保存/加载/缺失回退）。
+- Crossfeed 可配置并与旧 weak/strong 行为兼容；延迟/低通随流率缩放。
+- 支持 WAV（含 32-bit float）IR 导入、立体声与真立体声分块 FFT 卷积、干湿比、preamp、预延迟、延迟报告与缺失回退；AIFF/多声道按后续阶段实现。
+- FIR 延迟明显时有进度补偿，与不过 FIR 时播放位置对齐；seek/flush/换率/切 IR 无偏移或残留尾音。
 - 音频回调内无分配、无阻塞锁、无文件 IO；bitperfect/DoP/native DSD 旁路语义不变。
-- 换采样率、seek/flush、切 IR/模式均平滑且无 click、无残留尾音。
 - IPC/CLI/配置/UI 闭环；`persist=false` 预览不写盘，`persist=true` 重启保留。
-- 质量门禁与基准数据记录在文档；`cargo fmt/clippy/test` 与许可证检查通过。
-- 文档更新：README、`docs/PROGRESS.md`、`AGENTS.md`、`THIRD_PARTY_NOTICES.md`（如有新依赖）。
+- 质量门禁、基准与依赖许可证记录在文档；自动化检查与 CI 通过。
+- 文档更新：README、`docs/PROGRESS.md`、`AGENTS.md`、`THIRD_PARTY_NOTICES.md`（如有新依赖/资产）。
 
 ## 15. 变更记录
 
 | 日期 | 内容 |
 |---|---|
 | 2026-12-18 | 创建空间 EQ / 空间处理计划：现状审视、能力分层、独立的 spatial 阶段与配置模型、矩阵/M-S/每声道 EQ、可配置 crossfeed、分块 FFT 卷积房间校正、IPC/CLI/UI、M4.0–M4.5 里程碑与质量门禁；仅文档，未写代码 |
+| 2026-12-18 | 汇入开放问题确认结果：首版静态/互斥模式/每边≥16 段/IIR bass mono；IR 首版 WAV+float、AIFF 与多声道分阶段；延迟明显时补偿；自研 vs `rustfft`/`realfft`/`fft-convolver` 基准后定且宽松许可；独立命名预设与 EQ 绑定；旧 crossfeed 彻底迁移；本地 HRTF 资产 MIT 优先、SADIE II CC BY 4.0；自动化检查+CI/CD 验收；更新依赖选型表与里程碑 |
