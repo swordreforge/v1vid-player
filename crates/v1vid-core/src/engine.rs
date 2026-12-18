@@ -37,6 +37,7 @@ impl Engine {
         player.set_dsd_convert(config.dsd_convert)?;
         player.set_audio_mode(config.audio_mode)?;
         player.set_eq(config.eq.enabled, Some(config.eq.preset.clone()))?;
+        player.set_spatial(config.spatial.enabled, Some(config.spatial.preset.clone()))?;
         player.set_equal_loudness(config.equal_loudness)?;
         player.set_replaygain_mode(config.replaygain_mode)?;
         player.set_replaygain_target(config.replaygain_target_lufs)?;

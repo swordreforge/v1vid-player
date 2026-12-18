@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::replaygain;
 use crate::sink::OutputPreference;
+use crate::spatial::{SpatialControl, SpatialPreset};
 
 #[cfg(target_os = "linux")]
 mod cpu;
@@ -94,6 +95,7 @@ pub struct Player {
     /// This process forced `clock.force-rate` and must undo it.
     clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
+    spatial: Arc<SpatialControl>,
     equal_loudness: Arc<EqualLoudnessControl>,
     native_active: Arc<AtomicBool>,
     /// True once the passthrough stream is actually running.
@@ -185,6 +187,7 @@ impl Player {
         // `player.level` for visualisations; never written by anything else.
         let level = Arc::new(AtomicU32::new(0));
         let eq = Arc::new(EqControl::new(EqPreset::flat()));
+        let spatial = Arc::new(SpatialControl::new(SpatialPreset::default()));
         let equal_loudness = Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default()));
 
         let shared = Shared {
@@ -258,6 +261,7 @@ impl Player {
         let audio_level = level.clone();
         let audio_pcm_connected = pcm_connected.clone();
         let audio_eq = eq.clone();
+        let audio_spatial = spatial.clone();
         let audio_equal_loudness = equal_loudness.clone();
         let audio_crossfeed = crossfeed.clone();
         let audio_output_epoch = output_epoch.clone();
@@ -287,6 +291,7 @@ impl Player {
                         level: audio_level,
                         pcm_connected: audio_pcm_connected,
                         eq: audio_eq,
+                        spatial: audio_spatial,
                         equal_loudness: audio_equal_loudness,
                         crossfeed: audio_crossfeed,
                         audio_mode,
@@ -333,6 +338,7 @@ impl Player {
             exclusive_active,
             clock_forced,
             eq,
+            spatial,
             equal_loudness,
             native_active,
             native_playing,
@@ -476,6 +482,7 @@ impl Player {
         state.output_rate = stream_rate;
         state.eq_enabled = self.eq.enabled();
         state.eq_preset = self.eq.preset_name();
+        state.spatial_enabled = self.spatial.enabled();
         state.replaygain_mode =
             ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed));
         state.replaygain_target_lufs =
@@ -763,6 +770,22 @@ impl Player {
             if let Some(name) = preset_name {
                 state.eq_preset = name;
             }
+        }
+
+        Ok(())
+    }
+
+    /// Runtime spatial state. Like `eq_runtime`, preview writes with
+    /// `persist = false` are visible here before they reach `config.json`.
+    pub fn spatial_runtime(&self) -> (bool, SpatialPreset) {
+        (self.spatial.enabled(), self.spatial.snapshot())
+    }
+
+    pub fn set_spatial(&self, enabled: bool, preset: Option<SpatialPreset>) -> Result<()> {
+        self.spatial.set(enabled, preset);
+
+        if let Ok(mut state) = self.state.lock() {
+            state.spatial_enabled = enabled;
         }
 
         Ok(())

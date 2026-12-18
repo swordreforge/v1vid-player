@@ -8,6 +8,7 @@ use crate::error::Result;
 use crate::model::{AudioMode, CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
 use crate::paths;
 use crate::sink::OutputPreference;
+use crate::spatial::SpatialConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -38,6 +39,10 @@ pub struct Config {
     pub audio_mode: AudioMode,
     #[serde(default)]
     pub eq: EqConfig,
+    /// Advanced spatial processing (matrix, per-channel EQ, crossfeed, FIR).
+    /// Disabled by default; old configs load it through `serde(default)`.
+    #[serde(default)]
+    pub spatial: SpatialConfig,
     /// Volume-dependent equal-loudness compensation.
     #[serde(default)]
     pub equal_loudness: EqualLoudnessConfig,
@@ -115,6 +120,7 @@ impl Default for Config {
             dsd_convert: false,
             audio_mode: AudioMode::Fixed48,
             eq: EqConfig::default(),
+            spatial: SpatialConfig::default(),
             equal_loudness: EqualLoudnessConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
             replaygain_target_lufs: default_replaygain_target(),
@@ -285,5 +291,35 @@ mod tests {
         assert_eq!(config.volume, 0.5);
         assert!(!config.equal_loudness.enabled);
         assert_eq!(config.equal_loudness.amount, 1.0);
+    }
+
+    #[test]
+    fn old_config_without_spatial_loads_disabled_and_round_trips() {
+        let config: Config = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
+        assert!(!config.spatial.enabled);
+        assert_eq!(
+            config.spatial.preset,
+            crate::spatial::SpatialPreset::default()
+        );
+
+        let spatial = crate::spatial::SpatialConfig {
+            enabled: true,
+            preset: crate::spatial::SpatialPreset {
+                name: "Room".into(),
+                width: 1.4,
+                crossfeed: crate::spatial::CrossfeedConfig::with_preset(
+                    crate::spatial::CrossfeedPreset::Strong,
+                ),
+                ..crate::spatial::SpatialPreset::default()
+            },
+            ..crate::spatial::SpatialConfig::default()
+        };
+        let config = Config {
+            spatial: spatial.clone(),
+            ..Config::default()
+        };
+        let text = serde_json::to_string(&config).unwrap();
+        let parsed: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.spatial, spatial);
     }
 }

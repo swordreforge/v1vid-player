@@ -429,6 +429,10 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_preset: String,
+    /// Advanced spatial processing master switch (M4.0 skeleton; DSP stages
+    /// are added in later milestones).
+    #[serde(default)]
+    pub spatial_enabled: bool,
     /// Volume-dependent equal-loudness compensation.
     #[serde(default)]
     pub loudness_enabled: bool,

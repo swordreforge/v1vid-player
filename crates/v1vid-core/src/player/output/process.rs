@@ -12,6 +12,7 @@ use crate::crossfeed::Crossfeed;
 use crate::eq::{EqControl, EqProcessor, soft_limit};
 use crate::equal_loudness::{EqualLoudness, EqualLoudnessControl};
 use crate::model::{AudioMode, CrossfeedMode};
+use crate::spatial::{SpatialControl, SpatialProcessor};
 
 /// Values shared between the engine, the UI and the audio thread.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -25,6 +26,7 @@ pub(crate) struct AudioControl {
     pub(crate) level: Arc<AtomicU32>,
     pub(crate) pcm_connected: Arc<AtomicBool>,
     pub(crate) eq: Arc<EqControl>,
+    pub(crate) spatial: Arc<SpatialControl>,
     pub(crate) equal_loudness: Arc<EqualLoudnessControl>,
     pub(crate) crossfeed: Arc<AtomicU8>,
     pub(crate) audio_mode: Arc<AtomicU8>,
@@ -73,6 +75,10 @@ pub(crate) struct Processor {
     eq_control: Arc<EqControl>,
     seen_eq_version: u64,
     seen_eq_rate: f32,
+    spatial: SpatialProcessor,
+    spatial_control: Arc<SpatialControl>,
+    seen_spatial_version: u64,
+    seen_spatial_rate: f32,
     equal_loudness: EqualLoudness,
     equal_loudness_control: Arc<EqualLoudnessControl>,
     crossfeed: Crossfeed,
@@ -98,6 +104,10 @@ impl Processor {
             eq_control: control.eq.clone(),
             seen_eq_version: 0,
             seen_eq_rate: 0.0,
+            spatial: SpatialProcessor::default(),
+            spatial_control: control.spatial.clone(),
+            seen_spatial_version: 0,
+            seen_spatial_rate: 0.0,
             equal_loudness: EqualLoudness::default(),
             equal_loudness_control: control.equal_loudness.clone(),
             crossfeed: Crossfeed::new(),
@@ -110,6 +120,7 @@ impl Processor {
     /// instead of `process` so it does not read the ring or move the position.
     pub(crate) fn native_silence(&mut self) {
         self.eq.reset();
+        self.spatial.reset();
         self.crossfeed.reset();
         self.equal_loudness.reset();
         self.level.store(0.0f32.to_bits(), Ordering::Relaxed);
@@ -123,6 +134,7 @@ impl Processor {
         if epoch != self.seen_epoch {
             while self.consumer.pop().is_ok() {}
             self.eq.reset();
+            self.spatial.reset();
             self.crossfeed.reset();
             self.equal_loudness.reset();
             self.seen_epoch = epoch;
@@ -161,10 +173,17 @@ impl Processor {
             sample_rate,
             &mut self.seen_eq_rate,
         );
+        self.spatial_control.apply(
+            &mut self.spatial,
+            &mut self.seen_spatial_version,
+            sample_rate,
+            &mut self.seen_spatial_rate,
+        );
 
         if bypass {
             // Bit-perfect and DoP must not touch the samples, including the
-            // loudness shelves' state.
+            // spatial and loudness shelves' state.
+            self.spatial.reset();
             self.equal_loudness.reset();
             let mut peak = 0.0f32;
             for frame in 0..frames {
@@ -187,11 +206,14 @@ impl Processor {
         self.equal_loudness_control
             .apply(&mut self.equal_loudness, sample_rate, gain);
         let eq_enabled = self.eq_control.enabled();
+        let spatial_enabled = self.spatial_control.enabled();
         // The processor stays active while it fades out after the switch is
         // turned off; `process` becomes a passthrough once it settles.
         let loudness_enabled = self.equal_loudness.active();
-        let effects_enabled =
-            eq_enabled || crossfeed_mode != CrossfeedMode::Off || loudness_enabled;
+        let effects_enabled = eq_enabled
+            || spatial_enabled
+            || crossfeed_mode != CrossfeedMode::Off
+            || loudness_enabled;
 
         let mut peak = 0.0f32;
         for frame in 0..frames {
@@ -199,6 +221,11 @@ impl Processor {
             let right = self.consumer.pop().unwrap_or(0.0);
             let (left, right) = if eq_enabled {
                 self.eq.process(left, right)
+            } else {
+                (left, right)
+            };
+            let (left, right) = if spatial_enabled {
+                self.spatial.process(left, right)
             } else {
                 (left, right)
             };
@@ -235,6 +262,7 @@ mod tests {
     use super::*;
     use crate::eq::EqPreset;
     use crate::equal_loudness::EqualLoudnessConfig;
+    use crate::spatial::SpatialPreset;
 
     fn control() -> AudioControl {
         AudioControl {
@@ -247,6 +275,7 @@ mod tests {
             level: Arc::new(AtomicU32::new(0)),
             pcm_connected: Arc::new(AtomicBool::new(true)),
             eq: Arc::new(EqControl::new(EqPreset::default())),
+            spatial: Arc::new(SpatialControl::new(SpatialPreset::default())),
             equal_loudness: Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default())),
             crossfeed: Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8())),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
@@ -364,6 +393,26 @@ mod tests {
 
         assert_eq!(control.flush_ack.load(Ordering::Acquire), 7);
         assert_eq!(processor.consumer.slots(), 0);
+    }
+
+    #[test]
+    fn spatial_skeleton_is_bit_exact_and_bypassed_when_off_or_bitperfect() {
+        let samples = [(0.123_456, -0.654_321), (0.5, -0.5), (0.875, -0.875)];
+        let spatial_control = control();
+        spatial_control
+            .spatial
+            .set(true, Some(SpatialPreset::default()));
+        let (out, _) = run(&spatial_control, &samples, samples.len());
+        assert_eq!(out, samples.to_vec());
+
+        let extreme = [(2.0, -1.5), (1.0, -1.0)];
+        let bitperfect = control();
+        bitperfect
+            .audio_mode
+            .store(AudioMode::Bitperfect.as_u8(), Ordering::Relaxed);
+        bitperfect.spatial.set(true, Some(SpatialPreset::default()));
+        let (out, _) = run(&bitperfect, &extreme, extreme.len());
+        assert_eq!(out, extreme.to_vec());
     }
 
     #[test]
