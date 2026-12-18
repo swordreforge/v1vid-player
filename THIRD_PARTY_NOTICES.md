@@ -672,6 +672,29 @@ embedded SOFA License attribute states a non-commercial licence, which differs
 from the SONICOM metadata summary, so only user-supplied custom SOFA paths are
 supported at runtime; the user's file remains under its own terms.
 
+## SOFA parser: `sofar` (libmysofa-derived)
+
+`sofar` 0.4.1 is MIT OR Apache-2.0, but its HDF5 parser and SOFA/HRTF
+algorithms are derived from libmysofa (BSD-3-Clause) and its KD-tree from
+John Tsiombikas's implementation (BSD-3-Clause). The crate ships this notice:
+
+```text
+This software contains code derived from the libmysofa project.
+
+libmysofa
+---------
+Copyright (c) 2016-2017, Symonics GmbH, Christian Hoene
+Licensed under the BSD 3-Clause License
+https://github.com/hoene/libmysofa
+
+The KD-tree implementation is based on work by:
+
+  Copyright (C) 2007-2011 John Tsiombikas <nuclear@member.fsf.org>
+  Licensed under BSD 3-Clause License
+```
+
+The BSD-3-Clause terms are reproduced in the license sections below.
+
 ---
 
 # Other licenses that require a notice

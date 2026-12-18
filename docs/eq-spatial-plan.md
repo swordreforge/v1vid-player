@@ -297,7 +297,11 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - **双耳内核**：固定静态双耳，不做头动追踪。立体声左/右声道分别驱动位于方位角 ±`speaker_angle_deg`、仰角 `elevation_deg`、单位半径（由 sofar 夹到数据半径）的两个虚拟扬声器；`sofar.filter` 按方向插值得到每个扬声器的左右耳 HRIR，组装为四路真立体声卷积路径（左输入→左耳/右耳、右输入→左耳/右耳），复用 `PreparedIr` 两级分块卷积（头块 256 帧，尾块 `compute_tail_block_size`），干湿比对齐在 256 帧延迟上。`HrtfSource` 在 `SpatialControl` 内按来源缓存，改角度/仰角/流率时只重新提取与重采样四路滤波器；SOFA 解析与 FFT 准备在 `v1vid-spatial-ir` 后台 worker 或显式 load 调用中完成，回调内零分配。
 - **链路位置与互斥**：HRTF 位于空间增强（矩阵/M-S/通道 EQ/宽度/平衡/bass mono）之后、FIR 房间校正卷积之前；HRTF 激活时交叉馈送旁路但参数保留。与 FIR 可同时启用，两个卷积阶段按顺序各加 256 帧延迟，HRTF 无 pre-delay，故总延迟 = 256（HRTF）+ 256 + pre-delay（FIR）。
 - **延迟与状态**：`SpatialStatus.latency_frames/ms` 汇总 FIR 与 HRTF；`PlayerState.spatial_latency_frames/ms` 与播放位置补偿使用同一合计值。缺失/畸形自定义 SOFA 只设置 `hrtf_error` 并旁路 HRTF（交叉馈送仍按配置工作），不阻塞播放；显式 `player.spatial.hrtf.load` 失败保持旧配置与当前运行模板不变。
-- **CPU 评估**：HRTF 复用 M4.3 已基准的四路两级分块卷积（头块 256 帧、558 抽头 48 kHz KEMAR 远短于 1 s IR），按同结构四路基准估算约 2% 单核（48 kHz）、6.8%（96 kHz）、15.7%（192 kHz），另加每 60 ms 预览时四路离线 sinc 重采样与 SOFA 方向插值成本（仅在后台/设置更新时发生）。未做独立长跑，列为待手动验收项。
+- **CPU / 加载评估（2026-12-18 实测）**：`cargo test -p v1vid-core --lib hrtf_processing_cpu_benchmark -- --ignored --nocapture`（本机单线程，core dev profile `opt-level = 3`）：KEMAR Normal Pinna 首次 SOFA 解析/归一化约 481 ms，缓存后 48 kHz 准备四路滤波约 2.8 ms；10 s 立体声音频的稳定处理耗时 48 kHz 49.5 ms（约 0.50% 单核）、96 kHz 144.5 ms（1.45%）、192 kHz 354.7 ms（3.55%）。没有做 1 小时长跑，仍列为手工验收项；每 60 ms 预览时重采样/角度插值只在后台/设置更新时发生。
+- **验证记录（2026-12-18）**：
+  - 隔离 daemon + `ctl`：`kemar_normal`/`kemar_large` 加载成功（source 44.1 kHz → stream 48 kHz，557 taps，710 个方向）；自定义本地 SADIE II H3 `.sofa` 加载成功（48 kHz，256 taps，2818 个方向；`sofar` 对 NetCDF4 chunk 元数据打印 dimension-list warning 但解析正常）；bad/missing 自定义路径返回清晰错误且保留旧配置/状态；主开关关闭时 `latency_frames=0`，仅 HRTF 时 `256`，HRTF+FIR（0 预延迟）时 `512`（10.67 ms），关闭主开关后 FIR/HRTF 都旁路；重启 daemon 后持久化的 HRTF/IR 配置与加载状态保留；命名空间预设保存/加载携带 HRTF 配置。
+  - `spatial_hrtf` fuzz：无种子随机跑 60 s 共 1,658,897 次执行，随后用两个有效 SOFA fixture 作为种子跑 60 s 共 84,107 次执行，均无 crash/hang/OOM resp. artifact（artifact 目录为空）。
+  - 仍待真实耳机听感与 1 小时长跑验收。
 - **IPC / CLI**：`player.spatial.hrtf.load`（参数 `hrtf: HrtfConfig`、`persist`）校验并安装后返回 `SpatialState`；`player.spatial.get` 状态包含 HRTF 字段；`ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]`。
 
 ### 5.6 平滑与切换

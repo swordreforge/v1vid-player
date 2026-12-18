@@ -60,6 +60,7 @@ ATTRIBUTIONS = {
     "Opus: `rusty-opus`",
     "Web encoding tables",
     "HRTF assets: MIT KEMAR",
+    "SOFA parser: `sofar` (libmysofa-derived)",
 }
 
 TEXTS_HEADER = """\

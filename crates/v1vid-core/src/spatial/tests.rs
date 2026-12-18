@@ -726,6 +726,70 @@ fn hrtf_stage_delays_binaural_mix_and_bypasses_crossfeed() {
 }
 
 #[test]
+#[ignore = "manual CPU benchmark; run with --ignored --nocapture"]
+fn hrtf_processing_cpu_benchmark() {
+    let config = HrtfConfig::default();
+    let load_started = std::time::Instant::now();
+    let source = Arc::new(LoadedHrtf::load(&config).unwrap());
+    let load_elapsed = load_started.elapsed();
+    let prepare_started = std::time::Instant::now();
+    let _ = prepare_hrtf(&source, &config, 48_000).unwrap().with_id(1);
+    let prepare_elapsed = prepare_started.elapsed();
+    println!(
+        "KEMAR load {:?}, prepare@48k {:?}",
+        load_elapsed, prepare_elapsed
+    );
+
+    for rate in [48_000u32, 96_000, 192_000] {
+        let prepared = prepare_hrtf(&source, &config, rate).unwrap().with_id(1);
+        let template = (*prepared.template).clone();
+        let runtime = ConvolutionRuntime::new(template.clone(), rate);
+        let preset = SpatialPreset {
+            hrtf: Some(config.clone()),
+            ..SpatialPreset::default()
+        };
+        let mut processor = SpatialProcessor::default();
+        processor.set_preset_with_runtimes(
+            &preset,
+            None,
+            None,
+            Some(&template),
+            Some(Box::new(runtime)),
+            rate as f32,
+        );
+        // Warm the filter state for 0.2 s, then time 10 s of stereo audio.
+        let warmup = rate as usize / 5;
+        let frames = rate as usize * 10;
+        let step = std::f32::consts::TAU * 440.0 / rate as f32;
+        let mut phase = 0.0f32;
+        for _ in 0..warmup {
+            let sample = phase.sin() * 0.1;
+            let _ = processor.process(sample, -sample);
+            phase += step;
+            if phase > std::f32::consts::TAU {
+                phase -= std::f32::consts::TAU;
+            }
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..frames {
+            let sample = phase.sin() * 0.1;
+            let _ = processor.process(sample, -sample);
+            phase += step;
+            if phase > std::f32::consts::TAU {
+                phase -= std::f32::consts::TAU;
+            }
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        println!(
+            "HRTF @ {} Hz: {:.1} ms for 10 s audio ({:.2}% single core)",
+            rate,
+            elapsed * 1_000.0,
+            elapsed * 10.0
+        );
+    }
+}
+
+#[test]
 fn spatial_control_reports_hrtf_status_and_adds_latency() {
     let config = HrtfConfig::default();
     let source = Arc::new(LoadedHrtf::load(&config).unwrap());
