@@ -46,9 +46,10 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 - `prefs::view_key` / `view_from_key` 增加 `"stage"`，`ui.json.view` 能记住。
 - 主标签行加一个「演出」tab，始终显示。「均衡」在窗口宽度 980 px 以下隐藏，「演出」没有这个处理；
   窄窗口会不会挤掉状态文字仍需实测（见第 13 节）。
-- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装背景 canvas、每个元素
-  各自的 canvas，以及可选的 shader 层；从 `App` 取出数据后传给 `stage` 模块的程序
-  （`BackdropProgram`、`StageProgram`、`TextProgram` 等）。
+- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装背景 canvas、文字/图片
+  各自的 canvas、连续 `effect` 的实例化 SDF shader 批次，以及可选的背景 shader 层；从 `App`
+  取出数据后传给 `stage` 模块的程序（`BackdropProgram`、`StageProgram`、`TextProgram`、
+  `EffectProgram` 等）。
 - `stage` 模块不依赖 `App`，只依赖 `v1vid_core::lyrics` 与 iced 类型。没有单独的 `StageInput` 结构，
   参数直接传入。
 
@@ -184,7 +185,8 @@ Bind    = TextBind(line | token) 或 TokensBind(line_tokens)
 - `validate` 拒绝渲染器根本无法兑现的组合：空图片 `source`、空 shader `source`、通道同时写
   `source` 和 `builtin`、引用未定义的 buffer；高于当前 `version` 的场记也直接拒绝。
 - `exit` 加载接受但不绘制；图片文件缺失不阻止加载，元素跳过绘制。两者都由「校验场景」报告。
-- 每层/每个元素各自一个 canvas；默认场景 4 层，层数没有硬上限。
+- 每层/文字/图片元素各自一个 canvas；同一层内连续的 `effect` 合成一个实例化 SDF shader
+  batch（保持元素堆叠顺序）；默认场景 4 层，层数没有硬上限。
 - 字段的默认值、范围、生效状态和界面覆盖范围见 `docs/scene-fields.md`。
 
 ### 6.4 背景着色器（已实现）
@@ -263,6 +265,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     复制到一张 scratch 纹理，pass 通过通道读到的是这份拷贝；写入目标时用 `LoadOp::Load`
     并保留 alpha 混合，所以 `o = previous * 0.96 + dot` 这类写法会累积出拖影。
   - 不自采样的 buffer 每帧以透明清空。采样一个排在后面的 buffer，读到的是它上一帧的内容。
+  - **按输入依赖跳过 pass**：编译时从每个 pass 的 `mainImage`（及被调用的 helper）扫描它是否
+    读取 `iTime`/`iFrame`/`iTimeDelta`/`iFrameRate`/`iDate`/`iChannelTime`/`iLevel`，并把采样
+    的 buffer 依赖传递到下游；反馈/循环依赖视为每帧演化。时钟和 level 都没变、且 pass 不依赖
+    它们的帧不再重画该 pass。静态 Image（不读时钟/level/动态 buffer）即使 `image_scale = 1.0`
+    也会保留一张持久离屏目标，后续帧只做线性 blit，不再重跑 fragment shader；`image_scale < 1.0`
+    时同样的缓存也会跳过未变化的 Image pass。bind group 按通道纹理和目标 generation 缓存，
+    只有 resize 或通道替换才重建。
   - 离屏 pass 默认按窗口的 **50%** 渲染（`ui.json.shader_scale`，工作台里可在 25/50/75/100% 之间切）。
     buffer 的 `iResolution` 和 `iChannelResolution` 是 buffer 自己的尺寸。2880×1620 的物理分辨率下，
     这一档对 raymarch 类 shader 是最有效的优化；再往下会明显变糊。
@@ -449,8 +458,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 | 旋转 / 斜切 | 字形轮廓转路径后填充，不走缓存 | **不做** |
 
 这条决定了文字的写法：**逐字扫色 + 纵向位移 + 透明度**。整行缩放、逐字旋转
-都不在文字能力范围内。图形（`effect`）不受这条限制：它不进文字缓存，旋转和缩放只是 canvas
-变换，可以自由使用。
+都不在文字能力范围内。图形（`effect`）不受这条限制：它不进文字缓存，也不走 canvas 路径，
+旋转/缩放直接进入 SDF 实例参数，可以自由使用。
 
 彩色字体（emoji、COLR/CBDT）由后端按字形原色绘制：wgpu 的彩色图集直接返回采样值，`color` 被忽略，
 所以扫色、past/future 透明度对彩色字形不起作用；tiny-skia 会乘 alpha，两个后端表现不同。
@@ -533,7 +542,8 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
-| `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、canvas 程序 |
+| `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、文字/图片/背景 canvas 程序 |
+| `crates/v1vid-ui/src/stage/effect.rs` | `effect` 实例化 SDF shader：静态实例持久缓冲、按 batch 的 GPU uniform、单次 instanced draw、解析抗锯齿 |
 | `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配、场景面板与入口 |
 | `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
 | `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
@@ -754,9 +764,15 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   `TokenLayout.space`（字号比例）。中文逐字紧贴，英文单词之间保留空格。
 - **封面开关只有一个入口**：`App::frost_handle` 同时供封面层和演出页读取，设置里关掉模糊，
   所有页面一起变成纯色底。
-- **动态图形用 canvas，不上 shader**：`effect` 的 `orb` 用路径画硬边圆、刻度、圆盘，柔光外圈用多重
-  描边近似，旋转与呼吸由播放时钟驱动，外圈随 `player.level` 张开。背景着色器（6.4）能做全屏的
-  噪声与泛光，但它采样不到这一层，所以圆的真泛光仍然做不到。
+- **`effect` 用实例化 SDF shader，不再走 canvas**：`orb` 的硬边圆、刻度、圆盘和六层柔光描边在
+  一个解析 SDF 片元里合成，解析抗锯齿；同一批连续 `effect` 用 instanced quad 一次 draw，CPU
+  不再每帧 tessellate 多条 lyon 路径，也绕开 canvas triangle/MSAA。静态实例参数按场景 revision
+  缓存在 `StageState::effect_batches`，每个 batch 只在 revision 变化时上传顶点缓冲；每帧只写一个
+  80 字节 uniform（时钟、level、相机、边界、viewport scale、调色板），锚点定位、旋转、呼吸、
+  halo 半径和颜色解析都在 vertex shader 完成，片元只做 SDF。旋转与呼吸由播放时钟驱动，外圈随
+  `player.level` 张开。这借鉴了 Blender GPU draw manager 的持久 batch + 动态 UBO 思路：几何/静态
+  实例只建一次，逐帧变化量走 uniform，而不是重建或整批上传。背景着色器（6.4）仍能做全屏噪声与
+  泛光，但它采样不到这一层。
 - **响度来自音频回调**：`Shared` 之外只多一个原子变量，回调里取峰值；`player.level` 只读它，不进
   `PlayerState`，也不参与 500 ms 的状态轮询。舞台可见且播放时，UI 每 40 ms 取样一次。
 - **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`

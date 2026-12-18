@@ -5,6 +5,7 @@
 //! it. See `docs/lyrics-stage.md`.
 
 pub mod animate;
+pub mod effect;
 pub mod glsl_fix;
 pub mod render;
 pub mod scene;
@@ -54,6 +55,10 @@ pub struct StageState {
     /// One entry per image element, in scene order. `None` when the file could
     /// not be read.
     images: Vec<Option<ImageAsset>>,
+    /// Static GPU instance data per contiguous effect run, rebuilt with the
+    /// scene so the view never recomputes or re-uploads effect instances per
+    /// frame.
+    effect_batches: Vec<crate::stage::effect::EffectBatch>,
     current_line: Option<usize>,
     current_token: Option<usize>,
     last_position: Option<i64>,
@@ -551,6 +556,7 @@ impl StageState {
             token_rise: Animator::new(Motion::None),
             text_motions: Vec::new(),
             images: Vec::new(),
+            effect_batches: Vec::new(),
             scene,
             timeline: Timeline::default(),
             current_line: None,
@@ -581,6 +587,11 @@ impl StageState {
     /// Generation of the current scene, for caches derived from it.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Static effect batches for the current scene, in view order.
+    pub fn effect_batches(&self) -> &[crate::stage::effect::EffectBatch] {
+        &self.effect_batches
     }
 
     /// Rebuilds the token timeline and clears the presentation. Called when the
@@ -786,6 +797,8 @@ impl StageState {
                 _ => None,
             })
             .collect();
+        self.effect_batches =
+            crate::stage::effect::EffectBatch::for_scene(&self.scene, self.revision);
     }
 
     /// The entrance value of the `index`-th text element.

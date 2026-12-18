@@ -255,7 +255,7 @@ Shader 通道 `ShaderChannel`：
 | `glow` | `f32` | `0.8` | 钳 `0..=1` | 多层描边的光晕强度 |
 | `phase` | `f32` | `0` | 钳 `-TAU..=TAU` | 初始角度 |
 
-- `effect` 是 canvas 向量绘制，不需要 shader 或素材；旋转/缩放只作用于图形，不受文字缓存限制。
+- `effect` 用实例化 SDF shader 程序绘制（静态实例按场景 revision 持久缓冲，逐帧只更新 batch uniform；每个 `EffectProgram` 一次 instanced quad draw，解析抗锯齿，不再走 canvas 路径 tessellation/MSAA）；不需要素材，旋转/缩放只作用于图形，不受文字缓存限制。
 
 ## 5. 解析与生效状态
 

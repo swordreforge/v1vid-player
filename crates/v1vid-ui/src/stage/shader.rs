@@ -453,7 +453,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 /// What a channel samples.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChannelKey {
     None,
     /// An image file, decoded when the key changes.
@@ -465,7 +465,7 @@ pub enum ChannelKey {
 }
 
 /// One channel and how it is sampled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChannelSpec {
     pub key: ChannelKey,
     pub repeat: bool,
@@ -552,21 +552,45 @@ impl BufferPass {
     }
 }
 
-/// One compiled pass: its WGSL, a cache key and its channels.
+/// Which changing inputs a pass actually reads.
+///
+/// A pass that never reads `iTime`-family globals or `iLevel` produces the
+/// same pixels for the lifetime of an [`Entry`], so the frame loop can skip
+/// its render pass instead of recomputing a static background every vsync.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PassDeps {
+    /// Reads `iTime`, `iFrame`, `iTimeDelta`, `iFrameRate`, `iDate` or
+    /// `iChannelTime`.
+    clock: bool,
+    /// Reads `iLevel`.
+    level: bool,
+}
+
+impl PassDeps {
+    fn merge(&mut self, other: Self) {
+        self.clock |= other.clock;
+        self.level |= other.level;
+    }
+}
+
+/// One compiled pass: its WGSL, a cache key, its channels and its inputs.
 #[derive(Debug, Clone)]
 struct PassSpec {
     wgsl: Arc<String>,
     key: u64,
     channels: Channels,
+    deps: PassDeps,
 }
 
 impl PassSpec {
     fn new(wgsl: String, channels: Channels) -> Self {
         let key = fnv1a(wgsl.as_bytes());
+        let deps = pass_deps(&wgsl);
         Self {
             wgsl: Arc::new(wgsl),
             key,
             channels,
+            deps,
         }
     }
 
@@ -575,8 +599,250 @@ impl PassSpec {
             wgsl: self.wgsl.clone(),
             key: self.key,
             channels,
+            deps: self.deps,
         }
     }
+}
+
+/// Maps every WGSL function to its body. Naga output has no strings or
+/// preprocessor text, so a small brace scanner is enough; comments are
+/// skipped so a hand-written test shader cannot spoof a dependency.
+fn wgsl_functions(wgsl: &str) -> HashMap<&str, &str> {
+    let bytes = wgsl.as_bytes();
+    let mut functions = HashMap::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index += 2;
+            while index < bytes.len() {
+                if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    index += 2;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+        {
+            index += 1;
+        }
+        if &wgsl[start..index] != "fn" {
+            continue;
+        }
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            continue;
+        }
+        let name_start = index;
+        index += 1;
+        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+        {
+            index += 1;
+        }
+        let name = &wgsl[name_start..index];
+        let Some(open) = wgsl[index..].find('{') else {
+            continue;
+        };
+        let body_start = index + open + 1;
+        let mut depth = 1usize;
+        let mut cursor = body_start;
+        while cursor < bytes.len() && depth > 0 {
+            match bytes[cursor] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            cursor += 1;
+        }
+        if depth == 0 {
+            functions.insert(name, &wgsl[body_start..cursor - 1]);
+            index = cursor;
+        }
+    }
+    functions
+}
+
+/// Identifiers in a WGSL body, with whether a call follows (`name(`).
+fn wgsl_identifiers(body: &str) -> Vec<(&str, bool)> {
+    let bytes = body.as_bytes();
+    let mut identifiers = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index += 2;
+            while index < bytes.len() {
+                if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    index += 2;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+        {
+            index += 1;
+        }
+        let mut lookahead = index;
+        while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+            lookahead += 1;
+        }
+        identifiers.push((&body[start..index], bytes.get(lookahead) == Some(&b'(')));
+    }
+    identifiers
+}
+
+/// Reads the clock/level dependencies reachable from `mainImage`.
+///
+/// The generated wrapper calls `mainImage` and always unpacks the clock
+/// globals, so starting from `mainImage` (rather than scanning every
+/// function) keeps those wrapper-only reads out. A hand-written WGSL test
+/// without `mainImage` is treated conservatively as depending on everything.
+fn pass_deps(wgsl: &str) -> PassDeps {
+    let functions = wgsl_functions(wgsl);
+    let Some(root) = functions.get("mainImage").copied() else {
+        return PassDeps {
+            clock: true,
+            level: true,
+        };
+    };
+
+    let mut deps = PassDeps::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    while let Some(body) = stack.pop() {
+        for (identifier, is_call) in wgsl_identifiers(body) {
+            match identifier {
+                "iTime" | "iFrame" | "iTimeDelta" | "iFrameRate" | "iDate" | "iChannelTime"
+                | "v1vid_channel_time" => deps.clock = true,
+                "iLevel" => deps.level = true,
+                _ => {}
+            }
+            if is_call
+                && seen.insert(identifier)
+                && let Some(callee) = functions.get(identifier).copied()
+            {
+                stack.push(callee);
+            }
+        }
+    }
+    deps
+}
+
+/// Resolves buffer dependencies across passes and marks feedback cycles as
+/// frame-driven. Image and buffer passes inherit the inputs of every buffer
+/// they sample, so a static image over a clock-driven buffer still redraws.
+fn effective_deps(spec: &ShaderSpec) -> ([PassDeps; 4], PassDeps) {
+    let mut own = [PassDeps::default(); 4];
+    for (slot, pass) in spec.buffers.iter().enumerate() {
+        if let Some(pass) = pass {
+            own[slot] = pass.deps;
+        }
+    }
+
+    let mut reaches = [[false; 4]; 4];
+    for (slot, pass) in spec.buffers.iter().enumerate() {
+        let Some(pass) = pass else { continue };
+        for channel in &pass.channels {
+            if let ChannelKey::Buffer(sampled) = channel.key
+                && sampled < 4
+            {
+                reaches[slot][sampled] = true;
+            }
+        }
+    }
+    let mut image_reaches = [false; 4];
+    for channel in &spec.image.channels {
+        if let ChannelKey::Buffer(sampled) = channel.key
+            && sampled < 4
+        {
+            image_reaches[sampled] = true;
+        }
+    }
+
+    for middle in 0..4 {
+        for start in 0..4 {
+            if !reaches[start][middle] {
+                continue;
+            }
+            for end in 0..4 {
+                if reaches[middle][end] {
+                    reaches[start][end] = true;
+                }
+            }
+        }
+    }
+    for middle in 0..4 {
+        if !image_reaches[middle] {
+            continue;
+        }
+        for end in 0..4 {
+            if reaches[middle][end] {
+                image_reaches[end] = true;
+            }
+        }
+    }
+
+    // A pass sampling itself or a cycle of passes evolves frame by frame even
+    // when it never reads iTime; keep that feedback trail running exactly as
+    // before when the stage clock advances.
+    for (slot, row) in reaches.iter().enumerate() {
+        if row[slot] {
+            own[slot].clock = true;
+        }
+    }
+
+    let mut resolved = [PassDeps::default(); 4];
+    for (slot, deps) in resolved.iter_mut().enumerate() {
+        let mut merged = own[slot];
+        for (other, other_deps) in own.iter().enumerate() {
+            if other == slot || reaches[slot][other] {
+                merged.merge(*other_deps);
+            }
+        }
+        *deps = merged;
+    }
+
+    let mut image_deps = spec.image.deps;
+    for (slot, deps) in own.iter().enumerate() {
+        if image_reaches[slot] {
+            image_deps.merge(*deps);
+        }
+    }
+    (resolved, image_deps)
+}
+
+fn pass_runs(valid: bool, deps: PassDeps, time_changed: bool, level_changed: bool) -> bool {
+    !valid || (deps.clock && time_changed) || (deps.level && level_changed)
 }
 
 #[derive(Debug, Clone)]
@@ -1624,7 +1890,9 @@ impl BackgroundShader {
 
     /// Sets how much of the window the image pass renders at. Below 1.0 the
     /// pass renders offscreen at that size and is upscaled with a linear blit;
-    /// 1.0 keeps the direct path, so the default look is unchanged.
+    /// 1.0 keeps the direct path, unless the image has no clock/level
+    /// dependencies, in which case it is still cached offscreen and only
+    /// blitted on later frames.
     pub fn with_image_scale(self, scale: f32) -> Self {
         let scale = scale.clamp(MIN_IMAGE_SCALE, 1.0);
         if (self.spec.image_scale - scale).abs() < f32::EPSILON {
@@ -1758,7 +2026,12 @@ impl Primitive for BackgroundPrimitive {
         pipeline.entries.retain(|key, _| *key == self.spec.key);
 
         let format = pipeline.format;
-        let BackgroundPipeline { entries, blit, .. } = pipeline;
+        let BackgroundPipeline {
+            entries,
+            blit,
+            channel_cache,
+            ..
+        } = pipeline;
         let entry = entries
             .entry(self.spec.key)
             .or_insert_with(|| Entry::new(device, format, &self.spec, blit));
@@ -1777,7 +2050,8 @@ impl Primitive for BackgroundPrimitive {
         }
 
         let mut globals = self.globals;
-        entry.prepare_passes(device, queue, &self.spec, &mut globals);
+        entry.prepare_passes(device, queue, &self.spec, &mut globals, channel_cache);
+        channel_cache.prune();
     }
 
     fn draw(&self, _pipeline: &Self::Pipeline, _render_pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -1796,74 +2070,73 @@ impl Primitive for BackgroundPrimitive {
             return;
         };
 
-        // A–D are skipped only when `prepare_passes` decided their inputs did
-        // not change; the targets are then already holding this frame's
-        // pixels. The image pass is never skipped: iced clears the surface
-        // before drawing, so it has to be composited every time.
-        if !entry.skip_buffers {
-            for slot in 0..4 {
-                let (Some(pass), Some(target)) = (&entry.buffers[slot], &entry.targets[slot])
-                else {
-                    continue;
-                };
+        // Each persistent target that `prepare_passes` marked dirty is drawn
+        // again; passes whose inputs did not change keep their previous
+        // pixels and are skipped.
+        for slot in 0..4 {
+            if !entry.run_buffers[slot] {
+                continue;
+            }
+            let (Some(pass), Some(target)) = (&entry.buffers[slot], &entry.targets[slot]) else {
+                continue;
+            };
 
-                // Feedback: keep the previous frame in the scratch texture so the
-                // pass can sample it while overwriting the target. Rendering with
-                // `Load` lets alpha blending accumulate into trails.
-                let feedback = if let Some((scratch, _)) = &target.scratch {
-                    encoder.copy_texture_to_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &target.texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        wgpu::TexelCopyTextureInfo {
-                            texture: scratch,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        wgpu::Extent3d {
-                            width: entry.buffer_size.0,
-                            height: entry.buffer_size.1,
-                            depth_or_array_layers: target.depth,
-                        },
-                    );
-                    true
-                } else {
-                    false
-                };
+            // Feedback: keep the previous frame in the scratch texture so the
+            // pass can sample it while overwriting the target. Rendering with
+            // `Load` lets alpha blending accumulate into trails.
+            let feedback = if let Some((scratch, _)) = &target.scratch {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: scratch,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: entry.buffer_size.0,
+                        height: entry.buffer_size.1,
+                        depth_or_array_layers: target.depth,
+                    },
+                );
+                true
+            } else {
+                false
+            };
 
-                let load = if feedback {
-                    wgpu::LoadOp::Load
-                } else {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                };
+            let load = if feedback {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            };
 
-                // A volume target renders one slice per pass: the attachment
-                // names the slice, and the uniform offset carries `iSlice`.
-                for slice in 0..target.depth {
-                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("v1vid stage shader buffer"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &target.view,
-                            resolve_target: None,
-                            depth_slice: (target.depth > 1).then_some(slice),
-                            ops: wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    render_pass.set_pipeline(&pass.pipeline);
-                    let offset = (u64::from(slice) * pass.slice_stride) as u32;
-                    render_pass.set_bind_group(0, &pass.bind_group, &[offset]);
-                    render_pass.draw(0..3, 0..1);
-                }
+            // A volume target renders one slice per pass: the attachment
+            // names the slice, and the uniform offset carries `iSlice`.
+            for slice in 0..target.depth {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("v1vid stage shader buffer"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        depth_slice: (target.depth > 1).then_some(slice),
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                render_pass.set_pipeline(&pass.pipeline);
+                let offset = (u64::from(slice) * pass.slice_stride) as u32;
+                render_pass.set_bind_group(0, &pass.bind_group, &[offset]);
+                render_pass.draw(0..3, 0..1);
             }
         }
 
@@ -1882,38 +2155,39 @@ impl Primitive for BackgroundPrimitive {
                 clip_bounds.height,
             ),
         };
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("v1vid stage shader image"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: image_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: if offscreen {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    } else {
-                        wgpu::LoadOp::Load
+        if entry.run_image {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("v1vid stage shader image"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: image_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: if offscreen {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
                     },
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        render_pass.set_viewport(
-            image_x as f32,
-            image_y as f32,
-            image_w as f32,
-            image_h as f32,
-            0.0,
-            1.0,
-        );
-        render_pass.set_scissor_rect(image_x, image_y, image_w, image_h);
-        render_pass.set_pipeline(&entry.image.pipeline);
-        render_pass.set_bind_group(0, &entry.image.bind_group, &[0]);
-        render_pass.draw(0..3, 0..1);
-        drop(render_pass);
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            render_pass.set_viewport(
+                image_x as f32,
+                image_y as f32,
+                image_w as f32,
+                image_h as f32,
+                0.0,
+                1.0,
+            );
+            render_pass.set_scissor_rect(image_x, image_y, image_w, image_h);
+            render_pass.set_pipeline(&entry.image.pipeline);
+            render_pass.set_bind_group(0, &entry.image.bind_group, &[0]);
+            render_pass.draw(0..3, 0..1);
+        }
 
         if let Some(bind) = &entry.image_bind {
             let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1957,6 +2231,35 @@ pub struct BackgroundPipeline {
     format: wgpu::TextureFormat,
     entries: HashMap<u64, Entry>,
     blit: Blit,
+    /// Shared channel textures keyed by their full sampling spec. All passes
+    /// and any newly recompiled scene referencing the same image/noise reuse
+    /// one decoded upload until no pass holds it.
+    channel_cache: ChannelCache,
+}
+
+#[derive(Default)]
+struct ChannelCache {
+    textures: HashMap<ChannelSpec, Arc<ChannelTexture>>,
+}
+
+impl ChannelCache {
+    fn resolve(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        spec: &ChannelSpec,
+    ) -> Arc<ChannelTexture> {
+        self.textures
+            .entry(spec.clone())
+            .or_insert_with(|| Arc::new(ChannelTexture::from_spec(device, Some(queue), spec)))
+            .clone()
+    }
+
+    /// Drops textures no pass runtime still references.
+    fn prune(&mut self) {
+        self.textures
+            .retain(|_, texture| Arc::strong_count(texture) > 1);
+    }
 }
 
 /// Upscales the offscreen image pass onto the surface with linear filtering.
@@ -2094,6 +2397,7 @@ impl Pipeline for BackgroundPipeline {
             format,
             entries: HashMap::new(),
             blit: Blit::new(device, format),
+            channel_cache: ChannelCache::default(),
         }
     }
 }
@@ -2119,8 +2423,10 @@ struct PassRuntime {
     depth: u32,
     /// Byte offset between two slices' globals, from the device's alignment.
     slice_stride: u64,
-    channels: Vec<ChannelTexture>,
+    channels: Vec<Arc<ChannelTexture>>,
     bind_group: wgpu::BindGroup,
+    /// Target generation the cached bind group was built against.
+    bind_group_targets: Option<u64>,
     /// Buffer slot this pass renders to, if it is a buffer.
     slot: Option<usize>,
 }
@@ -2147,8 +2453,9 @@ struct Entry {
     /// Image pass size after `image_scale`; the window size at 1.0.
     image_size: (u32, u32),
     image_scale: f32,
-    /// Offscreen image target and its upscale bind group. `None` at 1.0, where
-    /// the pass draws straight to the surface.
+    /// Offscreen image target and its upscale bind group. Created below 1.0
+    /// for upscaling, or at 1.0 too when a static image can be cached and
+    /// blitted instead of re-running its shader every frame.
     image_target: Option<(wgpu::Texture, wgpu::TextureView)>,
     image_bind: Option<wgpu::BindGroup>,
     buffers: [Option<PassRuntime>; 4],
@@ -2158,16 +2465,29 @@ struct Entry {
     targets: [Option<BufferTarget>; 4],
     /// A buffer that samples itself keeps the previous frame and blends.
     feedback: [bool; 4],
-    /// `(iTime, iLevel)` the buffer chain last ran with. Within one entry the
-    /// channels and the size are fixed until a resize, so equal values mean
-    /// A–D would produce the same pixels again.
-    last_buffer_inputs: Option<(f32, f32)>,
+    /// Effective inputs of each buffer pass, including buffers it samples.
+    buffer_deps: [PassDeps; 4],
+    /// Effective inputs of the image pass, including its sampled buffers.
+    image_deps: PassDeps,
+    /// A clock/level-independent image can be kept in its offscreen target
+    /// and blitted on later frames without re-running the fragment shader.
+    cache_image: bool,
+    /// Bumped whenever the persistent targets are recreated, invalidating
+    /// cached bind groups.
+    targets_version: u64,
+    /// Whether each persistent target currently holds a rendered frame.
+    valid_buffers: [bool; 4],
+    image_valid: bool,
+    /// `(iTime, iLevel)` the previous prepare saw. Within one entry the
+    /// channels and the size are fixed until a resize, so equal values mean a
+    /// pass that reads them would produce the same pixels again.
+    last_inputs: Option<(f32, f32)>,
     /// Previous `iTime`, for `iTimeDelta` and `iFrameRate`.
     last_clock: Option<f32>,
-    /// Set by `prepare_passes` and read by `render`: A–D can be left as they
-    /// are this frame. The image pass always runs, because the surface it
-    /// blends into is cleared every frame.
-    skip_buffers: bool,
+    /// Set by `prepare_passes` and read by `render`: which passes need to
+    /// draw this frame and which targets already hold the current pixels.
+    run_buffers: [bool; 4],
+    run_image: bool,
 }
 
 /// Offscreen size for a window size and scale, never zero.
@@ -2215,6 +2535,8 @@ impl Entry {
             }
         }
         let image = PassRuntime::new(device, format, &spec.image, None, 1);
+        let (buffer_deps, image_deps) = effective_deps(spec);
+        let cache_image = !image_deps.clock && !image_deps.level;
 
         let mut entry = Self {
             format,
@@ -2230,9 +2552,16 @@ impl Entry {
             image,
             targets: [None, None, None, None],
             feedback,
-            last_buffer_inputs: None,
+            buffer_deps,
+            image_deps,
+            cache_image,
+            targets_version: 0,
+            valid_buffers: [false; 4],
+            image_valid: false,
+            last_inputs: None,
             last_clock: None,
-            skip_buffers: false,
+            run_buffers: [false; 4],
+            run_image: true,
         };
         entry.resize(device, (1, 1), spec.buffer_scale, spec.image_scale, blit);
         entry
@@ -2263,6 +2592,7 @@ impl Entry {
         self.buffer_scale = scale;
         self.image_size = image_size;
         self.image_scale = image_scale;
+        self.targets_version = self.targets_version.wrapping_add(1);
 
         for slot in 0..4 {
             if self.buffers[slot].is_none() {
@@ -2298,7 +2628,7 @@ impl Entry {
             });
         }
 
-        if image_scale < 1.0 {
+        if image_scale < 1.0 || self.cache_image {
             let texture = buffer_texture(
                 device,
                 self.format,
@@ -2327,10 +2657,12 @@ impl Entry {
             self.image_target = None;
             self.image_bind = None;
         }
+        self.valid_buffers = [false; 4];
+        self.image_valid = false;
 
         // Fresh textures are empty, so the chain has to run once more even if
         // the clock has not moved.
-        self.last_buffer_inputs = None;
+        self.last_inputs = None;
     }
 
     fn prepare_passes(
@@ -2339,6 +2671,7 @@ impl Entry {
         queue: &wgpu::Queue,
         spec: &ShaderSpec,
         globals: &mut Globals,
+        channel_cache: &mut ChannelCache,
     ) {
         globals.resolution = [self.size.0 as f32, self.size.1 as f32];
         globals.frame = (globals.time * 60.0) as i32;
@@ -2355,49 +2688,91 @@ impl Entry {
         let buffer_resolution = [self.buffer_size.0 as f32, self.buffer_size.1 as f32];
         let buffer_size = [buffer_resolution[0], buffer_resolution[1], 1.0, 0.0];
 
-        // A redraw caused by unrelated UI (hover, the 500 ms poll) hands the
-        // same clock and level to the same compiled spec. Re-running A–D would
-        // reproduce the previous frame pixel for pixel, and for a feedback
-        // buffer it would advance the trail by one step at a frozen time. Keep
-        // the result instead; the image pass below still composites it.
         let inputs = (globals.time, globals.level);
-        self.skip_buffers = self.last_buffer_inputs == Some(inputs);
+        let time_changed = self.last_inputs.is_none_or(|(time, _)| time != inputs.0);
+        let level_changed = self.last_inputs.is_none_or(|(_, level)| level != inputs.1);
+        self.last_inputs = Some(inputs);
 
-        if !self.skip_buffers {
-            for slot in 0..4 {
-                let (Some(runtime), Some(pass)) = (&mut self.buffers[slot], &spec.buffers[slot])
-                else {
-                    continue;
-                };
-                let mut pass_globals = *globals;
-                pass_globals.resolution = buffer_resolution;
-                runtime.prepare(
-                    device,
-                    queue,
-                    pass,
-                    &mut pass_globals,
-                    &self.targets,
-                    buffer_size,
-                    &self.buffer_depths,
-                );
+        // A changed file/cover channel can change any pass (or a buffer
+        // feeding another pass) while the clock and level stay identical.
+        // Force one full chain run so cached/static targets cannot keep the
+        // previous texture's pixels.
+        let force_channels = self.image.channels_dirty(&spec.image)
+            || self
+                .buffers
+                .iter()
+                .zip(&spec.buffers)
+                .any(|(runtime, pass)| match (runtime, pass) {
+                    (Some(runtime), Some(pass)) => runtime.channels_dirty(pass),
+                    _ => false,
+                });
+
+        for slot in 0..4 {
+            if self.buffers[slot].is_none() {
+                self.run_buffers[slot] = false;
+                continue;
             }
-            self.last_buffer_inputs = Some(inputs);
+            let Some(pass) = spec.buffers[slot].as_ref() else {
+                self.run_buffers[slot] = false;
+                continue;
+            };
+            let needs = force_channels
+                || pass_runs(
+                    self.valid_buffers[slot],
+                    self.buffer_deps[slot],
+                    time_changed,
+                    level_changed,
+                );
+            self.run_buffers[slot] = needs;
+            if !needs {
+                continue;
+            }
+
+            let runtime = self.buffers[slot].as_mut().expect("checked above");
+            let mut pass_globals = *globals;
+            pass_globals.resolution = buffer_resolution;
+            runtime.prepare(
+                device,
+                queue,
+                pass,
+                &mut pass_globals,
+                &self.targets,
+                buffer_size,
+                &self.buffer_depths,
+                self.targets_version,
+                channel_cache,
+            );
+            self.valid_buffers[slot] = true;
         }
 
-        let mut image_globals = *globals;
-        image_globals.flip = 1.0;
-        if spec.image_scale < 1.0 {
-            image_globals.resolution = [self.image_size.0 as f32, self.image_size.1 as f32];
+        let needs_image = force_channels
+            || self.image_target.is_none()
+            || pass_runs(
+                self.image_valid,
+                self.image_deps,
+                time_changed,
+                level_changed,
+            );
+        self.run_image = needs_image;
+        if needs_image {
+            let mut image_globals = *globals;
+            image_globals.flip = 1.0;
+            if spec.image_scale < 1.0 {
+                image_globals.resolution = [self.image_size.0 as f32, self.image_size.1 as f32];
+            }
+            self.image.prepare(
+                device,
+                queue,
+                &spec.image,
+                &mut image_globals,
+                &self.targets,
+                buffer_size,
+                &self.buffer_depths,
+                self.targets_version,
+                channel_cache,
+            );
+            self.image_valid = true;
         }
-        self.image.prepare(
-            device,
-            queue,
-            &spec.image,
-            &mut image_globals,
-            &self.targets,
-            buffer_size,
-            &self.buffer_depths,
-        );
     }
 }
 
@@ -2473,7 +2848,7 @@ impl PassRuntime {
         let channels = pass
             .channels
             .iter()
-            .map(|spec| ChannelTexture::from_spec(device, None, spec))
+            .map(|spec| Arc::new(ChannelTexture::from_spec(device, None, spec)))
             .collect::<Vec<_>>();
         let bind_group = make_bind_group(
             device,
@@ -2492,8 +2867,17 @@ impl PassRuntime {
             slice_stride,
             channels,
             bind_group,
+            bind_group_targets: None,
             slot,
         }
+    }
+
+    fn channels_dirty(&self, pass: &PassSpec) -> bool {
+        pass.channels.iter().enumerate().any(|(index, spec)| {
+            self.channels
+                .get(index)
+                .is_none_or(|channel| channel.spec != *spec || !channel.uploaded)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2506,11 +2890,15 @@ impl PassRuntime {
         targets: &[Option<BufferTarget>; 4],
         buffer_size: [f32; 4],
         buffer_depths: &[u32; 4],
+        targets_version: u64,
+        channel_cache: &mut ChannelCache,
     ) {
+        let mut channels_changed = false;
         for (index, spec) in pass.channels.iter().enumerate() {
             let channel = &self.channels[index];
             if channel.spec != *spec || !channel.uploaded {
-                self.channels[index] = ChannelTexture::from_spec(device, Some(queue), spec);
+                self.channels[index] = channel_cache.resolve(device, queue, spec);
+                channels_changed = true;
             }
         }
 
@@ -2537,16 +2925,19 @@ impl PassRuntime {
             );
         }
 
-        // Buffer views can change when the target is resized, so the bind group
-        // is rebuilt every frame. It is cheap next to the passes themselves.
-        self.bind_group = make_bind_group(
-            device,
-            &self.layout,
-            &self.uniform,
-            &self.channels,
-            targets,
-            self.slot,
-        );
+        // The bind group only changes with a channel texture or a resized
+        // target; keep it across frames instead of recreating it every time.
+        if channels_changed || self.bind_group_targets != Some(targets_version) {
+            self.bind_group = make_bind_group(
+                device,
+                &self.layout,
+                &self.uniform,
+                &self.channels,
+                targets,
+                self.slot,
+            );
+            self.bind_group_targets = Some(targets_version);
+        }
     }
 }
 
@@ -2554,7 +2945,7 @@ fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
-    channels: &[ChannelTexture],
+    channels: &[Arc<ChannelTexture>],
     targets: &[Option<BufferTarget>; 4],
     pass_slot: Option<usize>,
 ) -> wgpu::BindGroup {
@@ -3386,6 +3777,131 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             .with_pass_channels_ref(&changed_channels, &[None, None, None, None]);
         assert!(!Arc::ptr_eq(&shader.spec, &changed.spec));
         assert_eq!(changed.spec.image.channels, changed_channels);
+    }
+
+    #[test]
+    fn pass_dependencies_follow_called_helpers() {
+        let static_wgsl = compile(
+            "void mainImage(out vec4 o, vec2 F) { o = vec4(F / iResolution.xy, 0.0, 1.0); }",
+        )
+        .unwrap();
+        assert_eq!(
+            PassSpec::new(static_wgsl, empty_channels()).deps,
+            PassDeps::default()
+        );
+
+        let clock_wgsl = compile(
+            "float helper() { return iTime; }\n\
+             void mainImage(out vec4 o, vec2 F) { o = vec4(helper()); }",
+        )
+        .unwrap();
+        assert_eq!(
+            PassSpec::new(clock_wgsl, empty_channels()).deps,
+            PassDeps {
+                clock: true,
+                level: false
+            }
+        );
+
+        let level_wgsl =
+            compile("void mainImage(out vec4 o, vec2 F) { o = vec4(iLevel); }").unwrap();
+        assert_eq!(
+            PassSpec::new(level_wgsl, empty_channels()).deps,
+            PassDeps {
+                clock: false,
+                level: true
+            }
+        );
+
+        let channel_time_wgsl =
+            compile("void mainImage(out vec4 o, vec2 F) { o = vec4(iChannelTime[0]); }").unwrap();
+        assert!(
+            PassSpec::new(channel_time_wgsl, empty_channels())
+                .deps
+                .clock
+        );
+    }
+
+    #[test]
+    fn effective_dependencies_follow_buffer_channels_and_feedback() {
+        let static_buffer =
+            compile("void mainImage(out vec4 o, vec2 F) { o = vec4(1.0, 0.0, 0.0, 1.0); }")
+                .unwrap();
+        let clock_buffer =
+            compile("void mainImage(out vec4 o, vec2 F) { o = vec4(iTime); }").unwrap();
+        let image = compile(
+            "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel0, F / iResolution.xy); }",
+        )
+        .unwrap();
+
+        let mut image_channels = empty_channels();
+        image_channels[0] = ChannelSpec::buffer(0);
+
+        let static_shader = BackgroundShader::new(image.clone())
+            .with_buffers([Some(BufferPass::flat(static_buffer)), None, None, None])
+            .with_channels(image_channels.clone());
+        let (buffers, image_deps) = effective_deps(&static_shader.spec);
+        assert_eq!(buffers[0], PassDeps::default());
+        assert_eq!(image_deps, PassDeps::default());
+
+        let clock_shader = BackgroundShader::new(image)
+            .with_buffers([Some(BufferPass::flat(clock_buffer)), None, None, None])
+            .with_channels(image_channels);
+        let (buffers, image_deps) = effective_deps(&clock_shader.spec);
+        assert!(buffers[0].clock);
+        assert!(image_deps.clock);
+
+        // A buffer sampling itself evolves every frame even with no iTime.
+        let feedback = compile(
+            "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel0, F / iResolution.xy) * 0.9; }",
+        )
+        .unwrap();
+        let mut feedback_channels = empty_channels();
+        feedback_channels[0] = ChannelSpec::buffer(0);
+        let mut feedback_image = empty_channels();
+        feedback_image[0] = ChannelSpec::buffer(0);
+        let feedback_shader = BackgroundShader::new(compile(
+            "void mainImage(out vec4 o, vec2 F) { o = texture(iChannel0, F / iResolution.xy); }",
+        )
+        .unwrap())
+        .with_buffers([
+            Some(BufferPass {
+                wgsl: feedback,
+                channels: feedback_channels.clone(),
+                depth: 1,
+            }),
+            None,
+            None,
+            None,
+        ])
+        .with_pass_channels(
+            feedback_image,
+            [Some(feedback_channels), None, None, None],
+        );
+        let (buffers, image_deps) = effective_deps(&feedback_shader.spec);
+        assert!(buffers[0].clock);
+        assert!(image_deps.clock);
+    }
+
+    #[test]
+    fn pass_runs_skips_static_passes() {
+        let static_deps = PassDeps::default();
+        assert!(pass_runs(false, static_deps, true, true));
+        assert!(!pass_runs(true, static_deps, true, true));
+
+        let clock_deps = PassDeps {
+            clock: true,
+            level: false,
+        };
+        assert!(pass_runs(true, clock_deps, true, false));
+        assert!(!pass_runs(true, clock_deps, false, true));
+
+        let level_deps = PassDeps {
+            clock: false,
+            level: true,
+        };
+        assert!(pass_runs(true, level_deps, false, true));
+        assert!(!pass_runs(true, level_deps, true, false));
     }
 
     #[test]

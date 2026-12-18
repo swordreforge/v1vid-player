@@ -274,6 +274,14 @@ pub fn sample_starts(duration_ms: u64) -> Vec<u64> {
 }
 
 /// Decode and analyse the sampled windows of `track`.
+///
+/// Public wrapper used by the headless capture role, which renders real
+/// spectrum data for the EQ page without a running daemon.
+pub fn analyze(track: &Track) -> Result<Option<Spectrum>> {
+    analyze_track(track)
+}
+
+/// Decode and analyse the sampled windows of `track`.
 pub(crate) fn analyze_track(track: &Track) -> Result<Option<Spectrum>> {
     let path = Path::new(track.media());
     if !path.is_file() {

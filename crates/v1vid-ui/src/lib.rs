@@ -60,6 +60,18 @@ fn software_only_dx12() -> bool {
     software
 }
 
+/// Headless capture role for showcase stills/video frames.
+///
+/// Runs the real `App` through the iced `UserInterface` loop and the
+/// iced_wgpu offscreen headless renderer against a snapshot of the local
+/// v1vid data directory (or the synthetic fixture with `--synthetic`). See
+/// `cargo run -p v1vid -- capture --help`.
+pub fn run_capture(
+    args: impl IntoIterator<Item = String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    app::capture::run(args)
+}
+
 pub fn run_ui() -> Result<(), Box<dyn std::error::Error>> {
     v1vid_core::api::set_request_timeout(UI_REQUEST_TIMEOUT);
 

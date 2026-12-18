@@ -14,6 +14,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use crate::app::types::{BackgroundDraft, StageNumberDraft};
 use crate::app::{App, Message, ShaderEditMessage, StageMessage};
 use crate::stage::StageIssueLevel;
+use crate::stage::effect::{EffectBatch, EffectProgram};
 use crate::stage::scene::{
     Background, Element as SceneElement, Horizontal, Motion, TextBind, Vertical,
 };
@@ -22,6 +23,37 @@ use crate::stage::scene_edit::{
     StageNumber,
 };
 use crate::typography;
+
+/// Emits one instanced SDF shader batch for a contiguous run of effects in a
+/// layer. Keeping runs contiguous preserves the scene's element stacking order.
+#[allow(clippy::too_many_arguments)]
+fn push_effect_batch<'a>(
+    layers: &mut Vec<Element<'a, Message>>,
+    batch: &'a EffectBatch,
+    slot: usize,
+    clock: f32,
+    level: f32,
+    camera: f32,
+    accent: Color,
+    muted: Color,
+    text: Color,
+) {
+    layers.push(
+        iced::widget::shader::Shader::new(EffectProgram {
+            batch,
+            slot,
+            clock,
+            level,
+            camera,
+            accent,
+            muted,
+            text,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    );
+}
 
 impl App {
     pub(crate) fn stage_page(&self) -> Element<'_, Message> {
@@ -102,11 +134,43 @@ impl App {
 
         // One canvas per element, each following its own layer's parallax.
         // Text and image elements are counted in scene order so they can read
-        // the animator and the loaded asset that belong to them.
+        // the animator and the loaded asset that belong to them. Contiguous
+        // effects become one instanced SDF batch (one draw call per run).
         let mut text_index = 0usize;
         let mut image_index = 0usize;
+        let mut effect_batch_index = 0usize;
+        let mut effect_slot = 0usize;
+        let effect_batches = self.stage.effect_batches();
+        let clock = self.stage.clock();
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+        let level = self.loudness;
         for layer in &scene.layers {
+            let mut in_effects = false;
             for element in &layer.elements {
+                if let SceneElement::Effect(_) = element {
+                    if !in_effects {
+                        in_effects = true;
+                        if let Some(batch) = effect_batches.get(effect_batch_index) {
+                            push_effect_batch(
+                                &mut layers,
+                                batch,
+                                effect_slot,
+                                clock,
+                                level,
+                                camera,
+                                accent,
+                                muted,
+                                text_color,
+                            );
+                        }
+                        effect_batch_index += 1;
+                        effect_slot += 1;
+                    }
+                    continue;
+                }
+                in_effects = false;
                 match element {
                     crate::stage::scene::Element::Tokens(tokens) => {
                         layers.push(
@@ -150,23 +214,7 @@ impl App {
                             .into(),
                         );
                     }
-                    crate::stage::scene::Element::Effect(effect_element) => {
-                        layers.push(
-                            canvas(crate::stage::render::EffectProgram {
-                                element: effect_element,
-                                clock: self.stage.clock(),
-                                level: self.loudness,
-                                parallax: layer.parallax,
-                                camera,
-                                accent: self.accent(),
-                                muted: self.muted(),
-                                text: self.text_color(),
-                            })
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .into(),
-                        );
-                    }
+                    crate::stage::scene::Element::Effect(_) => {}
                     crate::stage::scene::Element::Image(image_element) => {
                         let asset = self.stage.image(image_index);
                         image_index += 1;

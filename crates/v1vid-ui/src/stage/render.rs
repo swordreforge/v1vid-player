@@ -11,8 +11,8 @@ use iced::{Color, Font, Point, Rectangle, Size};
 use v1vid_core::lyrics::LyricToken;
 
 use crate::stage::scene::{
-    Anchor, Background, ColorSpec, EffectElement, Horizontal, TextBind, TextElement, TokenStyle,
-    TokensElement, Vertical,
+    Anchor, Background, ColorSpec, Horizontal, TextBind, TextElement, TokenStyle, TokensElement,
+    Vertical,
 };
 use crate::stage::spring::Property;
 use crate::stage::timeline::{Cursor, LineTimeline};
@@ -395,152 +395,6 @@ impl<Message> canvas::Program<Message> for ImageProgram<'_> {
     }
 }
 
-/// A generated `effect` element. v1 draws the `orb` preset: a petalled
-/// silhouette, a layered outline that reads as a glow, an inner disc and a
-/// tick ring, all rotated and pulsed by the playback clock. Pure vector
-/// drawing, so it needs no shader and no asset.
-pub struct EffectProgram<'a> {
-    pub element: &'a EffectElement,
-    /// Playback seconds; paused stages hold it.
-    pub clock: f32,
-    /// Smoothed output peak, 0..1.
-    pub level: f32,
-    pub parallax: f32,
-    pub camera: f32,
-    pub accent: Color,
-    pub muted: Color,
-    pub text: Color,
-}
-
-impl<Message> canvas::Program<Message> for EffectProgram<'_> {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let element = self.element;
-        let radius = element.radius;
-        let size = radius * 2.0;
-        let (x, y) = block_origin(bounds, element.anchor, size, size);
-        let color = resolve(&element.color, self.accent, self.muted, self.text);
-        let opacity = element.opacity;
-
-        let turn = std::f32::consts::TAU;
-        let angle = self.clock * turn * element.spin + element.phase;
-        let pulse = 1.0 + element.pulse * (self.clock * turn * element.pulse_hz).sin();
-
-        frame.with_save(|frame| {
-            frame.translate(iced::Vector::new(
-                x + radius,
-                y + radius + self.camera * self.parallax,
-            ));
-            frame.rotate(angle);
-            frame.scale(pulse);
-
-            // The hard circle is exact; only the halo around it wobbles.
-            let circle = canvas::Path::circle(Point::ORIGIN, radius);
-            frame.fill(
-                &circle,
-                Color {
-                    a: 0.10 * opacity,
-                    ..color
-                },
-            );
-            frame.stroke(
-                &circle,
-                canvas::Stroke::default()
-                    .with_color(Color {
-                        a: 0.45 * opacity,
-                        ..color
-                    })
-                    .with_width(2.0),
-            );
-
-            if element.ticks > 0 {
-                let inner = radius * 0.66;
-                let outer = radius * 0.82 + element.tick_length * 0.1;
-                let step = std::f32::consts::TAU / element.ticks as f32;
-                let ticks = canvas::Path::new(|builder| {
-                    for index in 0..element.ticks {
-                        let (sin, cos) = (index as f32 * step).sin_cos();
-                        builder.move_to(Point::new(inner * cos, inner * sin));
-                        builder.line_to(Point::new(outer * cos, outer * sin));
-                    }
-                });
-                frame.stroke(
-                    &ticks,
-                    canvas::Stroke::default()
-                        .with_color(Color {
-                            a: 0.55 * opacity,
-                            ..color
-                        })
-                        .with_width(1.5),
-                );
-            }
-
-            // The halo leans on the loudness: louder opens it and brightens
-            // the layered outline.
-            let level = self.level.clamp(0.0, 1.0);
-            let halo_radius =
-                radius * (1.05 + element.wobble * 0.5 + element.response * level * 0.35);
-            let halo = halo_path(halo_radius, element.wobble, self.clock, level);
-            frame.fill(
-                &halo,
-                Color {
-                    a: (0.04 + 0.08 * level) * opacity,
-                    ..color
-                },
-            );
-
-            let glow = element.glow * (0.35 + 0.65 * level);
-            let layers = 6;
-            for layer in 0..layers {
-                let t = layer as f32 / (layers - 1) as f32;
-                let width = 2.0 + 24.0 * (1.0 - t);
-                let alpha = opacity * glow * 0.10 * (1.0 - t * 0.7);
-                frame.stroke(
-                    &halo,
-                    canvas::Stroke::default()
-                        .with_color(Color { a: alpha, ..color })
-                        .with_width(width),
-                );
-            }
-        });
-
-        vec![frame.into_geometry()]
-    }
-}
-
-/// The soft halo: a circle whose edge drifts with a few slow harmonics. It is
-/// where the loudness response shows; the inner circle stays exact.
-fn halo_path(radius: f32, wobble: f32, clock: f32, level: f32) -> canvas::Path {
-    canvas::Path::new(|builder| {
-        const STEPS: usize = 240;
-        let drift = clock * 0.5;
-        let amplitude = wobble * (0.6 + 0.4 * level);
-        for index in 0..STEPS {
-            let angle = index as f32 / STEPS as f32 * std::f32::consts::TAU;
-            let lobes = 0.6 * (3.0 * angle + drift).sin()
-                + 0.3 * (5.0 * angle - drift * 0.8 + 1.3).sin()
-                + 0.1 * (7.0 * angle + 2.1).sin();
-            let r = radius * (1.0 + amplitude * lobes);
-            let point = Point::new(r * angle.cos(), r * angle.sin());
-            if index == 0 {
-                builder.move_to(point);
-            } else {
-                builder.line_to(point);
-            }
-        }
-        builder.close();
-    })
-}
-
 /// The text a `Text` element shows. Loading rejects every other binding.
 fn text_content<'a>(bind: &TextBind, line: &'a LineTimeline) -> Option<&'a str> {
     match bind {
@@ -560,7 +414,12 @@ fn base_color(element: &TokensElement, line: Option<usize>) -> &ColorSpec {
     }
 }
 
-fn block_origin(bounds: Rectangle, anchor: Anchor, width: f32, height: f32) -> (f32, f32) {
+pub(crate) fn block_origin(
+    bounds: Rectangle,
+    anchor: Anchor,
+    width: f32,
+    height: f32,
+) -> (f32, f32) {
     let x = match anchor.h {
         Horizontal::Left => MARGIN,
         Horizontal::Center => (bounds.width - width) / 2.0,
@@ -662,7 +521,7 @@ fn token_color(
 }
 
 /// A palette or literal colour from the scene.
-fn resolve(spec: &ColorSpec, accent: Color, muted: Color, text: Color) -> Color {
+pub(crate) fn resolve(spec: &ColorSpec, accent: Color, muted: Color, text: Color) -> Color {
     match spec {
         ColorSpec::Accent => accent,
         ColorSpec::Text => text,

@@ -22,6 +22,7 @@ use crate::watermark::{self, WatermarkConfig, WatermarkImage};
 
 pub(crate) use crate::typography::{FontEntry, TextScale};
 
+pub(crate) mod capture;
 mod eq;
 mod format;
 mod glsl_highlight;

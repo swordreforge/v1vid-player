@@ -12,9 +12,8 @@ use iced::{Color, Element, Length};
 use iced_test::simulator;
 
 use v1vid_core::lyrics::parse_lrc;
-use v1vid_ui::stage::render::{
-    BackdropProgram, EffectProgram, StageProgram, TextProgram, backdrop_paint,
-};
+use v1vid_ui::stage::effect::{EffectBatch, EffectProgram};
+use v1vid_ui::stage::render::{BackdropProgram, StageProgram, TextProgram, backdrop_paint};
 use v1vid_ui::stage::scene::{
     Background, Element as SceneElement, Layer, Scene, TextBind, TextElement,
 };
@@ -36,6 +35,7 @@ const BACKGROUND: Color = Color {
 
 fn stage_element<'a>(
     scene: &'a Scene,
+    batches: &'a [EffectBatch],
     timeline: &'a Timeline,
     position_ms: i64,
     level: f32,
@@ -52,8 +52,38 @@ fn stage_element<'a>(
     .height(Length::Fill);
 
     let mut layers: Vec<Element<'a, ()>> = vec![backdrop.into()];
+    let mut effect_batch_index = 0usize;
+    let mut effect_slot = 0usize;
     for layer in &scene.layers {
+        let mut in_effects = false;
         for element in &layer.elements {
+            if let SceneElement::Effect(_) = element {
+                if !in_effects {
+                    in_effects = true;
+                    if let Some(batch) = batches.get(effect_batch_index) {
+                        layers.push(
+                            iced::widget::shader::Shader::new(EffectProgram {
+                                batch,
+                                slot: effect_slot,
+                                // Playback seconds, like the running stage uses.
+                                clock: position_ms as f32 / 1_000.0,
+                                level,
+                                camera: 0.0,
+                                accent: ACCENT,
+                                muted: Color::from_rgb(0.8, 0.8, 0.8),
+                                text: Color::from_rgb(0.9, 0.9, 0.9),
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into(),
+                        );
+                    }
+                    effect_batch_index += 1;
+                    effect_slot += 1;
+                }
+                continue;
+            }
+            in_effects = false;
             match element {
                 SceneElement::Tokens(tokens) => layers.push(
                     canvas(StageProgram {
@@ -91,22 +121,7 @@ fn stage_element<'a>(
                     .height(Length::Fill)
                     .into(),
                 ),
-                SceneElement::Effect(effect) => layers.push(
-                    canvas(EffectProgram {
-                        element: effect,
-                        // Playback seconds, like the running stage uses.
-                        clock: position_ms as f32 / 1_000.0,
-                        level,
-                        parallax: layer.parallax,
-                        camera: 0.0,
-                        accent: ACCENT,
-                        muted: Color::from_rgb(0.8, 0.8, 0.8),
-                        text: Color::from_rgb(0.9, 0.9, 0.9),
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-                ),
+                SceneElement::Effect(_) => {}
                 SceneElement::Image(_) => {}
             }
         }
@@ -137,7 +152,8 @@ fn render_at(
     level: f32,
     name: &str,
 ) -> image::RgbaImage {
-    let mut ui = simulator(stage_element(scene, timeline, position_ms, level));
+    let batches = EffectBatch::for_scene(scene, 0);
+    let mut ui = simulator(stage_element(scene, &batches, timeline, position_ms, level));
     let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
 
     let dir = snapshot_dir();
@@ -238,6 +254,97 @@ fn an_effect_element_draws_and_turns_with_the_clock() {
         start.as_raw(),
         later.as_raw(),
         "the orb turns with playback time"
+    );
+}
+
+#[test]
+fn an_instanced_effect_batch_draws_every_instance() {
+    use v1vid_ui::stage::scene::{Anchor, EffectElement, Horizontal, Vertical};
+
+    let left = EffectElement {
+        anchor: Anchor {
+            h: Horizontal::Left,
+            v: Vertical::Center,
+            dx: 0.0,
+            dy: 0.0,
+        },
+        radius: 80.0,
+        ticks: 0,
+        opacity: 1.0,
+        ..EffectElement::default()
+    };
+    let right = EffectElement {
+        anchor: Anchor {
+            h: Horizontal::Right,
+            v: Vertical::Center,
+            dx: 0.0,
+            dy: 0.0,
+        },
+        radius: 80.0,
+        ticks: 0,
+        opacity: 1.0,
+        ..EffectElement::default()
+    };
+    let scene = Scene {
+        layers: vec![Layer {
+            parallax: 0.0,
+            elements: vec![SceneElement::Effect(left), SceneElement::Effect(right)],
+        }],
+        ..Scene::default()
+    };
+    let batches = EffectBatch::for_scene(&scene, 0);
+    let program = EffectProgram {
+        batch: &batches[0],
+        slot: 0,
+        clock: 0.0,
+        level: 0.0,
+        camera: 0.0,
+        accent: ACCENT,
+        muted: Color::from_rgb(0.8, 0.8, 0.8),
+        text: Color::from_rgb(0.9, 0.9, 0.9),
+    };
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    let mut ui = simulator(element);
+    let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let second = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let target = snapshot_dir().join("effect-instanced-batch.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(snapshot.matches_image(&target).unwrap());
+    assert!(
+        second.matches_image(&target).unwrap(),
+        "the second frame must reuse the persistent instance buffer"
+    );
+    let written = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("effect-instanced-batch"))
+        })
+        .expect("iced_test writes the snapshot");
+    let image = image::open(written).unwrap().to_rgba8();
+    let width = image.width() as usize;
+    let mid = width / 2;
+    let mut left_half = 0;
+    let mut right_half = 0;
+    for (index, pixel) in image.pixels().enumerate() {
+        let accent = pixel.0[0] > 120 && pixel.0[0] > pixel.0[1] + 40;
+        if accent {
+            if index % width < mid {
+                left_half += 1;
+            } else {
+                right_half += 1;
+            }
+        }
+    }
+    assert!(
+        left_half > 400 && right_half > 400,
+        "both instances should draw: left {left_half}, right {right_half}"
     );
 }
 
@@ -343,6 +450,31 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         centre.0[0] > 200 && centre.0[1] < 60,
         "the shader should fill red, got {centre:?}"
     );
+}
+
+#[test]
+fn a_static_shader_reuses_its_cached_image_on_the_next_frame() {
+    // The first frame renders into the persistent image target; the second
+    // has unchanged clock/level and must skip the image pass and blit the
+    // cached target instead.
+    let wgsl = v1vid_ui::stage::shader::compile(
+        "void mainImage(out vec4 o, vec2 F) { o = vec4(0.0, 1.0, 0.0, 1.0); }",
+    )
+    .expect("static shader compiles");
+    let program = v1vid_ui::stage::shader::BackgroundShader::new(wgsl);
+    let element: Element<'_, ()> = iced::widget::shader::Shader::new(program)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let mut ui = simulator(element);
+    let first = ui.snapshot(&iced::Theme::Dark).unwrap();
+    let second = ui.snapshot(&iced::Theme::Dark).unwrap();
+
+    let target = snapshot_dir().join("shader-static-cache.png");
+    let _ = std::fs::remove_file(&target);
+    assert!(first.matches_image(&target).unwrap());
+    assert!(second.matches_image(&target).unwrap());
 }
 
 #[test]
