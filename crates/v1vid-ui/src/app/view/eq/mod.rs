@@ -35,6 +35,26 @@ pub(crate) const CURVE_HEIGHT: f32 = 240.0;
 /// How close the pointer has to be to a band dot to grab it, in pixels.
 pub(crate) const HANDLE_HIT_RADIUS: f32 = 12.0;
 
+/// Options of the EQ page's spatial-binding picker. The enum keeps "no
+/// binding" distinct from a saved spatial preset that happens to share the
+/// display word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SpatialBindingChoice {
+    None,
+    Named(String),
+    Missing(String),
+}
+
+impl std::fmt::Display for SpatialBindingChoice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => write!(formatter, "无绑定"),
+            Self::Named(name) => write!(formatter, "{name}"),
+            Self::Missing(name) => write!(formatter, "{name}（缺失）"),
+        }
+    }
+}
+
 mod curve;
 mod editor;
 pub(crate) mod format;
@@ -304,6 +324,8 @@ impl App {
             .into(),
         );
 
+        rows.push(self.eq_spatial_binding_row(editor, muted));
+
         rows.push(
             row![
                 text("导入")
@@ -536,6 +558,75 @@ impl App {
         ));
 
         scrollable(column(rows).spacing(10)).into()
+    }
+
+    fn eq_spatial_binding_row(
+        &self,
+        editor: &crate::app::EqEditor,
+        muted: Color,
+    ) -> Element<'_, Message> {
+        let caption = self.px(typography::CAPTION);
+        let saved = self.spatial_editor.saved_names();
+        let bound = editor.draft.spatial_preset.as_deref();
+        let missing = bound.filter(|name| !saved.iter().any(|saved| saved == name));
+
+        let mut options = Vec::with_capacity(saved.len() + 2);
+        options.push(SpatialBindingChoice::None);
+        options.extend(saved.iter().cloned().map(SpatialBindingChoice::Named));
+        if let Some(name) = missing {
+            options.push(SpatialBindingChoice::Missing(name.to_string()));
+        }
+        let selected = match bound {
+            None => SpatialBindingChoice::None,
+            Some(name) if missing == Some(name) => SpatialBindingChoice::Missing(name.to_string()),
+            Some(name) => SpatialBindingChoice::Named(name.to_string()),
+        };
+
+        let picker = pick_list(options, Some(selected), |choice| {
+            let binding = match choice {
+                SpatialBindingChoice::None => None,
+                SpatialBindingChoice::Named(name) | SpatialBindingChoice::Missing(name) => {
+                    Some(name)
+                }
+            };
+            Message::Eq(EqMessage::SpatialBindingChanged(binding))
+        })
+        .placeholder("无绑定")
+        .width(Length::Fixed(220.0));
+
+        let mut rows: Vec<Element<'_, Message>> = vec![
+            row![
+                text("空间绑定")
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(muted),
+                picker,
+                text("加载此 EQ 预设时同时应用；修改后点「保存」写入命名预设")
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+        if let Some(name) = missing {
+            rows.push(note(
+                format!("绑定的空间预设「{name}」不存在；加载此 EQ 预设时将保留当前空间配置。"),
+                caption,
+                WARNING_COLOR,
+            ));
+        } else if self.spatial_editor.loaded
+            && saved.is_empty()
+            && editor.draft.spatial_preset.is_none()
+        {
+            rows.push(note(
+                "空间页尚无命名预设；可先到「空间」分区保存预设，再回来绑定。",
+                caption,
+                muted,
+            ));
+        }
+        column(rows).spacing(4).into()
     }
 
     fn eq_section_nav(&self, accent: Color, muted: Color) -> Element<'_, Message> {

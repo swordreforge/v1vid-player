@@ -317,21 +317,32 @@ The workspace has three crates:
   (`EqSection { Equalizer, Spatial }`, `Message::OpenEqSection`, persisted as
   `ui.json.eq_section`, default `eq`). `app/spatial.rs::SpatialEditor` mirrors
   `EqEditor`: draft/config/status, 60 ms preview (`persist=false`), release/leave
-  commit, 32-step undo/redo, session-only simple/advanced flag, IR path input and
-  async `player.spatial.ir.load` with `ir_loading`/error state. The simple view
-  shows the 空间增强 and 房间校正 cards (module switches, width/balance, bass mono,
-  crossfeed presets, IR path + import, status metadata, mix/preamp and a small
-  cached normalized IR frequency-response preview); advanced adds channel mode
-  and matrix presets (直通/交换/单声道; custom 2x2 stays config/CLI), dual L/R or
-  M/S curve (`view/spatial/curve.rs`, primary accent solid / secondary blue
-  dashed, static band editing up to 16 per channel), custom crossfeed sliders,
-  and IR channel mode/pre-delay/normalize/reload/clear. Keyboard/pointer events
-  and the preview tick arrive through the existing EQ listener and are forwarded
-  to the spatial editor while its section is active; `SPATIAL_IR_PATH_INPUT`
-  gates arrow nudges. Settings → 音质 has 空间处理 on/off and 打开空间编辑. UI first
-  version keeps named-preset management and EQ-binding controls deferred (core,
-  IPC and CLI already support them). The bottom toolbar CF button remains mapped
-  to `spatial.crossfeed`.
+  commit, 32-step undo/redo, session-only simple/advanced flag, cached
+  `saved_names`, `preset_name`/`preset_busy`, IR path input and async
+  `player.spatial.ir.load` with `ir_loading`/error state. The simple view shows a
+  spatial preset card (saved picker, name field, async save/rename/delete; IR path
+  travels with the preset; `saved_modified` points at Save), then the 空间增强 and
+  房间校正 cards (module switches, width/balance, bass mono, crossfeed presets, IR
+  path + import, status metadata, mix/preamp and a small cached normalized IR
+  frequency-response preview); advanced adds channel mode and matrix presets
+  (直通/交换/单声道; custom 2x2 stays config/CLI), dual L/R or M/S curve
+  (`view/spatial/curve.rs`, primary accent solid / secondary blue dashed, static
+  band editing up to 16 per channel), custom crossfeed sliders, and IR channel
+  mode/pre-delay/normalize/reload/clear. Keyboard/pointer events and the preview
+  tick arrive through the existing EQ listener and are forwarded to the spatial
+  editor while its section is active; `SPATIAL_PRESET_NAME_INPUT` and
+  `SPATIAL_IR_PATH_INPUT` gate arrow nudges. The equalizer section's preset area
+  has a spatial-binding picker (无绑定 / saved names / missing marker); choosing a
+  binding edits the EQ draft and active config, while writing it into a named EQ
+  preset still takes the explicit Save/Rename button. Loading an EQ preset with a
+  binding loads the spatial preset asynchronously via `player.spatial.preset.load`
+  and applies the returned `SpatialState`; a missing target keeps the current
+  spatial config and shows a warning. Renaming/deleting a spatial preset never
+  rewrites EQ bindings; missing bindings are flagged in the equalizer page.
+  Opening the equalizer section fetches `player.spatial.get` once for the binding
+  candidates, and EQ Refresh reloads both lists. Settings → 音质 has 空间处理 on/off
+  and 打开空间编辑. Spatial A/B is still deferred. The bottom toolbar CF button
+  remains mapped to `spatial.crossfeed`.
 - **UI**: `App::update(Message)` and the `Message`/`StageMessage` enums are public so
   `tests/stage_app_flow.rs` can drive the real panel actions in an isolated data directory;
   everything else in the window stays crate-private. The main window is transparent and

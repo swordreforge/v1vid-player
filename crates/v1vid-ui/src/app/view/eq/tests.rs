@@ -6,6 +6,7 @@ use v1vid_core::eq::EqPreset;
 use v1vid_core::spectrum::BANDS_PER_OCTAVE;
 
 use super::*;
+use crate::app::View;
 use crate::app::eq::{EqEditor, MAX_FREQ, MIN_FREQ};
 use crate::app::view::eq::curve::*;
 use crate::app::view::eq::format::*;
@@ -152,6 +153,101 @@ fn band_rows_label_every_kind() {
     ] {
         assert!(!kind_label(kind).is_empty());
     }
+}
+
+#[test]
+fn binding_row_handles_none_saved_and_missing_spatial_presets() {
+    let mut app = App {
+        view: View::Eq,
+        ..App::default()
+    };
+    app.eq_editor.loaded = true;
+    app.spatial_editor.loaded = true;
+    let _ = app.eq_page();
+
+    app.spatial_editor.merge_saved(
+        vec![
+            v1vid_core::spatial::SpatialPreset {
+                name: "Room".into(),
+                ..v1vid_core::spatial::SpatialPreset::default()
+            },
+            v1vid_core::spatial::SpatialPreset {
+                name: "Wide".into(),
+                ..v1vid_core::spatial::SpatialPreset::default()
+            },
+        ],
+        1,
+    );
+    app.eq_editor.draft.spatial_preset = Some("Room".into());
+    let _ = app.eq_page();
+
+    app.eq_editor.draft.spatial_preset = Some("Deleted".into());
+    let _ = app.eq_page();
+    assert_eq!(SpatialBindingChoice::None.to_string(), "无绑定");
+    assert_eq!(
+        SpatialBindingChoice::Named("Room".into()).to_string(),
+        "Room"
+    );
+    assert_eq!(
+        SpatialBindingChoice::Missing("Room".into()).to_string(),
+        "Room（缺失）"
+    );
+}
+
+#[test]
+fn bound_spatial_results_apply_or_warn_without_losing_state() {
+    let mut app = App::default();
+    app.eq_editor.loaded = true;
+    app.spatial_editor.preset_busy = true;
+    let state = v1vid_core::spatial::SpatialState {
+        config: v1vid_core::spatial::SpatialConfig {
+            enabled: true,
+            preset: v1vid_core::spatial::SpatialPreset {
+                name: "Room".into(),
+                width: 0.75,
+                ..v1vid_core::spatial::SpatialPreset::default()
+            },
+            saved: vec![v1vid_core::spatial::SpatialPreset {
+                name: "Room".into(),
+                width: 0.75,
+                ..v1vid_core::spatial::SpatialPreset::default()
+            }],
+            version: 1,
+        },
+        status: v1vid_core::spatial::SpatialStatus::default(),
+    };
+    let _ = app.update(Message::Eq(EqMessage::BoundSpatialLoaded(
+        "Room".into(),
+        Box::new(Ok(state)),
+    )));
+    assert!(!app.spatial_editor.preset_busy);
+    assert_eq!(app.spatial_editor.draft.name, "Room");
+    assert_eq!(app.spatial_editor.draft.width, 0.75);
+    assert_eq!(app.spatial_editor.saved_names(), ["Room"]);
+    assert!(app.player.spatial_enabled);
+    assert!(
+        app.eq_editor
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("空间绑定「Room」"))
+    );
+
+    let before = app.spatial_editor.draft.clone();
+    app.eq_editor.status = None;
+    app.spatial_editor.preset_busy = true;
+    let _ = app.update(Message::Eq(EqMessage::BoundSpatialLoaded(
+        "Missing".into(),
+        Box::new(Err("unknown spatial preset".into())),
+    )));
+    assert_eq!(app.spatial_editor.draft, before);
+    assert!(!app.spatial_editor.preset_busy);
+    assert!(
+        app.eq_editor
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("空间绑定「Missing」未应用")
+                && status.contains("已保留当前空间配置"))
+    );
 }
 
 // Keep the viewport constants linked to the helpers in `app::eq`.

@@ -2,13 +2,15 @@
 //! IR import + preview, dual-channel EQ curve and static band editor.
 
 use iced::widget::canvas;
-use iced::widget::{button, column, container, row, slider, text, text_input};
+use iced::widget::{button, column, container, pick_list, row, slider, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use v1vid_core::eq::MAX_BANDS;
 use v1vid_core::spatial::{ChannelMode, ConvolutionChannelMode, CrossfeedPreset, SpatialPreset};
 
-use crate::app::spatial::{MatrixPreset, SPATIAL_IR_PATH_INPUT, SpatialChannel, SpatialEditor};
+use crate::app::spatial::{
+    MatrixPreset, SPATIAL_IR_PATH_INPUT, SPATIAL_PRESET_NAME_INPUT, SpatialChannel, SpatialEditor,
+};
 use crate::app::view::eq::format::format_range;
 use crate::app::view::eq::{CURVE_HEIGHT, WARNING_COLOR, choice as eq_choice, note};
 use crate::app::view::spatial::curve::{
@@ -159,6 +161,8 @@ impl App {
             rows.push(note(notice.as_str(), caption, muted));
         }
 
+        rows.push(self.preset_card(editor, accent, muted, label_size, caption));
+
         let stream_rate = if editor.status.sample_rate != 0 {
             editor.status.sample_rate
         } else if self.player.output_rate != 0 {
@@ -249,12 +253,130 @@ impl App {
         }
 
         rows.push(note(
-            "拖动滑条实时试听，松手写入 config.json；快速拖动时预览每 60 ms 合并一次。IR 只在点击导入/回车时加载。撤销/重做只在本次 UI 会话内保留。",
+            "拖动滑条实时试听，松手写入 config.json；快速拖动时预览每 60 ms 合并一次。IR 只在点击导入/回车时加载。命名预设保存活动配置及 IR 路径，撤销/重做只在本次 UI 会话内保留。",
             caption,
             muted,
         ));
 
         column(rows).spacing(10).into()
+    }
+
+    fn preset_card<'a>(
+        &'a self,
+        editor: &'a SpatialEditor,
+        accent: Color,
+        muted: Color,
+        label: f32,
+        caption: f32,
+    ) -> Element<'a, Message> {
+        let saved = editor.saved_names();
+        let state_label = if editor.preset_is_saved() {
+            if editor.saved_modified() {
+                " · 有未保存修改"
+            } else {
+                " · 已保存"
+            }
+        } else {
+            " · 未保存"
+        };
+        let mut rows: Vec<Element<'_, Message>> = vec![
+            row![
+                text("空间预设")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text(format!("当前：{}{}", editor.draft.name.trim(), state_label))
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(muted),
+                iced::widget::space::horizontal(),
+                text(format!("已保存 {} 个", saved.len()))
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        let mut load_row = row![
+            text("加载预设")
+                .font(typography::ui_font())
+                .size(label)
+                .width(Length::Fixed(86.0))
+                .color(muted),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        if saved.is_empty() {
+            load_row = load_row.push(
+                text("尚无命名预设；在下方填写名称并点击「保存」")
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(muted),
+            );
+        } else {
+            let selected = saved
+                .iter()
+                .find(|name| name.as_str() == editor.draft.name.trim());
+            load_row = load_row.push(
+                pick_list(saved, selected, |name: String| {
+                    Message::Spatial(SpatialMessage::LoadPreset(name))
+                })
+                .placeholder("选择已保存的空间预设")
+                .width(Length::Fixed(240.0)),
+            );
+        }
+        rows.push(load_row.into());
+
+        let can_operate = editor.loaded && !editor.preset_busy;
+        rows.push(
+            row![
+                text("预设名")
+                    .font(typography::ui_font())
+                    .size(label)
+                    .width(Length::Fixed(86.0))
+                    .color(muted),
+                text_input("空间预设名称", &editor.preset_name)
+                    .font(typography::ui_font())
+                    .id(iced::widget::Id::new(SPATIAL_PRESET_NAME_INPUT))
+                    .on_input(|name| Message::Spatial(SpatialMessage::PresetNameChanged(name)))
+                    .on_submit(Message::Spatial(SpatialMessage::SavePreset))
+                    .padding(6)
+                    .width(Length::Fixed(240.0)),
+                button(text("保存").font(typography::ui_font()).size(label))
+                    .on_press_maybe(
+                        can_operate.then_some(Message::Spatial(SpatialMessage::SavePreset)),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("重命名").font(typography::ui_font()).size(label))
+                    .on_press_maybe(
+                        can_operate.then_some(Message::Spatial(SpatialMessage::RenamePreset)),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("删除预设").font(typography::ui_font()).size(label))
+                    .on_press_maybe(
+                        can_operate.then_some(Message::Spatial(SpatialMessage::DeletePreset)),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        if editor.preset_busy {
+            rows.push(note("预设处理中…", caption, muted));
+        }
+        rows.push(note(
+            "保存/重命名/删除写入 config.json.spatial.saved，IR 路径随预设保存；EQ 绑定在「参数均衡」页的预设区设置，加载绑定的 EQ 预设时会自动应用对应空间预设。重命名或删除空间预设不会反向改写已有 EQ 绑定，缺失的绑定会在参数均衡页提示。",
+            caption,
+            muted,
+        ));
+        card(rows)
     }
 
     fn enhancement_card<'a>(

@@ -24,14 +24,18 @@ impl App {
     /// Loads the live preset and saved list on a worker. `loading` keeps the
     /// tick from starting a second request while one is in flight.
     pub(crate) fn open_eq(&mut self) -> Task<Message> {
+        // The equalizer page's spatial binding picker needs the saved spatial
+        // names even when the user has not visited the spatial section yet.
+        let spatial = self.open_spatial_if_needed();
         if self.eq_editor.loading {
-            return Task::none();
+            return spatial;
         }
         self.eq_editor.loading = true;
-        background::task(
+        let eq = background::task(
             || api::player_eq_get().map_err(|error| error.to_string()),
             |result| Message::Eq(EqMessage::Loaded(result)),
-        )
+        );
+        Task::batch([eq, spatial])
     }
 
     pub(crate) fn apply_eq_loaded(&mut self, result: Result<EqConfig, String>) {
@@ -63,10 +67,11 @@ impl App {
     }
 
     /// Replaces the draft with a saved preset. The daemon is told on the same
-    /// call, so this is also the point that persists the selection.
-    pub(crate) fn load_eq_preset(&mut self, name: String) {
+    /// call, so this is also the point that persists the selection. A bound
+    /// spatial preset is loaded on a worker so IR parsing cannot stall a frame.
+    pub(crate) fn load_eq_preset(&mut self, name: String) -> Task<Message> {
         if !self.eq_ready() {
-            return;
+            return Task::none();
         }
         let preset = self
             .eq_editor
@@ -77,7 +82,7 @@ impl App {
 
         let Some(preset) = preset else {
             self.eq_editor.status = Some(format!("均衡: 未找到预设 {name}"));
-            return;
+            return Task::none();
         };
 
         let snapshot = self.eq_editor.draft.clone();
@@ -94,6 +99,10 @@ impl App {
         self.eq_editor.push_undo(snapshot);
         self.eq_editor.settle();
         self.send_eq(true);
+        if let Some(binding) = self.eq_editor.draft.spatial_preset.clone() {
+            return self.load_eq_bound_spatial(binding);
+        }
+        Task::none()
     }
 
     pub(crate) fn eq_flat(&mut self) {
@@ -297,11 +306,12 @@ impl App {
             EqMessage::Loaded(result) => self.apply_eq_loaded(result),
             EqMessage::Enable(enabled) => self.set_eq_enabled(enabled),
             EqMessage::SelectBand(index) => self.select_eq_band(index),
-            EqMessage::PresetLoad(name) => self.load_eq_preset(name),
+            EqMessage::PresetLoad(name) => return self.load_eq_preset(name),
             EqMessage::Flat => self.eq_flat(),
             EqMessage::Refresh => {
                 self.commit_eq_if_pending();
                 self.eq_editor.loaded = false;
+                self.spatial_editor.loaded = false;
                 self.restart_spectrum();
                 return self.open_eq();
             }
@@ -380,6 +390,12 @@ impl App {
             EqMessage::SavePreset => self.save_eq_preset(false),
             EqMessage::RenamePreset => self.save_eq_preset(true),
             EqMessage::DeletePreset => self.delete_eq_preset(),
+            EqMessage::SpatialBindingChanged(binding) => {
+                self.set_eq_spatial_binding(binding);
+            }
+            EqMessage::BoundSpatialLoaded(name, result) => {
+                self.apply_eq_bound_spatial_loaded(name, *result);
+            }
             EqMessage::ImportPathChanged(path) => self.set_eq_import_path(path),
             EqMessage::Import => self.import_eq(),
             EqMessage::CopyToB => self.copy_eq_to_b(),

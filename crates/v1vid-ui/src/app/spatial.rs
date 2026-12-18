@@ -13,6 +13,9 @@ pub(crate) const MAX_HISTORY: usize = 32;
 /// Id of the IR path text field, used for the focus check before arrow keys
 /// are allowed to nudge a curve band.
 pub(crate) const SPATIAL_IR_PATH_INPUT: &str = "spatial-ir-path";
+/// Id of the named spatial preset text field; like the IR path it keeps arrow
+/// keys from nudging the curve while typing.
+pub(crate) const SPATIAL_PRESET_NAME_INPUT: &str = "spatial-preset-name";
 
 /// Channel currently selected for viewing/editing the per-channel EQ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +95,14 @@ pub(crate) struct SpatialCurvePress {
 pub(crate) struct SpatialEditor {
     /// Latest `player.spatial.get` config (saved list/version live here).
     pub(crate) config: Option<SpatialConfig>,
+    /// Names of `config.saved`, cached for the preset picker.
+    saved_names: Vec<String>,
     pub(crate) draft: SpatialPreset,
+    /// Text in the save-as/rename field; distinct from `draft.name` until the
+    /// user saves or renames.
+    pub(crate) preset_name: String,
+    /// A preset save/load/delete request is running on a worker.
+    pub(crate) preset_busy: bool,
     pub(crate) enabled: bool,
     pub(crate) loaded: bool,
     pub(crate) loading: bool,
@@ -127,7 +137,10 @@ impl Default for SpatialEditor {
     fn default() -> Self {
         Self {
             config: None,
+            saved_names: Vec::new(),
             draft: SpatialPreset::default(),
+            preset_name: "Default".into(),
+            preset_busy: false,
             enabled: false,
             loaded: false,
             loading: false,
@@ -190,6 +203,7 @@ impl SpatialEditor {
         if !keep_draft {
             self.enabled = config.enabled;
             self.draft = config.preset.clone();
+            self.preset_name = self.draft.name.clone();
             self.ir_path_input = config
                 .preset
                 .convolution
@@ -211,13 +225,70 @@ impl SpatialEditor {
         self.status = status;
         self.ir_loading = false;
         self.ir_error = None;
+        self.preset_busy = false;
         self.config = Some(config);
+        self.refresh_saved_names();
         self.loaded = true;
         self.loading = false;
         if had_ir != self.status.ir_info {
             self.ir_touch();
         }
         self.touch();
+    }
+
+    /// Rebuilds the cached picker names after the saved list changes.
+    pub(crate) fn refresh_saved_names(&mut self) {
+        self.saved_names.clear();
+        if let Some(config) = &self.config {
+            self.saved_names
+                .extend(config.saved.iter().map(|preset| preset.name.clone()));
+        }
+    }
+
+    pub(crate) fn saved_names(&self) -> &[String] {
+        &self.saved_names
+    }
+
+    /// Replaces only the saved list/version after a preset save or delete.
+    /// The active draft, status and undo history stay untouched.
+    pub(crate) fn merge_saved(&mut self, saved: Vec<SpatialPreset>, version: u32) {
+        match self.config.as_mut() {
+            Some(config) => {
+                config.saved = saved;
+                config.version = version;
+            }
+            None => {
+                self.config = Some(SpatialConfig {
+                    saved,
+                    version,
+                    ..SpatialConfig::default()
+                });
+            }
+        }
+        self.refresh_saved_names();
+        self.touch();
+    }
+
+    pub(crate) fn preset_is_saved(&self) -> bool {
+        let name = self.draft.name.trim();
+        !name.is_empty()
+            && self
+                .config
+                .as_ref()
+                .is_some_and(|config| config.saved.iter().any(|preset| preset.name == name))
+    }
+
+    /// True when the active draft differs from the saved preset of the same
+    /// name, so the page can point at the Save button instead of implying the
+    /// edits already survived a restart.
+    pub(crate) fn saved_modified(&self) -> bool {
+        let name = self.draft.name.trim();
+        self.config.as_ref().is_some_and(|config| {
+            config
+                .saved
+                .iter()
+                .any(|preset| preset.name == name && *preset != self.draft)
+        })
     }
 
     pub(crate) fn convolution(&self) -> Option<&ConvolutionConfig> {
@@ -576,6 +647,40 @@ mod tests {
         editor.redo.push(SpatialPreset::default());
         editor.push_undo(SpatialPreset::default());
         assert!(editor.redo.is_empty());
+    }
+
+    #[test]
+    fn saved_names_merge_and_modified_state_track_the_catalog() {
+        let room = SpatialPreset {
+            name: "Room".into(),
+            width: 1.25,
+            ..SpatialPreset::default()
+        };
+        let wide = SpatialPreset {
+            name: "Wide".into(),
+            width: 1.5,
+            ..SpatialPreset::default()
+        };
+        let config = SpatialConfig {
+            enabled: true,
+            preset: room.clone(),
+            saved: vec![room.clone(), wide.clone()],
+            version: 1,
+        };
+        let mut editor = SpatialEditor::default();
+        editor.apply_config(config, SpatialStatus::default(), false);
+        assert_eq!(editor.saved_names(), ["Room", "Wide"]);
+        assert_eq!(editor.preset_name, "Room");
+        assert!(editor.preset_is_saved());
+        assert!(!editor.saved_modified());
+
+        editor.draft.width = 0.5;
+        assert!(editor.saved_modified());
+        editor.merge_saved(vec![wide.clone()], 1);
+        assert_eq!(editor.saved_names(), ["Wide"]);
+        assert_eq!(editor.draft.width, 0.5);
+        assert!(!editor.preset_is_saved());
+        assert_eq!(editor.config.as_ref().unwrap().saved, vec![wide]);
     }
 
     #[test]

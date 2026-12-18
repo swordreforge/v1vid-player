@@ -449,11 +449,16 @@ State and config:
   errors and a small normalized IR frequency-response preview) and an advanced view
   adding channel mode/matrix presets, dual L/R or M/S curves with static per-channel
   band editing, custom crossfeed parameters, and IR channel mode/pre-delay/normalize/
-  reload/clear. Sliders preview for 60 ms and commit on release/leave; undo/redo keep
-  32 drafts per session; IR import is asynchronous and a failure keeps the previous
-  working IR. The settings page also has a 空间处理 switch and an 打开空间编辑 button.
-  Named spatial preset management and EQ-preset binding controls are deferred to a
-  later UI iteration (core/API/CLI already support them).
+  reload/clear. A preset card loads saved spatial presets and saves/renames/deletes
+  them asynchronously (the IR path travels with the preset; a save-as/rename does
+  not rewrite existing EQ bindings). Sliders preview for 60 ms and commit on
+  release/leave; undo/redo keep 32 drafts per session; IR import is asynchronous
+  and a failure keeps the previous working IR. The settings page also has a 空间处理
+  switch and an 打开空间编辑 button. On the 参数均衡 section, the preset area has a
+  空间绑定 picker (无绑定 / saved spatial presets / missing marker); the binding is
+  stored when the EQ preset is saved, and loading that EQ preset applies its bound
+  spatial preset asynchronously (a stale binding keeps the current spatial config
+  and shows a warning). Spatial A/B is not included yet.
 - Tabs are `播放` / `曲库` / `均衡` / `设备`, plus `设置`; `均衡` hides below 980 px and
   the settings page keeps an entry to it. The `播放` page shows a 150px cover,
   title/artist/album, an **add to playlist** button and a scrolling lyric panel; the

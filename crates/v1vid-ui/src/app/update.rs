@@ -79,20 +79,27 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
-            let spatial = if state.view == View::Eq
-                && state.eq_section == EqSection::Spatial
-                && !state.spatial_editor.loaded
-            {
-                state.open_spatial()
+            let spatial = if state.view == View::Eq && state.eq_section == EqSection::Spatial {
+                if !state.spatial_editor.loaded {
+                    state.open_spatial()
+                } else {
+                    Task::none()
+                }
             } else {
                 Task::none()
             };
+            let spatial_presets =
+                if state.view == View::Eq && state.eq_section == EqSection::Equalizer {
+                    state.open_spatial_if_needed()
+                } else {
+                    Task::none()
+                };
             let spectrum = if state.view == View::Eq && state.eq_section == EqSection::Equalizer {
                 state.request_spectrum()
             } else {
                 Task::none()
             };
-            return Task::batch([device, scan, thumbs, eq, spatial, spectrum]);
+            return Task::batch([device, scan, thumbs, eq, spatial, spatial_presets, spectrum]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => {
@@ -150,7 +157,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     if !state.eq_editor.loaded {
                         state.open_eq()
                     } else {
-                        Task::none()
+                        state.open_spatial_if_needed()
                     }
                 }
                 EqSection::Spatial => {

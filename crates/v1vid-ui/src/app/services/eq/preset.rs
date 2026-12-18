@@ -1,8 +1,11 @@
 //! Named preset save/rename/delete, AutoEQ import and the A/B pair.
 
+use iced::Task;
 use v1vid_core::api;
+use v1vid_core::spatial::SpatialState;
 
-use crate::app::App;
+use crate::app::{App, EqMessage, Message};
+use crate::background;
 
 impl App {
     pub(crate) fn set_eq_preset_name(&mut self, name: String) {
@@ -11,6 +14,66 @@ impl App {
 
     pub(crate) fn set_eq_import_path(&mut self, path: String) {
         self.eq_editor.import_path = path;
+    }
+
+    /// Sets or clears the spatial preset bound to the current EQ draft. The
+    /// active config is persisted immediately like any other EQ edit; the
+    /// named preset list picks the binding up when the user clicks Save.
+    pub(crate) fn set_eq_spatial_binding(&mut self, binding: Option<String>) {
+        if !self.eq_ready() {
+            return;
+        }
+        let binding = binding
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        if self.eq_editor.draft.spatial_preset == binding {
+            return;
+        }
+        let snapshot = self.eq_editor.draft.clone();
+        self.eq_editor.draft.spatial_preset = binding.clone();
+        self.eq_editor.push_undo(snapshot);
+        self.eq_editor.settle();
+        self.send_eq(true);
+        self.eq_editor.notice = Some(match binding {
+            Some(name) => format!("已绑定空间预设「{name}」；点击「保存」写入命名 EQ 预设"),
+            None => "已清除空间绑定；点击「保存」写入命名 EQ 预设".into(),
+        });
+    }
+
+    /// Starts loading the spatial preset referenced by a loaded EQ preset.
+    pub(crate) fn load_eq_bound_spatial(&mut self, name: String) -> Task<Message> {
+        self.spatial_editor.preset_busy = true;
+        let request = name.clone();
+        background::task(
+            move || {
+                let result =
+                    api::player_spatial_preset_load(&request).map_err(|error| error.to_string());
+                (request, result)
+            },
+            |(name, result)| Message::Eq(EqMessage::BoundSpatialLoaded(name, Box::new(result))),
+        )
+    }
+
+    /// Applies a bound spatial preset result asynchronously. A stale binding
+    /// must not break the EQ load: keep the current spatial state and surface
+    /// the reason in the EQ page's warning line.
+    pub(crate) fn apply_eq_bound_spatial_loaded(
+        &mut self,
+        name: String,
+        result: Result<SpatialState, String>,
+    ) {
+        self.spatial_editor.preset_busy = false;
+        match result {
+            Ok(state) => {
+                self.apply_spatial_state(state, false);
+                self.eq_editor.notice = Some(format!("已加载预设，并应用空间绑定「{name}」"));
+            }
+            Err(error) => {
+                self.eq_editor.status = Some(format!(
+                    "空间绑定「{name}」未应用：{error}（已保留当前空间配置）"
+                ));
+            }
+        }
     }
 
     /// Upsert the draft under the name field. `rename` also removes the old

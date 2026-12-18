@@ -7,6 +7,26 @@ use v1vid_core::spatial::{
     SpatialEqBand, SpatialPreset, SpatialStatus,
 };
 
+fn loaded_state(ir_response: Vec<IrResponsePoint>) -> v1vid_core::spatial::SpatialState {
+    v1vid_core::spatial::SpatialState {
+        config: v1vid_core::spatial::SpatialConfig {
+            enabled: true,
+            preset: SpatialPreset::default(),
+            saved: Vec::new(),
+            version: 1,
+        },
+        status: SpatialStatus {
+            ir_loaded: !ir_response.is_empty(),
+            ir_path: None,
+            ir_error: None,
+            ir_info: None,
+            latency_frames: 0,
+            latency_ms: 0.0,
+            sample_rate: 48_000,
+        },
+    }
+}
+
 fn loaded_ir_status() -> SpatialStatus {
     SpatialStatus {
         ir_loaded: true,
@@ -69,6 +89,29 @@ fn spatial_page_builds_in_simple_advanced_matrix_and_error_states() {
     };
     app.spatial_editor.status = loaded_ir_status();
     app.spatial_editor.ir_path_input = "/music/room.wav".into();
+    app.spatial_editor.merge_saved(
+        vec![
+            SpatialPreset {
+                name: "Room".into(),
+                width: 1.25,
+                ..SpatialPreset::default()
+            },
+            SpatialPreset {
+                name: "Wide".into(),
+                width: 1.5,
+                ..SpatialPreset::default()
+            },
+        ],
+        1,
+    );
+    let _ = app.eq_page();
+    app.spatial_editor.preset_name = "Renamed".into();
+    app.spatial_editor.preset_busy = true;
+    let _ = app.eq_page();
+    app.spatial_editor.preset_busy = false;
+    app.spatial_editor.draft.name = "live".into();
+    app.spatial_editor.draft.width = 1.3;
+    app.spatial_editor.preset_name = "live".into();
     let _ = app.eq_page();
 
     // Advanced: per-channel bands, custom crossfeed, matrix and IR errors.
@@ -152,6 +195,101 @@ fn ir_status_switches_between_unloaded_loading_error_and_loaded() {
 }
 
 #[test]
+fn preset_loaded_deleted_and_failed_results_update_editor_state() {
+    let mut app = App {
+        view: View::Eq,
+        eq_section: EqSection::Spatial,
+        ..App::default()
+    };
+    app.spatial_editor.loaded = true;
+    app.spatial_editor.preset_busy = true;
+
+    let mut loaded = loaded_state(Vec::new());
+    loaded.config.preset.name = "Room".into();
+    loaded.config.preset.width = 0.8;
+    loaded.config.saved = vec![
+        SpatialPreset {
+            name: "Room".into(),
+            width: 0.8,
+            ..SpatialPreset::default()
+        },
+        SpatialPreset {
+            name: "Wide".into(),
+            width: 1.5,
+            ..SpatialPreset::default()
+        },
+    ];
+    let _ = app.update(Message::Spatial(SpatialMessage::PresetLoaded(
+        "Room".into(),
+        Ok(loaded),
+    )));
+    assert!(!app.spatial_editor.preset_busy);
+    assert!(app.spatial_editor.enabled);
+    assert_eq!(app.spatial_editor.draft.name, "Room");
+    assert_eq!(app.spatial_editor.preset_name, "Room");
+    assert_eq!(app.spatial_editor.draft.width, 0.8);
+    assert_eq!(app.spatial_editor.saved_names(), ["Room", "Wide"]);
+    assert!(app.player.spatial_enabled);
+    assert!(
+        app.spatial_editor
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("已加载空间预设「Room」"))
+    );
+
+    let before = app.spatial_editor.draft.clone();
+    app.spatial_editor.preset_busy = true;
+    let _ = app.update(Message::Spatial(SpatialMessage::PresetLoaded(
+        "Missing".into(),
+        Err("unknown spatial preset".into()),
+    )));
+    assert_eq!(app.spatial_editor.draft, before);
+    assert!(!app.spatial_editor.preset_busy);
+    assert!(
+        app.spatial_editor
+            .ui_error
+            .as_deref()
+            .is_some_and(|error| error.contains("unknown spatial preset"))
+    );
+
+    let mut deleted = loaded_state(Vec::new());
+    deleted.config.saved = vec![SpatialPreset {
+        name: "Wide".into(),
+        width: 1.5,
+        ..SpatialPreset::default()
+    }];
+    app.spatial_editor.preset_busy = true;
+    let _ = app.update(Message::Spatial(SpatialMessage::PresetDeleted(
+        "Room".into(),
+        Ok(deleted),
+    )));
+    assert!(!app.spatial_editor.preset_busy);
+    assert_eq!(app.spatial_editor.saved_names(), ["Wide"]);
+    assert!(app.spatial_editor.draft.name == "Room");
+    assert!(!app.spatial_editor.preset_is_saved());
+    assert!(
+        app.spatial_editor
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("EQ 绑定"))
+    );
+
+    app.spatial_editor.preset_busy = true;
+    let _ = app.update(Message::Spatial(SpatialMessage::PresetSaved(
+        "Room".into(),
+        false,
+        Err("disk full".into()),
+    )));
+    assert!(!app.spatial_editor.preset_busy);
+    assert!(
+        app.spatial_editor
+            .ui_error
+            .as_deref()
+            .is_some_and(|error| error.contains("disk full"))
+    );
+}
+
+#[test]
 fn spatial_messages_route_through_update_without_a_daemon_side_effect_for_pure_edits() {
     // Pure editor actions (advanced toggle, path typing) must not call the
     // daemon; drive them through the real message router.
@@ -169,6 +307,10 @@ fn spatial_messages_route_through_update_without_a_daemon_side_effect_for_pure_e
         "/tmp/room.wav".into(),
     )));
     assert_eq!(app.spatial_editor.ir_path_input, "/tmp/room.wav");
+    let _ = app.update(Message::Spatial(SpatialMessage::PresetNameChanged(
+        "Living Room".into(),
+    )));
+    assert_eq!(app.spatial_editor.preset_name, "Living Room");
     let _ = app.update(Message::Spatial(SpatialMessage::ToggleAdvanced));
     assert!(!app.spatial_editor.advanced);
 }
