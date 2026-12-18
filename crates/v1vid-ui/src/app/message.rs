@@ -8,12 +8,16 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::model::Track;
+use v1vid_core::spatial::{ChannelMode, ConvolutionChannelMode, CrossfeedPreset, SpatialState};
 
 use crate::art::ArtResult;
 use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
-use crate::app::{BarSide, DacField, DeviceUpdate, DrawerTab, FontEntry, TextScale, View};
+use crate::app::spatial::{MatrixPreset, SpatialChannel};
+use crate::app::{
+    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, TextScale, View,
+};
 
 /// Everything the watermark form sends. Sliders edit a draft and commit on
 /// release; text and paths commit on Enter.
@@ -104,6 +108,63 @@ pub enum EqMessage {
     /// Grey static average spectrum: show/hide or a fresh daemon answer.
     ToggleSpectrum,
     SpectrumLoaded(Result<v1vid_core::spectrum::SpectrumResponse, String>),
+}
+
+/// Everything the spatial section of the EQ page sends.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum SpatialMessage {
+    Loaded(Result<SpatialState, String>),
+    Enable(bool),
+    ToggleAdvanced,
+    Refresh,
+    Reset,
+    Undo,
+    Redo,
+    Commit,
+    PreviewTick,
+    ToggleEnhance(bool),
+    Width(f32),
+    Balance(f32),
+    BassEnabled(bool),
+    BassFreq(f32),
+    CrossfeedPreset(CrossfeedPreset),
+    CrossfeedCutoff(f32),
+    CrossfeedDelay(f32),
+    CrossfeedGain(f32),
+    CrossfeedDirectGain(f32),
+    ConvolutionEnabled(bool),
+    ConvolutionMix(f32),
+    ConvolutionPreamp(f32),
+    ConvolutionPreDelay(f32),
+    ConvolutionNormalize(bool),
+    ConvolutionChannelMode(ConvolutionChannelMode),
+    IrPathChanged(String),
+    ImportIr,
+    IrLoaded(Result<SpatialState, String>),
+    ClearIr,
+    ChannelMode(ChannelMode),
+    MatrixPreset(MatrixPreset),
+    SelectChannel(SpatialChannel),
+    SelectBand(usize),
+    ToggleBand(usize),
+    AddBand,
+    RemoveBand,
+    BandKind(FilterKind),
+    BandGain(f32),
+    BandFreq(f32),
+    BandQ(f32),
+    CurvePress(Option<usize>, f32, f32),
+    CurveDrag(f32, f32),
+    WheelQ(usize, f32),
+    WheelGain(usize, f32),
+    View(f32, f32),
+    ResetView,
+    NudgeKey(iced::keyboard::key::Named),
+    NudgeRelease,
+    PointerPressed,
+    FocusChecked(bool),
+    CancelPress,
 }
 
 /// Everything the shader workbench sends.
@@ -279,6 +340,9 @@ pub enum Message {
     /// Down-convert over-limit DSD files instead of playing them as PCM.
     SetDsdConvert(bool),
     Eq(EqMessage),
+    Spatial(SpatialMessage),
+    /// Switch the EQ page between the equalizer and spatial sections.
+    OpenEqSection(EqSection),
     /// Shift is held down; canvas wheel events carry no modifiers.
     ShiftHeld(bool),
     /// Layer-shell request, such as the wallpaper input region. Produced only by

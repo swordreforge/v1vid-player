@@ -101,6 +101,7 @@ impl ChannelSpec {
 /// audio callback can copy it without allocating.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SpatialSpec {
+    enhance_enabled: bool,
     channel_mode: ChannelMode,
     matrix: MatrixConfig,
     left: ChannelSpec,
@@ -151,6 +152,7 @@ impl SpatialSpec {
             0
         };
         Self {
+            enhance_enabled: preset.enhance_enabled,
             channel_mode: preset.channel_mode,
             matrix: preset.matrix,
             left: ChannelSpec::from_bands(&preset.left_eq),
@@ -179,7 +181,8 @@ impl SpatialSpec {
     }
 
     fn is_structural_change(&self, next: &Self) -> bool {
-        self.channel_mode != next.channel_mode
+        self.enhance_enabled != next.enhance_enabled
+            || self.channel_mode != next.channel_mode
             || self.bass_enabled != next.bass_enabled
             || self.crossfeed_on != next.crossfeed_on
             || self.crossfeed_delay_ms != next.crossfeed_delay_ms
@@ -449,46 +452,52 @@ impl SpatialProcessor {
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
         self.advance();
 
-        let (mut left, mut right) = match self.applied.channel_mode {
-            ChannelMode::Stereo => (self.left_eq.process(left), self.right_eq.process(right)),
-            ChannelMode::MidSide => {
-                let mut mid = (left + right) * 0.5;
+        let (mut left, mut right) = if self.applied.enhance_enabled {
+            let (mut left, mut right) = match self.applied.channel_mode {
+                ChannelMode::Stereo => (self.left_eq.process(left), self.right_eq.process(right)),
+                ChannelMode::MidSide => {
+                    let mut mid = (left + right) * 0.5;
+                    let mut side = (left - right) * 0.5;
+                    mid = self.mid_eq.process(mid);
+                    side = self.side_eq.process(side);
+                    (mid + side, mid - side)
+                }
+                ChannelMode::Matrix => {
+                    let matrix = self.applied.matrix;
+                    (
+                        matrix.ll * left + matrix.lr * right,
+                        matrix.rl * left + matrix.rr * right,
+                    )
+                }
+            };
+
+            if self.applied.width != 1.0 || self.applied.balance != 0.0 || self.applied.bass_enabled
+            {
+                let mid = (left + right) * 0.5;
                 let mut side = (left - right) * 0.5;
-                mid = self.mid_eq.process(mid);
-                side = self.side_eq.process(side);
-                (mid + side, mid - side)
+                side *= self.applied.width;
+                if self.applied.bass_enabled {
+                    let low = self.bass_lp.process(side);
+                    side -= low;
+                }
+                left = mid + side;
+                right = mid - side;
+                if self.applied.balance > 0.0 {
+                    left *= 1.0 - self.applied.balance;
+                } else if self.applied.balance < 0.0 {
+                    right *= 1.0 + self.applied.balance;
+                }
             }
-            ChannelMode::Matrix => {
-                let matrix = self.applied.matrix;
-                (
-                    matrix.ll * left + matrix.lr * right,
-                    matrix.rl * left + matrix.rr * right,
-                )
+
+            if self.applied.crossfeed_on {
+                let (next_left, next_right) = self.crossfeed.process(left, right);
+                left = next_left;
+                right = next_right;
             }
+            (left, right)
+        } else {
+            (left, right)
         };
-
-        if self.applied.width != 1.0 || self.applied.balance != 0.0 || self.applied.bass_enabled {
-            let mid = (left + right) * 0.5;
-            let mut side = (left - right) * 0.5;
-            side *= self.applied.width;
-            if self.applied.bass_enabled {
-                let low = self.bass_lp.process(side);
-                side -= low;
-            }
-            left = mid + side;
-            right = mid - side;
-            if self.applied.balance > 0.0 {
-                left *= 1.0 - self.applied.balance;
-            } else if self.applied.balance < 0.0 {
-                right *= 1.0 + self.applied.balance;
-            }
-        }
-
-        if self.applied.crossfeed_on {
-            let (next_left, next_right) = self.crossfeed.process(left, right);
-            left = next_left;
-            right = next_right;
-        }
 
         if self.applied.conv_active
             && let Some(runtime) = self.runtime.as_mut()

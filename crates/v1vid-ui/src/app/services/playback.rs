@@ -151,6 +151,19 @@ impl App {
 
         if let Err(error) = api::player_crossfeed(mode) {
             self.note_error("crossfeed", error);
+        } else if self.spatial_editor.loaded
+            && !self.spatial_editor.dirty
+            && self.spatial_editor.gesture.is_none()
+        {
+            self.spatial_editor.draft.crossfeed =
+                v1vid_core::spatial::CrossfeedConfig::with_preset(mode);
+            if mode != CrossfeedPreset::Off {
+                self.spatial_editor.enabled = true;
+            }
+            self.spatial_editor.touch();
+        }
+        if mode != CrossfeedPreset::Off {
+            self.player.spatial_enabled = true;
         }
 
         self.player.crossfeed = mode;

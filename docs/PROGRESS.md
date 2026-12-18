@@ -3,7 +3,7 @@
 最后更新：2026-12-18
 
 - 当前分支：`main`（remote：`origin`）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 与 spatial 阶段（矩阵/M-S/每声道 EQ/bass mono/FIR 房间校正）已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；支持同一逻辑歌曲的多音质变体分组/默认无损优先/手动切换与队列歌单去重；模块拆分阶段 1–5 已收口
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 与 spatial 阶段（矩阵/M-S/每声道 EQ/bass mono/FIR 房间校正）及其空间页 UI 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；支持同一逻辑歌曲的多音质变体分组/默认无损优先/手动切换与队列歌单去重；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 当前 HEAD：以 `git log -1` 为准（最近功能：同曲多音质变体去重、UI 主题、水印分组）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
@@ -24,7 +24,7 @@
 ```text
 crates/
   v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/spatial/crossfeed、PipeWire 输出（含输出枚举/热插拔）、IPC、supervisor
-  v1vid-ui/     iced 主窗口（播放 / 曲库 / 设备、封面墙、队列抽屉、取色/主题、水印、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
+  v1vid-ui/     iced 主窗口（播放 / 曲库 / 均衡（参数 EQ + 空间）/ 设备、封面墙、队列抽屉、取色/主题、水印、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
   v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色（main / daemon / ctl / tray 分文件）
 ```
 
@@ -205,7 +205,8 @@ crates/
 
 - 主窗口：1100×720，透明 + `application_id=v1vid`；最后停留的页写入 `~/.local/share/v1vid/ui.json`（`player`/`library`/`eq`/`device`/`settings`）
 - 页面：`播放`（正在播放 + 歌词）、`曲库`（封面墙 + 专辑页）、`均衡`（响应曲线 + 频段）、`设备`（LETECIEL）、`设置`
-- 均衡页（M3-3/M3-4）：顶栏「均衡」（<980 px 隐藏，设置页保留入口）；启用开关走 `player.eq`；曲线画总静态响应、ISO 226 60↔80 phon 虚线参考和当前音量下的响度补偿，1-2-5 频率网格；滚轮以光标为中心缩放、左键拖动平移、双击或按钮复位；16 段列表带 ON/OFF，选中段有 8 种类型按钮、频率/增益/Q 滑条和动态参数（Cut/Boost、阈值、比率、范围、attack/release、检测 Q），还有 SOLO、增删段、保存为/重命名/删除预设、A/B 与导入路径；曲线上每段有圆点，拖动圆点改频率/增益，空白拖动平移，曲线下方显示视口起止频率和倍频程数；拖动立即更新曲线并每 60 ms 发一次 `persist=false` 预览，松手/离开/重开页面 `persist=true`；撤销/重做 32 层只存内存；加载预设/平坦自动开启 EQ；灰色区域显示当前曲目的静态平均频谱（独立纵向刻度），可用「频谱」按钮关闭，分析中/不可用会显示提示；换曲立即清掉旧图。`EqResponse` 每次重绘只设计一次系数，避免缩放/拖动时每采样点重算
+- 均衡页二级导航（M4.4）：`EqSection { Equalizer, Spatial }`，`ui.json.eq_section` 持久化；离开/切换分区先提交当前草稿；设置页音质区新增「空间处理」总开关与「打开空间编辑」。空间页默认简洁视图：空间增强卡片（增强模块开关、宽度 0–200%、平衡 ±100、低频单声道 20–500 Hz、crossfeed 关/弱/强）、房间校正卡片（模块开关、IR 路径文本框+导入（回车同提交）、异步加载状态/元数据/错误保留旧 IR、干湿比、前级增益、只读归一化 IR 频响预览）；高级区含通道模式（立体声/Mid-Side/矩阵）与矩阵预设（直通/交换/单声道）、L/R 或 M/S 双曲线（主实线 accent / 副冷蓝虚线，复用 `EqResponse`）与每声道静态段编辑（最多 16 段，与 EQ 同构滑条/曲线手势/60 ms 预览/松手落盘/32 层 undo-redo）、自定义 crossfeed、IR 声道模式/预延迟/归一化/重新加载/清除；底部状态显示输出流率、设计流率、FIR 延迟与进度补偿、旁路/关闭/IR 重采样提示；键盘/指针/预览事件经 EQ 监听按分区转发；命名预设与 EQ 绑定 UI 及 A/B 暂留后续迭代
+- 均衡页参数 EQ（M3-3/M3-4）：顶栏「均衡」（<980 px 隐藏，设置页保留入口）；启用开关走 `player.eq`；曲线画总静态响应、ISO 226 60↔80 phon 虚线参考和当前音量下的响度补偿，1-2-5 频率网格；滚轮以光标为中心缩放、左键拖动平移、双击或按钮复位；16 段列表带 ON/OFF，选中段有 8 种类型按钮、频率/增益/Q 滑条和动态参数（Cut/Boost、阈值、比率、范围、attack/release、检测 Q），还有 SOLO、增删段、保存为/重命名/删除预设、A/B 与导入路径；曲线上每段有圆点，拖动圆点改频率/增益，空白拖动平移，曲线下方显示视口起止频率和倍频程数；拖动立即更新曲线并每 60 ms 发一次 `persist=false` 预览，松手/离开/重开页面 `persist=true`；撤销/重做 32 层只存内存；加载预设/平坦自动开启 EQ；灰色区域显示当前曲目的静态平均频谱（独立纵向刻度），可用「频谱」按钮关闭，分析中/不可用会显示提示；换曲立即清掉旧图。`EqResponse` 每次重绘只设计一次系数，避免缩放/拖动时每采样点重算
 - 封面准备：`app/art.rs` 在 `v1vid-art` 线程上从 480px 缩略图派生三样产物（缩略图、调色板、毛玻璃底图），结果以 `Message::ArtReady` 回到 UI；`App::art_requested` 只接受最新请求，过期结果丢弃。`App::update` 每条消息后调用一次 `ensure_palette`，所以切歌不需要各调用点各自触发，`poll()` 不再解码
   - 原做法在 `poll()` 里同步解码两次原图（调色板、毛玻璃各一次），本机 3000×3000 封面约 90ms×2 加 48ms，阻塞 UI 线程
   - 播放页与专辑页改用缩略图：播放页读 `App::now_art`，专辑页读 `wall_thumbs[album_key]`，不再解码原图（首次绘制时在渲染线程解码，原图约 90ms）
@@ -375,7 +376,7 @@ cargo build --release      # 需要 nightly（profile.release 用 panic-immediat
 - `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/spatial（含 IR 路径）/crossfeed 模式与 target、首选输出设备
 - `~/.local/share/v1vid/library.db`：SQLite 曲库、歌单、歌单条目
 - `~/.local/share/v1vid/state.json`：ui/lyrics 期望状态
-- `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`device`）
+- `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`stage`/`eq`/`device`/`settings`/`about`）与页内 `eq_section`（`eq` / `spatial`）
 - `~/.cache/v1vid/lyrics/`：歌词缓存
 - `~/.cache/v1vid/covers/`：内嵌封面提取缓存
 - `~/.cache/v1vid/thumbs-v2/`：封面缩略图（不超过 480px、保持宽高比的 JPEG；播放页与墙共用）
@@ -718,3 +719,4 @@ cargo build
 | 2026-12-17 | 舞台通道缓存与 Effect 实例化 SDF shader：`stage/shader.rs` 的 `BackgroundPipeline` 新增按 `ChannelSpec` 键控的共享 `ChannelCache`（多 pass/重编译场景复用已解码上传的图片/噪声纹理，Arc 无引用后 prune；通道规格变化强制整条 pass 链重画）；新增 `stage/effect.rs`，将 `orb` 从 canvas lyon 路径/多重描边改为 instanced quad + 解析 SDF（圆、刻度、波纹 halo 填充与 6 层柔光一次片元合成，按 viewport scale 解析抗锯齿，按连续 run 共用一个 `EffectPipeline` 的 instanced draw 与复用顶点缓冲槽）；`app/view/stage.rs` 按层内连续 effect run 组装 `EffectProgram` batch，保持元素堆叠顺序；移除旧 canvas `EffectProgram`/`halo_path`，更新无头测试与场景/阶段文档。验证：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --no-deps`、`cargo test --workspace`（core 340 passed / 5 ignored，UI 365 passed / 2 ignored，stage_headless 37 passed）、Windows 交叉 `cargo check -p v1vid-core --target x86_64-pc-windows-gnu` 通过 |
 | 2026-12-17 | Effect 实例缓冲持久化 + GPU 参数计算（借鉴 Blender GPU draw manager 的持久 batch/UBO 思路）：`stage/effect.rs` 将实例数据拆为按场景 revision 缓存的静态 batch（`EffectInstance` 含 anchor/radius/opacity/wobble/response/spin/pulse/pulse_hz/phase/ticks/tick_length/glow/颜色 spec），`StageState::rebuild_scene` 生成 `effect_batches`，view 不再每帧重建实例数组；`EffectPipeline` 每槽持久顶点缓冲只在场景 revision/batch key 变化时上传，新增每槽 80 字节 uniform（clock/level/camera/parallax/bounds/inv_scale/palette），vertex shader 计算锚点中心、旋转、呼吸 pulse、halo 半径/幅度、颜色解析和局部坐标范围；片元只做解析 SDF。修正旧 shader 的 pulse 二次缩放裁剪问题（quad 用未缩放 extent，pulse 只作用于世界坐标变换）。无头测试验证双实例同批 instanced draw 与连续两帧复用持久实例缓冲；`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --no-deps`、`cargo test --workspace`（core 340 passed / 5 ignored，UI 368 passed / 2 ignored，stage_headless 37 passed）、Windows 交叉 `cargo check -p v1vid-core --target x86_64-pc-windows-gnu` 通过 |
 | 2026-12-18 | 空间处理 M4.0–M4.3：`spatial/` 模块（配置/校验/控制、矩阵/M-S/width/balance、每声道静态 EQ、IIR bass mono、crossfeed 迁移）、`player.spatial*` IPC 与 `ctl spatial`、预设保存/加载/删除与 EQ 绑定；属性测试通过。FIR 房间校正接入 `fft-convolver` 两级分块卷积（MIT/Apache-2.0 依赖审计与 `scripts/third-party.py` 更新）、WAV PCM/float IR 解析与边界测试、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、延迟状态与位置补偿、IR 切换/重置测试；core 376 passed / 5 ignored |
+| 2026-12-18 | 空间页 UI M4.4 首版：`EqSection` 二级导航与 `ui.json.eq_section`、设置页空间开关/入口；`SpatialEditor`（草稿、60 ms 预览、提交、32 层 undo/redo、IR 异步加载与错误保留旧 IR、简洁/高级会话态）；空间增强/房间校正卡片、IR 状态与只读频响预览、高级区通道模式/矩阵预设、L/R 与 M/S 双曲线及静态段编辑、自定义 crossfeed、IR 高级参数；核心新增 `SpatialPreset.enhance_enabled` 模块旁路开关及单测；新增 UI 空间状态/页面单测与 prefs 测试 |

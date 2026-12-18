@@ -32,6 +32,7 @@ mod perf;
 mod prefs;
 mod services;
 mod shader_edit;
+mod spatial;
 mod subscription;
 mod theme;
 mod types;
@@ -40,16 +41,21 @@ mod view;
 
 pub(crate) use eq::EqEditor;
 pub(crate) use format::{TransportLabels, format_ms, format_ms_into};
-pub use message::{EqMessage, Message, ShaderEditMessage, StageMessage, WatermarkMessage};
+pub use message::{
+    EqMessage, Message, ShaderEditMessage, SpatialMessage, StageMessage, WatermarkMessage,
+};
 pub(crate) use prefs::{
     MAX_BAR_BLUR, MAX_SAFE_INSET, PrefsStamp, load_font_family, load_text_scale, save_bar_blur,
-    save_bar_hint, save_default_view, save_font_family, save_frost, save_natural_scroll,
-    save_quality_preference, save_safe_inset, save_text_scale, save_view, save_window_mode,
-    ui_stamp,
+    save_bar_hint, save_default_view, save_eq_section, save_font_family, save_frost,
+    save_natural_scroll, save_quality_preference, save_safe_inset, save_text_scale, save_view,
+    save_window_mode, ui_stamp,
 };
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
+pub(crate) use spatial::SpatialEditor;
 pub use types::{BackgroundDraft, StageNumberDraft};
-pub(crate) use types::{BarSide, DacField, DeviceUpdate, DrawerTab, View, WallArt, WindowMode};
+pub(crate) use types::{
+    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, View, WallArt, WindowMode,
+};
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -307,6 +313,7 @@ impl Default for App {
         // A missing or broken theme must not stop the window: the built-in
         // cover palette stays in use and the settings page shows why the file
         // was refused.
+        let eq_section = prefs.eq_section();
         let (ui_theme, ui_theme_error) = match prefs.ui_theme() {
             Some(name) => match ui_theme::load(&name) {
                 Ok(theme) => (Some(theme), None),
@@ -371,6 +378,8 @@ impl Default for App {
             watermark_notice,
             view: prefs.startup_view(window_mode),
             eq_editor: EqEditor::default(),
+            eq_section,
+            spatial_editor: SpatialEditor::default(),
             stage,
             stage_notice,
             shader,
@@ -564,6 +573,10 @@ pub struct App {
     view: View,
     /// Equalizer editor draft, curve cache and frequency viewport.
     eq_editor: EqEditor,
+    /// Which section of the EQ page (equalizer or spatial) is active.
+    eq_section: EqSection,
+    /// Spatial editor draft, IR status and curve caches.
+    spatial_editor: SpatialEditor,
     /// Lyrics stage scene and token timeline.
     stage: StageState,
     /// Why the configured scene was not used, shown on the stage page.

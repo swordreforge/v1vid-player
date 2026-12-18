@@ -5,7 +5,7 @@ use v1vid_core::spectrum::BANDS_PER_OCTAVE;
 use crate::app::eq::MIN_FREQ;
 use crate::app::view::eq::SPECTRUM_FLOOR_DB;
 
-pub(super) fn format_freq(freq: f32) -> String {
+pub(crate) fn format_freq(freq: f32) -> String {
     if freq >= 1_000.0 {
         format!("{:.1} kHz", freq / 1_000.0)
     } else {
@@ -13,7 +13,7 @@ pub(super) fn format_freq(freq: f32) -> String {
     }
 }
 
-pub(super) fn format_axis_freq(freq: f32) -> String {
+pub(crate) fn format_axis_freq(freq: f32) -> String {
     if freq >= 1_000.0 {
         let value = freq / 1_000.0;
         if value.fract().abs() < 0.01 {
@@ -28,7 +28,7 @@ pub(super) fn format_axis_freq(freq: f32) -> String {
     }
 }
 
-pub(super) fn format_range(view: (f32, f32)) -> String {
+pub(crate) fn format_range(view: (f32, f32)) -> String {
     let octaves = (view.1 / view.0).log2();
     format!(
         "{} – {} · {octaves:.1} oct",
@@ -40,7 +40,7 @@ pub(super) fn format_range(view: (f32, f32)) -> String {
 /// Linear interpolation of a 1/24-octave band array at `freq`, in log
 /// frequency. The plot samples a few hundred pixels, while there are only 240
 /// bands, so a narrow zoom needs this to stay smooth.
-pub(super) fn spectrum_db_at(bands: &[f32], freq: f32) -> f32 {
+pub(crate) fn spectrum_db_at(bands: &[f32], freq: f32) -> f32 {
     if bands.is_empty() {
         return SPECTRUM_FLOOR_DB;
     }
@@ -52,7 +52,7 @@ pub(super) fn spectrum_db_at(bands: &[f32], freq: f32) -> f32 {
     bands[lower] * (1.0 - fraction) + bands[upper] * fraction
 }
 
-pub(super) fn grid_frequencies(view: (f32, f32)) -> Vec<f32> {
+pub(crate) fn grid_frequencies(view: (f32, f32)) -> Vec<f32> {
     let mut frequencies = Vec::new();
     let mut decade = 1.0f32;
     while decade <= 100_000.0 {

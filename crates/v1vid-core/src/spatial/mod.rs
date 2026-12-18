@@ -416,6 +416,11 @@ fn default_preset_name() -> String {
 pub struct SpatialPreset {
     #[serde(default = "default_preset_name")]
     pub name: String,
+    /// The "空间增强" module switch: when false the matrix/M-S, channel EQ,
+    /// width/balance, bass-mono and crossfeed stages are bypassed while their
+    /// parameters are kept; FIR convolution is a separate module.
+    #[serde(default = "default_enabled")]
+    pub enhance_enabled: bool,
     pub channel_mode: ChannelMode,
     pub matrix: MatrixConfig,
     pub left_eq: Vec<SpatialEqBand>,
@@ -433,6 +438,7 @@ impl Default for SpatialPreset {
     fn default() -> Self {
         Self {
             name: default_preset_name(),
+            enhance_enabled: true,
             channel_mode: ChannelMode::Stereo,
             matrix: MatrixConfig::default(),
             left_eq: Vec::new(),

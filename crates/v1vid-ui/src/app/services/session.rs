@@ -3,7 +3,7 @@
 use v1vid_core::api;
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
-use crate::app::{App, View};
+use crate::app::{App, EqSection, View};
 
 impl App {
     /// Records routine feedback (a mode change, a scan that started).
@@ -89,6 +89,10 @@ impl App {
                 if self.view == View::Eq {
                     self.eq_editor.sync_rate(self.player.output_rate);
                     self.eq_editor.enabled = self.player.eq_enabled;
+                    self.spatial_editor.sync_rate(self.player.output_rate);
+                    if !self.spatial_editor.dirty && self.spatial_editor.gesture.is_none() {
+                        self.spatial_editor.enabled = self.player.spatial_enabled;
+                    }
                 }
 
                 // The selected row only needs a full path scan when it is not
@@ -118,9 +122,13 @@ impl App {
                         // The accent comes from the cover, and the cached
                         // curve geometry bakes that colour in.
                         self.eq_editor.touch();
+                        self.spatial_editor.touch();
+                        self.spatial_editor.ir_touch();
                         // Drop the previous track's grey area immediately
                         // instead of waiting for the next spectrum poll.
-                        self.restart_spectrum();
+                        if self.eq_section == EqSection::Equalizer {
+                            self.restart_spectrum();
+                        }
                     }
                 }
 

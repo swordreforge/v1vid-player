@@ -159,7 +159,10 @@ The workspace has three crates:
   binds an EQ preset to a spatial preset name (loaded on `player.eq.preset.load`,
   missing target leaves spatial unchanged). Legacy `player.crossfeed`/`ctl
   crossfeed` and the toolbar CF button update `spatial.preset.crossfeed` and enable
-  the stage for non-off presets. FIR room correction accepts WAV PCM 16/24/32-bit
+  the stage for non-off presets. `SpatialPreset.enhance_enabled` is the
+  空间增强 module switch (default true): false bypasses matrix/M-S/channel
+  EQ/width/balance/bass-mono/crossfeed while keeping their parameters, leaving
+  FIR convolution independent. FIR room correction accepts WAV PCM 16/24/32-bit
   and float 32/64-bit (mono/stereo; AIFF/multichannel rejected first version,
   10 s/64 MB cap), resamples offline to the stream rate, uses peak normalization
   and `fft-convolver` 0.4 two-stage partitioned convolution (head 256 frames,
@@ -310,6 +313,25 @@ The workspace has three crates:
   (`app/glsl_highlight.rs`, `text_editor`'s `highlight_with`) so no syntax-highlighting
   dependency was added. `stage` is a leaf below `App`, shared with the
   `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
+- **UI — spatial page**: `View::Eq` has an in-page secondary nav
+  (`EqSection { Equalizer, Spatial }`, `Message::OpenEqSection`, persisted as
+  `ui.json.eq_section`, default `eq`). `app/spatial.rs::SpatialEditor` mirrors
+  `EqEditor`: draft/config/status, 60 ms preview (`persist=false`), release/leave
+  commit, 32-step undo/redo, session-only simple/advanced flag, IR path input and
+  async `player.spatial.ir.load` with `ir_loading`/error state. The simple view
+  shows the 空间增强 and 房间校正 cards (module switches, width/balance, bass mono,
+  crossfeed presets, IR path + import, status metadata, mix/preamp and a small
+  cached normalized IR frequency-response preview); advanced adds channel mode
+  and matrix presets (直通/交换/单声道; custom 2x2 stays config/CLI), dual L/R or
+  M/S curve (`view/spatial/curve.rs`, primary accent solid / secondary blue
+  dashed, static band editing up to 16 per channel), custom crossfeed sliders,
+  and IR channel mode/pre-delay/normalize/reload/clear. Keyboard/pointer events
+  and the preview tick arrive through the existing EQ listener and are forwarded
+  to the spatial editor while its section is active; `SPATIAL_IR_PATH_INPUT`
+  gates arrow nudges. Settings → 音质 has 空间处理 on/off and 打开空间编辑. UI first
+  version keeps named-preset management and EQ-binding controls deferred (core,
+  IPC and CLI already support them). The bottom toolbar CF button remains mapped
+  to `spatial.crossfeed`.
 - **UI**: `App::update(Message)` and the `Message`/`StageMessage` enums are public so
   `tests/stage_app_flow.rs` can drive the real panel actions in an isolated data directory;
   everything else in the window stays crate-private. The main window is transparent and

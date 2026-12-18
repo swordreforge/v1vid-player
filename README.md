@@ -429,6 +429,17 @@ State and config:
   surfaces the error in `player.spatial.get` status.
 - Headphone crossfeed (`off`/`weak`/`strong`) now lives in the spatial preset;
   the default is off and native DSD/bit-perfect bypass it.
+- The `空间` section of `均衡` is the layered spatial editor: a simple view with the
+  Spatial Enhancement and Room Correction cards (module switches, width/balance, bass
+  mono, crossfeed presets, IR path field with explicit Import, mix/preamp, metadata,
+  errors and a small normalized IR frequency-response preview) and an advanced view
+  adding channel mode/matrix presets, dual L/R or M/S curves with static per-channel
+  band editing, custom crossfeed parameters, and IR channel mode/pre-delay/normalize/
+  reload/clear. Sliders preview for 60 ms and commit on release/leave; undo/redo keep
+  32 drafts per session; IR import is asynchronous and a failure keeps the previous
+  working IR. The settings page also has a 空间处理 switch and an 打开空间编辑 button.
+  Named spatial preset management and EQ-preset binding controls are deferred to a
+  later UI iteration (core/API/CLI already support them).
 - Tabs are `播放` / `曲库` / `均衡` / `设备`, plus `设置`; `均衡` hides below 980 px and
   the settings page keeps an entry to it. The `播放` page shows a 150px cover,
   title/artist/album, an **add to playlist** button and a scrolling lyric panel; the
@@ -450,7 +461,9 @@ State and config:
   button per row. Thumbnails keep the cover's aspect ratio, fit in 480px and are
   stored as JPEGs under `~/.cache/v1vid/thumbs-v2/`; the playing album gets an accent
   border. The player and album pages show these thumbnails instead of the full cover.
-- `均衡` is a form page for the current preset: enable/disable, preset picker, flat and
+- `均衡` has two in-page sections (`参数均衡` / `空间`, remembered as
+  `ui.json.eq_section`). The equalizer section is a form page for the current preset:
+  enable/disable, preset picker, flat and
   refresh, a response curve with a 1-2-5 frequency grid, the ISO 226 60-vs-80 phon
   reference and the compensation the loudness stage is applying at the current volume,
   then a 16-band list with per-band ON/OFF. The selected band has buttons for the eight

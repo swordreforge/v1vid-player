@@ -11,7 +11,7 @@ use v1vid_core::api;
 use v1vid_core::eq::{EqConfig, EqPreset};
 
 use crate::app::eq::{freq_from_log, q_from_log};
-use crate::app::{App, EqMessage, Message, View};
+use crate::app::{App, EqMessage, EqSection, Message, SpatialMessage, View};
 use crate::background;
 
 mod band;
@@ -270,7 +270,29 @@ impl App {
         }
     }
     /// Routes one EQ message. `update.rs` keeps a single arm for the page.
+    /// Keyboard/pointer/preview events come through the shared EQ listener;
+    /// when the spatial section is active they belong to the spatial editor.
     pub(crate) fn update_eq(&mut self, message: EqMessage) -> Task<Message> {
+        if self.view == View::Eq && self.eq_section == EqSection::Spatial {
+            match message {
+                EqMessage::CancelPress => {
+                    return self.update_spatial(SpatialMessage::CancelPress);
+                }
+                EqMessage::NudgeKey(key) => {
+                    return self.update_spatial(SpatialMessage::NudgeKey(key));
+                }
+                EqMessage::NudgeRelease => {
+                    return self.update_spatial(SpatialMessage::NudgeRelease);
+                }
+                EqMessage::PointerPressed => {
+                    return self.update_spatial(SpatialMessage::PointerPressed);
+                }
+                EqMessage::PreviewTick => {
+                    return self.update_spatial(SpatialMessage::PreviewTick);
+                }
+                _ => {}
+            }
+        }
         match message {
             EqMessage::Loaded(result) => self.apply_eq_loaded(result),
             EqMessage::Enable(enabled) => self.set_eq_enabled(enabled),

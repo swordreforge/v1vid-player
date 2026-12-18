@@ -871,3 +871,67 @@ fn spatial_control_reports_status_and_latency_after_rate_change() {
     assert_eq!(control.status(96_000, false).latency_frames, 0);
     assert_eq!(control.status(48_000, true).latency_frames, 0);
 }
+
+#[test]
+fn enhancement_module_switch_bypasses_pre_fir_stages_and_keeps_parameters() {
+    let preset_off = SpatialPreset {
+        enhance_enabled: false,
+        width: 0.0,
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset_off, 48_000.0);
+    assert_eq!(processor.process(0.4, 0.0), (0.4, 0.0));
+    assert!(!preset_off.enhance_enabled);
+    assert_eq!(preset_off.width, 0.0);
+
+    let mut restored = preset_off.clone();
+    restored.enhance_enabled = true;
+    processor.queue_preset(&restored, 48_000.0);
+    for _ in 0..1024 {
+        let _ = processor.process(0.0, 0.0);
+    }
+    let (left, right) = processor.process(0.4, 0.0);
+    assert!((left - 0.2).abs() < 1e-3);
+    assert!((right - 0.2).abs() < 1e-3);
+
+    let old_json = r#"{"channel_mode":"stereo","width":1.0}"#;
+    let parsed: SpatialPreset = serde_json::from_str(old_json).unwrap();
+    assert!(parsed.enhance_enabled);
+}
+
+#[test]
+fn spatial_state_round_trips_flattened_config_and_status() {
+    let state = SpatialState {
+        config: SpatialConfig {
+            enabled: true,
+            preset: SpatialPreset {
+                name: "room".into(),
+                width: 1.2,
+                ..SpatialPreset::default()
+            },
+            saved: vec![SpatialPreset {
+                name: "saved".into(),
+                ..SpatialPreset::default()
+            }],
+            version: SPATIAL_CONFIG_VERSION,
+        },
+        status: SpatialStatus {
+            ir_loaded: false,
+            ir_path: Some("/tmp/missing.wav".into()),
+            ir_error: Some("not found".into()),
+            ir_info: None,
+            latency_frames: 0,
+            latency_ms: 0.0,
+            sample_rate: 48_000,
+        },
+    };
+    let text = serde_json::to_string(&state).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["enabled"], true);
+    assert_eq!(value["preset"]["name"], "room");
+    assert_eq!(value["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(value["status"]["ir_error"], "not found");
+    let parsed: SpatialState = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, state);
+}

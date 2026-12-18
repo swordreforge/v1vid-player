@@ -9,7 +9,7 @@ use v1vid_core::variant::QualityPreference;
 use crate::app::view::settings::form::{
     dsd_form_label, dsd_max_label, label_row, note, option, scope,
 };
-use crate::app::{App, Message, View};
+use crate::app::{App, EqSection, Message, SpatialMessage};
 use crate::typography;
 
 pub(super) fn push<'a>(
@@ -304,7 +304,52 @@ pub(super) fn push<'a>(
                 .font(typography::ui_font())
                 .size(state.px(typography::TITLE)),
         )
-        .on_press(Message::SelectView(View::Eq))
+        .on_press(Message::OpenEqSection(EqSection::Equalizer))
+        .padding([6, 12])
+        .style(crate::glass::glass(accent, muted, 6.0))
+        .into(),
+    );
+    rows.push(label_row(
+        "空间处理",
+        "通道/声场宽度、可配置交叉馈送与 FIR 房间校正；bit-perfect / native DSD 自动旁路",
+        state.px(typography::BODY),
+        state.px(typography::CAPTION),
+        muted,
+    ));
+    rows.push(
+        row![
+            option(
+                "开",
+                state.player.spatial_enabled,
+                Message::Spatial(SpatialMessage::Enable(true)),
+                accent,
+                muted,
+                state.px(typography::LABEL),
+            ),
+            option(
+                "关",
+                !state.player.spatial_enabled,
+                Message::Spatial(SpatialMessage::Enable(false)),
+                accent,
+                muted,
+                state.px(typography::LABEL),
+            ),
+        ]
+        .spacing(6)
+        .into(),
+    );
+    rows.push(note(
+        "总开关关闭后所有空间模块旁路且输入直通；房间校正的 FIR 路径、延迟与参数会保留。",
+        state.px(typography::CAPTION),
+        muted,
+    ));
+    rows.push(
+        button(
+            text("打开空间编辑")
+                .font(typography::ui_font())
+                .size(state.px(typography::TITLE)),
+        )
+        .on_press(Message::OpenEqSection(EqSection::Spatial))
         .padding([6, 12])
         .style(crate::glass::glass(accent, muted, 6.0))
         .into(),

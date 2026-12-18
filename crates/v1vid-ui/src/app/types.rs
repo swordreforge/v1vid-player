@@ -31,6 +31,39 @@ pub(crate) struct WallArt {
     pub(crate) accent: Color,
 }
 
+/// Which in-page section of `View::Eq` is showing. Persisted as
+/// `ui.json.eq_section`; missing values default to the equalizer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EqSection {
+    #[default]
+    Equalizer,
+    Spatial,
+}
+
+impl EqSection {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            EqSection::Equalizer => "eq",
+            EqSection::Spatial => "spatial",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "eq" | "equalizer" => Some(EqSection::Equalizer),
+            "spatial" => Some(EqSection::Spatial),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            EqSection::Equalizer => "参数均衡",
+            EqSection::Spatial => "空间",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]

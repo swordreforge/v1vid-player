@@ -1,6 +1,6 @@
 # v1vid 高级空间 EQ / 空间处理方案
 
-- 状态：M4.0–M4.3 已实现；Open questions 确认于 2026-12-18，M4.4 空间页 UI 与 M4.5 HRTF 待做
+- 状态：M4.0–M4.4 已实现（空间页 UI 首版）；M4.5 HRTF 可选远期
 - 日期：2026-12-18
 - 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
 - 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/crossfeed.rs`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
@@ -143,6 +143,7 @@ spatial/
 |---|---|---|---|
 | `enabled` | bool | false | 总开关 |
 | `version` | u32 | 1 | schema 版本 |
+| `enhance_enabled` | bool | true | 「空间增强」模块开关：false 时旁路矩阵/M-S/通道 EQ/宽度/平衡/bass mono/crossfeed，字段保留；FIR 是独立模块 |
 | `channel_mode` | enum | `Stereo` | `Stereo` / `MidSide` / `Matrix`；L/R 与 M/S 互斥 |
 | `matrix` | `MatrixConfig` | 直通 | 通道混合 2×2 |
 | `left_eq` / `right_eq` | `Vec<SpatialEqBand>` | 空 | L/R 独立参数 EQ（`Stereo` 模式） |
@@ -500,3 +501,4 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 核实并记录 HRTF 资产许可元数据：MIT KEMAR 为 SONICOM Rights: Other（无使用限制，要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）；SADIE II 为 SONICOM Rights: Apache-2.0 且本地包附 CC BY 4.0 Attribution（DOI 10.3390/app8112029）；M4.5 分发按更严格口径保留引用与署名 |
 | 2026-12-18 | 实现 M4.0–M4.2：`spatial/` 配置/校验/控制、矩阵/M-S/width/balance、L/R 与 M-S 静态每声道 EQ、IIR bass mono、crossfeed 迁入（含旧 `Config.crossfeed` 一次性迁移与迁移后移除旧字段）、命名预设与 EQ 绑定、IPC/CLI；测试与 fmt/clippy 通过 |
 | 2026-12-18 | 实现 M4.3 FIR 房间校正：`fft-convolver` 两级分块卷积、WAV PCM/float IR 解析、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、状态回报与进度延迟补偿；基准与依赖决策记入 §5.4；`scripts/third-party.py` 更新 UI 依赖表；新增 `player.spatial.ir.load` / `ctl spatial ir`；core 测试通过 |
+| 2026-12-18 | 实现 M4.4 首版空间页 UI：`ui.json.eq_section` 二级导航（参数均衡 / 空间）；设置页空间总开关与入口；简洁视图（空间增强/房间校正卡片、模块开关、宽度/平衡/bass mono、crossfeed 预设、IR 路径文本框+异步导入、元数据/延迟/错误、干湿比/preamp、只读频响预览）与高级区（通道模式/矩阵预设、L/R 或 M/S 双曲线与每声道静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除）；新增 `SpatialPreset.enhance_enabled` 旁路空间增强模块；键盘/指针/预览与 EQ 共用监听按分区转发；命名预设/绑定 UI 与 A/B 留给后续 UI 迭代；UI 测试通过 |

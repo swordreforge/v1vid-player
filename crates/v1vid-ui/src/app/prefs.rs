@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use v1vid_core::variant::QualityPreference;
 
-use crate::app::types::{View, WindowMode};
+use crate::app::types::{EqSection, View, WindowMode};
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
 use crate::typography::{self, TextScale};
@@ -230,6 +230,14 @@ impl PrefsSnapshot {
             .unwrap_or(false)
     }
 
+    pub(crate) fn eq_section(&self) -> EqSection {
+        self.raw
+            .get("eq_section")
+            .and_then(Value::as_str)
+            .and_then(EqSection::from_key)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn font_family(&self) -> Option<String> {
         self.raw
             .get("font_family")
@@ -380,6 +388,17 @@ pub(crate) fn save_view(view: View) {
     let mut prefs = read_prefs();
     prefs["view"] = json!(view_key(view));
     write_prefs(&prefs);
+}
+
+pub(crate) fn save_eq_section(section: EqSection) {
+    let mut prefs = read_prefs();
+    prefs["eq_section"] = json!(section.key());
+    write_prefs(&prefs);
+}
+
+#[cfg(test)]
+pub(crate) fn load_eq_section() -> EqSection {
+    PrefsSnapshot::read().eq_section()
 }
 
 pub(crate) fn save_default_view(view: Option<View>) {
@@ -657,6 +676,19 @@ mod tests {
 
             save_safe_inset(DEFAULT_SAFE_INSET);
             assert_eq!(load_safe_inset(), DEFAULT_SAFE_INSET);
+        });
+    }
+
+    #[test]
+    fn eq_section_round_trips_and_defaults_to_equalizer() {
+        test_prefs::with_temp("eq-section", || {
+            assert_eq!(load_eq_section(), EqSection::Equalizer);
+            save_eq_section(EqSection::Spatial);
+            assert_eq!(load_eq_section(), EqSection::Spatial);
+            let mut prefs = read_prefs();
+            prefs["eq_section"] = json!("garbage");
+            write_prefs(&prefs);
+            assert_eq!(load_eq_section(), EqSection::Equalizer);
         });
     }
 

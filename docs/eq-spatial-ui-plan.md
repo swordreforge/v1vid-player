@@ -1,6 +1,6 @@
 # v1vid 空间 EQ / 空间处理 UI/UX 与分层设置方案
 
-- 状态：计划阶段，开放问题已确认（2026-12-18），未写代码
+- 状态：M4.4 首版 UI 已实现（2026-12-18；命名预设/绑定 UI 与 A/B 仍按计划后续迭代）
 - 日期：2026-12-18
 - 基线：`292672f`（含 `docs/eq-spatial-plan.md` 与依赖选型结论，选型结论已并入该文件第 10 节）
 - 适用范围：`crates/v1vid-ui/src/app/{types,prefs,message,update,eq,spatial}.rs`、`crates/v1vid-ui/src/app/services/{eq,spatial}/`、`crates/v1vid-ui/src/app/view/{eq,spatial,settings,shell}/`、`crates/v1vid-core/src/{api,engine/handlers/player}.rs`、`crates/v1vid/src/ctl.rs`
@@ -383,3 +383,4 @@
 |---|---|
 | 2026-12-18 | 创建空间 EQ UI/UX 与分层设置方案：基于现有顶栏/EQ 页/设置页/编辑器状态，定义 L0–L4 四层设置、均衡页页内二级导航、简洁/高级页面线框、各控件归属与提交语义、颜色/曲线规范、代码落点、响应式与测试验收；仅文档，未写代码 |
 | 2026-12-18 | 汇入开放问题确认结果：分区命名、每边≥16 段与矩阵自定义延后、首版画 IR 频响预览、不引入文件选择器、进入分区/刷新时拉取 `player.spatial.get`；补充 IR 格式阶段、延迟补偿状态、命名预设 UI 排期与 UI 后续步骤 |
+| 2026-12-18 | 实现 M4.4 首版：`ui.json.eq_section` + `EqSection` 二级导航（参数均衡/空间）、设置页空间开关与入口；`SpatialEditor` 草稿/预览/提交/undo/reset、简洁与高级分层、空间增强与房间校正卡片、IR 路径文本框 + 异步导入/错误保留旧 IR、只读 IR 频响预览；高级区通道模式/矩阵预设、L/R 与 M/S 双曲线（复用 `EqResponse`）与静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除；`SpatialPreset.enhance_enabled` 作为增强模块旁路开关；键盘/指针/60 ms 预览与 EQ 共用监听并按分区转发；新增 8 个空间 UI/状态单测与 prefs 测试 |

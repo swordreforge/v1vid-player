@@ -13,31 +13,31 @@ use v1vid_core::eq::{FilterKind, MAX_BANDS};
 use v1vid_core::spectrum::SpectrumStatus;
 
 use crate::app::eq::{IMPORT_PATH_INPUT, PRESET_NAME_INPUT};
-use crate::app::{App, EqMessage, Message};
+use crate::app::{App, EqMessage, EqSection, Message};
 use crate::typography;
 
-const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);
-const LOUDNESS_COLOR: Color = Color::from_rgb(0.34, 0.78, 0.64);
-const WARNING_COLOR: Color = Color::from_rgb(0.95, 0.55, 0.45);
-const SPECTRUM_COLOR: Color = Color::from_rgb(0.72, 0.76, 0.82);
+pub(crate) const ISO_COLOR: Color = Color::from_rgb(0.95, 0.72, 0.30);
+pub(crate) const LOUDNESS_COLOR: Color = Color::from_rgb(0.34, 0.78, 0.64);
+pub(crate) const WARNING_COLOR: Color = Color::from_rgb(0.95, 0.55, 0.45);
+pub(crate) const SPECTRUM_COLOR: Color = Color::from_rgb(0.72, 0.76, 0.82);
 /// The grey area uses its own vertical scale (the left axis is EQ gain).
 const SPECTRUM_FLOOR_DB: f32 = -60.0;
 /// Fraction of the plot kept clear above the loudest band.
 const SPECTRUM_TOP_INSET: f32 = 0.08;
 
-const MIN_DB: f32 = -24.0;
-const MAX_DB: f32 = 24.0;
-const PLOT_LEFT: f32 = 42.0;
-const PLOT_RIGHT: f32 = 10.0;
-const PLOT_TOP: f32 = 8.0;
-const PLOT_BOTTOM: f32 = 22.0;
-const CURVE_HEIGHT: f32 = 240.0;
+pub(crate) const MIN_DB: f32 = -24.0;
+pub(crate) const MAX_DB: f32 = 24.0;
+pub(crate) const PLOT_LEFT: f32 = 42.0;
+pub(crate) const PLOT_RIGHT: f32 = 10.0;
+pub(crate) const PLOT_TOP: f32 = 8.0;
+pub(crate) const PLOT_BOTTOM: f32 = 22.0;
+pub(crate) const CURVE_HEIGHT: f32 = 240.0;
 /// How close the pointer has to be to a band dot to grab it, in pixels.
-const HANDLE_HIT_RADIUS: f32 = 12.0;
+pub(crate) const HANDLE_HIT_RADIUS: f32 = 12.0;
 
 mod curve;
 mod editor;
-mod format;
+pub(crate) mod format;
 
 #[cfg(test)]
 mod tests;
@@ -79,6 +79,12 @@ impl App {
             .align_y(Alignment::Center)
             .into(),
         ];
+
+        rows.push(self.eq_section_nav(accent, muted));
+        if self.eq_section == EqSection::Spatial {
+            rows.push(self.spatial_body());
+            return scrollable(column(rows).spacing(10)).into();
+        }
 
         let mut toolbar = row![
             text("EQ")
@@ -531,6 +537,25 @@ impl App {
 
         scrollable(column(rows).spacing(10)).into()
     }
+
+    fn eq_section_nav(&self, accent: Color, muted: Color) -> Element<'_, Message> {
+        let size = self.px(typography::LABEL);
+        let button = |section: EqSection| {
+            button(text(section.label()).font(typography::ui_font()).size(size))
+                .on_press(Message::OpenEqSection(section))
+                .padding([6, 14])
+                .style(crate::glass::glass_selected(
+                    accent,
+                    muted,
+                    6.0,
+                    self.eq_section == section,
+                ))
+        };
+        row![button(EqSection::Equalizer), button(EqSection::Spatial),]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+    }
 }
 
 fn track_context(app: &App) -> String {
@@ -541,7 +566,11 @@ fn track_context(app: &App) -> String {
     }
 }
 
-fn note<'a>(message: impl Into<String>, size: f32, color: Color) -> Element<'a, Message> {
+pub(crate) fn note<'a>(
+    message: impl Into<String>,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
     text(message.into())
         .font(typography::ui_font())
         .size(size)
@@ -549,7 +578,7 @@ fn note<'a>(message: impl Into<String>, size: f32, color: Color) -> Element<'a, 
         .into()
 }
 
-fn choice<'a>(
+pub(crate) fn choice<'a>(
     label: &'a str,
     selected: bool,
     message: Message,
@@ -598,7 +627,7 @@ fn swatch<'a>(color: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn kind_label(kind: FilterKind) -> &'static str {
+pub(crate) fn kind_label(kind: FilterKind) -> &'static str {
     match kind {
         FilterKind::Peaking => "Peak",
         FilterKind::LowShelf => "L.Shelf",

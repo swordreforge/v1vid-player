@@ -39,10 +39,10 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
         subscriptions.push(iced::window::frames().map(|_| Message::DrawerFrame));
     }
 
-    // Trailing debounce for EQ slider previews: at most one IPC write per
+    // Trailing debounce for slider previews: at most one IPC write per
     // 60 ms while the draft is dirty. The tick clears the flag, so the
     // subscription stops as soon as the drag pauses.
-    if state.eq_editor.preview_pending {
+    if state.eq_editor.preview_pending || state.spatial_editor.preview_pending {
         subscriptions.push(
             iced::time::every(Duration::from_millis(60))
                 .map(|_| Message::Eq(EqMessage::PreviewTick)),
@@ -52,7 +52,8 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     // Modifier changes and keys are not part of canvas events, so the curve
     // learns about Shift, arrows and Esc from the window instead. Keys only
     // count when no widget captured them, so a focused text field keeps its
-    // arrows.
+    // arrows. The update router forwards these to the spatial editor while
+    // its section is active.
     subscriptions.push(iced::event::listen_with(
         |event, status, _window| match event {
             iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {

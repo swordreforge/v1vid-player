@@ -7,6 +7,7 @@ mod player;
 mod settings;
 mod shader_edit;
 mod shell;
+mod spatial;
 mod stage;
 mod wall;
 mod watermark;

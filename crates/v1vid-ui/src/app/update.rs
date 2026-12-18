@@ -6,7 +6,9 @@ use iced::Task;
 
 use v1vid_core::api;
 
-use crate::app::{App, BarSide, DrawerTab, Message, View, WallArt, save_view};
+use crate::app::{
+    App, BarSide, DrawerTab, EqSection, Message, View, WallArt, save_eq_section, save_view,
+};
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
@@ -68,17 +70,29 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
-            let eq = if state.view == View::Eq && !state.eq_editor.loaded {
-                state.open_eq()
+            let eq = if state.view == View::Eq && state.eq_section == EqSection::Equalizer {
+                if !state.eq_editor.loaded {
+                    state.open_eq()
+                } else {
+                    Task::none()
+                }
             } else {
                 Task::none()
             };
-            let spectrum = if state.view == View::Eq {
+            let spatial = if state.view == View::Eq
+                && state.eq_section == EqSection::Spatial
+                && !state.spatial_editor.loaded
+            {
+                state.open_spatial()
+            } else {
+                Task::none()
+            };
+            let spectrum = if state.view == View::Eq && state.eq_section == EqSection::Equalizer {
                 state.request_spectrum()
             } else {
                 Task::none()
             };
-            return Task::batch([device, scan, thumbs, eq, spectrum]);
+            return Task::batch([device, scan, thumbs, eq, spatial, spectrum]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => {
@@ -114,6 +128,43 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetDsdMax(max) => return state.set_dsd_max(max),
         Message::SetDsdConvert(enabled) => return state.set_dsd_convert(enabled),
         Message::Eq(message) => return state.update_eq(message),
+        Message::Spatial(message) => return state.update_spatial(message),
+        Message::OpenEqSection(section) => {
+            let same_view = state.view == View::Eq;
+            if same_view && state.eq_section == section {
+                return Task::none();
+            }
+            if state.eq_section == EqSection::Equalizer {
+                state.commit_eq_if_pending();
+                state.leave_eq();
+            } else {
+                state.commit_spatial_if_pending();
+            }
+            state.eq_section = section;
+            save_eq_section(section);
+            let was_disguised = state.wallpaper_disguised();
+            state.view = View::Eq;
+            save_view(View::Eq);
+            let load = match section {
+                EqSection::Equalizer => {
+                    if !state.eq_editor.loaded {
+                        state.open_eq()
+                    } else {
+                        Task::none()
+                    }
+                }
+                EqSection::Spatial => {
+                    state.spatial_editor.loaded = false;
+                    state.open_spatial()
+                }
+            };
+            let input = if was_disguised != state.wallpaper_disguised() {
+                state.wallpaper_input_task()
+            } else {
+                Task::none()
+            };
+            return Task::batch([input, load]);
+        }
         Message::ShiftHeld(held) => state.shift_held = held,
         // Routed to the layer shell by `TryFrom`; it never reaches `update`.
         #[cfg(target_os = "linux")]
@@ -155,6 +206,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if state.view == View::Eq && view != View::Eq {
                 state.commit_eq_if_pending();
                 state.leave_eq();
+                state.commit_spatial_if_pending();
             }
             let was_disguised = state.wallpaper_disguised();
             state.view = view;
@@ -168,7 +220,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 // Re-selecting the tab reloads; finish any in-flight slider
                 // preview first so the reload cannot lose the latest step.
                 state.commit_eq_if_pending();
-                state.open_eq()
+                state.commit_spatial_if_pending();
+                match state.eq_section {
+                    EqSection::Equalizer => state.open_eq(),
+                    EqSection::Spatial => state.open_spatial(),
+                }
             } else {
                 Task::none()
             };
