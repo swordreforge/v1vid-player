@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod alsa_log;
 pub mod analysis;
 pub mod api;
 pub mod config;

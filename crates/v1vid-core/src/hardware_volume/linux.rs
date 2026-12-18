@@ -10,6 +10,7 @@ pub struct HardwareVolume {
 
 impl HardwareVolume {
     pub fn open(card: u32) -> Option<Self> {
+        crate::alsa_log::install();
         let mixer = Mixer::new(&format!("hw:{card}"), false).ok()?;
 
         for control in ["PCM", "Master", "Speaker", "Headphone"] {
@@ -40,6 +41,7 @@ impl HardwareVolume {
     }
 
     pub fn read(&self) -> Option<f32> {
+        crate::alsa_log::install();
         let mixer = Mixer::new(&format!("hw:{}", self.card), false).ok()?;
         let selem = mixer.find_selem(&SelemId::new(&self.control, 0))?;
         let (min, max) = selem.get_playback_volume_range();
@@ -59,6 +61,7 @@ impl HardwareVolume {
     }
 
     pub fn set(&self, volume: f32) -> Result<()> {
+        crate::alsa_log::install();
         let mixer = Mixer::new(&format!("hw:{}", self.card), false)
             .map_err(|error| Error::Audio(format!("hardware mixer: {error}")))?;
         let selem = mixer
