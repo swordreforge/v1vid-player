@@ -60,6 +60,7 @@ ATTRIBUTIONS = {
     "Opus: `rusty-opus`",
     "Web encoding tables",
     "HRTF assets: MIT KEMAR",
+    "HRTF assets: Meta SS2 (CC BY 4.0)",
     "SOFA parser: `sofar` (libmysofa-derived)",
 }
 

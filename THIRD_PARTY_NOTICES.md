@@ -672,6 +672,26 @@ embedded SOFA License attribute states a non-commercial licence, which differs
 from the SONICOM metadata summary, so only user-supplied custom SOFA paths are
 supported at runtime; the user's file remains under its own terms.
 
+## HRTF assets: Meta SS2 (CC BY 4.0)
+
+`assets/hrtf/meta_ss2_a_mqj641.sofa` and `assets/hrtf/meta_ss2_b_ssq718.sofa`
+are unmodified individual SOFA HRTFs from the Sound Sphere 2 (SS2) HRTF
+Database by Meta Reality Labs Research (<https://facebookresearch.github.io/SS2_HRTF/>).
+The embedded SOFA License attribute in both files is `CC-BY-4.0`; the dataset is
+distributed under the Creative Commons Attribution 4.0 International License
+(<https://creativecommons.org/licenses/by/4.0/>).
+
+The selected subjects (`MQJ641` and `SSQ718`) have no public ethnicity label in
+the SS2 `Demographics.xls`; they were selected from age and sex metadata near
+the cohort median (age 34, one male and one female) for a balanced pair, not as
+a claim about ethnicity or geographic origin. The files are bundled unmodified,
+with original SOFA metadata intact, and are used only as HRTF measurement data.
+
+Citation: Warnecke, M., Clapp, S., Ben-Hur, Z., Lou Alon, D., Amengual Garí,
+S. V., and Calamia, P. (2024). "Sound Sphere 2: A High-resolution HRTF
+Database," AES 5th International Conference on Audio for Virtual and Augmented
+Reality (AVAR 2024), Redmond, WA, USA.
+
 ## SOFA parser: `sofar` (libmysofa-derived)
 
 `sofar` 0.4.1 is MIT OR Apache-2.0, but its HDF5 parser and SOFA/HRTF

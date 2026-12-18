@@ -36,7 +36,8 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
   compensation (`EQ -> spatial -> loudness -> volume -> limiter`): 2x2 matrix
   presets, mutually exclusive L/R or Mid/Side static channel EQ, width/balance,
   IIR bass mono, configurable crossfeed, optional static SOFA HRTF binaural
-  (bundled MIT KEMAR Normal/Large or a custom `.sofa` path, virtual stereo
+  (bundled MIT KEMAR Normal/Large, CC BY 4.0 Meta SS2 A/B, or a custom
+  `.sofa` path; virtual stereo
   speakers at ±30°, mix/preamp, crossfeed bypassed while active) and FIR
   room-correction convolution with dry/wet, preamp, pre-delay, peak normalization
   and latency-compensated position.
@@ -451,17 +452,21 @@ State and config:
   the default is off and native DSD/bit-perfect bypass it.
 - Static HRTF binaural (`SpatialPreset.hrtf`) is a SOFA-based headphone stage:
   bundled MIT KEMAR Normal/Large profiles (Gardner & Martin 1995 citation in
-  `THIRD_PARTY_NOTICES.md`) or a custom `.sofa` path loaded with pure-Rust
-  `sofar`; left/right channels drive virtual speakers at ±30° (adjustable 0–90°,
+  `THIRD_PARTY_NOTICES.md`), two unmodified CC BY 4.0 Meta Sound Sphere 2
+  individual listeners (`Meta SS2 A` = MQJ641, `Meta SS2 B` = SSQ718; the SS2
+  metadata has no per-subject ethnicity label, so these are not claimed as
+  Asian profiles) or a custom `.sofa` path loaded with pure-Rust `sofar`;
+  left/right channels drive virtual speakers at ±30° (adjustable 0–90°,
   elevation −40–+40°) with mix/preamp. It sits before FIR room correction,
   bypasses crossfeed while active, and adds 256 frames latency (total latency is
   FIR + HRTF and is reported/compensated like FIR). SADIE II is not bundled because
   its embedded SOFA license says non-commercial; custom SOFA files remain the
-  user's responsibility. `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]`
+  user's responsibility. `ctl spatial hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]`
   loads one; a malformed/missing file reports `hrtf_error` and bypasses HRTF.
 - The `空间` section of `均衡` is the layered spatial editor: a simple view with the
   Spatial Enhancement, HRTF 双耳 and Room Correction cards (module switches,
-  width/balance, bass mono, crossfeed presets, KEMAR/custom SOFA profile, SOFA path
+  width/balance, bass mono, crossfeed presets, KEMAR/Meta SS2/custom SOFA profile,
+  SOFA path
   field with explicit Import, mix/preamp, metadata/citation, source label and a
   small normalized four-path HRTF frequency-response preview, errors and a small
   normalized IR frequency-response preview) and an advanced view adding channel

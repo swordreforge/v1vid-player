@@ -521,10 +521,17 @@ fn hrtf_config_defaults_validate_and_round_trip() {
         HrtfProfile::parse("kemar_large"),
         Some(HrtfProfile::KemarLarge)
     );
+    assert_eq!(
+        HrtfProfile::parse("meta_ss2_a"),
+        Some(HrtfProfile::MetaSs2A)
+    );
+    assert_eq!(HrtfProfile::parse("ss2-b"), Some(HrtfProfile::MetaSs2B));
     assert_eq!(HrtfProfile::parse("sofa"), Some(HrtfProfile::Custom));
     assert_eq!(HrtfProfile::parse("bogus"), None);
     assert_eq!(HrtfProfile::KemarNormal.as_str(), "kemar_normal");
     assert_eq!(HrtfProfile::KemarLarge.as_str(), "kemar_large");
+    assert_eq!(HrtfProfile::MetaSs2A.as_str(), "meta_ss2_a");
+    assert_eq!(HrtfProfile::MetaSs2B.as_str(), "meta_ss2_b");
     assert_eq!(HrtfProfile::Custom.as_str(), "custom");
 
     for bad in [
@@ -640,6 +647,51 @@ fn kemar_builtin_hrtf_loads_and_prepares_four_paths() {
         ..HrtfConfig::default()
     };
     assert!(LoadedHrtf::load(&wrong_ext).is_err());
+}
+
+#[test]
+fn meta_ss2_builtin_hrtfs_load_and_prepare() {
+    let mut labels = Vec::new();
+    for (profile, subject) in [
+        (HrtfProfile::MetaSs2A, "MQJ641"),
+        (HrtfProfile::MetaSs2B, "SSQ718"),
+    ] {
+        let config = HrtfConfig {
+            profile,
+            ..HrtfConfig::default()
+        };
+        let source = LoadedHrtf::load(&config).unwrap();
+        assert!(source.label.contains("Meta SS2"), "{}", source.label);
+        assert!(source.label.contains(subject), "{}", source.label);
+        assert_eq!(source.source_rate, 48_000);
+        assert_eq!(source.filter_len, 384);
+        assert_eq!(source.measurements, 1625);
+        assert!(
+            source
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("Sound Sphere 2") && note.contains("CC BY 4.0"))
+        );
+        assert_eq!(source.source_key, format!("builtin:{}", profile.as_str()));
+
+        let prepared = prepare_hrtf(&source, &config, 48_000).unwrap();
+        assert_eq!(prepared.key, hrtf_key(&config));
+        assert_eq!(prepared.info.source, source.label);
+        assert_eq!(prepared.info.source_rate, 48_000);
+        assert_eq!(prepared.info.stream_rate, 48_000);
+        assert_eq!(prepared.info.filter_len, 384);
+        assert_eq!(prepared.info.measurements, 1625);
+        assert_eq!(prepared.info.response.len(), 64);
+        assert!(
+            prepared
+                .info
+                .response
+                .iter()
+                .any(|point| point.gain_db < -10.0)
+        );
+        labels.push(prepared.info.source);
+    }
+    assert_ne!(labels[0], labels[1]);
 }
 
 fn synthetic_hrtf_preset(paths: [Vec<f32>; 4]) -> (SpatialPreset, PreparedIr) {

@@ -1,7 +1,9 @@
 //! Static SOFA HRTF loading and virtual-speaker preparation.
 //!
-//! The two bundled profiles are MIT KEMAR measurements (Gardner & Martin
-//! 1995); custom profiles load a user-supplied `.sofa` file. SOFA/HDF5 parsing
+//! Two bundled profiles are MIT KEMAR measurements (Gardner & Martin 1995);
+//! two are CC BY 4.0 individual listeners from the Meta Sound Sphere 2
+//! dataset (Warnecke et al. 2024) with no public ethnicity label; custom
+//! profiles load a user-supplied `.sofa` file. SOFA/HDF5 parsing
 //! and directional interpolation come from the pure-Rust `sofar` crate. We
 //! resample the four selected ear filters with the same windowed-sinc resampler
 //! used for room-correction IRs and feed them into the existing partitioned
@@ -24,6 +26,12 @@ const KEMAR_NORMAL_SOFA: &[u8] =
 const KEMAR_LARGE_SOFA: &[u8] =
     include_bytes!("../../../../assets/hrtf/mit_kemar_large_pinna.sofa");
 
+/// Bundled Meta Sound Sphere 2 individual listeners (CC BY 4.0). Both files
+/// are unmodified SOFA downloads; the selected subjects carry no public
+/// ethnicity label. See THIRD_PARTY_NOTICES.md for attribution.
+const META_SS2_A_SOFA: &[u8] = include_bytes!("../../../../assets/hrtf/meta_ss2_a_mqj641.sofa");
+const META_SS2_B_SOFA: &[u8] = include_bytes!("../../../../assets/hrtf/meta_ss2_b_ssq718.sofa");
+
 const MAX_SOFA_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_HRTF_FILTER_TAPS: usize = 16_384;
 const MAX_HRTF_PREPARED_TAPS: usize = 65_536;
@@ -32,6 +40,7 @@ const MIN_SOFA_RATE: u32 = 8_000;
 const MAX_SOFA_RATE: u32 = 384_000;
 const KEMAR_CITATION: &str =
     "Gardner & Martin (1995), J. Acoust. Soc. Am. 97, 3907-3908; DOI 10.1121/1.412407";
+const META_SS2_CITATION: &str = "Warnecke et al. (2024), Sound Sphere 2: A High-resolution HRTF Database, AES AVAR 2024; CC BY 4.0";
 
 /// Loaded SOFA dataset, cached across angle / stream-rate rebuilds.
 pub(crate) struct LoadedHrtf {
@@ -58,6 +67,16 @@ impl LoadedHrtf {
                     Cow::Borrowed(KEMAR_LARGE_SOFA),
                     "MIT KEMAR Large Pinna".to_string(),
                     Some(KEMAR_CITATION.to_string()),
+                ),
+                HrtfProfile::MetaSs2A => (
+                    Cow::Borrowed(META_SS2_A_SOFA),
+                    "Meta SS2 A (MQJ641)".to_string(),
+                    Some(META_SS2_CITATION.to_string()),
+                ),
+                HrtfProfile::MetaSs2B => (
+                    Cow::Borrowed(META_SS2_B_SOFA),
+                    "Meta SS2 B (SSQ718)".to_string(),
+                    Some(META_SS2_CITATION.to_string()),
                 ),
                 HrtfProfile::Custom => {
                     let path_text = config.sofa_path.trim();
@@ -169,6 +188,8 @@ pub(crate) fn hrtf_source_key(config: &HrtfConfig) -> String {
     match config.profile {
         HrtfProfile::KemarNormal => "builtin:kemar_normal".into(),
         HrtfProfile::KemarLarge => "builtin:kemar_large".into(),
+        HrtfProfile::MetaSs2A => "builtin:meta_ss2_a".into(),
+        HrtfProfile::MetaSs2B => "builtin:meta_ss2_b".into(),
         HrtfProfile::Custom => format!("file:{}", config.sofa_path.trim()),
     }
 }

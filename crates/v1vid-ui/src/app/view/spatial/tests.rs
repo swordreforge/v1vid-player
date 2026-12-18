@@ -249,6 +249,22 @@ fn spatial_page_builds_hrtf_none_off_loaded_custom_and_error_states() {
     });
     let _ = app.eq_page();
 
+    // The CC BY 4.0 Meta SS2 profiles render the same loaded/frequency-preview
+    // state; the label must not claim an ethnicity.
+    app.spatial_editor.draft.hrtf.as_mut().unwrap().profile = HrtfProfile::MetaSs2A;
+    if let Some(info) = app.spatial_editor.status.hrtf_info.as_mut() {
+        info.source = "Meta SS2 A (MQJ641)".into();
+        info.source_rate = 48_000;
+        info.stream_rate = 48_000;
+        info.filter_len = 384;
+        info.measurements = 1625;
+        info.note = Some(
+            "Warnecke et al. (2024), Sound Sphere 2: A High-resolution HRTF Database, AES AVAR 2024; CC BY 4.0"
+                .into(),
+        );
+    }
+    let _ = app.eq_page();
+
     app.spatial_editor.advanced = true;
     app.spatial_editor
         .draft

@@ -691,6 +691,8 @@ impl App {
         for (profile, name) in [
             (HrtfProfile::KemarNormal, "KEMAR 标准"),
             (HrtfProfile::KemarLarge, "KEMAR 大耳"),
+            (HrtfProfile::MetaSs2A, "Meta SS2 A"),
+            (HrtfProfile::MetaSs2B, "Meta SS2 B"),
             (HrtfProfile::Custom, "自定义 SOFA"),
         ] {
             profiles = profiles.push(chip(

@@ -1,6 +1,6 @@
 # v1vid 空间 EQ / 空间处理 UI/UX 与分层设置方案
 
-- 状态：M4.4 首版 UI、预设/绑定 UI 迭代、空间 A/B、自定义 2×2 矩阵数值面板、HRTF 来源/频响预览、M4.5 静态 HRTF 卡片与 M4.3 后续 AIFF/多声道 IR 提示已实现（2026-12-18）
+- 状态：M4.4 首版 UI、预设/绑定 UI 迭代、空间 A/B、自定义 2×2 矩阵数值面板、HRTF 来源/频响预览、M4.5 静态 HRTF 卡片、Meta SS2 A/B 内置预设与 M4.3 后续 AIFF/多声道 IR 提示已实现（2026-12-19）
 - 日期：2026-12-18
 - 基线：`292672f`（含 `docs/eq-spatial-plan.md` 与依赖选型结论，选型结论已并入该文件第 10 节）
 - 适用范围：`crates/v1vid-ui/src/app/{types,prefs,message,update,eq,spatial}.rs`、`crates/v1vid-ui/src/app/services/{eq,spatial}/`、`crates/v1vid-ui/src/app/view/{eq,spatial,settings,shell}/`、`crates/v1vid-core/src/{api,engine/handlers/player}.rs`、`crates/v1vid/src/ctl.rs`
@@ -344,14 +344,14 @@
 
 - **空间页 HRTF 卡片**（`view/spatial/mod.rs::hrtf_card`，位于空间增强卡片与房间校正卡片之间）：
   - 模块开关；未配置时仅显示说明与引用提示，点「开」用默认 `HrtfConfig`（内置 MIT KEMAR Normal）后台加载。
-  - 配置文件 chips：`KEMAR 标准`（Normal Pinna）、`KEMAR 大耳`（Large Pinna）、`自定义 SOFA`；内置配置切换走异步 `player.spatial.hrtf.load`，加载成功才替换当前草稿与状态，失败保留旧配置并显示错误。
+  - 配置文件 chips：`KEMAR 标准`（Normal Pinna）、`KEMAR 大耳`（Large Pinna）、`Meta SS2 A`（MQJ641）、`Meta SS2 B`（SSQ718）、`自定义 SOFA`；内置配置切换走异步 `player.spatial.hrtf.load`，加载成功才替换当前草稿与状态，失败保留旧配置并显示错误。SS2 两个文件内嵌 `CC-BY-4.0`，元数据未标注个体族裔，界面不宣称其为亚洲人预设。
   - `自定义 SOFA` 显示路径文本输入框（`SPATIAL_HRTF_PATH_INPUT`，回车/按钮异步导入），失败保留旧有效 HRTF；路径输入不触发加载；焦点检查同时覆盖 IR、HRTF 与预设名文本框。
-  - 状态行：加载中 / 本地/后台错误（保留当前 HRTF）/ `SpatialStatus.hrtf_error`（HRTF 已旁路）/ 已加载（来源名、源采样率→流率、抽头数、测量方向数）/ 未加载；`info.note` 显示 KEMAR 引用；已加载时显示预设来源与只读归一化四路平均频响预览（`HrtfInfo.response`，独立 canvas 缓存，状态变化时清空）。
+  - 状态行：加载中 / 本地/后台错误（保留当前 HRTF）/ `SpatialStatus.hrtf_error`（HRTF 已旁路）/ 已加载（来源名、源采样率→流率、抽头数、测量方向数）/ 未加载；`info.note` 显示 KEMAR 或 SS2 引用/CC BY 4.0 提示；已加载时显示预设来源与只读归一化四路平均频响预览（`HrtfInfo.response`，独立 canvas 缓存，状态变化时清空）。
   - 简洁层提供干湿比与前级增益滑条；高级层增加虚拟扬声器夹角（±0–90°，默认 ±30°）与仰角（−40–+40°，默认 0°）滑条，并说明 HRTF 启用时 crossfeed 旁路、参数保留与额外固定 256 帧延迟。
   - 删除/重命名/保存空间预设都会携带 `SpatialPreset.hrtf`；底部状态行/房间校正高级区的延迟文案改为合计的“空间处理延迟”，进度补偿包含 FIR + HRTF。
 - **状态与交互**：`SpatialEditor` 新增 `hrtf_path_input`/`hrtf_loading`/`hrtf_error`、`hrtf_cache`/`hrtf_revision`；`HrtfEnabled`/`HrtfProfile`/`HrtfPathChanged`/`ImportHrtf`/`HrtfLoaded`/`HrtfMix`/`HrtfPreamp`/`HrtfAngle`/`HrtfElevation` 消息；导入成功 `apply_spatial_state` 更新配置/状态/引用并刷新频响缓存，失败只写 `hrtf_error`。角度/仰角/干湿比/前级走既有 60 ms 预览/松手落盘；HRTF 配置或状态与 crossfeed/IR 一样在 `apply_spatial_state` 后刷新。
-- **CLI/API**：`player.spatial.hrtf.load` 与 `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]`；`player.spatial.get` 返回 `hrtf_loaded`/`hrtf_error`/`hrtf_info` 与合计延迟。
-- **许可**：只内嵌 MIT KEMAR Normal/Large；SADIE II 因本地 SOFA 内嵌非商业许可不随包分发，用户自定义 SOFA 路径自负许可；cite 写入 `THIRD_PARTY_NOTICES.md`（关于页完整声明可见）。
+- **CLI/API**：`player.spatial.hrtf.load` 与 `ctl spatial hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]`；`player.spatial.get` 返回 `hrtf_loaded`/`hrtf_error`/`hrtf_info` 与合计延迟。
+- **许可**：内嵌 MIT KEMAR Normal/Large 与 CC BY 4.0 Meta SS2 A/B；SADIE II 因本地 SOFA 内嵌非商业许可不随包分发，用户自定义 SOFA 路径自负许可；引用与 CC BY 4.0 链接写入 `THIRD_PARTY_NOTICES.md`（关于页完整声明可见）。
 
 ### 8.4 M4.4 剩余可选 UI（2026-12-18）
 
@@ -381,7 +381,7 @@
 - 旁路/关闭提示：`dsp_bypassed()`、`spatial.enabled=false`、IR 缺失三种文案分支。
 - 曲线缓存键：切换 L/R、M/S、高级展开、IR 更新、采样率变化会 bump revision。
 
-> 当前自动化覆盖（M4.4、预设/绑定迭代、A/B/自定义矩阵/HRTF 预览与 M4.5 HRTF）：`app/spatial.rs` 单测覆盖状态应用/保留未保存草稿/声道与频段/undo 上限/矩阵识别/保存列表缓存与合并/未保存修改判定/HRTF 路径输入状态/空间 A/B 换槽与字段同步；`view/spatial/tests.rs` 覆盖简洁、高级、矩阵自定义数值面板、错误态页面构建、预设卡片 A/B 控件、HRTF 卡片（无配置/关闭/内置/自定义 SOFA/加载中/错误/高级角度/来源与频响预览）与预设/HRTF 结果路由及矩阵滑条/复制到 B 消息；`view/eq/tests.rs` 覆盖空间绑定行与结果应用/告警；`prefs.rs` 覆盖 `eq_section` 往返与非法值回退。核心覆盖 KEMAR 加载/准备/四路路由/延迟/crossfeed 互斥；daemon 往返（真实自定义 SOFA 导入、预设 IPC 往返）与真实聆听仍依赖手工验收与隔离 daemon。
+> 当前自动化覆盖（M4.4、预设/绑定迭代、A/B/自定义矩阵/HRTF 预览与 M4.5 HRTF）：`app/spatial.rs` 单测覆盖状态应用/保留未保存草稿/声道与频段/undo 上限/矩阵识别/保存列表缓存与合并/未保存修改判定/HRTF 路径输入状态/空间 A/B 换槽与字段同步；`view/spatial/tests.rs` 覆盖简洁、高级、矩阵自定义数值面板、错误态页面构建、预设卡片 A/B 控件、HRTF 卡片（无配置/关闭/内置/自定义 SOFA/加载中/错误/高级角度/来源与频响预览）与预设/HRTF 结果路由及矩阵滑条/复制到 B 消息；`view/eq/tests.rs` 覆盖空间绑定行与结果应用/告警；`prefs.rs` 覆盖 `eq_section` 往返与非法值回退。核心覆盖 KEMAR 与 Meta SS2 加载/准备/四路路由/延迟/crossfeed 互斥；daemon 往返（真实自定义 SOFA 导入、预设 IPC 往返）与真实聆听仍依赖手工验收与隔离 daemon。
 
 ### 页面/交互手工验收
 
@@ -438,6 +438,7 @@
 | 2026-12-18 | 汇入开放问题确认结果：分区命名、每边≥16 段与矩阵自定义延后、首版画 IR 频响预览、不引入文件选择器、进入分区/刷新时拉取 `player.spatial.get`；补充 IR 格式阶段、延迟补偿状态、命名预设 UI 排期与 UI 后续步骤 |
 | 2026-12-18 | M4.3 后续 AIFF/多声道 IR UI：房间校正卡片标题与路径提示改为 WAV/AIFF，简洁/高级卡片显示 `IrInfo.note`（单声道复制、4 声道 LL/LR/RL/RR、其他多声道取前两路），更新格式说明；页面测试覆盖 4 声道元数据与提示渲染 |
 | 2026-12-18 | M4.4 剩余可选 UI：空间预设卡片新增 A/B 内存快照（复制到 B、切换只试听不落盘、刷新只读状态、换槽入撤销栈）；高级区矩阵模式新增自定义 2×2 数值面板（LL/LR/RL/RR ±2 滑条、60 ms 预览/松手提交）；HRTF 卡片新增预设来源标注与缓存归一化四路平均频响预览（`HrtfInfo.response`），core 准备 HRTF 时生成；新增 A/B/矩阵/HRTF 预览测试 |
+| 2026-12-19 | 增加 CC BY 4.0 Meta SS2 A/B 内置 HRTF 卡片项：chips 增加 `Meta SS2 A` / `Meta SS2 B`，SS2 状态显示来源/引用/CC BY 4.0 与频响预览，未标注族裔；`ctl spatial hrtf` 同步支持 `meta_ss2_a|meta_ss2_b`，页面测试覆盖新增 profile |
 | 2026-12-18 | 实现 M4.5 静态 HRTF UI：空间页新增 HRTF 双耳卡片（内置 MIT KEMAR 标准/大耳、自定义 SOFA 路径+异步导入/错误保留旧配置、状态元数据与引用、干湿比/前级增益、高级虚拟扬声器夹角/仰角、交叉馈送旁路说明）；`SpatialEditor` 增加 HRTF 路径/加载/错误状态与消息；空间预设随带 HRTF 配置；顶部/高级延迟文案改为合计空间处理延迟；焦点检查覆盖 HRTF 路径框；新增页面/消息/核心 HRTF 单测与 `spatial_hrtf` fuzz 目标；许可仅内嵌 KEMAR、SADIE II 不随包分发 |
 | 2026-12-18 | 完成 M4.4 后续预设/绑定 UI 迭代：空间页预设卡片（已保存列表加载、名称输入、保存/重命名/删除异步、`preset_busy`、保存状态/未保存修改提示、IR 路径随预设）；`SpatialEditor` 增加 `saved_names`/`preset_name`/`merge_saved`/`preset_is_saved`/`saved_modified` 与双文本框焦点检查；参数均衡页增加空间绑定选择器（无绑定/已保存/缺失警告），打开均衡页顺带拉取空间预设列表；加载 EQ 预设的绑定改为后台应用，失败保留当前空间配置并在 EQ 页警告；空间预设重命名/删除不反向改写 EQ 绑定；新增状态/页面测试；验证 fmt/clippy/测试通过 |
 | 2026-12-18 | 实现 M4.4 首版：`ui.json.eq_section` + `EqSection` 二级导航（参数均衡/空间）、设置页空间开关与入口；`SpatialEditor` 草稿/预览/提交/undo/reset、简洁与高级分层、空间增强与房间校正卡片、IR 路径文本框 + 异步导入/错误保留旧 IR、只读 IR 频响预览；高级区通道模式/矩阵预设、L/R 与 M/S 双曲线（复用 `EqResponse`）与静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除；`SpatialPreset.enhance_enabled` 作为增强模块旁路开关；键盘/指针/60 ms 预览与 EQ 共用监听并按分区转发；新增 8 个空间 UI/状态单测与 prefs 测试 |

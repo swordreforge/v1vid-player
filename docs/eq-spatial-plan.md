@@ -25,7 +25,7 @@
 | 配置存储 | `config.json` 新增独立 `spatial` 配置与版本号，独立 IPC / CLI；旧 `crossfeed` 一次性迁移后删除旧字段 |
 | 拆 crate | 暂不拆；保持 `spatial/` 为 crate-ready module，规则同 `eq/` |
 | 验收方式 | 先通过自动化检查（单测、fmt/clippy、依赖与许可证检查），平台矩阵由现有 CI/CD 兜底（含 Linux/Windows 及相关目标） |
-| HRTF 资产 | 仅随包分发 MIT KEMAR 的 Normal/Large Pinna 两个 `.sofa` 子集（无使用限制，要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）；SADIE II 不随包分发（本地 SOFA 内嵌 License 实为 University of York Non-Commercial，与 SONICOM 元数据摘要不一致），运行时可由用户通过自定义 `.sofa` 路径自行加载 |
+| HRTF 资产 | 随包分发 MIT KEMAR Normal/Large（无使用限制，要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）以及 CC BY 4.0 Meta SS2 两位个体（MQJ641 / SSQ718，未标注族裔，按年龄中位数一男一女筛选，不宣称为亚洲人）；SADIE II 不随包分发（本地 SOFA 内嵌 License 实为 University of York Non-Commercial，与 SONICOM 元数据摘要不一致），运行时可由用户通过自定义 `.sofa` 路径自行加载 |
 | 实施节奏 | M4.1 矩阵/每声道 EQ → M4.2 crossfeed → M4.3 FIR → M4.4 UI 与预设/绑定迭代 → M4.5 静态 HRTF |
 
 ## 1. 现状审视
@@ -122,7 +122,7 @@ spatial/
   dsp.rs        // 矩阵 / M-S / width / balance、每声道静态 EQ、bass mono 与实时平滑
   crossfeed.rs  // 可配置 crossfeed（由旧 crossfeed.rs 迁入，旧配置字段一次性迁移）
   convolution.rs// WAV/AIFF IR 解析、离线重采样、频响预览、分块 FFT 卷积与延迟
-  hrtf.rs       // 静态 SOFA HRTF 解析（sofar）、内置 KEMAR 预设、四路双耳内核准备
+  hrtf.rs       // 静态 SOFA HRTF 解析（sofar）、内置 KEMAR/Meta SS2 预设、四路双耳内核准备
   tests.rs
 ```
 
@@ -202,7 +202,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 字段 | 类型 | 默认 | 范围/说明 |
 |---|---|---|---|
 | `enabled` | bool | true（配置存在时） | HRTF 模块开关；关闭时旁路、参数保留 |
-| `profile` | enum | `KemarNormal` | `KemarNormal` / `KemarLarge`（内置 MIT KEMAR）/ `Custom`（`sofa_path`） |
+| `profile` | enum | `KemarNormal` | `KemarNormal` / `KemarLarge`（内置 MIT KEMAR）/ `MetaSs2A` / `MetaSs2B`（内置 CC BY 4.0 Meta SS2 个体，未标注族裔）/ `Custom`（`sofa_path`） |
 | `sofa_path` | String | 空 | `Custom` 使用的 `.sofa` 路径；≤4096 字节；内置 profile 忽略 |
 | `speaker_angle_deg` | f32 | 30 | 虚拟扬声器半夹角 0–90°；左声道在 +angle、右声道在 −angle（SOFA 约定正方位角向左） |
 | `elevation_deg` | f32 | 0 | 虚拟扬声器仰角 −40–+40° |
@@ -293,16 +293,16 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 - **解析与依赖**：引入 `sofar` 0.4.1（MIT OR Apache-2.0，纯 Rust，HDF5 解析来自 libmysofa 移植），关闭默认 `dsp`/`resample` 特性，避免引入 `ringbuf`/`rubato`。加载前读取 HDF5 `Data.SamplingRate` 以便按源采样率打开，再用现有 `resample_channel`（32-tap 窗函数 sinc）把选中的四路滤波器重采样到流率；不依赖 sofar 的整表线性重采样。
 - **安全边界**：自定义 SOFA 文件上限 64 MB、要求 `.sofa` 扩展名、源采样率 8000–384000 Hz、必须存在 `Data.SamplingRate` 与 `Data.IR`、接收器数必须为 2（双耳）、每滤波器 1–16384 抽头、准备后 ≤65536 抽头、数据内嵌延迟 ≤100 ms、滤波器非有限/静音拒绝；所有解析在后台线程/IPC worker 完成。新增 fuzz 目标 `spatial_hrtf` 覆盖 `inspect_hrtf`。
-- **内置资产**：仅随包内嵌 `assets/hrtf/mit_kemar_normal_pinna.sofa` 与 `assets/hrtf/mit_kemar_large_pinna.sofa`（MIT KEMAR，SOFA `License` 明确无使用限制并要求引用 Gardner & Martin 1995, JASA 97, 3907–3908, DOI 10.1121/1.412407；引用写入 `THIRD_PARTY_NOTICES.md`）。不内嵌 SADIE II：核对本地 SOFA 的 `License` 字段实际为 University of York Non-Commercial Licence（与 SONICOM 元数据摘要不同），因此只支持用户在 `Custom` 配置中自行提供 `.sofa` 文件，文件仍受其自身许可约束。
+- **内置资产**：随包内嵌 `assets/hrtf/mit_kemar_normal_pinna.sofa` 与 `assets/hrtf/mit_kemar_large_pinna.sofa`（MIT KEMAR，SOFA `License` 明确无使用限制并要求引用 Gardner & Martin 1995, JASA 97, 3907–3908, DOI 10.1121/1.412407），以及 `assets/hrtf/meta_ss2_a_mqj641.sofa` 与 `assets/hrtf/meta_ss2_b_ssq718.sofa`（Meta SS2 / Sound Sphere 2，Warnecke et al. 2024，AES AVAR；两文件内嵌 `License = CC-BY-4.0`，链接与引用写入 `THIRD_PARTY_NOTICES.md`）。SS2 元数据仅含逐人年龄/性别与族裔汇总，未标注个体族裔；所选 MQJ641（34 岁男）与 SSQ718（34 岁女）按年龄中位数和性别互补筛选，不宣称为亚洲人。两文件 48 kHz、384 taps、1625 个方向，各约 8.5 MB。不内嵌 SADIE II：核对本地 SOFA 的 `License` 字段实际为 University of York Non-Commercial Licence（与 SONICOM 元数据摘要不同），因此只支持用户在 `Custom` 配置中自行提供 `.sofa` 文件，文件仍受其自身许可约束。
 - **双耳内核**：固定静态双耳，不做头动追踪。立体声左/右声道分别驱动位于方位角 ±`speaker_angle_deg`、仰角 `elevation_deg`、单位半径（由 sofar 夹到数据半径）的两个虚拟扬声器；`sofar.filter` 按方向插值得到每个扬声器的左右耳 HRIR，组装为四路真立体声卷积路径（左输入→左耳/右耳、右输入→左耳/右耳），复用 `PreparedIr` 两级分块卷积（头块 256 帧，尾块 `compute_tail_block_size`），干湿比对齐在 256 帧延迟上。`HrtfSource` 在 `SpatialControl` 内按来源缓存，改角度/仰角/流率时只重新提取与重采样四路滤波器；SOFA 解析与 FFT 准备在 `v1vid-spatial-ir` 后台 worker 或显式 load 调用中完成，回调内零分配。
 - **链路位置与互斥**：HRTF 位于空间增强（矩阵/M-S/通道 EQ/宽度/平衡/bass mono）之后、FIR 房间校正卷积之前；HRTF 激活时交叉馈送旁路但参数保留。与 FIR 可同时启用，两个卷积阶段按顺序各加 256 帧延迟，HRTF 无 pre-delay，故总延迟 = 256（HRTF）+ 256 + pre-delay（FIR）。
 - **延迟与状态**：`SpatialStatus.latency_frames/ms` 汇总 FIR 与 HRTF；`PlayerState.spatial_latency_frames/ms` 与播放位置补偿使用同一合计值。缺失/畸形自定义 SOFA 只设置 `hrtf_error` 并旁路 HRTF（交叉馈送仍按配置工作），不阻塞播放；显式 `player.spatial.hrtf.load` 失败保持旧配置与当前运行模板不变。
 - **CPU / 加载评估（2026-12-18 实测）**：`cargo test -p v1vid-core --lib hrtf_processing_cpu_benchmark -- --ignored --nocapture`（本机单线程，core dev profile `opt-level = 3`）：KEMAR Normal Pinna 首次 SOFA 解析/归一化约 481 ms，缓存后 48 kHz 准备四路滤波约 2.8 ms；10 s 立体声音频的稳定处理耗时 48 kHz 49.5 ms（约 0.50% 单核）、96 kHz 144.5 ms（1.45%）、192 kHz 354.7 ms（3.55%）。没有做 1 小时长跑，仍列为手工验收项；每 60 ms 预览时重采样/角度插值只在后台/设置更新时发生。
 - **验证记录（2026-12-18）**：
-  - 隔离 daemon + `ctl`：`kemar_normal`/`kemar_large` 加载成功（source 44.1 kHz → stream 48 kHz，557 taps，710 个方向）；自定义本地 SADIE II H3 `.sofa` 加载成功（48 kHz，256 taps，2818 个方向；`sofar` 对 NetCDF4 chunk 元数据打印 dimension-list warning 但解析正常）；bad/missing 自定义路径返回清晰错误且保留旧配置/状态；主开关关闭时 `latency_frames=0`，仅 HRTF 时 `256`，HRTF+FIR（0 预延迟）时 `512`（10.67 ms），关闭主开关后 FIR/HRTF 都旁路；重启 daemon 后持久化的 HRTF/IR 配置与加载状态保留；命名空间预设保存/加载携带 HRTF 配置。
+  - 隔离 daemon + `ctl`：`kemar_normal`/`kemar_large` 加载成功（source 44.1 kHz → stream 48 kHz，557 taps，710 个方向）；`meta_ss2_a`/`meta_ss2_b` 加载成功（48 kHz，384 taps，1625 个方向，64 点频响预览）；自定义本地 SADIE II H3 `.sofa` 加载成功（48 kHz，256 taps，2818 个方向；`sofar` 对 NetCDF4 chunk 元数据打印 dimension-list warning 但解析正常）；bad/missing 自定义路径返回清晰错误且保留旧配置/状态；主开关关闭时 `latency_frames=0`，仅 HRTF 时 `256`，HRTF+FIR（0 预延迟）时 `512`（10.67 ms），关闭主开关后 FIR/HRTF 都旁路；重启 daemon 后持久化的 HRTF/IR 配置与加载状态保留；命名空间预设保存/加载携带 HRTF 配置。
   - `spatial_hrtf` fuzz：无种子随机跑 60 s 共 1,658,897 次执行，随后用两个有效 SOFA fixture 作为种子跑 60 s 共 84,107 次执行，均无 crash/hang/OOM resp. artifact（artifact 目录为空）。
   - 仍待真实耳机听感与 1 小时长跑验收。
-- **IPC / CLI**：`player.spatial.hrtf.load`（参数 `hrtf: HrtfConfig`、`persist`）校验并安装后返回 `SpatialState`；`player.spatial.get` 状态包含 HRTF 字段；`ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]`。
+- **IPC / CLI**：`player.spatial.hrtf.load`（参数 `hrtf: HrtfConfig`、`persist`）校验并安装后返回 `SpatialState`；`player.spatial.get` 状态包含 HRTF 字段；`ctl spatial hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]`。
 
 ### 5.6 平滑与切换
 
@@ -330,7 +330,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - `player.spatial.ir.load` / 也可由 `set` 携带路径并返回加载结果（需明确文件读取在 daemon 侧、返回错误）。
 - `player.spatial.hrtf.load`：接收完整 `HrtfConfig` 与 `persist`，在 daemon 侧解析 SOFA、准备四路双耳内核并应用；失败不修改当前配置。
 - `player.spatial.preset.*`（list/save/load/delete；同名 save 覆盖，rename 未单独提供）与 EQ 预设绑定字段随 `player.eq.get/set` 一起往返。
-- CLI：`ctl spatial on|off|get|set <file>|ir <file>|hrtf [kemar_normal|kemar_large|custom <file.sofa>]` 及 `ctl spatial preset list|save|load|delete`；旧 crossfeed 入口保留为 `ctl crossfeed off|weak|strong` 并映射到 `spatial.preset.crossfeed`。
+- CLI：`ctl spatial on|off|get|set <file>|ir <file>|hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]` 及 `ctl spatial preset list|save|load|delete`；旧 crossfeed 入口保留为 `ctl crossfeed off|weak|strong` 并映射到 `spatial.preset.crossfeed`。
 - `Engine` 侧负责 serde 解析、校验、写 `config.json`；失败返回错误而不是静默忽略。
 - `bitperfect` / native DSD 旁路提示由 UI/CLI 读取模式状态展示，不改变现有语义。
 
@@ -355,7 +355,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 3. **EQ 编辑**：复用曲线绘制与拖拽交互；在 L/R 或 M/S 视图下分别显示对应两声道曲线；支持段增删、类型、频率/增益/Q、启用、solo（仅预览，不落盘）。
 4. **Crossfeed**：预设与自定义参数滑条/数值，保留旧 weak/strong 选择。
 5. **房间校正**：IR 路径输入与加载按钮、加载错误、干湿比、preamp、预延迟；展示 IR 长度/采样率/延迟；显示由 IR FFT 得到的频响预览（如有需要单独刻度或归一化说明）。
-6. **HRTF 双耳**：模块开关、内置 KEMAR 标准/大耳与自定义 SOFA 选择、自定义路径文本输入+异步导入、加载状态/错误/元数据与引用、预设来源标注与缓存归一化四路平均频响预览、干湿比/preamp；高级区提供虚拟扬声器夹角/仰角滑条，并提示 HRTF 启用时交叉馈送旁路。
+6. **HRTF 双耳**：模块开关、内置 KEMAR 标准/大耳、Meta SS2 A/B 与自定义 SOFA 选择、自定义路径文本输入+异步导入、加载状态/错误/元数据与引用、预设来源标注与缓存归一化四路平均频响预览、干湿比/preamp；高级区提供虚拟扬声器夹角/仰角滑条，并提示 HRTF 启用时交叉馈送旁路。
 7. **预设/配置**：独立命名空间预设（保存/重命名/删除/加载）以及与 EQ 预设的可选绑定在 core、IPC、CLI 和 UI 中形成闭环；空间页预设卡片管理命名空间预设（异步保存/重命名/删除/加载，IR 路径随预设保存）并提供会话内 A/B 内存快照（复制到 B、切换仅试听不落盘），参数均衡页预设区选择空间绑定并展示缺失警告；加载 EQ 预设时异步联动绑定空间预设，失败保留当前空间配置；重命名/删除空间预设不反向改写 EQ 绑定。A/B 与自定义矩阵数值面板已在 2026-12-18 后续 UI 迭代补齐，详见 `docs/eq-spatial-ui-plan.md` §8.2/§8.4。
 
 ### 7.3 交互注意
@@ -418,14 +418,15 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| 1 | 引入纯 Rust `sofar`（关闭 dsp/resample 特性），SOFA HDF5 解析、源采样率检测、尺寸/声道/滤波器边界校验 | 内置 KEMAR 可加载；恶意输入 fuzz 目标 `spatial_hrtf`；错误可读 |
+| 1 | 引入纯 Rust `sofar`（关闭 dsp/resample 特性），SOFA HDF5 解析、源采样率检测、尺寸/声道/滤波器边界校验 | 内置 KEMAR 与 Meta SS2 可加载；恶意输入 fuzz 目标 `spatial_hrtf`；错误可读 |
 | 2 | 双虚拟扬声器四路 HRTF 内核：窗函数 sinc 重采样到流率、延迟处理、四路分块卷积、干湿比/preamp、与 crossfeed 互斥 | 合成路径路由/延迟/旁路测试通过；交叉馈送旁路；延迟相加 |
 | 3 | 配置/IPC/CLI：`SpatialPreset.hrtf`、`SpatialStatus.hrtf_*`、`player.spatial.hrtf.load`、`ctl spatial hrtf`、总延迟补偿 | 配置往返；状态/错误回报；缺失文件不阻塞播放；位置补偿合计 |
-| 4 | 内置资产与许可：仅内嵌 MIT KEMAR Normal/Large 两个 `.sofa`，`THIRD_PARTY_NOTICES.md` 记录引用；不内嵌许可不一致的 SADIE II；支持用户自定义 SOFA 路径 | 依赖/许可检查通过；源码与发行包均含 KEMAR 引用 |
+| 4 | 内置资产与许可：内嵌 MIT KEMAR Normal/Large 与 CC BY 4.0 Meta SS2 A/B `.sofa`，`THIRD_PARTY_NOTICES.md` 记录引用与许可链接；不内嵌许可不一致的 SADIE II；支持用户自定义 SOFA 路径 | 依赖/许可检查通过；源码与发行包均含 KEMAR/SS2 归属 |
 | 5 | UI：空间页 HRTF 卡片（开关、内置/自定义 SOFA、异步导入/错误保留旧配置、状态/引用、mix/preamp、高级夹角/仰角）与空间预设保存 | 页面状态/消息测试通过；手工听感与长跑待验收 |
 
 资产与许可核对结论（2026-12-18）：
-- **MIT KEMAR**：本地文件 `Normal Pinna` / `Large Pinna` 的 `License` 属性为 “provided without any usage restrictions … cite Gardner and Martin (1995)”；随包只内嵌这两个约 1.17 MB 的 `.sofa`，引用写入 `THIRD_PARTY_NOTICES.md`（关于页“完整声明”可读）。
+- **MIT KEMAR**：本地文件 `Normal Pinna` / `Large Pinna` 的 `License` 属性为 “provided without any usage restrictions … cite Gardner and Martin (1995)”；随包内嵌这两个约 1.17 MB 的 `.sofa`，引用写入 `THIRD_PARTY_NOTICES.md`（关于页“完整声明”可读）。
+- **Meta SS2 (CC BY 4.0)**：`meta_ss2_a_mqj641.sofa` / `meta_ss2_b_ssq718.sofa` 为原始未修改 SOFA，文件内嵌 `License = CC-BY-4.0`；SS2 `Demographics.xls` 只有逐人年龄/性别、族裔仅汇总，选 MQJ641（34 岁男）与 SSQ718（34 岁女）做中位年龄与性别互补的混合筛选，不声称族裔。引用 Warnecke et al. (2024) 与协议链接写入 `THIRD_PARTY_NOTICES.md`。
 - **SADIE II**：SONICOM 元数据摘要为 Apache-2.0，但本地 `.sofa` 内嵌 `License` 属性实际声明 University of York **Non-Commercial Licence**，且同目录 `CC BY 4.0 Attribution` 文件为空（0 字节）；因此不随包分发 SADIE II，仅在运行时支持用户指定自定义 SOFA 路径，避免分发许可风险。
 - 未做头动追踪；自定义 SOFA 的许可与可用性由用户自行确认。
 
@@ -445,7 +446,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | IR 解析健壮性 | WAV/AIFF PCM/float 正确，畸形输入与超限声道不 panic、不 OOM、耗时受限；多声道映射/提示正确 | 单测 + `spatial_ir` fuzz（同时覆盖 `.wav` 与 `.aiff`） |
 | 换采样率 | 44.1/48/88.2/96/176.4/192 kHz 正确重建 | 单测 |
 | 延迟 | 报告值与实际冲激响应位置一致；需要补偿时播放进度与不过 FIR 时对齐；HRTF + FIR 合计相加 | 冲激测试 + 位置测试 |
-| HRTF/SOFA | 内置 KEMAR 与自定义 SOFA 解析、源率重采样、双虚拟扬声器四路双耳、缺失/畸形回退、与 crossfeed 互斥 | 单测 + `spatial_hrtf` fuzz + 手工听感 |
+| HRTF/SOFA | 内置 KEMAR / Meta SS2 与自定义 SOFA 解析、源率重采样、双虚拟扬声器四路双耳、缺失/畸形回退、与 crossfeed 互斥 | 单测 + `spatial_hrtf` fuzz + 手工听感 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic、无文件 IO | 代码审查 + 长跑 |
 | CPU | 16 段每声道 EQ 与卷积在预算内（预算在 M4.3 基准后确定并写入文档） | release 实测 |
 | 内存 | 卷积缓冲有上限；IR 长度/声道数限制明确 | 代码审查 + 测试 |
@@ -472,7 +473,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | `audionimbus` | 0.18 | MIT/Apache-2.0 包装 | Steam Audio FFI | 不引入（非纯 Rust 后端） |
 | `sofar` | 0.4.1 | MIT OR Apache-2.0 | SOFA/HDF5 解析、方向插值（关闭 `dsp`/`resample` 默认特性） | **已引入 M4.5**；`scripts/third-party.py`/`THIRD_PARTY_NOTICES.md` 已更新 |
 | `hrtf` | 0.10.0 | MIT | M4.5 备选 | 不引入（`sofar` 为标准 SOFA 解析且纯 Rust） |
-| HRTF/SOFA 资产 | — | MIT KEMAR：无使用限制、要求引用 (DOI 10.1121/1.412407)；SADIE II：本地 SOFA 内嵌 License 为非商业许可 | M4.5 | 仅内嵌 KEMAR Normal/Large 两个 `.sofa`；不内嵌 SADIE II，用户可自定义路径；`THIRD_PARTY_NOTICES.md` 记录 KEMAR 引用 |
+| HRTF/SOFA 资产 | — | MIT KEMAR：无使用限制、要求引用 (DOI 10.1121/1.412407)；Meta SS2：内嵌 CC-BY-4.0；SADIE II：本地 SOFA 内嵌 License 为非商业许可 | M4.5 | 内嵌 KEMAR Normal/Large 与 Meta SS2 A/B（未标注族裔）；不内嵌 SADIE II，用户可自定义路径；`THIRD_PARTY_NOTICES.md` 记录归属 |
 
 说明：`rustfft` 实际为 `MIT OR Apache-2.0` 双许可（宽松），`realfft` MIT，`fft-convolver` MIT，`rtsan-standalone` 及其子 crate Apache-2.0；均在现有 `deny.toml` 允许列表范围内。引入后必须运行 `scripts/third-party.py` 更新 `THIRD_PARTY_NOTICES.md` 与 UI 依赖表，并跑 `cargo deny check`。`symphonia` 已存在且为 MPL-2.0 文件级 copyleft（不修改其源码）。
 
@@ -487,12 +488,12 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - **UI 复杂度**：L/R 与 M/S 两套曲线、矩阵模式、IR 预览容易让页面拥挤；首版坚持互斥模式并复用 eq 页交互。
 - **响应展示**：M/S/矩阵是二维转移关系，不能只画一条“总响应”误导用户；文档和 UI 图例要说明。
 - **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic；WAV 与 AIFF/AIFF-C 均经 Symphonia 探测，并加文件/时长/声道数/采样率/位宽上限。
-- **HRTF 资产许可**：MIT KEMAR 无使用限制但要求引用 Gardner & Martin (1995, JASA, DOI 10.1121/1.412407)，已记录在 `THIRD_PARTY_NOTICES.md`；核对发现本地 SADIE II `.sofa` 内嵌 License 为 University of York Non-Commercial Licence（与 SONICOM 元数据摘要 Apache-2.0 不一致，且本地 CC BY 4.0 Attribution 文件为空），故不随包分发，仅允许用户提供自定义 SOFA 路径；不要提交整包数据集或许可不明数据。
+- **HRTF 资产许可**：MIT KEMAR 无使用限制但要求引用 Gardner & Martin (1995, JASA, DOI 10.1121/1.412407)，已记录在 `THIRD_PARTY_NOTICES.md`；Meta SS2 两文件内嵌 `License = CC-BY-4.0`，按 CC BY 4.0 署名并标注非族裔筛选；核对发现本地 SADIE II `.sofa` 内嵌 License 为 University of York Non-Commercial Licence（与 SONICOM 元数据摘要 Apache-2.0 不一致，且本地 CC BY 4.0 Attribution 文件为空），故不随包分发，仅允许用户提供自定义 SOFA 路径；不要提交整包数据集或许可不明数据。
 - **不要过度承诺**：不称“母带级”或“专业校准”，用门禁与实测数据说话。
 
 ## 12. 验证方法
 
-- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应（每边 ≥16 段）、crossfeed 多采样率缩放与旧配置迁移、IR 解析边界（WAV/AIFF/AIFF-C PCM/float、超限声道拒绝、多声道映射/提示）、卷积与参考实现对比、延迟/补偿位置、命名预设与 EQ 绑定往返、HRTF 配置校验/内置 KEMAR 加载/四路内核路由与 crossfeed 互斥/延迟相加。
+- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应（每边 ≥16 段）、crossfeed 多采样率缩放与旧配置迁移、IR 解析边界（WAV/AIFF/AIFF-C PCM/float、超限声道拒绝、多声道映射/提示）、卷积与参考实现对比、延迟/补偿位置、命名预设与 EQ 绑定往返、HRTF 配置校验/内置 KEMAR 与 Meta SS2 加载/四路内核路由与 crossfeed 互斥/延迟相加。
 - **Null test**：空间关闭、默认配置、bitperfect/DoP/DSD 路径逐位一致；检测透传与旁路无隐藏增益或延迟。
 - **离线端到端**：用冲激响应与扫频/白噪声验证频响、干湿比与卷积幅度；对 IR 卷积用直接卷积作 oracle；验证有/无 FIR 的播放进度位置对齐。
 - **实时性能**：release 构建在 48/96/192 kHz 实测每声道 16 段 EQ、crossfeed、不同 IR 长度卷积的单核占用与内存；记录到本文件。
@@ -511,7 +512,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 6. **命名预设**：独立命名空间预设；建议与 EQ 预设绑定（EQ 预设记录可选空间预设名，加载联动，缺失回退提示）。
 7. **bass mono**：首版 IIR 分频优先，短 FIR 后续考虑。
 8. **旧 crossfeed 字段**：彻底迁移到 `spatial.crossfeed` 后移除旧字段，不做长期双字段兼容。
-9. **HRTF 资产**：已核对本地 SOFA 文件属性：MIT KEMAR 允许无限制使用但要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407，已内嵌 Normal/Large 两个 `.sofa` 并在 notices 保留引用；SADIE II 内嵌 License 实为非商业许可，不随包分发，仅支持用户自定义 `.sofa` 路径（详见 §5.5 与 M4.5 实现记录）。
+9. **HRTF 资产**：已核对本地 SOFA 文件属性：MIT KEMAR 允许无限制使用但要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407，已内嵌 Normal/Large 两个 `.sofa` 并在 notices 保留引用；Meta SS2 两文件内嵌 `CC-BY-4.0`，已内嵌 A/B 并保留引用/协议链接，未宣称为族裔预设；SADIE II 内嵌 License 实为非商业许可，不随包分发，仅支持用户自定义 `.sofa` 路径（详见 §5.5 与 M4.5 实现记录）。
 10. **验收/平台**：先通过自动化检查（单测、fmt/clippy、依赖与许可证），平台支持由现有 CI/CD 兜底。
 
 仍待实现前细化：
@@ -528,7 +529,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - Crossfeed 可配置并与旧 weak/strong 行为兼容；延迟/低通随流率缩放。
 - 支持 WAV/AIFF（含 32-bit float）IR 导入、立体声与真立体声分块 FFT 卷积、干湿比、preamp、预延迟、延迟报告与缺失回退；4 声道 IR 填充 LL/LR/RL/RR，其余多声道取前两路并提示。
 - FIR/HRTF 延迟明显时有进度补偿，与不过 FIR 时播放位置对齐；seek/flush/换率/切 IR/切 HRTF 无偏移或残留尾音。
-- 静态 HRTF 支持内置 MIT KEMAR 与自定义 SOFA，双虚拟扬声器四路基带双耳、干湿比/preamp、缺失/畸形回退，激活时旁路 crossfeed，延迟计入合计补偿；不随包分发许可不一致的 SADIE II。
+- 静态 HRTF 支持内置 MIT KEMAR、CC BY 4.0 Meta SS2 A/B 与自定义 SOFA，双虚拟扬声器四路基带双耳、干湿比/preamp、缺失/畸形回退，激活时旁路 crossfeed，延迟计入合计补偿；不随包分发许可不一致的 SADIE II。
 - 音频回调内无分配、无阻塞锁、无文件 IO；bitperfect/DoP/native DSD 旁路语义不变。
 - IPC/CLI/配置/UI 闭环；`persist=false` 预览不写盘，`persist=true` 重启保留。
 - 质量门禁、基准与依赖许可证记录在文档；自动化检查与 CI 通过。
@@ -546,5 +547,6 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 实现 M4.5 静态 HRTF/SOFA：引入纯 Rust `sofar` 0.4.1（关闭 dsp/resample，MIT/Apache-2.0）与边界校验；仅内嵌 MIT KEMAR Normal/Large 两个 `.sofa`（保留 Gardner & Martin 1995 引用），核对 SADIE II 内嵌非商业许可后不随包分发、支持自定义 SOFA 路径；实现双虚拟扬声器四路 HRTF 内核（窗函数 sinc 重采样、分块卷积、mix/preamp、与 crossfeed 互斥、延迟合计），接入 `SpatialPreset.hrtf`/`SpatialStatus.hrtf_*`/后台 worker/`player.spatial.hrtf.load`/`ctl spatial hrtf`/总延迟位置补偿；空间页新增 HRTF 卡片（内置/自定义 SOFA、异步导入、错误回退、状态/引用、mix/preamp、高级夹角/仰角）；新增 `spatial_hrtf` fuzz 目标与 core/UI 单测；更新 notices/依赖表/docs |
 | 2026-12-18 | 完成 M4.3 后续 AIFF / 多声道 IR：WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit、float 32/64-bit、16-bit `sowt`）解析；4 声道按文件顺序映射 LL/LR/RL/RR 真立体声交叉路径并参与归一化/频响预览；3/6 等多声道取前两路并用 `IrInfo.note` 提示；>16 声道/8-bit/畸形输入报错；空间页两处房间校正卡片显示格式/声道提示；`spatial_ir` fuzz 同时覆盖 `.wav`/`.aiff`；新增格式、声道映射、四路卷积集成与错误回归测试 |
 | 2026-12-18 | 完成 M4.4 剩余可选 UI：空间 A/B 内存快照（复制当前草稿到 B、切换仅 `persist=false` 试听、刷新只读状态、不写 `config.json`）；高级区矩阵模式自定义 2×2 数值面板（LL/LR/RL/RR ±2 滑条，60 ms 预览/松手提交/撤销）；HRTF 卡片预设来源标注与缓存归一化四路平均频响预览（`HrtfInfo.response` 由 core 准备时计算）；新增 UI/核心测试 |
+| 2026-12-19 | 增加 CC BY 4.0 Meta SS2 A/B 内置 HRTF：内嵌未修改的 `meta_ss2_a_mqj641.sofa` / `meta_ss2_b_ssq718.sofa`（48 kHz，384 taps，1625 方向，各约 8.5 MB；内嵌 `License = CC-BY-4.0`）；`HrtfProfile::{MetaSs2A,MetaSs2B}`、UI chips、`ctl spatial hrtf meta_ss2_a|meta_ss2_b`、引用/协议链接写入 `THIRD_PARTY_NOTICES.md`；按年龄中位数一男一女混合筛选，不标注或声称族裔；补充 core/UI/CLI 测试与文档 |
 | 2026-12-18 | 完成 M4.4 后续预设/绑定 UI 迭代：空间页命名预设卡片（加载/保存/重命名/删除、异步与 busy 状态、IR 路径随预设、保存/未保存修改提示）；参数均衡页空间绑定选择器（无绑定/已保存/缺失警告）、绑定随 EQ 保存、加载 EQ 预设时后台联动绑定空间预设并在失败时保留当前空间配置与警告；空间预设重命名/删除不反向改写 EQ 绑定；A/B 暂缓；新增 UI 状态/页面测试 |
 | 2026-12-18 | 实现 M4.4 首版空间页 UI：`ui.json.eq_section` 二级导航（参数均衡 / 空间）；设置页空间总开关与入口；简洁视图（空间增强/房间校正卡片、模块开关、宽度/平衡/bass mono、crossfeed 预设、IR 路径文本框+异步导入、元数据/延迟/错误、干湿比/preamp、只读频响预览）与高级区（通道模式/矩阵预设、L/R 或 M/S 双曲线与每声道静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除）；新增 `SpatialPreset.enhance_enabled` 旁路空间增强模块；键盘/指针/预览与 EQ 共用监听按分区转发；命名预设/绑定 UI 与 A/B 留给后续 UI 迭代；UI 测试通过 |

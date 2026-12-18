@@ -407,14 +407,18 @@ impl ConvolutionConfig {
 }
 
 /// Which static HRTF source to use. `KemarNormal` / `KemarLarge` are the two
-/// bundled MIT KEMAR SOFA profiles (Gardner & Martin 1995); `Custom` loads a
-/// user-supplied `.sofa` file from `sofa_path`.
+/// bundled MIT KEMAR SOFA profiles (Gardner & Martin 1995); `MetaSs2A` /
+/// `MetaSs2B` are two bundled CC BY 4.0 individual listeners from the Meta
+/// Sound Sphere 2 dataset (Warnecke et al. 2024), with no public ethnicity
+/// label; `Custom` loads a user-supplied `.sofa` file from `sofa_path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum HrtfProfile {
     #[default]
     KemarNormal,
     KemarLarge,
+    MetaSs2A,
+    MetaSs2B,
     Custom,
 }
 
@@ -423,6 +427,8 @@ impl HrtfProfile {
         match self {
             Self::KemarNormal => "kemar_normal",
             Self::KemarLarge => "kemar_large",
+            Self::MetaSs2A => "meta_ss2_a",
+            Self::MetaSs2B => "meta_ss2_b",
             Self::Custom => "custom",
         }
     }
@@ -431,6 +437,8 @@ impl HrtfProfile {
         match value.trim().to_ascii_lowercase().as_str() {
             "kemar_normal" | "kemar-normal" | "normal" => Some(Self::KemarNormal),
             "kemar_large" | "kemar-large" | "large" => Some(Self::KemarLarge),
+            "meta_ss2_a" | "meta-ss2-a" | "ss2_a" | "ss2-a" => Some(Self::MetaSs2A),
+            "meta_ss2_b" | "meta-ss2-b" | "ss2_b" | "ss2-b" => Some(Self::MetaSs2B),
             "custom" | "sofa" => Some(Self::Custom),
             _ => None,
         }

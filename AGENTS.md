@@ -176,16 +176,18 @@ The workspace has three crates:
   `v1vid-spatial-ir` worker and installs a preallocated runtime through
   `SpatialControl`, so the callback allocates nothing. Static HRTF
   (`SpatialPreset.hrtf: Option<HrtfConfig>`) uses the pure-Rust `sofar` 0.4.1
-  crate with default features off: bundled MIT KEMAR Normal/Large SOFA assets
-  (`assets/hrtf/*.sofa`, citation in `THIRD_PARTY_NOTICES.md`) or a user-supplied
-  `.sofa` path (64 MB cap, 2 receivers, taps/rate/delay bounds). Two virtual
+  crate with default features off: bundled MIT KEMAR Normal/Large and CC BY 4.0
+  Meta SS2 A/B SOFA assets (`assets/hrtf/*.sofa`, attributions in
+  `THIRD_PARTY_NOTICES.md`) or a user-supplied `.sofa` path (64 MB cap, 2
+  receivers, taps/rate/delay bounds). Two virtual
   speakers at ±`speaker_angle_deg` (default 30°) and `elevation_deg` feed four
   HRIR paths resampled by the existing windowed-sinc resampler into the same
   partitioned convolver; HRTF takes precedence over crossfeed (crossfeed bypassed
   while a matching HRTF template is active, parameters kept), sits before FIR,
   and adds 256 frames latency. The worker/source cache in `SpatialControl` avoids
   reparsing the SOFA on angle/rate edits; `player.spatial.hrtf.load` /
-  `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]` validates,
+  `ctl spatial hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]`
+  validates,
   installs and persists (`hrtf.load` failure leaves old config intact). A
   missing/bad SOFA reports `SpatialStatus.hrtf_error` and bypasses HRTF without
   blocking playback. `HrtfInfo` also carries a normalized four-path frequency
@@ -345,7 +347,8 @@ The workspace has three crates:
   shows a spatial preset card (saved picker, name field, async save/rename/delete,
   A/B snapshot controls; IR path and HRTF config travel with the preset;
   `saved_modified` points at Save), then the 空间增强, HRTF 双耳 and 房间校正 cards
-  (module switches; HRTF profile chips KEMAR Normal/Large/custom SOFA, path import,
+  (module switches; HRTF profile chips KEMAR Normal/Large/Meta SS2 A/B/custom SOFA,
+  path import,
   metadata/citation, source label and a small cached normalized four-path HRTF
   frequency-response preview, mix/preamp; width/balance, bass mono, crossfeed
   presets, IR path + import, status metadata, mix/preamp and a small cached
@@ -674,10 +677,15 @@ exposes the wgpu backend options.
 `assets/hrtf/mit_kemar_normal_pinna.sofa` and `mit_kemar_large_pinna.sofa` are
 MIT KEMAR HRTF measurements bundled under their no-restrictions license with the
 requested citation of Gardner & Martin (1995), JASA 97, 3907-3908, DOI
-10.1121/1.412407; the quote and citation are in `THIRD_PARTY_NOTICES.md` (the
-About page's full notices view shows them). SADIE II SOFA files are not bundled:
-their embedded License attribute is a University of York non-commercial licence
-that differs from the SONICOM metadata summary, so only user-supplied custom
-SOFA paths are read at runtime.
+10.1121/1.412407. `assets/hrtf/meta_ss2_a_mqj641.sofa` and
+`meta_ss2_b_ssq718.sofa` are unmodified Meta Sound Sphere 2 individual HRTFs
+(Warnecke et al. 2024, AES AVAR) whose embedded SOFA License is `CC-BY-4.0`;
+the two subjects have no public ethnicity label and were chosen as a
+median-age male/female pair, not as an ethnicity claim. Quotes, citations and
+the CC BY 4.0 link are in `THIRD_PARTY_NOTICES.md` (the About page's full
+notices view shows them). SADIE II SOFA files are not bundled: their embedded
+License attribute is a University of York non-commercial licence that differs
+from the SONICOM metadata summary, so only user-supplied custom SOFA paths are
+read at runtime.
 `sofar` 0.4.1 (MIT OR Apache-2.0) supplies SOFA/HDF5 parsing without its default
 `dsp`/`resample` features.

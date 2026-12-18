@@ -344,6 +344,20 @@ pub fn run() -> anyhow::Result<()> {
                         let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
                         show!(state);
                     }
+                    Some("meta_ss2_a") | Some("ss2_a") => {
+                        hrtf.profile = HrtfProfile::MetaSs2A;
+                        hrtf.sofa_path.clear();
+                        hrtf.enabled = true;
+                        let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
+                        show!(state);
+                    }
+                    Some("meta_ss2_b") | Some("ss2_b") => {
+                        hrtf.profile = HrtfProfile::MetaSs2B;
+                        hrtf.sofa_path.clear();
+                        hrtf.enabled = true;
+                        let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
+                        show!(state);
+                    }
                     Some("custom") => {
                         let path = args.get(3).ok_or_else(|| {
                             anyhow::anyhow!("usage: v1vid ctl spatial hrtf custom <file.sofa>")
@@ -356,7 +370,7 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     Some(_) => {
                         return Err(anyhow::anyhow!(
-                            "usage: v1vid ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]"
+                            "usage: v1vid ctl spatial hrtf [kemar_normal|kemar_large|meta_ss2_a|meta_ss2_b|custom <file.sofa>]"
                         ));
                     }
                 }
