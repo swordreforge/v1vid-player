@@ -30,6 +30,15 @@ fn loaded_state(ir_response: Vec<IrResponsePoint>) -> v1vid_core::spatial::Spati
     }
 }
 
+fn hrtf_response() -> Vec<IrResponsePoint> {
+    (0..16)
+        .map(|index| IrResponsePoint {
+            freq_hz: 20.0 * 1000f32.powf(index as f32 / 15.0),
+            gain_db: -(index as f32) * 0.5,
+        })
+        .collect()
+}
+
 fn loaded_ir_status() -> SpatialStatus {
     SpatialStatus {
         ir_loaded: true,
@@ -94,6 +103,7 @@ fn spatial_page_builds_in_simple_advanced_matrix_and_error_states() {
         ..SpatialPreset::default()
     };
     app.spatial_editor.status = loaded_ir_status();
+    app.spatial_editor.slot_b = Some(app.spatial_editor.draft.clone());
     app.spatial_editor.ir_path_input = "/music/room.wav".into();
     app.spatial_editor.merge_saved(
         vec![
@@ -141,10 +151,10 @@ fn spatial_page_builds_in_simple_advanced_matrix_and_error_states() {
 
     app.spatial_editor.draft.channel_mode = ChannelMode::Matrix;
     app.spatial_editor.draft.matrix = MatrixConfig {
-        ll: 0.5,
-        lr: 0.5,
-        rl: 0.5,
-        rr: 0.5,
+        ll: 0.75,
+        lr: 0.2,
+        rl: -0.1,
+        rr: 0.65,
     };
     let _ = app.eq_page();
 
@@ -235,6 +245,7 @@ fn spatial_page_builds_hrtf_none_off_loaded_custom_and_error_states() {
         filter_len: 558,
         measurements: 710,
         note: Some("Gardner & Martin (1995)".into()),
+        response: hrtf_response(),
     });
     let _ = app.eq_page();
 
@@ -311,6 +322,7 @@ fn hrtf_path_and_loaded_results_route_without_a_daemon_side_effect() {
         filter_len: 256,
         measurements: 100,
         note: None,
+        response: hrtf_response(),
     });
     app.spatial_editor.hrtf_loading = true;
     let _ = app.update(Message::Spatial(SpatialMessage::HrtfLoaded(Ok(loaded))));
@@ -454,4 +466,32 @@ fn spatial_messages_route_through_update_without_a_daemon_side_effect_for_pure_e
     assert_eq!(app.spatial_editor.preset_name, "Living Room");
     let _ = app.update(Message::Spatial(SpatialMessage::ToggleAdvanced));
     assert!(!app.spatial_editor.advanced);
+
+    // A/B copy and the custom matrix sliders are local editor actions until
+    // the 60 ms preview/commit reaches the daemon.
+    let _ = app.update(Message::Spatial(SpatialMessage::CopyToB));
+    assert!(app.spatial_editor.slot_b.is_some());
+    assert!(
+        app.spatial_editor
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("B 槽"))
+    );
+    app.spatial_editor.draft.channel_mode = ChannelMode::Matrix;
+    let _ = app.update(Message::Spatial(SpatialMessage::MatrixLl(0.4)));
+    let _ = app.update(Message::Spatial(SpatialMessage::MatrixLr(-0.25)));
+    let _ = app.update(Message::Spatial(SpatialMessage::MatrixRl(0.1)));
+    let _ = app.update(Message::Spatial(SpatialMessage::MatrixRr(0.9)));
+    assert_eq!(
+        app.spatial_editor.draft.matrix,
+        MatrixConfig {
+            ll: 0.4,
+            lr: -0.25,
+            rl: 0.1,
+            rr: 0.9,
+        }
+    );
+    assert!(app.spatial_editor.dirty);
+    assert!(app.spatial_editor.preview_pending);
+    assert!(app.spatial_editor.gesture.is_some());
 }

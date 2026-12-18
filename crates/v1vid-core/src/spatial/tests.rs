@@ -595,6 +595,21 @@ fn kemar_builtin_hrtf_loads_and_prepares_four_paths() {
     assert_eq!(prepared.info.measurements, 710);
     assert!(prepared.info.filter_len > 512);
     assert_eq!(prepared.stream_rate(), 48_000);
+    assert_eq!(prepared.info.response.len(), 64);
+    assert!(
+        prepared
+            .info
+            .response
+            .iter()
+            .all(|point| point.gain_db.is_finite() && (-60.0..=0.05).contains(&point.gain_db))
+    );
+    let loudest = prepared
+        .info
+        .response
+        .iter()
+        .map(|point| point.gain_db)
+        .fold(f32::MIN, f32::max);
+    assert!(loudest.abs() < 0.05, "loudest response point {loudest}");
 
     let large = HrtfConfig {
         profile: HrtfProfile::KemarLarge,

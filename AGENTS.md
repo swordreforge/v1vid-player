@@ -188,7 +188,8 @@ The workspace has three crates:
   `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]` validates,
   installs and persists (`hrtf.load` failure leaves old config intact). A
   missing/bad SOFA reports `SpatialStatus.hrtf_error` and bypasses HRTF without
-  blocking playback. Total spatial latency (`latency_frames/ms`) is FIR
+  blocking playback. `HrtfInfo` also carries a normalized four-path frequency
+  response for the read-only HRTF preview. Total spatial latency (`latency_frames/ms`) is FIR
   (256 + pre-delay) plus HRTF (256 when active), reported as
   `PlayerState.spatial_latency_frames/ms`, compensated in `position_ms`, cleared
   by seek/flush and rebuilt on rate change. A missing/bad IR only bypasses
@@ -336,18 +337,21 @@ The workspace has three crates:
   (`EqSection { Equalizer, Spatial }`, `Message::OpenEqSection`, persisted as
   `ui.json.eq_section`, default `eq`). `app/spatial.rs::SpatialEditor` mirrors
   `EqEditor`: draft/config/status, 60 ms preview (`persist=false`), release/leave
-  commit, 32-step undo/redo, session-only simple/advanced flag, cached
+  commit, 32-step undo/redo, session-only simple/advanced flag and A/B snapshots
+  (`slot_a`/`slot_b`/`on_b`, copy-to-B and preview-only swap), cached
   `saved_names`, `preset_name`/`preset_busy`, IR path input and async
   `player.spatial.ir.load` with `ir_loading`/error state, plus `hrtf_path_input`/
   `hrtf_loading`/`hrtf_error` and async `player.spatial.hrtf.load`. The simple view
-  shows a spatial preset card (saved picker, name field, async save/rename/delete;
-  IR path and HRTF config travel with the preset; `saved_modified` points at
-  Save), then the 空间增强, HRTF 双耳 and 房间校正 cards (module switches;
-  HRTF profile chips KEMAR Normal/Large/custom SOFA, path import, metadata/citation,
-  mix/preamp; width/balance, bass mono, crossfeed presets, IR path + import, status
-  metadata, mix/preamp and a small cached normalized IR frequency-response preview);
-  advanced adds channel mode and matrix presets
-  (直通/交换/单声道; custom 2x2 stays config/CLI), dual L/R or M/S curve
+  shows a spatial preset card (saved picker, name field, async save/rename/delete,
+  A/B snapshot controls; IR path and HRTF config travel with the preset;
+  `saved_modified` points at Save), then the 空间增强, HRTF 双耳 and 房间校正 cards
+  (module switches; HRTF profile chips KEMAR Normal/Large/custom SOFA, path import,
+  metadata/citation, source label and a small cached normalized four-path HRTF
+  frequency-response preview, mix/preamp; width/balance, bass mono, crossfeed
+  presets, IR path + import, status metadata, mix/preamp and a small cached
+  normalized IR frequency-response preview); advanced adds channel mode and
+  matrix presets (直通/交换/单声道/自定义, plus a four-slider 2x2 numeric panel
+  when matrix mode is selected), dual L/R or M/S curve
   (`view/spatial/curve.rs`, primary accent solid / secondary blue dashed, static
   band editing up to 16 per channel), custom crossfeed sliders, and IR channel
   mode/pre-delay/normalize/reload/clear, and HRTF virtual-speaker angle/elevation
@@ -364,8 +368,8 @@ The workspace has three crates:
   rewrites EQ bindings; missing bindings are flagged in the equalizer page.
   Opening the equalizer section fetches `player.spatial.get` once for the binding
   candidates, and EQ Refresh reloads both lists. Settings → 音质 has 空间处理 on/off
-  and 打开空间编辑. Spatial A/B is still deferred. The bottom toolbar CF button
-  remains mapped to `spatial.crossfeed`.
+  and 打开空间编辑. The bottom toolbar CF button remains mapped to
+  `spatial.crossfeed`.
 - **UI**: `App::update(Message)` and the `Message`/`StageMessage` enums are public so
   `tests/stage_app_flow.rs` can drive the real panel actions in an isolated data directory;
   everything else in the window stays crate-private. The main window is transparent and

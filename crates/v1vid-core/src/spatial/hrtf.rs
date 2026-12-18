@@ -14,7 +14,7 @@ use std::sync::Arc;
 use sofar::hdf::{self, DataFormat};
 use sofar::reader::{Filter, OpenOptions, Sofar};
 
-use super::convolution::{PreparedIr, resample_channel};
+use super::convolution::{PreparedIr, frequency_response, resample_channel};
 use super::{HrtfConfig, HrtfInfo, HrtfProfile, IrInfo};
 
 /// Bundled MIT KEMAR SOFA profiles. Both files are the unmodified measurements
@@ -245,6 +245,13 @@ pub(crate) fn prepare_hrtf(
         .map(|path| path.len())
         .max()
         .unwrap_or(0);
+    let paths = [
+        path_ll.as_slice(),
+        path_lr.as_slice(),
+        path_rl.as_slice(),
+        path_rr.as_slice(),
+    ];
+    let response = frequency_response(&paths, stream_rate);
     let info = HrtfInfo {
         source: source.label.clone(),
         source_rate: source.source_rate,
@@ -252,6 +259,7 @@ pub(crate) fn prepare_hrtf(
         filter_len: prepared_taps,
         measurements: source.measurements,
         note: source.note.clone(),
+        response: response.clone(),
     };
     let ir_info = IrInfo {
         path: key.clone(),
@@ -261,15 +269,9 @@ pub(crate) fn prepare_hrtf(
         frames: prepared_taps,
         duration_ms: prepared_taps as f32 * 1_000.0 / stream_rate as f32,
         normalized_peak_gain_db: 0.0,
-        response: Vec::new(),
+        response,
         note: info.note.clone(),
     };
-    let paths = [
-        path_ll.as_slice(),
-        path_lr.as_slice(),
-        path_rl.as_slice(),
-        path_rr.as_slice(),
-    ];
     let template = PreparedIr::from_paths(key.clone(), ir_info, 1.0, prepared_taps, paths)?;
     Ok(PreparedHrtf {
         key,

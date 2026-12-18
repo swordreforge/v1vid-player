@@ -462,21 +462,24 @@ State and config:
 - The `空间` section of `均衡` is the layered spatial editor: a simple view with the
   Spatial Enhancement, HRTF 双耳 and Room Correction cards (module switches,
   width/balance, bass mono, crossfeed presets, KEMAR/custom SOFA profile, SOFA path
-  field with explicit Import, mix/preamp, metadata/citation, errors and a small
-  normalized IR frequency-response preview) and an advanced view
-  adding channel mode/matrix presets, dual L/R or M/S curves with static per-channel
-  band editing, custom crossfeed parameters, HRTF virtual-speaker angle/elevation,
-  and IR channel mode/pre-delay/normalize/reload/clear. A preset card loads saved
-  spatial presets and saves/renames/deletes them asynchronously (the IR path and
-  HRTF config travel with the preset; a save-as/rename does not rewrite existing
-  EQ bindings). Sliders preview for 60 ms and commit on release/leave; undo/redo
-  keep 32 drafts per session; IR/HRTF import is asynchronous and a failure keeps
-  the previous working configuration. The settings page also has a 空间处理
-  switch and an 打开空间编辑 button. On the 参数均衡 section, the preset area has a
-  空间绑定 picker (无绑定 / saved spatial presets / missing marker); the binding is
-  stored when the EQ preset is saved, and loading that EQ preset applies its bound
-  spatial preset asynchronously (a stale binding keeps the current spatial config
-  and shows a warning). Spatial A/B is not included yet.
+  field with explicit Import, mix/preamp, metadata/citation, source label and a
+  small normalized four-path HRTF frequency-response preview, errors and a small
+  normalized IR frequency-response preview) and an advanced view adding channel
+  mode, matrix presets (直通/交换/单声道/自定义) with a 2×2 numeric coefficient
+  panel, dual L/R or M/S curves with static per-channel band editing, custom
+  crossfeed parameters, HRTF virtual-speaker angle/elevation, and IR channel
+  mode/pre-delay/normalize/reload/clear. A preset card loads saved spatial presets
+  and saves/renames/deletes them asynchronously (the IR path and HRTF config
+  travel with the preset; a save-as/rename does not rewrite existing EQ bindings)
+  and keeps session-only A/B snapshots (copy current draft to B, preview-only
+  switch). Sliders preview for 60 ms and commit on release/leave; undo/redo keep
+  32 drafts per session; IR/HRTF import is asynchronous and a failure keeps the
+  previous working configuration. The settings page also has a 空间处理 switch and
+  an 打开空间编辑 button. On the 参数均衡 section, the preset area has a 空间绑定
+  picker (无绑定 / saved spatial presets / missing marker); the binding is stored
+  when the EQ preset is saved, and loading that EQ preset applies its bound spatial
+  preset asynchronously (a stale binding keeps the current spatial config and
+  shows a warning).
 - Tabs are `播放` / `曲库` / `均衡` / `设备`, plus `设置`; `均衡` hides below 980 px and
   the settings page keeps an entry to it. The `播放` page shows a 150px cover,
   title/artist/album, an **add to playlist** button and a scrolling lyric panel; the

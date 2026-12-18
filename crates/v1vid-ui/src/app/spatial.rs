@@ -126,6 +126,11 @@ pub(crate) struct SpatialEditor {
     pub(crate) curve_press: Option<SpatialCurvePress>,
     pub(crate) undo: Vec<SpatialPreset>,
     pub(crate) redo: Vec<SpatialPreset>,
+    /// A/B memory snapshots: `slot_a` is filled when switching away from A,
+    /// `slot_b` by "copy to B" or when switching away from B. Session-only.
+    pub(crate) slot_a: Option<SpatialPreset>,
+    pub(crate) slot_b: Option<SpatialPreset>,
+    pub(crate) on_b: bool,
     /// Session-only simple/advanced view flag; never persisted.
     pub(crate) advanced: bool,
     pub(crate) channel: SpatialChannel,
@@ -136,6 +141,8 @@ pub(crate) struct SpatialEditor {
     pub(crate) cache: canvas::Cache,
     pub(crate) ir_cache: canvas::Cache,
     pub(crate) ir_revision: u64,
+    pub(crate) hrtf_cache: canvas::Cache,
+    pub(crate) hrtf_revision: u64,
     pub(crate) text_focused: bool,
 }
 
@@ -165,6 +172,9 @@ impl Default for SpatialEditor {
             curve_press: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            slot_a: None,
+            slot_b: None,
+            on_b: false,
             advanced: false,
             channel: SpatialChannel::Left,
             selected_band: None,
@@ -174,6 +184,8 @@ impl Default for SpatialEditor {
             cache: canvas::Cache::new(),
             ir_cache: canvas::Cache::new(),
             ir_revision: 0,
+            hrtf_cache: canvas::Cache::new(),
+            hrtf_revision: 0,
             text_focused: false,
         }
     }
@@ -188,6 +200,11 @@ impl SpatialEditor {
     pub(crate) fn ir_touch(&mut self) {
         self.ir_revision = self.ir_revision.wrapping_add(1);
         self.ir_cache.clear();
+    }
+
+    pub(crate) fn hrtf_touch(&mut self) {
+        self.hrtf_revision = self.hrtf_revision.wrapping_add(1);
+        self.hrtf_cache.clear();
     }
 
     pub(crate) fn sync_rate(&mut self, rate: u32) {
@@ -209,6 +226,7 @@ impl SpatialEditor {
     ) {
         let keep_draft = preserve_draft && (self.dirty || self.gesture.is_some());
         let had_ir = self.status.ir_info.clone();
+        let had_hrtf = self.status.hrtf_info.clone();
         if !keep_draft {
             self.enabled = config.enabled;
             self.draft = config.preset.clone();
@@ -234,6 +252,9 @@ impl SpatialEditor {
             self.curve_press = None;
             self.undo.clear();
             self.redo.clear();
+            self.slot_a = None;
+            self.slot_b = None;
+            self.on_b = false;
             self.ui_error = None;
             self.notice = None;
         }
@@ -249,6 +270,9 @@ impl SpatialEditor {
         self.loading = false;
         if had_ir != self.status.ir_info {
             self.ir_touch();
+        }
+        if had_hrtf != self.status.hrtf_info {
+            self.hrtf_touch();
         }
         self.touch();
     }
@@ -379,6 +403,53 @@ impl SpatialEditor {
             self.redo.remove(0);
         }
         self.redo.push(snapshot);
+    }
+
+    /// Keeps text inputs and the selected channel in step after the draft was
+    /// replaced wholesale (A/B swap, preset/state load or reset).
+    pub(crate) fn sync_replaced_draft(&mut self) {
+        self.preset_name = self.draft.name.clone();
+        self.ir_path_input = self
+            .draft
+            .convolution
+            .as_ref()
+            .map(|convolution| convolution.ir_path.clone())
+            .unwrap_or_default();
+        self.hrtf_path_input = self
+            .draft
+            .hrtf
+            .as_ref()
+            .map(|hrtf| hrtf.sofa_path.clone())
+            .unwrap_or_default();
+        self.sync_channel_mode();
+    }
+
+    /// Swaps the draft with the other A/B slot. Returns false when the target
+    /// slot has not been filled (switching to A also requires slot A to exist,
+    /// which is guaranteed after switching away from A).
+    pub(crate) fn swap_ab(&mut self) -> bool {
+        if !self.on_b {
+            let Some(target) = self.slot_b.clone() else {
+                return false;
+            };
+            let snapshot = self.draft.clone();
+            self.slot_a = Some(snapshot.clone());
+            self.draft = target;
+            self.on_b = true;
+            self.push_undo(snapshot);
+        } else {
+            let Some(target) = self.slot_a.clone() else {
+                return false;
+            };
+            self.slot_b = Some(self.draft.clone());
+            let snapshot = self.draft.clone();
+            self.draft = target;
+            self.on_b = false;
+            self.push_undo(snapshot);
+        }
+        self.sync_replaced_draft();
+        self.settle();
+        true
     }
 
     pub(crate) fn settle(&mut self) {
@@ -718,6 +789,72 @@ mod tests {
         assert_eq!(editor.hrtf_path_input, "/tmp/head.sofa");
         assert!(!editor.hrtf_loading);
         assert!(editor.hrtf_error.is_none());
+    }
+
+    #[test]
+    fn ab_swaps_keep_both_spatial_drafts_and_sync_replaced_fields() {
+        let mut a = SpatialPreset {
+            name: "A".into(),
+            width: 1.25,
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "/tmp/a.wav".into(),
+                ..ConvolutionConfig::default()
+            }),
+            ..SpatialPreset::default()
+        };
+        a.hrtf = Some(v1vid_core::spatial::HrtfConfig {
+            profile: v1vid_core::spatial::HrtfProfile::Custom,
+            sofa_path: "/tmp/a.sofa".into(),
+            ..Default::default()
+        });
+        let mut b = SpatialPreset {
+            name: "B".into(),
+            width: 0.75,
+            channel_mode: ChannelMode::Matrix,
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "/tmp/b.wav".into(),
+                ..ConvolutionConfig::default()
+            }),
+            ..SpatialPreset::default()
+        };
+        b.hrtf = Some(v1vid_core::spatial::HrtfConfig {
+            profile: v1vid_core::spatial::HrtfProfile::Custom,
+            sofa_path: "/tmp/b.sofa".into(),
+            ..Default::default()
+        });
+
+        let mut editor = SpatialEditor {
+            draft: a.clone(),
+            slot_b: Some(b.clone()),
+            ..SpatialEditor::default()
+        };
+        assert!(editor.swap_ab());
+        assert!(editor.on_b);
+        assert_eq!(editor.draft, b);
+        assert_eq!(editor.slot_a, Some(a.clone()));
+        assert_eq!(editor.preset_name, "B");
+        assert_eq!(editor.ir_path_input, "/tmp/b.wav");
+        assert_eq!(editor.hrtf_path_input, "/tmp/b.sofa");
+        assert_eq!(editor.channel, SpatialChannel::Left);
+        assert!(!editor.undo.is_empty());
+
+        assert!(editor.swap_ab());
+        assert!(!editor.on_b);
+        assert_eq!(editor.draft, a);
+        assert_eq!(editor.slot_b, Some(b));
+        assert_eq!(editor.preset_name, "A");
+        assert_eq!(editor.ir_path_input, "/tmp/a.wav");
+        assert_eq!(editor.hrtf_path_input, "/tmp/a.sofa");
+
+        // A fresh daemon state clears the session-only A/B snapshots.
+        editor.on_b = true;
+        editor.slot_a = Some(SpatialPreset::default());
+        editor.apply_config(state(Vec::new()).config, SpatialStatus::default(), false);
+        assert!(!editor.on_b);
+        assert!(editor.slot_a.is_none());
+        assert!(editor.slot_b.is_none());
     }
 
     #[test]

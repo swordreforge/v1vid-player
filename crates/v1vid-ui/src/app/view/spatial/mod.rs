@@ -239,7 +239,7 @@ impl App {
 
         if editor.advanced {
             rows.push(note("高级", self.px(typography::TITLE), accent));
-            rows.push(self.channel_matrix_card(draft, accent, muted, label_size));
+            rows.push(self.channel_matrix_card(draft, accent, muted, text_color, label_size));
             if draft.channel_mode != ChannelMode::Matrix {
                 rows.push(
                     self.channel_eq_card(editor, draft, accent, muted, text_color, caption, body),
@@ -335,6 +335,49 @@ impl App {
             );
         }
         rows.push(load_row.into());
+
+        let can_ab = editor.loaded && (editor.on_b || editor.slot_b.is_some());
+        rows.push(
+            row![
+                text("A/B 快照")
+                    .font(typography::ui_font())
+                    .size(label)
+                    .width(Length::Fixed(86.0))
+                    .color(muted),
+                text(format!("当前：{}", if editor.on_b { "B" } else { "A" }))
+                    .font(typography::ui_font())
+                    .size(caption)
+                    .color(accent),
+                button(text("A/B 切换").font(typography::ui_font()).size(label))
+                    .on_press_maybe(can_ab.then_some(Message::Spatial(SpatialMessage::ToggleAB)))
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                button(text("复制到 B").font(typography::ui_font()).size(label))
+                    .on_press_maybe(
+                        editor
+                            .loaded
+                            .then_some(Message::Spatial(SpatialMessage::CopyToB)),
+                    )
+                    .padding(5)
+                    .style(crate::glass::glass(accent, muted, 5.0)),
+                text(if editor.slot_b.is_some() {
+                    "B 槽已保存快照"
+                } else {
+                    "B 槽为空"
+                })
+                .font(typography::ui_font())
+                .size(caption)
+                .color(muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(note(
+            "A/B 快照只保存在本次 UI 会话，切换只试听、不写入 config.json；编辑槽位后的滑条并松手/保存预设才会落盘。",
+            caption,
+            muted,
+        ));
 
         let can_operate = editor.loaded && !editor.preset_busy;
         rows.push(
@@ -691,10 +734,47 @@ impl App {
         }
         let (status_text, status_color) = hrtf_status(editor, muted);
         rows.push(note(status_text, caption, status_color));
-        if let Some(info) = &editor.status.hrtf_info
-            && let Some(info_note) = &info.note
-        {
-            rows.push(note(info_note.as_str(), caption, muted));
+        if let Some(info) = &editor.status.hrtf_info {
+            if let Some(info_note) = &info.note {
+                rows.push(note(info_note.as_str(), caption, muted));
+            }
+            rows.push(
+                text(format!(
+                    "HRTF 频响预览 · {}（四路平均 · 归一化 · 独立刻度）",
+                    info.source
+                ))
+                .font(typography::ui_font())
+                .size(caption)
+                .color(muted)
+                .into(),
+            );
+            let preview = canvas(IrPreviewProgram {
+                cache: &editor.hrtf_cache,
+                points: &info.response,
+                muted,
+                label_size: caption,
+                font: typography::ui_font(),
+                empty_text: "加载 HRTF 后显示频响",
+            })
+            .width(Length::Fill)
+            .height(Length::Fixed(86.0));
+            rows.push(
+                container(preview)
+                    .width(Length::Fill)
+                    .padding(6)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.02, 0.03, 0.05, 0.55,
+                        ))),
+                        border: Border {
+                            radius: 10.0.into(),
+                            width: 1.0,
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into(),
+            );
         }
         if draft.crossfeed.preset != CrossfeedPreset::Off && enabled && editor.status.hrtf_loaded {
             rows.push(note(
@@ -896,6 +976,7 @@ impl App {
             muted,
             label_size: caption,
             font: typography::ui_font(),
+            empty_text: "导入 IR 后显示频响",
         })
         .width(Length::Fill)
         .height(Length::Fixed(96.0));
@@ -928,6 +1009,7 @@ impl App {
         draft: &'a SpatialPreset,
         accent: Color,
         muted: Color,
+        text_color: Color,
         label: f32,
     ) -> Element<'a, Message> {
         let caption = self.px(typography::CAPTION);
@@ -1020,20 +1102,77 @@ impl App {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
-        if current.is_none() {
-            matrix = matrix.push(
-                text("自定义 2x2 矩阵（config.json / ctl spatial set）")
-                    .font(typography::ui_font())
-                    .size(caption)
-                    .color(muted),
-            );
-        }
-        rows.push(matrix.into());
-        rows.push(note(
-            "矩阵预设会自动切到矩阵模式；自定义数值暂不提供 UI 面板。",
-            caption,
+        matrix = matrix.push(chip(
+            "自定义",
+            current.is_none(),
+            None,
+            accent,
             muted,
+            label,
         ));
+        rows.push(matrix.into());
+        if draft.channel_mode == ChannelMode::Matrix {
+            let matrix = draft.matrix;
+            rows.push(note(
+                "自定义 2×2 矩阵（范围 ±2.00）：L' = LL·L + LR·R，R' = RL·L + RR·R。拖动数值试听，松手写入配置。",
+                caption,
+                muted,
+            ));
+            rows.push(slider_row(
+                self,
+                "LL（L→L）",
+                -2.0..=2.0,
+                matrix.ll.clamp(-2.0, 2.0),
+                |value| Message::Spatial(SpatialMessage::MatrixLl(value)),
+                0.01,
+                format!("{:+.2}", matrix.ll),
+                accent,
+                muted,
+                text_color,
+            ));
+            rows.push(slider_row(
+                self,
+                "LR（R→L）",
+                -2.0..=2.0,
+                matrix.lr.clamp(-2.0, 2.0),
+                |value| Message::Spatial(SpatialMessage::MatrixLr(value)),
+                0.01,
+                format!("{:+.2}", matrix.lr),
+                accent,
+                muted,
+                text_color,
+            ));
+            rows.push(slider_row(
+                self,
+                "RL（L→R）",
+                -2.0..=2.0,
+                matrix.rl.clamp(-2.0, 2.0),
+                |value| Message::Spatial(SpatialMessage::MatrixRl(value)),
+                0.01,
+                format!("{:+.2}", matrix.rl),
+                accent,
+                muted,
+                text_color,
+            ));
+            rows.push(slider_row(
+                self,
+                "RR（R→R）",
+                -2.0..=2.0,
+                matrix.rr.clamp(-2.0, 2.0),
+                |value| Message::Spatial(SpatialMessage::MatrixRr(value)),
+                0.01,
+                format!("{:+.2}", matrix.rr),
+                accent,
+                muted,
+                text_color,
+            ));
+        } else {
+            rows.push(note(
+                "矩阵预设会自动切到矩阵模式；切到矩阵模式后可拖动自定义 2×2 数值面板。",
+                caption,
+                muted,
+            ));
+        }
         card(rows)
     }
 

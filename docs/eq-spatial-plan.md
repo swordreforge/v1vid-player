@@ -1,6 +1,6 @@
 # v1vid 高级空间 EQ / 空间处理方案
 
-- 状态：M4.0–M4.5 已实现（空间页 UI 首版、预设/绑定迭代、静态 HRTF/SOFA 双耳，以及 M4.3 后续 AIFF 与多声道/四路真立体声 IR）
+- 状态：M4.0–M4.5 已实现（空间页 UI 首版、预设/绑定迭代、空间 A/B/自定义矩阵面板/HRTF 频响预览、静态 HRTF/SOFA 双耳，以及 M4.3 后续 AIFF 与多声道/四路真立体声 IR）
 - 日期：2026-12-18
 - 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
 - 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/spatial/`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
@@ -209,7 +209,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | `mix` | f32 | 1.0 | 干湿比 0–1；1.0 为纯双耳 HRTF |
 | `preamp_db` | f32 | 0.0 | 湿路增益 −24–+24 dB |
 
-`SpatialStatus` 增加 `hrtf_loaded`、`hrtf_error`、`hrtf_info`（来源名、源/流采样率、重采样后滤波长度、测量方向数、备注/引用）；`latency_frames/ms` 表示 FIR 与 HRTF 激活阶段的合计延迟。旧配置无 `hrtf` 字段时按 `None` 无损加载。
+`SpatialStatus` 增加 `hrtf_loaded`、`hrtf_error`、`hrtf_info`（来源名、源/流采样率、重采样后滤波长度、测量方向数、备注/引用、四路平均归一化频响 `response`）；`latency_frames/ms` 表示 FIR 与 HRTF 激活阶段的合计延迟。旧配置无 `hrtf` 字段时按 `None` 无损加载。
 
 ## 5. DSP 设计
 
@@ -355,8 +355,8 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 3. **EQ 编辑**：复用曲线绘制与拖拽交互；在 L/R 或 M/S 视图下分别显示对应两声道曲线；支持段增删、类型、频率/增益/Q、启用、solo（仅预览，不落盘）。
 4. **Crossfeed**：预设与自定义参数滑条/数值，保留旧 weak/strong 选择。
 5. **房间校正**：IR 路径输入与加载按钮、加载错误、干湿比、preamp、预延迟；展示 IR 长度/采样率/延迟；显示由 IR FFT 得到的频响预览（如有需要单独刻度或归一化说明）。
-6. **HRTF 双耳**：模块开关、内置 KEMAR 标准/大耳与自定义 SOFA 选择、自定义路径文本输入+异步导入、加载状态/错误/元数据与引用、干湿比/preamp；高级区提供虚拟扬声器夹角/仰角滑条，并提示 HRTF 启用时交叉馈送旁路。
-7. **预设/配置**：独立命名空间预设（保存/重命名/删除/加载）以及与 EQ 预设的可选绑定在 core、IPC、CLI 和 UI 中形成闭环；空间页预设卡片管理命名空间预设（异步保存/重命名/删除/加载，IR 路径随预设保存），参数均衡页预设区选择空间绑定并展示缺失警告；加载 EQ 预设时异步联动绑定空间预设，失败保留当前空间配置；重命名/删除空间预设不反向改写 EQ 绑定。A/B 仍暂缓，详见 `docs/eq-spatial-ui-plan.md` §8.2。
+6. **HRTF 双耳**：模块开关、内置 KEMAR 标准/大耳与自定义 SOFA 选择、自定义路径文本输入+异步导入、加载状态/错误/元数据与引用、预设来源标注与缓存归一化四路平均频响预览、干湿比/preamp；高级区提供虚拟扬声器夹角/仰角滑条，并提示 HRTF 启用时交叉馈送旁路。
+7. **预设/配置**：独立命名空间预设（保存/重命名/删除/加载）以及与 EQ 预设的可选绑定在 core、IPC、CLI 和 UI 中形成闭环；空间页预设卡片管理命名空间预设（异步保存/重命名/删除/加载，IR 路径随预设保存）并提供会话内 A/B 内存快照（复制到 B、切换仅试听不落盘），参数均衡页预设区选择空间绑定并展示缺失警告；加载 EQ 预设时异步联动绑定空间预设，失败保留当前空间配置；重命名/删除空间预设不反向改写 EQ 绑定。A/B 与自定义矩阵数值面板已在 2026-12-18 后续 UI 迭代补齐，详见 `docs/eq-spatial-ui-plan.md` §8.2/§8.4。
 
 ### 7.3 交互注意
 
@@ -412,7 +412,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 1 | 页面骨架、入口、状态同步、草稿/预览/提交机制 | 页面可开；窄窗口入口可用；离开页面保存 |
 | 2 | 通道/声场控件与 L/R 或 M/S 曲线编辑（复用 eq 编辑交互） | 交互与曲线一致；切换声道视图缓存正确 |
 | 3 | Crossfeed 控件、IR 导入与频响预览、错误提示 | 导入错误不破坏当前配置；延迟/状态可见 |
-| 4 | 预设/重置/undo/命名预设与 EQ 绑定 UI（核心预设与绑定先行，UI 管理界面已在后续迭代补齐；A/B 仍暂缓）与文档收尾 | UI 测试通过；手工听感与长跑记录 |
+| 4 | 预设/重置/undo/命名预设与 EQ 绑定 UI（核心预设与绑定先行，UI 管理界面、空间 A/B、自定义矩阵数值面板与 HRTF 频响预览已在后续迭代补齐）与文档收尾 | UI 测试通过；手工听感与长跑记录 |
 
 ### M4.5：静态 HRTF / SOFA（已实现）
 
@@ -440,7 +440,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 参数平滑 | 拖动/切换最大样本差分 ≤ 1.5× 稳态目标（沿用 EQ 门禁） | 离线正弦测试 |
 | 结构性切换 | 无尖峰/click | 5 ms 淡入淡出 + 听感 |
 | Crossfeed 迁移 | 旧 weak/strong 听感/行为不退化；多采样率缩放正确；旧字段迁移后不再输出 | 回归测试 + 旧配置迁移测试 |
-| 命名预设与绑定 | 空间预设保存/删除/加载往返；EQ 预设绑定联动与缺失回退；UI 预设卡片与绑定选择器（重命名由 save+delete 组合，A/B 暂缓） | 序列化/UI 状态测试，IPC/CLI 往返留手工/隔离验收 |
+| 命名预设与绑定 | 空间预设保存/删除/加载往返；EQ 预设绑定联动与缺失回退；UI 预设卡片与绑定选择器（重命名由 save+delete 组合，A/B 内存快照与自定义矩阵面板已补齐） | 序列化/UI 状态测试，IPC/CLI 往返留手工/隔离验收 |
 | 卷积正确性 | 与直接卷积参考误差在设定阈值内（离线/单测） | 单测 + 参考实现 |
 | IR 解析健壮性 | WAV/AIFF PCM/float 正确，畸形输入与超限声道不 panic、不 OOM、耗时受限；多声道映射/提示正确 | 单测 + `spatial_ir` fuzz（同时覆盖 `.wav` 与 `.aiff`） |
 | 换采样率 | 44.1/48/88.2/96/176.4/192 kHz 正确重建 | 单测 |
@@ -518,7 +518,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - 「延迟明显」的阈值与进度补偿具体公式：已在 §5.4 实现记录中定稿（块延迟 256 帧 + pre-delay，始终补偿）。
 - 每声道 EQ 超过 16 段后的上限/CPU 预算具体数值。
 - EQ 预设绑定交互已定稿：加载 EQ 预设异步联动绑定空间预设，失败保留当前空间配置并在 UI 警告；绑定修改随 EQ 预设保存写入，不自动写回；空间预设重命名/删除不反向改写绑定。
-- 命名预设管理与 EQ 绑定 UI 已在 M4.4 后续迭代完成（见 `docs/eq-spatial-ui-plan.md` §8.2）；空间 A/B 仍暂缓待确认。
+- 命名预设管理、EQ 绑定、空间 A/B 内存快照、自定义 2×2 矩阵数值面板与 HRTF 频响预览均已在 M4.4 后续迭代完成（见 `docs/eq-spatial-ui-plan.md` §8.2/§8.4）。
 - M4.5 静态 HRTF 已实现固定预设双耳；头动追踪明确不做；SADIE II 随包分发因许可不一致取消，自定义 SOFA 路径保留。
 ## 14. Definition of Done（M4.1–M4.5 核心部分）
 
@@ -545,5 +545,6 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 实现 M4.3 FIR 房间校正：`fft-convolver` 两级分块卷积、WAV PCM/float IR 解析、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、状态回报与进度延迟补偿；基准与依赖决策记入 §5.4；`scripts/third-party.py` 更新 UI 依赖表；新增 `player.spatial.ir.load` / `ctl spatial ir`；core 测试通过 |
 | 2026-12-18 | 实现 M4.5 静态 HRTF/SOFA：引入纯 Rust `sofar` 0.4.1（关闭 dsp/resample，MIT/Apache-2.0）与边界校验；仅内嵌 MIT KEMAR Normal/Large 两个 `.sofa`（保留 Gardner & Martin 1995 引用），核对 SADIE II 内嵌非商业许可后不随包分发、支持自定义 SOFA 路径；实现双虚拟扬声器四路 HRTF 内核（窗函数 sinc 重采样、分块卷积、mix/preamp、与 crossfeed 互斥、延迟合计），接入 `SpatialPreset.hrtf`/`SpatialStatus.hrtf_*`/后台 worker/`player.spatial.hrtf.load`/`ctl spatial hrtf`/总延迟位置补偿；空间页新增 HRTF 卡片（内置/自定义 SOFA、异步导入、错误回退、状态/引用、mix/preamp、高级夹角/仰角）；新增 `spatial_hrtf` fuzz 目标与 core/UI 单测；更新 notices/依赖表/docs |
 | 2026-12-18 | 完成 M4.3 后续 AIFF / 多声道 IR：WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit、float 32/64-bit、16-bit `sowt`）解析；4 声道按文件顺序映射 LL/LR/RL/RR 真立体声交叉路径并参与归一化/频响预览；3/6 等多声道取前两路并用 `IrInfo.note` 提示；>16 声道/8-bit/畸形输入报错；空间页两处房间校正卡片显示格式/声道提示；`spatial_ir` fuzz 同时覆盖 `.wav`/`.aiff`；新增格式、声道映射、四路卷积集成与错误回归测试 |
+| 2026-12-18 | 完成 M4.4 剩余可选 UI：空间 A/B 内存快照（复制当前草稿到 B、切换仅 `persist=false` 试听、刷新只读状态、不写 `config.json`）；高级区矩阵模式自定义 2×2 数值面板（LL/LR/RL/RR ±2 滑条，60 ms 预览/松手提交/撤销）；HRTF 卡片预设来源标注与缓存归一化四路平均频响预览（`HrtfInfo.response` 由 core 准备时计算）；新增 UI/核心测试 |
 | 2026-12-18 | 完成 M4.4 后续预设/绑定 UI 迭代：空间页命名预设卡片（加载/保存/重命名/删除、异步与 busy 状态、IR 路径随预设、保存/未保存修改提示）；参数均衡页空间绑定选择器（无绑定/已保存/缺失警告）、绑定随 EQ 保存、加载 EQ 预设时后台联动绑定空间预设并在失败时保留当前空间配置与警告；空间预设重命名/删除不反向改写 EQ 绑定；A/B 暂缓；新增 UI 状态/页面测试 |
 | 2026-12-18 | 实现 M4.4 首版空间页 UI：`ui.json.eq_section` 二级导航（参数均衡 / 空间）；设置页空间总开关与入口；简洁视图（空间增强/房间校正卡片、模块开关、宽度/平衡/bass mono、crossfeed 预设、IR 路径文本框+异步导入、元数据/延迟/错误、干湿比/preamp、只读频响预览）与高级区（通道模式/矩阵预设、L/R 或 M/S 双曲线与每声道静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除）；新增 `SpatialPreset.enhance_enabled` 旁路空间增强模块；键盘/指针/预览与 EQ 共用监听按分区转发；命名预设/绑定 UI 与 A/B 留给后续 UI 迭代；UI 测试通过 |

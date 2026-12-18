@@ -692,7 +692,10 @@ pub(crate) fn load_ir(path: &Path) -> Result<LoadedIr, String> {
     })
 }
 
-fn frequency_response(paths: &[&[f32]], stream_rate: u32) -> Vec<IrResponsePoint> {
+/// Normalized average frequency response of one or more prepared IR paths
+/// (peak 0 dB). Shared by the FIR room-correction preview and the static HRTF
+/// preview in `hrtf.rs`.
+pub(crate) fn frequency_response(paths: &[&[f32]], stream_rate: u32) -> Vec<IrResponsePoint> {
     let total = paths.iter().map(|path| path.len()).max().unwrap_or(0);
     if total == 0 || stream_rate == 0 {
         return Vec::new();

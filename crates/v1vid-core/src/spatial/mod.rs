@@ -509,6 +509,9 @@ pub struct HrtfInfo {
     pub filter_len: usize,
     pub measurements: u32,
     pub note: Option<String>,
+    /// Normalized average frequency response of the four prepared ear paths
+    /// (peak 0 dB), for the read-only HRTF preview.
+    pub response: Vec<IrResponsePoint>,
 }
 
 fn default_preset_name() -> String {

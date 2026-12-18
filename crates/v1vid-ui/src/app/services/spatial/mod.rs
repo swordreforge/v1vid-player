@@ -175,6 +175,54 @@ impl App {
         self.send_spatial(true);
     }
 
+    pub(crate) fn spatial_copy_to_b(&mut self) {
+        if !self.spatial_ready() {
+            return;
+        }
+        self.spatial_editor.slot_b = Some(self.spatial_editor.draft.clone());
+        self.spatial_editor.notice = Some("已复制当前空间草稿到 B 槽（仅本次 UI 会话）".into());
+        self.spatial_editor.touch();
+    }
+
+    /// A/B switches drafts in memory and previews the target with
+    /// `persist = false`; the persisted config is only written by a later
+    /// explicit save or commit. The daemon re-resolves the target's IR/HRTF,
+    /// so refresh the read-only status without replacing the draft or undo.
+    pub(crate) fn spatial_toggle_ab(&mut self) {
+        if !self.spatial_ready() {
+            return;
+        }
+        self.commit_spatial_if_pending();
+        if !self.spatial_editor.swap_ab() {
+            self.spatial_editor.notice =
+                Some("B 槽为空：先点击「复制到 B」保存当前草稿快照".into());
+            return;
+        }
+        self.send_spatial(false);
+        if let Ok(state) = api::player_spatial_get() {
+            let had_ir = self.spatial_editor.status.ir_info.clone();
+            let had_hrtf = self.spatial_editor.status.hrtf_info.clone();
+            if let Some(config) = self.spatial_editor.config.as_mut() {
+                config.enabled = state.config.enabled;
+                config.saved = state.config.saved;
+                config.version = state.config.version;
+            }
+            self.spatial_editor.status = state.status;
+            if had_ir != self.spatial_editor.status.ir_info {
+                self.spatial_editor.ir_touch();
+            }
+            if had_hrtf != self.spatial_editor.status.hrtf_info {
+                self.spatial_editor.hrtf_touch();
+            }
+            self.player.spatial_latency_frames = self.spatial_editor.status.latency_frames;
+            self.player.spatial_latency_ms = self.spatial_editor.status.latency_ms;
+            self.player.crossfeed = self.spatial_editor.draft.crossfeed.preset;
+        }
+        let slot = if self.spatial_editor.on_b { "B" } else { "A" };
+        self.spatial_editor.notice =
+            Some(format!("A/B 已切到 {slot}（仅试听，不写入 config.json）"));
+    }
+
     pub(crate) fn reset_spatial(&mut self) {
         if !self.spatial_ready() {
             return;
@@ -189,7 +237,11 @@ impl App {
         self.spatial_editor.selected_band = None;
         self.spatial_editor.status = Default::default();
         self.spatial_editor.ir_error = None;
+        self.spatial_editor.slot_a = None;
+        self.spatial_editor.slot_b = None;
+        self.spatial_editor.on_b = false;
         self.spatial_editor.ir_touch();
+        self.spatial_editor.hrtf_touch();
         self.spatial_editor.push_undo(snapshot);
         self.spatial_editor.settle();
         self.send_spatial(true);
@@ -386,6 +438,7 @@ impl App {
                 self.spatial_editor.status.hrtf_loaded = false;
                 self.spatial_editor.status.hrtf_info = None;
                 self.spatial_editor.status.hrtf_error = None;
+                self.spatial_editor.hrtf_touch();
             }
             return Task::none();
         }
@@ -407,6 +460,7 @@ impl App {
         self.spatial_editor.status.hrtf_loaded = false;
         self.spatial_editor.status.hrtf_info = None;
         self.spatial_editor.status.hrtf_error = None;
+        self.spatial_editor.hrtf_touch();
         self.spatial_editor.touch();
         Task::none()
     }
@@ -845,6 +899,8 @@ impl App {
                 return self.open_spatial();
             }
             SpatialMessage::Reset => self.reset_spatial(),
+            SpatialMessage::CopyToB => self.spatial_copy_to_b(),
+            SpatialMessage::ToggleAB => self.spatial_toggle_ab(),
             SpatialMessage::Undo => self.spatial_undo(),
             SpatialMessage::Redo => self.spatial_redo(),
             SpatialMessage::Commit => self.commit_spatial(),
@@ -1027,6 +1083,30 @@ impl App {
                     preset.matrix = values;
                 });
                 self.spatial_editor.sync_channel_mode();
+            }
+            SpatialMessage::MatrixLl(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.channel_mode = ChannelMode::Matrix;
+                    preset.matrix.ll = value.clamp(-2.0, 2.0);
+                });
+            }
+            SpatialMessage::MatrixLr(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.channel_mode = ChannelMode::Matrix;
+                    preset.matrix.lr = value.clamp(-2.0, 2.0);
+                });
+            }
+            SpatialMessage::MatrixRl(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.channel_mode = ChannelMode::Matrix;
+                    preset.matrix.rl = value.clamp(-2.0, 2.0);
+                });
+            }
+            SpatialMessage::MatrixRr(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.channel_mode = ChannelMode::Matrix;
+                    preset.matrix.rr = value.clamp(-2.0, 2.0);
+                });
             }
             SpatialMessage::SelectChannel(channel) => {
                 self.spatial_editor.select_channel(channel);

@@ -465,6 +465,7 @@ pub(super) struct IrPreviewProgram<'a> {
     pub(super) muted: Color,
     pub(super) label_size: f32,
     pub(super) font: iced::Font,
+    pub(super) empty_text: &'a str,
 }
 
 impl canvas::Program<Message> for IrPreviewProgram<'_> {
@@ -540,7 +541,7 @@ impl IrPreviewProgram<'_> {
         }
         if self.points.len() < 2 {
             frame.fill_text(canvas::Text {
-                content: "导入 IR 后显示频响".into(),
+                content: self.empty_text.into(),
                 position: Point::new(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5),
                 max_width: f32::INFINITY,
                 color: self.muted,
