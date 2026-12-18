@@ -4,6 +4,7 @@
 
 use super::convolution::{ConvolutionRuntime, PreparedIr};
 use super::crossfeed::Crossfeed;
+use super::hrtf;
 use crate::eq::{Biquad, FilterKind};
 use crate::spatial::{
     ChannelMode, ConvolutionChannelMode, CrossfeedPreset, DEFAULT_SAMPLE_RATE, MAX_SPATIAL_BANDS,
@@ -124,16 +125,21 @@ struct SpatialSpec {
     conv_pre_delay_ms: f32,
     conv_channel_mode: ConvolutionChannelMode,
     conv_normalize: bool,
+    hrtf_active: bool,
+    hrtf_key: u64,
+    hrtf_mix: f32,
+    hrtf_preamp_db: f32,
 }
 
 impl SpatialSpec {
     fn from_preset(preset: &SpatialPreset) -> Self {
-        Self::from_preset_with_ir(preset, None, DEFAULT_SAMPLE_RATE)
+        Self::from_preset_with_templates(preset, None, None, DEFAULT_SAMPLE_RATE)
     }
 
-    fn from_preset_with_ir(
+    fn from_preset_with_templates(
         preset: &SpatialPreset,
-        prepared: Option<&PreparedIr>,
+        prepared_ir: Option<&PreparedIr>,
+        prepared_hrtf: Option<&PreparedIr>,
         sample_rate: f32,
     ) -> Self {
         let crossfeed = preset.crossfeed.effective();
@@ -141,13 +147,26 @@ impl SpatialSpec {
         let conv_match = convolution.is_some_and(|convolution| {
             convolution.enabled
                 && !convolution.ir_path.is_empty()
-                && prepared.is_some_and(|prepared| {
+                && prepared_ir.is_some_and(|prepared| {
                     prepared.path() == convolution.ir_path
                         && (prepared.stream_rate() as f32 - sample_rate.max(1.0)).abs() <= 0.5
                 })
         });
         let conv_ir_key = if conv_match {
-            prepared.map(PreparedIr::id).unwrap_or(0)
+            prepared_ir.map(PreparedIr::id).unwrap_or(0)
+        } else {
+            0
+        };
+        let hrtf = preset.hrtf.as_ref();
+        let hrtf_match = hrtf.is_some_and(|hrtf| {
+            hrtf.enabled
+                && prepared_hrtf.is_some_and(|prepared| {
+                    prepared.path() == hrtf::hrtf_key(hrtf)
+                        && (prepared.stream_rate() as f32 - sample_rate.max(1.0)).abs() <= 0.5
+                })
+        });
+        let hrtf_key = if hrtf_match {
+            prepared_hrtf.map(PreparedIr::id).unwrap_or(0)
         } else {
             0
         };
@@ -163,7 +182,7 @@ impl SpatialSpec {
             balance: preset.balance,
             bass_enabled: preset.bass_mono.enabled,
             bass_freq: preset.bass_mono.freq_hz,
-            crossfeed_on: preset.crossfeed.preset != CrossfeedPreset::Off,
+            crossfeed_on: preset.crossfeed.preset != CrossfeedPreset::Off && !hrtf_match,
             crossfeed_cutoff_hz: crossfeed.cutoff_hz,
             crossfeed_delay_ms: crossfeed.delay_ms,
             crossfeed_cross_gain: crossfeed.cross_gain,
@@ -177,6 +196,10 @@ impl SpatialSpec {
                 .map(|conv| conv.channel_mode)
                 .unwrap_or_default(),
             conv_normalize: convolution.map(|conv| conv.normalize).unwrap_or(true),
+            hrtf_active: hrtf_match,
+            hrtf_key,
+            hrtf_mix: hrtf.map(|hrtf| hrtf.mix).unwrap_or(1.0),
+            hrtf_preamp_db: hrtf.map(|hrtf| hrtf.preamp_db).unwrap_or(0.0),
         }
     }
 
@@ -191,6 +214,8 @@ impl SpatialSpec {
             || self.conv_channel_mode != next.conv_channel_mode
             || self.conv_normalize != next.conv_normalize
             || (self.conv_pre_delay_ms - next.conv_pre_delay_ms).abs() > 1e-4
+            || self.hrtf_active != next.hrtf_active
+            || self.hrtf_key != next.hrtf_key
             || self.left.layout_differs(&next.left)
             || self.right.layout_differs(&next.right)
             || self.mid.layout_differs(&next.mid)
@@ -210,6 +235,8 @@ impl SpatialSpec {
             || self.crossfeed_direct_gain != next.crossfeed_direct_gain
             || self.conv_mix != next.conv_mix
             || self.conv_preamp_db != next.conv_preamp_db
+            || self.hrtf_mix != next.hrtf_mix
+            || self.hrtf_preamp_db != next.hrtf_preamp_db
             || self.left.params_differ(&next.left)
             || self.right.params_differ(&next.right)
             || self.mid.params_differ(&next.mid)
@@ -307,7 +334,9 @@ pub struct SpatialProcessor {
     crossfeed: Crossfeed,
     runtime: Option<Box<ConvolutionRuntime>>,
     incoming: Option<Box<ConvolutionRuntime>>,
-    retired: Option<Box<ConvolutionRuntime>>,
+    hrtf_runtime: Option<Box<ConvolutionRuntime>>,
+    hrtf_incoming: Option<Box<ConvolutionRuntime>>,
+    retired: [Option<Box<ConvolutionRuntime>>; 2],
     applied: SpatialSpec,
     ramp_start: SpatialSpec,
     target: SpatialSpec,
@@ -333,7 +362,9 @@ impl Default for SpatialProcessor {
             crossfeed: Crossfeed::new(),
             runtime: None,
             incoming: None,
-            retired: None,
+            hrtf_runtime: None,
+            hrtf_incoming: None,
+            retired: [None, None],
             applied: spec,
             ramp_start: spec,
             target: spec,
@@ -353,9 +384,10 @@ impl SpatialProcessor {
     /// Designs the filters at `sample_rate` and starts from zero state. Used
     /// at startup, on a rate change, and when callers want a hard rebuild.
     pub fn set_preset(&mut self, preset: &SpatialPreset, sample_rate: f32) {
-        self.set_preset_with_runtime(preset, None, None, sample_rate);
+        self.set_preset_with_runtimes(preset, None, None, None, None, sample_rate);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_preset_with_runtime(
         &mut self,
         preset: &SpatialPreset,
@@ -363,11 +395,31 @@ impl SpatialProcessor {
         runtime: Option<Box<ConvolutionRuntime>>,
         sample_rate: f32,
     ) {
+        self.set_preset_with_runtimes(preset, prepared, runtime, None, None, sample_rate);
+    }
+
+    pub(crate) fn set_preset_with_runtimes(
+        &mut self,
+        preset: &SpatialPreset,
+        prepared: Option<&PreparedIr>,
+        runtime: Option<Box<ConvolutionRuntime>>,
+        prepared_hrtf: Option<&PreparedIr>,
+        hrtf_runtime: Option<Box<ConvolutionRuntime>>,
+        sample_rate: f32,
+    ) {
         self.sample_rate = sample_rate.max(1.0);
         if let Some(runtime) = runtime {
             self.incoming = Some(runtime);
         }
-        self.target = SpatialSpec::from_preset_with_ir(preset, prepared, self.sample_rate);
+        if let Some(runtime) = hrtf_runtime {
+            self.hrtf_incoming = Some(runtime);
+        }
+        self.target = SpatialSpec::from_preset_with_templates(
+            preset,
+            prepared,
+            prepared_hrtf,
+            self.sample_rate,
+        );
         self.apply_target_structurally();
         self.stage = Stage::Steady;
         self.fade = 1.0;
@@ -381,9 +433,10 @@ impl SpatialProcessor {
     /// swap state and fade in. A rate change still takes the hard rebuild path.
     #[cfg(test)]
     pub(crate) fn queue_preset(&mut self, preset: &SpatialPreset, sample_rate: f32) {
-        self.queue_preset_with_runtime(preset, None, None, sample_rate);
+        self.queue_preset_with_runtimes(preset, None, None, None, None, sample_rate);
     }
 
+    #[cfg(test)]
     pub(crate) fn queue_preset_with_runtime(
         &mut self,
         preset: &SpatialPreset,
@@ -391,22 +444,50 @@ impl SpatialProcessor {
         runtime: Option<Box<ConvolutionRuntime>>,
         sample_rate: f32,
     ) {
+        self.queue_preset_with_runtimes(preset, prepared, runtime, None, None, sample_rate);
+    }
+
+    pub(crate) fn queue_preset_with_runtimes(
+        &mut self,
+        preset: &SpatialPreset,
+        prepared: Option<&PreparedIr>,
+        runtime: Option<Box<ConvolutionRuntime>>,
+        prepared_hrtf: Option<&PreparedIr>,
+        hrtf_runtime: Option<Box<ConvolutionRuntime>>,
+        sample_rate: f32,
+    ) {
         let sample_rate = sample_rate.max(1.0);
         if (sample_rate - self.sample_rate).abs() > 0.5 {
-            self.set_preset_with_runtime(preset, prepared, runtime, sample_rate);
+            self.set_preset_with_runtimes(
+                preset,
+                prepared,
+                runtime,
+                prepared_hrtf,
+                hrtf_runtime,
+                sample_rate,
+            );
             return;
         }
         if let Some(runtime) = runtime {
             self.incoming = Some(runtime);
         }
+        if let Some(runtime) = hrtf_runtime {
+            self.hrtf_incoming = Some(runtime);
+        }
 
-        let spec = SpatialSpec::from_preset_with_ir(preset, prepared, sample_rate);
+        let spec =
+            SpatialSpec::from_preset_with_templates(preset, prepared, prepared_hrtf, sample_rate);
         let structural = self.applied.is_structural_change(&spec)
             || (spec.conv_active
                 && self
                     .runtime
                     .as_ref()
-                    .is_none_or(|runtime| runtime.id() != spec.conv_ir_key));
+                    .is_none_or(|runtime| runtime.id() != spec.conv_ir_key))
+            || (spec.hrtf_active
+                && self
+                    .hrtf_runtime
+                    .as_ref()
+                    .is_none_or(|runtime| runtime.id() != spec.hrtf_key));
         self.target = spec;
 
         if structural {
@@ -426,25 +507,47 @@ impl SpatialProcessor {
         self.sample_rate
     }
 
-    /// Fixed processing latency in frames added by the convolution stage.
+    /// Fixed processing latency in frames added by the active FIR and/or HRTF
+    /// convolution stages. Both stages are sequential, so their latencies add.
     pub fn latency_frames(&self) -> u32 {
-        if self.applied.conv_active {
-            self.runtime
-                .as_ref()
-                .map(|runtime| runtime.latency_frames())
-                .unwrap_or(0)
-        } else {
-            0
+        let mut total = 0u32;
+        if self.applied.conv_active
+            && let Some(runtime) = self.runtime.as_ref()
+        {
+            total = total.saturating_add(runtime.latency_frames());
+        }
+        if self.applied.hrtf_active
+            && let Some(runtime) = self.hrtf_runtime.as_ref()
+        {
+            total = total.saturating_add(runtime.latency_frames());
+        }
+        total
+    }
+
+    pub(crate) fn take_retired(&mut self) -> [Option<Box<ConvolutionRuntime>>; 2] {
+        std::mem::take(&mut self.retired)
+    }
+
+    pub(crate) fn return_retired(&mut self, retired: [Option<Box<ConvolutionRuntime>>; 2]) {
+        for mut runtime in retired {
+            let Some(runtime) = runtime.take() else {
+                continue;
+            };
+            if let Some(slot) = self.retired.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(runtime);
+            } else {
+                // Capacity is one slot per convolution stage; only a bug could
+                // reach this path. Never free a runtime inside the callback.
+                std::mem::forget(runtime);
+            }
         }
     }
 
-    pub(crate) fn take_retired(&mut self) -> Option<Box<ConvolutionRuntime>> {
-        self.retired.take()
-    }
-
-    pub(crate) fn return_retired(&mut self, retired: Option<Box<ConvolutionRuntime>>) {
-        if self.retired.is_none() {
-            self.retired = retired;
+    fn retire(&mut self, runtime: Box<ConvolutionRuntime>) {
+        if let Some(slot) = self.retired.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(runtime);
+        } else {
+            std::mem::forget(runtime);
         }
     }
 
@@ -499,6 +602,18 @@ impl SpatialProcessor {
             (left, right)
         };
 
+        if self.applied.hrtf_active
+            && let Some(runtime) = self.hrtf_runtime.as_mut()
+        {
+            let (wet_left, wet_right, dry_left, dry_right) = runtime.process(left, right);
+            let mix = self.applied.hrtf_mix.clamp(0.0, 1.0);
+            let preamp = 10f32.powf(self.applied.hrtf_preamp_db / 20.0);
+            let wet_gain = mix * preamp;
+            let dry_gain = 1.0 - mix;
+            left = dry_left * dry_gain + wet_left * wet_gain;
+            right = dry_right * dry_gain + wet_right * wet_gain;
+        }
+
         if self.applied.conv_active
             && let Some(runtime) = self.runtime.as_mut()
         {
@@ -533,6 +648,9 @@ impl SpatialProcessor {
         self.bass_lp.reset();
         self.crossfeed.reset();
         if let Some(runtime) = self.runtime.as_mut() {
+            runtime.reset();
+        }
+        if let Some(runtime) = self.hrtf_runtime.as_mut() {
             runtime.reset();
         }
 
@@ -580,10 +698,8 @@ impl SpatialProcessor {
                 .as_ref()
                 .is_some_and(|runtime| runtime.id() == active_key);
         if !current_matches {
-            if let Some(old) = self.runtime.take()
-                && self.retired.is_none()
-            {
-                self.retired = Some(old);
+            if let Some(old) = self.runtime.take() {
+                self.retire(old);
             }
             if active_key != 0 {
                 let from_incoming = self
@@ -602,6 +718,39 @@ impl SpatialProcessor {
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.set_channel_mode(self.applied.conv_channel_mode);
             runtime.set_pre_delay_ms(self.applied.conv_pre_delay_ms, rate);
+        }
+
+        let hrtf_active_key = if self.applied.hrtf_active {
+            self.applied.hrtf_key
+        } else {
+            0
+        };
+        let hrtf_current_matches = hrtf_active_key != 0
+            && self
+                .hrtf_runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.id() == hrtf_active_key);
+        if !hrtf_current_matches {
+            if let Some(old) = self.hrtf_runtime.take() {
+                self.retire(old);
+            }
+            if hrtf_active_key != 0 {
+                let from_incoming = self
+                    .hrtf_incoming
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.id() == hrtf_active_key);
+                if from_incoming {
+                    self.hrtf_runtime = self.hrtf_incoming.take();
+                }
+            }
+            if self.hrtf_runtime.is_none() {
+                self.applied.hrtf_active = false;
+                self.applied.hrtf_key = 0;
+            }
+        }
+        if let Some(runtime) = self.hrtf_runtime.as_mut() {
+            runtime.set_channel_mode(ConvolutionChannelMode::TrueStereo);
+            runtime.set_pre_delay_ms(0.0, rate);
         }
         self.ramp_start = self.applied;
     }
@@ -683,6 +832,8 @@ impl SpatialProcessor {
             lerp(start.crossfeed_direct_gain, target.crossfeed_direct_gain, t);
         applied.conv_mix = lerp(start.conv_mix, target.conv_mix, t);
         applied.conv_preamp_db = lerp(start.conv_preamp_db, target.conv_preamp_db, t);
+        applied.hrtf_mix = lerp(start.hrtf_mix, target.hrtf_mix, t);
+        applied.hrtf_preamp_db = lerp(start.hrtf_preamp_db, target.hrtf_preamp_db, t);
         if applied.crossfeed_on
             && (start.crossfeed_cutoff_hz != target.crossfeed_cutoff_hz
                 || start.crossfeed_cross_gain != target.crossfeed_cross_gain

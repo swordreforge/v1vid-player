@@ -65,8 +65,9 @@ The workspace has three crates:
   reachable from the CLI.
 - **Audio path**: decoder thread → `rtrb` f32 ring → backend callback (PipeWire today).
   EQ (static and dynamic bands), spatial processing (matrix/M-S/width/balance,
-  per-channel static EQ, IIR bass mono, crossfeed and optional FIR room-correction
-  convolution), and volume-dependent loudness compensation run in the
+  per-channel static EQ, IIR bass mono, crossfeed, optional static HRTF binaural
+  and FIR room-correction convolution), and volume-dependent loudness
+  compensation run in the
   backend-neutral `output/process.rs` processor before volume; the callback
   pins itself to isolated CPUs and enables x86
   FTZ/DAZ on first run. EQ coefficients are designed at the connected stream rate, so
@@ -150,33 +151,49 @@ The workspace has three crates:
 - **Spatial**: `core/src/spatial/` is a crate-ready module below `player`
   (`mod.rs` model/validation/`SpatialControl`, `dsp.rs` fixed-size realtime stage
   with 30 ms numeric glide and 5 ms structural fades, `crossfeed.rs` configurable
-  crossfeed, `convolution.rs` FIR). The chain is
-  `EQ -> spatial (matrix/M-S/channel EQ/width/balance/bass mono/crossfeed/FIR) ->
-  loudness -> volume -> soft_limit`; disabled spatial is bit-exact, bit-perfect /
-  DoP / native DSD bypass it. `Config.spatial` stores `enabled`, active `preset`,
-  named `saved` presets and `version`; legacy `Config.crossfeed` migrates once into
-  `spatial.preset.crossfeed` and is removed from disk. `EqPreset.spatial_preset`
-  binds an EQ preset to a spatial preset name (loaded on `player.eq.preset.load`,
-  missing target leaves spatial unchanged). Legacy `player.crossfeed`/`ctl
-  crossfeed` and the toolbar CF button update `spatial.preset.crossfeed` and enable
-  the stage for non-off presets. `SpatialPreset.enhance_enabled` is the
-  空间增强 module switch (default true): false bypasses matrix/M-S/channel
-  EQ/width/balance/bass-mono/crossfeed while keeping their parameters, leaving
-  FIR convolution independent. FIR room correction accepts WAV PCM 16/24/32-bit
-  and float 32/64-bit (mono/stereo; AIFF/multichannel rejected first version,
-  10 s/64 MB cap), resamples offline to the stream rate, uses peak normalization
-  and `fft-convolver` 0.4 two-stage partitioned convolution (head 256 frames,
-  tail via `compute_tail_block_size`) for the four true-stereo paths (a 2-channel
-  IR fills LL/RR; cross paths wait for multichannel IR support). Mix/preamp glide,
+  crossfeed, `convolution.rs` FIR, `hrtf.rs` static SOFA HRTF). The chain is
+  `EQ -> spatial (matrix/M-S/channel EQ/width/balance/bass mono/(crossfeed or
+  HRTF)/FIR) -> loudness -> volume -> soft_limit`; disabled spatial is bit-exact,
+  bit-perfect / DoP / native DSD bypass it. `Config.spatial` stores `enabled`,
+  active `preset`, named `saved` presets and `version`; legacy `Config.crossfeed`
+  migrates once into `spatial.preset.crossfeed` and is removed from disk.
+  `EqPreset.spatial_preset` binds an EQ preset to a spatial preset name (loaded
+  on `player.eq.preset.load`, missing target leaves spatial unchanged). Legacy
+  `player.crossfeed`/`ctl crossfeed` and the toolbar CF button update
+  `spatial.preset.crossfeed` and enable the stage for non-off presets.
+  `SpatialPreset.enhance_enabled` is the 空间增强 module switch (default true):
+  false bypasses matrix/M-S/channel EQ/width/balance/bass-mono/crossfeed while
+  keeping their parameters, leaving FIR convolution and HRTF independent. FIR
+  room correction accepts WAV PCM 16/24/32-bit and float 32/64-bit (mono/stereo;
+  AIFF/multichannel rejected first version, 10 s/64 MB cap), resamples offline to
+  the stream rate, uses peak normalization and `fft-convolver` 0.4 two-stage
+  partitioned convolution (head 256 frames, tail via
+  `compute_tail_block_size`) for the four true-stereo paths (a 2-channel IR fills
+  LL/RR; cross paths wait for multichannel IR support). Mix/preamp glide,
   pre-delay/IR/mode changes fade; IR loading/preparation runs on the
   `v1vid-spatial-ir` worker and installs a preallocated runtime through
-  `SpatialControl`, so the callback allocates nothing. Fixed latency is
-  `256 frames + pre-delay`, reported as `PlayerState.spatial_latency_frames/ms`,
-  compensated in `position_ms`, cleared by seek/flush and rebuilt on rate change.
-  A missing/bad IR only bypasses convolution and reports `status` in
-  `spatial.get`. `player.spatial.ir.load` / `ctl spatial ir <file>` loads and
-  applies an IR (failure leaves the current config untouched). `player.spatial.get`
-  returns a flattened `SpatialState` (config + status).
+  `SpatialControl`, so the callback allocates nothing. Static HRTF
+  (`SpatialPreset.hrtf: Option<HrtfConfig>`) uses the pure-Rust `sofar` 0.4.1
+  crate with default features off: bundled MIT KEMAR Normal/Large SOFA assets
+  (`assets/hrtf/*.sofa`, citation in `THIRD_PARTY_NOTICES.md`) or a user-supplied
+  `.sofa` path (64 MB cap, 2 receivers, taps/rate/delay bounds). Two virtual
+  speakers at ±`speaker_angle_deg` (default 30°) and `elevation_deg` feed four
+  HRIR paths resampled by the existing windowed-sinc resampler into the same
+  partitioned convolver; HRTF takes precedence over crossfeed (crossfeed bypassed
+  while a matching HRTF template is active, parameters kept), sits before FIR,
+  and adds 256 frames latency. The worker/source cache in `SpatialControl` avoids
+  reparsing the SOFA on angle/rate edits; `player.spatial.hrtf.load` /
+  `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]` validates,
+  installs and persists (`hrtf.load` failure leaves old config intact). A
+  missing/bad SOFA reports `SpatialStatus.hrtf_error` and bypasses HRTF without
+  blocking playback. Total spatial latency (`latency_frames/ms`) is FIR
+  (256 + pre-delay) plus HRTF (256 when active), reported as
+  `PlayerState.spatial_latency_frames/ms`, compensated in `position_ms`, cleared
+  by seek/flush and rebuilt on rate change. A missing/bad IR only bypasses
+  convolution and reports `status` in `spatial.get`. `player.spatial.ir.load` /
+  `ctl spatial ir <file>` loads and applies an IR (failure leaves the current
+  config untouched). `player.spatial.get` returns a flattened `SpatialState`
+  (config + status, including `hrtf_loaded`/`hrtf_error`/`hrtf_info`).
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so
@@ -319,19 +336,23 @@ The workspace has three crates:
   `EqEditor`: draft/config/status, 60 ms preview (`persist=false`), release/leave
   commit, 32-step undo/redo, session-only simple/advanced flag, cached
   `saved_names`, `preset_name`/`preset_busy`, IR path input and async
-  `player.spatial.ir.load` with `ir_loading`/error state. The simple view shows a
-  spatial preset card (saved picker, name field, async save/rename/delete; IR path
-  travels with the preset; `saved_modified` points at Save), then the 空间增强 and
-  房间校正 cards (module switches, width/balance, bass mono, crossfeed presets, IR
-  path + import, status metadata, mix/preamp and a small cached normalized IR
-  frequency-response preview); advanced adds channel mode and matrix presets
+  `player.spatial.ir.load` with `ir_loading`/error state, plus `hrtf_path_input`/
+  `hrtf_loading`/`hrtf_error` and async `player.spatial.hrtf.load`. The simple view
+  shows a spatial preset card (saved picker, name field, async save/rename/delete;
+  IR path and HRTF config travel with the preset; `saved_modified` points at
+  Save), then the 空间增强, HRTF 双耳 and 房间校正 cards (module switches;
+  HRTF profile chips KEMAR Normal/Large/custom SOFA, path import, metadata/citation,
+  mix/preamp; width/balance, bass mono, crossfeed presets, IR path + import, status
+  metadata, mix/preamp and a small cached normalized IR frequency-response preview);
+  advanced adds channel mode and matrix presets
   (直通/交换/单声道; custom 2x2 stays config/CLI), dual L/R or M/S curve
   (`view/spatial/curve.rs`, primary accent solid / secondary blue dashed, static
   band editing up to 16 per channel), custom crossfeed sliders, and IR channel
-  mode/pre-delay/normalize/reload/clear. Keyboard/pointer events and the preview
+  mode/pre-delay/normalize/reload/clear, and HRTF virtual-speaker angle/elevation
+  sliders with a crossfeed-bypass note. Keyboard/pointer events and the preview
   tick arrive through the existing EQ listener and are forwarded to the spatial
-  editor while its section is active; `SPATIAL_PRESET_NAME_INPUT` and
-  `SPATIAL_IR_PATH_INPUT` gate arrow nudges. The equalizer section's preset area
+  editor while its section is active; `SPATIAL_PRESET_NAME_INPUT`,
+  `SPATIAL_IR_PATH_INPUT` and `SPATIAL_HRTF_PATH_INPUT` gate arrow nudges. The equalizer section's preset area
   has a spatial-binding picker (无绑定 / saved names / missing marker); choosing a
   binding edits the EQ draft and active config, while writing it into a named EQ
   preset still takes the explicit Save/Rename button. Loading an EQ preset with a
@@ -555,7 +576,8 @@ migration to `Db::migrate` and a regression test in `db.rs`.
 
 ## Robustness testing
 
-Every container parser has a libFuzzer target in `fuzz/` (see `fuzz/README.md`), and so
+Every container/serializer parser has a libFuzzer target in `fuzz/` (see
+`fuzz/README.md`), including `spatial_hrtf` for SOFA/HDF5, and so
 does the scene JSON (`scene`: parse, sanitize, validate, write back, parse again). That
 target is the only one linking `v1vid-ui`.
 Run them with `./scripts/fuzz.sh [seconds]`; it needs nightly and
@@ -642,3 +664,14 @@ SVF, soft-knee and envelope code in `eq.rs` is original and adds no dependency.
 `vendor/iced_wgpu` is an MIT copy of `iced_wgpu` 0.14.0 with the documented
 DirectComposition patch (`vendor/iced_wgpu/PATCH.md`); remove it when upstream
 exposes the wgpu backend options.
+
+`assets/hrtf/mit_kemar_normal_pinna.sofa` and `mit_kemar_large_pinna.sofa` are
+MIT KEMAR HRTF measurements bundled under their no-restrictions license with the
+requested citation of Gardner & Martin (1995), JASA 97, 3907-3908, DOI
+10.1121/1.412407; the quote and citation are in `THIRD_PARTY_NOTICES.md` (the
+About page's full notices view shows them). SADIE II SOFA files are not bundled:
+their embedded License attribute is a University of York non-commercial licence
+that differs from the SONICOM metadata summary, so only user-supplied custom
+SOFA paths are read at runtime.
+`sofar` 0.4.1 (MIT OR Apache-2.0) supplies SOFA/HDF5 parsing without its default
+`dsp`/`resample` features.

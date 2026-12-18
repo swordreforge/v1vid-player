@@ -6,7 +6,7 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
-use crate::spatial::{CrossfeedConfig, CrossfeedPreset, SpatialPreset, SpatialState};
+use crate::spatial::{CrossfeedConfig, CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
 use crate::variant::dedupe_tracks_with_index;
 
 use crate::engine::Engine;
@@ -61,6 +61,7 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.spatial.get", Engine::player_spatial_get),
     ("player.spatial.set", Engine::player_spatial_set),
     ("player.spatial.ir.load", Engine::player_spatial_ir_load),
+    ("player.spatial.hrtf.load", Engine::player_spatial_hrtf_load),
     (
         "player.spatial.preset.list",
         Engine::player_spatial_preset_list,
@@ -600,6 +601,32 @@ impl Engine {
         Ok(json!(self.spatial_state()?))
     }
 
+    fn player_spatial_hrtf_load(&self, params: Value) -> Result<Value> {
+        let mut hrtf = hrtf_from_params(&params)?;
+        let persist = bool_param(&params, "persist").unwrap_or(true);
+        hrtf.enabled = true;
+        hrtf.validate()
+            .map_err(|error| Error::Other(format!("invalid HRTF config: {error}")))?;
+
+        let (enabled, mut preset) = self.player.spatial_runtime();
+        self.player
+            .load_spatial_hrtf(&hrtf)
+            .map_err(|error| Error::Other(error.to_string()))?;
+        preset.hrtf = Some(hrtf);
+        preset
+            .validate()
+            .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
+        self.player.set_spatial(enabled, Some(preset.clone()))?;
+
+        if persist {
+            self.update_config(|config| {
+                config.spatial.preset = preset;
+            })?;
+        }
+
+        Ok(json!(self.spatial_state()?))
+    }
+
     fn player_spatial_preset_list(&self, _params: Value) -> Result<Value> {
         Ok(json!(self.spatial_state()?))
     }
@@ -803,6 +830,18 @@ fn eq_preset_from_params(params: &Value) -> Result<EqPreset> {
         .validate()
         .map_err(|error| Error::Other(format!("invalid EQ preset: {error}")))?;
     Ok(preset)
+}
+
+fn hrtf_from_params(params: &Value) -> Result<HrtfConfig> {
+    let value = params
+        .get("hrtf")
+        .cloned()
+        .ok_or_else(|| Error::Other("missing HRTF config".into()))?;
+    let hrtf: HrtfConfig = serde_json::from_value(value)
+        .map_err(|error| Error::Other(format!("invalid HRTF config: {error}")))?;
+    hrtf.validate()
+        .map_err(|error| Error::Other(format!("invalid HRTF config: {error}")))?;
+    Ok(hrtf)
 }
 
 fn spatial_preset_from_params(params: &Value) -> Result<SpatialPreset> {

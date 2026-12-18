@@ -5,14 +5,14 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::eq::{FilterKind, MAX_BANDS};
 use v1vid_core::spatial::{
-    ChannelMode, CrossfeedConfig, CrossfeedPreset, MatrixConfig, SpatialEqBand, SpatialPreset,
-    SpatialState,
+    ChannelMode, CrossfeedConfig, CrossfeedPreset, HrtfConfig, HrtfProfile, MatrixConfig,
+    SpatialEqBand, SpatialPreset, SpatialState,
 };
 
 use crate::app::eq::{freq_from_log, q_from_log};
 use crate::app::spatial::{
-    MatrixPreset, SPATIAL_IR_PATH_INPUT, SPATIAL_PRESET_NAME_INPUT, SpatialChannel,
-    SpatialCurvePress,
+    MatrixPreset, SPATIAL_HRTF_PATH_INPUT, SPATIAL_IR_PATH_INPUT, SPATIAL_PRESET_NAME_INPUT,
+    SpatialChannel, SpatialCurvePress,
 };
 use crate::app::{App, EqSection, Message, SpatialMessage, View};
 use crate::background;
@@ -184,6 +184,7 @@ impl App {
         self.spatial_editor.preset_name = self.spatial_editor.draft.name.clone();
         self.spatial_editor.enabled = false;
         self.spatial_editor.ir_path_input.clear();
+        self.spatial_editor.hrtf_path_input.clear();
         self.spatial_editor.channel = SpatialChannel::Left;
         self.spatial_editor.selected_band = None;
         self.spatial_editor.status = Default::default();
@@ -209,6 +210,13 @@ impl App {
             .as_ref()
             .map(|convolution| convolution.ir_path.clone())
             .unwrap_or_default();
+        self.spatial_editor.hrtf_path_input = self
+            .spatial_editor
+            .draft
+            .hrtf
+            .as_ref()
+            .map(|hrtf| hrtf.sofa_path.clone())
+            .unwrap_or_default();
         self.spatial_editor.settle();
         self.send_spatial(true);
     }
@@ -227,6 +235,13 @@ impl App {
             .convolution
             .as_ref()
             .map(|convolution| convolution.ir_path.clone())
+            .unwrap_or_default();
+        self.spatial_editor.hrtf_path_input = self
+            .spatial_editor
+            .draft
+            .hrtf
+            .as_ref()
+            .map(|hrtf| hrtf.sofa_path.clone())
             .unwrap_or_default();
         self.spatial_editor.settle();
         self.send_spatial(true);
@@ -290,6 +305,110 @@ impl App {
     pub(crate) fn spatial_set_ir_path(&mut self, path: String) {
         self.spatial_editor.ir_path_input = path;
         self.spatial_editor.ir_error = None;
+    }
+
+    pub(crate) fn spatial_set_hrtf_path(&mut self, path: String) {
+        self.spatial_editor.hrtf_path_input = path;
+        self.spatial_editor.hrtf_error = None;
+    }
+
+    /// Starts loading a built-in or custom HRTF on a worker. The candidate is
+    /// built from the current draft, validated locally, and only installed by
+    /// the daemon if parsing/resampling succeeds; failures keep the old config.
+    fn spatial_load_hrtf(&mut self, edit: impl FnOnce(&mut HrtfConfig)) -> Task<Message> {
+        if !self.spatial_ready() || self.spatial_editor.hrtf_loading {
+            return Task::none();
+        }
+        self.commit_spatial_if_pending();
+        let mut hrtf = self.spatial_editor.draft.hrtf.clone().unwrap_or_default();
+        edit(&mut hrtf);
+        hrtf.enabled = true;
+        if let Err(error) = hrtf.validate() {
+            self.spatial_editor.hrtf_error = Some(format!("HRTF 配置无效：{error}"));
+            return Task::none();
+        }
+        self.spatial_editor.hrtf_loading = true;
+        self.spatial_editor.hrtf_error = None;
+        self.spatial_editor.notice = None;
+        background::task(
+            move || api::player_spatial_hrtf_load(&hrtf, true).map_err(|error| error.to_string()),
+            |result| Message::Spatial(SpatialMessage::HrtfLoaded(result)),
+        )
+    }
+
+    pub(crate) fn spatial_import_hrtf(&mut self) -> Task<Message> {
+        if !self.spatial_ready() || self.spatial_editor.hrtf_loading {
+            return Task::none();
+        }
+        let path = self.spatial_editor.hrtf_path_input.trim().to_string();
+        if path.is_empty() {
+            self.spatial_editor.hrtf_error = Some("请输入 SOFA 文件路径".into());
+            return Task::none();
+        }
+        self.spatial_load_hrtf(move |hrtf| {
+            hrtf.profile = HrtfProfile::Custom;
+            hrtf.sofa_path = path;
+        })
+    }
+
+    pub(crate) fn apply_spatial_hrtf_loaded(&mut self, result: Result<SpatialState, String>) {
+        self.spatial_editor.hrtf_loading = false;
+        match result {
+            Ok(state) => {
+                self.apply_spatial_state(state, false);
+                self.spatial_editor.notice = Some("已加载 HRTF".into());
+            }
+            Err(error) => {
+                // Keep the previous working HRTF/config; the candidate was
+                // never persisted by the daemon.
+                self.spatial_editor.hrtf_error = Some(error);
+            }
+        }
+    }
+
+    fn spatial_select_hrtf_profile(&mut self, profile: HrtfProfile) -> Task<Message> {
+        if !self.spatial_ready() || self.spatial_editor.hrtf_loading {
+            return Task::none();
+        }
+        let enabled = self
+            .spatial_editor
+            .draft
+            .hrtf
+            .as_ref()
+            .is_some_and(|hrtf| hrtf.enabled);
+        if profile == HrtfProfile::Custom || !enabled {
+            self.change_spatial(|preset| {
+                preset.hrtf.get_or_insert_with(Default::default).profile = profile;
+            });
+            if profile == HrtfProfile::Custom {
+                // The old template belongs to another source key; wait for an
+                // explicit SOFA import before claiming it is loaded.
+                self.spatial_editor.status.hrtf_loaded = false;
+                self.spatial_editor.status.hrtf_info = None;
+                self.spatial_editor.status.hrtf_error = None;
+            }
+            return Task::none();
+        }
+        self.spatial_load_hrtf(move |hrtf| hrtf.profile = profile)
+    }
+
+    fn spatial_toggle_hrtf(&mut self, enabled: bool) -> Task<Message> {
+        if !self.spatial_ready() || self.spatial_editor.hrtf_loading {
+            return Task::none();
+        }
+        if enabled {
+            return self.spatial_load_hrtf(|_| {});
+        }
+        self.change_spatial(|preset| {
+            if let Some(hrtf) = preset.hrtf.as_mut() {
+                hrtf.enabled = false;
+            }
+        });
+        self.spatial_editor.status.hrtf_loaded = false;
+        self.spatial_editor.status.hrtf_info = None;
+        self.spatial_editor.status.hrtf_error = None;
+        self.spatial_editor.touch();
+        Task::none()
     }
 
     pub(crate) fn spatial_set_preset_name(&mut self, name: String) {
@@ -834,6 +953,40 @@ impl App {
             SpatialMessage::ImportIr => return self.spatial_import_ir(),
             SpatialMessage::IrLoaded(result) => self.apply_spatial_ir_loaded(result),
             SpatialMessage::ClearIr => return self.clear_spatial_ir(),
+            SpatialMessage::HrtfEnabled(enabled) => return self.spatial_toggle_hrtf(enabled),
+            SpatialMessage::HrtfProfile(profile) => {
+                return self.spatial_select_hrtf_profile(profile);
+            }
+            SpatialMessage::HrtfPathChanged(path) => self.spatial_set_hrtf_path(path),
+            SpatialMessage::ImportHrtf => return self.spatial_import_hrtf(),
+            SpatialMessage::HrtfLoaded(result) => self.apply_spatial_hrtf_loaded(result),
+            SpatialMessage::HrtfMix(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.hrtf.get_or_insert_with(Default::default).mix = value.clamp(0.0, 1.0);
+                });
+            }
+            SpatialMessage::HrtfPreamp(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset.hrtf.get_or_insert_with(Default::default).preamp_db =
+                        value.clamp(-24.0, 24.0);
+                });
+            }
+            SpatialMessage::HrtfAngle(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset
+                        .hrtf
+                        .get_or_insert_with(Default::default)
+                        .speaker_angle_deg = value.clamp(0.0, 90.0);
+                });
+            }
+            SpatialMessage::HrtfElevation(value) => {
+                self.edit_spatial_slider(|preset| {
+                    preset
+                        .hrtf
+                        .get_or_insert_with(Default::default)
+                        .elevation_deg = value.clamp(-40.0, 40.0);
+                });
+            }
             SpatialMessage::PresetNameChanged(name) => self.spatial_set_preset_name(name),
             SpatialMessage::LoadPreset(name) => return self.spatial_load_preset(name),
             SpatialMessage::PresetLoaded(name, result) => {
@@ -977,11 +1130,14 @@ impl App {
                 if self.view == View::Eq && self.eq_section == EqSection::Spatial {
                     return iced::widget::operation::is_focused(SPATIAL_PRESET_NAME_INPUT).then(
                         |name_focused| {
-                            iced::widget::operation::is_focused(SPATIAL_IR_PATH_INPUT).map(
+                            iced::widget::operation::is_focused(SPATIAL_IR_PATH_INPUT).then(
                                 move |ir_focused| {
-                                    Message::Spatial(SpatialMessage::FocusChecked(
-                                        name_focused || ir_focused,
-                                    ))
+                                    iced::widget::operation::is_focused(SPATIAL_HRTF_PATH_INPUT)
+                                        .map(move |hrtf_focused| {
+                                            Message::Spatial(SpatialMessage::FocusChecked(
+                                                name_focused || ir_focused || hrtf_focused,
+                                            ))
+                                        })
                                 },
                             )
                         },

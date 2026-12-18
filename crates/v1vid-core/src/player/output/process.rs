@@ -109,11 +109,23 @@ impl Processor {
             equal_loudness_control: control.equal_loudness.clone(),
             seen_epoch: 0,
         };
-        if let Some((preset, template, runtime)) = control.spatial.initial_runtime(stream_rate) {
-            processor.spatial.set_preset_with_runtime(
-                &preset,
-                Some(&template),
-                Some(runtime),
+        if let Some(initial) = control.spatial.initial_runtime(stream_rate) {
+            let convolution = initial.convolution;
+            let hrtf = initial.hrtf;
+            let (conv_prepared, conv_runtime) = match convolution {
+                Some(runtime) => (Some(runtime.prepared), Some(runtime.runtime)),
+                None => (None, None),
+            };
+            let (hrtf_prepared, hrtf_runtime) = match hrtf {
+                Some(runtime) => (Some(runtime.prepared), Some(runtime.runtime)),
+                None => (None, None),
+            };
+            processor.spatial.set_preset_with_runtimes(
+                &initial.preset,
+                conv_prepared.as_deref(),
+                conv_runtime,
+                hrtf_prepared.as_deref(),
+                hrtf_runtime,
                 stream_rate,
             );
             processor.seen_spatial_version = control.spatial.current_version();

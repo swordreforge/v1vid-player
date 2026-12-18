@@ -8,7 +8,9 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::model::Track;
-use v1vid_core::spatial::{ChannelMode, ConvolutionChannelMode, CrossfeedPreset, SpatialState};
+use v1vid_core::spatial::{
+    ChannelMode, ConvolutionChannelMode, CrossfeedPreset, HrtfProfile, SpatialState,
+};
 
 use crate::art::ArtResult;
 use crate::library::WallEffect;
@@ -147,6 +149,15 @@ pub enum SpatialMessage {
     ImportIr,
     IrLoaded(Result<SpatialState, String>),
     ClearIr,
+    HrtfEnabled(bool),
+    HrtfProfile(HrtfProfile),
+    HrtfPathChanged(String),
+    ImportHrtf,
+    HrtfLoaded(Result<SpatialState, String>),
+    HrtfMix(f32),
+    HrtfPreamp(f32),
+    HrtfAngle(f32),
+    HrtfElevation(f32),
     PresetNameChanged(String),
     LoadPreset(String),
     PresetLoaded(String, Result<SpatialState, String>),

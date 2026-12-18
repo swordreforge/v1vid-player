@@ -7,7 +7,7 @@ use serde_json::json;
 use v1vid_core::api;
 use v1vid_core::eq::{DynamicMode, DynamicParams, EqPreset, FilterKind};
 use v1vid_core::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode};
-use v1vid_core::spatial::{CrossfeedPreset, SpatialPreset};
+use v1vid_core::spatial::{CrossfeedPreset, HrtfProfile, SpatialPreset};
 
 macro_rules! show {
     ($value:expr) => {
@@ -318,6 +318,49 @@ pub fn run() -> anyhow::Result<()> {
                 let state = api::player_spatial_ir_load(path, true).map_err(ctl_err)?;
                 show!(state);
             }
+            Some("hrtf") => {
+                let mut hrtf = api::player_spatial_get()
+                    .map_err(ctl_err)?
+                    .config
+                    .preset
+                    .hrtf
+                    .unwrap_or_default();
+                match args.get(2).map(String::as_str) {
+                    None => {
+                        let state = api::player_spatial_get().map_err(ctl_err)?;
+                        show!(state);
+                    }
+                    Some("kemar_normal") => {
+                        hrtf.profile = HrtfProfile::KemarNormal;
+                        hrtf.sofa_path.clear();
+                        hrtf.enabled = true;
+                        let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
+                        show!(state);
+                    }
+                    Some("kemar_large") => {
+                        hrtf.profile = HrtfProfile::KemarLarge;
+                        hrtf.sofa_path.clear();
+                        hrtf.enabled = true;
+                        let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
+                        show!(state);
+                    }
+                    Some("custom") => {
+                        let path = args.get(3).ok_or_else(|| {
+                            anyhow::anyhow!("usage: v1vid ctl spatial hrtf custom <file.sofa>")
+                        })?;
+                        hrtf.profile = HrtfProfile::Custom;
+                        hrtf.sofa_path = path.clone();
+                        hrtf.enabled = true;
+                        let state = api::player_spatial_hrtf_load(&hrtf, true).map_err(ctl_err)?;
+                        show!(state);
+                    }
+                    Some(_) => {
+                        return Err(anyhow::anyhow!(
+                            "usage: v1vid ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]"
+                        ));
+                    }
+                }
+            }
             Some("preset") => match third {
                 Some("list") => {
                     let state = api::player_spatial_preset_list().map_err(ctl_err)?;
@@ -619,7 +662,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|ir <file>|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|ir <file>|hrtf [kemar_normal|kemar_large|custom <file.sofa>]|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

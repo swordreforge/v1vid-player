@@ -97,3 +97,10 @@ path = "fuzz_targets/spatial_ir.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spatial_hrtf"
+path = "fuzz_targets/spatial_hrtf.rs"
+test = false
+doc = false
+bench = false

@@ -35,8 +35,11 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Spatial processing**: an optional stage after EQ and before loudness
   compensation (`EQ -> spatial -> loudness -> volume -> limiter`): 2x2 matrix
   presets, mutually exclusive L/R or Mid/Side static channel EQ, width/balance,
-  IIR bass mono, configurable crossfeed and FIR room-correction convolution with
-  dry/wet, preamp, pre-delay, peak normalization and latency-compensated position.
+  IIR bass mono, configurable crossfeed, optional static SOFA HRTF binaural
+  (bundled MIT KEMAR Normal/Large or a custom `.sofa` path, virtual stereo
+  speakers at ±30°, mix/preamp, crossfeed bypassed while active) and FIR
+  room-correction convolution with dry/wet, preamp, pre-delay, peak normalization
+  and latency-compensated position.
   Named spatial presets and optional EQ-preset binding live in `config.json.spatial`;
   bit-perfect, DoP and native DSD bypass the stage. Details are in the feature
   section and `docs/eq-spatial-plan.md`.
@@ -443,17 +446,29 @@ State and config:
   surfaces the error in `player.spatial.get` status.
 - Headphone crossfeed (`off`/`weak`/`strong`) now lives in the spatial preset;
   the default is off and native DSD/bit-perfect bypass it.
+- Static HRTF binaural (`SpatialPreset.hrtf`) is a SOFA-based headphone stage:
+  bundled MIT KEMAR Normal/Large profiles (Gardner & Martin 1995 citation in
+  `THIRD_PARTY_NOTICES.md`) or a custom `.sofa` path loaded with pure-Rust
+  `sofar`; left/right channels drive virtual speakers at ±30° (adjustable 0–90°,
+  elevation −40–+40°) with mix/preamp. It sits before FIR room correction,
+  bypasses crossfeed while active, and adds 256 frames latency (total latency is
+  FIR + HRTF and is reported/compensated like FIR). SADIE II is not bundled because
+  its embedded SOFA license says non-commercial; custom SOFA files remain the
+  user's responsibility. `ctl spatial hrtf [kemar_normal|kemar_large|custom <file.sofa>]`
+  loads one; a malformed/missing file reports `hrtf_error` and bypasses HRTF.
 - The `空间` section of `均衡` is the layered spatial editor: a simple view with the
-  Spatial Enhancement and Room Correction cards (module switches, width/balance, bass
-  mono, crossfeed presets, IR path field with explicit Import, mix/preamp, metadata,
-  errors and a small normalized IR frequency-response preview) and an advanced view
+  Spatial Enhancement, HRTF 双耳 and Room Correction cards (module switches,
+  width/balance, bass mono, crossfeed presets, KEMAR/custom SOFA profile, SOFA path
+  field with explicit Import, mix/preamp, metadata/citation, errors and a small
+  normalized IR frequency-response preview) and an advanced view
   adding channel mode/matrix presets, dual L/R or M/S curves with static per-channel
-  band editing, custom crossfeed parameters, and IR channel mode/pre-delay/normalize/
-  reload/clear. A preset card loads saved spatial presets and saves/renames/deletes
-  them asynchronously (the IR path travels with the preset; a save-as/rename does
-  not rewrite existing EQ bindings). Sliders preview for 60 ms and commit on
-  release/leave; undo/redo keep 32 drafts per session; IR import is asynchronous
-  and a failure keeps the previous working IR. The settings page also has a 空间处理
+  band editing, custom crossfeed parameters, HRTF virtual-speaker angle/elevation,
+  and IR channel mode/pre-delay/normalize/reload/clear. A preset card loads saved
+  spatial presets and saves/renames/deletes them asynchronously (the IR path and
+  HRTF config travel with the preset; a save-as/rename does not rewrite existing
+  EQ bindings). Sliders preview for 60 ms and commit on release/leave; undo/redo
+  keep 32 drafts per session; IR/HRTF import is asynchronous and a failure keeps
+  the previous working configuration. The settings page also has a 空间处理
   switch and an 打开空间编辑 button. On the 参数均衡 section, the preset area has a
   空间绑定 picker (无绑定 / saved spatial presets / missing marker); the binding is
   stored when the EQ preset is saved, and loading that EQ preset applies its bound

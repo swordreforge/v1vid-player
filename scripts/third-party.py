@@ -59,6 +59,7 @@ ATTRIBUTIONS = {
     "DST: ported from `orpheic-decoders`",
     "Opus: `rusty-opus`",
     "Web encoding tables",
+    "HRTF assets: MIT KEMAR",
 }
 
 TEXTS_HEADER = """\

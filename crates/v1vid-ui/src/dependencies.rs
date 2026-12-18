@@ -366,6 +366,7 @@ pub(crate) const CRATES: &[Crate] = &[
     Crate { name: "smol_str", version: "0.2.2", license: "MIT OR Apache-2.0" },
     Crate { name: "smol_str", version: "0.3.2", license: "MIT OR Apache-2.0" },
     Crate { name: "socket2", version: "0.6.5", license: "MIT OR Apache-2.0" },
+    Crate { name: "sofar", version: "0.4.1", license: "MIT OR Apache-2.0" },
     Crate { name: "softbuffer", version: "0.4.8", license: "MIT OR Apache-2.0" },
     Crate { name: "spirv", version: "0.3.0+sdk-1.3.268.0", license: "Apache-2.0" },
     Crate { name: "static_assertions", version: "1.1.0", license: "MIT OR Apache-2.0" },

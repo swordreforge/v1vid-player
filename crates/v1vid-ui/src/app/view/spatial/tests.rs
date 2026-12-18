@@ -3,8 +3,8 @@
 use super::*;
 use crate::app::{App, EqSection, Message, SpatialMessage, View};
 use v1vid_core::spatial::{
-    ChannelMode, ConvolutionChannelMode, ConvolutionConfig, IrInfo, IrResponsePoint, MatrixConfig,
-    SpatialEqBand, SpatialPreset, SpatialStatus,
+    ChannelMode, ConvolutionChannelMode, ConvolutionConfig, HrtfConfig, HrtfInfo, HrtfProfile,
+    IrInfo, IrResponsePoint, MatrixConfig, SpatialEqBand, SpatialPreset, SpatialStatus,
 };
 
 fn loaded_state(ir_response: Vec<IrResponsePoint>) -> v1vid_core::spatial::SpatialState {
@@ -20,6 +20,9 @@ fn loaded_state(ir_response: Vec<IrResponsePoint>) -> v1vid_core::spatial::Spati
             ir_path: None,
             ir_error: None,
             ir_info: None,
+            hrtf_loaded: false,
+            hrtf_error: None,
+            hrtf_info: None,
             latency_frames: 0,
             latency_ms: 0.0,
             sample_rate: 48_000,
@@ -48,6 +51,9 @@ fn loaded_ir_status() -> SpatialStatus {
                 .collect(),
             note: None,
         }),
+        hrtf_loaded: false,
+        hrtf_error: None,
+        hrtf_info: None,
         latency_frames: 2_656,
         latency_ms: 55.33,
         sample_rate: 48_000,
@@ -192,6 +198,141 @@ fn ir_status_switches_between_unloaded_loading_error_and_loaded() {
 
     editor.ir_path_input = "/music/other.wav".into();
     assert!(ir_status(&editor, color).0.contains("尚未导入"));
+}
+
+#[test]
+fn spatial_page_builds_hrtf_none_off_loaded_custom_and_error_states() {
+    let mut app = App {
+        view: View::Eq,
+        eq_section: EqSection::Spatial,
+        ..App::default()
+    };
+    app.spatial_editor.loaded = true;
+
+    // No HRTF config yet: only the enable switch renders.
+    let _ = app.eq_page();
+
+    app.spatial_editor.draft.hrtf = Some(HrtfConfig {
+        enabled: false,
+        ..HrtfConfig::default()
+    });
+    let _ = app.eq_page();
+
+    let hrtf = HrtfConfig {
+        enabled: true,
+        profile: HrtfProfile::KemarNormal,
+        ..HrtfConfig::default()
+    };
+    app.spatial_editor.draft.hrtf = Some(hrtf);
+    app.spatial_editor.draft.crossfeed = v1vid_core::spatial::CrossfeedConfig::with_preset(
+        v1vid_core::spatial::CrossfeedPreset::Weak,
+    );
+    app.spatial_editor.status.hrtf_loaded = true;
+    app.spatial_editor.status.hrtf_info = Some(HrtfInfo {
+        source: "MIT KEMAR Normal Pinna".into(),
+        source_rate: 44_100,
+        stream_rate: 48_000,
+        filter_len: 558,
+        measurements: 710,
+        note: Some("Gardner & Martin (1995)".into()),
+    });
+    let _ = app.eq_page();
+
+    app.spatial_editor.advanced = true;
+    app.spatial_editor
+        .draft
+        .hrtf
+        .as_mut()
+        .unwrap()
+        .speaker_angle_deg = 45.0;
+    app.spatial_editor
+        .draft
+        .hrtf
+        .as_mut()
+        .unwrap()
+        .elevation_deg = -10.0;
+    app.spatial_editor.draft.hrtf.as_mut().unwrap().profile = HrtfProfile::Custom;
+    app.spatial_editor.draft.hrtf.as_mut().unwrap().sofa_path = "/music/custom.sofa".into();
+    app.spatial_editor.hrtf_path_input = "/music/custom.sofa".into();
+    let _ = app.eq_page();
+
+    app.spatial_editor.hrtf_loading = true;
+    let _ = app.eq_page();
+    app.spatial_editor.hrtf_loading = false;
+    app.spatial_editor.hrtf_error = Some("bad sofa".into());
+    let _ = app.eq_page();
+    app.spatial_editor.hrtf_error = None;
+    app.spatial_editor.status.hrtf_loaded = false;
+    app.spatial_editor.status.hrtf_info = None;
+    app.spatial_editor.status.hrtf_error = Some("parse failed".into());
+    let _ = app.eq_page();
+    let color = iced::Color::BLACK;
+    assert!(
+        hrtf_status(&app.spatial_editor, color)
+            .0
+            .contains("parse failed")
+    );
+    app.spatial_editor.status.hrtf_error = None;
+    assert!(hrtf_status(&app.spatial_editor, color).0.contains("未加载"));
+    app.spatial_editor.hrtf_loading = true;
+    assert!(hrtf_status(&app.spatial_editor, color).0.contains("加载中"));
+}
+
+#[test]
+fn hrtf_path_and_loaded_results_route_without_a_daemon_side_effect() {
+    let mut app = App {
+        view: View::Eq,
+        eq_section: EqSection::Spatial,
+        ..App::default()
+    };
+    app.spatial_editor.loaded = true;
+    app.spatial_editor.draft.hrtf = Some(HrtfConfig::default());
+    let _ = app.update(Message::Spatial(SpatialMessage::HrtfPathChanged(
+        "/tmp/custom.sofa".into(),
+    )));
+    assert_eq!(app.spatial_editor.hrtf_path_input, "/tmp/custom.sofa");
+    let _ = app.update(Message::Spatial(SpatialMessage::HrtfMix(0.5)));
+    assert!((app.spatial_editor.draft.hrtf.as_ref().unwrap().mix - 0.5).abs() < 1e-6);
+    assert!(app.spatial_editor.preview_pending);
+
+    let mut loaded = loaded_state(Vec::new());
+    loaded.config.preset.hrtf = Some(HrtfConfig {
+        enabled: true,
+        profile: HrtfProfile::Custom,
+        sofa_path: "/tmp/custom.sofa".into(),
+        mix: 0.4,
+        ..HrtfConfig::default()
+    });
+    loaded.status.hrtf_loaded = true;
+    loaded.status.hrtf_info = Some(HrtfInfo {
+        source: "Custom".into(),
+        source_rate: 48_000,
+        stream_rate: 48_000,
+        filter_len: 256,
+        measurements: 100,
+        note: None,
+    });
+    app.spatial_editor.hrtf_loading = true;
+    let _ = app.update(Message::Spatial(SpatialMessage::HrtfLoaded(Ok(loaded))));
+    assert!(!app.spatial_editor.hrtf_loading);
+    assert_eq!(app.spatial_editor.hrtf_path_input, "/tmp/custom.sofa");
+    assert_eq!(app.spatial_editor.draft.hrtf.as_ref().unwrap().mix, 0.4);
+    assert!(app.spatial_editor.status.hrtf_loaded);
+    assert!(
+        app.spatial_editor
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("HRTF"))
+    );
+
+    let before = app.spatial_editor.draft.clone();
+    app.spatial_editor.hrtf_loading = true;
+    let _ = app.update(Message::Spatial(SpatialMessage::HrtfLoaded(Err(
+        "bad sofa".into(),
+    ))));
+    assert_eq!(app.spatial_editor.draft, before);
+    assert!(!app.spatial_editor.hrtf_loading);
+    assert_eq!(app.spatial_editor.hrtf_error.as_deref(), Some("bad sofa"));
 }
 
 #[test]

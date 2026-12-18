@@ -14,7 +14,8 @@ use crate::model::{
 use crate::replaygain;
 use crate::sink::OutputPreference;
 use crate::spatial::{
-    IrInfo, PreparedIr, SpatialControl, SpatialPreset, SpatialStatus, load_ir_wav,
+    HrtfConfig, HrtfInfo, IrInfo, LoadedHrtf, PreparedIr, SpatialControl, SpatialPreset,
+    SpatialStatus, hrtf_key, hrtf_source_key, load_ir_wav, prepare_hrtf,
 };
 
 #[cfg(target_os = "linux")]
@@ -142,6 +143,31 @@ fn prepare_spatial_ir(
     };
     let prepared = PreparedIr::new_from_loaded(&source, stream_rate)?;
     spatial.install_ir(source, prepared);
+    Ok(())
+}
+
+fn prepare_spatial_hrtf(
+    spatial: &SpatialControl,
+    stream_rate: u32,
+) -> std::result::Result<(), String> {
+    let preset = spatial.snapshot();
+    let Some(hrtf) = preset.hrtf.as_ref() else {
+        return Ok(());
+    };
+    if !hrtf.enabled {
+        return Ok(());
+    }
+    let key = hrtf_key(hrtf);
+    if spatial.has_ready_hrtf(&key, stream_rate) {
+        return Ok(());
+    }
+    let source_key = hrtf_source_key(hrtf);
+    let source = match spatial.cached_hrtf_source(&source_key) {
+        Some(source) => source,
+        None => Arc::new(LoadedHrtf::load(hrtf)?),
+    };
+    let prepared = prepare_hrtf(&source, hrtf, stream_rate)?;
+    spatial.install_hrtf(source, prepared);
     Ok(())
 }
 
@@ -344,6 +370,7 @@ impl Player {
             .name("v1vid-spatial-ir".into())
             .spawn(move || {
                 let mut last_attempt: Option<(String, u32, std::time::Instant)> = None;
+                let mut last_hrtf_attempt: Option<(String, u32, std::time::Instant)> = None;
                 while !worker_shutdown.load(Ordering::Relaxed) {
                     let rate = worker_rate.load(Ordering::Relaxed).max(1);
                     let (_, preset) = worker_spatial.version_and_snapshot();
@@ -376,6 +403,38 @@ impl Player {
                         }
                     } else {
                         last_attempt = None;
+                    }
+
+                    let requested_hrtf = preset
+                        .hrtf
+                        .as_ref()
+                        .filter(|hrtf| hrtf.enabled)
+                        .map(hrtf_key);
+                    if let Some(key) = requested_hrtf {
+                        if worker_spatial.has_ready_hrtf(&key, rate) {
+                            last_hrtf_attempt = None;
+                        } else {
+                            let now = std::time::Instant::now();
+                            let retry =
+                                last_hrtf_attempt
+                                    .as_ref()
+                                    .is_none_or(|(old_key, old_rate, at)| {
+                                        old_key != &key
+                                            || *old_rate != rate
+                                            || now.duration_since(*at)
+                                                >= std::time::Duration::from_secs(2)
+                                    });
+                            if retry {
+                                last_hrtf_attempt = Some((key.clone(), rate, now));
+                                if let Ok(_guard) = worker_lock.lock()
+                                    && let Err(error) = prepare_spatial_hrtf(&worker_spatial, rate)
+                                {
+                                    worker_spatial.set_hrtf_error(&key, error);
+                                }
+                            }
+                        }
+                    } else {
+                        last_hrtf_attempt = None;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -854,10 +913,13 @@ impl Player {
             state.spatial_enabled = enabled;
         }
 
-        // Loading a missing/bad IR must never block playback: the status
-        // reports the error and the convolution module stays bypassed.
+        // Loading a missing/bad IR or HRTF must never block playback: the
+        // status reports the error and that module stays bypassed.
         if let Err(error) = self.refresh_spatial_ir() {
             tracing::warn!("spatial IR not ready: {error}");
+        }
+        if let Err(error) = self.refresh_spatial_hrtf() {
+            tracing::warn!("spatial HRTF not ready: {error}");
         }
 
         Ok(())
@@ -875,6 +937,27 @@ impl Player {
         let prepared = PreparedIr::new_from_loaded(&loaded, stream_rate)?;
         let info = prepared.info().clone();
         self.spatial.install_ir(loaded, prepared);
+        Ok(info)
+    }
+
+    /// Loads a static HRTF profile (or custom SOFA file), extracts the two
+    /// virtual-speaker filters at the current stream rate, and installs the
+    /// prepared kernel. Does not modify the spatial preset.
+    pub fn load_spatial_hrtf(&self, config: &HrtfConfig) -> std::result::Result<HrtfInfo, String> {
+        config.validate()?;
+        let _guard = self
+            .spatial_ir_lock
+            .lock()
+            .map_err(|_| "spatial IR loader lock is poisoned".to_string())?;
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
+        let source_key = hrtf_source_key(config);
+        let source = match self.spatial.cached_hrtf_source(&source_key) {
+            Some(source) => source,
+            None => Arc::new(LoadedHrtf::load(config)?),
+        };
+        let prepared = prepare_hrtf(&source, config, stream_rate)?;
+        let info = prepared.info.clone();
+        self.spatial.install_hrtf(source, prepared);
         Ok(info)
     }
 
@@ -902,6 +985,25 @@ impl Player {
                         .then_some(convolution.ir_path)
                 }) {
                     self.spatial.set_ir_error(&path, error.clone());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn refresh_spatial_hrtf(&self) -> std::result::Result<(), String> {
+        let Ok(_guard) = self.spatial_ir_lock.try_lock() else {
+            // The background worker is already preparing audio DSP data; it
+            // re-reads the preset on the next tick, so IPC never blocks.
+            return Ok(());
+        };
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
+        match prepare_spatial_hrtf(&self.spatial, stream_rate) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Some(hrtf) = self.spatial.snapshot().hrtf {
+                    let key = hrtf_key(&hrtf);
+                    self.spatial.set_hrtf_error(&key, error.clone());
                 }
                 Err(error)
             }

@@ -16,7 +16,7 @@ use crate::lyrics::LyricDoc;
 use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
 use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
-use crate::spatial::{CrossfeedPreset, SpatialPreset, SpatialState};
+use crate::spatial::{CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
 use crate::spectrum::SpectrumResponse;
 
 /// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
@@ -316,6 +316,15 @@ pub fn player_spatial_ir_load(path: &str, persist: bool) -> Result<SpatialState>
     get(
         "player.spatial.ir.load",
         json!({ "path": path, "persist": persist }),
+    )
+}
+
+/// Validates a SOFA HRTF config in the daemon, applies it to the active spatial
+/// preset and (unless `persist=false`) saves it.
+pub fn player_spatial_hrtf_load(hrtf: &HrtfConfig, persist: bool) -> Result<SpatialState> {
+    get(
+        "player.spatial.hrtf.load",
+        json!({ "hrtf": hrtf, "persist": persist }),
     )
 }
 

@@ -650,6 +650,30 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ---
 
+# Audio DSP assets
+
+## HRTF assets: MIT KEMAR
+
+`assets/hrtf/mit_kemar_normal_pinna.sofa` and `assets/hrtf/mit_kemar_large_pinna.sofa`
+are unmodified HRTF measurements from the MIT Media Lab KEMAR dataset
+(<http://sound.media.mit.edu/resources/KEMAR.html>). The bundled SOFA License
+attribute reads:
+
+```text
+This HRTF data is provided without any usage restrictions. It is requested that you cite Gardner and Martin (1995) when using this data for research or commercial applications.
+```
+
+Citation requested by the dataset: Gardner, W. G., and Martin, K. D. (1995).
+"HRTF measurements of a KEMAR," Journal of the Acoustical Society of America
+97, 3907-3908. DOI: 10.1121/1.412407.
+
+SADIE II SOFA files are not bundled with v1vid. The local SADIE II package's
+embedded SOFA License attribute states a non-commercial licence, which differs
+from the SONICOM metadata summary, so only user-supplied custom SOFA paths are
+supported at runtime; the user's file remains under its own terms.
+
+---
+
 # Other licenses that require a notice
 
 ## Unicode

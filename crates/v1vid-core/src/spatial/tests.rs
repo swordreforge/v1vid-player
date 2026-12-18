@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::convolution::{ConvolutionRuntime, LoadedIr};
 use super::*;
 
@@ -503,6 +505,275 @@ fn spatial_processor_applies_crossfeed_only_when_the_preset_is_on() {
     assert!(right_energy > 0.0);
 }
 
+#[test]
+fn hrtf_config_defaults_validate_and_round_trip() {
+    assert!(SpatialPreset::default().hrtf.is_none());
+    let hrtf = HrtfConfig::default();
+    assert!(hrtf.enabled);
+    assert_eq!(hrtf.profile, HrtfProfile::KemarNormal);
+    assert_eq!(hrtf.speaker_angle_deg, 30.0);
+    assert_eq!(hrtf.elevation_deg, 0.0);
+    assert_eq!(hrtf.mix, 1.0);
+    assert_eq!(hrtf.preamp_db, 0.0);
+    hrtf.validate().unwrap();
+    assert_eq!(HrtfProfile::parse("normal"), Some(HrtfProfile::KemarNormal));
+    assert_eq!(
+        HrtfProfile::parse("kemar_large"),
+        Some(HrtfProfile::KemarLarge)
+    );
+    assert_eq!(HrtfProfile::parse("sofa"), Some(HrtfProfile::Custom));
+    assert_eq!(HrtfProfile::parse("bogus"), None);
+    assert_eq!(HrtfProfile::KemarNormal.as_str(), "kemar_normal");
+    assert_eq!(HrtfProfile::KemarLarge.as_str(), "kemar_large");
+    assert_eq!(HrtfProfile::Custom.as_str(), "custom");
+
+    for bad in [
+        HrtfConfig {
+            speaker_angle_deg: 91.0,
+            ..HrtfConfig::default()
+        },
+        HrtfConfig {
+            elevation_deg: -41.0,
+            ..HrtfConfig::default()
+        },
+        HrtfConfig {
+            mix: 1.1,
+            ..HrtfConfig::default()
+        },
+        HrtfConfig {
+            preamp_db: 25.0,
+            ..HrtfConfig::default()
+        },
+        HrtfConfig {
+            sofa_path: "x".repeat(5000),
+            ..HrtfConfig::default()
+        },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+
+    let preset = SpatialPreset {
+        hrtf: Some(HrtfConfig {
+            profile: HrtfProfile::Custom,
+            sofa_path: "/tmp/custom.sofa".into(),
+            speaker_angle_deg: 20.0,
+            elevation_deg: 5.0,
+            mix: 0.8,
+            preamp_db: -2.0,
+            ..HrtfConfig::default()
+        }),
+        ..SpatialPreset::default()
+    };
+    preset.validate().unwrap();
+    let text = serde_json::to_string(&preset).unwrap();
+    let parsed: SpatialPreset = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, preset);
+    let old: SpatialPreset = serde_json::from_str(r#"{"width":1.0}"#).unwrap();
+    assert!(old.hrtf.is_none());
+}
+
+#[test]
+fn kemar_builtin_hrtf_loads_and_prepares_four_paths() {
+    let config = HrtfConfig::default();
+    let source = LoadedHrtf::load(&config).unwrap();
+    assert!(source.label.contains("KEMAR"));
+    assert_eq!(source.source_rate, 44_100);
+    assert_eq!(source.filter_len, 512);
+    assert_eq!(source.measurements, 710);
+    assert!(
+        source
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("Gardner"))
+    );
+
+    let prepared = prepare_hrtf(&source, &config, 48_000).unwrap();
+    assert_eq!(prepared.key, hrtf_key(&config));
+    assert_eq!(prepared.info.source, source.label);
+    assert_eq!(prepared.info.source_rate, 44_100);
+    assert_eq!(prepared.info.stream_rate, 48_000);
+    assert_eq!(prepared.info.measurements, 710);
+    assert!(prepared.info.filter_len > 512);
+    assert_eq!(prepared.stream_rate(), 48_000);
+
+    let large = HrtfConfig {
+        profile: HrtfProfile::KemarLarge,
+        ..HrtfConfig::default()
+    };
+    let large_source = LoadedHrtf::load(&large).unwrap();
+    assert!(large_source.label.contains("Large"));
+    let large_prepared = prepare_hrtf(&large_source, &large, 48_000).unwrap();
+    assert_ne!(large_prepared.key, prepared.key);
+
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/hrtf/mit_kemar_normal_pinna.sofa");
+    let custom = HrtfConfig {
+        profile: HrtfProfile::Custom,
+        sofa_path: asset.to_string_lossy().into_owned(),
+        ..HrtfConfig::default()
+    };
+    assert!(LoadedHrtf::load(&custom).is_ok());
+    let missing = HrtfConfig {
+        profile: HrtfProfile::Custom,
+        sofa_path: "/definitely/missing.sofa".into(),
+        ..HrtfConfig::default()
+    };
+    assert!(LoadedHrtf::load(&missing).is_err());
+    let wrong_ext = HrtfConfig {
+        profile: HrtfProfile::Custom,
+        sofa_path: "/tmp/not-a-sofa.wav".into(),
+        ..HrtfConfig::default()
+    };
+    assert!(LoadedHrtf::load(&wrong_ext).is_err());
+}
+
+fn synthetic_hrtf_preset(paths: [Vec<f32>; 4]) -> (SpatialPreset, PreparedIr) {
+    let mut preset = SpatialPreset {
+        hrtf: Some(HrtfConfig::default()),
+        ..SpatialPreset::default()
+    };
+    let key = hrtf_key(preset.hrtf.as_ref().unwrap());
+    let prepared = PreparedIr::from_paths_for_test(&key, 48_000, paths)
+        .unwrap()
+        .with_id(77);
+    // Keep the config and template key in sync for SpatialSpec matching.
+    preset.hrtf.as_mut().unwrap().enabled = true;
+    (preset, prepared)
+}
+
+fn synthetic_paths() -> [Vec<f32>; 4] {
+    let mut ll = vec![0.0; 16];
+    let mut lr = vec![0.0; 16];
+    let mut rl = vec![0.0; 16];
+    let mut rr = vec![0.0; 16];
+    ll[0] = 0.5;
+    lr[0] = 0.25;
+    rl[0] = 0.1;
+    rr[0] = 0.2;
+    [ll, lr, rl, rr]
+}
+
+#[test]
+fn hrtf_stage_delays_binaural_mix_and_bypasses_crossfeed() {
+    let (preset, prepared) = synthetic_hrtf_preset(synthetic_paths());
+    let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtimes(
+        &preset,
+        None,
+        None,
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        48_000.0,
+    );
+    assert_eq!(processor.latency_frames(), 256);
+
+    // Impulse on the left input: after the 256-frame block latency the left
+    // ear gets LL=0.5 and the right ear LR=0.25 at the same frame.
+    let mut outputs = Vec::new();
+    for frame in 0..300 {
+        let input = if frame == 0 { 1.0 } else { 0.0 };
+        outputs.push(processor.process(input, 0.0));
+    }
+    assert!((outputs[255].0).abs() < 1e-6);
+    assert!((outputs[256].0 - 0.5).abs() < 1e-4, "{:?}", outputs[256]);
+    assert!((outputs[256].1 - 0.25).abs() < 1e-4, "{:?}", outputs[256]);
+
+    // Right input reaches the ears through RL/RR.
+    let (preset, prepared) = synthetic_hrtf_preset(synthetic_paths());
+    let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtimes(
+        &preset,
+        None,
+        None,
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        48_000.0,
+    );
+    let mut outputs = Vec::new();
+    for frame in 0..300 {
+        let input = if frame == 0 { 1.0 } else { 0.0 };
+        outputs.push(processor.process(0.0, input));
+    }
+    assert!((outputs[256].0 - 0.1).abs() < 1e-4);
+    assert!((outputs[256].1 - 0.2).abs() < 1e-4);
+
+    // Crossfeed is bypassed while HRTF is active: a left impulse must not leak
+    // below the direct right-ear path.
+    let (mut preset, prepared) = synthetic_hrtf_preset(synthetic_paths());
+    preset.crossfeed = CrossfeedConfig::with_preset(CrossfeedPreset::Strong);
+    let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtimes(
+        &preset,
+        None,
+        None,
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        48_000.0,
+    );
+    let mut outputs = Vec::new();
+    for frame in 0..400 {
+        let input = if frame == 0 { 1.0 } else { 0.0 };
+        outputs.push(processor.process(input, 0.0));
+    }
+    let max_right = outputs
+        .iter()
+        .map(|pair| pair.1.abs())
+        .fold(0.0f32, f32::max);
+    assert!((max_right - 0.25).abs() < 1e-3, "max right {max_right}");
+}
+
+#[test]
+fn spatial_control_reports_hrtf_status_and_adds_latency() {
+    let config = HrtfConfig::default();
+    let source = Arc::new(LoadedHrtf::load(&config).unwrap());
+    let prepared = prepare_hrtf(&source, &config, 48_000).unwrap();
+    let preset = SpatialPreset {
+        hrtf: Some(config),
+        ..SpatialPreset::default()
+    };
+    let control = SpatialControl::new(preset.clone());
+    control.install_hrtf(source, prepared);
+    control.set(true, Some(preset.clone()));
+
+    let status = control.status(48_000, false);
+    assert!(status.hrtf_loaded);
+    assert!(status.hrtf_error.is_none());
+    let info = status.hrtf_info.unwrap();
+    assert!(info.source.contains("KEMAR"));
+    assert_eq!(info.stream_rate, 48_000);
+    assert_eq!(status.latency_frames, 256);
+    assert!(!control.status(96_000, false).hrtf_loaded);
+    assert_eq!(control.status(96_000, false).latency_frames, 0);
+    assert_eq!(control.status(48_000, true).latency_frames, 0);
+
+    // A second 256-frame stage (FIR) adds to the same latency report.
+    let mut left = vec![0.0; 8];
+    let mut right = vec![0.0; 8];
+    left[0] = 0.5;
+    right[0] = 0.5;
+    let loaded = LoadedIr {
+        path: "test.wav".into(),
+        source_rate: 48_000,
+        channels: 2,
+        frames: 8,
+        left,
+        right,
+    };
+    let ir = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();
+    control.install_ir(Arc::new(loaded), ir);
+    let mut both = preset;
+    both.convolution = Some(ConvolutionConfig {
+        enabled: true,
+        ir_path: "test.wav".into(),
+        ..ConvolutionConfig::default()
+    });
+    control.set(true, Some(both));
+    assert_eq!(control.status(48_000, false).latency_frames, 512);
+}
+
 fn write_wav(
     path: &std::path::Path,
     format_tag: u16,
@@ -921,6 +1192,9 @@ fn spatial_state_round_trips_flattened_config_and_status() {
             ir_path: Some("/tmp/missing.wav".into()),
             ir_error: Some("not found".into()),
             ir_info: None,
+            hrtf_loaded: false,
+            hrtf_error: None,
+            hrtf_info: None,
             latency_frames: 0,
             latency_ms: 0.0,
             sample_rate: 48_000,

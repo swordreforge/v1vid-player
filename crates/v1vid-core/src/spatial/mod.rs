@@ -33,6 +33,7 @@ const WEAK_CUTOFF_HZ: f32 = 700.0;
 const STRONG_CUTOFF_HZ: f32 = 900.0;
 const MATRIX_LIMIT: f32 = 2.0;
 const MAX_IR_PATH_BYTES: usize = 4096;
+const MAX_HRTF_PATH_BYTES: usize = 4096;
 
 /// How channels are grouped before the per-channel EQ stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -405,6 +406,111 @@ impl ConvolutionConfig {
     }
 }
 
+/// Which static HRTF source to use. `KemarNormal` / `KemarLarge` are the two
+/// bundled MIT KEMAR SOFA profiles (Gardner & Martin 1995); `Custom` loads a
+/// user-supplied `.sofa` file from `sofa_path`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HrtfProfile {
+    #[default]
+    KemarNormal,
+    KemarLarge,
+    Custom,
+}
+
+impl HrtfProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KemarNormal => "kemar_normal",
+            Self::KemarLarge => "kemar_large",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "kemar_normal" | "kemar-normal" | "normal" => Some(Self::KemarNormal),
+            "kemar_large" | "kemar-large" | "large" => Some(Self::KemarLarge),
+            "custom" | "sofa" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Static binaural HRTF configuration: two virtual speakers at +/- angle drive
+/// left/right ear HRTFs. Head tracking is out of scope; this is a fixed
+/// stereo-to-binaural stage and takes precedence over crossfeed while active.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HrtfConfig {
+    pub enabled: bool,
+    pub profile: HrtfProfile,
+    /// SOFA path used only when `profile == Custom`.
+    pub sofa_path: String,
+    /// Half-angle between the two virtual speakers in degrees (0..=90).
+    pub speaker_angle_deg: f32,
+    /// Elevation of both virtual speakers in degrees (-40..=40).
+    pub elevation_deg: f32,
+    /// Dry/wet mix, 0..=1; 1.0 is pure binaural HRTF.
+    pub mix: f32,
+    /// Linear gain applied to the wet HRTF path before the limiter.
+    pub preamp_db: f32,
+}
+
+impl Default for HrtfConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            profile: HrtfProfile::KemarNormal,
+            sofa_path: String::new(),
+            speaker_angle_deg: 30.0,
+            elevation_deg: 0.0,
+            mix: 1.0,
+            preamp_db: 0.0,
+        }
+    }
+}
+
+impl HrtfConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.sofa_path.len() > MAX_HRTF_PATH_BYTES {
+            return Err("HRTF SOFA path is too long".into());
+        }
+        if !self.speaker_angle_deg.is_finite() || !(0.0..=90.0).contains(&self.speaker_angle_deg) {
+            return Err(format!(
+                "HRTF speaker angle out of range: {}",
+                self.speaker_angle_deg
+            ));
+        }
+        if !self.elevation_deg.is_finite() || !(-40.0..=40.0).contains(&self.elevation_deg) {
+            return Err(format!(
+                "HRTF elevation out of range: {}",
+                self.elevation_deg
+            ));
+        }
+        if !self.mix.is_finite() || !(0.0..=1.0).contains(&self.mix) {
+            return Err(format!("HRTF mix out of range: {}", self.mix));
+        }
+        if !self.preamp_db.is_finite() || !(-24.0..=24.0).contains(&self.preamp_db) {
+            return Err(format!("HRTF preamp out of range: {}", self.preamp_db));
+        }
+        Ok(())
+    }
+}
+
+/// Read-only metadata for a prepared static HRTF.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct HrtfInfo {
+    pub source: String,
+    pub source_rate: u32,
+    pub stream_rate: u32,
+    /// Longest of the four prepared ear filters at `stream_rate`, in taps.
+    pub filter_len: usize,
+    pub measurements: u32,
+    pub note: Option<String>,
+}
+
 fn default_preset_name() -> String {
     "Default".into()
 }
@@ -432,6 +538,7 @@ pub struct SpatialPreset {
     pub bass_mono: BassMonoConfig,
     pub crossfeed: CrossfeedConfig,
     pub convolution: Option<ConvolutionConfig>,
+    pub hrtf: Option<HrtfConfig>,
 }
 
 impl Default for SpatialPreset {
@@ -450,6 +557,7 @@ impl Default for SpatialPreset {
             bass_mono: BassMonoConfig::default(),
             crossfeed: CrossfeedConfig::default(),
             convolution: None,
+            hrtf: None,
         }
     }
 }
@@ -470,6 +578,9 @@ impl SpatialPreset {
         self.crossfeed.validate()?;
         if let Some(convolution) = &self.convolution {
             convolution.validate()?;
+        }
+        if let Some(hrtf) = &self.hrtf {
+            hrtf.validate()?;
         }
         for (label, bands) in [
             ("left_eq", &self.left_eq),
@@ -566,6 +677,10 @@ pub struct SpatialStatus {
     pub ir_path: Option<String>,
     pub ir_error: Option<String>,
     pub ir_info: Option<IrInfo>,
+    pub hrtf_loaded: bool,
+    pub hrtf_error: Option<String>,
+    pub hrtf_info: Option<HrtfInfo>,
+    /// Total spatial latency, FIR convolution plus HRTF when active.
     pub latency_frames: u32,
     pub latency_ms: f32,
     pub sample_rate: u32,
@@ -588,7 +703,12 @@ struct SpatialInner {
     source: Option<Arc<convolution::LoadedIr>>,
     ir_error: Option<String>,
     ir_error_path: Option<String>,
-    retired: [Option<Box<convolution::ConvolutionRuntime>>; 4],
+    hrtf_template: Option<Arc<hrtf::PreparedHrtf>>,
+    hrtf_pending: Option<Box<convolution::ConvolutionRuntime>>,
+    hrtf_source: Option<Arc<hrtf::LoadedHrtf>>,
+    hrtf_error: Option<String>,
+    hrtf_error_key: Option<String>,
+    retired: [Option<Box<convolution::ConvolutionRuntime>>; 8],
     next_ir_id: u64,
 }
 
@@ -612,6 +732,11 @@ impl SpatialControl {
                 source: None,
                 ir_error: None,
                 ir_error_path: None,
+                hrtf_template: None,
+                hrtf_pending: None,
+                hrtf_source: None,
+                hrtf_error: None,
+                hrtf_error_key: None,
                 retired: std::array::from_fn(|_| None),
                 next_ir_id: 1,
             }),
@@ -719,23 +844,80 @@ impl SpatialControl {
         }
     }
 
+    pub(crate) fn has_ready_hrtf(&self, key: &str, stream_rate: u32) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner.hrtf_template.as_ref().is_some_and(|template| {
+                template.key == key && template.stream_rate() == stream_rate
+            })
+        })
+    }
+
+    pub(crate) fn cached_hrtf_source(&self, source_key: &str) -> Option<Arc<hrtf::LoadedHrtf>> {
+        self.inner.lock().ok().and_then(|inner| {
+            inner
+                .hrtf_source
+                .as_ref()
+                .filter(|source| source.source_key == source_key)
+                .cloned()
+        })
+    }
+
+    pub(crate) fn install_hrtf(&self, source: Arc<hrtf::LoadedHrtf>, prepared: hrtf::PreparedHrtf) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let id = inner.next_ir_id;
+            inner.next_ir_id = inner.next_ir_id.wrapping_add(1).max(1);
+            let prepared = prepared.with_id(id);
+            let stream_rate = prepared.stream_rate();
+            let runtime = Box::new(convolution::ConvolutionRuntime::new(
+                (*prepared.template).clone(),
+                stream_rate,
+            ));
+            for slot in &mut inner.retired {
+                *slot = None;
+            }
+            inner.hrtf_template = Some(Arc::new(prepared));
+            inner.hrtf_pending = Some(runtime);
+            inner.hrtf_source = Some(source);
+            inner.hrtf_error = None;
+            inner.hrtf_error_key = None;
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn set_hrtf_error(&self, key: &str, error: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.hrtf_error = Some(error);
+            inner.hrtf_error_key = Some(key.to_string());
+        }
+    }
+
     /// Clones a fresh runtime for a newly created output processor. Called
     /// from `Processor::new`, never from the audio callback.
-    pub(crate) fn initial_runtime(
-        &self,
-        stream_rate: f32,
-    ) -> Option<(
-        SpatialPreset,
-        Arc<convolution::PreparedIr>,
-        Box<convolution::ConvolutionRuntime>,
-    )> {
+    pub(crate) fn initial_runtime(&self, stream_rate: f32) -> Option<InitialSpatial> {
         let inner = self.inner.lock().ok()?;
-        let template = inner.template.clone()?;
-        let runtime = Box::new(convolution::ConvolutionRuntime::new(
-            (*template).clone(),
-            stream_rate.max(1.0) as u32,
-        ));
-        Some((inner.preset.clone(), template, runtime))
+        let rate = stream_rate.max(1.0) as u32;
+        let convolution = inner.template.as_ref().map(|template| InitialRuntime {
+            prepared: template.clone(),
+            runtime: Box::new(convolution::ConvolutionRuntime::new(
+                (**template).clone(),
+                rate,
+            )),
+        });
+        let hrtf = inner.hrtf_template.as_ref().map(|template| InitialRuntime {
+            prepared: template.template.clone(),
+            runtime: Box::new(convolution::ConvolutionRuntime::new(
+                (*template.template).clone(),
+                rate,
+            )),
+        });
+        if convolution.is_none() && hrtf.is_none() {
+            return None;
+        }
+        Some(InitialSpatial {
+            preset: inner.preset.clone(),
+            convolution,
+            hrtf,
+        })
     }
 
     fn store_retired(
@@ -749,6 +931,20 @@ impl SpatialControl {
             }
         }
         Err(retired)
+    }
+
+    fn absorb_retired(
+        inner: &mut SpatialInner,
+        retired: &mut [Option<Box<convolution::ConvolutionRuntime>>; 2],
+    ) {
+        for slot in retired.iter_mut() {
+            let Some(garbage) = slot.take() else {
+                continue;
+            };
+            if let Err(garbage) = Self::store_retired(inner, garbage) {
+                *slot = Some(garbage);
+            }
+        }
     }
 
     /// Applies a new preset, or rebuilds the same preset when the stream rate
@@ -766,30 +962,41 @@ impl SpatialControl {
         let mut retired = processor.take_retired();
         if version == *seen_version && !rate_changed {
             if let Ok(mut inner) = self.inner.try_lock() {
-                if let Some(garbage) = retired.take()
-                    && let Err(garbage) = Self::store_retired(&mut inner, garbage)
-                {
-                    processor.return_retired(Some(garbage));
-                }
-            } else {
-                processor.return_retired(retired);
+                Self::absorb_retired(&mut inner, &mut retired);
             }
+            processor.return_retired(retired);
             return;
         }
 
         if let Ok(mut inner) = self.inner.try_lock() {
-            if let Some(garbage) = retired.take()
-                && let Err(garbage) = Self::store_retired(&mut inner, garbage)
-            {
-                processor.return_retired(Some(garbage));
-            }
+            Self::absorb_retired(&mut inner, &mut retired);
+            processor.return_retired(retired);
             let pending = inner.pending.take();
+            let hrtf_pending = inner.hrtf_pending.take();
             let template = inner.template.as_deref();
+            let hrtf_template = inner
+                .hrtf_template
+                .as_ref()
+                .map(|prepared| prepared.template.as_ref());
             let preset = &inner.preset;
             if rate_changed {
-                processor.set_preset_with_runtime(preset, template, pending, sample_rate);
+                processor.set_preset_with_runtimes(
+                    preset,
+                    template,
+                    pending,
+                    hrtf_template,
+                    hrtf_pending,
+                    sample_rate,
+                );
             } else {
-                processor.queue_preset_with_runtime(preset, template, pending, sample_rate);
+                processor.queue_preset_with_runtimes(
+                    preset,
+                    template,
+                    pending,
+                    hrtf_template,
+                    hrtf_pending,
+                    sample_rate,
+                );
             }
             *seen_version = version;
             *seen_rate = sample_rate;
@@ -816,6 +1023,20 @@ impl SpatialControl {
             .ir_error
             .clone()
             .filter(|_| inner.ir_error_path.as_deref() == path.as_deref());
+        let hrtf = inner.preset.hrtf.as_ref();
+        let hrtf_key = hrtf.map(hrtf::hrtf_key);
+        let hrtf_info = inner
+            .hrtf_template
+            .as_ref()
+            .filter(|template| {
+                hrtf_key.as_deref() == Some(template.key.as_str()) && template.stream_rate() == rate
+            })
+            .map(|template| template.info.clone());
+        let hrtf_loaded = hrtf_info.is_some();
+        let hrtf_error = inner.hrtf_error.clone().filter(|_| {
+            hrtf.is_some_and(|config| config.enabled)
+                && inner.hrtf_error_key.as_deref() == hrtf_key.as_deref()
+        });
         let latency_frames = if _bypassed {
             0
         } else {
@@ -827,6 +1048,9 @@ impl SpatialControl {
             ir_path: path,
             ir_error,
             ir_info,
+            hrtf_loaded,
+            hrtf_error,
+            hrtf_info,
             latency_frames,
             latency_ms,
             sample_rate: rate,
@@ -852,21 +1076,41 @@ impl SpatialControl {
         if !self.enabled.load(Ordering::Relaxed) {
             return 0;
         }
-        let Some(conv) = inner.preset.convolution.as_ref() else {
-            return 0;
-        };
-        if !conv.enabled || conv.ir_path.is_empty() {
-            return 0;
+        let mut total = 0u32;
+        if let Some(conv) = inner.preset.convolution.as_ref()
+            && conv.enabled
+            && !conv.ir_path.is_empty()
+            && let Some(template) = inner.template.as_ref()
+            && template.path() == conv.ir_path
+            && template.stream_rate() == stream_rate
+        {
+            let pre_delay =
+                (conv.pre_delay_ms.max(0.0) * stream_rate as f32 / 1_000.0).round() as u32;
+            total = total.saturating_add(template.meta.block_frames.saturating_add(pre_delay));
         }
-        let Some(template) = inner.template.as_ref() else {
-            return 0;
-        };
-        if template.path() != conv.ir_path || template.stream_rate() != stream_rate {
-            return 0;
+        if let Some(hrtf) = inner.preset.hrtf.as_ref()
+            && hrtf.enabled
+            && let Some(template) = inner.hrtf_template.as_ref()
+            && template.key == hrtf::hrtf_key(hrtf)
+            && template.stream_rate() == stream_rate
+        {
+            total = total.saturating_add(template.template.meta.block_frames);
         }
-        let pre_delay = (conv.pre_delay_ms.max(0.0) * stream_rate as f32 / 1_000.0).round() as u32;
-        template.meta.block_frames.saturating_add(pre_delay)
+        total
     }
+}
+
+/// One prepared runtime/template pair cloned for a new output processor.
+pub(crate) struct InitialRuntime {
+    pub prepared: Arc<convolution::PreparedIr>,
+    pub runtime: Box<convolution::ConvolutionRuntime>,
+}
+
+/// Templates and fresh runtimes for a new output processor.
+pub(crate) struct InitialSpatial {
+    pub preset: SpatialPreset,
+    pub convolution: Option<InitialRuntime>,
+    pub hrtf: Option<InitialRuntime>,
 }
 
 /// Validates an IR file and returns its metadata without building the FFT
@@ -894,13 +1138,29 @@ pub fn inspect_ir(path: &std::path::Path) -> Result<IrInfo, String> {
     })
 }
 
+/// Validates a SOFA HRTF file and builds its four virtual-speaker paths at the
+/// default 48 kHz rate, returning metadata without touching playback. Used by
+/// tooling and the fuzz target.
+pub fn inspect_hrtf(path: &std::path::Path) -> Result<HrtfInfo, String> {
+    let config = HrtfConfig {
+        profile: HrtfProfile::Custom,
+        sofa_path: path.to_string_lossy().into_owned(),
+        ..HrtfConfig::default()
+    };
+    let source = std::sync::Arc::new(hrtf::LoadedHrtf::load(&config)?);
+    let prepared = hrtf::prepare_hrtf(&source, &config, 48_000)?;
+    Ok(prepared.info)
+}
+
 mod convolution;
 mod crossfeed;
 mod dsp;
+mod hrtf;
 
 #[cfg(test)]
 pub(crate) use convolution::LoadedIr;
 pub(crate) use convolution::{PreparedIr, load_ir_wav};
+pub(crate) use hrtf::{LoadedHrtf, hrtf_key, hrtf_source_key, prepare_hrtf};
 #[cfg(test)]
 pub(crate) fn convolution_block_frames() -> u32 {
     convolution::BLOCK_FRAMES as u32

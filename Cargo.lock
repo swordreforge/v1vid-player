@@ -4656,6 +4656,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sofar"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de9fdf9d4978562bffdb03b7b2e34071bf4e1cf4ae98199bcb47a33f7c1751cd"
+dependencies = [
+ "arrayvec",
+ "bitflags 2.13.2",
+ "log",
+ "miniz_oxide 0.9.1",
+ "thiserror 2.0.21",
+ "winnow",
+]
+
+[[package]]
 name = "softbuffer"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5572,6 +5586,7 @@ dependencies = [
  "rusty-opus",
  "serde",
  "serde_json",
+ "sofar",
  "symphonia",
  "thiserror 2.0.21",
  "tracing",

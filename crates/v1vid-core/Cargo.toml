@@ -33,6 +33,10 @@ ureq = { version = "3.5", features = ["json"] }
 walkdir = "2.5.0"
 fft-convolver = "0.4"
 realfft = "3.5"
+# Pure-Rust SOFA/HDF5 reader for static HRTF profiles. The default `dsp` and
+# `resample` features are disabled: we feed the extracted filters into our own
+# partitioned convolver and windowed-sinc resampler.
+sofar = { version = "0.4.1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

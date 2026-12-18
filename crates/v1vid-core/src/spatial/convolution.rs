@@ -165,7 +165,7 @@ impl PreparedIr {
         Self::from_paths(path.into(), info, peak, paths[0].len(), refs)
     }
 
-    fn from_paths(
+    pub(crate) fn from_paths(
         _path: String,
         info: IrInfo,
         peak: f32,

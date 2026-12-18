@@ -16,6 +16,8 @@ pub(crate) const SPATIAL_IR_PATH_INPUT: &str = "spatial-ir-path";
 /// Id of the named spatial preset text field; like the IR path it keeps arrow
 /// keys from nudging the curve while typing.
 pub(crate) const SPATIAL_PRESET_NAME_INPUT: &str = "spatial-preset-name";
+/// Id of the custom SOFA HRTF path field.
+pub(crate) const SPATIAL_HRTF_PATH_INPUT: &str = "spatial-hrtf-path";
 
 /// Channel currently selected for viewing/editing the per-channel EQ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +114,10 @@ pub(crate) struct SpatialEditor {
     pub(crate) ir_loading: bool,
     /// UI-local error (a failed import keeps the old loaded IR intact).
     pub(crate) ir_error: Option<String>,
+    pub(crate) hrtf_path_input: String,
+    pub(crate) hrtf_loading: bool,
+    /// UI-local error (a failed HRTF load keeps the old profile intact).
+    pub(crate) hrtf_error: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) ui_error: Option<String>,
     pub(crate) dirty: bool,
@@ -148,6 +154,9 @@ impl Default for SpatialEditor {
             ir_path_input: String::new(),
             ir_loading: false,
             ir_error: None,
+            hrtf_path_input: String::new(),
+            hrtf_loading: false,
+            hrtf_error: None,
             notice: None,
             ui_error: None,
             dirty: false,
@@ -210,6 +219,12 @@ impl SpatialEditor {
                 .as_ref()
                 .map(|convolution| convolution.ir_path.clone())
                 .unwrap_or_default();
+            self.hrtf_path_input = config
+                .preset
+                .hrtf
+                .as_ref()
+                .map(|hrtf| hrtf.sofa_path.clone())
+                .unwrap_or_default();
             self.channel = SpatialChannel::for_mode(self.draft.channel_mode, self.channel)
                 .unwrap_or(SpatialChannel::Left);
             self.clamp_selection();
@@ -225,6 +240,8 @@ impl SpatialEditor {
         self.status = status;
         self.ir_loading = false;
         self.ir_error = None;
+        self.hrtf_loading = false;
+        self.hrtf_error = None;
         self.preset_busy = false;
         self.config = Some(config);
         self.refresh_saved_names();
@@ -493,6 +510,9 @@ mod tests {
                     response: ir_response,
                     note: None,
                 }),
+                hrtf_loaded: false,
+                hrtf_error: None,
+                hrtf_info: None,
                 latency_frames: 256,
                 latency_ms: 5.33,
                 sample_rate: 48_000,
@@ -681,6 +701,23 @@ mod tests {
         assert_eq!(editor.draft.width, 0.5);
         assert!(!editor.preset_is_saved());
         assert_eq!(editor.config.as_ref().unwrap().saved, vec![wide]);
+    }
+
+    #[test]
+    fn applying_state_populates_and_clears_hrtf_input_state() {
+        let mut editor = SpatialEditor::default();
+        let mut loaded = state(Vec::new());
+        loaded.config.preset.hrtf = Some(v1vid_core::spatial::HrtfConfig {
+            profile: v1vid_core::spatial::HrtfProfile::Custom,
+            sofa_path: "/tmp/head.sofa".into(),
+            ..Default::default()
+        });
+        editor.hrtf_loading = true;
+        editor.hrtf_error = Some("old error".into());
+        editor.apply_config(loaded.config, loaded.status, false);
+        assert_eq!(editor.hrtf_path_input, "/tmp/head.sofa");
+        assert!(!editor.hrtf_loading);
+        assert!(editor.hrtf_error.is_none());
     }
 
     #[test]
