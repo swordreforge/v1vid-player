@@ -15,7 +15,7 @@ use crate::replaygain;
 use crate::sink::OutputPreference;
 use crate::spatial::{
     HrtfConfig, HrtfInfo, IrInfo, LoadedHrtf, PreparedIr, SpatialControl, SpatialPreset,
-    SpatialStatus, hrtf_key, hrtf_source_key, load_ir_wav, prepare_hrtf,
+    SpatialStatus, hrtf_key, hrtf_source_key, load_ir, prepare_hrtf,
 };
 
 #[cfg(target_os = "linux")]
@@ -139,7 +139,7 @@ fn prepare_spatial_ir(
     }
     let source = match spatial.cached_source(&convolution.ir_path) {
         Some(source) => source,
-        None => Arc::new(load_ir_wav(std::path::Path::new(&convolution.ir_path))?),
+        None => Arc::new(load_ir(std::path::Path::new(&convolution.ir_path))?),
     };
     let prepared = PreparedIr::new_from_loaded(&source, stream_rate)?;
     spatial.install_ir(source, prepared);
@@ -933,7 +933,7 @@ impl Player {
             .lock()
             .map_err(|_| "spatial IR loader lock is poisoned".to_string())?;
         let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
-        let loaded = Arc::new(load_ir_wav(std::path::Path::new(path))?);
+        let loaded = Arc::new(load_ir(std::path::Path::new(path))?);
         let prepared = PreparedIr::new_from_loaded(&loaded, stream_rate)?;
         let info = prepared.info().clone();
         self.spatial.install_ir(loaded, prepared);

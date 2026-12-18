@@ -441,6 +441,8 @@ mod tests {
             channels: 1,
             frames: 1,
             left: vec![1.0],
+            left_to_right: Vec::new(),
+            right_to_left: Vec::new(),
             right: vec![1.0],
         };
         let prepared = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();
@@ -483,6 +485,8 @@ mod tests {
             channels: 1,
             frames: 1,
             left: vec![1.0],
+            left_to_right: Vec::new(),
+            right_to_left: Vec::new(),
             right: vec![1.0],
         };
         let prepared = PreparedIr::new_from_loaded(&first, 48_000).unwrap();
@@ -516,6 +520,8 @@ mod tests {
             channels: 1,
             frames: 1,
             left: vec![0.5],
+            left_to_right: Vec::new(),
+            right_to_left: Vec::new(),
             right: vec![0.5],
         };
         let prepared = PreparedIr::new_from_loaded(&second, 48_000).unwrap();

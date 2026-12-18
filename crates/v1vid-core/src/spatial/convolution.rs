@@ -1,5 +1,6 @@
-//! FIR room-correction impulse responses: WAV decoding, offline resampling,
-//! frequency response preview and real-time two-stage FFT convolution.
+//! FIR room-correction impulse responses: WAV/AIFF decoding, offline
+//! resampling, frequency response preview and real-time two-stage FFT
+//! convolution.
 //!
 //! The audio callback only moves a pre-built [`ConvolutionRuntime`] into the
 //! processor and then calls `process`; file IO, resampling, FFT planning and
@@ -37,7 +38,11 @@ const MIN_IR_RATE: u32 = 8_000;
 const MAX_IR_RATE: u32 = 384_000;
 const MAX_IR_FRAMES: usize = 4_000_000;
 const MAX_IR_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_IR_CHANNELS: usize = 2;
+/// Source files above this are rejected before decoding. The loader only keeps
+/// the first two channels (or all four for a 4-channel true-stereo IR), so
+/// accepting more channels would only let a hostile header multiply decode
+/// work and scratch memory.
+const MAX_IR_CHANNELS: usize = 16;
 const PREVIEW_POINTS: usize = 64;
 const PREVIEW_MIN_HZ: f32 = 20.0;
 const PREVIEW_MAX_HZ: f32 = 20_000.0;
@@ -51,13 +56,27 @@ pub(crate) struct LoadedIr {
     pub source_rate: u32,
     pub channels: u8,
     pub frames: usize,
+    /// Direct path L -> L. For mono this is the duplicated mono channel; for
+    /// a 4-channel true-stereo file this is channel 1 (LL).
     pub left: Vec<f32>,
+    /// True-stereo cross path L -> R, from channel 2 of a 4-channel file.
+    pub left_to_right: Vec<f32>,
+    /// True-stereo cross path R -> L, from channel 3 of a 4-channel file.
+    pub right_to_left: Vec<f32>,
+    /// Direct path R -> R. For a 4-channel file this is channel 4 (RR).
     pub right: Vec<f32>,
 }
 
 impl LoadedIr {
     pub(crate) fn preview_note(&self) -> Option<String> {
-        (self.channels == 1).then(|| "mono IR duplicated to stereo".to_string())
+        match self.channels {
+            1 => Some("mono IR duplicated to L/R direct paths".into()),
+            2 => None,
+            4 => Some("4-channel IR mapped in file order to true-stereo LL/LR/RL/RR paths".into()),
+            channels => Some(format!(
+                "{channels}-channel IR: only the first two channels are used as L/R direct paths"
+            )),
+        }
     }
 }
 
@@ -102,21 +121,34 @@ impl PreparedIr {
 
     pub(crate) fn new_from_loaded(loaded: &LoadedIr, stream_rate: u32) -> Result<Self, String> {
         let source_left = resample_channel(&loaded.left, loaded.source_rate, stream_rate);
+        let source_lr = resample_channel(&loaded.left_to_right, loaded.source_rate, stream_rate);
+        let source_rl = resample_channel(&loaded.right_to_left, loaded.source_rate, stream_rate);
         let source_right = resample_channel(&loaded.right, loaded.source_rate, stream_rate);
         if source_left.is_empty() {
             return Err("impulse response is empty after resampling".into());
         }
         let mut left = source_left;
+        let mut left_to_right = source_lr;
+        let mut right_to_left = source_rl;
         let mut right = source_right;
-        let peak = peak_amplitude(&left, &right);
+        let peak = peak_amplitude(&[
+            left.as_slice(),
+            left_to_right.as_slice(),
+            right_to_left.as_slice(),
+            right.as_slice(),
+        ]);
         if !peak.is_finite() || peak <= 1e-12 {
             return Err("impulse response is silent or contains non-finite samples".into());
         }
 
-        // A 2-channel file feeds the direct paths. Cross paths stay empty in
-        // this stage; the four-path kernel is ready for a later multichannel
-        // IR phase and is exercised by the convolution tests.
-        let paths = [left.as_slice(), &[], &[], right.as_slice()];
+        // Mono/2-channel files feed the direct paths (LL/RR); a 4-channel
+        // file fills all four true-stereo paths in file order LL, LR, RL, RR.
+        let paths = [
+            left.as_slice(),
+            left_to_right.as_slice(),
+            right_to_left.as_slice(),
+            right.as_slice(),
+        ];
         let info = IrInfo {
             path: loaded.path.clone(),
             sample_rate: loaded.source_rate,
@@ -125,11 +157,13 @@ impl PreparedIr {
             frames: loaded.frames,
             duration_ms: frames_to_ms(loaded.frames, loaded.source_rate),
             normalized_peak_gain_db: 20.0 * (1.0 / peak).log10(),
-            response: frequency_response(&left, &right, stream_rate),
+            response: frequency_response(&paths, stream_rate),
             note: loaded.preview_note(),
         };
         let prepared = Self::from_paths(loaded.path.clone(), info, peak, left.len(), paths)?;
         left.clear();
+        left_to_right.clear();
+        right_to_left.clear();
         right.clear();
         Ok(prepared)
     }
@@ -153,7 +187,7 @@ impl PreparedIr {
             frames: paths[0].len(),
             duration_ms: frames_to_ms(paths[0].len(), stream_rate),
             normalized_peak_gain_db: 20.0 * (1.0 / peak).log10(),
-            response: frequency_response(&paths[0], &paths[3], stream_rate),
+            response: frequency_response(&[&paths[0], &paths[3]], stream_rate),
             note: None,
         };
         let refs = [
@@ -413,9 +447,10 @@ pub(crate) fn frames_to_ms(frames: usize, rate: u32) -> f32 {
     frames as f32 * 1_000.0 / rate as f32
 }
 
-fn peak_amplitude(left: &[f32], right: &[f32]) -> f32 {
-    left.iter()
-        .chain(right.iter())
+fn peak_amplitude(paths: &[&[f32]]) -> f32 {
+    paths
+        .iter()
+        .flat_map(|path| path.iter())
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
 }
 
@@ -435,25 +470,49 @@ fn supported_codec(codec_id: symphonia::core::codecs::audio::AudioCodecId) -> bo
     )
 }
 
-/// Loads a WAV impulse response (PCM 16/24/32-bit or 32/64-bit float).
-/// Multichannel and AIFF files are rejected with a readable reason.
-pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IrFormat {
+    Wav,
+    Aiff,
+}
+
+impl IrFormat {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Wav => "WAV",
+            Self::Aiff => "AIFF",
+        }
+    }
+
+    fn hint_extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Aiff => "aiff",
+        }
+    }
+}
+
+fn ir_format(path: &Path) -> Result<IrFormat, String> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
-        Some("wav") | Some("wave") => {}
-        Some("aif" | "aiff" | "aifc") => {
-            return Err("AIFF impulse responses are not supported yet; use WAV".into());
-        }
-        Some(other) => {
-            return Err(format!(
-                "unsupported impulse response format .{other}; only WAV is supported"
-            ));
-        }
-        None => return Err("impulse response has no file extension; only WAV is supported".into()),
+        Some("wav") | Some("wave") => Ok(IrFormat::Wav),
+        Some("aif") | Some("aiff") | Some("aifc") => Ok(IrFormat::Aiff),
+        Some(other) => Err(format!(
+            "unsupported impulse response format .{other}; expected WAV or AIFF"
+        )),
+        None => Err("impulse response has no file extension; expected .wav or .aiff".into()),
     }
+}
+
+/// Loads a WAV or AIFF/AIFF-C impulse response (PCM 16/24/32-bit or 32/64-bit
+/// float). Mono is duplicated to L/R; 4-channel files fill LL/LR/RL/RR in file
+/// order; any other multichannel count uses the first two channels and adds a
+/// preview note.
+pub(crate) fn load_ir(path: &Path) -> Result<LoadedIr, String> {
+    let format_kind = ir_format(path)?;
 
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("cannot open IR {}: {error}", path.display()))?;
@@ -471,7 +530,8 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
         .map_err(|error| format!("cannot open IR {}: {error}", path.display()))?;
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("wav");
+    hint.with_extension(format_kind.hint_extension());
+    let format_label = format_kind.label();
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -479,22 +539,22 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|error| format!("cannot parse WAV IR: {error}"))?;
+        .map_err(|error| format!("cannot parse {format_label} IR: {error}"))?;
 
     let track = format
         .default_track(TrackType::Audio)
-        .ok_or_else(|| "WAV IR has no audio track".to_string())?;
+        .ok_or_else(|| format!("{format_label} IR has no audio track"))?;
     let audio_params = track
         .codec_params
         .as_ref()
         .and_then(|params| params.audio())
-        .ok_or_else(|| "WAV IR has no audio codec parameters".to_string())?;
+        .ok_or_else(|| format!("{format_label} IR has no audio codec parameters"))?;
     let track_id = track.id;
 
     if !supported_codec(audio_params.codec) {
-        return Err(
-            "unsupported WAV IR codec; expected PCM 16/24/32-bit or 32/64-bit float".into(),
-        );
+        return Err(format!(
+            "unsupported {format_label} IR codec; expected PCM 16/24/32-bit or 32/64-bit float"
+        ));
     }
     let channels = audio_params
         .channels
@@ -503,12 +563,12 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
         .unwrap_or(0);
     if channels == 0 || channels > MAX_IR_CHANNELS {
         return Err(format!(
-            "multichannel IR is not supported yet (only mono/stereo); got {channels} channels"
+            "unsupported {format_label} IR channel count {channels}; expected 1..={MAX_IR_CHANNELS} channels"
         ));
     }
     let source_rate = audio_params
         .sample_rate
-        .ok_or_else(|| "WAV IR has no sample rate".to_string())?;
+        .ok_or_else(|| format!("{format_label} IR has no sample rate"))?;
     if !(MIN_IR_RATE..=MAX_IR_RATE).contains(&source_rate) {
         return Err(format!(
             "IR sample rate {source_rate} Hz is outside {MIN_IR_RATE}..={MAX_IR_RATE} Hz"
@@ -522,18 +582,20 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
         };
         if !valid {
             return Err(format!(
-                "unsupported WAV IR sample width {bits}-bit; expected PCM 16/24/32-bit or float 32/64-bit"
+                "unsupported {format_label} IR sample width {bits}-bit; expected PCM 16/24/32-bit or float 32/64-bit"
             ));
         }
     }
 
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
-        .map_err(|error| format!("cannot create WAV IR decoder: {error}"))?;
+        .map_err(|error| format!("cannot create {format_label} IR decoder: {error}"))?;
 
     let max_frames =
         ((source_rate as u64 * MAX_IR_DURATION_MS / 1_000) as usize).min(MAX_IR_FRAMES);
     let mut left = Vec::new();
+    let mut left_to_right = Vec::new();
+    let mut right_to_left = Vec::new();
     let mut right = Vec::new();
     let mut total_frames = 0usize;
     let mut scratch: Vec<f32> = Vec::new();
@@ -545,7 +607,7 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
             Err(SymphoniaError::IoError(io)) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
             }
-            Err(error) => return Err(format!("cannot read WAV IR packet: {error}")),
+            Err(error) => return Err(format!("cannot read {format_label} IR packet: {error}")),
         };
         if packet.track_id != track_id {
             continue;
@@ -557,11 +619,11 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
                 decoder.reset();
                 continue;
             }
-            Err(error) => return Err(format!("cannot decode WAV IR: {error}")),
+            Err(error) => return Err(format!("cannot decode {format_label} IR: {error}")),
         };
         let spec = audio.spec();
         if spec.rate() != source_rate || spec.channels().count() != channels {
-            return Err("WAV IR format changed mid-stream".into());
+            return Err(format!("{format_label} IR format changed mid-stream"));
         }
         let sample_count = audio.samples_interleaved();
         if sample_count == 0 {
@@ -581,20 +643,35 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
         if scratch.iter().any(|sample| !sample.is_finite()) {
             return Err("IR contains non-finite samples".into());
         }
+        left.reserve(frames);
+        right.reserve(frames);
         match channels {
             1 => {
                 left.extend_from_slice(&scratch);
                 right.extend_from_slice(&scratch);
             }
             2 => {
-                left.reserve(frames);
-                right.reserve(frames);
                 for frame in scratch.as_chunks::<2>().0 {
                     left.push(frame[0]);
                     right.push(frame[1]);
                 }
             }
-            _ => unreachable!(),
+            4 => {
+                left_to_right.reserve(frames);
+                right_to_left.reserve(frames);
+                for frame in scratch.as_chunks::<4>().0 {
+                    left.push(frame[0]);
+                    left_to_right.push(frame[1]);
+                    right_to_left.push(frame[2]);
+                    right.push(frame[3]);
+                }
+            }
+            _ => {
+                for frame in scratch.chunks_exact(channels) {
+                    left.push(frame[0]);
+                    right.push(frame[1]);
+                }
+            }
         }
         total_frames += frames;
     }
@@ -609,32 +686,41 @@ pub(crate) fn load_ir_wav(path: &Path) -> Result<LoadedIr, String> {
         channels: channels as u8,
         frames: total_frames,
         left,
+        left_to_right,
+        right_to_left,
         right,
     })
 }
 
-fn frequency_response(left: &[f32], right: &[f32], stream_rate: u32) -> Vec<IrResponsePoint> {
-    let total = left.len().max(right.len());
+fn frequency_response(paths: &[&[f32]], stream_rate: u32) -> Vec<IrResponsePoint> {
+    let total = paths.iter().map(|path| path.len()).max().unwrap_or(0);
     if total == 0 || stream_rate == 0 {
         return Vec::new();
     }
     let fft_size = total.next_power_of_two().clamp(2_048, PREVIEW_MAX_FFT);
     let mut planner = RealFftPlanner::<f32>::new();
     let r2c = planner.plan_fft_forward(fft_size);
-    let mut input_left = vec![0.0f32; fft_size];
-    let mut input_right = vec![0.0f32; fft_size];
-    let take = total.min(fft_size);
-    input_left[..take.min(left.len())].copy_from_slice(&left[..take.min(left.len())]);
-    input_right[..take.min(right.len())].copy_from_slice(&right[..take.min(right.len())]);
-    let mut spectrum_left = r2c.make_output_vec();
-    let mut spectrum_right = r2c.make_output_vec();
-    if r2c.process(&mut input_left, &mut spectrum_left).is_err()
-        || r2c.process(&mut input_right, &mut spectrum_right).is_err()
-    {
+    let mut input = vec![0.0f32; fft_size];
+    let mut spectrum = r2c.make_output_vec();
+    let bin_count = spectrum.len();
+    let mut power_sum = vec![0.0f32; bin_count];
+    let mut active_paths = 0usize;
+    for path in paths.iter().filter(|path| !path.is_empty()) {
+        input.fill(0.0);
+        let take = path.len().min(fft_size);
+        input[..take].copy_from_slice(&path[..take]);
+        if r2c.process(&mut input, &mut spectrum).is_err() {
+            return Vec::new();
+        }
+        for (sum, bin) in power_sum.iter_mut().zip(spectrum.iter()) {
+            *sum += bin.norm_sqr();
+        }
+        active_paths += 1;
+    }
+    if active_paths == 0 {
         return Vec::new();
     }
 
-    let bin_count = spectrum_left.len();
     let max_bin = bin_count.saturating_sub(1);
     let bin_hz = stream_rate as f64 / fft_size as f64;
     let max_hz = PREVIEW_MAX_HZ
@@ -649,12 +735,7 @@ fn frequency_response(left: &[f32], right: &[f32], stream_rate: u32) -> Vec<IrRe
         let lower = (position.floor() as usize).min(max_bin);
         let upper = (lower + 1).min(max_bin);
         let mix = (position - lower as f64) as f32;
-        let power_at = |spectrum: &[realfft::num_complex::Complex<f32>]| {
-            let lower_power = spectrum[lower].norm_sqr();
-            let upper_power = spectrum[upper].norm_sqr();
-            lower_power * (1.0 - mix) + upper_power * mix
-        };
-        let combined = 0.5 * (power_at(&spectrum_left) + power_at(&spectrum_right));
+        let combined = power_sum[lower] * (1.0 - mix) + power_sum[upper] * mix;
         points.push(IrResponsePoint {
             freq_hz: freq as f32,
             gain_db: 0.0,
@@ -838,7 +919,7 @@ mod tests {
     fn flat_ir_reports_a_flat_preview() {
         let mut impulse = vec![0.0f32; 4096];
         impulse[0] = 1.0;
-        let response = frequency_response(&impulse, &impulse, 48_000);
+        let response = frequency_response(&[&impulse, &impulse], 48_000);
         assert_eq!(response.len(), PREVIEW_POINTS);
         assert!(response.iter().all(|point| point.gain_db.abs() < 0.2));
     }

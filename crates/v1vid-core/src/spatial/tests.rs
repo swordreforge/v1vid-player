@@ -824,6 +824,8 @@ fn spatial_control_reports_hrtf_status_and_adds_latency() {
         channels: 2,
         frames: 8,
         left,
+        left_to_right: Vec::new(),
+        right_to_left: Vec::new(),
         right,
     };
     let ir = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();
@@ -893,55 +895,321 @@ fn scratch_ir_dir(name: &str) -> std::path::PathBuf {
     directory
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AiffEncoding {
+    Pcm,
+    Fl32,
+    Fl64,
+    Sowt,
+}
+
+fn extended_80(rate: u32) -> [u8; 10] {
+    let value = rate as f64;
+    let exponent = value.log2().floor() as i32;
+    let mantissa = (value / 2f64.powi(exponent) * 2f64.powi(63)) as u64;
+    let biased = (exponent + 16_383) as u16;
+    let mut bytes = [0u8; 10];
+    bytes[..2].copy_from_slice(&biased.to_be_bytes());
+    bytes[2..].copy_from_slice(&mantissa.to_be_bytes());
+    bytes
+}
+
+fn push_aiff_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(tag);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(body);
+    if body.len() & 1 == 1 {
+        out.push(0);
+    }
+}
+
+fn write_aiff(
+    path: &std::path::Path,
+    encoding: AiffEncoding,
+    channels: u16,
+    rate: u32,
+    bits: u16,
+    frames: &[f32],
+) {
+    let mut data = Vec::new();
+    for sample in frames {
+        match encoding {
+            AiffEncoding::Pcm => match bits {
+                8 => data.push((sample.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8),
+                16 => {
+                    let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                    data.extend_from_slice(&value.to_be_bytes());
+                }
+                24 => {
+                    let value = (sample.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+                    let bytes = value.to_be_bytes();
+                    data.extend_from_slice(&bytes[1..]);
+                }
+                32 => {
+                    let value = (sample.clamp(-1.0, 1.0) * i32::MAX as f32).round() as i32;
+                    data.extend_from_slice(&value.to_be_bytes());
+                }
+                _ => unreachable!(),
+            },
+            AiffEncoding::Fl32 => data.extend_from_slice(&sample.to_be_bytes()),
+            AiffEncoding::Fl64 => data.extend_from_slice(&(*sample as f64).to_be_bytes()),
+            AiffEncoding::Sowt => {
+                let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    let mut comm = Vec::new();
+    comm.extend_from_slice(&channels.to_be_bytes());
+    let frame_count = frames.len() / channels as usize;
+    comm.extend_from_slice(&(frame_count as u32).to_be_bytes());
+    comm.extend_from_slice(&bits.to_be_bytes());
+    comm.extend_from_slice(&extended_80(rate));
+    let compression = match encoding {
+        AiffEncoding::Pcm => None,
+        AiffEncoding::Fl32 => Some(*b"fl32"),
+        AiffEncoding::Fl64 => Some(*b"fl64"),
+        AiffEncoding::Sowt => Some(*b"sowt"),
+    };
+    if let Some(tag) = compression {
+        comm.extend_from_slice(&tag);
+        // Empty Pascal compression name padded to an even byte count.
+        comm.extend_from_slice(&[0, 0]);
+    }
+
+    let mut ssnd = vec![0u8; 8];
+    ssnd.extend_from_slice(&data);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FORM");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(if compression.is_some() {
+        b"AIFC"
+    } else {
+        b"AIFF"
+    });
+    push_aiff_chunk(&mut out, b"COMM", &comm);
+    push_aiff_chunk(&mut out, b"SSND", &ssnd);
+    let size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&size.to_be_bytes());
+    std::fs::write(path, out).unwrap();
+}
+
 #[test]
-fn wav_ir_loader_reads_pcm_and_float_formats() {
-    let directory = scratch_ir_dir("wav-formats");
+fn ir_loader_reads_wav_aiff_and_aifc_formats() {
+    let directory = scratch_ir_dir("formats");
+    let frames = [0.0f32, 0.25, 0.5, 0.25, 0.0, 0.25, 0.0, 0.25];
     for (format_tag, bits) in [(1u16, 16u16), (1, 24), (1, 32), (3, 32), (3, 64)] {
         let path = directory.join(format!("ir-{format_tag}-{bits}.wav"));
-        let frames = vec![0.0, 0.25, 0.5, 0.25, 0.0, 0.25, 0.0, 0.25];
         write_wav(&path, format_tag, 2, 48_000, bits, &frames);
-        let loaded = load_ir_wav(&path).unwrap();
+        let loaded = load_ir(&path).unwrap();
         assert_eq!(loaded.channels, 2);
         assert_eq!(loaded.source_rate, 48_000);
         assert_eq!(loaded.frames, 4);
         assert!((loaded.left[1] - 0.5).abs() < 0.01, "{format_tag}/{bits}");
         assert!((loaded.right[0] - 0.25).abs() < 0.01, "{format_tag}/{bits}");
+        assert!(loaded.left_to_right.is_empty());
+        assert!(loaded.right_to_left.is_empty());
     }
+
+    for bits in [16u16, 24, 32] {
+        let path = directory.join(format!("ir-pcm-{bits}.aiff"));
+        let rate = if bits == 24 { 44_100 } else { 48_000 };
+        write_aiff(&path, AiffEncoding::Pcm, 2, rate, bits, &frames);
+        let loaded = load_ir(&path).unwrap();
+        assert_eq!(loaded.channels, 2, "AIFF {bits}-bit");
+        assert_eq!(loaded.source_rate, rate, "AIFF {bits}-bit");
+        assert_eq!(loaded.frames, 4, "AIFF {bits}-bit");
+        assert!((loaded.left[1] - 0.5).abs() < 0.01, "AIFF {bits}-bit left");
+        assert!(
+            (loaded.right[0] - 0.25).abs() < 0.01,
+            "AIFF {bits}-bit right"
+        );
+        assert!(loaded.preview_note().is_none());
+    }
+
+    for (encoding, bits, name) in [
+        (AiffEncoding::Fl32, 32u16, "fl32.aifc"),
+        (AiffEncoding::Fl64, 64, "fl64.aifc"),
+        (AiffEncoding::Sowt, 16, "sowt.aifc"),
+    ] {
+        let path = directory.join(name);
+        write_aiff(&path, encoding, 2, 48_000, bits, &frames);
+        let loaded = load_ir(&path).unwrap();
+        assert_eq!(loaded.channels, 2, "{name}");
+        assert_eq!(loaded.frames, 4, "{name}");
+        assert_eq!(loaded.source_rate, 48_000, "{name}");
+        assert!((loaded.left[1] - 0.5).abs() < 0.01, "{name} left");
+        assert!((loaded.right[0] - 0.25).abs() < 0.01, "{name} right");
+    }
+
     let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[test]
-fn wav_ir_loader_duplicates_mono_and_rejects_bad_inputs() {
-    let directory = scratch_ir_dir("wav-bad");
+fn ir_loader_duplicates_mono_and_maps_multichannel_paths() {
+    let directory = scratch_ir_dir("channels");
     let mono = directory.join("mono.wav");
     write_wav(&mono, 3, 1, 48_000, 32, &[0.25, -0.5, 0.75]);
-    let loaded = load_ir_wav(&mono).unwrap();
+    let loaded = load_ir(&mono).unwrap();
     assert_eq!(loaded.channels, 1);
     assert_eq!(loaded.left, loaded.right);
-    assert!(loaded.preview_note().is_some());
+    assert!(loaded.left_to_right.is_empty());
+    assert!(
+        loaded
+            .preview_note()
+            .as_deref()
+            .is_some_and(|note| note.contains("mono"))
+    );
 
-    let surround = directory.join("surround.wav");
-    write_wav(&surround, 3, 3, 48_000, 32, &[0.0; 12]);
-    let error = load_ir_wav(&surround).unwrap_err();
-    assert!(error.contains("multichannel"), "{error}");
+    let surround = directory.join("surround-3ch.wav");
+    write_wav(&surround, 3, 3, 48_000, 32, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    let loaded = load_ir(&surround).unwrap();
+    assert_eq!(loaded.channels, 3);
+    assert_eq!(loaded.frames, 2);
+    assert_eq!(loaded.left, vec![0.1, 0.4]);
+    assert_eq!(loaded.right, vec![0.2, 0.5]);
+    assert!(loaded.left_to_right.is_empty());
+    assert!(loaded.right_to_left.is_empty());
+    assert!(
+        loaded
+            .preview_note()
+            .as_deref()
+            .is_some_and(|note| note.contains("3-channel") && note.contains("first two"))
+    );
 
+    let surround51 = directory.join("surround-6ch.wav");
+    write_wav(
+        &surround51,
+        3,
+        6,
+        48_000,
+        32,
+        &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    );
+    let loaded = load_ir(&surround51).unwrap();
+    assert_eq!(loaded.left, vec![0.1]);
+    assert_eq!(loaded.right, vec![0.2]);
+    assert!(
+        loaded
+            .preview_note()
+            .as_deref()
+            .is_some_and(|note| note.contains("6-channel") && note.contains("first two"))
+    );
+
+    // 4-channel WAV and AIFF-C map file order LL, LR, RL, RR.
+    let quad = directory.join("quad.wav");
+    write_wav(&quad, 3, 4, 48_000, 32, &[0.5, 0.25, -0.125, 0.75]);
+    for (path, loaded) in [(quad.clone(), load_ir(&quad).unwrap()), {
+        let aiff = directory.join("quad.aifc");
+        write_aiff(
+            &aiff,
+            AiffEncoding::Fl32,
+            4,
+            48_000,
+            32,
+            &[0.5, 0.25, -0.125, 0.75],
+        );
+        (aiff.clone(), load_ir(&aiff).unwrap())
+    }] {
+        assert_eq!(loaded.channels, 4, "{}", path.display());
+        assert_eq!(loaded.frames, 1);
+        assert_eq!(loaded.left, vec![0.5]);
+        assert_eq!(loaded.left_to_right, vec![0.25]);
+        assert_eq!(loaded.right_to_left, vec![-0.125]);
+        assert_eq!(loaded.right, vec![0.75]);
+        assert!(
+            loaded
+                .preview_note()
+                .as_deref()
+                .is_some_and(|note| note.contains("LL/LR/RL/RR"))
+        );
+    }
+
+    // Integration: 4-channel file fills all four true-stereo convolution paths.
+    let loaded = load_ir(&quad).unwrap();
+    let prepared = PreparedIr::new_from_loaded(&loaded, 48_000)
+        .unwrap()
+        .with_id(1);
+    let mut preset = convolution_preset();
+    {
+        let convolution = preset.convolution.as_mut().unwrap();
+        convolution.ir_path = loaded.path.clone();
+        convolution.normalize = false;
+        convolution.channel_mode = ConvolutionChannelMode::TrueStereo;
+    }
+    let latency = crate::spatial::convolution::BLOCK_FRAMES;
+    for (input_left, input_right, expected_left, expected_right) in
+        [(1.0f32, 0.0f32, 0.5f32, 0.25f32), (0.0, 1.0, -0.125, 0.75)]
+    {
+        let mut processor = SpatialProcessor::default();
+        let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+        processor.set_preset_with_runtime(
+            &preset,
+            Some(&prepared),
+            Some(Box::new(runtime)),
+            48_000.0,
+        );
+        let mut actual = (0.0f32, 0.0f32);
+        for index in 0..=latency {
+            let (left, right) = processor.process(
+                if index == 0 { input_left } else { 0.0 },
+                if index == 0 { input_right } else { 0.0 },
+            );
+            if index == latency {
+                actual = (left, right);
+            }
+        }
+        assert!(
+            (actual.0 - expected_left).abs() < 1e-4 && (actual.1 - expected_right).abs() < 1e-4,
+            "input ({input_left}, {input_right}) -> {actual:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn ir_loader_rejects_bad_inputs_and_too_many_channels() {
+    let directory = scratch_ir_dir("bad");
     let aiff = directory.join("room.aiff");
     std::fs::write(&aiff, b"FORM\x00\x00\x00\x04AIFF").unwrap();
-    let error = load_ir_wav(&aiff).unwrap_err();
+    let error = load_ir(&aiff).unwrap_err();
     assert!(error.contains("AIFF"), "{error}");
+
+    let eight_bit = directory.join("eight-bit.aiff");
+    write_aiff(&eight_bit, AiffEncoding::Pcm, 2, 48_000, 8, &[0.0; 8]);
+    let error = load_ir(&eight_bit).unwrap_err();
+    assert!(error.contains("unsupported AIFF IR codec"), "{error}");
 
     let broken = directory.join("broken.wav");
     std::fs::write(&broken, b"not a wave file").unwrap();
-    assert!(load_ir_wav(&broken).is_err());
+    assert!(load_ir(&broken).is_err());
 
+    let wrong_ext = directory.join("room.flac");
+    std::fs::write(&wrong_ext, b"fLaC").unwrap();
+    let error = load_ir(&wrong_ext).unwrap_err();
+    assert!(
+        error.contains("unsupported impulse response format"),
+        "{error}"
+    );
+
+    let mono = directory.join("mono.wav");
+    write_wav(&mono, 3, 1, 48_000, 32, &[0.25, -0.5, 0.75]);
     let truncated = directory.join("truncated.wav");
     let mut bytes = std::fs::read(&mono).unwrap();
     bytes.truncate(bytes.len() - 8);
     std::fs::write(&truncated, bytes).unwrap();
-    match load_ir_wav(&truncated) {
+    match load_ir(&truncated) {
         Ok(loaded) => assert!(loaded.frames <= 3),
         Err(error) => assert!(!error.is_empty()),
     }
+
+    let too_many = directory.join("many.wav");
+    write_wav(&too_many, 3, 17, 48_000, 32, &[0.1; 17]);
+    let error = load_ir(&too_many).unwrap_err();
+    assert!(error.contains("channel count 17"), "{error}");
 
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -1180,6 +1448,8 @@ fn spatial_control_reports_status_and_latency_after_rate_change() {
         channels: 1,
         frames: 4,
         left: vec![0.5, 0.25, 0.0, 0.0],
+        left_to_right: Vec::new(),
+        right_to_left: Vec::new(),
         right: vec![0.5, 0.25, 0.0, 0.0],
     };
     let prepared = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();

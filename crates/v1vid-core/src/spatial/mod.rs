@@ -1116,12 +1116,16 @@ pub(crate) struct InitialSpatial {
 /// Validates an IR file and returns its metadata without building the FFT
 /// convolvers (used by tooling and the fuzz target).
 pub fn inspect_ir(path: &std::path::Path) -> Result<IrInfo, String> {
-    let loaded = load_ir_wav(path)?;
-    let peak = loaded
-        .left
-        .iter()
-        .chain(loaded.right.iter())
-        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    let loaded = load_ir(path)?;
+    let peak = [
+        &loaded.left,
+        &loaded.left_to_right,
+        &loaded.right_to_left,
+        &loaded.right,
+    ]
+    .into_iter()
+    .flat_map(|path| path.iter())
+    .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     if !peak.is_finite() || peak <= 1e-12 {
         return Err("impulse response is silent or contains non-finite samples".into());
     }
@@ -1159,7 +1163,7 @@ mod hrtf;
 
 #[cfg(test)]
 pub(crate) use convolution::LoadedIr;
-pub(crate) use convolution::{PreparedIr, load_ir_wav};
+pub(crate) use convolution::{PreparedIr, load_ir};
 pub(crate) use hrtf::{LoadedHrtf, hrtf_key, hrtf_source_key, prepare_hrtf};
 #[cfg(test)]
 pub(crate) fn convolution_block_frames() -> u32 {

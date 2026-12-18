@@ -1,6 +1,6 @@
 # v1vid 高级空间 EQ / 空间处理方案
 
-- 状态：M4.0–M4.5 已实现（空间页 UI 首版、预设/绑定迭代与静态 HRTF/SOFA 双耳）
+- 状态：M4.0–M4.5 已实现（空间页 UI 首版、预设/绑定迭代、静态 HRTF/SOFA 双耳，以及 M4.3 后续 AIFF 与多声道/四路真立体声 IR）
 - 日期：2026-12-18
 - 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
 - 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/spatial/`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
@@ -17,7 +17,7 @@
 | Crossfeed | 迁入 spatial 阶段；旧 `Config.crossfeed` / `CrossfeedMode` 字段彻底迁移到 `SpatialConfig.crossfeed` 后移除旧字段，不做长期双字段兼容；`Weak` / `Strong` 作为内置预设保留 |
 | 每声道 EQ | 首版只做静态段；L/R 与 M/S 采用互斥模式；每声道/每声像至少支持 16 段；动态每声道延后 |
 | bass mono | 首版用 IIR 分频实现；短 FIR 方案后续再评估 |
-| FIR 房间校正 | 首版做 IR 文件导入（WAV 与 32-bit float 必须支持），不做麦克风测量；使用分块 FFT 卷积，回调内零分配；AIFF 与多声道 IR（后续取前两路）分阶段后补，首版多声道先拒绝 |
+| FIR 房间校正 | 首版做 IR 文件导入（WAV 与 32-bit float 必须支持），不做麦克风测量；使用分块 FFT 卷积，回调内零分配；AIFF 与多声道 IR（4 声道真立体声四路、其余取前两路提示）分阶段后续已补齐 |
 | 延迟 | 若 FIR 延迟可感知/明显，则对播放进度做补偿，目标是和不过 FIR 时的播放位置对齐；seek/flush/切 IR 需要对齐；bitperfect/DoP/native DSD 继续完全旁路 |
 | 采样率 | IIR 参数按实际流率设计；IR 在加载/重建时按流率处理（重采样或离线设计），换率重建并淡入淡出 |
 | 命名预设 | 空间配置有独立命名预设；建议与 EQ 预设绑定（EQ 预设记录可选空间预设名，加载时联动加载，缺失时回退并提示） |
@@ -121,7 +121,7 @@ spatial/
   mod.rs        // 数据模型、校验、SpatialControl、配置版本、SpatialState/Status
   dsp.rs        // 矩阵 / M-S / width / balance、每声道静态 EQ、bass mono 与实时平滑
   crossfeed.rs  // 可配置 crossfeed（由旧 crossfeed.rs 迁入，旧配置字段一次性迁移）
-  convolution.rs// WAV IR 解析、离线重采样、频响预览、分块 FFT 卷积与延迟
+  convolution.rs// WAV/AIFF IR 解析、离线重采样、频响预览、分块 FFT 卷积与延迟
   hrtf.rs       // 静态 SOFA HRTF 解析（sofar）、内置 KEMAR 预设、四路双耳内核准备
   tests.rs
 ```
@@ -185,7 +185,7 @@ spatial/
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `ir_path` | String | 空 | IR 路径；首版 WAV（PCM int + 32/64-bit float）；AIFF 分阶段后补；相对/绝对路径规则与现有预设一致 |
+| `ir_path` | String | 空 | IR 路径；支持 WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit + float 32/64-bit）；相对/绝对路径规则与现有预设一致 |
 | `mix` | f32 | 100% | 0–100%，干湿比 |
 | `preamp_db` | f32 | 0 | 防止卷积后削波 |
 | `pre_delay_ms` | f32 | 0 | 可选额外预延迟，0–100 ms |
@@ -193,7 +193,7 @@ spatial/
 | `normalize` | bool | true | 按 IR 能量或峰值归一化，策略需固定并测试 |
 | `latency_frames` | u32 | 只读 | 由 IR 长度与分块算法推导，运行时报告，不手填 |
 
-IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重启后若 IR 缺失则回退旁路并给出状态提示，不阻塞播放。多声道 IR 首版拒绝并提示；后续阶段改为取前两路并同样提示。
+IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重启后若 IR 缺失则回退旁路并给出状态提示，不阻塞播放。单声道复制到 L/R；4 声道按文件顺序填 LL/LR/RL/RR 真立体声四路；其余多声道取前两路并通过 `IrInfo.note` 提示；超过 16 声道拒绝。
 
 ### 4.5 静态 HRTF 配置
 
@@ -264,8 +264,8 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 #### IR 导入与解析
 
-- 首版支持 PCM WAV（16/24/32-bit int、32/64-bit float）；AIFF 需要在后续阶段补齐（首版可先报清晰的不支持错误）。
-- 单声道 IR 可复制到双声道并提示；多声道 IR 首版拒绝并说明原因，后续阶段改为取前两路并提示。
+- 支持 PCM WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit int、32/64-bit float）；AIFF-C 另接受 16-bit `sowt`，8-bit/其他压缩类型明确拒绝。
+- 单声道 IR 复制到 L/R 并提示；2 声道填 LL/RR 直通；4 声道按文件顺序映射 LL/LR/RL/RR 真立体声交叉路径；其他多声道取前两路并提示；源声道数上限 16，超限或畸形输入明确报错。
 - 按项目规范把长度/块大小/声道数当敌意输入：`checked_add`/`saturating_add`、上限（IR 时长、声道数、采样率、文件大小）。
 - 解析错误带原因；daemon 侧加载并缓存，配置写入失败或文件缺失要反馈到 UI/CLI。
 - IR 资源随配置路径引用；删除/移动文件后进入明确回退状态。
@@ -286,7 +286,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - FFT 单次调用：1024 点自研 radix-2 21.5 µs，realfft 1.4 µs，rustfft 1.6 µs；4096 点自研 81.6 µs，realfft 5.8 µs，rustfft 8.1 µs。自研 FFT 比 `realfft`/`rustfft` 慢约一个数量级，不扩展为卷积 FFT。
 - `fft-convolver` 单路 1 s IR（单声道路径；真立体声为 4 路，按 4 倍估算）：48 kHz head=256 两级卷积 5.4 ms/秒（4 路约 2.2% 单核），uniform 256 块 19.0 ms/秒；96 kHz 两级 17.1 ms/秒（约 6.8%）；192 kHz 两级 39.2 ms/秒（约 15.7%）；48 kHz 2 s IR 8.4 ms/秒；head=1024 的 uniform 块为 5.1 ms/秒但引入 21 ms 固定延迟。选择 `fft-convolver 0.4`（MIT）两级卷积、head 256 帧、tail 按 `compute_tail_block_size` 计算；`realfft 3.5`（MIT）仅用于 IR 频响预览。依赖新增 `fft-convolver`、`realfft`、`rtsan-standalone`（Apache-2.0）、`num_cpus`；`rustfft` 原已通过 `symphonia` 传递存在。
 - 固定处理延迟 = 256 帧块延迟 + 预延迟 0–100 ms：48 kHz 为 5.33 ms，96 kHz 为 2.67 ms，192 kHz 为 1.33 ms（另加 pre-delay）。块延迟超过 1 ms 即可被进度显示察觉，因此只要 FIR 激活就按 `spatial_latency_frames` 对 `PlayerState.position_ms` 做补偿（seek/flush/换率/切 IR 同样清空历史并重建），并在状态里报告 `spatial_latency_frames`/`ms`。
-- IR 限制：仅 WAV（PCM 16/24/32-bit、float 32/64-bit），文件 ≤64 MB、时长 ≤10 s、采样率 8–384 kHz、仅单声道/立体声（多声道和 AIFF 返回可读错误）；归一化策略为峰值归一化到 1.0（`normalize=false` 关闭，状态给出峰值增益 dB）；IR 在加载/换流率时离线窗函数 sinc 重采样到流率（`BLOCK_FRAMES` 分块、换率时后台线程重建并淡出/淡入）；单声道 IR 复制到双声道并附提示。IMPORTANT：首版 2 声道 IR 只填充 LL/RR 两路；四路真立体声内核已实现并通过单测，待后续多声道 IR 阶段填充交叉路径。
+- IR 限制（M4.3 首版 + 同日后续完成）：支持 WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit、float 32/64-bit；AIFF-C 16-bit `sowt`），文件 ≤64 MB、时长 ≤10 s、采样率 8–384 kHz、源声道数 1–16。单声道 IR 复制到 L/R 并附提示；2 声道 IR 填充 LL/RR 直通路径；4 声道 IR 按文件顺序（LL、LR、RL、RR）填充全部四路真立体声路径，峰值归一化与频响预览覆盖四路；3/6 等多声道取前两路作为 L/R 直通并在 `IrInfo.note` 提示；超过 16 声道、8-bit、非法 AIFF-C 压缩类型与畸形输入返回可读错误。归一化策略为峰值归一化到 1.0（`normalize=false` 关闭，状态给出峰值增益 dB）；IR 在加载/换流率时离线窗函数 sinc 重采样到流率（`BLOCK_FRAMES` 分块、换率时后台线程重建并淡出/淡入）。`ConvolutionChannelMode::Stereo` 只用 LL/RR，`TrueStereo` 在四路滤波器存在时使用交叉路径。
 - `player.spatial.get` 返回扁平化 `SpatialState`（配置 + `status`：`ir_loaded`、`ir_path`、`ir_error`、`ir_info`、`latency_frames`、`latency_ms`、`sample_rate`）；`player.spatial.ir.load` 同步校验并应用 IR（失败不改当前配置）；缺失/畸形 IR 仅旁路房间校正模块并保留路径/参数与错误状态，不阻塞播放。
 
 ### 5.5 静态 HRTF / SOFA（M4.5 实现记录）
@@ -403,7 +403,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 3 | 实时无分配卷积接入处理器；换率、flush/seek、切 IR 淡入淡出；延迟报告与必要时进度补偿 | 回调零分配；切换无 click；旁路逐位一致；有/无 FIR 进度位置对齐符合设计 |
 | 4 | 干湿比、preamp、预延迟、缺失 IR 回退、状态回报 | 文件缺失不阻塞播放；错误在 UI/CLI 可见 |
 | 5 | CPU/内存基准与依赖决策记录（自研 FFT vs `fft-convolver`/`realfft`/`rustfft`，许可证审计与通知更新） | 48/96/192 kHz 实测数据落文档；许可证检查通过 |
-| 6 | 后续阶段：AIFF IR、多声道 IR 取前两路并提示 | 格式/声道兼容测试；错误/提示符合文档 |
+| 6 | 后续阶段（已完成）：AIFF/AIFF-C IR、多声道 IR 取前两路并提示、4 声道真立体声 LL/LR/RL/RR | 格式/声道兼容测试；错误/提示符合文档 |
 
 ### M4.4：空间页 UI
 
@@ -442,7 +442,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | Crossfeed 迁移 | 旧 weak/strong 听感/行为不退化；多采样率缩放正确；旧字段迁移后不再输出 | 回归测试 + 旧配置迁移测试 |
 | 命名预设与绑定 | 空间预设保存/删除/加载往返；EQ 预设绑定联动与缺失回退；UI 预设卡片与绑定选择器（重命名由 save+delete 组合，A/B 暂缓） | 序列化/UI 状态测试，IPC/CLI 往返留手工/隔离验收 |
 | 卷积正确性 | 与直接卷积参考误差在设定阈值内（离线/单测） | 单测 + 参考实现 |
-| IR 解析健壮性 | 首版 WAV PCM/32-bit float 正确，畸形输入不 panic、不 OOM、耗时受限；多声道首版拒绝可读 | 单测 + fuzz 目标（若加解析器） |
+| IR 解析健壮性 | WAV/AIFF PCM/float 正确，畸形输入与超限声道不 panic、不 OOM、耗时受限；多声道映射/提示正确 | 单测 + `spatial_ir` fuzz（同时覆盖 `.wav` 与 `.aiff`） |
 | 换采样率 | 44.1/48/88.2/96/176.4/192 kHz 正确重建 | 单测 |
 | 延迟 | 报告值与实际冲激响应位置一致；需要补偿时播放进度与不过 FIR 时对齐；HRTF + FIR 合计相加 | 冲激测试 + 位置测试 |
 | HRTF/SOFA | 内置 KEMAR 与自定义 SOFA 解析、源率重采样、双虚拟扬声器四路双耳、缺失/畸形回退、与 crossfeed 互斥 | 单测 + `spatial_hrtf` fuzz + 手工听感 |
@@ -486,13 +486,13 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - **预设绑定**：EQ 预设与空间预设的绑定引用可能失效（空间预设被删/重命名），加载时需回退并提示；命名预设管理不阻塞首版 DSP。
 - **UI 复杂度**：L/R 与 M/S 两套曲线、矩阵模式、IR 预览容易让页面拥挤；首版坚持互斥模式并复用 eq 页交互。
 - **响应展示**：M/S/矩阵是二维转移关系，不能只画一条“总响应”误导用户；文档和 UI 图例要说明。
-- **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic；AIFF/多声道按阶段实现，首版拒绝要给出清晰原因。
+- **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic；WAV 与 AIFF/AIFF-C 均经 Symphonia 探测，并加文件/时长/声道数/采样率/位宽上限。
 - **HRTF 资产许可**：MIT KEMAR 无使用限制但要求引用 Gardner & Martin (1995, JASA, DOI 10.1121/1.412407)，已记录在 `THIRD_PARTY_NOTICES.md`；核对发现本地 SADIE II `.sofa` 内嵌 License 为 University of York Non-Commercial Licence（与 SONICOM 元数据摘要 Apache-2.0 不一致，且本地 CC BY 4.0 Attribution 文件为空），故不随包分发，仅允许用户提供自定义 SOFA 路径；不要提交整包数据集或许可不明数据。
 - **不要过度承诺**：不称“母带级”或“专业校准”，用门禁与实测数据说话。
 
 ## 12. 验证方法
 
-- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应（每边 ≥16 段）、crossfeed 多采样率缩放与旧配置迁移、IR 解析边界（WAV/float/多声道拒绝）、卷积与参考实现对比、延迟/补偿位置、命名预设与 EQ 绑定往返、HRTF 配置校验/内置 KEMAR 加载/四路内核路由与 crossfeed 互斥/延迟相加。
+- **单元测试**：矩阵、M/S、width、balance、每声道 EQ 响应（每边 ≥16 段）、crossfeed 多采样率缩放与旧配置迁移、IR 解析边界（WAV/AIFF/AIFF-C PCM/float、超限声道拒绝、多声道映射/提示）、卷积与参考实现对比、延迟/补偿位置、命名预设与 EQ 绑定往返、HRTF 配置校验/内置 KEMAR 加载/四路内核路由与 crossfeed 互斥/延迟相加。
 - **Null test**：空间关闭、默认配置、bitperfect/DoP/DSD 路径逐位一致；检测透传与旁路无隐藏增益或延迟。
 - **离线端到端**：用冲激响应与扫频/白噪声验证频响、干湿比与卷积幅度；对 IR 卷积用直接卷积作 oracle；验证有/无 FIR 的播放进度位置对齐。
 - **实时性能**：release 构建在 48/96/192 kHz 实测每声道 16 段 EQ、crossfeed、不同 IR 长度卷积的单核占用与内存；记录到本文件。
@@ -526,7 +526,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - 支持 2×2 矩阵、M/S、width、balance、bass mono（IIR）、L/R 或 M/S 静态每声道 EQ（每边至少 16 段），参数范围受校验。
 - 支持独立命名空间预设及与 EQ 预设的可选绑定（保存/加载/缺失回退）。
 - Crossfeed 可配置并与旧 weak/strong 行为兼容；延迟/低通随流率缩放。
-- 支持 WAV（含 32-bit float）IR 导入、立体声与真立体声分块 FFT 卷积、干湿比、preamp、预延迟、延迟报告与缺失回退；AIFF/多声道按后续阶段实现。
+- 支持 WAV/AIFF（含 32-bit float）IR 导入、立体声与真立体声分块 FFT 卷积、干湿比、preamp、预延迟、延迟报告与缺失回退；4 声道 IR 填充 LL/LR/RL/RR，其余多声道取前两路并提示。
 - FIR/HRTF 延迟明显时有进度补偿，与不过 FIR 时播放位置对齐；seek/flush/换率/切 IR/切 HRTF 无偏移或残留尾音。
 - 静态 HRTF 支持内置 MIT KEMAR 与自定义 SOFA，双虚拟扬声器四路基带双耳、干湿比/preamp、缺失/畸形回退，激活时旁路 crossfeed，延迟计入合计补偿；不随包分发许可不一致的 SADIE II。
 - 音频回调内无分配、无阻塞锁、无文件 IO；bitperfect/DoP/native DSD 旁路语义不变。
@@ -544,5 +544,6 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 实现 M4.0–M4.2：`spatial/` 配置/校验/控制、矩阵/M-S/width/balance、L/R 与 M-S 静态每声道 EQ、IIR bass mono、crossfeed 迁入（含旧 `Config.crossfeed` 一次性迁移与迁移后移除旧字段）、命名预设与 EQ 绑定、IPC/CLI；测试与 fmt/clippy 通过 |
 | 2026-12-18 | 实现 M4.3 FIR 房间校正：`fft-convolver` 两级分块卷积、WAV PCM/float IR 解析、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、状态回报与进度延迟补偿；基准与依赖决策记入 §5.4；`scripts/third-party.py` 更新 UI 依赖表；新增 `player.spatial.ir.load` / `ctl spatial ir`；core 测试通过 |
 | 2026-12-18 | 实现 M4.5 静态 HRTF/SOFA：引入纯 Rust `sofar` 0.4.1（关闭 dsp/resample，MIT/Apache-2.0）与边界校验；仅内嵌 MIT KEMAR Normal/Large 两个 `.sofa`（保留 Gardner & Martin 1995 引用），核对 SADIE II 内嵌非商业许可后不随包分发、支持自定义 SOFA 路径；实现双虚拟扬声器四路 HRTF 内核（窗函数 sinc 重采样、分块卷积、mix/preamp、与 crossfeed 互斥、延迟合计），接入 `SpatialPreset.hrtf`/`SpatialStatus.hrtf_*`/后台 worker/`player.spatial.hrtf.load`/`ctl spatial hrtf`/总延迟位置补偿；空间页新增 HRTF 卡片（内置/自定义 SOFA、异步导入、错误回退、状态/引用、mix/preamp、高级夹角/仰角）；新增 `spatial_hrtf` fuzz 目标与 core/UI 单测；更新 notices/依赖表/docs |
+| 2026-12-18 | 完成 M4.3 后续 AIFF / 多声道 IR：WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit、float 32/64-bit、16-bit `sowt`）解析；4 声道按文件顺序映射 LL/LR/RL/RR 真立体声交叉路径并参与归一化/频响预览；3/6 等多声道取前两路并用 `IrInfo.note` 提示；>16 声道/8-bit/畸形输入报错；空间页两处房间校正卡片显示格式/声道提示；`spatial_ir` fuzz 同时覆盖 `.wav`/`.aiff`；新增格式、声道映射、四路卷积集成与错误回归测试 |
 | 2026-12-18 | 完成 M4.4 后续预设/绑定 UI 迭代：空间页命名预设卡片（加载/保存/重命名/删除、异步与 busy 状态、IR 路径随预设、保存/未保存修改提示）；参数均衡页空间绑定选择器（无绑定/已保存/缺失警告）、绑定随 EQ 保存、加载 EQ 预设时后台联动绑定空间预设并在失败时保留当前空间配置与警告；空间预设重命名/删除不反向改写 EQ 绑定；A/B 暂缓；新增 UI 状态/页面测试 |
 | 2026-12-18 | 实现 M4.4 首版空间页 UI：`ui.json.eq_section` 二级导航（参数均衡 / 空间）；设置页空间总开关与入口；简洁视图（空间增强/房间校正卡片、模块开关、宽度/平衡/bass mono、crossfeed 预设、IR 路径文本框+异步导入、元数据/延迟/错误、干湿比/preamp、只读频响预览）与高级区（通道模式/矩阵预设、L/R 或 M/S 双曲线与每声道静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除）；新增 `SpatialPreset.enhance_enabled` 旁路空间增强模块；键盘/指针/预览与 EQ 共用监听按分区转发；命名预设/绑定 UI 与 A/B 留给后续 UI 迭代；UI 测试通过 |

@@ -785,7 +785,7 @@ impl App {
                     .font(typography::ui_font())
                     .size(self.px(typography::TITLE))
                     .color(accent),
-                text("FIR 卷积 · WAV 脉冲响应")
+                text("FIR 卷积 · WAV / AIFF 脉冲响应")
                     .font(typography::ui_font())
                     .size(caption)
                     .color(muted),
@@ -825,7 +825,7 @@ impl App {
                     .font(typography::ui_font())
                     .size(caption)
                     .color(muted),
-                text_input("IR 文件路径（.wav）", &editor.ir_path_input)
+                text_input("IR 文件路径（.wav / .aiff）", &editor.ir_path_input)
                     .font(typography::ui_font())
                     .id(iced::widget::Id::new(SPATIAL_IR_PATH_INPUT))
                     .on_input(|path| Message::Spatial(SpatialMessage::IrPathChanged(path)))
@@ -914,6 +914,11 @@ impl App {
                 })
                 .into(),
         );
+        rows.push(note(
+            "支持 WAV / AIFF（AIFF-C）PCM 16/24/32-bit 与 float 32/64-bit；4 声道按 LL/LR/RL/RR 映射为真立体声四路，其他多声道取前两路，单声道复制到 L/R。",
+            caption,
+            muted,
+        ));
         let _ = body;
         card(rows)
     }
@@ -1464,6 +1469,9 @@ impl App {
                     muted,
                 ));
             }
+            if let Some(info_note) = &info.note {
+                rows.push(note(info_note.as_str(), caption, muted));
+            }
         }
         rows.push(note(
             format!(
@@ -1487,7 +1495,7 @@ impl App {
             muted,
         ));
         rows.push(note(
-            "首版 WAV 支持 PCM 16/24/32-bit 与 float 32/64-bit；AIFF 与多声道 IR 暂不接受。首版 2 声道 IR 填充 LL/RR 两路，四路交叉路径留给后续多声道阶段。",
+            "支持 WAV / AIFF（AIFF-C）PCM 16/24/32-bit 与 float 32/64-bit；2 声道填充 LL/RR 直通，4 声道按文件顺序映射 LL/LR/RL/RR 真立体声四路，其余多声道仅取前两路并提示。",
             caption,
             muted,
         ));

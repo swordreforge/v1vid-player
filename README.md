@@ -433,9 +433,12 @@ State and config:
   `EQ -> spatial -> loudness -> volume -> limiter`; bit-perfect, DoP and native
   DSD bypass the whole stage. Named spatial presets are saved in
   `config.json.spatial`.
-- FIR room correction loads WAV impulse responses (PCM 16/24/32-bit or
-  32/64-bit float; mono or stereo; 10 s and 64 MB limits; AIFF and multichannel
-  IR are rejected with a clear error for now). Convolution is true-stereo
+- FIR room correction loads WAV and AIFF/AIFF-C impulse responses (PCM
+  16/24/32-bit or 32/64-bit float; 10 s and 64 MB limits; channel counts above
+  16 are rejected). Mono IRs are duplicated to L/R, 2-channel IRs fill the
+  direct LL/RR paths, 4-channel IRs map in file order to true-stereo LL/LR/RL/RR
+  paths, and other multichannel IRs use only the first two channels with a note
+  in `player.spatial.get` (shown by the UI). Convolution is true-stereo
   four-path, two-stage partitioned FFT (`fft-convolver`, head 256 frames, tail
   computed), with dry/wet mix, preamp, pre-delay 0-100 ms and peak
   normalization; the IR is resampled offline to the connected stream rate and

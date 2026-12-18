@@ -39,7 +39,7 @@ fn loaded_ir_status() -> SpatialStatus {
             path: "/music/room.wav".into(),
             sample_rate: 44_100,
             stream_rate: 48_000,
-            channels: 2,
+            channels: 4,
             frames: 48_000,
             duration_ms: 1_088.4,
             normalized_peak_gain_db: -3.2,
@@ -49,7 +49,7 @@ fn loaded_ir_status() -> SpatialStatus {
                     gain_db: -(index as f32) * 0.8,
                 })
                 .collect(),
-            note: None,
+            note: Some("4-channel IR mapped in file order to true-stereo LL/LR/RL/RR paths".into()),
         }),
         hrtf_loaded: false,
         hrtf_error: None,

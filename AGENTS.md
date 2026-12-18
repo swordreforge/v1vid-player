@@ -164,12 +164,14 @@ The workspace has three crates:
   `SpatialPreset.enhance_enabled` is the 空间增强 module switch (default true):
   false bypasses matrix/M-S/channel EQ/width/balance/bass-mono/crossfeed while
   keeping their parameters, leaving FIR convolution and HRTF independent. FIR
-  room correction accepts WAV PCM 16/24/32-bit and float 32/64-bit (mono/stereo;
-  AIFF/multichannel rejected first version, 10 s/64 MB cap), resamples offline to
-  the stream rate, uses peak normalization and `fft-convolver` 0.4 two-stage
+  room correction accepts WAV and AIFF/AIFF-C PCM 16/24/32-bit and float
+  32/64-bit IRs (10 s/64 MB cap, at most 16 source channels), resamples offline
+  to the stream rate, uses peak normalization and `fft-convolver` 0.4 two-stage
   partitioned convolution (head 256 frames, tail via
-  `compute_tail_block_size`) for the four true-stereo paths (a 2-channel IR fills
-  LL/RR; cross paths wait for multichannel IR support). Mix/preamp glide,
+  `compute_tail_block_size`) for the four true-stereo paths: mono duplicates to
+  L/R, 2-channel fills LL/RR direct paths, 4-channel maps in file order to
+  LL/LR/RL/RR cross paths, and other multichannel counts use the first two
+  channels with a preview note. Mix/preamp glide,
   pre-delay/IR/mode changes fade; IR loading/preparation runs on the
   `v1vid-spatial-ir` worker and installs a preallocated runtime through
   `SpatialControl`, so the callback allocates nothing. Static HRTF
