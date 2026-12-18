@@ -585,9 +585,9 @@ fn make_cover(
         let ray = ((u * 0.8 - v * 0.65 + (index as f32 * 0.13)).sin() * 0.5 + 0.5).powi(8);
         color = add(color, scale(accent_glow, ray * 0.08));
 
-        let hash = (px.wrapping_mul(374761393)
+        let hash = px.wrapping_mul(374761393)
             ^ py.wrapping_mul(668265263)
-            ^ (index as u32 + 1).wrapping_mul(2246822519)) as u32;
+            ^ (index as u32 + 1).wrapping_mul(2246822519);
         let grain = ((hash ^ (hash >> 13) ^ (hash >> 27)) & 0xff) as f32 / 255.0 - 0.5;
         color = color.map(|channel| channel + grain * 0.022);
         image::Rgb(color.map(|channel| (clamp01(channel) * 255.0).round() as u8))
@@ -749,8 +749,10 @@ fn lyric_start_ms(doc: &LyricDoc) -> u64 {
 }
 
 fn orb_scene() -> Scene {
-    let mut scene = Scene::default();
-    scene.background = Background::Frost { dim: 0.58 };
+    let mut scene = Scene {
+        background: Background::Frost { dim: 0.58 },
+        ..Default::default()
+    };
     scene.layers.insert(
         0,
         Layer {
@@ -1095,15 +1097,17 @@ struct CaptureProgram {
 
 impl CaptureProgram {
     fn build_state(&self) -> App {
-        let mut app = App::default();
-        app.window_mode = WindowMode::Window;
-        app.window_width = self.width;
-        app.loaded = true;
-        app.view = self.scene.view();
-        app.wall_facet = WallFacet::Album;
-        app.wall_effect = WallEffect::Off;
-        app.bar_hint = true;
-        app.frost_enabled = true;
+        let mut app = App {
+            window_mode: WindowMode::Window,
+            window_width: self.width,
+            loaded: true,
+            view: self.scene.view(),
+            wall_facet: WallFacet::Album,
+            wall_effect: WallEffect::Off,
+            bar_hint: true,
+            frost_enabled: true,
+            ..Default::default()
+        };
         app.apply_library(Ok(self.fixture.tracks.clone()));
 
         app.wall_thumbs.clear();
