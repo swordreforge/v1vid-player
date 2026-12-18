@@ -474,3 +474,30 @@ fn numeric_edit_ramps_and_structural_edit_fades_without_spikes() {
         "structural max delta {max_delta}"
     );
 }
+
+#[test]
+fn spatial_processor_applies_crossfeed_only_when_the_preset_is_on() {
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&SpatialPreset::default(), 48_000.0);
+    let mut right_energy = 0.0f32;
+    for frame in 0..400 {
+        let left = if frame % 2 == 0 { 0.5 } else { -0.5 };
+        let (_, right) = processor.process(left, 0.0);
+        right_energy += right.abs();
+    }
+    assert_eq!(right_energy, 0.0);
+
+    let preset = SpatialPreset {
+        crossfeed: CrossfeedConfig::with_preset(CrossfeedPreset::Weak),
+        ..SpatialPreset::default()
+    };
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset(&preset, 48_000.0);
+    let mut right_energy = 0.0f32;
+    for frame in 0..400 {
+        let left = if frame % 2 == 0 { 0.5 } else { -0.5 };
+        let (_, right) = processor.process(left, 0.0);
+        right_energy += right.abs();
+    }
+    assert!(right_energy > 0.0);
+}

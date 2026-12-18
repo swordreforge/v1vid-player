@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use iced::widget::{button, row, slider, text};
 use iced::{Alignment, Color, Element, Length};
 
-use v1vid_core::model::{CrossfeedMode, DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+use v1vid_core::spatial::CrossfeedPreset;
 use v1vid_core::variant::QualityPreference;
 
 use crate::app::view::shell::header::shorten;
@@ -206,10 +207,11 @@ fn replaygain_label(mode: ReplayGainMode) -> &'static str {
     }
 }
 
-fn crossfeed_label(mode: CrossfeedMode) -> &'static str {
+fn crossfeed_label(mode: CrossfeedPreset) -> &'static str {
     match mode {
-        CrossfeedMode::Off => "CF: 关",
-        CrossfeedMode::Weak => "CF: 弱",
-        CrossfeedMode::Strong => "CF: 强",
+        CrossfeedPreset::Off => "CF: 关",
+        CrossfeedPreset::Weak => "CF: 弱",
+        CrossfeedPreset::Strong => "CF: 强",
+        CrossfeedPreset::Custom => "CF: 自定",
     }
 }

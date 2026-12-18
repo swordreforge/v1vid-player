@@ -8,10 +8,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-use crate::crossfeed::Crossfeed;
 use crate::eq::{EqControl, EqProcessor, soft_limit};
 use crate::equal_loudness::{EqualLoudness, EqualLoudnessControl};
-use crate::model::{AudioMode, CrossfeedMode};
+use crate::model::AudioMode;
 use crate::spatial::{SpatialControl, SpatialProcessor};
 
 /// Values shared between the engine, the UI and the audio thread.
@@ -28,7 +27,6 @@ pub(crate) struct AudioControl {
     pub(crate) eq: Arc<EqControl>,
     pub(crate) spatial: Arc<SpatialControl>,
     pub(crate) equal_loudness: Arc<EqualLoudnessControl>,
-    pub(crate) crossfeed: Arc<AtomicU8>,
     pub(crate) audio_mode: Arc<AtomicU8>,
     /// A DoP stream is active: its 24-bit words must not be touched.
     pub(crate) dop_active: Arc<AtomicBool>,
@@ -81,8 +79,6 @@ pub(crate) struct Processor {
     seen_spatial_rate: f32,
     equal_loudness: EqualLoudness,
     equal_loudness_control: Arc<EqualLoudnessControl>,
-    crossfeed: Crossfeed,
-    crossfeed_mode: Arc<AtomicU8>,
     seen_epoch: u64,
 }
 
@@ -110,8 +106,6 @@ impl Processor {
             seen_spatial_rate: 0.0,
             equal_loudness: EqualLoudness::default(),
             equal_loudness_control: control.equal_loudness.clone(),
-            crossfeed: Crossfeed::new(),
-            crossfeed_mode: control.crossfeed.clone(),
             seen_epoch: 0,
         }
     }
@@ -121,7 +115,6 @@ impl Processor {
     pub(crate) fn native_silence(&mut self) {
         self.eq.reset();
         self.spatial.reset();
-        self.crossfeed.reset();
         self.equal_loudness.reset();
         self.level.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
@@ -135,7 +128,6 @@ impl Processor {
             while self.consumer.pop().is_ok() {}
             self.eq.reset();
             self.spatial.reset();
-            self.crossfeed.reset();
             self.equal_loudness.reset();
             self.seen_epoch = epoch;
             self.flush_ack.store(epoch, Ordering::Release);
@@ -160,13 +152,6 @@ impl Processor {
         // `follow` reconnects at the track rate without bumping the preset
         // version, so pass the connected rate and let `apply` rebuild.
         let sample_rate = self.stream_rate.load(Ordering::Relaxed).max(1) as f32;
-        self.crossfeed.set_sample_rate(sample_rate);
-        let crossfeed_mode = if bypass {
-            CrossfeedMode::Off
-        } else {
-            CrossfeedMode::from_u8(self.crossfeed_mode.load(Ordering::Relaxed))
-        };
-        self.crossfeed.set_mode(crossfeed_mode);
         self.eq_control.apply(
             &mut self.eq,
             &mut self.seen_eq_version,
@@ -210,10 +195,7 @@ impl Processor {
         // The processor stays active while it fades out after the switch is
         // turned off; `process` becomes a passthrough once it settles.
         let loudness_enabled = self.equal_loudness.active();
-        let effects_enabled = eq_enabled
-            || spatial_enabled
-            || crossfeed_mode != CrossfeedMode::Off
-            || loudness_enabled;
+        let effects_enabled = eq_enabled || spatial_enabled || loudness_enabled;
 
         let mut peak = 0.0f32;
         for frame in 0..frames {
@@ -226,11 +208,6 @@ impl Processor {
             };
             let (left, right) = if spatial_enabled {
                 self.spatial.process(left, right)
-            } else {
-                (left, right)
-            };
-            let (left, right) = if crossfeed_mode != CrossfeedMode::Off {
-                self.crossfeed.process(left, right)
             } else {
                 (left, right)
             };
@@ -277,7 +254,6 @@ mod tests {
             eq: Arc::new(EqControl::new(EqPreset::default())),
             spatial: Arc::new(SpatialControl::new(SpatialPreset::default())),
             equal_loudness: Arc::new(EqualLoudnessControl::new(EqualLoudnessConfig::default())),
-            crossfeed: Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8())),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
             dop_active: Arc::new(AtomicBool::new(false)),
             exclusive_active: Arc::new(AtomicBool::new(false)),

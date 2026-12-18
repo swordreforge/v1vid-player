@@ -41,7 +41,6 @@ impl Engine {
         player.set_equal_loudness(config.equal_loudness)?;
         player.set_replaygain_mode(config.replaygain_mode)?;
         player.set_replaygain_target(config.replaygain_target_lufs)?;
-        player.set_crossfeed(config.crossfeed)?;
         player.set_output_preference(config.output_preferred.clone());
 
         let db = Arc::new(db);

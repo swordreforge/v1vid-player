@@ -9,8 +9,7 @@ use crate::equal_loudness::{EqualLoudnessConfig, EqualLoudnessControl};
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
-    AudioMode, CrossfeedMode, DsdForm, DsdMode, LoopMode, PlaybackStatus, PlayerState,
-    ReplayGainMode, Track,
+    AudioMode, DsdForm, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
 };
 use crate::replaygain;
 use crate::sink::OutputPreference;
@@ -82,7 +81,6 @@ pub struct Player {
     dsd_mode: Arc<AtomicU8>,
     replaygain_mode: Arc<AtomicU8>,
     replaygain_target_lufs: Arc<AtomicU32>,
-    crossfeed: Arc<AtomicU8>,
     audio_mode: Arc<AtomicU8>,
     /// Rate the audio thread should connect the stream at.
     requested_rate: Arc<AtomicU32>,
@@ -161,7 +159,6 @@ impl Player {
         let replaygain_mode = Arc::new(AtomicU8::new(ReplayGainMode::Off.as_u8()));
         let replaygain_target_lufs =
             Arc::new(AtomicU32::new(replaygain::R128_TARGET_LUFS.to_bits()));
-        let crossfeed = Arc::new(AtomicU8::new(CrossfeedMode::Off.as_u8()));
         let audio_mode = Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8()));
         let clock_forced = Arc::new(AtomicBool::new(false));
         let requested_rate = Arc::new(AtomicU32::new(SAMPLE_RATE));
@@ -263,7 +260,6 @@ impl Player {
         let audio_eq = eq.clone();
         let audio_spatial = spatial.clone();
         let audio_equal_loudness = equal_loudness.clone();
-        let audio_crossfeed = crossfeed.clone();
         let audio_output_epoch = output_epoch.clone();
         let audio_mode = audio_mode.clone();
         let audio_dop_active = dop_active.clone();
@@ -293,7 +289,6 @@ impl Player {
                         eq: audio_eq,
                         spatial: audio_spatial,
                         equal_loudness: audio_equal_loudness,
-                        crossfeed: audio_crossfeed,
                         audio_mode,
                         dop_active: audio_dop_active,
                         exclusive_active: audio_exclusive_active,
@@ -330,7 +325,6 @@ impl Player {
             dsd_mode,
             replaygain_mode,
             replaygain_target_lufs,
-            crossfeed,
             audio_mode: stored_audio_mode,
             requested_rate,
             stream_rate,
@@ -487,7 +481,7 @@ impl Player {
             ReplayGainMode::from_u8(self.replaygain_mode.load(Ordering::Relaxed));
         state.replaygain_target_lufs =
             f32::from_bits(self.replaygain_target_lufs.load(Ordering::Relaxed));
-        state.crossfeed = CrossfeedMode::from_u8(self.crossfeed.load(Ordering::Relaxed));
+        state.crossfeed = self.spatial.crossfeed_preset();
         state.native_dsd = self.native_playing.load(Ordering::Relaxed);
         state.dsd_form = if !state.native_dsd {
             DsdForm::Pcm
@@ -733,16 +727,6 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.replaygain_target_lufs = lufs;
-        }
-
-        Ok(())
-    }
-
-    pub fn set_crossfeed(&self, mode: CrossfeedMode) -> Result<()> {
-        self.crossfeed.store(mode.as_u8(), Ordering::Relaxed);
-
-        if let Ok(mut state) = self.state.lock() {
-            state.crossfeed = mode;
         }
 
         Ok(())

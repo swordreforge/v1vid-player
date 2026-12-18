@@ -2,9 +2,11 @@
 //! width / balance and an IIR bass-mono stage. Crossfeed and FIR convolution
 //! arrive in later milestones; this stage is allocation-free in `process`.
 
+use super::crossfeed::Crossfeed;
 use crate::eq::{Biquad, FilterKind};
 use crate::spatial::{
-    ChannelMode, DEFAULT_SAMPLE_RATE, MAX_SPATIAL_BANDS, MatrixConfig, SpatialEqBand, SpatialPreset,
+    ChannelMode, CrossfeedPreset, DEFAULT_SAMPLE_RATE, MAX_SPATIAL_BANDS, MatrixConfig,
+    SpatialEqBand, SpatialPreset,
 };
 
 /// Bass-mono low-pass Butterworth Q (second order, -3 dB at the cutoff).
@@ -108,10 +110,16 @@ struct SpatialSpec {
     balance: f32,
     bass_enabled: bool,
     bass_freq: f32,
+    crossfeed_on: bool,
+    crossfeed_cutoff_hz: f32,
+    crossfeed_delay_ms: f32,
+    crossfeed_cross_gain: f32,
+    crossfeed_direct_gain: f32,
 }
 
 impl SpatialSpec {
     fn from_preset(preset: &SpatialPreset) -> Self {
+        let crossfeed = preset.crossfeed.effective();
         Self {
             channel_mode: preset.channel_mode,
             matrix: preset.matrix,
@@ -123,12 +131,19 @@ impl SpatialSpec {
             balance: preset.balance,
             bass_enabled: preset.bass_mono.enabled,
             bass_freq: preset.bass_mono.freq_hz,
+            crossfeed_on: preset.crossfeed.preset != CrossfeedPreset::Off,
+            crossfeed_cutoff_hz: crossfeed.cutoff_hz,
+            crossfeed_delay_ms: crossfeed.delay_ms,
+            crossfeed_cross_gain: crossfeed.cross_gain,
+            crossfeed_direct_gain: crossfeed.direct_gain_comp,
         }
     }
 
     fn is_structural_change(&self, next: &Self) -> bool {
         self.channel_mode != next.channel_mode
             || self.bass_enabled != next.bass_enabled
+            || self.crossfeed_on != next.crossfeed_on
+            || self.crossfeed_delay_ms != next.crossfeed_delay_ms
             || self.left.layout_differs(&next.left)
             || self.right.layout_differs(&next.right)
             || self.mid.layout_differs(&next.mid)
@@ -142,6 +157,10 @@ impl SpatialSpec {
             || self.balance != next.balance
             || self.bass_enabled != next.bass_enabled
             || self.bass_freq != next.bass_freq
+            || self.crossfeed_cutoff_hz != next.crossfeed_cutoff_hz
+            || self.crossfeed_delay_ms != next.crossfeed_delay_ms
+            || self.crossfeed_cross_gain != next.crossfeed_cross_gain
+            || self.crossfeed_direct_gain != next.crossfeed_direct_gain
             || self.left.params_differ(&next.left)
             || self.right.params_differ(&next.right)
             || self.mid.params_differ(&next.mid)
@@ -236,6 +255,7 @@ pub struct SpatialProcessor {
     mid_eq: EqBank,
     side_eq: EqBank,
     bass_lp: Biquad,
+    crossfeed: Crossfeed,
     applied: SpatialSpec,
     ramp_start: SpatialSpec,
     target: SpatialSpec,
@@ -258,6 +278,7 @@ impl Default for SpatialProcessor {
             mid_eq: EqBank::default(),
             side_eq: EqBank::default(),
             bass_lp: Biquad::identity(),
+            crossfeed: Crossfeed::new(),
             applied: spec,
             ramp_start: spec,
             target: spec,
@@ -362,6 +383,12 @@ impl SpatialProcessor {
             }
         }
 
+        if self.applied.crossfeed_on {
+            let (next_left, next_right) = self.crossfeed.process(left, right);
+            left = next_left;
+            right = next_right;
+        }
+
         (left * self.fade, right * self.fade)
     }
 
@@ -377,6 +404,7 @@ impl SpatialProcessor {
         self.mid_eq.reset();
         self.side_eq.reset();
         self.bass_lp.reset();
+        self.crossfeed.reset();
 
         self.stage = Stage::Steady;
         self.fade = 1.0;
@@ -403,6 +431,13 @@ impl SpatialProcessor {
         } else {
             self.bass_lp = Biquad::identity();
         }
+        self.crossfeed.configure(
+            rate,
+            self.applied.crossfeed_cutoff_hz,
+            self.applied.crossfeed_delay_ms,
+            self.applied.crossfeed_cross_gain,
+            self.applied.crossfeed_direct_gain,
+        );
         self.ramp_start = self.applied;
     }
 
@@ -474,6 +509,23 @@ impl SpatialProcessor {
                 BASS_MONO_Q,
             );
             self.bass_lp.set_coefficients(coefficients);
+        }
+        applied.crossfeed_cutoff_hz =
+            lerp(start.crossfeed_cutoff_hz, target.crossfeed_cutoff_hz, t);
+        applied.crossfeed_cross_gain =
+            lerp(start.crossfeed_cross_gain, target.crossfeed_cross_gain, t);
+        applied.crossfeed_direct_gain =
+            lerp(start.crossfeed_direct_gain, target.crossfeed_direct_gain, t);
+        if applied.crossfeed_on
+            && (start.crossfeed_cutoff_hz != target.crossfeed_cutoff_hz
+                || start.crossfeed_cross_gain != target.crossfeed_cross_gain
+                || start.crossfeed_direct_gain != target.crossfeed_direct_gain)
+        {
+            self.crossfeed.update_parameters(
+                applied.crossfeed_cutoff_hz,
+                applied.crossfeed_cross_gain,
+                applied.crossfeed_direct_gain,
+            );
         }
 
         Self::ramp_channel_bank(

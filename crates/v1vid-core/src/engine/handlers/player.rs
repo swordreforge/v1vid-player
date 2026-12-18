@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
-use crate::model::{AudioMode, CrossfeedMode, DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
-use crate::spatial::{SpatialConfig, SpatialPreset};
+use crate::spatial::{CrossfeedConfig, CrossfeedPreset, SpatialConfig, SpatialPreset};
 use crate::variant::dedupe_tracks_with_index;
 
 use crate::engine::Engine;
@@ -259,15 +259,25 @@ impl Engine {
         Ok(json!({ "ok": true, "crossfade_ms": crossfade_ms }))
     }
 
+    /// Legacy toolbar/CLI entry point. Crossfeed now lives inside the spatial
+    /// stage; selecting a non-off preset enables the stage so the button keeps
+    /// its old audible meaning, and the old config field is gone.
     fn player_crossfeed(&self, params: Value) -> Result<Value> {
-        let mode = match str_param(&params, "mode") {
-            Some("weak") => CrossfeedMode::Weak,
-            Some("strong") => CrossfeedMode::Strong,
-            _ => CrossfeedMode::Off,
-        };
-        self.player.set_crossfeed(mode)?;
-        self.update_config(|config| config.crossfeed = mode)?;
-        Ok(json!({ "ok": true, "mode": mode }))
+        let preset = str_param(&params, "mode")
+            .and_then(CrossfeedPreset::parse)
+            .unwrap_or(CrossfeedPreset::Off);
+        let mut spatial = self.config_lock()?.spatial.clone();
+        let mut preset_config = self.player.spatial_runtime().1;
+        preset_config.crossfeed = CrossfeedConfig::with_preset(preset);
+        preset_config
+            .validate()
+            .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
+        let enabled = spatial.enabled || preset != CrossfeedPreset::Off;
+        spatial.enabled = enabled;
+        spatial.preset = preset_config.clone();
+        self.player.set_spatial(enabled, Some(preset_config))?;
+        self.update_config(|config| config.spatial = spatial)?;
+        Ok(json!({ "ok": true, "mode": preset }))
     }
 
     fn player_audio_mode(&self, params: Value) -> Result<Value> {

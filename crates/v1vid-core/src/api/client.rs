@@ -13,12 +13,10 @@ use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::{Error, Result};
 use crate::ipc;
 use crate::lyrics::LyricDoc;
-use crate::model::{
-    AudioMode, CrossfeedMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track,
-};
+use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
 use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
-use crate::spatial::{SpatialConfig, SpatialPreset};
+use crate::spatial::{CrossfeedPreset, SpatialConfig, SpatialPreset};
 use crate::spectrum::SpectrumResponse;
 
 /// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
@@ -351,8 +349,8 @@ pub fn player_replaygain_target(lufs: f32) -> Result<()> {
     send("player.replaygain.target", json!({ "lufs": lufs }))
 }
 
-pub fn player_crossfeed(mode: CrossfeedMode) -> Result<()> {
-    send("player.crossfeed", json!({ "mode": mode.as_str() }))
+pub fn player_crossfeed(preset: CrossfeedPreset) -> Result<()> {
+    send("player.crossfeed", json!({ "mode": preset.as_str() }))
 }
 
 // Library.

@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::eq::EqConfig;
 use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::Result;
-use crate::model::{AudioMode, CrossfeedMode, DsdMode, LyricsLayer, ReplayGainMode};
+use crate::model::{AudioMode, DsdMode, LyricsLayer, ReplayGainMode};
 use crate::paths;
 use crate::sink::OutputPreference;
-use crate::spatial::SpatialConfig;
+use crate::spatial::{CrossfeedConfig, CrossfeedPreset, SpatialConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -50,8 +50,10 @@ pub struct Config {
     pub replaygain_mode: ReplayGainMode,
     #[serde(default = "default_replaygain_target")]
     pub replaygain_target_lufs: f32,
-    #[serde(default)]
-    pub crossfeed: CrossfeedMode,
+    /// Legacy pre-spatial crossfeed field. Read once and migrated into
+    /// `spatial.crossfeed` by [`Config::load_from`], never serialized again.
+    #[serde(default, rename = "crossfeed", skip_serializing)]
+    legacy_crossfeed: Option<serde_json::Value>,
     #[serde(default)]
     pub lyrics_layer: LyricsLayer,
     /// Sink the player keeps as the system default while it is available.
@@ -124,7 +126,7 @@ impl Default for Config {
             equal_loudness: EqualLoudnessConfig::default(),
             replaygain_mode: ReplayGainMode::Off,
             replaygain_target_lufs: default_replaygain_target(),
-            crossfeed: CrossfeedMode::Off,
+            legacy_crossfeed: None,
             lyrics_layer: LyricsLayer::Overlay,
             output_preferred: None,
             meting_url: String::new(),
@@ -151,8 +153,27 @@ impl Config {
     /// a transient I/O error cannot overwrite the user's settings.
     fn load_from(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str(&text) {
-                Ok(config) => config,
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(value) => {
+                    let has_spatial = value.get("spatial").is_some();
+                    match serde_json::from_value::<Config>(value) {
+                        Ok(config) => {
+                            let mut config = config;
+                            let migrated = config.migrate_legacy_crossfeed(has_spatial);
+                            if migrated && let Err(error) = config.save_to(path) {
+                                tracing::warn!(
+                                    "cannot write migrated config {}: {error}",
+                                    path.display()
+                                );
+                            }
+                            config
+                        }
+                        Err(error) => {
+                            tracing::warn!("config {} is invalid: {error}", path.display());
+                            Config::default()
+                        }
+                    }
+                }
                 Err(error) => {
                     tracing::warn!("config {} is invalid: {error}", path.display());
                     Config::default()
@@ -170,6 +191,29 @@ impl Config {
                 Config::default()
             }
         }
+    }
+
+    /// Moves a legacy top-level `crossfeed` ("off"/"weak"/"strong") into
+    /// `spatial.crossfeed`. Returns whether the file must be written back so
+    /// the old field disappears from disk. An unknown value falls back to off.
+    fn migrate_legacy_crossfeed(&mut self, has_spatial_section: bool) -> bool {
+        let Some(legacy) = self.legacy_crossfeed.take() else {
+            return false;
+        };
+        let preset = legacy
+            .as_str()
+            .and_then(CrossfeedPreset::parse)
+            .unwrap_or_else(|| {
+                tracing::warn!("config: unknown legacy crossfeed value: {legacy}");
+                CrossfeedPreset::Off
+            });
+        if !has_spatial_section {
+            self.spatial.preset.crossfeed = CrossfeedConfig::with_preset(preset);
+            if preset != CrossfeedPreset::Off {
+                self.spatial.enabled = true;
+            }
+        }
+        true
     }
 
     pub fn save(&self) -> Result<()> {
@@ -291,6 +335,91 @@ mod tests {
         assert_eq!(config.volume, 0.5);
         assert!(!config.equal_loudness.enabled);
         assert_eq!(config.equal_loudness.amount, 1.0);
+    }
+
+    #[test]
+    fn legacy_crossfeed_is_migrated_once_and_removed_from_disk() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-config-{}-crossfeed-migration",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        std::fs::write(&path, r#"{"volume":0.5,"crossfeed":"weak"}"#).unwrap();
+
+        let config = Config::load_from(&path);
+        assert!(config.spatial.enabled);
+        assert_eq!(
+            config.spatial.preset.crossfeed.preset,
+            crate::spatial::CrossfeedPreset::Weak
+        );
+        assert!((config.spatial.preset.crossfeed.effective().cross_gain - 0.20).abs() < 1e-6);
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(raw.get("crossfeed").is_none());
+        let parsed: Config = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            parsed.spatial.preset.crossfeed.preset,
+            crate::spatial::CrossfeedPreset::Weak
+        );
+        assert!(parsed.spatial.enabled);
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn legacy_crossfeed_unknown_value_falls_back_to_off() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-config-{}-crossfeed-unknown",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        std::fs::write(&path, r#"{"volume":0.5,"crossfeed":"bogus"}"#).unwrap();
+
+        let config = Config::load_from(&path);
+        assert!(!config.spatial.enabled);
+        assert_eq!(
+            config.spatial.preset.crossfeed.preset,
+            crate::spatial::CrossfeedPreset::Off
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(raw.get("crossfeed").is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn existing_spatial_section_wins_over_legacy_crossfeed() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-config-{}-crossfeed-both",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"volume":0.5,"crossfeed":"strong","spatial":{"enabled":false,"preset":{"width":1.5}}}"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path);
+        assert!(!config.spatial.enabled);
+        assert!((config.spatial.preset.width - 1.5).abs() < 1e-6);
+        assert_eq!(
+            config.spatial.preset.crossfeed.preset,
+            crate::spatial::CrossfeedPreset::Off
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(raw.get("crossfeed").is_none());
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

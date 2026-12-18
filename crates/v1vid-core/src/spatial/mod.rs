@@ -558,6 +558,13 @@ impl SpatialControl {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn crossfeed_preset(&self) -> CrossfeedPreset {
+        self.preset
+            .lock()
+            .map(|preset| preset.crossfeed.preset)
+            .unwrap_or_default()
+    }
+
     pub fn preset_name(&self) -> String {
         self.preset
             .lock()
@@ -602,6 +609,7 @@ impl SpatialControl {
     }
 }
 
+mod crossfeed;
 mod dsp;
 
 pub(crate) use dsp::SpatialProcessor;

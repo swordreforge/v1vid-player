@@ -1,7 +1,6 @@
 pub mod analysis;
 pub mod api;
 pub mod config;
-pub mod crossfeed;
 pub mod cue;
 pub mod dac;
 pub mod db;

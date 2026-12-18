@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::spatial::CrossfeedPreset;
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Track {
     #[serde(default)]
@@ -167,41 +169,6 @@ impl AudioMode {
             "follow" | "auto" => Some(AudioMode::Follow),
             "bitperfect" | "bit-perfect" => Some(AudioMode::Bitperfect),
             _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum CrossfeedMode {
-    #[default]
-    Off,
-    Weak,
-    Strong,
-}
-
-impl CrossfeedMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CrossfeedMode::Off => "off",
-            CrossfeedMode::Weak => "weak",
-            CrossfeedMode::Strong => "strong",
-        }
-    }
-
-    pub fn as_u8(self) -> u8 {
-        match self {
-            CrossfeedMode::Off => 0,
-            CrossfeedMode::Weak => 1,
-            CrossfeedMode::Strong => 2,
-        }
-    }
-
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => CrossfeedMode::Weak,
-            2 => CrossfeedMode::Strong,
-            _ => CrossfeedMode::Off,
         }
     }
 }
@@ -444,7 +411,7 @@ pub struct PlayerState {
     #[serde(default)]
     pub replaygain_target_lufs: f32,
     #[serde(default)]
-    pub crossfeed: CrossfeedMode,
+    pub crossfeed: CrossfeedPreset,
     /// Set when the current output disappears or only a virtual sink remains.
     #[serde(default)]
     pub output_notice: Option<String>,

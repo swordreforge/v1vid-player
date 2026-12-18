@@ -1,9 +1,8 @@
 //! Playback transport actions: selection, transport, toggles and seeking.
 
 use v1vid_core::api;
-use v1vid_core::model::{
-    CrossfeedMode, DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode,
-};
+use v1vid_core::model::{DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode};
+use v1vid_core::spatial::CrossfeedPreset;
 
 use crate::app::App;
 
@@ -145,9 +144,9 @@ impl App {
 
     pub(crate) fn cycle_crossfeed(&mut self) {
         let mode = match self.player.crossfeed {
-            CrossfeedMode::Off => CrossfeedMode::Weak,
-            CrossfeedMode::Weak => CrossfeedMode::Strong,
-            CrossfeedMode::Strong => CrossfeedMode::Off,
+            CrossfeedPreset::Off => CrossfeedPreset::Weak,
+            CrossfeedPreset::Weak => CrossfeedPreset::Strong,
+            CrossfeedPreset::Strong | CrossfeedPreset::Custom => CrossfeedPreset::Off,
         };
 
         if let Err(error) = api::player_crossfeed(mode) {
