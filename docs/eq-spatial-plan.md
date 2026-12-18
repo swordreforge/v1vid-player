@@ -25,7 +25,7 @@
 | 配置存储 | `config.json` 新增独立 `spatial` 配置与版本号，独立 IPC / CLI；旧 `crossfeed` 一次性迁移后删除旧字段 |
 | 拆 crate | 暂不拆；保持 `spatial/` 为 crate-ready module，规则同 `eq/` |
 | 验收方式 | 先通过自动化检查（单测、fmt/clippy、依赖与许可证检查），平台矩阵由现有 CI/CD 兜底（含 Linux/Windows 及相关目标） |
-| HRTF 资产 | 已有本地数据（`/home/swordreforge/下载/dataset`）：MIT KEMAR SOFA 与 SADIE II SOFA（CC BY 4.0）；M4.5 优先 MIT，其次 CC BY 4.0 并保留署名 |
+| HRTF 资产 | 已有本地数据（`/home/swordreforge/下载/dataset`）：MIT KEMAR SOFA（SONICOM 记录 Rights: Other，无使用限制但要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）优先；SADIE II SOFA 次之（SONICOM 记录 Apache-2.0，本地包附 CC BY 4.0 Attribution，保留署名/许可文本） |
 | 实施节奏 | 先文档评审；M4.1 矩阵/每声道 EQ → M4.2 crossfeed → M4.3 FIR → M4.4 UI → M4.5 可选 HRTF |
 
 ## 1. 现状审视
@@ -371,10 +371,13 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 ### M4.5（可选远期）：静态 HRTF / SOFA
 
-- 本地已有 SOFA 资产：`/home/swordreforge/下载/dataset/MIT KEYMAR/`（Normal Pinna、Large Pinna 两个 MIT KEMAR `.sofa`）与 `/home/swordreforge/下载/dataset/SADIE II/`（D1、D2、H3–H20 共 20 个 48 kHz/24-bit/256-tap `.sofa`，随附 `CC BY 4.0 Attribution`）。
-- 许可优先级：MIT 优先（KEMAR），其次 CC BY 4.0（SADIE II）；若随发行包分发必须保留署名/许可文本，并在 `THIRD_PARTY_NOTICES.md` 或资源 NOTICE 中记录；资产文件较大（数据集约 242 MB）不直接整包进仓库，按需选择并写清来源与许可。
+- 本地已有 SOFA 资产（约 242 MB，不直接整包进仓库）：
+  - **MIT KEMAR**：`/home/swordreforge/下载/dataset/MIT KEYMAR/`（目录名如此），`Normal Pinna`、`Large Pinna` 两个 `.sofa`。SONICOM 记录：Creators Gardner & Martin (MIT Media Lab)，Production Year 1995，Rights: Other —— **无使用限制，但要求研究或商业应用引用 Gardner and Martin (1995), JASA, DOI: 10.1121/1.412407**。分发时在 NOTICE/关于页保留引用。
+  - **SADIE II**：`/home/swordreforge/下载/dataset/SADIE II/`，D1、D2、H3–H20 共 20 个 48 kHz/24-bit/256-tap `.sofa`（其中 H3–H20 为 18 名真人、D1/D2 为 2 个仿真头）。SONICOM 元数据 Rights: **Apache License 2.0**；本地数据包另附 `CC BY 4.0 Attribution` 文件（Kearney、Armstrong、Thresh、Murphy，University of York）。分发时按更严格口径同时保留 SONICOM/作者署名与本地 CC BY 4.0 Attribution 文件，并注明来源论文 DOI: 10.3390/app8112029 与 SADIE 项目页面。
+- 许可优先级：**MIT KEMAR（无限制、要求引用）优先，SADIE II 次之**；若随发行包分发必须保留署名/引用/许可文本，并在 `THIRD_PARTY_NOTICES.md` 或资源 NOTICE 中记录；如需再下载资产，先核对 SONICOM 页面及包内许可文本是否更新。
 - 仅在明确需求与 HRTF 资产许可确认后启动；首版只做固定预设静态双耳，不做头动追踪。
 - 需单独评估重采样/延迟、与现有 crossfeed 的互斥关系和 CPU；SOFA 解析库候选 `sofar`（MIT/Apache-2.0，纯 Rust）。
+- 实现前核对点：确认随包发布中只包含实际使用的 SOFA 子集（避免整包 242 MB），并确认 `THIRD_PARTY_NOTICES.md`/资源 NOTICE 同时包含 KEMAR 引用与 SADIE II 两份署名。
 
 ## 9. 质量门禁
 
@@ -418,7 +421,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | `audionimbus` | 0.18 | MIT/Apache-2.0 包装 | Steam Audio FFI | 不引入（非纯 Rust 后端） |
 | `sofar` | 0.4.1 | MIT/Apache-2.0 | M4.5 的 SOFA 读取与 HRTF 渲染候选（纯 Rust） | 远期候选，不在 M4.1–M4.4 引入 |
 | `hrtf` | 0.10.0 | MIT | M4.5 备选 | 不如 `sofar` 标准，备选 |
-| HRTF/SOFA 资产 | — | MIT KEMAR 优先；SADIE II 为 CC BY 4.0 | M4.5 | 本地已有数据集；分发时保留署名/许可，不整包塞仓库 |
+| HRTF/SOFA 资产 | — | MIT KEMAR：无使用限制、要求引用 (DOI 10.1121/1.412407)；SADIE II：SONICOM 记录 Apache-2.0，本地包附 CC BY 4.0 Attribution | M4.5 | 本地已有数据集；优先 KEMAR；分发时保留引用与两份署名/许可文本，不整包塞仓库 |
 
 说明：`rustfft` 实际为 `MIT OR Apache-2.0` 双许可（宽松），`realfft` MIT，`fft-convolver` MIT，`rtsan-standalone` 及其子 crate Apache-2.0；均在现有 `deny.toml` 允许列表范围内。引入后必须运行 `scripts/third-party.py` 更新 `THIRD_PARTY_NOTICES.md` 与 UI 依赖表，并跑 `cargo deny check`。`symphonia` 已存在且为 MPL-2.0 文件级 copyleft（不修改其源码）。
 
@@ -433,7 +436,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - **UI 复杂度**：L/R 与 M/S 两套曲线、矩阵模式、IR 预览容易让页面拥挤；首版坚持互斥模式并复用 eq 页交互。
 - **响应展示**：M/S/矩阵是二维转移关系，不能只画一条“总响应”误导用户；文档和 UI 图例要说明。
 - **Wave/IR 解析安全**：按项目规范把长度/声道数/块大小当敌意输入，防止 OOM/越界/panic；AIFF/多声道按阶段实现，首版拒绝要给出清晰原因。
-- **HRTF 资产许可**：M4.5 使用 MIT KEMAR 优先、SADIE II CC BY 4.0 次之；SADIE II 分发必须带署名文本，KEMAR 需核对来源许可文件；不要提交许可不明或整包大体积数据。
+- **HRTF 资产许可**：MIT KEMAR 无使用限制但要求引用 Gardner & Martin (1995, JASA, DOI 10.1121/1.412407)；SADIE II 元数据为 Apache-2.0、本地包附 CC BY 4.0 Attribution（University of York / Kearney 等，DOI 10.3390/app8112029），分发时按更严格口径同时保留署名，并在 NOTICE/`THIRD_PARTY_NOTICES.md` 记录；不要提交许可不明或整包大体积数据。
 - **不要过度承诺**：不称“母带级”或“专业校准”，用门禁与实测数据说话。
 
 ## 12. 验证方法
@@ -457,7 +460,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 6. **命名预设**：独立命名空间预设；建议与 EQ 预设绑定（EQ 预设记录可选空间预设名，加载联动，缺失回退提示）。
 7. **bass mono**：首版 IIR 分频优先，短 FIR 后续考虑。
 8. **旧 crossfeed 字段**：彻底迁移到 `spatial.crossfeed` 后移除旧字段，不做长期双字段兼容。
-9. **HRTF 资产**：本地已有 `/home/swordreforge/下载/dataset`；优先 MIT（MIT KEMAR），其次 CC BY 4.0（SADIE II，保留署名）。
+9. **HRTF 资产**：本地已有 `/home/swordreforge/下载/dataset`；优先 MIT KEMAR（SONICOM Rights: Other，无使用限制、要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407），其次 SADIE II（SONICOM 记录 Apache-2.0，本地附 CC BY 4.0 Attribution；保留署名/许可文本）。
 10. **验收/平台**：先通过自动化检查（单测、fmt/clippy、依赖与许可证），平台支持由现有 CI/CD 兜底。
 
 仍待实现前细化：
@@ -484,3 +487,4 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 |---|---|
 | 2026-12-18 | 创建空间 EQ / 空间处理计划：现状审视、能力分层、独立的 spatial 阶段与配置模型、矩阵/M-S/每声道 EQ、可配置 crossfeed、分块 FFT 卷积房间校正、IPC/CLI/UI、M4.0–M4.5 里程碑与质量门禁；仅文档，未写代码 |
 | 2026-12-18 | 汇入开放问题确认结果：首版静态/互斥模式/每边≥16 段/IIR bass mono；IR 首版 WAV+float、AIFF 与多声道分阶段；延迟明显时补偿；自研 vs `rustfft`/`realfft`/`fft-convolver` 基准后定且宽松许可；独立命名预设与 EQ 绑定；旧 crossfeed 彻底迁移；本地 HRTF 资产 MIT 优先、SADIE II CC BY 4.0；自动化检查+CI/CD 验收；更新依赖选型表与里程碑 |
+| 2026-12-18 | 核实并记录 HRTF 资产许可元数据：MIT KEMAR 为 SONICOM Rights: Other（无使用限制，要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）；SADIE II 为 SONICOM Rights: Apache-2.0 且本地包附 CC BY 4.0 Attribution（DOI 10.3390/app8112029）；M4.5 分发按更严格口径保留引用与署名 |
