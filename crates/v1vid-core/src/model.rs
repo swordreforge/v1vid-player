@@ -223,6 +223,16 @@ pub enum PlaybackStatus {
     Paused,
 }
 
+impl PlaybackStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaybackStatus::Stopped => "stopped",
+            PlaybackStatus::Playing => "playing",
+            PlaybackStatus::Paused => "paused",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LoopMode {

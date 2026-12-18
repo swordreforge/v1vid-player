@@ -108,6 +108,7 @@ v1vid daemon     # start engine + tray + supervisor (default)
 v1vid ui         # main window (normally spawned by the daemon)
 v1vid lyrics     # desktop lyrics overlay (normally spawned by the daemon)
 v1vid ctl ...    # talk to the running daemon
+v1vid capture --scene wall --out frames/wall  # headless iced_wgpu frames
 ```
 
 `v1vid` with no argument is `daemon`. The daemon starts the UI and/or lyrics based on
@@ -116,6 +117,40 @@ alias for `daemon` (in-process UI is not wired yet). Only one daemon may run per
 session: a second one would replace the control socket and open the same audio
 device again (which is how native DSD ended up with an ALSA `EIO`), so it now
 refuses to start.
+
+### Headless capture
+
+`v1vid capture` renders the real `App` view through the iced `UserInterface`
+loop and `iced_wgpu`'s offscreen headless renderer, without a Wayland
+compositor, window or audio device. By default it copies the local v1vid data
+directory (library database + WAL, config, stage scene and shaders) read-only
+into a temporary tree and renders that real library: real covers, real lyric
+files, the configured EQ preset, real decoded spectrum and EBU R128 loudness
+blocks, plus the app's own hover/drag/lyric message handling. `--synthetic`
+forces a deterministic generated fixture (18 albums/72 tracks) and
+`--data-dir <DIR>` picks another snapshot directory. Source media is only read,
+never modified.
+
+```bash
+# one still
+cargo run --release -p v1vid --bin v1vid -- capture \
+  --scene player --out frames/player --width 1100 --height 720 --frames 1
+
+# a 6 s / 24 fps clip
+cargo run --release -p v1vid --bin v1vid -- capture \
+  --scene stage --out frames/stage --width 1100 --height 720 \
+  --fps 24 --frames 144
+
+ffmpeg -framerate 24 -i frames/stage/frame-%04d.png \
+  -an -c:v libvpx-vp9 -b:v 0 -crf 35 -row-mt 1 -pix_fmt yuv420p stage.webm
+```
+
+Scenes: `wall` (cover wall), `player` (now playing + lyrics), `stage`
+(lyrics performance scene) and `eq` (equalizer page). Frames are written as
+`frame-0000.png`, `frame-0001.png`, … The capture is an in-process iced_wgpu
+render of the real view tree, not a hardware desktop recording: compositor
+blur, real wallpaper transparency and LETECIEL hardware state are outside the
+image. See `docs/headless-capture.md`.
 
 ### Desktop entry
 
