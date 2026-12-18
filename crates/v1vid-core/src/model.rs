@@ -396,10 +396,15 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_preset: String,
-    /// Advanced spatial processing master switch (M4.0 skeleton; DSP stages
-    /// are added in later milestones).
+    /// Advanced spatial processing master switch.
     #[serde(default)]
     pub spatial_enabled: bool,
+    /// Fixed FIR processing latency in frames; playback position is displayed
+    /// with this compensation while convolution is active.
+    #[serde(default)]
+    pub spatial_latency_frames: u32,
+    #[serde(default)]
+    pub spatial_latency_ms: f32,
     /// Volume-dependent equal-loudness compensation.
     #[serde(default)]
     pub loudness_enabled: bool,

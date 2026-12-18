@@ -1,3 +1,4 @@
+use super::convolution::{ConvolutionRuntime, LoadedIr};
 use super::*;
 
 #[test]
@@ -500,4 +501,373 @@ fn spatial_processor_applies_crossfeed_only_when_the_preset_is_on() {
         right_energy += right.abs();
     }
     assert!(right_energy > 0.0);
+}
+
+fn write_wav(
+    path: &std::path::Path,
+    format_tag: u16,
+    channels: u16,
+    rate: u32,
+    bits: u16,
+    frames: &[f32],
+) {
+    let bytes_per_sample = (bits / 8) as usize;
+    let data_len = frames.len() * bytes_per_sample;
+    let block_align = channels * bits / 8;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&format_tag.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for sample in frames {
+        match (format_tag, bits) {
+            (1, 16) => {
+                let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            (1, 24) => {
+                let value = (sample.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+                let bytes = value.to_le_bytes();
+                out.extend_from_slice(&bytes[..3]);
+            }
+            (1, 32) => {
+                let value = (sample.clamp(-1.0, 1.0) * i32::MAX as f32).round() as i32;
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            (3, 32) => out.extend_from_slice(&sample.to_le_bytes()),
+            (3, 64) => out.extend_from_slice(&(*sample as f64).to_le_bytes()),
+            _ => unreachable!(),
+        }
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+fn scratch_ir_dir(name: &str) -> std::path::PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("v1vid-spatial-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+fn wav_ir_loader_reads_pcm_and_float_formats() {
+    let directory = scratch_ir_dir("wav-formats");
+    for (format_tag, bits) in [(1u16, 16u16), (1, 24), (1, 32), (3, 32), (3, 64)] {
+        let path = directory.join(format!("ir-{format_tag}-{bits}.wav"));
+        let frames = vec![0.0, 0.25, 0.5, 0.25, 0.0, 0.25, 0.0, 0.25];
+        write_wav(&path, format_tag, 2, 48_000, bits, &frames);
+        let loaded = load_ir_wav(&path).unwrap();
+        assert_eq!(loaded.channels, 2);
+        assert_eq!(loaded.source_rate, 48_000);
+        assert_eq!(loaded.frames, 4);
+        assert!((loaded.left[1] - 0.5).abs() < 0.01, "{format_tag}/{bits}");
+        assert!((loaded.right[0] - 0.25).abs() < 0.01, "{format_tag}/{bits}");
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn wav_ir_loader_duplicates_mono_and_rejects_bad_inputs() {
+    let directory = scratch_ir_dir("wav-bad");
+    let mono = directory.join("mono.wav");
+    write_wav(&mono, 3, 1, 48_000, 32, &[0.25, -0.5, 0.75]);
+    let loaded = load_ir_wav(&mono).unwrap();
+    assert_eq!(loaded.channels, 1);
+    assert_eq!(loaded.left, loaded.right);
+    assert!(loaded.preview_note().is_some());
+
+    let surround = directory.join("surround.wav");
+    write_wav(&surround, 3, 3, 48_000, 32, &[0.0; 12]);
+    let error = load_ir_wav(&surround).unwrap_err();
+    assert!(error.contains("multichannel"), "{error}");
+
+    let aiff = directory.join("room.aiff");
+    std::fs::write(&aiff, b"FORM\x00\x00\x00\x04AIFF").unwrap();
+    let error = load_ir_wav(&aiff).unwrap_err();
+    assert!(error.contains("AIFF"), "{error}");
+
+    let broken = directory.join("broken.wav");
+    std::fs::write(&broken, b"not a wave file").unwrap();
+    assert!(load_ir_wav(&broken).is_err());
+
+    let truncated = directory.join("truncated.wav");
+    let mut bytes = std::fs::read(&mono).unwrap();
+    bytes.truncate(bytes.len() - 8);
+    std::fs::write(&truncated, bytes).unwrap();
+    match load_ir_wav(&truncated) {
+        Ok(loaded) => assert!(loaded.frames <= 3),
+        Err(error) => assert!(!error.is_empty()),
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+fn convolution_preset() -> SpatialPreset {
+    SpatialPreset {
+        convolution: Some(ConvolutionConfig {
+            enabled: true,
+            ir_path: "test.wav".into(),
+            mix: 1.0,
+            preamp_db: 0.0,
+            pre_delay_ms: 0.0,
+            channel_mode: ConvolutionChannelMode::TrueStereo,
+            normalize: false,
+        }),
+        ..SpatialPreset::default()
+    }
+}
+
+fn make_ir(path: &str, paths: [Vec<f32>; 4], id: u64) -> (PreparedIr, ConvolutionRuntime) {
+    let prepared = PreparedIr::from_paths_for_test(path, 48_000, paths)
+        .unwrap()
+        .with_id(id);
+    let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+    (prepared, runtime)
+}
+
+fn direct_convolution(input: &[f32], ir: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0f32; input.len()];
+    for (index, value) in input.iter().enumerate() {
+        for (tap, coefficient) in ir.iter().enumerate() {
+            if index + tap < out.len() {
+                out[index + tap] += value * coefficient;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn fir_convolution_matches_direct_reference_with_block_latency() {
+    let rate = 48_000.0f32;
+    let ir = vec![0.5, 0.25, -0.125, 0.0625];
+    let (prepared, runtime) = make_ir("test.wav", [ir.clone(), vec![], vec![], ir.clone()], 1);
+    let mut processor = SpatialProcessor::default();
+    let preset = convolution_preset();
+    processor.set_preset_with_runtime(&preset, Some(&prepared), Some(Box::new(runtime)), rate);
+    assert_eq!(
+        processor.latency_frames(),
+        crate::spatial::convolution::BLOCK_FRAMES as u32
+    );
+
+    let input: Vec<f32> = (0..512)
+        .map(|index| ((index as f32) * 0.07).sin() * 0.5)
+        .collect();
+    let expected = direct_convolution(&input, &ir);
+    let latency = crate::spatial::convolution::BLOCK_FRAMES;
+    let mut output = Vec::with_capacity(input.len() + latency);
+    for index in 0..input.len() + latency {
+        let sample = input.get(index).copied().unwrap_or(0.0);
+        let (left, _) = processor.process(sample, 0.0);
+        output.push(left);
+    }
+    for index in 0..input.len() {
+        let actual = output[latency + index];
+        assert!(
+            (actual - expected[index]).abs() < 2e-4,
+            "sample {index}: {actual} vs {}",
+            expected[index]
+        );
+    }
+}
+
+#[test]
+fn true_stereo_uses_four_paths_and_stereo_ignores_cross_paths() {
+    let rate = 48_000.0f32;
+    let paths = [vec![0.5], vec![0.25], vec![-0.125], vec![0.75]];
+    let latency = crate::spatial::convolution::BLOCK_FRAMES;
+    for (mode, expected_left, expected_right) in [
+        (ConvolutionChannelMode::TrueStereo, 0.5f32, 0.25f32),
+        (ConvolutionChannelMode::Stereo, 0.5f32, 0.0f32),
+    ] {
+        let (prepared, runtime) = make_ir("test.wav", paths.clone(), 1);
+        let mut preset = convolution_preset();
+        preset.convolution.as_mut().unwrap().channel_mode = mode;
+        let mut processor = SpatialProcessor::default();
+        processor.set_preset_with_runtime(&preset, Some(&prepared), Some(Box::new(runtime)), rate);
+        let mut left_out = 0.0;
+        let mut right_out = 0.0;
+        for index in 0..latency + 1 {
+            let (input_left, input_right) = if index == 0 { (1.0, 0.0) } else { (0.0, 0.0) };
+            let (left, right) = processor.process(input_left, input_right);
+            if index == latency {
+                left_out = left;
+                right_out = right;
+            }
+        }
+        assert!(
+            (left_out - expected_left).abs() < 1e-4,
+            "{mode:?}: {left_out}"
+        );
+        assert!(
+            (right_out - expected_right).abs() < 1e-4,
+            "{mode:?}: {right_out}"
+        );
+    }
+
+    let (prepared, runtime) = make_ir("test.wav", paths, 1);
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtime(
+        &convolution_preset(),
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        rate,
+    );
+    let mut left_out = 0.0;
+    let mut right_out = 0.0;
+    for index in 0..latency + 1 {
+        let (input_left, input_right) = if index == 0 { (0.0, 1.0) } else { (0.0, 0.0) };
+        let (left, right) = processor.process(input_left, input_right);
+        if index == latency {
+            left_out = left;
+            right_out = right;
+        }
+    }
+    assert!((left_out + 0.125).abs() < 1e-4);
+    assert!((right_out - 0.75).abs() < 1e-4);
+}
+
+#[test]
+fn convolution_mix_preamp_normalize_and_pre_delay_work() {
+    let rate = 48_000.0f32;
+    let latency = crate::spatial::convolution::BLOCK_FRAMES;
+    let (prepared, runtime) = make_ir("test.wav", [vec![2.0], vec![], vec![], vec![2.0]], 1);
+    let mut preset = convolution_preset();
+    {
+        let conv = preset.convolution.as_mut().unwrap();
+        conv.mix = 0.5;
+        conv.preamp_db = -6.0206;
+        conv.normalize = true;
+        conv.pre_delay_ms = 10.0;
+    }
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtime(&preset, Some(&prepared), Some(Box::new(runtime)), rate);
+    let pre_delay = 480;
+    assert_eq!(processor.latency_frames(), (latency + pre_delay) as u32);
+    let mut outputs = Vec::new();
+    for index in 0..latency + pre_delay + 1 {
+        let (left, _) = processor.process(if index == 0 { 1.0 } else { 0.0 }, 0.0);
+        outputs.push(left);
+    }
+    // Dry impulse: 0.5 * 0.5 block delay. Wet: 0.5 mix * 0.5 preamp * 0.5 peak norm * 2 IR = 0.25.
+    assert!(
+        (outputs[latency] - 0.5).abs() < 1e-3,
+        "dry {:?}",
+        outputs[latency]
+    );
+    assert!(
+        (outputs[latency + pre_delay] - 0.25).abs() < 1e-3,
+        "wet {:?}",
+        outputs[latency + pre_delay]
+    );
+}
+
+#[test]
+fn reset_clears_fir_tail_and_missing_ir_falls_back_to_dry() {
+    let rate = 48_000.0f32;
+    let (prepared, runtime) = make_ir(
+        "test.wav",
+        [vec![0.0, 0.0, 0.0, 0.0, 1.0], vec![], vec![], vec![]],
+        1,
+    );
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtime(
+        &convolution_preset(),
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        rate,
+    );
+    let latency = crate::spatial::convolution::BLOCK_FRAMES;
+    for index in 0..latency + 8 {
+        let _ = processor.process(if index == 0 { 1.0 } else { 0.0 }, 0.0);
+    }
+    processor.reset();
+    for _ in 0..512 {
+        assert_eq!(processor.process(0.0, 0.0), (0.0, 0.0));
+    }
+
+    let mut missing = SpatialProcessor::default();
+    let mut preset = convolution_preset();
+    preset.convolution.as_mut().unwrap().ir_path = "missing.wav".into();
+    missing.set_preset_with_runtime(&preset, None, None, rate);
+    assert_eq!(missing.latency_frames(), 0);
+    assert_eq!(missing.process(0.125, -0.25), (0.125, -0.25));
+}
+
+#[test]
+fn switching_ir_fades_without_a_click() {
+    let rate = 48_000.0f32;
+    let (first, runtime) = make_ir("first.wav", [vec![1.0], vec![], vec![], vec![1.0]], 1);
+    let mut preset = convolution_preset();
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtime(&preset, Some(&first), Some(Box::new(runtime)), rate);
+    let mut phase = 0.0f32;
+    let step = std::f32::consts::TAU * 440.0 / rate;
+    let amplitude = 0.1f32;
+    let mut previous = 0.0f32;
+    for index in 0..4096 {
+        if index == 2048 {
+            let (second, runtime) =
+                make_ir("second.wav", [vec![0.5], vec![], vec![], vec![0.5]], 2);
+            preset.convolution.as_mut().unwrap().ir_path = "second.wav".into();
+            processor.queue_preset_with_runtime(
+                &preset,
+                Some(&second),
+                Some(Box::new(runtime)),
+                rate,
+            );
+        }
+        let sample = amplitude * phase.sin();
+        phase += step;
+        let (left, _) = processor.process(sample, sample);
+        if index > crate::spatial::convolution::BLOCK_FRAMES + 4 {
+            assert!((left - previous).abs() < 2.0 * amplitude * step + 1e-4);
+        }
+        previous = left;
+    }
+}
+
+#[test]
+fn spatial_control_reports_status_and_latency_after_rate_change() {
+    let control = SpatialControl::new(convolution_preset());
+    let loaded = LoadedIr {
+        path: "test.wav".into(),
+        source_rate: 48_000,
+        channels: 1,
+        frames: 4,
+        left: vec![0.5, 0.25, 0.0, 0.0],
+        right: vec![0.5, 0.25, 0.0, 0.0],
+    };
+    let prepared = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();
+    control.install_ir(std::sync::Arc::new(loaded), prepared);
+    control.set(
+        true,
+        Some(SpatialPreset {
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "test.wav".into(),
+                pre_delay_ms: 10.0,
+                ..ConvolutionConfig::default()
+            }),
+            ..SpatialPreset::default()
+        }),
+    );
+    let status = control.status(48_000, false);
+    assert!(status.ir_loaded);
+    assert!(status.ir_info.is_some());
+    assert_eq!(
+        status.latency_frames,
+        crate::spatial::convolution::BLOCK_FRAMES as u32 + 480
+    );
+    assert_eq!(control.status(96_000, false).latency_frames, 0);
+    assert_eq!(control.status(48_000, true).latency_frames, 0);
 }

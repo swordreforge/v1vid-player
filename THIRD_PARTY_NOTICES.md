@@ -891,6 +891,13 @@ dependency (MIT OR Apache-2.0). Both run at build time only, to compile
 `assets/icon/v1vid.ico` into the executables; neither is linked into a shipped
 binary.
 
+FIR room correction uses `fft-convolver` 0.4 (MIT), which depends on `realfft`
+3.5 (MIT) and `rtsan-standalone` 0.3 (Apache-2.0; its annotations are
+compile-time no-ops unless `RTSAN_ENABLE` is set, so no C runtime is linked).
+`realfft` uses `rustfft` (MIT OR Apache-2.0), already present transitively
+through `symphonia-core`; `rtsan-standalone-sys` also pulls `num_cpus` (MIT OR
+Apache-2.0). All are covered by the Apache-2.0/MIT texts below.
+
 The two texts below are the license terms themselves. Each crate's own
 copyright line is in its `LICENSE`/`LICENSE-MIT`/`LICENSE-APACHE` file, fetched
 with the source.

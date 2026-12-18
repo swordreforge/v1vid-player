@@ -2,11 +2,12 @@
 //! width / balance and an IIR bass-mono stage. Crossfeed and FIR convolution
 //! arrive in later milestones; this stage is allocation-free in `process`.
 
+use super::convolution::{ConvolutionRuntime, PreparedIr};
 use super::crossfeed::Crossfeed;
 use crate::eq::{Biquad, FilterKind};
 use crate::spatial::{
-    ChannelMode, CrossfeedPreset, DEFAULT_SAMPLE_RATE, MAX_SPATIAL_BANDS, MatrixConfig,
-    SpatialEqBand, SpatialPreset,
+    ChannelMode, ConvolutionChannelMode, CrossfeedPreset, DEFAULT_SAMPLE_RATE, MAX_SPATIAL_BANDS,
+    MatrixConfig, SpatialEqBand, SpatialPreset,
 };
 
 /// Bass-mono low-pass Butterworth Q (second order, -3 dB at the cutoff).
@@ -115,11 +116,40 @@ struct SpatialSpec {
     crossfeed_delay_ms: f32,
     crossfeed_cross_gain: f32,
     crossfeed_direct_gain: f32,
+    conv_active: bool,
+    conv_ir_key: u64,
+    conv_mix: f32,
+    conv_preamp_db: f32,
+    conv_pre_delay_ms: f32,
+    conv_channel_mode: ConvolutionChannelMode,
+    conv_normalize: bool,
 }
 
 impl SpatialSpec {
     fn from_preset(preset: &SpatialPreset) -> Self {
+        Self::from_preset_with_ir(preset, None, DEFAULT_SAMPLE_RATE)
+    }
+
+    fn from_preset_with_ir(
+        preset: &SpatialPreset,
+        prepared: Option<&PreparedIr>,
+        sample_rate: f32,
+    ) -> Self {
         let crossfeed = preset.crossfeed.effective();
+        let convolution = preset.convolution.as_ref();
+        let conv_match = convolution.is_some_and(|convolution| {
+            convolution.enabled
+                && !convolution.ir_path.is_empty()
+                && prepared.is_some_and(|prepared| {
+                    prepared.path() == convolution.ir_path
+                        && (prepared.stream_rate() as f32 - sample_rate.max(1.0)).abs() <= 0.5
+                })
+        });
+        let conv_ir_key = if conv_match {
+            prepared.map(PreparedIr::id).unwrap_or(0)
+        } else {
+            0
+        };
         Self {
             channel_mode: preset.channel_mode,
             matrix: preset.matrix,
@@ -136,6 +166,15 @@ impl SpatialSpec {
             crossfeed_delay_ms: crossfeed.delay_ms,
             crossfeed_cross_gain: crossfeed.cross_gain,
             crossfeed_direct_gain: crossfeed.direct_gain_comp,
+            conv_active: conv_match,
+            conv_ir_key,
+            conv_mix: convolution.map(|conv| conv.mix).unwrap_or(1.0),
+            conv_preamp_db: convolution.map(|conv| conv.preamp_db).unwrap_or(0.0),
+            conv_pre_delay_ms: convolution.map(|conv| conv.pre_delay_ms).unwrap_or(0.0),
+            conv_channel_mode: convolution
+                .map(|conv| conv.channel_mode)
+                .unwrap_or_default(),
+            conv_normalize: convolution.map(|conv| conv.normalize).unwrap_or(true),
         }
     }
 
@@ -144,6 +183,11 @@ impl SpatialSpec {
             || self.bass_enabled != next.bass_enabled
             || self.crossfeed_on != next.crossfeed_on
             || self.crossfeed_delay_ms != next.crossfeed_delay_ms
+            || self.conv_active != next.conv_active
+            || self.conv_ir_key != next.conv_ir_key
+            || self.conv_channel_mode != next.conv_channel_mode
+            || self.conv_normalize != next.conv_normalize
+            || (self.conv_pre_delay_ms - next.conv_pre_delay_ms).abs() > 1e-4
             || self.left.layout_differs(&next.left)
             || self.right.layout_differs(&next.right)
             || self.mid.layout_differs(&next.mid)
@@ -161,6 +205,8 @@ impl SpatialSpec {
             || self.crossfeed_delay_ms != next.crossfeed_delay_ms
             || self.crossfeed_cross_gain != next.crossfeed_cross_gain
             || self.crossfeed_direct_gain != next.crossfeed_direct_gain
+            || self.conv_mix != next.conv_mix
+            || self.conv_preamp_db != next.conv_preamp_db
             || self.left.params_differ(&next.left)
             || self.right.params_differ(&next.right)
             || self.mid.params_differ(&next.mid)
@@ -256,6 +302,9 @@ pub struct SpatialProcessor {
     side_eq: EqBank,
     bass_lp: Biquad,
     crossfeed: Crossfeed,
+    runtime: Option<Box<ConvolutionRuntime>>,
+    incoming: Option<Box<ConvolutionRuntime>>,
+    retired: Option<Box<ConvolutionRuntime>>,
     applied: SpatialSpec,
     ramp_start: SpatialSpec,
     target: SpatialSpec,
@@ -279,6 +328,9 @@ impl Default for SpatialProcessor {
             side_eq: EqBank::default(),
             bass_lp: Biquad::identity(),
             crossfeed: Crossfeed::new(),
+            runtime: None,
+            incoming: None,
+            retired: None,
             applied: spec,
             ramp_start: spec,
             target: spec,
@@ -296,10 +348,23 @@ impl Default for SpatialProcessor {
 
 impl SpatialProcessor {
     /// Designs the filters at `sample_rate` and starts from zero state. Used
-    /// at startup, on a rate change, and when M4.0 callers want a hard rebuild.
+    /// at startup, on a rate change, and when callers want a hard rebuild.
     pub fn set_preset(&mut self, preset: &SpatialPreset, sample_rate: f32) {
+        self.set_preset_with_runtime(preset, None, None, sample_rate);
+    }
+
+    pub(crate) fn set_preset_with_runtime(
+        &mut self,
+        preset: &SpatialPreset,
+        prepared: Option<&PreparedIr>,
+        runtime: Option<Box<ConvolutionRuntime>>,
+        sample_rate: f32,
+    ) {
         self.sample_rate = sample_rate.max(1.0);
-        self.target = SpatialSpec::from_preset(preset);
+        if let Some(runtime) = runtime {
+            self.incoming = Some(runtime);
+        }
+        self.target = SpatialSpec::from_preset_with_ir(preset, prepared, self.sample_rate);
         self.apply_target_structurally();
         self.stage = Stage::Steady;
         self.fade = 1.0;
@@ -309,17 +374,36 @@ impl SpatialProcessor {
     }
 
     /// Applies an edit without resetting filter state. Numeric changes glide;
-    /// channel mode, bass-mono enable, or band layout changes fade out, swap
-    /// state and fade in. A rate change still takes the hard rebuild path.
+    /// channel mode, bass-mono enable, IR swap or band layout changes fade out,
+    /// swap state and fade in. A rate change still takes the hard rebuild path.
+    #[cfg(test)]
     pub(crate) fn queue_preset(&mut self, preset: &SpatialPreset, sample_rate: f32) {
+        self.queue_preset_with_runtime(preset, None, None, sample_rate);
+    }
+
+    pub(crate) fn queue_preset_with_runtime(
+        &mut self,
+        preset: &SpatialPreset,
+        prepared: Option<&PreparedIr>,
+        runtime: Option<Box<ConvolutionRuntime>>,
+        sample_rate: f32,
+    ) {
         let sample_rate = sample_rate.max(1.0);
         if (sample_rate - self.sample_rate).abs() > 0.5 {
-            self.set_preset(preset, sample_rate);
+            self.set_preset_with_runtime(preset, prepared, runtime, sample_rate);
             return;
         }
+        if let Some(runtime) = runtime {
+            self.incoming = Some(runtime);
+        }
 
-        let spec = SpatialSpec::from_preset(preset);
-        let structural = self.applied.is_structural_change(&spec);
+        let spec = SpatialSpec::from_preset_with_ir(preset, prepared, sample_rate);
+        let structural = self.applied.is_structural_change(&spec)
+            || (spec.conv_active
+                && self
+                    .runtime
+                    .as_ref()
+                    .is_none_or(|runtime| runtime.id() != spec.conv_ir_key));
         self.target = spec;
 
         if structural {
@@ -339,9 +423,26 @@ impl SpatialProcessor {
         self.sample_rate
     }
 
-    /// Fixed processing latency in frames. Zero until FIR convolution exists.
+    /// Fixed processing latency in frames added by the convolution stage.
     pub fn latency_frames(&self) -> u32 {
-        0
+        if self.applied.conv_active {
+            self.runtime
+                .as_ref()
+                .map(|runtime| runtime.latency_frames())
+                .unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn take_retired(&mut self) -> Option<Box<ConvolutionRuntime>> {
+        self.retired.take()
+    }
+
+    pub(crate) fn return_retired(&mut self, retired: Option<Box<ConvolutionRuntime>>) {
+        if self.retired.is_none() {
+            self.retired = retired;
+        }
     }
 
     #[inline]
@@ -389,6 +490,23 @@ impl SpatialProcessor {
             right = next_right;
         }
 
+        if self.applied.conv_active
+            && let Some(runtime) = self.runtime.as_mut()
+        {
+            let (wet_left, wet_right, dry_left, dry_right) = runtime.process(left, right);
+            let mix = self.applied.conv_mix.clamp(0.0, 1.0);
+            let preamp = 10f32.powf(self.applied.conv_preamp_db / 20.0);
+            let normalize = if self.applied.conv_normalize {
+                runtime.normalize_gain()
+            } else {
+                1.0
+            };
+            let wet_gain = mix * preamp * normalize;
+            let dry_gain = 1.0 - mix;
+            left = dry_left * dry_gain + wet_left * wet_gain;
+            right = dry_right * dry_gain + wet_right * wet_gain;
+        }
+
         (left * self.fade, right * self.fade)
     }
 
@@ -405,6 +523,9 @@ impl SpatialProcessor {
         self.side_eq.reset();
         self.bass_lp.reset();
         self.crossfeed.reset();
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.reset();
+        }
 
         self.stage = Stage::Steady;
         self.fade = 1.0;
@@ -438,6 +559,41 @@ impl SpatialProcessor {
             self.applied.crossfeed_cross_gain,
             self.applied.crossfeed_direct_gain,
         );
+
+        let active_key = if self.applied.conv_active {
+            self.applied.conv_ir_key
+        } else {
+            0
+        };
+        let current_matches = active_key != 0
+            && self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.id() == active_key);
+        if !current_matches {
+            if let Some(old) = self.runtime.take()
+                && self.retired.is_none()
+            {
+                self.retired = Some(old);
+            }
+            if active_key != 0 {
+                let from_incoming = self
+                    .incoming
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.id() == active_key);
+                if from_incoming {
+                    self.runtime = self.incoming.take();
+                }
+            }
+            if self.runtime.is_none() {
+                self.applied.conv_active = false;
+                self.applied.conv_ir_key = 0;
+            }
+        }
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.set_channel_mode(self.applied.conv_channel_mode);
+            runtime.set_pre_delay_ms(self.applied.conv_pre_delay_ms, rate);
+        }
         self.ramp_start = self.applied;
     }
 
@@ -516,6 +672,8 @@ impl SpatialProcessor {
             lerp(start.crossfeed_cross_gain, target.crossfeed_cross_gain, t);
         applied.crossfeed_direct_gain =
             lerp(start.crossfeed_direct_gain, target.crossfeed_direct_gain, t);
+        applied.conv_mix = lerp(start.conv_mix, target.conv_mix, t);
+        applied.conv_preamp_db = lerp(start.conv_preamp_db, target.conv_preamp_db, t);
         if applied.crossfeed_on
             && (start.crossfeed_cutoff_hz != target.crossfeed_cutoff_hz
                 || start.crossfeed_cross_gain != target.crossfeed_cross_gain

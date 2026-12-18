@@ -311,33 +311,40 @@ pub fn run() -> anyhow::Result<()> {
                 api::player_spatial_set(&preset, true, true).map_err(ctl_err)?;
                 show!(json!({ "ok": true, "preset": preset.name }));
             }
+            Some("ir") => {
+                let path = args
+                    .get(2)
+                    .ok_or_else(|| anyhow::anyhow!("usage: v1vid ctl spatial ir <file>"))?;
+                let state = api::player_spatial_ir_load(path, true).map_err(ctl_err)?;
+                show!(state);
+            }
             Some("preset") => match third {
                 Some("list") => {
                     let state = api::player_spatial_preset_list().map_err(ctl_err)?;
-                    show!(state.saved);
+                    show!(state.config.saved);
                 }
                 Some("save") => {
                     let name = args.get(3).ok_or_else(|| {
                         anyhow::anyhow!("usage: v1vid ctl spatial preset save <name>")
                     })?;
-                    let mut preset = api::player_spatial_get().map_err(ctl_err)?.preset;
+                    let mut preset = api::player_spatial_get().map_err(ctl_err)?.config.preset;
                     preset.name = name.clone();
                     let state = api::player_spatial_preset_save(&preset).map_err(ctl_err)?;
-                    show!(state.saved);
+                    show!(state.config.saved);
                 }
                 Some("load") => {
                     let name = args.get(3).ok_or_else(|| {
                         anyhow::anyhow!("usage: v1vid ctl spatial preset load <name>")
                     })?;
                     let state = api::player_spatial_preset_load(name).map_err(ctl_err)?;
-                    show!(state.preset);
+                    show!(state.config.preset);
                 }
                 Some("delete") => {
                     let name = args.get(3).ok_or_else(|| {
                         anyhow::anyhow!("usage: v1vid ctl spatial preset delete <name>")
                     })?;
                     let state = api::player_spatial_preset_delete(name).map_err(ctl_err)?;
-                    show!(state.saved);
+                    show!(state.config.saved);
                 }
                 _ => {
                     return Err(anyhow::anyhow!(
@@ -612,7 +619,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|ir <file>|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

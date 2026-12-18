@@ -5,8 +5,8 @@
 //! The module stays independent of `player`, `engine`, `config` and the UI so
 //! it keeps the same crate-ready boundary as `eq/`.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -354,8 +354,7 @@ impl ConvolutionChannelMode {
     }
 }
 
-/// FIR room-correction configuration. Loading and partitioned FFT convolution
-/// arrive in M4.3; M4.0 stores and validates the contract only.
+/// FIR room-correction configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConvolutionConfig {
@@ -527,12 +526,72 @@ impl SpatialConfig {
     }
 }
 
+/// One point of the read-only IR frequency response preview (normalized so
+/// the loudest point is 0 dB).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IrResponsePoint {
+    pub freq_hz: f32,
+    pub gain_db: f32,
+}
+
+/// Read-only metadata for a loaded impulse response. `sample_rate` is the IR
+/// file's rate; `stream_rate` is the rate the prepared convolution runs at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IrInfo {
+    pub path: String,
+    pub sample_rate: u32,
+    pub stream_rate: u32,
+    pub channels: u8,
+    pub frames: usize,
+    pub duration_ms: f32,
+    /// Gain applied when `normalize = true` (peak normalization to 1.0).
+    pub normalized_peak_gain_db: f32,
+    pub response: Vec<IrResponsePoint>,
+    pub note: Option<String>,
+}
+
+/// Runtime status reported by `player.spatial.get`: whether the FIR is loaded,
+/// any load error, and the latency currently added by it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SpatialStatus {
+    pub ir_loaded: bool,
+    pub ir_path: Option<String>,
+    pub ir_error: Option<String>,
+    pub ir_info: Option<IrInfo>,
+    pub latency_frames: u32,
+    pub latency_ms: f32,
+    pub sample_rate: u32,
+}
+
+/// Flattened response for `player.spatial.get`: the persisted/live config plus
+/// runtime status. The config file itself stays [`SpatialConfig`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SpatialState {
+    #[serde(flatten)]
+    pub config: SpatialConfig,
+    #[serde(default)]
+    pub status: SpatialStatus,
+}
+
+struct SpatialInner {
+    preset: SpatialPreset,
+    template: Option<Arc<convolution::PreparedIr>>,
+    pending: Option<Box<convolution::ConvolutionRuntime>>,
+    source: Option<Arc<convolution::LoadedIr>>,
+    ir_error: Option<String>,
+    ir_error_path: Option<String>,
+    retired: [Option<Box<convolution::ConvolutionRuntime>>; 4],
+    next_ir_id: u64,
+}
+
 /// Shared handle between the engine, the UI and the audio thread. Mirrors
 /// `EqControl`: the callback only `try_lock`s and copies a small owned preset.
 pub struct SpatialControl {
     enabled: AtomicBool,
     version: AtomicU64,
-    preset: Mutex<SpatialPreset>,
+    inner: Mutex<SpatialInner>,
 }
 
 impl SpatialControl {
@@ -540,18 +599,30 @@ impl SpatialControl {
         Self {
             enabled: AtomicBool::new(false),
             version: AtomicU64::new(0),
-            preset: Mutex::new(preset),
+            inner: Mutex::new(SpatialInner {
+                preset,
+                template: None,
+                pending: None,
+                source: None,
+                ir_error: None,
+                ir_error_path: None,
+                retired: std::array::from_fn(|_| None),
+                next_ir_id: 1,
+            }),
         }
     }
 
     pub fn set(&self, enabled: bool, preset: Option<SpatialPreset>) {
-        if let Some(preset) = preset
-            && let Ok(mut slot) = self.preset.lock()
-        {
-            *slot = preset;
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(preset) = preset {
+                inner.preset = preset;
+            }
+            for slot in &mut inner.retired {
+                *slot = None;
+            }
+            self.enabled.store(enabled, Ordering::Release);
+            self.version.fetch_add(1, Ordering::Release);
         }
-        self.enabled.store(enabled, Ordering::Release);
-        self.version.fetch_add(1, Ordering::Release);
     }
 
     pub fn enabled(&self) -> bool {
@@ -559,30 +630,123 @@ impl SpatialControl {
     }
 
     pub(crate) fn crossfeed_preset(&self) -> CrossfeedPreset {
-        self.preset
+        self.inner
             .lock()
-            .map(|preset| preset.crossfeed.preset)
+            .map(|inner| inner.preset.crossfeed.preset)
             .unwrap_or_default()
     }
 
     pub fn preset_name(&self) -> String {
-        self.preset
+        self.inner
             .lock()
-            .map(|preset| preset.name.clone())
+            .map(|inner| inner.preset.name.clone())
             .unwrap_or_else(|_| default_preset_name())
     }
 
     /// Copy of the preset the callback will apply. Preview writes with
     /// `persist = false` must be readable back through `player.spatial.get`.
     pub fn snapshot(&self) -> SpatialPreset {
-        self.preset
+        self.inner
             .lock()
-            .map(|preset| preset.clone())
+            .map(|inner| inner.preset.clone())
             .unwrap_or_default()
     }
 
+    pub(crate) fn current_version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn version_and_snapshot(&self) -> (u64, SpatialPreset) {
+        let version = self.version.load(Ordering::Acquire);
+        (version, self.snapshot())
+    }
+
+    pub(crate) fn has_ready_ir(&self, path: &str, stream_rate: u32) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner.template.as_ref().is_some_and(|template| {
+                template.path() == path && template.stream_rate() == stream_rate
+            })
+        })
+    }
+
+    pub(crate) fn cached_source(&self, path: &str) -> Option<Arc<convolution::LoadedIr>> {
+        self.inner.lock().ok().and_then(|inner| {
+            inner
+                .source
+                .as_ref()
+                .filter(|source| source.path == path)
+                .cloned()
+        })
+    }
+
+    pub(crate) fn install_ir(
+        &self,
+        source: Arc<convolution::LoadedIr>,
+        mut prepared: convolution::PreparedIr,
+    ) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let id = inner.next_ir_id;
+            inner.next_ir_id = inner.next_ir_id.wrapping_add(1).max(1);
+            prepared = prepared.with_id(id);
+            let stream_rate = prepared.stream_rate();
+            let template = Arc::new(prepared);
+            let runtime = Box::new(convolution::ConvolutionRuntime::new(
+                (*template).clone(),
+                stream_rate,
+            ));
+            for slot in &mut inner.retired {
+                *slot = None;
+            }
+            inner.template = Some(template);
+            inner.pending = Some(runtime);
+            inner.source = Some(source);
+            inner.ir_error = None;
+            inner.ir_error_path = None;
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn set_ir_error(&self, path: &str, error: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.ir_error = Some(error);
+            inner.ir_error_path = Some(path.to_string());
+        }
+    }
+
+    /// Clones a fresh runtime for a newly created output processor. Called
+    /// from `Processor::new`, never from the audio callback.
+    pub(crate) fn initial_runtime(
+        &self,
+        stream_rate: f32,
+    ) -> Option<(
+        SpatialPreset,
+        Arc<convolution::PreparedIr>,
+        Box<convolution::ConvolutionRuntime>,
+    )> {
+        let inner = self.inner.lock().ok()?;
+        let template = inner.template.clone()?;
+        let runtime = Box::new(convolution::ConvolutionRuntime::new(
+            (*template).clone(),
+            stream_rate.max(1.0) as u32,
+        ));
+        Some((inner.preset.clone(), template, runtime))
+    }
+
+    fn store_retired(
+        inner: &mut SpatialInner,
+        retired: Box<convolution::ConvolutionRuntime>,
+    ) -> Result<(), Box<convolution::ConvolutionRuntime>> {
+        for slot in &mut inner.retired {
+            if slot.is_none() {
+                *slot = Some(retired);
+                return Ok(());
+            }
+        }
+        Err(retired)
+    }
+
     /// Applies a new preset, or rebuilds the same preset when the stream rate
-    /// changed. Same-rate edits go through `queue_preset` for later gliding.
+    /// changed. Same-rate edits go through the queue path for later gliding.
     pub fn apply(
         &self,
         processor: &mut SpatialProcessor,
@@ -593,25 +757,148 @@ impl SpatialControl {
         let version = self.version.load(Ordering::Acquire);
         let sample_rate = sample_rate.max(1.0);
         let rate_changed = (sample_rate - *seen_rate).abs() > 0.5;
+        let mut retired = processor.take_retired();
         if version == *seen_version && !rate_changed {
+            if let Ok(mut inner) = self.inner.try_lock() {
+                if let Some(garbage) = retired.take()
+                    && let Err(garbage) = Self::store_retired(&mut inner, garbage)
+                {
+                    processor.return_retired(Some(garbage));
+                }
+            } else {
+                processor.return_retired(retired);
+            }
             return;
         }
 
-        if let Ok(preset) = self.preset.try_lock() {
+        if let Ok(mut inner) = self.inner.try_lock() {
+            if let Some(garbage) = retired.take()
+                && let Err(garbage) = Self::store_retired(&mut inner, garbage)
+            {
+                processor.return_retired(Some(garbage));
+            }
+            let pending = inner.pending.take();
+            let template = inner.template.as_deref();
+            let preset = &inner.preset;
             if rate_changed {
-                processor.set_preset(&preset, sample_rate);
+                processor.set_preset_with_runtime(preset, template, pending, sample_rate);
             } else {
-                processor.queue_preset(&preset, sample_rate);
+                processor.queue_preset_with_runtime(preset, template, pending, sample_rate);
             }
             *seen_version = version;
             *seen_rate = sample_rate;
+        } else {
+            processor.return_retired(retired);
         }
+    }
+
+    pub(crate) fn status(&self, stream_rate: u32, _bypassed: bool) -> SpatialStatus {
+        let Ok(inner) = self.inner.lock() else {
+            return SpatialStatus::default();
+        };
+        let conv = inner.preset.convolution.as_ref();
+        let path = conv
+            .map(|convolution| convolution.ir_path.clone())
+            .filter(|path| !path.is_empty());
+        let rate = stream_rate.max(1);
+        let matching_template = inner.template.as_ref().filter(|template| {
+            path.as_deref() == Some(template.path()) && template.stream_rate() == rate
+        });
+        let ir_info = matching_template.map(|template| template.info().clone());
+        let ir_loaded = ir_info.is_some();
+        let ir_error = inner
+            .ir_error
+            .clone()
+            .filter(|_| inner.ir_error_path.as_deref() == path.as_deref());
+        let latency_frames = if _bypassed {
+            0
+        } else {
+            self.latency_frames_with(&inner, rate)
+        };
+        let latency_ms = latency_frames as f32 * 1_000.0 / rate as f32;
+        SpatialStatus {
+            ir_loaded,
+            ir_path: path,
+            ir_error,
+            ir_info,
+            latency_frames,
+            latency_ms,
+            sample_rate: rate,
+        }
+    }
+
+    pub(crate) fn latency_frames(&self, stream_rate: u32) -> u32 {
+        let Ok(inner) = self.inner.lock() else {
+            return 0;
+        };
+        self.latency_frames_with(&inner, stream_rate.max(1))
+    }
+
+    pub(crate) fn latency_frames_effective(&self, stream_rate: u32, bypassed: bool) -> u32 {
+        if bypassed {
+            0
+        } else {
+            self.latency_frames(stream_rate)
+        }
+    }
+
+    fn latency_frames_with(&self, inner: &SpatialInner, stream_rate: u32) -> u32 {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let Some(conv) = inner.preset.convolution.as_ref() else {
+            return 0;
+        };
+        if !conv.enabled || conv.ir_path.is_empty() {
+            return 0;
+        }
+        let Some(template) = inner.template.as_ref() else {
+            return 0;
+        };
+        if template.path() != conv.ir_path || template.stream_rate() != stream_rate {
+            return 0;
+        }
+        let pre_delay = (conv.pre_delay_ms.max(0.0) * stream_rate as f32 / 1_000.0).round() as u32;
+        template.meta.block_frames.saturating_add(pre_delay)
     }
 }
 
+/// Validates an IR file and returns its metadata without building the FFT
+/// convolvers (used by tooling and the fuzz target).
+pub fn inspect_ir(path: &std::path::Path) -> Result<IrInfo, String> {
+    let loaded = load_ir_wav(path)?;
+    let peak = loaded
+        .left
+        .iter()
+        .chain(loaded.right.iter())
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    if !peak.is_finite() || peak <= 1e-12 {
+        return Err("impulse response is silent or contains non-finite samples".into());
+    }
+    Ok(IrInfo {
+        path: loaded.path.clone(),
+        sample_rate: loaded.source_rate,
+        stream_rate: loaded.source_rate,
+        channels: loaded.channels,
+        frames: loaded.frames,
+        duration_ms: loaded.frames as f32 * 1_000.0 / loaded.source_rate.max(1) as f32,
+        normalized_peak_gain_db: 20.0 * (1.0 / peak).log10(),
+        response: Vec::new(),
+        note: loaded.preview_note(),
+    })
+}
+
+mod convolution;
 mod crossfeed;
 mod dsp;
 
+#[cfg(test)]
+pub(crate) use convolution::LoadedIr;
+pub(crate) use convolution::{PreparedIr, load_ir_wav};
+#[cfg(test)]
+pub(crate) fn convolution_block_frames() -> u32 {
+    convolution::BLOCK_FRAMES as u32
+}
 pub(crate) use dsp::SpatialProcessor;
 #[cfg(test)]
 #[path = "tests.rs"]

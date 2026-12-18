@@ -64,8 +64,10 @@ The workspace has three crates:
   method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
   reachable from the CLI.
 - **Audio path**: decoder thread → `rtrb` f32 ring → backend callback (PipeWire today).
-  EQ (static and dynamic bands), crossfeed and volume-dependent loudness compensation
-  run in the backend-neutral `output/process.rs` processor before volume; the callback
+  EQ (static and dynamic bands), spatial processing (matrix/M-S/width/balance,
+  per-channel static EQ, IIR bass mono, crossfeed and optional FIR room-correction
+  convolution), and volume-dependent loudness compensation run in the
+  backend-neutral `output/process.rs` processor before volume; the callback
   pins itself to isolated CPUs and enables x86
   FTZ/DAZ on first run. EQ coefficients are designed at the connected stream rate, so
   `follow` mode rebuilds them when the rate changes. Native DSD is a separate exclusive
@@ -145,6 +147,33 @@ The workspace has three crates:
   WASAPI, DoP, endpoint volume, DirectComposition transparency and the `WorkerW`
   host still need real hardware, because a VM only offers an RDP or virtio audio
   endpoint and a software adapter; see @docs/cross-platform.md.
+- **Spatial**: `core/src/spatial/` is a crate-ready module below `player`
+  (`mod.rs` model/validation/`SpatialControl`, `dsp.rs` fixed-size realtime stage
+  with 30 ms numeric glide and 5 ms structural fades, `crossfeed.rs` configurable
+  crossfeed, `convolution.rs` FIR). The chain is
+  `EQ -> spatial (matrix/M-S/channel EQ/width/balance/bass mono/crossfeed/FIR) ->
+  loudness -> volume -> soft_limit`; disabled spatial is bit-exact, bit-perfect /
+  DoP / native DSD bypass it. `Config.spatial` stores `enabled`, active `preset`,
+  named `saved` presets and `version`; legacy `Config.crossfeed` migrates once into
+  `spatial.preset.crossfeed` and is removed from disk. `EqPreset.spatial_preset`
+  binds an EQ preset to a spatial preset name (loaded on `player.eq.preset.load`,
+  missing target leaves spatial unchanged). Legacy `player.crossfeed`/`ctl
+  crossfeed` and the toolbar CF button update `spatial.preset.crossfeed` and enable
+  the stage for non-off presets. FIR room correction accepts WAV PCM 16/24/32-bit
+  and float 32/64-bit (mono/stereo; AIFF/multichannel rejected first version,
+  10 s/64 MB cap), resamples offline to the stream rate, uses peak normalization
+  and `fft-convolver` 0.4 two-stage partitioned convolution (head 256 frames,
+  tail via `compute_tail_block_size`) for the four true-stereo paths (a 2-channel
+  IR fills LL/RR; cross paths wait for multichannel IR support). Mix/preamp glide,
+  pre-delay/IR/mode changes fade; IR loading/preparation runs on the
+  `v1vid-spatial-ir` worker and installs a preallocated runtime through
+  `SpatialControl`, so the callback allocates nothing. Fixed latency is
+  `256 frames + pre-delay`, reported as `PlayerState.spatial_latency_frames/ms`,
+  compensated in `position_ms`, cleared by seek/flush and rebuilt on rate change.
+  A missing/bad IR only bypasses convolution and reports `status` in
+  `spatial.get`. `player.spatial.ir.load` / `ctl spatial ir <file>` loads and
+  applies an IR (failure leaves the current config untouched). `player.spatial.get`
+  returns a flattened `SpatialState` (config + status).
 - **EQ**: `core/src/eq.rs` holds the data model and both DSP stages. Static bands use
   `biquad`'s RBJ coefficients + TDF2. `EqBand.enabled` (serde default true) makes a
   disabled band identity in the static chain and turns its dynamic detector off, so

@@ -90,3 +90,10 @@ path = "fuzz_targets/scene.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spatial_ir"
+path = "fuzz_targets/spatial_ir.rs"
+test = false
+doc = false
+bench = false

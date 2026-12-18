@@ -227,6 +227,10 @@ v1vid ctl eq band 1 low_shelf 120 3.5 0.7
 v1vid ctl eq dyn 1 -30 3 5 120 8 cut   # band, threshold, ratio, attack, release, range, cut/boost
 v1vid ctl eq preset save my-room
 v1vid ctl eq preset list   # load <name> / delete <name>
+v1vid ctl eq preset bind my-eq my-room  # bind an EQ preset to a spatial preset
+v1vid ctl spatial on      # on / off / get / set <file>
+v1vid ctl spatial ir /path/to/room.wav  # load/apply an FIR room-correction IR
+v1vid ctl spatial preset save my-room   # list / load <name> / delete <name>
 v1vid ctl loudness on      # on / off / amount <0..1>
 v1vid ctl crossfeed off|weak|strong
 v1vid ctl replaygain track # off / track / album
@@ -402,9 +406,29 @@ State and config:
   Tracks are grouped by album tags for a merged `album_lufs`; ReplayGain track/album
   modes fall back to scanned loudness. Target is configurable (`-18` or `-23` LUFS)
   and defaults to `-18`.
-- Headphone crossfeed (`off`/`weak`/`strong`): delayed, low-passed opposite-channel
-  bleed with slight direct-gain compensation, applied after EQ and before volume.
-  Native DSD bypasses it; the default is off.
+- Advanced spatial stage (default off): L/R or M/S static channel EQ (up to 16
+  bands per side), 2x2 matrix presets, width/balance, IIR bass-mono crossover,
+  configurable crossfeed (`off`/`weak`/`strong`/`custom`; the legacy top-level
+  `crossfeed` config is migrated once into `spatial` and removed from disk), and
+  FIR room correction. `ctl spatial on|off|get|set <file>|ir <file>` and
+  `ctl spatial preset list|save|load|delete` manage it; `ctl eq preset bind
+  <eq> <spatial|none>` binds an EQ preset to a spatial preset. Signals run
+  `EQ -> spatial -> loudness -> volume -> limiter`; bit-perfect, DoP and native
+  DSD bypass the whole stage. Named spatial presets are saved in
+  `config.json.spatial`.
+- FIR room correction loads WAV impulse responses (PCM 16/24/32-bit or
+  32/64-bit float; mono or stereo; 10 s and 64 MB limits; AIFF and multichannel
+  IR are rejected with a clear error for now). Convolution is true-stereo
+  four-path, two-stage partitioned FFT (`fft-convolver`, head 256 frames, tail
+  computed), with dry/wet mix, preamp, pre-delay 0-100 ms and peak
+  normalization; the IR is resampled offline to the connected stream rate and
+  rebuilt with a crossfade on rate changes. The fixed FIR latency (256 frames
+  plus pre-delay) is reported in `PlayerState` and compensated in the displayed
+  position; seek/flush clears the convolution history. A missing or malformed
+  IR bypasses only the room-correction module, keeps the path/parameters and
+  surfaces the error in `player.spatial.get` status.
+- Headphone crossfeed (`off`/`weak`/`strong`) now lives in the spatial preset;
+  the default is off and native DSD/bit-perfect bypass it.
 - Tabs are `播放` / `曲库` / `均衡` / `设备`, plus `设置`; `均衡` hides below 980 px and
   the settings page keeps an entry to it. The `播放` page shows a 150px cover,
   title/artist/album, an **add to playlist** button and a scrolling lyric panel; the

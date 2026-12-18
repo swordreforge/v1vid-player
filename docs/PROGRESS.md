@@ -1,9 +1,9 @@
 # v1vid 进度追踪
 
-最后更新：2026-12-17
+最后更新：2026-12-18
 
 - 当前分支：`main`（remote：`origin`）
-- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；支持同一逻辑歌曲的多音质变体分组/默认无损优先/手动切换与队列歌单去重；模块拆分阶段 1–5 已收口
+- 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 与 spatial 阶段（矩阵/M-S/每声道 EQ/bass mono/FIR 房间校正）已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；支持同一逻辑歌曲的多音质变体分组/默认无损优先/手动切换与队列歌单去重；模块拆分阶段 1–5 已收口
 - 基线提交：`9433744`（Phase 0: Rust music player with gapless/crossfade playback）
 - 当前 HEAD：以 `git log -1` 为准（最近功能：同曲多音质变体去重、UI 主题、水印分组）
 - 工作方式：架构级决策先确认；本地自用优先，不追求通用播放器功能齐全
@@ -23,7 +23,7 @@
 
 ```text
 crates/
-  v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/crossfeed、PipeWire 输出（含输出枚举/热插拔）、IPC、supervisor
+  v1vid-core/   配置、SQLite 曲库/歌单、扫描/标签/封面、LRC、Symphonia/Opus/AAC/DSF 解码、EQ/R128/ReplayGain/spatial/crossfeed、PipeWire 输出（含输出枚举/热插拔）、IPC、supervisor
   v1vid-ui/     iced 主窗口（播放 / 曲库 / 设备、封面墙、队列抽屉、取色/主题、水印、毛玻璃、玻璃控件）+ iced_exwlshell 悬浮歌词
   v1vid/        单二进制的 daemon / ui / lyrics / ctl / all 角色（main / daemon / ctl / tray 分文件）
 ```
@@ -196,7 +196,8 @@ crates/
 - ReplayGain：优先 `REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK` 标签；无标签时回退到 EBU R128 扫描值；在 PCM 进 ring 前应用，peak 限制正增益
 - EBU R128：BS.1770 K-weighting、400ms/100ms 门限；后台 `ctl analyze` 扫描，按专辑 tag 合并 400ms block 得到 `album_lufs`，target 可配 −18/−23 LUFS
 - EQ：16 段 RBJ biquad（peaking/low shelf/high shelf/LP/HP/BP/notch/all-pass）、preamp、−1 dBFS 软限幅；系数按实际 stream rate 设计（`follow` 模式随 44.1/96/192 kHz 重算，不再固定 48 kHz）；支持 AutoEQ `ParametricEQ.txt` 的 PK/LSC/HSC/LPQ/HPQ 导入；`config.json` 保存 active preset、命名 preset 列表和 schema version；`ctl eq get/set/band/dyn/preset/flat` 可逐段编辑；内置 Leteciel MIRA (JM-1) preset，默认关闭；每段有 `enabled`（默认 true），禁用时静态链为 identity、动态检测关闭；编辑器支持 8 种类型、逐段动态参数（Cut/Boost、阈值、比率、范围、attack/release、检测 Q 自动/手动）、solo（只发运行时预览，不写盘）、增删段（上限 16）、保存为/重命名/删除、A/B 内存快照与 AutoEQ 路径导入（错误带行号）；`EqPreset::response_db` 只汇总启用段，供编辑器曲线使用（不含 preamp 与动态增益）；参数编辑 30 ms 滑音、每 32 样本 `retune` 保状态，增删段/换类型/启用/动态开关 5 ms 淡出/淡入，`EqControl::apply` 同率走 `queue_preset`、换采样率才整链重建。每段可挂电平相关动态处理：cut 在 band 电平超过 threshold 时按 ratio 衰减，boost 在低于 threshold 时提升，soft-knee 6 dB、range 限制最大变化，attack/release 在 dB 域平滑；左右声道先分别检测再按较大侧联动，boost 的最大 range 计入 auto preamp。均衡页的灰色背景来自 `spectrum` 模块：在曲目 5–95% 范围抽样 8–24 个 4 秒窗口（总解码 ≤96 秒，短曲目整首），16384 点 Hann/50% 重叠 FFT 平均到 1/24 倍频程 240 点并归一化到峰值 0 dB；静音窗口跳过，daemon 单任务后台分析与内存缓存，`player.spectrum` 返回 none/running/ready/error 和曲目 key
-- Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；与 EQ 同在 RT 回调、音量之前
+- 空间处理（spatial 阶段，默认关闭，位于 EQ 之后、响度补偿/音量之前）：2x2 矩阵 / M-S / Stereo 互斥、width 0–200%、balance ±100%、IIR bass mono、每声道/每声像静态 EQ 最多 16 段（30 ms 滑音与 5 ms 结构淡入淡出）、可配置 crossfeed（off/weak/strong/custom，旧 `config.crossfeed` 一次性迁移后移除）、命名预设与 `EqPreset.spatial_preset` 绑定；`player.spatial*` IPC、`ctl spatial`、`config.json.spatial`。FIR 房间校正支持 WAV PCM 16/24/32-bit 与 float 32/64-bit IR（单声道/立体声；AIFF 与多声道暂拒；10 s/64 MB 上限）、离线重采样到流率、峰值归一化、干湿比/preamp/预延迟 0–100 ms、四路真立体声两级分块 FFT 卷积（`fft-convolver` 头块 256 帧）与缺失 IR 回退状态；固定延迟（256 帧+pre-delay）通过 `PlayerState.spatial_latency_frames/ms` 报告并在播放位置中补偿；seek/flush 清空卷积历史，换率后台重建并淡出/淡入；bitperfect/DoP/native DSD 旁路。`player.spatial.get` 返回配置+状态，`player.spatial.ir.load` / `ctl spatial ir <file>` 加载 IR
+- Crossfeed：简化延迟/低通/对侧衰减，off/weak/strong；已迁入 spatial 阶段，与 EQ 同在 RT 回调、音量之前
 - 响度补偿：音量相关的 ISO 226:2003 相对等响曲线，130 Hz low shelf（0.4 Q）+ 10 kHz high shelf（0.7 Q）；按 `−20·log10(volume)` 的衰减线性缩放，30 dB 衰减上限、12/4 dB 增益上限，`amount` 可整体缩放；40 ms 平滑、每 32 帧重调系数并保留状态，关闭时淡出后旁路；`config.json` 的 `equal_loudness` 持久化，`ctl loudness on/off/amount`、设置页「音质」开关与 0–100% 强度滑条（松手提交，拖动不写盘）；滤波位于 crossfeed 之后、音量之前，bitperfect/native DSD 旁路
 - 软件 DSP 只作用于 PCM 路径；native DSD 旁路软件 EQ/ReplayGain/crossfeed/响度补偿（硬件滤波仍有效）
 
@@ -371,7 +372,7 @@ cargo build --release      # 需要 nightly（profile.release 用 panic-immediat
 
 配置与数据：
 
-- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/crossfeed 模式与 target、首选输出设备
+- `~/.local/share/v1vid/config.json`：曲库根目录、音量、DSD/EQ/ReplayGain/spatial（含 IR 路径）/crossfeed 模式与 target、首选输出设备
 - `~/.local/share/v1vid/library.db`：SQLite 曲库、歌单、歌单条目
 - `~/.local/share/v1vid/state.json`：ui/lyrics 期望状态
 - `~/.local/share/v1vid/ui.json`：上次停留的页（`player`/`library`/`device`）
@@ -716,3 +717,4 @@ cargo build
 | 2026-12-17 | 舞台着色器持久目标与 bind group 缓存：`stage/shader.rs` 编译时从 `mainImage` 调用图提取每个 pass 的 `iTime` 族/`iLevel` 依赖，并经 buffer 通道传递与反馈环标记；每帧只重画输入变化的 pass，静态 Image 在 `image_scale=1.0` 也保留持久离屏目标、后续只 blit，`image_scale<1` 未变化时同样跳过 Image shader；`PassRuntime` 按通道替换与 `targets_version` 缓存 wgpu bind group，`Entry` 记录各目标有效性和运行位图。新增依赖/反馈/跳过单测与静态 shader 连续两帧缓存回放测试；`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --no-deps`、`cargo test --workspace`（core 340 passed / 5 ignored，UI 363 passed / 2 ignored，stage_headless 37 passed）、Windows 交叉 `cargo check -p v1vid-core --target x86_64-pc-windows-gnu` 通过 |
 | 2026-12-17 | 舞台通道缓存与 Effect 实例化 SDF shader：`stage/shader.rs` 的 `BackgroundPipeline` 新增按 `ChannelSpec` 键控的共享 `ChannelCache`（多 pass/重编译场景复用已解码上传的图片/噪声纹理，Arc 无引用后 prune；通道规格变化强制整条 pass 链重画）；新增 `stage/effect.rs`，将 `orb` 从 canvas lyon 路径/多重描边改为 instanced quad + 解析 SDF（圆、刻度、波纹 halo 填充与 6 层柔光一次片元合成，按 viewport scale 解析抗锯齿，按连续 run 共用一个 `EffectPipeline` 的 instanced draw 与复用顶点缓冲槽）；`app/view/stage.rs` 按层内连续 effect run 组装 `EffectProgram` batch，保持元素堆叠顺序；移除旧 canvas `EffectProgram`/`halo_path`，更新无头测试与场景/阶段文档。验证：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --no-deps`、`cargo test --workspace`（core 340 passed / 5 ignored，UI 365 passed / 2 ignored，stage_headless 37 passed）、Windows 交叉 `cargo check -p v1vid-core --target x86_64-pc-windows-gnu` 通过 |
 | 2026-12-17 | Effect 实例缓冲持久化 + GPU 参数计算（借鉴 Blender GPU draw manager 的持久 batch/UBO 思路）：`stage/effect.rs` 将实例数据拆为按场景 revision 缓存的静态 batch（`EffectInstance` 含 anchor/radius/opacity/wobble/response/spin/pulse/pulse_hz/phase/ticks/tick_length/glow/颜色 spec），`StageState::rebuild_scene` 生成 `effect_batches`，view 不再每帧重建实例数组；`EffectPipeline` 每槽持久顶点缓冲只在场景 revision/batch key 变化时上传，新增每槽 80 字节 uniform（clock/level/camera/parallax/bounds/inv_scale/palette），vertex shader 计算锚点中心、旋转、呼吸 pulse、halo 半径/幅度、颜色解析和局部坐标范围；片元只做解析 SDF。修正旧 shader 的 pulse 二次缩放裁剪问题（quad 用未缩放 extent，pulse 只作用于世界坐标变换）。无头测试验证双实例同批 instanced draw 与连续两帧复用持久实例缓冲；`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --no-deps`、`cargo test --workspace`（core 340 passed / 5 ignored，UI 368 passed / 2 ignored，stage_headless 37 passed）、Windows 交叉 `cargo check -p v1vid-core --target x86_64-pc-windows-gnu` 通过 |
+| 2026-12-18 | 空间处理 M4.0–M4.3：`spatial/` 模块（配置/校验/控制、矩阵/M-S/width/balance、每声道静态 EQ、IIR bass mono、crossfeed 迁移）、`player.spatial*` IPC 与 `ctl spatial`、预设保存/加载/删除与 EQ 绑定；属性测试通过。FIR 房间校正接入 `fft-convolver` 两级分块卷积（MIT/Apache-2.0 依赖审计与 `scripts/third-party.py` 更新）、WAV PCM/float IR 解析与边界测试、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、延迟状态与位置补偿、IR 切换/重置测试；core 376 passed / 5 ignored |

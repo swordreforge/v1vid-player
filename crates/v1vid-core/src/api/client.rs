@@ -16,7 +16,7 @@ use crate::lyrics::LyricDoc;
 use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
 use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
-use crate::spatial::{CrossfeedPreset, SpatialConfig, SpatialPreset};
+use crate::spatial::{CrossfeedPreset, SpatialPreset, SpatialState};
 use crate::spectrum::SpectrumResponse;
 
 /// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
@@ -306,8 +306,17 @@ pub fn player_spatial(enabled: bool) -> Result<()> {
     send("player.spatial", json!({ "enabled": enabled }))
 }
 
-pub fn player_spatial_get() -> Result<SpatialConfig> {
+pub fn player_spatial_get() -> Result<SpatialState> {
     get("player.spatial.get", json!({}))
+}
+
+/// Loads and validates an IR file in the daemon, applies it to the active
+/// spatial preset and (unless `persist=false`) saves the new path.
+pub fn player_spatial_ir_load(path: &str, persist: bool) -> Result<SpatialState> {
+    get(
+        "player.spatial.ir.load",
+        json!({ "path": path, "persist": persist }),
+    )
 }
 
 /// Stores a spatial preset at runtime. `persist=false` is the UI preview path;
@@ -319,19 +328,19 @@ pub fn player_spatial_set(preset: &SpatialPreset, enabled: bool, persist: bool) 
     )
 }
 
-pub fn player_spatial_preset_list() -> Result<SpatialConfig> {
+pub fn player_spatial_preset_list() -> Result<SpatialState> {
     get("player.spatial.preset.list", json!({}))
 }
 
-pub fn player_spatial_preset_save(preset: &SpatialPreset) -> Result<SpatialConfig> {
+pub fn player_spatial_preset_save(preset: &SpatialPreset) -> Result<SpatialState> {
     get("player.spatial.preset.save", json!({ "preset": preset }))
 }
 
-pub fn player_spatial_preset_load(name: &str) -> Result<SpatialConfig> {
+pub fn player_spatial_preset_load(name: &str) -> Result<SpatialState> {
     get("player.spatial.preset.load", json!({ "name": name }))
 }
 
-pub fn player_spatial_preset_delete(name: &str) -> Result<SpatialConfig> {
+pub fn player_spatial_preset_delete(name: &str) -> Result<SpatialState> {
     get("player.spatial.preset.delete", json!({ "name": name }))
 }
 

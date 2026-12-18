@@ -6,7 +6,7 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
-use crate::spatial::{CrossfeedConfig, CrossfeedPreset, SpatialConfig, SpatialPreset};
+use crate::spatial::{CrossfeedConfig, CrossfeedPreset, SpatialPreset, SpatialState};
 use crate::variant::dedupe_tracks_with_index;
 
 use crate::engine::Engine;
@@ -60,6 +60,7 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.spatial", Engine::player_spatial),
     ("player.spatial.get", Engine::player_spatial_get),
     ("player.spatial.set", Engine::player_spatial_set),
+    ("player.spatial.ir.load", Engine::player_spatial_ir_load),
     (
         "player.spatial.preset.list",
         Engine::player_spatial_preset_list,
@@ -571,6 +572,34 @@ impl Engine {
         Ok(json!({ "ok": true, "enabled": enabled }))
     }
 
+    fn player_spatial_ir_load(&self, params: Value) -> Result<Value> {
+        let path = str_param(&params, "path")
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| Error::Other("missing IR path".into()))?;
+        let persist = bool_param(&params, "persist").unwrap_or(true);
+
+        self.player
+            .load_spatial_ir(path)
+            .map_err(|error| Error::Other(error.to_string()))?;
+
+        let (enabled, mut preset) = self.player.spatial_runtime();
+        let convolution = preset.convolution.get_or_insert_with(Default::default);
+        convolution.ir_path = path.to_string();
+        convolution.enabled = true;
+        preset
+            .validate()
+            .map_err(|error| Error::Other(format!("invalid spatial preset: {error}")))?;
+        self.player.set_spatial(enabled, Some(preset.clone()))?;
+
+        if persist {
+            self.update_config(|config| {
+                config.spatial.preset = preset;
+            })?;
+        }
+
+        Ok(json!(self.spatial_state()?))
+    }
+
     fn player_spatial_preset_list(&self, _params: Value) -> Result<Value> {
         Ok(json!(self.spatial_state()?))
     }
@@ -701,12 +730,15 @@ impl Engine {
 
     /// Spatial state for the editor: saved presets and version come from
     /// `config.json`, while `enabled` and `preset` come from the live control.
-    fn spatial_state(&self) -> Result<SpatialConfig> {
+    fn spatial_state(&self) -> Result<SpatialState> {
         let mut config = self.config_lock()?.spatial.clone();
         let (enabled, preset) = self.player.spatial_runtime();
         config.enabled = enabled;
         config.preset = preset;
-        Ok(config)
+        Ok(SpatialState {
+            config,
+            status: self.player.spatial_status(),
+        })
     }
 
     fn resolve_paths(&self, paths: &[String]) -> Result<Vec<Track>> {

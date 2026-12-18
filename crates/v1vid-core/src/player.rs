@@ -13,7 +13,9 @@ use crate::model::{
 };
 use crate::replaygain;
 use crate::sink::OutputPreference;
-use crate::spatial::{SpatialControl, SpatialPreset};
+use crate::spatial::{
+    IrInfo, PreparedIr, SpatialControl, SpatialPreset, SpatialStatus, load_ir_wav,
+};
 
 #[cfg(target_os = "linux")]
 mod cpu;
@@ -94,6 +96,7 @@ pub struct Player {
     clock_forced: Arc<AtomicBool>,
     eq: Arc<EqControl>,
     spatial: Arc<SpatialControl>,
+    spatial_ir_lock: Arc<Mutex<()>>,
     equal_loudness: Arc<EqualLoudnessControl>,
     native_active: Arc<AtomicBool>,
     /// True once the passthrough stream is actually running.
@@ -117,6 +120,29 @@ pub struct Player {
     monitor_shutdown: Arc<AtomicBool>,
     /// Backend fallback reason, currently WASAPI exclusive -> shared.
     backend_note: Arc<Mutex<Option<String>>>,
+}
+
+fn prepare_spatial_ir(
+    spatial: &SpatialControl,
+    stream_rate: u32,
+) -> std::result::Result<(), String> {
+    let preset = spatial.snapshot();
+    let Some(convolution) = preset.convolution.as_ref() else {
+        return Ok(());
+    };
+    if !convolution.enabled || convolution.ir_path.trim().is_empty() {
+        return Ok(());
+    }
+    if spatial.has_ready_ir(&convolution.ir_path, stream_rate) {
+        return Ok(());
+    }
+    let source = match spatial.cached_source(&convolution.ir_path) {
+        Some(source) => source,
+        None => Arc::new(load_ir_wav(std::path::Path::new(&convolution.ir_path))?),
+    };
+    let prepared = PreparedIr::new_from_loaded(&source, stream_rate)?;
+    spatial.install_ir(source, prepared);
+    Ok(())
 }
 
 impl Player {
@@ -309,6 +335,52 @@ impl Player {
             .name("v1vid-decoder".into())
             .spawn(move || run_decoder(rx, producer, shared))?;
 
+        let spatial_ir_lock = Arc::new(Mutex::new(()));
+        let worker_spatial = spatial.clone();
+        let worker_rate = stream_rate.clone();
+        let worker_shutdown = monitor_shutdown.clone();
+        let worker_lock = spatial_ir_lock.clone();
+        std::thread::Builder::new()
+            .name("v1vid-spatial-ir".into())
+            .spawn(move || {
+                let mut last_attempt: Option<(String, u32, std::time::Instant)> = None;
+                while !worker_shutdown.load(Ordering::Relaxed) {
+                    let rate = worker_rate.load(Ordering::Relaxed).max(1);
+                    let (_, preset) = worker_spatial.version_and_snapshot();
+                    let requested = preset.convolution.as_ref().and_then(|convolution| {
+                        (convolution.enabled && !convolution.ir_path.trim().is_empty())
+                            .then(|| convolution.ir_path.clone())
+                    });
+                    if let Some(path) = requested {
+                        if worker_spatial.has_ready_ir(&path, rate) {
+                            last_attempt = None;
+                        } else {
+                            let now = std::time::Instant::now();
+                            let retry =
+                                last_attempt
+                                    .as_ref()
+                                    .is_none_or(|(old_path, old_rate, at)| {
+                                        old_path != &path
+                                            || *old_rate != rate
+                                            || now.duration_since(*at)
+                                                >= std::time::Duration::from_secs(2)
+                                    });
+                            if retry {
+                                last_attempt = Some((path.clone(), rate, now));
+                                if let Ok(_guard) = worker_lock.lock()
+                                    && let Err(error) = prepare_spatial_ir(&worker_spatial, rate)
+                                {
+                                    worker_spatial.set_ir_error(&path, error);
+                                }
+                            }
+                        }
+                    } else {
+                        last_attempt = None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            })?;
+
         let player = Self {
             tx,
             state,
@@ -333,6 +405,7 @@ impl Player {
             clock_forced,
             eq,
             spatial,
+            spatial_ir_lock,
             equal_loudness,
             native_active,
             native_playing,
@@ -463,11 +536,20 @@ impl Player {
         let stream_rate = self.stream_rate.load(Ordering::Relaxed);
         let rate = stream_rate.max(1) as u64;
         let current_start = self.current_start_frames.load(Ordering::Relaxed);
+        let dsp_bypassed = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed))
+            == AudioMode::Bitperfect
+            || self.native_playing.load(Ordering::Relaxed)
+            || self.dop_active.load(Ordering::Relaxed);
+        let spatial_latency = self
+            .spatial
+            .latency_frames_effective(stream_rate, dsp_bypassed);
         state.position_ms = if state.status == PlaybackStatus::Stopped {
             if finished { state.duration_ms } else { 0 }
         } else {
-            frames.saturating_sub(current_start).saturating_mul(1000) / rate
+            compensated_position_ms(frames, current_start, spatial_latency, rate)
         };
+        state.spatial_latency_frames = spatial_latency;
+        state.spatial_latency_ms = spatial_latency as f32 * 1_000.0 / stream_rate.max(1) as f32;
         state.crossfade_ms = self.crossfade_ms.load(Ordering::Relaxed);
         state.dsd_mode = DsdMode::from_u8(self.dsd_mode.load(Ordering::Relaxed));
         state.dsd_max = self.dsd_max.load(Ordering::Relaxed);
@@ -772,7 +854,58 @@ impl Player {
             state.spatial_enabled = enabled;
         }
 
+        // Loading a missing/bad IR must never block playback: the status
+        // reports the error and the convolution module stays bypassed.
+        if let Err(error) = self.refresh_spatial_ir() {
+            tracing::warn!("spatial IR not ready: {error}");
+        }
+
         Ok(())
+    }
+
+    /// Loads and validates an IR file for the current stream rate and makes it
+    /// the cached convolution template. Does not modify the spatial preset.
+    pub fn load_spatial_ir(&self, path: &str) -> std::result::Result<IrInfo, String> {
+        let _guard = self
+            .spatial_ir_lock
+            .lock()
+            .map_err(|_| "spatial IR loader lock is poisoned".to_string())?;
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
+        let loaded = Arc::new(load_ir_wav(std::path::Path::new(path))?);
+        let prepared = PreparedIr::new_from_loaded(&loaded, stream_rate)?;
+        let info = prepared.info().clone();
+        self.spatial.install_ir(loaded, prepared);
+        Ok(info)
+    }
+
+    pub fn spatial_status(&self) -> SpatialStatus {
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
+        let bypassed = AudioMode::from_u8(self.audio_mode.load(Ordering::Relaxed))
+            == AudioMode::Bitperfect
+            || self.native_playing.load(Ordering::Relaxed)
+            || self.dop_active.load(Ordering::Relaxed);
+        self.spatial.status(stream_rate, bypassed)
+    }
+
+    fn refresh_spatial_ir(&self) -> std::result::Result<(), String> {
+        let Ok(_guard) = self.spatial_ir_lock.try_lock() else {
+            // The background worker is already preparing an IR; it re-reads
+            // the preset on the next tick, so a slider drag never blocks IPC.
+            return Ok(());
+        };
+        let stream_rate = self.stream_rate.load(Ordering::Relaxed).max(1);
+        match prepare_spatial_ir(&self.spatial, stream_rate) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Some(path) = self.spatial.snapshot().convolution.and_then(|convolution| {
+                    (convolution.enabled && !convolution.ir_path.trim().is_empty())
+                        .then_some(convolution.ir_path)
+                }) {
+                    self.spatial.set_ir_error(&path, error.clone());
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn set_equal_loudness(&self, config: EqualLoudnessConfig) -> Result<()> {
@@ -933,6 +1066,17 @@ impl Drop for Player {
     }
 }
 
+/// Displays playback position aligned with what is audible: the FIR stage
+/// delays output by a fixed number of frames, so those frames are not yet
+/// heard and must not be counted in the progress position.
+fn compensated_position_ms(frames: u64, current_start: u64, latency_frames: u32, rate: u64) -> u64 {
+    frames
+        .saturating_sub(current_start)
+        .saturating_sub(u64::from(latency_frames))
+        .saturating_mul(1_000)
+        / rate.max(1)
+}
+
 /// Reads the system default sink into the shared card/description slot.
 ///
 /// `pw-dump`/`pactl` are subprocesses, so this runs on an output change
@@ -1013,5 +1157,16 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn display_position_subtracts_fir_latency() {
+        assert_eq!(compensated_position_ms(48_000, 0, 0, 48_000), 1_000);
+        assert_eq!(compensated_position_ms(48_256, 0, 256, 48_000), 1_000);
+        assert_eq!(compensated_position_ms(100, 0, 256, 48_000), 0);
+        assert_eq!(
+            compensated_position_ms(48_000 + 1_000, 1_000, 256, 48_000),
+            994
+        );
     }
 }

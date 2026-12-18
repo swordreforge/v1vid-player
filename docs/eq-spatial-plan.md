@@ -1,6 +1,6 @@
 # v1vid 高级空间 EQ / 空间处理方案
 
-- 状态：计划阶段，开放问题已确认（2026-12-18），未写代码
+- 状态：M4.0–M4.3 已实现；Open questions 确认于 2026-12-18，M4.4 空间页 UI 与 M4.5 HRTF 待做
 - 日期：2026-12-18
 - 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
 - 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/crossfeed.rs`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
@@ -261,6 +261,16 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 **选型前必须做基准对比（自研 vs `fft-convolver`/`realfft`），许可证只接受 MIT / Apache-2.0 等宽松许可**；引入后更新 `THIRD_PARTY_NOTICES.md`（`scripts/third-party.py` 重新生成依赖表）与 `deny.toml` 检查。基准在 48/96/192 kHz 下比较不同块长与 IR 长度的 CPU/内存，再定最终依赖；不得未经测量承诺 CPU 数字。
 
+#### M4.3 实现记录（2026-12-18）
+
+基准在 release 构建、本机单线程实测（临时 crate，未留在仓库）：
+
+- FFT 单次调用：1024 点自研 radix-2 21.5 µs，realfft 1.4 µs，rustfft 1.6 µs；4096 点自研 81.6 µs，realfft 5.8 µs，rustfft 8.1 µs。自研 FFT 比 `realfft`/`rustfft` 慢约一个数量级，不扩展为卷积 FFT。
+- `fft-convolver` 单路 1 s IR（单声道路径；真立体声为 4 路，按 4 倍估算）：48 kHz head=256 两级卷积 5.4 ms/秒（4 路约 2.2% 单核），uniform 256 块 19.0 ms/秒；96 kHz 两级 17.1 ms/秒（约 6.8%）；192 kHz 两级 39.2 ms/秒（约 15.7%）；48 kHz 2 s IR 8.4 ms/秒；head=1024 的 uniform 块为 5.1 ms/秒但引入 21 ms 固定延迟。选择 `fft-convolver 0.4`（MIT）两级卷积、head 256 帧、tail 按 `compute_tail_block_size` 计算；`realfft 3.5`（MIT）仅用于 IR 频响预览。依赖新增 `fft-convolver`、`realfft`、`rtsan-standalone`（Apache-2.0）、`num_cpus`；`rustfft` 原已通过 `symphonia` 传递存在。
+- 固定处理延迟 = 256 帧块延迟 + 预延迟 0–100 ms：48 kHz 为 5.33 ms，96 kHz 为 2.67 ms，192 kHz 为 1.33 ms（另加 pre-delay）。块延迟超过 1 ms 即可被进度显示察觉，因此只要 FIR 激活就按 `spatial_latency_frames` 对 `PlayerState.position_ms` 做补偿（seek/flush/换率/切 IR 同样清空历史并重建），并在状态里报告 `spatial_latency_frames`/`ms`。
+- IR 限制：仅 WAV（PCM 16/24/32-bit、float 32/64-bit），文件 ≤64 MB、时长 ≤10 s、采样率 8–384 kHz、仅单声道/立体声（多声道和 AIFF 返回可读错误）；归一化策略为峰值归一化到 1.0（`normalize=false` 关闭，状态给出峰值增益 dB）；IR 在加载/换流率时离线窗函数 sinc 重采样到流率（`BLOCK_FRAMES` 分块、换率时后台线程重建并淡出/淡入）；单声道 IR 复制到双声道并附提示。IMPORTANT：首版 2 声道 IR 只填充 LL/RR 两路；四路真立体声内核已实现并通过单测，待后续多声道 IR 阶段填充交叉路径。
+- `player.spatial.get` 返回扁平化 `SpatialState`（配置 + `status`：`ir_loaded`、`ir_path`、`ir_error`、`ir_info`、`latency_frames`、`latency_ms`、`sample_rate`）；`player.spatial.ir.load` 同步校验并应用 IR（失败不改当前配置）；缺失/畸形 IR 仅旁路房间校正模块并保留路径/参数与错误状态，不阻塞播放。
+
 ### 5.5 平滑与切换
 
 - 数值编辑：空间参数滑音 30 ms（width/balance/mix/preamp/IIR 参数），沿用 `EqProcessor` 的控制率与 `retune` 思路。
@@ -464,7 +474,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 10. **验收/平台**：先通过自动化检查（单测、fmt/clippy、依赖与许可证），平台支持由现有 CI/CD 兜底。
 
 仍待实现前细化：
-- 「延迟明显」的阈值与进度补偿具体公式（M4.3 实测后定）。
+- 「延迟明显」的阈值与进度补偿具体公式：已在 §5.4 实现记录中定稿（块延迟 256 帧 + pre-delay，始终补偿）。
 - 每声道 EQ 超过 16 段后的上限/CPU 预算具体数值。
 - EQ 预设绑定的具体交互与默认行为（是否自动同步加载、修改是否反向写回绑定）。
 - UI 首版对命名预设管理的排期（核心/API 先支持，见 `docs/eq-spatial-ui-plan.md`）。
@@ -488,3 +498,5 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 创建空间 EQ / 空间处理计划：现状审视、能力分层、独立的 spatial 阶段与配置模型、矩阵/M-S/每声道 EQ、可配置 crossfeed、分块 FFT 卷积房间校正、IPC/CLI/UI、M4.0–M4.5 里程碑与质量门禁；仅文档，未写代码 |
 | 2026-12-18 | 汇入开放问题确认结果：首版静态/互斥模式/每边≥16 段/IIR bass mono；IR 首版 WAV+float、AIFF 与多声道分阶段；延迟明显时补偿；自研 vs `rustfft`/`realfft`/`fft-convolver` 基准后定且宽松许可；独立命名预设与 EQ 绑定；旧 crossfeed 彻底迁移；本地 HRTF 资产 MIT 优先、SADIE II CC BY 4.0；自动化检查+CI/CD 验收；更新依赖选型表与里程碑 |
 | 2026-12-18 | 核实并记录 HRTF 资产许可元数据：MIT KEMAR 为 SONICOM Rights: Other（无使用限制，要求引用 Gardner & Martin 1995, DOI 10.1121/1.412407）；SADIE II 为 SONICOM Rights: Apache-2.0 且本地包附 CC BY 4.0 Attribution（DOI 10.3390/app8112029）；M4.5 分发按更严格口径保留引用与署名 |
+| 2026-12-18 | 实现 M4.0–M4.2：`spatial/` 配置/校验/控制、矩阵/M-S/width/balance、L/R 与 M-S 静态每声道 EQ、IIR bass mono、crossfeed 迁入（含旧 `Config.crossfeed` 一次性迁移与迁移后移除旧字段）、命名预设与 EQ 绑定、IPC/CLI；测试与 fmt/clippy 通过 |
+| 2026-12-18 | 实现 M4.3 FIR 房间校正：`fft-convolver` 两级分块卷积、WAV PCM/float IR 解析、离线 sinc 重采样、峰值归一化、干湿比/preamp/pre-delay、缺失 IR 回退、状态回报与进度延迟补偿；基准与依赖决策记入 §5.4；`scripts/third-party.py` 更新 UI 依赖表；新增 `player.spatial.ir.load` / `ctl spatial ir`；core 测试通过 |

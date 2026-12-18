@@ -44,6 +44,7 @@ binary:
 | `cue` | `cue::parse` | encoding detection and the line grammar. |
 | `lrc` | `lyrics::decode_text`, `parse_lrc` | encoding heuristics, timestamp parser, lookup. |
 | `pipeline` | `player::analyze_loudness` | the real entry point: container probe → decoder → resampler → EBU R128. |
+| `spatial_ir` | `spatial::inspect_ir` | WAV FIR loader: hostile RIFF/WAVE lengths, channels, sample widths and packet data, bounded by the IR duration cap. |
 
 `dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
 `&Path`, so the targets write the input to a file first (`fuzz_targets/common.rs`).

@@ -85,7 +85,8 @@ pub(crate) struct Processor {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Processor {
     pub(crate) fn new(consumer: rtrb::Consumer<f32>, control: &AudioControl) -> Self {
-        Self {
+        let stream_rate = control.stream_rate.load(Ordering::Relaxed).max(1) as f32;
+        let mut processor = Self {
             consumer,
             paused: control.paused.clone(),
             volume: control.volume.clone(),
@@ -107,7 +108,18 @@ impl Processor {
             equal_loudness: EqualLoudness::default(),
             equal_loudness_control: control.equal_loudness.clone(),
             seen_epoch: 0,
+        };
+        if let Some((preset, template, runtime)) = control.spatial.initial_runtime(stream_rate) {
+            processor.spatial.set_preset_with_runtime(
+                &preset,
+                Some(&template),
+                Some(runtime),
+                stream_rate,
+            );
+            processor.seen_spatial_version = control.spatial.current_version();
+            processor.seen_spatial_rate = stream_rate;
         }
+        processor
     }
 
     /// Clears the filters and reports silence. The native-DSD path calls this
@@ -239,7 +251,9 @@ mod tests {
     use super::*;
     use crate::eq::EqPreset;
     use crate::equal_loudness::EqualLoudnessConfig;
-    use crate::spatial::SpatialPreset;
+    use crate::spatial::{
+        ConvolutionChannelMode, ConvolutionConfig, LoadedIr, PreparedIr, SpatialPreset,
+    };
 
     fn control() -> AudioControl {
         AudioControl {
@@ -404,6 +418,107 @@ mod tests {
         let (out, _) = run(&control, &[(0.4, 0.0)], 1);
         assert!((out[0].0 - 0.2).abs() < 1e-6, "left {:?}", out[0]);
         assert!((out[0].1 - 0.2).abs() < 1e-6, "right {:?}", out[0]);
+    }
+
+    #[test]
+    fn fir_stage_adds_reported_latency_and_aligns_the_impulse() {
+        let control = control();
+        let loaded = LoadedIr {
+            path: "unit-impulse.wav".into(),
+            source_rate: 48_000,
+            channels: 1,
+            frames: 1,
+            left: vec![1.0],
+            right: vec![1.0],
+        };
+        let prepared = PreparedIr::new_from_loaded(&loaded, 48_000).unwrap();
+        control.spatial.install_ir(Arc::new(loaded), prepared);
+        let preset = SpatialPreset {
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "unit-impulse.wav".into(),
+                mix: 1.0,
+                preamp_db: 0.0,
+                pre_delay_ms: 0.0,
+                channel_mode: ConvolutionChannelMode::TrueStereo,
+                normalize: false,
+            }),
+            ..SpatialPreset::default()
+        };
+        control.spatial.set(true, Some(preset));
+        let status = control.spatial.status(48_000, false);
+        let latency = status.latency_frames as usize;
+        assert_eq!(latency, crate::spatial::convolution_block_frames() as usize);
+
+        let mut samples = vec![(0.0f32, 0.0f32); latency + 1];
+        samples[0] = (0.5, 0.0);
+        let (out, _) = run(&control, &samples, latency + 1);
+        assert!(out[..latency].iter().all(|frame| *frame == (0.0, 0.0)));
+        assert!(
+            (out[latency].0 - 0.5).abs() < 1e-4,
+            "got {:?}",
+            out[latency]
+        );
+        assert!(out[latency].1.abs() < 1e-4, "got {:?}", out[latency]);
+    }
+
+    #[test]
+    fn spatial_control_swaps_a_new_ir_while_processing() {
+        let control = control();
+        let first = LoadedIr {
+            path: "first.wav".into(),
+            source_rate: 48_000,
+            channels: 1,
+            frames: 1,
+            left: vec![1.0],
+            right: vec![1.0],
+        };
+        let prepared = PreparedIr::new_from_loaded(&first, 48_000).unwrap();
+        control.spatial.install_ir(Arc::new(first), prepared);
+        let mut preset = SpatialPreset {
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "first.wav".into(),
+                mix: 1.0,
+                preamp_db: 0.0,
+                pre_delay_ms: 0.0,
+                channel_mode: ConvolutionChannelMode::TrueStereo,
+                normalize: false,
+            }),
+            ..SpatialPreset::default()
+        };
+        control.spatial.set(true, Some(preset.clone()));
+
+        let (mut producer, consumer) = rtrb::RingBuffer::new(8192);
+        for _ in 0..2048 {
+            producer.push(0.25).unwrap();
+            producer.push(0.25).unwrap();
+        }
+        let mut processor = Processor::new(consumer, &control);
+        let mut out = vec![(0.0f32, 0.0f32); 256];
+        processor.process(256, |frame, left, right| out[frame] = (left, right));
+
+        let second = LoadedIr {
+            path: "second.wav".into(),
+            source_rate: 48_000,
+            channels: 1,
+            frames: 1,
+            left: vec![0.5],
+            right: vec![0.5],
+        };
+        let prepared = PreparedIr::new_from_loaded(&second, 48_000).unwrap();
+        control.spatial.install_ir(Arc::new(second), prepared);
+        preset.convolution.as_mut().unwrap().ir_path = "second.wav".into();
+        control.spatial.set(true, Some(preset));
+        for _ in 0..8 {
+            processor.process(256, |frame, left, right| out[frame] = (left, right));
+            assert!(
+                out.iter()
+                    .all(|(left, right)| left.is_finite() && right.is_finite())
+            );
+        }
+        // The retired runtime is recycled into the control on the next block.
+        assert_eq!(control.spatial.status(48_000, false).latency_frames, 256);
     }
 
     #[test]
