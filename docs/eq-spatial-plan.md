@@ -3,7 +3,7 @@
 - 状态：M4.0–M4.4 已实现（空间页 UI 首版）；M4.5 HRTF 可选远期
 - 日期：2026-12-18
 - 基线：`25b0e49`（功能代码基线；文档在 `292672f` 之后持续更新）
-- 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/crossfeed.rs`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
+- 适用范围：`crates/v1vid-core/src/eq/`、`crates/v1vid-core/src/spatial/`、`crates/v1vid-core/src/player/output/process.rs`、`crates/v1vid-core/src/model.rs`、`crates/v1vid-core/src/config.rs`、`crates/v1vid-core/src/engine/handlers/player.rs`、`crates/v1vid-core/src/api/client.rs`、`crates/v1vid/src/ctl.rs`、`crates/v1vid-ui`
 - 目标：在保持现有参数 EQ / 动态 EQ 与 bit-perfect 语义不变的前提下，补齐「通道级 EQ + M/S + 立体声宽度 + 可配置 crossfeed + FIR 房间校正卷积」这一层空间处理能力，达到 Foobar2000 搭配矩阵混音 / crossfeed / 卷积器组件的 prosumer 深度。
 - 非目标：不做 VST/CLAP 宿主、不做多声道/环绕/Atmos 解码与输出、不做实时麦克风测量与自动房间拟合、首版不做头动 HRTF。
 
@@ -37,8 +37,8 @@
 - `mod.rs`：8 种 RBJ 类型（Peaking、LowShelf、HighShelf、LowPass、HighPass、BandPass、Notch、AllPass），16 段（`MAX_BANDS`），模型上限 32（`MAX_MODEL_BANDS`），AutoEQ 文本导入，auto preamp，校验。
 - `dsp.rs`：`EqProcessor` 固定数组无分配；静态 biquad TDF2；每段电平相关动态 Cut/Boost，TPT SVF 检测/应用，L/R 联动（取大者），48 kHz 控制率，软膝、attack/release/range；数值参数 30 ms 滑音，结构变化 5 ms 淡出/淡入；换采样率硬重建。
 - `response.rs`：`EqResponse` 每红绘只设计一次系数，求幅频响应；动态 boost 的最坏情况用于 `auto_preamp`。
-- `crossfeed.rs`：`off / weak / strong` 两档固定设置，延迟线 + 一阶低通，延迟和低通系数随流率缩放。
-- `player/output/process.rs`：后端无关块处理链 `EQ → crossfeed → equal_loudness → 音量 → soft_limit`；`bitperfect`、DoP、native DSD 旁路。
+- `crossfeed.rs`：`off / weak / strong` 两档固定设置，延迟线 + 一阶低通，延迟和低通系数随流率缩放（基线；M4.2 已迁入 `spatial/crossfeed.rs`）。
+- `player/output/process.rs`：后端无关块处理链 `EQ → crossfeed → equal_loudness → 音量 → soft_limit`（基线；现链为 `EQ → spatial（含 crossfeed）→ equal_loudness → 音量 → soft_limit`）；`bitperfect`、DoP、native DSD 旁路。
 - `engine/handlers/player.rs` + `api/client.rs` + `ctl.rs`：`player.eq.*`、`player.loudness.*` 等 IPC/CLI 入口。
 - UI：`crates/v1vid-ui/src/app/eq.rs` 与 `view/eq.rs` 提供草稿、60 ms 预览去抖、undo/redo、A/B、曲线缩放/平移、静态平均频谱灰区。
 
@@ -61,8 +61,8 @@
 |---|---|---|
 | 消费级 | 固定多段 EQ、balance | 已超出 |
 | 进阶参数 EQ | 参数 EQ、动态 EQ | 已有 |
-| 空间增强 | 通道矩阵、M/S、width、bass mono、可配置 crossfeed | **目标（M4.1–M4.2）** |
-| 房间校正 | FIR 卷积、IR 导入、干湿比、延迟管理 | **目标（M4.3）** |
+| 空间增强 | 通道矩阵、M/S、width、bass mono、可配置 crossfeed | 已实现（M4.1–M4.2） |
+| 房间校正 | FIR 卷积、IR 导入、干湿比、延迟管理 | 已实现（M4.3） |
 | 耳机双耳 | 静态 HRTF / SOFA | 可选远期（M4.5），首版不做 |
 | 多声道空间音频 | 环绕/对象/Ambisonics | **不做** |
 
@@ -113,23 +113,21 @@ ReplayGain（解码侧）→ ring
 
 ### 3.2 模块边界
 
-建议新增 `crates/v1vid-core/src/spatial/`：
+`crates/v1vid-core/src/spatial/` 实际结构（M4.0–M4.4 已落地）：
 
 ```text
 spatial/
-  mod.rs        // 数据模型、校验、SpatialControl、配置版本
-  matrix.rs     // 通道矩阵、M/S 变换、width、balance
-  channel_eq.rs // 每声道/每声像 IIR 与响应
+  mod.rs        // 数据模型、校验、SpatialControl、配置版本、SpatialState/Status
+  dsp.rs        // 矩阵 / M-S / width / balance、每声道静态 EQ、bass mono 与实时平滑
   crossfeed.rs  // 可配置 crossfeed（由旧 crossfeed.rs 迁入，旧配置字段一次性迁移）
-  convolution.rs// IR 解析、分块 FFT 卷积、延迟/干湿比
-  response.rs   // 空间阶段响应计算（IIR 幅频、FIR 频响）
+  convolution.rs// WAV IR 解析、离线重采样、频响预览、分块 FFT 卷积与延迟
   tests.rs
 ```
 
-边界规则：
+边界规则（更新）：
 
-- `spatial/` 不依赖 `player`、`engine`、`config`、PipeWire、UI。
-- 依赖限制：`std`、`serde`、现有 `biquad`；FFT 依赖需单独评估（见第 10 节）。
+- `spatial/` 不依赖 `player`、`engine`、`config`、PipeWire、UI；`player.rs` 负责后台 IR 加载/换率准备并调用 `SpatialControl`。
+- 依赖：`std`、`serde`、`biquad`、`fft-convolver` 0.4（MIT）、`realfft` 3.5（MIT）；许可证已记录在 `THIRD_PARTY_NOTICES.md`（见第 10 节与 §5.4 实现记录）。
 - 对外只暴露小 API：`SpatialConfig` / `SpatialPreset` / `SpatialProcessor` / `SpatialControl`。
 - 旧 `Crossfeed` 旧 API 在迁移期通过测试后移除，不长期保留双配置字段；`Weak` / `Strong` 的听感由新 `CrossfeedConfig` 预设覆盖。
 
@@ -296,8 +294,8 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - `player.spatial.get`：返回当前配置、命名预设列表与运行时状态（IR 是否已加载、延迟、错误信息）。
 - `player.spatial.set`：接收完整 config 与 `persist` 标志，校验后写入；`persist=false` 用于 UI 预览。
 - `player.spatial.ir.load` / 也可由 `set` 携带路径并返回加载结果（需明确文件读取在 daemon 侧、返回错误）。
-- `player.spatial.preset.*`（list/save/load/rename/delete）与 EQ 预设绑定字段随 `player.eq.get/set` 一起往返。
-- CLI：`ctl spatial get|set|on|off|ir <file>|crossfeed <off|weak|strong|custom>` 及 `ctl spatial preset list|save|load|delete`，保持与现有 `ctl eq *` 风格一致。
+- `player.spatial.preset.*`（list/save/load/delete；同名 save 覆盖，rename 未单独提供）与 EQ 预设绑定字段随 `player.eq.get/set` 一起往返。
+- CLI：`ctl spatial on|off|get|set <file>|ir <file>` 及 `ctl spatial preset list|save|load|delete`；旧 crossfeed 入口保留为 `ctl crossfeed off|weak|strong` 并映射到 `spatial.preset.crossfeed`。
 - `Engine` 侧负责 serde 解析、校验、写 `config.json`；失败返回错误而不是静默忽略。
 - `bitperfect` / native DSD 旁路提示由 UI/CLI 读取模式状态展示，不改变现有语义。
 
@@ -401,7 +399,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 参数平滑 | 拖动/切换最大样本差分 ≤ 1.5× 稳态目标（沿用 EQ 门禁） | 离线正弦测试 |
 | 结构性切换 | 无尖峰/click | 5 ms 淡入淡出 + 听感 |
 | Crossfeed 迁移 | 旧 weak/strong 听感/行为不退化；多采样率缩放正确；旧字段迁移后不再输出 | 回归测试 + 旧配置迁移测试 |
-| 命名预设与绑定 | 空间预设保存/重命名/删除/加载往返；EQ 预设绑定联动与缺失回退 | 序列化/IPC/UI 测试 |
+| 命名预设与绑定 | 空间预设保存/删除/加载往返；EQ 预设绑定联动与缺失回退（rename 与 UI 控件后续迭代） | 序列化/IPC/CLI 测试 |
 | 卷积正确性 | 与直接卷积参考误差在设定阈值内（离线/单测） | 单测 + 参考实现 |
 | IR 解析健壮性 | 首版 WAV PCM/32-bit float 正确，畸形输入不 panic、不 OOM、耗时受限；多声道首版拒绝可读 | 单测 + fuzz 目标（若加解析器） |
 | 换采样率 | 44.1/48/88.2/96/176.4/192 kHz 正确重建 | 单测 |
@@ -478,7 +476,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - 「延迟明显」的阈值与进度补偿具体公式：已在 §5.4 实现记录中定稿（块延迟 256 帧 + pre-delay，始终补偿）。
 - 每声道 EQ 超过 16 段后的上限/CPU 预算具体数值。
 - EQ 预设绑定的具体交互与默认行为（是否自动同步加载、修改是否反向写回绑定）。
-- UI 首版对命名预设管理的排期（核心/API 先支持，见 `docs/eq-spatial-ui-plan.md`）。
+- 命名预设管理与 EQ 绑定 UI 已确定排到 M4.4 后续 UI 迭代（核心/API/CLI 已支持，见 `docs/eq-spatial-ui-plan.md`）；A/B 是否加入同样后续确认。
 ## 14. Definition of Done（M4.1–M4.3 核心部分）
 
 - 旧配置无损加载；默认关闭空间处理且输出逐位不变；旧 `crossfeed` 一次性迁移后不再输出旧字段。

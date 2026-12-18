@@ -444,8 +444,8 @@ tests run on Linux; the Windows-only `decode/dop.rs` reader wraps
 `bitperfect` keeps its current meaning on every backend:
 
 - the stream runs at the track rate;
-- software volume, EQ, loudness compensation, crossfeed, ReplayGain and
-  crossfade are bypassed;
+- software volume, EQ, spatial processing (including crossfeed and FIR room
+  correction), loudness compensation, ReplayGain and crossfade are bypassed;
 - volume goes to the device mixer (`HardwareVolume`).
 
 Capabilities live in the backend, for example:

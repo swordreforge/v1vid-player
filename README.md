@@ -5,7 +5,7 @@ A local, lyrics-first music player for Wayland, written in Rust.
 Current state: **Phase 0 vertical slice, with a UI pass on top**. It scans a local
 library, reads tags and sidecar LRC, plays through PipeWire, and shows a frosted,
 cover-tinted iced window: a cover wall (`曲库`), a now-playing/lyrics page (`播放`), an
-equalizer editor (`均衡`), a LETECIEL device page (`设备`), a settings page (`设置`), a
+equalizer/spatial editor (`均衡`), a LETECIEL device page (`设备`), a settings page (`设置`), a
 queue/playlist drawer,
 output-sink selection with hotplug pause/notice, and a transparent layer-shell lyrics
 overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` children.
@@ -22,13 +22,24 @@ overlay. The daemon owns the engine and tray and supervises the `ui`/`lyrics` ch
 - **Audio output**: `pipewire` 0.10 directly, f32 stereo. Three quality modes:
   `fixed48` (everything resampled to 48 kHz), `follow` (the stream and the PipeWire
   graph follow the track's own rate so nothing is resampled) and `bitperfect`
-  (`follow` plus bypassing software volume, EQ, loudness compensation, crossfeed,
-  ReplayGain and crossfade; volume moves to the DAC's hardware mixer).
+  (`follow` plus bypassing software volume, EQ, spatial processing, loudness
+  compensation, crossfeed, ReplayGain and crossfade; volume moves to the DAC's
+  hardware mixer).
 - **EQ**: 16 bands of RBJ biquads from the `biquad` crate, designed at the connected
   stream rate, plus an optional level-dependent stage per band. Dynamic cut/boost
   uses an original TPT SVF detector/apply pair, so a band ducks above its threshold
-  or lifts below it without redesigning coefficients. No look-ahead, no L/R-independent
-  EQ, no EasyEffects import yet, and PCM only: native DSD bypasses it.
+  or lifts below it without redesigning coefficients. No look-ahead, no EasyEffects
+  import yet, and PCM only: native DSD bypasses it. Parameter-EQ bands are
+  stereo-linked; per-channel L/R and Mid/Side static equalisation lives in the
+  spatial stage below.
+- **Spatial processing**: an optional stage after EQ and before loudness
+  compensation (`EQ -> spatial -> loudness -> volume -> limiter`): 2x2 matrix
+  presets, mutually exclusive L/R or Mid/Side static channel EQ, width/balance,
+  IIR bass mono, configurable crossfeed and FIR room-correction convolution with
+  dry/wet, preamp, pre-delay, peak normalization and latency-compensated position.
+  Named spatial presets and optional EQ-preset binding live in `config.json.spatial`;
+  bit-perfect, DoP and native DSD bypass the stage. Details are in the feature
+  section and `docs/eq-spatial-plan.md`.
 - **Loudness compensation**: an optional volume-dependent bass/treble lift derived
   from the ISO 226:2003 equal-loudness contours. It only boosts as the software
   volume goes down (1.0 is neutral), uses a 130 Hz low shelf and a 10 kHz high
@@ -71,8 +82,9 @@ cargo build --release  # release binary
 ```
 
 Toolchain: the release profile uses `panic = "abort"`, which stable accepts. The
-codec crates require Rust 1.95+ (`oxideav-wavpack`/`oxideav-ape`); the workspace
-manifest's `rust-version = "1.88"` is the floor of the player code itself.
+workspace manifest declares `rust-version = "1.89"` (the `rusqlite`/SQLite floor),
+but `oxideav-wavpack`/`oxideav-ape` declare Rust 1.95+, so the effective build
+toolchain must be at least 1.95.
 
 System requirements: PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client, SQLite (via the bundled `rusqlite`). Output selection and native DSD
@@ -252,23 +264,25 @@ v1vid ctl quit
 ```
 crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire/output routing,
                      IPC, supervisor
-crates/v1vid-ui/     iced main window (wall, drawer, device page, cover palette, themes, watermark, frost, glass)
-                     + iced_exwlshell lyrics overlay
+crates/v1vid-ui/     iced main window (wall, drawer, EQ/spatial pages, device page, cover palette,
+                     themes, watermark, frost, glass) + iced_exwlshell lyrics overlay
 crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 ```
 
 State and config:
 
 - `~/.local/share/v1vid/library.db` — SQLite library, playlists and playlist items
-- `~/.local/share/v1vid/config.json` — music roots, volume, hardware volume, DSD/EQ/loudness/ReplayGain modes,
-  preferred output sink (node name, ALSA card name, description)
+- `~/.local/share/v1vid/config.json` — music roots, volume, hardware volume, DSD/EQ/loudness/spatial
+  (including FIR IR path)/ReplayGain modes, preferred output sink (node name, ALSA
+  card name, description)
 - 默认曲库：系统音乐目录（Linux 的 XDG 音乐目录，通常是 `~/音乐` 或 `~/Music`；Windows 的
   `%USERPROFILE%\Music`）。`config.json` 显式写了 `music_roots` 后以配置为准；用设置页或
   `v1vid ctl roots add <path>` 修改，daemon 会写回配置并立即扫描
 - `~/.local/share/v1vid/state.json` — desired UI/lyrics state
-- `~/.local/share/v1vid/ui.json` — UI preference (last active view, cold-start page,
-  wheel direction, UI font family, text scale, stage scene `stage_scene`, shader buffer
-  scale `shader_scale`, last artwork `last_cover`, UI theme `ui_theme`, `watermark`)
+- `~/.local/share/v1vid/ui.json` — UI preference (last active view, EQ page section
+  `eq_section`, cold-start page, wheel direction, UI font family, text scale, stage
+  scene `stage_scene`, shader buffer scale `shader_scale`, last artwork `last_cover`,
+  UI theme `ui_theme`, `watermark`)
 - `~/.local/share/v1vid/themes/` — user UI themes (`<name>.json`, see `docs/ui-theme.md`)
 - `~/.local/share/v1vid/scenes/` — lyrics stage scene JSON
 - `~/.local/share/v1vid/shaders/` — Shadertoy-style GLSL used by a scene background
@@ -507,10 +521,11 @@ State and config:
   once per playlist; entries keep their stored position, and missing files are skipped
   when playing. `我的喜欢` is seeded once and stays deleted if removed. The playing
   track can be added to any playlist from the `播放` page.
-- The last active tab is persisted in `~/.local/share/v1vid/ui.json` (`view`). The
-  `设置` page holds the general options:
+- The last active tab and the EQ page section are persisted in
+  `~/.local/share/v1vid/ui.json` (`view`, `eq_section`). The `设置` page holds the
+  general options:
   - cold-start page (`default_view`: follow the last tab, or a fixed `播放` / `曲库` /
-    `均衡` / `设备` / `设置`);
+    `均衡` / `设备` / `设置` / `关于`);
   - wheel direction (`natural_scroll`: traditional or natural/reversed for the cover
     wall and lyric browsing; list scrolling keeps following the system setting);
   - UI font family (`font_family`): the system default or any family reported by

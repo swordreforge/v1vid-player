@@ -142,7 +142,7 @@
    - 矩阵模式首版只暴露预设按钮 `直通 / 左右交换 / 单声道`；`自定义` 矩阵 UI 合理延后，待 core 自定义矩阵稳定后再开放 2×2 数值面板。
 3. **每声道 / 每声像 EQ 区块**
    - 声道切换：`立体声` 下 `L | R`，`Mid/Side` 下 `M | S`；切换只切编辑目标，不丢另一边的草稿。
-   - 复用现有 EQ 的段列表与选中段编辑器（`view/eq/editor.rs` 的布局、8 种类型、频率/增益/Q、启用/旁路、solo、增删段）；不提供动态参数（首版空间 EQ 只做静态，遵循计划文档）。
+   - 复用现有 EQ 的段列表与选中段编辑器（`view/eq/editor.rs` 的布局、8 种类型、频率/增益/Q、启用/旁路、增删段）；首版空间 EQ 只做静态，不提供动态参数，也不提供 solo（核心没有该字段；见 §11 实现差异）。
    - 每声道/每声像至少支持 16 段，最终上限由 core 常量导出并在 UI 显示 `n / 上限`；加段按钮在达到上限时禁用；至少保留 1 段或允许 0 段按 core 约定，UI 必须与校验一致。
    - 若默认层看到「每声道 EQ 已有设置」，在空间增强卡片底部显示摘要（如 `L: 3 段 · R: 2 段`）和「编辑高级」链接，避免隐藏配置造成困惑。
 4. **交叉馈送高级**
@@ -229,7 +229,7 @@
 
 ### 6.1 草稿、预览、提交（与 EQ 页一致）
 
-- `SpatialEditor` 在 `app/spatial.rs` 中维护 `draft: SpatialConfig`、`saved/config`、`dirty`、`preview_pending`、`gesture`、`undo/redo`、`advanced`、`selected_*`、`ir_status`、`status`、`notice`。
+- `SpatialEditor` 在 `app/spatial.rs` 中维护 `draft: SpatialPreset`、`config: Option<SpatialConfig>`（saved/version）、`status: SpatialStatus`、`dirty`、`preview_pending`、`gesture`、`undo/redo`、`advanced`、`selected_*`、`ir_path_input`/`ir_loading`/`ir_error`、`notice`/`ui_error`。
 - 滑条 `on_input` 只改草稿并置 `preview_pending`；沿用 60 ms 订阅发 `player.spatial.set(persist=false)`；`on_release` 发 `persist=true` 并入撤销栈。
 - 开关、预设 chips、通道模式、矩阵预设、加载/删除 IR 等离散操作立即提交并入撤销栈。
 - 离开 `View::Eq`、切换页内分区、刷新/重开页面：先 `commit_spatial()`（`persist=true`）。
@@ -241,7 +241,7 @@
 
 - 触发：点击「导入」或在路径框按 Enter；输入路径本身不触发加载。继续使用文本框（不引入 `rfd`/系统文件对话框），跨平台依赖更可控。
 - 首版格式：WAV（PCM int / 32/64-bit float）；AIFF 后续阶段；多声道首版拒绝并提示，后续取前两路。
-- 异步：在 worker/background task 中调用 daemon 的 `player.spatial` 加载/校验，UI 记 `ir_loading` 防止重复提交（与 `eq_editor.loading` / spectrum 请求去重同思路）。
+- 异步：在 worker/background task 中调用 daemon 的 `player.spatial.ir.load` 加载/校验并应用，UI 记 `ir_loading` 防止重复提交（与 `eq_editor.loading` / spectrum 请求去重同思路）。
 - 成功：更新 IR 只读信息（采样率/声道/长度/延迟）、频响预览、模块状态；输入框保留路径。
 - 失败：不清空旧的有效 IR，页面在卡片内以 `WARNING_COLOR` 显示错误，并保留旧状态的可听性；如果旧 IR 也不存在则该模块旁路。
 - 缺失/变更：daemon 重启或文件被删后，`get` 返回明确状态；页面显示「文件缺失，房间校正已旁路」，允许重新输入路径或清除。
@@ -295,10 +295,10 @@
 | `app/spatial.rs` | 新 `SpatialEditor`（草稿、预览、undo/redo、advanced、IR 状态、选中声道/段、曲线缓存、错误/提示） |
 | `app/message.rs` | 新增 `SpatialMessage` 并在 `Message` 中加 `Spatial(SpatialMessage)`；新增 `OpenEqSection(EqSection)`（或并入 `SelectView` 流程） |
 | `app/update.rs` | 录入分区切换与提交时序、`SpatialMessage` 分发、60 ms 预览 tick、IR 加载结果、文本焦点检查、Esc 取消手势 |
-| `app/services/spatial/*.rs` | 仿 `services/eq/`：load、preview/commit、undo/redo、IR load、refresh |
-| `app/view/eq/mod.rs` | 拆出 `eq_body()`，加二级导航与 `spatial_body()` 分发 |
+| `app/services/spatial/mod.rs` | 仿 `services/eq/`：load、preview/commit、undo/redo、IR load、refresh（首版合并在一个文件） |
+| `app/view/eq/mod.rs` | 加二级导航并按 `EqSection` 分发 `spatial_body()`（保留原 `eq_page()`，未单独拆 `eq_body()`） |
 | `app/view/spatial/*.rs` | 新建：`mod.rs` 页面/卡片、`curve.rs` 双曲线/只读 IR 预览、`editor.rs` 每声道段编辑（尽量复用 `view/eq/editor.rs` 的 `slider_row`/`band_row`，可先抽共享组件）、`format.rs` |
-| `app/view/eq/editor.rs` | 把可复用的滑条行、段行/段编辑器参数化或抽成 `pub(super)` 共享模块，避免复制一份 |
+| `app/view/eq/editor.rs` | 首版未抽共享组件；空间段编辑在 `view/spatial/editor.rs` 独立实现，复用 `EqResponse` 与视口数学 |
 | `app/view/settings/audio.rs` | 音质区块加「空间处理」开关 + 打开按钮 |
 | `app/view/shell/mod.rs` | `View::Eq` 仍走 `eq_page()`；确认提交/安全 inset/水印/搜索层不回归 |
 | `app/eq.rs` / `app/services/eq/*` | 补提交外部入口（分区切换与 `SelectView` 共用收尾逻辑，避免重复实现） |
@@ -312,6 +312,15 @@
 - 滑条/段编辑样式：`view/eq/editor.rs`。
 - 卡片样式与文案层级：`view/settings/form.rs` 的 `scope`/`label_row`/`note`/`option` 风格；空间页卡片可仿 `selected_band_editor` 的 `container` 边框/底色。
 - 预览订阅与后台任务：现有 `eq` 的 60 ms preview、`spectrum` 的 in-flight 去重、`background::task`。
+
+### 8.1 实现差异（M4.4 首版）
+
+- `services/spatial/` 首版落在单个 `mod.rs`，没有拆成多个动作文件；`view/eq/mod.rs` 保留原 `eq_page()`，在其标题后加入二级导航并按 `EqSection` 分流 `spatial_body()`，未单独拆 `eq_body()`。
+- 空间段编辑复用 `EqResponse`（把 `SpatialEqBand` 适配为 `EqBand`）和视口数学，但行/滑条组件在 `view/spatial/editor.rs` 独立实现；首版没有 SOLO（核心空间预设无 solo 字段），动态段也按计划不做。
+- 增强模块开关实际落到 `SpatialPreset.enhance_enabled`（默认 true）；关闭只旁路矩阵/M-S/通道 EQ/width/balance/bass mono/crossfeed，参数保留，FIR 不受影响。
+- IR 路径框/回车触发异步 `player.spatial.ir.load`；失败只设置 `ir_error`，旧有效 IR 与状态保留；成功以返回的 `SpatialState` 覆盖草稿路径/状态。
+- 键盘/指针与 60 ms 预览事件继续由 EQ 的全局订阅发出，在 `update_eq` 中按 `eq_section == Spatial` 转发给 `SpatialMessage`，避免新增第二套窗口监听。
+- 命名预设管理、EQ 绑定控件与 A/B 仍留待后续 UI 迭代；核心、IPC、CLI 已支持命名预设与绑定。
 
 ## 9. 响应式与适配
 
@@ -333,6 +342,8 @@
 - IR 状态机：未加载 → 加载中 → 已加载/错误；错误保留旧 IR；路径输入不触发加载；焦点文本框不触发曲线快捷键。
 - 旁路/关闭提示：`dsp_bypassed()`、`spatial.enabled=false`、IR 缺失三种文案分支。
 - 曲线缓存键：切换 L/R、M/S、高级展开、IR 更新、采样率变化会 bump revision。
+
+> 当前自动化覆盖（M4.4 首版）：`app/spatial.rs` 单测覆盖状态应用/保留未保存草稿/声道与频段/undo 上限/矩阵识别；`view/spatial/tests.rs` 覆盖简洁、高级、矩阵、错误态页面构建与 IR 状态文案；`prefs.rs` 覆盖 `eq_section` 往返与非法值回退。daemon 往返（进入分区/刷新 IPC 去重、真实 IR 导入与保存）仍依赖手工验收与隔离 daemon。
 
 ### 页面/交互手工验收
 

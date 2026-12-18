@@ -406,8 +406,9 @@ The workspace has three crates:
   port, Opus, the CA data agreement). The nine `fdk-aac-rs` crates declare no SPDX
   license, so the script pins them to `LicenseRef-FDK-AAC`, the string `deny.toml`
   already uses.
-  `View::Eq` (tab 「均衡」, hidden below 980 px; the settings page keeps an
-  entry) is a form page with a cached canvas response curve: total static response, a
+  The 「均衡」 tab (`View::Eq`, hidden below 980 px; the settings page keeps
+  entries for both sections) hosts the parameter-EQ and spatial sections; the
+  equalizer section is a form page with a cached canvas response curve: total static response, a
   dashed ISO 226 60-vs-80 phon reference and the live loudness-compensation line. The
   wheel zooms the frequency axis around the cursor. A left press on empty plot creates a
   band at the pointer and drags it; a press on a dot selects and drags it (strict pointer
@@ -495,7 +496,8 @@ The workspace has three crates:
   `%USERPROFILE%\Music` on Windows) and is edited through `library.roots.add/remove`
   (settings page or `ctl roots add|remove`), which saves config and starts a scan;
   removing a root stops future scans but keeps indexed rows. `ui.json` holds
-  `view`, `ui_theme`, `watermark`, `stage_scene`, `shader_scale` (offscreen pass
+  `view`, `eq_section` (`eq`/`spatial`, default `eq`), `ui_theme`, `watermark`,
+  `stage_scene`, `shader_scale` (offscreen pass
   scale, default 0.5), `image_scale`
   (image pass ratio, default 1.0; below it the pass renders offscreen and a linear
   premultiplied blit upscales it), `auto_scale` (auto DRS, default off; lowers
