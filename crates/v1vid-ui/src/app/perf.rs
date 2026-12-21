@@ -94,11 +94,11 @@ impl iced_test::program::Program for WallProgram {
         for group in &app.wall_groups {
             app.wall_thumbs.insert(
                 std::sync::Arc::from(group.key.as_str()),
-                Some(WallArt {
-                    thumb: cover.clone(),
-                    tone: None,
-                    accent: iced::Color::from_rgb(0.55, 0.35, 0.6),
-                }),
+                Some(WallArt::new(
+                    cover.clone(),
+                    None,
+                    iced::Color::from_rgb(0.55, 0.35, 0.6),
+                )),
             );
         }
 
@@ -222,7 +222,7 @@ fn watermark_snapshot() {
         iced_test::emulator::Mode::Immediate,
         iced::Size::new(1100.0, 720.0),
     );
-    emulator.update(&program, Message::Resized(1100.0));
+    emulator.update(&program, Message::Resized(1100.0, 720.0));
 
     let screenshot = emulator.screenshot(&program, &Theme::Dark, 1.0);
     let image = image::RgbaImage::from_raw(

@@ -453,6 +453,7 @@ impl Default for App {
             balance_drag: None,
             expanded_albums: HashSet::new(),
             window_width: 1100.0,
+            window_height: 720.0,
             lyrics_browse: 0.0,
             lyrics_browse_at: None,
             lyric_hover: None,
@@ -462,6 +463,8 @@ impl Default for App {
             root_draft: String::new(),
             wall_thumbs: HashMap::new(),
             wall_requested: HashSet::new(),
+            wall_warm: HashSet::new(),
+            wall_warm_dirty: false,
             wall_tracks_seen: usize::MAX,
             wall_facet: prefs.wall_facet(),
             wall_effect: prefs.wall_effect(),
@@ -733,6 +736,7 @@ pub struct App {
     balance_drag: Option<f32>,
     expanded_albums: HashSet<String>,
     window_width: f32,
+    window_height: f32,
     lyrics_browse: f32,
     lyrics_browse_at: Option<Instant>,
     /// Lyric row under the pointer, so it can show that it is clickable.
@@ -749,6 +753,11 @@ pub struct App {
     root_draft: String,
     wall_thumbs: HashMap<Arc<str>, Option<WallArt>>,
     wall_requested: HashSet<Arc<str>>,
+    /// Album keys whose wall textures are currently inside the prewarm window.
+    wall_warm: HashSet<String>,
+    /// Set when the wall layout, viewport or artwork changed; the next update
+    /// reconciles the prewarmed texture set with the visible region.
+    wall_warm_dirty: bool,
     wall_tracks_seen: usize,
     /// Which field the cover wall groups by; persisted in `ui.json`.
     wall_facet: WallFacet,

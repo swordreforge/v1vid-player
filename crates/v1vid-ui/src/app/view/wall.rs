@@ -9,8 +9,8 @@ use crate::library::{AlbumGroup, WallEffect, wrap};
 use crate::typography;
 use crate::wall;
 
-/// Spacing between wall tiles; the wall is meant to read as one solid mosaic.
-const WALL_GAP: f32 = 0.0;
+use crate::wall::WALL_GAP;
+
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
 
@@ -149,10 +149,14 @@ impl App {
     }
 
     pub(crate) fn wall_hover_at(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        let mut moved = false;
         if self.wall_dragging {
             let [previous_x, previous_y] = self.wall_hover.unwrap_or([x, y]);
             let delta = [x - previous_x, y - previous_y];
 
+            if delta[0] != 0.0 || delta[1] != 0.0 {
+                moved = true;
+            }
             self.wall_offset[0] += delta[0];
             self.wall_offset[1] += delta[1];
             self.wall_moved += delta[0].abs() + delta[1].abs();
@@ -161,8 +165,14 @@ impl App {
         self.wall_hover = Some([x, y]);
 
         if width.is_finite() && height.is_finite() {
-            self.wall_size = [width, height];
+            if self.wall_size != [width, height] {
+                self.wall_size = [width, height];
+                moved = true;
+            }
             self.update_wall_width(width);
+        }
+        if moved {
+            self.wall_warm_dirty = true;
         }
     }
 

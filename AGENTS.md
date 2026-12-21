@@ -397,7 +397,12 @@ The workspace has three crates:
   (`off`/`tint`/`duotone`, settings page) adds a 0.18 accent wash or swaps the tile for a
   `<stem>-tone.jpg` duotone ramp. `WallArt` (thumb, optional tone, accent) is built by the
   thumbnail worker, which also runs `palette::from_image`; entering duotone drops the
-  wall-art cache and rebuilds it with tones, the other modes reuse the handles. The header's
+  wall-art cache and rebuilds it with tones, the other modes reuse the handles.
+  `library::prewarm_wall_textures` keeps `iced_runtime::image::Allocation` pins for
+  the visible wall plus a 360 px margin (capped at 32 albums, both thumb and tone in
+  duotone mode) so sliding into view or switching from tone to thumb draws immediately
+  and iced's image cache cannot trim those textures; leaving the warm window releases
+  the pins. The header's
   搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
   page, including the album detail page (otherwise a plain column): it is a layer, not
   part of the page, and leaving it out flips `search_open` while nothing is drawn.

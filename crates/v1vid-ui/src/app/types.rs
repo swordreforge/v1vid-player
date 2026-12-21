@@ -24,11 +24,40 @@ pub(crate) struct StageChannelsCache {
 
 /// One tile's artwork: the cached thumbnail, its optional duotone variant and
 /// the accent extracted from the cover while the thumbnail was built.
+///
+/// The `Allocation` handles keep prewarmed textures alive in iced's image
+/// cache, so a tile entering the viewport or switching from the duotone ramp
+/// to the real cover draws immediately instead of waiting for an async upload.
 #[derive(Debug, Clone)]
 pub(crate) struct WallArt {
     pub(crate) thumb: ImageHandle,
+    pub(crate) thumb_allocation: Option<iced_runtime::image::Allocation>,
+    pub(crate) thumb_loading: bool,
     pub(crate) tone: Option<ImageHandle>,
+    pub(crate) tone_allocation: Option<iced_runtime::image::Allocation>,
+    pub(crate) tone_loading: bool,
     pub(crate) accent: Color,
+}
+
+impl WallArt {
+    pub(crate) fn new(thumb: ImageHandle, tone: Option<ImageHandle>, accent: Color) -> Self {
+        Self {
+            thumb,
+            thumb_allocation: None,
+            thumb_loading: false,
+            tone,
+            tone_allocation: None,
+            tone_loading: false,
+            accent,
+        }
+    }
+
+    /// Drops the texture pins while keeping the handles, so iced can trim the
+    /// images after they leave the warm window.
+    pub(crate) fn release_allocations(&mut self) {
+        self.thumb_allocation = None;
+        self.tone_allocation = None;
+    }
 }
 
 /// Which in-page section of `View::Eq` is showing. Persisted as

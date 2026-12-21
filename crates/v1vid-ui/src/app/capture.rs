@@ -1124,10 +1124,8 @@ impl CaptureProgram {
                     .find(|cover| self.fixture.covers.contains_key(*cover));
                 let art = cover
                     .and_then(|cover| self.fixture.covers.get(cover))
-                    .map(|asset| WallArt {
-                        thumb: asset.thumb.clone(),
-                        tone: asset.tone.clone(),
-                        accent: asset.accent,
+                    .map(|asset| {
+                        WallArt::new(asset.thumb.clone(), asset.tone.clone(), asset.accent)
                     });
                 (Arc::from(group.key.as_str()), art)
             })

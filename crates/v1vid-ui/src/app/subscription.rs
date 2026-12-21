@@ -45,7 +45,7 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     };
     let mut subscriptions = vec![
         iced::time::every(tick_interval).map(|_| Message::Tick),
-        iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
+        iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width, size.height)),
     ];
 
     // The sweep moves with the position, so playback needs a frame per redraw.

@@ -29,8 +29,13 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     state.sync_transport_labels();
     state.refresh_stage_channels();
     state.sync_form_revision();
+    let warm = if state.wall_warm_dirty {
+        state.prewarm_wall_textures()
+    } else {
+        Task::none()
+    };
 
-    Task::batch([task, art])
+    Task::batch([task, art, warm])
 }
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
@@ -49,7 +54,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 return Task::batch([
                     iced::window::latest()
                         .and_then(iced::window::size)
-                        .map(|size| Message::Resized(size.width)),
+                        .map(|size| Message::Resized(size.width, size.height)),
                     state.wallpaper_input_task(),
                     state.refresh_library(),
                     poll,
@@ -295,6 +300,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::CloseAlbum => {
             state.wall_album = None;
             state.album_scroll_to = None;
+            state.wall_warm_dirty = true;
         }
         Message::AlbumScroll => return state.album_scroll_task(),
         Message::CycleWallFacet => return state.cycle_wall_facet(),
@@ -316,6 +322,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             let sign = state.scroll_sign();
             state.wall_offset[0] += dx * sign;
             state.wall_offset[1] += dy * sign;
+            state.wall_warm_dirty = true;
         }
         Message::BarsEnter(side) => {
             state.bar_hover = Some(side);
@@ -403,12 +410,15 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::ThumbReady(key, art) => {
             // The worker deals in paths; the handles are built once here so the
             // wall can clone them on every frame instead of rebuilding them.
-            let art = art.map(|(thumb, tone, accent)| WallArt {
-                thumb: iced::widget::image::Handle::from_path(thumb),
-                tone: tone.map(iced::widget::image::Handle::from_path),
-                accent,
+            let art = art.map(|(thumb, tone, accent)| {
+                WallArt::new(
+                    iced::widget::image::Handle::from_path(thumb),
+                    tone.map(iced::widget::image::Handle::from_path),
+                    accent,
+                )
             });
             state.wall_thumbs.insert(key, art);
+            state.wall_warm_dirty = true;
         }
         Message::PlayAlbum(key, start) => return state.play_album(&key, start),
         Message::PlayAlbumAt(start) => return state.play_open_album(start),
@@ -428,9 +438,14 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.expanded_albums.insert(key);
             }
         }
-        Message::Resized(width) => {
+        Message::Resized(width, height) => {
             state.window_width = width;
+            state.window_height = height;
+            if width.is_finite() && height.is_finite() {
+                state.wall_size = [width, height];
+            }
             state.update_wall_width(width);
+            state.wall_warm_dirty = true;
         }
         Message::LyricsWheel(delta) => {
             let lines = match delta {
@@ -519,6 +534,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::PlaylistsLoaded(result) => return state.apply_playlists_loaded(result),
         Message::PlaylistEntriesLoaded(id, result) => state.apply_playlist_entries(id, result),
         Message::SettingsLoaded(snapshot) => state.apply_settings_loaded(snapshot),
+        Message::WallArtAllocated { key, tone, result } => {
+            state.apply_wall_allocation(key, tone, result)
+        }
     }
 
     Task::none()

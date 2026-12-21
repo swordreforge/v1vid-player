@@ -271,7 +271,7 @@ mod tests {
         let mut app = app_on(View::Device);
         let before = app.form_revision;
 
-        let _ = update(&mut app, Message::Resized(900.0));
+        let _ = update(&mut app, Message::Resized(900.0, 600.0));
         assert_eq!(app.form_revision, before);
 
         let _ = update(

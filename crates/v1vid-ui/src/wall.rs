@@ -17,6 +17,9 @@ const TILE_SIZE: f32 = 250.0;
 /// Weight ceiling: a 400-track soundtrack competes like a 36-track album.
 const MAX_WEIGHT: f32 = 6.0;
 
+/// Gap between tiles; the wall is meant to read as one solid mosaic.
+pub(crate) const WALL_GAP: f32 = 0.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
     pub x: f32,

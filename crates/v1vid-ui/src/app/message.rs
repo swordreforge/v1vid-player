@@ -389,7 +389,7 @@ pub enum Message {
     BalanceChanged(f32),
     BalanceCommit,
     ToggleAlbum(String),
-    Resized(f32),
+    Resized(f32, f32),
     /// Raw window id (HWND) for the wallpaper host, requested once.
     #[cfg(windows)]
     WallpaperWindow(u64),
@@ -468,6 +468,12 @@ pub enum Message {
     PlaylistEntriesLoaded(i64, Result<Vec<PlaylistEntry>, String>),
     /// Background reads made when the settings page opens.
     SettingsLoaded(SettingsSnapshot),
+    /// A prewarmed wall texture finished allocating in the renderer.
+    WallArtAllocated {
+        key: Arc<str>,
+        tone: bool,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    },
 }
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the

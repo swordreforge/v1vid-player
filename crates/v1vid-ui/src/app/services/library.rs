@@ -13,7 +13,7 @@ use v1vid_core::scan::ScanStatus;
 use v1vid_core::variant::{SongKey, best_variant_with, quality_label};
 
 use crate::app::{
-    ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, WallArt, format_ms,
+    ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, View, WallArt, format_ms,
 };
 use crate::background;
 use crate::library::{AlbumGroup, AlbumSongGroup, WallEffect, WallFacet, wall_groups};
@@ -25,6 +25,12 @@ const SCAN_POLL: Duration = Duration::from_secs(2);
 /// A scan triggered from this window is reported by its command immediately;
 /// this slower poll only catches `ctl scan` or another client.
 const SCAN_IDLE_POLL: Duration = Duration::from_secs(30);
+
+/// Extra distance around the visible wall whose textures are kept warm.
+const WALL_PREWARM_MARGIN: f32 = 360.0;
+/// Upper bound on warm albums (visible tiles are always included) so holding
+/// GPU textures for a huge library cannot grow without limit.
+const WALL_WARM_LIMIT: usize = 32;
 
 /// A scan has finished since the last look: the generation moved on and nothing
 /// is running any more.
@@ -112,6 +118,7 @@ impl App {
         if effect == WallEffect::Duotone {
             self.wall_thumbs.clear();
             self.wall_requested.clear();
+            self.wall_warm.clear();
             self.wall_tracks_seen = usize::MAX;
             return self.request_thumbs();
         }
@@ -214,6 +221,7 @@ impl App {
             return Task::none();
         }
         self.wall_tracks_seen = self.tracks.len();
+        self.wall_warm_dirty = true;
 
         let mut pending: Vec<(Arc<str>, Arc<[String]>)> = Vec::new();
         let with_tone = self.wall_effect == WallEffect::Duotone;
@@ -244,11 +252,11 @@ impl App {
                 // wait for a worker round trip.
                 self.wall_thumbs.insert(
                     key,
-                    Some(WallArt {
-                        thumb: iced::widget::image::Handle::from_path(cached.thumb),
-                        tone: cached.tone.map(iced::widget::image::Handle::from_path),
-                        accent: cached.accent,
-                    }),
+                    Some(WallArt::new(
+                        iced::widget::image::Handle::from_path(cached.thumb),
+                        cached.tone.map(iced::widget::image::Handle::from_path),
+                        cached.accent,
+                    )),
                 );
             } else {
                 pending.push((key, covers.into()));
@@ -262,6 +270,181 @@ impl App {
         Task::run(wall::spawn(pending, with_tone), |(key, art)| {
             Message::ThumbReady(key, art.map(|art| (art.thumb, art.tone, art.accent)))
         })
+    }
+
+    /// Reconciles the prewarmed wall texture set with the visible region.
+    ///
+    /// Holding an iced image `Allocation` keeps its GPU texture in the image
+    /// cache through trim, so a tile sliding into view or switching from the
+    /// duotone ramp to the real cover draws on the first frame instead of
+    /// flashing transparent while the worker uploads it. Tiles outside the
+    /// warm window drop their allocations so memory stays bounded.
+    pub(crate) fn prewarm_wall_textures(&mut self) -> Task<Message> {
+        self.wall_warm_dirty = false;
+        if self.view != View::Library || self.wall_album.is_some() {
+            return Task::none();
+        }
+
+        let warm = self.wall_warm_keys();
+        let previous = std::mem::replace(&mut self.wall_warm, warm);
+        let want_tone = self.wall_effect == WallEffect::Duotone;
+        for key in previous {
+            if !self.wall_warm.contains(&key)
+                && let Some(Some(art)) = self.wall_thumbs.get_mut(key.as_str())
+            {
+                art.release_allocations();
+            }
+        }
+
+        let mut tasks = Vec::new();
+        for key in &self.wall_warm {
+            let Some(Some(art)) = self.wall_thumbs.get_mut(key.as_str()) else {
+                continue;
+            };
+            if !want_tone {
+                art.tone_allocation = None;
+            }
+            if art.thumb_allocation.is_none() && !art.thumb_loading {
+                art.thumb_loading = true;
+                let handle = art.thumb.clone();
+                let msg_key: Arc<str> = Arc::from(key.as_str());
+                tasks.push(iced_runtime::image::allocate(handle).map(move |result| {
+                    Message::WallArtAllocated {
+                        key: msg_key.clone(),
+                        tone: false,
+                        result,
+                    }
+                }));
+            }
+            if want_tone
+                && art.tone_allocation.is_none()
+                && !art.tone_loading
+                && let Some(tone) = &art.tone
+            {
+                let handle = tone.clone();
+                art.tone_loading = true;
+                let msg_key: Arc<str> = Arc::from(key.as_str());
+                tasks.push(iced_runtime::image::allocate(handle).map(move |result| {
+                    Message::WallArtAllocated {
+                        key: msg_key.clone(),
+                        tone: true,
+                        result,
+                    }
+                }));
+            }
+        }
+
+        Task::batch(tasks)
+    }
+
+    pub(crate) fn apply_wall_allocation(
+        &mut self,
+        key: Arc<str>,
+        tone: bool,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    ) {
+        let warm = self.wall_warm.contains(key.as_ref());
+        let want_tone = self.wall_effect == WallEffect::Duotone;
+        let Some(Some(art)) = self.wall_thumbs.get_mut(key.as_ref()) else {
+            return;
+        };
+
+        if tone {
+            art.tone_loading = false;
+            if let Ok(allocation) = result
+                && warm
+                && want_tone
+                && art.tone.as_ref() == Some(allocation.handle())
+            {
+                art.tone_allocation = Some(allocation);
+            }
+        } else {
+            art.thumb_loading = false;
+            if let Ok(allocation) = result
+                && warm
+                && &art.thumb == allocation.handle()
+            {
+                art.thumb_allocation = Some(allocation);
+            }
+        }
+    }
+
+    /// Album keys intersecting the viewport plus a margin, nearest first and
+    /// capped to keep the pinned GPU texture set modest.
+    fn wall_warm_keys(&self) -> HashSet<String> {
+        let mut candidates: HashMap<String, f32> = HashMap::new();
+        if self.visible_indices.is_empty() || self.wall_placements.is_empty() {
+            return HashSet::new();
+        }
+
+        let (width, height) = (self.wall_size[0], self.wall_size[1]);
+        if !(width.is_finite() && height.is_finite()) || width < 1.0 || height < 1.0 {
+            return HashSet::new();
+        }
+        let total = self.wall_total_height;
+        let period_x = width.max(1.0);
+        let period_y = total + wall::WALL_GAP;
+        let wraps_y = period_y > height;
+        let origin_x = crate::library::wrap(self.wall_offset[0], period_x);
+        let origin_y = if wraps_y {
+            crate::library::wrap(self.wall_offset[1], period_y)
+        } else {
+            0.0
+        };
+        let copies_y: &[i32] = if wraps_y { &[-1, 0, 1] } else { &[0] };
+
+        for &copy_y in copies_y {
+            for copy_x in -1_i32..=1 {
+                for (&group_index, placement) in
+                    self.visible_indices.iter().zip(&self.wall_placements)
+                {
+                    let Some(group) = self.wall_groups.get(group_index) else {
+                        continue;
+                    };
+                    let x = placement.x + origin_x + copy_x as f32 * period_x;
+                    let y = placement.y + origin_y + copy_y as f32 * period_y;
+
+                    let dx = if x + placement.width < 0.0 {
+                        -(x + placement.width)
+                    } else if x > width {
+                        x - width
+                    } else {
+                        0.0
+                    };
+                    let dy = if y + placement.height < 0.0 {
+                        -(y + placement.height)
+                    } else if y > height {
+                        y - height
+                    } else {
+                        0.0
+                    };
+                    if dx > WALL_PREWARM_MARGIN || dy > WALL_PREWARM_MARGIN {
+                        continue;
+                    }
+
+                    let distance = dx + dy;
+                    let slot = candidates.entry(group.key.clone()).or_insert(distance);
+                    if distance < *slot {
+                        *slot = distance;
+                    }
+                }
+            }
+        }
+
+        let mut sorted: Vec<(f32, String)> = candidates
+            .into_iter()
+            .map(|(key, distance)| (distance, key))
+            .collect();
+        sorted.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let mut warm = HashSet::new();
+        for (index, (distance, key)) in sorted.into_iter().enumerate() {
+            if index < WALL_WARM_LIMIT || distance == 0.0 {
+                warm.insert(key);
+            } else {
+                break;
+            }
+        }
+        warm
     }
 
     /// Recomputes the filtered wall groups and their packed layout. Called
@@ -312,6 +495,7 @@ impl App {
         self.wall_placements = placements;
         self.wall_total_height = total;
         self.wall_layout_width = width.max(1.0);
+        self.wall_warm_dirty = true;
     }
 
     #[cfg(test)]
@@ -546,6 +730,47 @@ mod tests {
             generation,
             ..ScanStatus::default()
         }
+    }
+
+    #[test]
+    fn warm_keys_cover_the_viewport_and_skip_distant_tiles() {
+        let tracks: Vec<Track> = (0..60)
+            .map(|index| Track {
+                path: format!("/music/{index}.flac"),
+                album: format!("Album {index}"),
+                artist: "Artist".into(),
+                ..Track::default()
+            })
+            .collect();
+        let mut app = App {
+            view: View::Library,
+            window_width: 1100.0,
+            window_height: 720.0,
+            wall_size: [1100.0, 720.0],
+            ..App::default()
+        };
+        app.apply_library(Ok(tracks));
+
+        let warm = app.wall_warm_keys();
+        assert!(!warm.is_empty());
+        let visible = app
+            .visible_indices
+            .iter()
+            .zip(&app.wall_placements)
+            .find(|(_, placement)| placement.y + placement.height > 0.0 && placement.y < 720.0)
+            .and_then(|(&index, _)| app.wall_groups.get(index))
+            .expect("a visible album");
+        assert!(warm.contains(&visible.key));
+
+        let distant = app
+            .visible_indices
+            .iter()
+            .zip(&app.wall_placements)
+            .find(|(_, placement)| placement.y > 720.0 + WALL_PREWARM_MARGIN)
+            .and_then(|(&index, _)| app.wall_groups.get(index))
+            .expect("a tile beyond the warm margin");
+        assert!(!warm.contains(&distant.key));
+        assert!(warm.len() <= WALL_WARM_LIMIT + 1);
     }
 
     #[test]

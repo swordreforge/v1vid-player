@@ -59,6 +59,8 @@ impl App {
         if self.wall_effect == WallEffect::Duotone {
             self.wall_thumbs.clear();
             self.wall_requested.clear();
+            self.wall_warm.clear();
+            self.wall_warm_dirty = true;
         }
     }
 
