@@ -793,6 +793,57 @@ fn hrtf_stage_delays_binaural_mix_and_bypasses_crossfeed() {
 }
 
 #[test]
+fn hrtf_mix_preamp_and_ramp_use_precomputed_blend_gains() {
+    let (mut preset, prepared) = synthetic_hrtf_preset(synthetic_paths());
+    {
+        let hrtf = preset.hrtf.as_mut().unwrap();
+        hrtf.mix = 0.5;
+        hrtf.preamp_db = -6.0206;
+    }
+    let runtime = ConvolutionRuntime::new(prepared.clone(), 48_000);
+    let mut processor = SpatialProcessor::default();
+    processor.set_preset_with_runtimes(
+        &preset,
+        None,
+        None,
+        Some(&prepared),
+        Some(Box::new(runtime)),
+        48_000.0,
+    );
+    let mut output = (0.0f32, 0.0f32);
+    for index in 0..=256 {
+        let (left, right) = processor.process(if index == 0 { 1.0 } else { 0.0 }, 0.0);
+        if index == 256 {
+            output = (left, right);
+        }
+    }
+    // Dry 0.5 + wet 0.5 mix * 0.5 preamp * 0.5 LL; right only LR * 0.25.
+    assert!((output.0 - 0.625).abs() < 1e-4, "left {output:?}");
+    assert!((output.1 - 0.0625).abs() < 1e-4, "right {output:?}");
+
+    // A numeric mix/preamp edit ramps and refreshes the cached wet/dry gains.
+    let mut target = preset.clone();
+    {
+        let hrtf = target.hrtf.as_mut().unwrap();
+        hrtf.mix = 0.0;
+        hrtf.preamp_db = 0.0;
+    }
+    processor.queue_preset_with_runtimes(&target, None, None, Some(&prepared), None, 48_000.0);
+    for _ in 0..2_000 {
+        let _ = processor.process(0.0, 0.0);
+    }
+    let mut after = (0.0f32, 0.0f32);
+    for index in 0..=256 {
+        let (left, right) = processor.process(if index == 0 { 1.0 } else { 0.0 }, 0.0);
+        if index == 256 {
+            after = (left, right);
+        }
+    }
+    assert!((after.0 - 1.0).abs() < 1e-4, "left after ramp {after:?}");
+    assert!(after.1.abs() < 1e-4, "right after ramp {after:?}");
+}
+
+#[test]
 #[ignore = "manual CPU benchmark; run with --ignored --nocapture"]
 fn hrtf_processing_cpu_benchmark() {
     let config = HrtfConfig::default();
@@ -853,6 +904,169 @@ fn hrtf_processing_cpu_benchmark() {
             elapsed * 1_000.0,
             elapsed * 10.0
         );
+    }
+}
+
+fn benchmark_bands(gain: &[f32]) -> Vec<SpatialEqBand> {
+    (0..MAX_SPATIAL_BANDS)
+        .map(|index| {
+            let fraction = index as f32 / (MAX_SPATIAL_BANDS - 1) as f32;
+            let freq = 20.0 * (20_000.0f32 / 20.0).powf(fraction);
+            SpatialEqBand::peaking(freq, gain[index], 1.4)
+        })
+        .collect()
+}
+
+fn benchmark_signal(rate: u32) -> Vec<(f32, f32)> {
+    const FRAMES: usize = 4096;
+    let mut phase = 0.0f32;
+    let step = std::f32::consts::TAU * 440.0 / rate as f32;
+    let mut signal = Vec::with_capacity(FRAMES);
+    for index in 0..FRAMES {
+        let sample = 0.05 * phase.sin() + 0.03 * (index as f32 * 0.017).sin();
+        phase += step;
+        if phase > std::f32::consts::TAU {
+            phase -= std::f32::consts::TAU;
+        }
+        signal.push((sample, -sample * 0.8));
+    }
+    signal
+}
+
+fn benchmark_spatial_processor(label: &str, rate: u32, mut processor: SpatialProcessor) {
+    let signal = benchmark_signal(rate);
+    // Warm filter state for 0.2 s so the timed loop is steady-state only.
+    let warmup = rate as usize / 5;
+    for frame in 0..warmup {
+        let (left, right) = signal[frame % signal.len()];
+        let _ = processor.process(left, right);
+    }
+    let frames = rate as usize * 10;
+    let mut accumulator = 0.0f32;
+    let started = std::time::Instant::now();
+    for frame in 0..frames {
+        let (left, right) = signal[frame % signal.len()];
+        let (left, right) = processor.process(left, right);
+        accumulator += left + right;
+    }
+    std::hint::black_box(accumulator);
+    let elapsed = started.elapsed().as_secs_f64();
+    println!(
+        "{label} @ {rate} Hz: {:.1} ms for 10 s audio ({:.2}% single core)",
+        elapsed * 1_000.0,
+        elapsed * 10.0
+    );
+}
+
+#[test]
+#[ignore = "manual CPU benchmark; run with --ignored --nocapture"]
+fn spatial_eq_processing_cpu_benchmark() {
+    let gains = [
+        3.0, -2.0, 1.5, -1.0, 2.5, -3.0, 1.0, -1.5, 2.0, -2.5, 1.2, -0.8, 1.8, -1.2, 0.9, -0.6,
+    ];
+    let stereo_bands = benchmark_bands(&gains);
+    let stereo_16 = SpatialPreset {
+        left_eq: stereo_bands.clone(),
+        right_eq: stereo_bands.clone(),
+        ..SpatialPreset::default()
+    };
+
+    let mut half_gains = [0.0; MAX_SPATIAL_BANDS];
+    let mut disabled = stereo_bands.clone();
+    for (index, slot) in half_gains.iter_mut().enumerate() {
+        if index % 2 == 0 {
+            *slot = gains[index];
+        }
+    }
+    for (index, band) in disabled.iter_mut().enumerate() {
+        if index % 2 == 1 {
+            band.enabled = false;
+        }
+    }
+    let stereo_8 = SpatialPreset {
+        left_eq: disabled.clone(),
+        right_eq: disabled,
+        ..SpatialPreset::default()
+    };
+
+    let midside_16 = SpatialPreset {
+        channel_mode: ChannelMode::MidSide,
+        mid_eq: stereo_bands.clone(),
+        side_eq: stereo_bands.clone(),
+        ..SpatialPreset::default()
+    };
+
+    let field = SpatialPreset {
+        channel_mode: ChannelMode::Matrix,
+        matrix: MatrixConfig {
+            ll: 0.9,
+            lr: 0.1,
+            rl: -0.1,
+            rr: 0.95,
+        },
+        width: 1.25,
+        balance: -0.15,
+        bass_mono: BassMonoConfig {
+            enabled: true,
+            freq_hz: 120.0,
+        },
+        crossfeed: CrossfeedConfig::with_preset(CrossfeedPreset::Strong),
+        ..SpatialPreset::default()
+    };
+
+    let mut combined = field.clone();
+    combined.channel_mode = ChannelMode::Stereo;
+    combined.left_eq = stereo_bands.clone();
+    combined.right_eq = stereo_bands.clone();
+
+    for rate in [48_000u32, 96_000, 192_000] {
+        for (label, preset) in [
+            ("stereo 16-band", &stereo_16),
+            ("stereo 8-active/16", &stereo_8),
+            ("mid-side 16-band", &midside_16),
+            ("matrix/field", &field),
+            ("stereo 16-band + field", &combined),
+        ] {
+            let mut processor = SpatialProcessor::default();
+            processor.set_preset(preset, rate as f32);
+            benchmark_spatial_processor(label, rate, processor);
+        }
+
+        // 1 s four-path FIR at true-stereo, 0.5 mix and -3 dB preamp: the
+        // worst realistic convolution load on top of the flat EQ path.
+        let mut paths: [Vec<f32>; 4] = std::array::from_fn(|path| {
+            (0..rate as usize)
+                .map(|tap| {
+                    let envelope = (-(tap as f32) / (rate as f32 * 0.12)).exp();
+                    envelope * ((tap * (path + 3) * 7919 % 101) as f32 / 101.0 - 0.5) * 0.01
+                })
+                .collect()
+        });
+        paths[0][0] = 1.0;
+        let prepared = PreparedIr::from_paths_for_test("bench-fir.wav", rate, paths)
+            .unwrap()
+            .with_id(1);
+        let runtime = ConvolutionRuntime::new(prepared.clone(), rate);
+        let fir_preset = SpatialPreset {
+            convolution: Some(ConvolutionConfig {
+                enabled: true,
+                ir_path: "bench-fir.wav".into(),
+                mix: 0.5,
+                preamp_db: -3.0,
+                pre_delay_ms: 0.0,
+                channel_mode: ConvolutionChannelMode::TrueStereo,
+                normalize: true,
+            }),
+            ..SpatialPreset::default()
+        };
+        let mut processor = SpatialProcessor::default();
+        processor.set_preset_with_runtime(
+            &fir_preset,
+            Some(&prepared),
+            Some(Box::new(runtime)),
+            rate as f32,
+        );
+        benchmark_spatial_processor("fir 1s 4-path", rate, processor);
     }
 }
 

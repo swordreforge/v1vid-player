@@ -129,6 +129,14 @@ struct SpatialSpec {
     hrtf_key: u64,
     hrtf_mix: f32,
     hrtf_preamp_db: f32,
+    /// Precomputed per-sample blend gains for the two convolution stages.
+    /// Computing `powf`/clamps in the callback for every frame was measurable
+    /// overhead; these are refreshed only when a preset or ramp step changes.
+    conv_normalize_gain: f32,
+    conv_wet_gain: f32,
+    conv_dry_gain: f32,
+    hrtf_wet_gain: f32,
+    hrtf_dry_gain: f32,
 }
 
 impl SpatialSpec {
@@ -170,7 +178,21 @@ impl SpatialSpec {
         } else {
             0
         };
-        Self {
+        let conv_normalize = convolution.map(|conv| conv.normalize).unwrap_or(true);
+        let conv_normalize_gain = if conv_match && conv_normalize {
+            prepared_ir
+                .map(|prepared| {
+                    if prepared.meta.peak > 1e-12 {
+                        1.0 / prepared.meta.peak
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let mut spec = Self {
             enhance_enabled: preset.enhance_enabled,
             channel_mode: preset.channel_mode,
             matrix: preset.matrix,
@@ -195,12 +217,30 @@ impl SpatialSpec {
             conv_channel_mode: convolution
                 .map(|conv| conv.channel_mode)
                 .unwrap_or_default(),
-            conv_normalize: convolution.map(|conv| conv.normalize).unwrap_or(true),
+            conv_normalize,
             hrtf_active: hrtf_match,
             hrtf_key,
             hrtf_mix: hrtf.map(|hrtf| hrtf.mix).unwrap_or(1.0),
             hrtf_preamp_db: hrtf.map(|hrtf| hrtf.preamp_db).unwrap_or(0.0),
-        }
+            conv_normalize_gain,
+            conv_wet_gain: 0.0,
+            conv_dry_gain: 1.0,
+            hrtf_wet_gain: 0.0,
+            hrtf_dry_gain: 1.0,
+        };
+        spec.update_linear_gains();
+        spec
+    }
+
+    fn update_linear_gains(&mut self) {
+        let hrtf_mix = self.hrtf_mix.clamp(0.0, 1.0);
+        self.hrtf_wet_gain = hrtf_mix * 10f32.powf(self.hrtf_preamp_db / 20.0);
+        self.hrtf_dry_gain = 1.0 - hrtf_mix;
+
+        let conv_mix = self.conv_mix.clamp(0.0, 1.0);
+        self.conv_wet_gain =
+            conv_mix * 10f32.powf(self.conv_preamp_db / 20.0) * self.conv_normalize_gain;
+        self.conv_dry_gain = 1.0 - conv_mix;
     }
 
     fn is_structural_change(&self, next: &Self) -> bool {
@@ -253,6 +293,9 @@ fn static_stage_active(band: &BandSpec) -> bool {
 struct EqBank {
     filters: [Biquad; MAX_SPATIAL_BANDS],
     active: [bool; MAX_SPATIAL_BANDS],
+    /// Every configured band is active, so the chain is just `filters[..count]`
+    /// and can be traversed without a per-band branch or index-table lookup.
+    all_active: bool,
     count: usize,
 }
 
@@ -261,6 +304,7 @@ impl Default for EqBank {
         Self {
             filters: [Biquad::identity(); MAX_SPATIAL_BANDS],
             active: [false; MAX_SPATIAL_BANDS],
+            all_active: true,
             count: 0,
         }
     }
@@ -285,13 +329,26 @@ impl EqBank {
                 self.filters[index] = Biquad::identity();
             }
         }
+        self.refresh_active();
+    }
+
+    fn refresh_active(&mut self) {
+        self.all_active = self.active[..self.count.min(MAX_SPATIAL_BANDS)]
+            .iter()
+            .all(|&active| active);
     }
 
     #[inline]
     fn process(&mut self, mut sample: f32) -> f32 {
-        for index in 0..self.count {
-            if self.active[index] {
-                sample = self.filters[index].process(sample);
+        if self.all_active {
+            for filter in &mut self.filters[..self.count] {
+                sample = filter.process(sample);
+            }
+        } else {
+            for index in 0..self.count {
+                if self.active[index] {
+                    sample = self.filters[index].process(sample);
+                }
             }
         }
         sample
@@ -524,6 +581,10 @@ impl SpatialProcessor {
         total
     }
 
+    pub(crate) fn has_retired(&self) -> bool {
+        self.retired.iter().any(Option::is_some)
+    }
+
     pub(crate) fn take_retired(&mut self) -> [Option<Box<ConvolutionRuntime>>; 2] {
         std::mem::take(&mut self.retired)
     }
@@ -606,29 +667,16 @@ impl SpatialProcessor {
             && let Some(runtime) = self.hrtf_runtime.as_mut()
         {
             let (wet_left, wet_right, dry_left, dry_right) = runtime.process(left, right);
-            let mix = self.applied.hrtf_mix.clamp(0.0, 1.0);
-            let preamp = 10f32.powf(self.applied.hrtf_preamp_db / 20.0);
-            let wet_gain = mix * preamp;
-            let dry_gain = 1.0 - mix;
-            left = dry_left * dry_gain + wet_left * wet_gain;
-            right = dry_right * dry_gain + wet_right * wet_gain;
+            left = dry_left * self.applied.hrtf_dry_gain + wet_left * self.applied.hrtf_wet_gain;
+            right = dry_right * self.applied.hrtf_dry_gain + wet_right * self.applied.hrtf_wet_gain;
         }
 
         if self.applied.conv_active
             && let Some(runtime) = self.runtime.as_mut()
         {
             let (wet_left, wet_right, dry_left, dry_right) = runtime.process(left, right);
-            let mix = self.applied.conv_mix.clamp(0.0, 1.0);
-            let preamp = 10f32.powf(self.applied.conv_preamp_db / 20.0);
-            let normalize = if self.applied.conv_normalize {
-                runtime.normalize_gain()
-            } else {
-                1.0
-            };
-            let wet_gain = mix * preamp * normalize;
-            let dry_gain = 1.0 - mix;
-            left = dry_left * dry_gain + wet_left * wet_gain;
-            right = dry_right * dry_gain + wet_right * wet_gain;
+            left = dry_left * self.applied.conv_dry_gain + wet_left * self.applied.conv_wet_gain;
+            right = dry_right * self.applied.conv_dry_gain + wet_right * self.applied.conv_wet_gain;
         }
 
         (left * self.fade, right * self.fade)
@@ -752,6 +800,14 @@ impl SpatialProcessor {
             runtime.set_channel_mode(ConvolutionChannelMode::TrueStereo);
             runtime.set_pre_delay_ms(0.0, rate);
         }
+        if let Some(runtime) = self.runtime.as_ref() {
+            self.applied.conv_normalize_gain = if self.applied.conv_normalize {
+                runtime.normalize_gain()
+            } else {
+                1.0
+            };
+        }
+        self.applied.update_linear_gains();
         self.ramp_start = self.applied;
     }
 
@@ -879,6 +935,7 @@ impl SpatialProcessor {
             rate,
         );
         self.applied = applied;
+        self.applied.update_linear_gains();
     }
 
     fn ramp_channel_bank(
@@ -931,6 +988,7 @@ impl SpatialProcessor {
             }
         }
         bank.count = count;
+        bank.refresh_active();
     }
 
     fn advance(&mut self) {

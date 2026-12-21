@@ -970,15 +970,18 @@ impl SpatialControl {
         let version = self.version.load(Ordering::Acquire);
         let sample_rate = sample_rate.max(1.0);
         let rate_changed = (sample_rate - *seen_rate).abs() > 0.5;
-        let mut retired = processor.take_retired();
         if version == *seen_version && !rate_changed {
-            if let Ok(mut inner) = self.inner.try_lock() {
-                Self::absorb_retired(&mut inner, &mut retired);
+            if processor.has_retired() {
+                let mut retired = processor.take_retired();
+                if let Ok(mut inner) = self.inner.try_lock() {
+                    Self::absorb_retired(&mut inner, &mut retired);
+                }
+                processor.return_retired(retired);
             }
-            processor.return_retired(retired);
             return;
         }
 
+        let mut retired = processor.take_retired();
         if let Ok(mut inner) = self.inner.try_lock() {
             Self::absorb_retired(&mut inner, &mut retired);
             processor.return_retired(retired);

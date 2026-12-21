@@ -311,6 +311,34 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 - 关闭空间阶段并稳定后回到透传路径，避免无意义运算。
 - 所有增益变化在 `soft_limit` 之前完成；auto preamp / headroom 要覆盖 width、矩阵与卷积增益。
 
+### 5.7 空间 EQ / 处理链性能（2026-12-21）
+
+**已落地的优化**
+
+- `spatial/dsp.rs::EqBank` 增加 `all_active` 快路径：所有配置段都有效时直接遍历 `filters[..count]`，免去逐段 `active[]` 分支和索引查表；有空段/0 dB 段时仍跳过它们。数值滑音跨越 0 dB 或段布局变化时重建该标志，行为与 `static_stage_active` 一致。
+- `SpatialSpec` 预计算 HRTF/FIR 的线性湿/干增益与归一化增益（`hrtf_wet_gain`/`hrtf_dry_gain`/`conv_wet_gain`/`conv_dry_gain`），只在预设或 30 ms 滑音控制步更新；回调不再逐采样执行 `10f32.powf`、`clamp` 和 `normalize_gain()` 查找。
+- `SpatialControl::apply` 在版本、采样率都未变且没有待回收 runtime 时直接返回，不再每个回调都搬移 retired 槽位并尝试 `inner.try_lock()`。
+
+**release 实测**（本机单线程，10 s 立体声音频；命令：`cargo test --release -p v1vid-core --lib spatial_eq_processing_cpu_benchmark -- --ignored --nocapture`，测试在计时前预热 0.2 s，输入信号预先生成、不含在计时内）：
+
+| 场景 | 48 kHz | 96 kHz | 192 kHz |
+|---|---|---|---|
+| Stereo 16 段/声道 EQ | 16.3 ms / 0.16% | 34.7 ms / 0.35% | 68.6 ms / 0.69% |
+| Stereo 8 有效段/16 段（其余禁用） | 13.2 ms / 0.13% | 27.0 ms / 0.27% | 53.7 ms / 0.54% |
+| Mid/Side 16 段 EQ | 17.4 ms / 0.17% | 34.7 ms / 0.35% | 70.2 ms / 0.70% |
+| Matrix + width/balance + bass mono + strong crossfeed | 3.6 ms / 0.04% | 7.2 ms / 0.07% | 14.2 ms / 0.14% |
+| Stereo 16 段 + 上述声场组合 | 19.5 ms / 0.19% | 38.9 ms / 0.39% | 77.2 ms / 0.77% |
+| FIR 1 s 4 路真立体声（mix 0.5，-3 dB preamp，normalize） | 125.2 ms / 1.25% | 393.0 ms / 3.93% | 907.8 ms / 9.08% |
+
+同一构建下对比优化前的 `dsp.rs`：Stereo 16 段在 48 kHz 从 18.3–19.5 ms 降到 16.3–16.4 ms（约 15%），Mid/Side 从 19.0–20.0 ms 降到 16.6–17.4 ms；8 有效段与声场组合基本持平（噪声内）。原有 `hrtf_processing_cpu_benchmark` 的 release 实测约 0.28% / 0.81% / 2.00%（48/96/192 kHz，KEMAR Normal，含 440 Hz 测试信号生成），与优化前在噪声内持平。
+
+**CPU 预算（回归门禁，同级别桌面 CPU、release、单核）**
+
+- Stereo/Mid-Side 每声道 16 段空间 EQ：≤ 0.5% @48 kHz、≤ 1.0% @96 kHz、≤ 2.0% @192 kHz。
+- 上述 EQ 与 matrix/width/balance/bass mono/crossfeed 同时启用：≤ 0.75% @48 kHz、≤ 1.5% @96 kHz、≤ 3.0% @192 kHz。
+- 1 s 4 路真立体声 FIR（0.5 干湿比）：≤ 2.5% @48 kHz、≤ 6% @96 kHz、≤ 14% @192 kHz；HRTF 默认 KEMAR 维持既有 ≤ 1% / ≤ 2.5% / ≤ 5% 的预算。
+- 超过 16 段不开放（`MAX_SPATIAL_BANDS = 16` 为模型与固定数组上限）；若未来放宽上限，必须按同一基准重新测量并更新本节预算。测量机器不同或开启 LTO 之外的本地 `RUSTFLAGS` 时，预算以同机基线对比为准，不把单机百分比当作跨架构保证。
+
 ## 6. 线程、IPC、配置、CLI
 
 ### 6.1 实时数据通道
@@ -448,7 +476,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 延迟 | 报告值与实际冲激响应位置一致；需要补偿时播放进度与不过 FIR 时对齐；HRTF + FIR 合计相加 | 冲激测试 + 位置测试 |
 | HRTF/SOFA | 内置 KEMAR / Meta SS2 与自定义 SOFA 解析、源率重采样、双虚拟扬声器四路双耳、缺失/畸形回退、与 crossfeed 互斥 | 单测 + `spatial_hrtf` fuzz + 手工听感 |
 | 实时安全 | 回调内无分配、无阻塞锁、无 panic、无文件 IO | 代码审查 + 长跑 |
-| CPU | 16 段每声道 EQ 与卷积在预算内（预算在 M4.3 基准后确定并写入文档） | release 实测 |
+| CPU | 16 段每声道 EQ、声场组合与 1 s 4 路 FIR 在 §5.7 预算内（release 实测 0.16–0.19% / 0.35–0.39% / 0.69–0.77% @48/96/192 kHz；FIR 1.25/3.93/9.08%） | release 实测 |
 | 内存 | 卷积缓冲有上限；IR 长度/声道数限制明确 | 代码审查 + 测试 |
 | 稳定性 | 连续 1 小时无 NaN/denormal/漂移/爆音 | 长跑测试 |
 | 配置兼容 | 旧配置无损加载；默认关闭空间处理且输出逐位不变；旧 crossfeed 一次性迁移；缺失 IR 可恢复 | 序列化往返 + 迁移测试 + 隔离 daemon |
@@ -517,7 +545,7 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 
 仍待实现前细化：
 - 「延迟明显」的阈值与进度补偿具体公式：已在 §5.4 实现记录中定稿（块延迟 256 帧 + pre-delay，始终补偿）。
-- 每声道 EQ 超过 16 段后的上限/CPU 预算具体数值。
+- 每声道 EQ 上限固定为 16 段，CPU 预算与 release 实测已写入 §5.7；若未来放宽 16 段上限需重新测量。
 - EQ 预设绑定交互已定稿：加载 EQ 预设异步联动绑定空间预设，失败保留当前空间配置并在 UI 警告；绑定修改随 EQ 预设保存写入，不自动写回；空间预设重命名/删除不反向改写绑定。
 - 命名预设管理、EQ 绑定、空间 A/B 内存快照、自定义 2×2 矩阵数值面板与 HRTF 频响预览均已在 M4.4 后续迭代完成（见 `docs/eq-spatial-ui-plan.md` §8.2/§8.4）。
 - M4.5 静态 HRTF 已实现固定预设双耳；头动追踪明确不做；SADIE II 随包分发因许可不一致取消，自定义 SOFA 路径保留。
@@ -548,5 +576,6 @@ IR 文件不直接写进 `config.json`，只存路径与元数据；daemon 重�
 | 2026-12-18 | 完成 M4.3 后续 AIFF / 多声道 IR：WAV 与 AIFF/AIFF-C（PCM 16/24/32-bit、float 32/64-bit、16-bit `sowt`）解析；4 声道按文件顺序映射 LL/LR/RL/RR 真立体声交叉路径并参与归一化/频响预览；3/6 等多声道取前两路并用 `IrInfo.note` 提示；>16 声道/8-bit/畸形输入报错；空间页两处房间校正卡片显示格式/声道提示；`spatial_ir` fuzz 同时覆盖 `.wav`/`.aiff`；新增格式、声道映射、四路卷积集成与错误回归测试 |
 | 2026-12-18 | 完成 M4.4 剩余可选 UI：空间 A/B 内存快照（复制当前草稿到 B、切换仅 `persist=false` 试听、刷新只读状态、不写 `config.json`）；高级区矩阵模式自定义 2×2 数值面板（LL/LR/RL/RR ±2 滑条，60 ms 预览/松手提交/撤销）；HRTF 卡片预设来源标注与缓存归一化四路平均频响预览（`HrtfInfo.response` 由 core 准备时计算）；新增 UI/核心测试 |
 | 2026-12-19 | 增加 CC BY 4.0 Meta SS2 A/B 内置 HRTF：内嵌未修改的 `meta_ss2_a_mqj641.sofa` / `meta_ss2_b_ssq718.sofa`（48 kHz，384 taps，1625 方向，各约 8.5 MB；内嵌 `License = CC-BY-4.0`）；`HrtfProfile::{MetaSs2A,MetaSs2B}`、UI chips、`ctl spatial hrtf meta_ss2_a|meta_ss2_b`、引用/协议链接写入 `THIRD_PARTY_NOTICES.md`；按年龄中位数一男一女混合筛选，不标注或声称族裔；补充 core/UI/CLI 测试与文档 |
+| 2026-12-21 | 空间 EQ / 处理链性能优化与预算：`EqBank` 全有效段快路径（按声道跳过无效段分支）；`SpatialSpec` 预计算 HRTF/FIR 线性湿干增益与归一化增益，去掉回调控件的逐采样 `powf`/`clamp`/查找；`SpatialControl::apply` 稳态无待回收 runtime 时跳过锁尝试与槽位搬移；新增 `spatial_eq_processing_cpu_benchmark`（Stereo/Mid-Side 16 段、稀疏段、matrix/field、组合与 1 s 4 路 FIR，48/96/192 kHz）与 HRTF 混合增益/滑音回归测试；release 实测与 CPU 预算写入 §5.7，fmt/clippy/测试待收尾验证 |
 | 2026-12-18 | 完成 M4.4 后续预设/绑定 UI 迭代：空间页命名预设卡片（加载/保存/重命名/删除、异步与 busy 状态、IR 路径随预设、保存/未保存修改提示）；参数均衡页空间绑定选择器（无绑定/已保存/缺失警告）、绑定随 EQ 保存、加载 EQ 预设时后台联动绑定空间预设并在失败时保留当前空间配置与警告；空间预设重命名/删除不反向改写 EQ 绑定；A/B 暂缓；新增 UI 状态/页面测试 |
 | 2026-12-18 | 实现 M4.4 首版空间页 UI：`ui.json.eq_section` 二级导航（参数均衡 / 空间）；设置页空间总开关与入口；简洁视图（空间增强/房间校正卡片、模块开关、宽度/平衡/bass mono、crossfeed 预设、IR 路径文本框+异步导入、元数据/延迟/错误、干湿比/preamp、只读频响预览）与高级区（通道模式/矩阵预设、L/R 或 M/S 双曲线与每声道静态段编辑、自定义 crossfeed、IR 声道模式/预延迟/归一化/清除）；新增 `SpatialPreset.enhance_enabled` 旁路空间增强模块；键盘/指针/预览与 EQ 共用监听按分区转发；命名预设/绑定 UI 与 A/B 留给后续 UI 迭代；UI 测试通过 |
