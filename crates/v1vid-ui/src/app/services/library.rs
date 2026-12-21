@@ -119,10 +119,17 @@ impl App {
         Task::none()
     }
 
-    /// Starts a scan on the daemon, or reports the one already running. The
-    /// progress and the reload are followed by `poll_scan`.
-    pub(crate) fn scan(&mut self) {
-        match api::library_scan() {
+    /// Starts a scan on a worker, then reports the result as `ScanStarted`.
+    /// The progress and reload are followed by `poll_scan`.
+    pub(crate) fn scan(&mut self) -> Task<Message> {
+        background::task(
+            || api::library_scan().map_err(|error| error.to_string()),
+            Message::ScanStarted,
+        )
+    }
+
+    pub(crate) fn apply_scan_started(&mut self, result: Result<ScanStatus, String>) {
+        match result {
             Ok(status) => {
                 if let Some(error) = &status.last_error {
                     self.note_error("scan failed", error);
@@ -138,9 +145,12 @@ impl App {
         }
     }
 
-    /// Follows the library scan: shows its progress and reloads the tracks once
-    /// it has finished. Asked every few seconds, not on every tick.
+    /// Follows the library scan on a worker: shows progress and reloads the
+    /// tracks once it has finished. Asked every few seconds, not on every tick.
     pub(crate) fn poll_scan(&mut self) -> Task<Message> {
+        if self.scan_poll_in_flight {
+            return Task::none();
+        }
         let interval = if self.scan_running {
             SCAN_POLL
         } else {
@@ -153,13 +163,27 @@ impl App {
             return Task::none();
         }
         self.scan_polled_at = Some(Instant::now());
+        self.scan_poll_in_flight = true;
 
-        let Ok(status) = api::library_scan_status() else {
+        background::task(
+            || api::library_scan_status().map_err(|error| error.to_string()),
+            Message::ScanPolled,
+        )
+    }
+
+    /// Applies one background scan-status answer.
+    pub(crate) fn apply_scan_polled(
+        &mut self,
+        result: Result<ScanStatus, String>,
+    ) -> Task<Message> {
+        self.scan_poll_in_flight = false;
+        let Ok(status) = result else {
             // The daemon stopped answering; leaving the flag set would strand
             // the button on "扫描中" until the next successful start.
             self.scan_running = false;
             return Task::none();
         };
+
         let finished = scan_finished(self.scan_generation, &status);
         self.scan_generation = Some(status.generation);
         self.scan_running = status.running;
@@ -389,10 +413,11 @@ impl App {
     }
 
     /// Plays the album detail page currently open at the given row.
-    pub(crate) fn play_open_album(&mut self, start: usize) {
-        if let Some(key) = self.wall_album.clone() {
-            self.play_album(&key, start);
-        }
+    pub(crate) fn play_open_album(&mut self, start: usize) -> Task<Message> {
+        let Some(key) = self.wall_album.clone() else {
+            return Task::none();
+        };
+        self.play_album(&key, start)
     }
 
     /// Whether the current query matches any quality variant of this song.
@@ -445,7 +470,7 @@ impl App {
         )
     }
 
-    pub(crate) fn play_album(&mut self, key: &str, start: usize) {
+    pub(crate) fn play_album(&mut self, key: &str, start: usize) -> Task<Message> {
         let paths: Vec<String> = self
             .album_tracks(key)
             .iter()
@@ -453,15 +478,18 @@ impl App {
             .collect();
 
         if paths.is_empty() {
-            return;
+            return Task::none();
         }
 
         match api::player_play_queue(&paths, start.min(paths.len() - 1)) {
             Ok(_) => {
                 self.seeking = false;
-                self.poll();
+                self.request_poll()
             }
-            Err(error) => self.note_error("play", error),
+            Err(error) => {
+                self.note_error("play", error);
+                Task::none()
+            }
         }
     }
 
@@ -518,6 +546,20 @@ mod tests {
             generation,
             ..ScanStatus::default()
         }
+    }
+
+    #[test]
+    fn a_failed_scan_poll_clears_the_running_state() {
+        let mut app = App {
+            scan_running: true,
+            scan_poll_in_flight: true,
+            ..App::default()
+        };
+
+        let _ = app.apply_scan_polled(Err("offline".into()));
+
+        assert!(!app.scan_poll_in_flight);
+        assert!(!app.scan_running);
     }
 
     #[test]

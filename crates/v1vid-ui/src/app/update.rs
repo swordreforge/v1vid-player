@@ -38,7 +38,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::Tick => {
             if !state.loaded {
                 state.loaded = true;
-                state.poll();
+                let poll = state.request_poll();
                 // The layer surface only exists once the first tick runs, so the
                 // wallpaper input region is applied here rather than at boot.
                 // Windows also needs the HWND before it can parent the window.
@@ -52,6 +52,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                         .map(|size| Message::Resized(size.width)),
                     state.wallpaper_input_task(),
                     state.refresh_library(),
+                    poll,
                     wallpaper,
                 ]);
             }
@@ -67,15 +68,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.lyrics_browse = 0.0;
                 state.lyrics_browse_at = None;
             }
-            state.poll();
+            let poll = state.request_poll();
             let scan = state.poll_scan();
-            if state.drawer.value()
+            let queue = if state.drawer.value()
                 && state
                     .queue_polled_at
                     .is_none_or(|at| at.elapsed() >= QUEUE_POLL)
             {
-                state.refresh_queue();
-            }
+                state.refresh_queue()
+            } else {
+                Task::none()
+            };
             let thumbs = if state.view == View::Library {
                 state.request_thumbs()
             } else {
@@ -110,7 +113,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
-            return Task::batch([device, scan, thumbs, eq, spatial, spatial_presets, spectrum]);
+            return Task::batch([
+                device,
+                poll,
+                scan,
+                queue,
+                thumbs,
+                eq,
+                spatial,
+                spatial_presets,
+                spectrum,
+            ]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => {
@@ -248,11 +261,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             };
             let fonts = if view == View::Settings {
                 // Reading the stored state on entry keeps the fields honest
-                // even if `ctl` changed them while the page was closed.
-                state.load_meting_url();
-                state.load_roots();
-                state.load_strict_covers();
-                state.ensure_fonts()
+                // even if `ctl` changed them while the page was closed. Both
+                // reads run on workers so a slow daemon cannot stall the switch.
+                let fonts = state.ensure_fonts();
+                let settings = state.request_settings_load();
+                Task::batch([fonts, settings])
             } else {
                 Task::none()
             };
@@ -317,8 +330,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             let opening = !state.drawer.value();
             state.drawer.go_mut(opening, Instant::now());
             if opening {
-                state.refresh_queue();
-                state.refresh_playlists();
+                return Task::batch([state.refresh_queue(), state.refresh_playlists()]);
             }
         }
         Message::CloseDrawer => {
@@ -329,29 +341,28 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::DrawerTabSelected(tab) => {
             state.drawer_tab = tab;
             if tab == DrawerTab::Playlists {
-                state.refresh_playlists();
+                return state.refresh_playlists();
             }
         }
-        Message::JumpQueue(index) => state.jump_queue(index),
-        Message::OpenPlaylist(id) => state.open_playlist_summary(id),
+        Message::JumpQueue(index) => return state.jump_queue(index),
+        Message::OpenPlaylist(id) => return state.open_playlist_summary(id),
         Message::ClosePlaylist => state.close_playlist(),
-        Message::PlayPlaylist(id, index) => state.play_playlist(id, index),
+        Message::PlayPlaylist(id, index) => return state.play_playlist(id, index),
         Message::PlaylistNameChanged(name) => state.playlist_name = name,
-        Message::SaveQueueAsPlaylist => state.save_queue_as_playlist(),
-        Message::DeletePlaylist(id) => state.delete_playlist(id),
+        Message::SaveQueueAsPlaylist => return state.save_queue_as_playlist(),
+        Message::DeletePlaylist(id) => return state.delete_playlist(id),
         Message::RemovePlaylistItem(id, path) => match api::playlist_remove_item(id, &path) {
             Ok(_) => {
-                state.open_playlist_summary(id);
-                state.refresh_playlists();
+                return Task::batch([state.open_playlist_summary(id), state.refresh_playlists()]);
             }
             Err(error) => state.note_error("remove item", error),
         },
         Message::OpenAddPicker => {
             state.add_picker_open = true;
-            state.refresh_playlists();
+            return state.refresh_playlists();
         }
         Message::CloseAddPicker => state.add_picker_open = false,
-        Message::AddCurrentTo(id) => state.add_current_to(id),
+        Message::AddCurrentTo(id) => return state.add_current_to(id),
         Message::NewListNameChanged(name) => state.new_list_name = name,
         Message::OpenDrawerNewList => {
             state.drawer_new_open = true;
@@ -367,7 +378,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     Ok(_) => {
                         state.drawer_new_open = false;
                         state.drawer_new_name.clear();
-                        state.refresh_playlists();
+                        return state.refresh_playlists();
                     }
                     Err(error) => state.note_error("create playlist", error),
                 }
@@ -377,7 +388,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.drawer_new_open = false;
             state.drawer_new_name.clear();
         }
-        Message::CreateListAndAddCurrent => state.create_list_and_add_current(),
+        Message::CreateListAndAddCurrent => return state.create_list_and_add_current(),
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
@@ -399,8 +410,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             });
             state.wall_thumbs.insert(key, art);
         }
-        Message::PlayAlbum(key, start) => state.play_album(&key, start),
-        Message::PlayAlbumAt(start) => state.play_open_album(start),
+        Message::PlayAlbum(key, start) => return state.play_album(&key, start),
+        Message::PlayAlbumAt(start) => return state.play_open_album(start),
         Message::SelectVariant(index) => state.select_variant_index(index),
         Message::RefreshDevice => return state.refresh_device(),
         Message::DeviceRefreshed(update) => {
@@ -436,9 +447,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::RootRemove(path) => state.remove_root(&path),
         Message::SetStrictCovers(enabled) => state.set_strict_covers(enabled),
         Message::SetWallEffect(effect) => return state.set_wall_effect(effect),
-        Message::LyricSeek(index) => state.seek_to_lyric(index),
+        Message::LyricSeek(index) => return state.seek_to_lyric(index),
         Message::LyricHover(index) => state.lyric_hover = index,
-        Message::Scan => state.scan(),
+        Message::Scan => return state.scan(),
         Message::SearchChanged(query) => {
             state.query = query;
             state.refresh_wall_view();
@@ -458,11 +469,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.album_scroll_to = None;
             state.refresh_wall_view();
         }
-        Message::Select(index) => state.select(index),
-        Message::PlaySelected => state.play_selected(),
-        Message::TogglePause => state.toggle_pause(),
-        Message::Next => state.next(),
-        Message::Previous => state.previous(),
+        Message::Select(index) => return state.select(index),
+        Message::PlaySelected => return state.play_selected(),
+        Message::TogglePause => return state.toggle_pause(),
+        Message::Next => return state.next(),
+        Message::Previous => return state.previous(),
         Message::CycleLoop => state.cycle_loop(),
         Message::CycleCrossfade => state.cycle_crossfade(),
         Message::CycleDsd => state.cycle_dsd(),
@@ -481,13 +492,13 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.seeking = true;
             state.seek_position = position;
         }
-        Message::SeekCommit => state.commit_seek(),
+        Message::SeekCommit => return state.commit_seek(),
         Message::Stop => {
             if let Err(error) = api::player_stop() {
                 state.note_error("stop", error);
             }
             state.seeking = false;
-            state.poll()
+            return state.request_poll();
         }
         Message::Volume(volume) => {
             if let Err(error) = api::player_volume_preview(volume) {
@@ -500,6 +511,14 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 state.note_error("volume", error);
             }
         }
+        Message::PlayerPolled(result) => return state.apply_player_poll(result),
+        Message::LyricsLoaded(path, doc) => state.apply_lyrics_loaded(path, doc),
+        Message::ScanStarted(result) => state.apply_scan_started(result),
+        Message::ScanPolled(result) => return state.apply_scan_polled(result),
+        Message::QueueLoaded(result) => return state.apply_queue_loaded(result),
+        Message::PlaylistsLoaded(result) => return state.apply_playlists_loaded(result),
+        Message::PlaylistEntriesLoaded(id, result) => state.apply_playlist_entries(id, result),
+        Message::SettingsLoaded(snapshot) => state.apply_settings_loaded(snapshot),
     }
 
     Task::none()

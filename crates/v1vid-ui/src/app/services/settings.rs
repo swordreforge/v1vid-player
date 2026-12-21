@@ -244,9 +244,27 @@ impl App {
         });
     }
 
-    /// Loads the stored Meting endpoint when the settings page is first shown.
-    pub(crate) fn load_meting_url(&mut self) {
-        self.meting_url = api::lyrics_meting().unwrap_or_default();
+    /// Reads the settings fields the daemon owns on a worker when the page
+    /// opens, so entering the page cannot block on a slow socket.
+    pub(crate) fn request_settings_load(&mut self) -> Task<Message> {
+        crate::background::task(
+            || crate::app::SettingsSnapshot {
+                meting_url: api::lyrics_meting().unwrap_or_default(),
+                roots: api::library_roots().ok(),
+                strict_covers: api::library_covers().ok(),
+            },
+            Message::SettingsLoaded,
+        )
+    }
+
+    pub(crate) fn apply_settings_loaded(&mut self, snapshot: crate::app::SettingsSnapshot) {
+        self.meting_url = snapshot.meting_url;
+        if let Some(roots) = snapshot.roots {
+            self.music_roots = roots;
+        }
+        if let Some(strict) = snapshot.strict_covers {
+            self.strict_covers = strict;
+        }
     }
 
     /// Saves the typed endpoint. The daemon reads it per lookup, so the next
@@ -267,14 +285,6 @@ impl App {
         }
     }
 
-    /// Loads the scan roots when the settings page is shown. A daemon that is
-    /// offline leaves the previous list in place rather than clearing it.
-    pub(crate) fn load_roots(&mut self) {
-        if let Ok(roots) = api::library_roots() {
-            self.music_roots = roots;
-        }
-    }
-
     /// Adds the typed directory, saves it and starts a scan. The daemon rejects
     /// paths that are not directories, so a typo never enters `config.json`.
     pub(crate) fn add_root(&mut self) {
@@ -291,13 +301,6 @@ impl App {
                 self.set_status(format!("曲库目录：已添加 {path}，正在扫描"));
             }
             Err(error) => self.note_error("添加曲库目录失败", error),
-        }
-    }
-
-    /// Loads the strict cover policy when the settings page is shown.
-    pub(crate) fn load_strict_covers(&mut self) {
-        if let Ok(strict) = api::library_covers() {
-            self.strict_covers = strict;
         }
     }
 

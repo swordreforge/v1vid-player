@@ -178,6 +178,15 @@ pub enum DrawerTab {
     Playlists,
 }
 
+/// Values read from the daemon when the settings page opens. Each read is
+/// independent, so an unavailable daemon leaves the other fields usable.
+#[derive(Debug, Clone, Default)]
+pub struct SettingsSnapshot {
+    pub(crate) meting_url: String,
+    pub(crate) roots: Option<Vec<String>>,
+    pub(crate) strict_covers: Option<bool>,
+}
+
 /// What a device request changed. `None` leaves that part of the page alone.
 #[derive(Debug, Clone, Default)]
 pub struct DeviceUpdate {

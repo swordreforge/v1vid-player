@@ -1,25 +1,27 @@
 //! Playback transport actions: selection, transport, toggles and seeking.
 
+use iced::Task;
+
 use v1vid_core::api;
 use v1vid_core::model::{DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode};
 use v1vid_core::spatial::CrossfeedPreset;
 
-use crate::app::App;
+use crate::app::{App, Message};
 
 impl App {
-    pub(crate) fn select(&mut self, index: usize) {
+    pub(crate) fn select(&mut self, index: usize) -> Task<Message> {
         self.selected = Some(index);
-        self.play_selected();
+        self.play_selected()
     }
 
-    pub(crate) fn play_selected(&mut self) {
+    pub(crate) fn play_selected(&mut self) -> Task<Message> {
         let Some(index) = self.selected else {
             self.set_status_level(NoticeLevel::Warn, "先选定一首歌再播放".into());
-            return;
+            return Task::none();
         };
 
         if self.tracks.get(index).is_none() {
-            return;
+            return Task::none();
         }
 
         let paths: Vec<String> = self.tracks.iter().map(|track| track.path.clone()).collect();
@@ -28,24 +30,27 @@ impl App {
             Ok(_) => {
                 self.seeking = false;
                 self.clear_status();
-                self.poll()
+                self.request_poll()
             }
-            Err(error) => self.note_error("play", error),
+            Err(error) => {
+                self.note_error("play", error);
+                Task::none()
+            }
         }
     }
 
-    pub(crate) fn next(&mut self) {
+    pub(crate) fn next(&mut self) -> Task<Message> {
         if let Err(error) = api::player_next() {
             self.note_error("next", error);
         }
-        self.poll()
+        self.request_poll()
     }
 
-    pub(crate) fn previous(&mut self) {
+    pub(crate) fn previous(&mut self) -> Task<Message> {
         if let Err(error) = api::player_previous() {
             self.note_error("previous", error);
         }
-        self.poll()
+        self.request_poll()
     }
 
     pub(crate) fn cycle_loop(&mut self) {
@@ -169,10 +174,10 @@ impl App {
         self.player.crossfeed = mode;
     }
 
-    pub(crate) fn commit_seek(&mut self) {
+    pub(crate) fn commit_seek(&mut self) -> Task<Message> {
         if self.player.duration_ms == 0 {
             self.seeking = false;
-            return;
+            return Task::none();
         }
 
         let position_ms = self
@@ -184,7 +189,7 @@ impl App {
         }
 
         self.seeking = false;
-        self.poll()
+        self.request_poll()
     }
 
     /// Jumps to the start of a lyric line.
@@ -193,16 +198,16 @@ impl App {
     /// playback: without that the click would seek the audio and leave the view
     /// parked at the browsed position, which reads as the click having done
     /// nothing.
-    pub(crate) fn seek_to_lyric(&mut self, index: usize) {
+    pub(crate) fn seek_to_lyric(&mut self, index: usize) -> Task<Message> {
         let Some(line) = self.lyrics.as_ref().and_then(|doc| doc.lines.get(index)) else {
-            return;
+            return Task::none();
         };
         if self.player.duration_ms == 0 {
-            return;
+            return Task::none();
         }
 
         let Some(target) = lyric_seek_target(line.start_ms, self.player.duration_ms) else {
-            return;
+            return Task::none();
         };
 
         if let Err(error) = api::player_seek(target) {
@@ -211,7 +216,7 @@ impl App {
 
         self.lyrics_browse = 0.0;
         self.lyrics_browse_at = None;
-        self.poll();
+        self.request_poll()
     }
 
     pub(crate) fn display_position(&self) -> f32 {
@@ -222,7 +227,7 @@ impl App {
         }
     }
 
-    pub(crate) fn toggle_pause(&mut self) {
+    pub(crate) fn toggle_pause(&mut self) -> Task<Message> {
         let result = if self.player.status == PlaybackStatus::Playing {
             api::player_pause()
         } else {
@@ -232,7 +237,7 @@ impl App {
         if let Err(error) = result {
             self.note_error("pause", error);
         }
-        self.poll()
+        self.request_poll()
     }
 }
 

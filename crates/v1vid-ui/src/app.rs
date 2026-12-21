@@ -57,7 +57,8 @@ pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub(crate) use spatial::SpatialEditor;
 pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use types::{
-    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, View, WallArt, WindowMode,
+    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, View, WallArt,
+    WindowMode,
 };
 pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 
@@ -430,8 +431,16 @@ impl Default for App {
             scan_generation: None,
             scan_polled_at: None,
             scan_running: false,
+            scan_poll_in_flight: false,
+            player_poll_in_flight: false,
+            player_poll_pending: false,
+            lyrics_pending_for: None,
             lyrics_retry_at: None,
             queue_polled_at: None,
+            queue_poll_in_flight: false,
+            queue_poll_pending: false,
+            playlists_poll_in_flight: false,
+            playlists_poll_pending: false,
             daemon_online: false,
             window_mode,
             wallpaper_background,
@@ -682,11 +691,28 @@ pub struct App {
     /// button, so it is cleared when the poll stops hearing back rather than
     /// leaving the button stuck on "扫描中".
     scan_running: bool,
+    /// A background `library.scan_status` request is in flight.
+    scan_poll_in_flight: bool,
+    /// A background `player.state` request is in flight. Keeping the socket
+    /// call off the UI thread means a stalled daemon cannot freeze a frame.
+    player_poll_in_flight: bool,
+    /// Another player poll was requested while one was in flight; run it as
+    /// soon as the current result arrives instead of waiting for the next tick.
+    player_poll_pending: bool,
+    /// Track path whose lyrics lookup is currently running on a worker.
+    lyrics_pending_for: Option<String>,
     /// Last time a missing-lyrics lookup was attempted, to throttle retries.
     lyrics_retry_at: Option<Instant>,
     /// Last time the queue was fetched, so an open drawer polls at 2 s instead
     /// of on every tick.
     queue_polled_at: Option<Instant>,
+    /// A background `player.queue` request is in flight, plus a follow-up
+    /// request queued while it ran.
+    queue_poll_in_flight: bool,
+    queue_poll_pending: bool,
+    /// Same in-flight bookkeeping for `playlist.list`.
+    playlists_poll_in_flight: bool,
+    playlists_poll_pending: bool,
     /// Whether the last daemon call succeeded; the status line only changes on a
     /// transition, so progress messages are not overwritten every tick.
     daemon_online: bool,

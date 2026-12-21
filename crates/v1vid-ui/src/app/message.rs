@@ -7,7 +7,9 @@ use std::sync::Arc;
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
-use v1vid_core::model::Track;
+use v1vid_core::lyrics::LyricDoc;
+use v1vid_core::model::{PlayerState, Track};
+use v1vid_core::scan::ScanStatus;
 use v1vid_core::spatial::{
     ChannelMode, ConvolutionChannelMode, CrossfeedPreset, HrtfProfile, SpatialState,
 };
@@ -18,7 +20,8 @@ use crate::watermark::WatermarkKind;
 
 use crate::app::spatial::{MatrixPreset, SpatialChannel};
 use crate::app::{
-    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, TextScale, View,
+    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, PlaylistEntry,
+    PlaylistSummary, SettingsSnapshot, TextScale, View,
 };
 
 /// Everything the watermark form sends. Sliders edit a draft and commit on
@@ -449,6 +452,22 @@ pub enum Message {
     ArtReady(ArtResult),
     FontsReady(Vec<FontEntry>),
     LibraryLoaded(Result<Vec<Track>, String>),
+    /// Background `player.state` snapshot.
+    PlayerPolled(Result<PlayerState, String>),
+    /// Background `lyrics.get` answer for the track path in flight.
+    LyricsLoaded(String, Option<LyricDoc>),
+    /// Background `library.scan` click result.
+    ScanStarted(Result<ScanStatus, String>),
+    /// Background `library.scan_status` answer.
+    ScanPolled(Result<ScanStatus, String>),
+    /// Background `player.queue` snapshot for the drawer.
+    QueueLoaded(Result<Vec<Track>, String>),
+    /// Background `playlist.list` snapshot.
+    PlaylistsLoaded(Result<Vec<PlaylistSummary>, String>),
+    /// Background `playlist.get` entries for the open playlist id.
+    PlaylistEntriesLoaded(i64, Result<Vec<PlaylistEntry>, String>),
+    /// Background reads made when the settings page opens.
+    SettingsLoaded(SettingsSnapshot),
 }
 
 // Wallpaper mode reuses this message enum. Only `ShellAction` is routed to the

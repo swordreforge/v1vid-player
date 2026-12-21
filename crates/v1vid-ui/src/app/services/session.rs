@@ -2,10 +2,14 @@
 
 use std::time::{Duration, Instant};
 
-use v1vid_core::api;
-use v1vid_core::model::{NoticeLevel, PlaybackStatus};
+use iced::Task;
 
-use crate::app::{App, EqSection, View};
+use v1vid_core::api;
+use v1vid_core::lyrics::LyricDoc;
+use v1vid_core::model::{NoticeLevel, PlaybackStatus, PlayerState};
+
+use crate::app::{App, EqSection, Message, View};
+use crate::background;
 
 /// A track without lyrics is asked again while its background online lookup is
 /// pending, but once a second is enough: the daemon answers from memory and a
@@ -65,14 +69,34 @@ impl App {
         );
     }
 
-    pub(crate) fn poll(&mut self) {
-        // The level subscription stops with playback; do not leave the orb
-        // frozen at the last peak.
-        if self.player.status != PlaybackStatus::Playing {
-            self.loudness = 0.0;
+    /// Fetches the player snapshot on a worker thread. Only one request is in
+    /// flight; a command that wants a fresh read while the previous one is
+    /// still running queues a single follow-up instead of piling sockets up.
+    pub(crate) fn request_poll(&mut self) -> Task<Message> {
+        if self.player_poll_in_flight {
+            self.player_poll_pending = true;
+            return Task::none();
+        }
+        self.player_poll_in_flight = true;
+        background::task(
+            || api::player_state().map_err(|error| error.to_string()),
+            Message::PlayerPolled,
+        )
+    }
+
+    /// Applies a background `player.state` snapshot and starts the lyrics
+    /// lookup off the UI thread when the track changed or a miss is due.
+    pub(crate) fn apply_player_poll(
+        &mut self,
+        result: Result<PlayerState, String>,
+    ) -> Task<Message> {
+        self.player_poll_in_flight = false;
+        let mut tasks = Vec::new();
+        if std::mem::take(&mut self.player_poll_pending) {
+            tasks.push(self.request_poll());
         }
 
-        match api::player_state() {
+        match result {
             Ok(player) => {
                 if !self.daemon_online {
                     self.set_status("connected".into());
@@ -86,6 +110,12 @@ impl App {
                 let previous_path = old.track.as_ref().map(|track| track.path.as_str());
                 let path_changed =
                     self.player.track.as_ref().map(|track| track.path.as_str()) != previous_path;
+
+                // The level subscription stops with playback; do not leave
+                // the orb frozen at the last peak.
+                if self.player.status != PlaybackStatus::Playing {
+                    self.loudness = 0.0;
+                }
 
                 if let Some(amount) = self.loudness_amount_pending {
                     // Keep the slider under the pointer while the daemon still
@@ -141,34 +171,41 @@ impl App {
 
                 let path = self.player.track.as_ref().map(|track| track.path.as_str());
                 let track_changed = self.lyrics_for.as_deref() != path;
-                // While a track has no lyrics it is asked again so an online
-                // result appears once the background lookup finishes, but not
-                // on every half-second poll when nothing changed.
-                let lyrics_missing = self.lyrics.is_none() && path.is_some();
-                let retry_due = self
-                    .lyrics_retry_at
-                    .is_none_or(|at| at.elapsed() >= LYRICS_MISSING_RETRY);
 
-                if track_changed || (lyrics_missing && retry_due) {
-                    let fetched = match path {
-                        Some(path) => api::lyrics_get(path).ok().flatten(),
-                        None => None,
-                    };
-                    let lyrics_changed = fetched.is_some() != self.lyrics.is_some();
-                    self.lyrics = fetched;
-                    self.lyrics_retry_at = if self.lyrics.is_none() {
-                        Some(Instant::now())
-                    } else {
-                        None
-                    };
-                    if track_changed {
-                        self.lyrics_for = path.map(str::to_string);
+                if track_changed {
+                    // Clear the old track immediately; the worker result fills
+                    // in the new lyrics without keeping the previous song's
+                    // lines on screen in the meantime.
+                    self.lyrics = None;
+                    self.lyrics_retry_at = None;
+                    self.stage.sync(None);
+                    match path {
+                        Some(path) => {
+                            let request_path = path.to_string();
+                            self.lyrics_for = Some(request_path.clone());
+                            self.lyrics_pending_for = Some(request_path.clone());
+                            tasks.push(self.request_lyrics(request_path));
+                        }
+                        None => {
+                            self.lyrics_for = None;
+                            self.lyrics_pending_for = None;
+                        }
                     }
-                    // A failed lookup while the same track stays loaded must
-                    // not rebuild an empty timeline and reset the stage every
-                    // poll.
-                    if track_changed || lyrics_changed {
-                        self.stage.sync(self.lyrics.as_ref());
+                } else if let Some(path) = path {
+                    // While a track has no lyrics it is asked again so an
+                    // online result appears once the background lookup
+                    // finishes, but throttled rather than every poll.
+                    let lyrics_missing = self.lyrics.is_none();
+                    let retry_due = self
+                        .lyrics_retry_at
+                        .is_none_or(|at| at.elapsed() >= LYRICS_MISSING_RETRY);
+                    if lyrics_missing
+                        && retry_due
+                        && self.lyrics_pending_for.as_deref() != Some(path)
+                    {
+                        let request_path = path.to_string();
+                        self.lyrics_pending_for = Some(request_path.clone());
+                        tasks.push(self.request_lyrics(request_path));
                     }
                 }
             }
@@ -177,5 +214,88 @@ impl App {
                 self.note_error("daemon offline", error);
             }
         }
+
+        Task::batch(tasks)
+    }
+
+    fn request_lyrics(&mut self, path: String) -> Task<Message> {
+        background::task(
+            move || {
+                let doc = api::lyrics_get(&path).ok().flatten();
+                (path, doc)
+            },
+            |(path, doc)| Message::LyricsLoaded(path, doc),
+        )
+    }
+
+    /// Applies a background lyrics lookup, ignoring one that belongs to a
+    /// track the player has already left.
+    pub(crate) fn apply_lyrics_loaded(&mut self, path: String, doc: Option<LyricDoc>) {
+        if self.lyrics_for.as_deref() != Some(path.as_str()) {
+            return;
+        }
+        if self.lyrics_pending_for.as_deref() == Some(path.as_str()) {
+            self.lyrics_pending_for = None;
+        }
+
+        let lyrics_changed = doc.is_some() != self.lyrics.is_some();
+        self.lyrics = doc;
+        self.lyrics_retry_at = if self.lyrics.is_none() {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        // A failed lookup while the same track stays loaded must not rebuild
+        // an empty timeline and reset the stage every poll.
+        if lyrics_changed {
+            self.stage.sync(self.lyrics.as_ref());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_poll_waits_for_the_in_flight_one() {
+        let mut app = App {
+            player_poll_in_flight: true,
+            ..App::default()
+        };
+
+        let _ = app.request_poll();
+
+        assert!(app.player_poll_in_flight);
+        assert!(app.player_poll_pending);
+    }
+
+    #[test]
+    fn a_player_snapshot_updates_without_ipc() {
+        let mut app = App {
+            daemon_online: false,
+            player_poll_in_flight: true,
+            ..App::default()
+        };
+
+        let _ = app.apply_player_poll(Ok(PlayerState::default()));
+
+        assert!(!app.player_poll_in_flight);
+        assert!(app.daemon_online);
+        assert_eq!(app.status, "connected");
+    }
+
+    #[test]
+    fn stale_lyrics_are_ignored() {
+        let mut app = App {
+            lyrics_for: Some("/music/new.flac".into()),
+            lyrics: Some(LyricDoc::default()),
+            ..App::default()
+        };
+
+        app.apply_lyrics_loaded("/music/old.flac".into(), None);
+
+        assert!(app.lyrics.is_some());
+        assert_eq!(app.lyrics_for.as_deref(), Some("/music/new.flac"));
     }
 }

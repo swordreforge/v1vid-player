@@ -62,7 +62,10 @@ The workspace has three crates:
   which dispatches by prefix to `engine/handlers/*`; `frontend.set` is handled in
   `crates/v1vid/src/daemon.rs` because it mutates supervisor state. When adding a
   method, update the `ctl` mapping in `crates/v1vid/src/ctl.rs` if it should be
-  reachable from the CLI.
+  reachable from the CLI. The UI polls `player.state`, `library.scan_status`,
+  `player.queue`, `playlist.list`, `lyrics.get` and the settings reads through
+  `background::task` (with in-flight/pending guards) and applies the result
+  messages in `update`; keep new periodic reads off the UI thread the same way.
 - **Audio path**: decoder thread → `rtrb` f32 ring → backend callback (PipeWire today).
   EQ (static and dynamic bands), spatial processing (matrix/M-S/width/balance,
   per-channel static EQ, IIR bass mono, crossfeed, optional static HRTF binaural
