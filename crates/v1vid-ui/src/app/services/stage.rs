@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use v1vid_core::api;
 use v1vid_core::model::PlaybackStatus;
 
 use crate::app::types::{StageChannelsCache, StageFileEdit, StageUndo};
@@ -289,12 +288,6 @@ impl App {
         }
     }
 
-    /// Samples the output peak. Fast attack, slower release, so the orb
-    /// follows hits instead of hovering at an average.
-    pub(crate) fn stage_level(&mut self) {
-        self.stage_level_from(api::player_level().ok());
-    }
-
     /// Applies one sampled level. `None` means the daemon did not answer, which
     /// is silence rather than stale data. Kept separate so the follower can be
     /// tested without a running daemon.
@@ -311,7 +304,7 @@ impl App {
     pub(crate) fn update_stage(&mut self, message: StageMessage) {
         match message {
             StageMessage::Frame => self.stage_frame(),
-            StageMessage::Level => self.stage_level(),
+            StageMessage::LevelSample(sample) => self.stage_level_from(sample),
             StageMessage::ToggleEditor => self.toggle_stage_editor(),
             StageMessage::SceneSelected(path) => self.apply_stage_scene(&path),
             StageMessage::SceneReload => {
@@ -1002,7 +995,7 @@ mod tests {
         };
         app.player.status = PlaybackStatus::Paused;
 
-        app.stage_level();
+        app.stage_level_from(Some(0.5));
 
         assert_eq!(app.loudness, 0.0, "paused means quiet, not a slow decay");
     }

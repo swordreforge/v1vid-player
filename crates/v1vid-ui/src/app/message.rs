@@ -238,8 +238,8 @@ pub enum ShaderEditMessage {
 pub enum StageMessage {
     /// One display frame while the stage is visible.
     Frame,
-    /// A loudness sample for the effect elements.
-    Level,
+    /// A loudness sample, polled on a background thread.
+    LevelSample(Option<f32>),
     /// Show or hide the scene picker.
     ToggleEditor,
     /// Switch to a scene file; a broken file leaves the current stage up.

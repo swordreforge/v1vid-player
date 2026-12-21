@@ -3,10 +3,35 @@
 use std::time::{Duration, Instant};
 
 use iced::Subscription;
+use iced::futures::Stream;
+use iced::futures::channel::mpsc;
 
 use v1vid_core::model::PlaybackStatus;
 
 use crate::app::{App, EqMessage, Message, StageMessage, View};
+
+/// Samples the daemon's output peak on its own thread and ends when the
+/// subscription is dropped (leaving the stage or pausing playback). Owning the
+/// socket call here keeps it off both the UI thread and the async executor; the
+/// old 40 ms timer called `player_level` synchronously inside `update`.
+fn level_worker() -> impl Stream<Item = Message> {
+    let (sender, receiver) = mpsc::unbounded();
+    let _ = std::thread::Builder::new()
+        .name("v1vid-stage-level".into())
+        .spawn(move || {
+            loop {
+                let sample = v1vid_core::api::player_level().ok();
+                if sender
+                    .unbounded_send(Message::Stage(StageMessage::LevelSample(sample)))
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+    receiver
+}
 
 pub(super) fn subscription(state: &App) -> Subscription<Message> {
     // While paused or stopped there is no position to advance: polling at 1 s
@@ -34,12 +59,10 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     }
 
     // A level sample every 40 ms is enough for the orb and cheap on the
-    // socket; it stops when the stage is not playing.
+    // socket; it stops when the stage is not playing. The worker owns its own
+    // thread so the daemon call never blocks `update`.
     if stage_playing {
-        subscriptions.push(
-            iced::time::every(Duration::from_millis(40))
-                .map(|_| Message::Stage(StageMessage::Level)),
-        );
+        subscriptions.push(Subscription::run(level_worker));
     }
 
     // The drawer slide only needs frame ticks while it is moving, so the
