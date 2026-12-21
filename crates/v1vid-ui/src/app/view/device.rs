@@ -10,10 +10,10 @@ use crate::app::{App, DacField, Message};
 use crate::typography;
 
 impl App {
-    pub(crate) fn device_page(&self) -> Element<'_, Message> {
+    pub(crate) fn device_page_owned(&self) -> Element<'static, Message> {
         let accent = self.accent();
         let muted = self.muted();
-        let mut rows: Vec<Element<'_, Message>> = vec![
+        let mut rows: Vec<Element<'static, Message>> = vec![
             row![
                 text("小尾巴 / DAC")
                     .font(typography::ui_font())
@@ -51,7 +51,7 @@ impl App {
                     .into(),
             );
         } else {
-            let choices: Vec<Element<'_, Message>> = self
+            let choices: Vec<Element<'static, Message>> = self
                 .sinks
                 .iter()
                 .map(|sink| {
@@ -117,7 +117,7 @@ impl App {
             );
             if let Some(error) = &status.error {
                 rows.push(
-                    text(error)
+                    text(error.clone())
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(Color::from_rgb(0.95, 0.55, 0.45))
@@ -366,7 +366,7 @@ impl App {
         .into()
     }
 
-    fn info_row<'a>(&'a self, label: &'a str, value: String) -> Element<'a, Message> {
+    fn info_row(&self, label: &'static str, value: String) -> Element<'static, Message> {
         row![
             text(label)
                 .font(typography::ui_font())

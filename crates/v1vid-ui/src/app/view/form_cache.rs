@@ -1,0 +1,303 @@
+//! Revision tracking for the lazily cached form pages.
+//!
+//! The settings, device and about pages are large widget trees that change
+//! only when one of their fields changes. `iced::widget::lazy` avoids rebuilding
+//! such a tree when its dependency hash is unchanged, so each page receives a
+//! monotonically increasing revision number as its dependency.
+//!
+//! The revision is bumped centrally after every update by fingerprinting the
+//! fields those pages read. That keeps every mutation site (services, poll,
+//! messages) in sync without each one having to remember a `touch()` call.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use iced::Color;
+
+use v1vid_core::dac::DacStatus;
+use v1vid_core::sink::SinkInfo;
+
+use crate::app::{App, View};
+use crate::watermark::{WatermarkConfig, WatermarkKind};
+
+/// Pages rendered through `iced::widget::lazy`.
+pub(crate) fn is_form_page(view: View) -> bool {
+    matches!(view, View::Device | View::Settings | View::About)
+}
+
+impl App {
+    /// Recomputes the fingerprint of the current form page and bumps the lazy
+    /// revision when anything it renders changed. Non-form pages clear the
+    /// cached fingerprint so returning to a form page always starts fresh.
+    pub(crate) fn sync_form_revision(&mut self) {
+        let Some(page) = is_form_page(self.view).then_some(self.view) else {
+            self.form_fingerprint = None;
+            return;
+        };
+
+        let fingerprint = self.form_fingerprint_for(page);
+        if self.form_fingerprint != Some((page, fingerprint)) {
+            self.form_fingerprint = Some((page, fingerprint));
+            self.form_revision = self.form_revision.wrapping_add(1);
+        }
+    }
+
+    fn form_fingerprint_for(&self, page: View) -> u64 {
+        let mut fingerprint = Fingerprint::new();
+
+        // Common form styling: palette colours, text scale and the global UI
+        // font all bake into the cached widget tree.
+        fingerprint.color(self.accent());
+        fingerprint.color(self.muted());
+        fingerprint.raw(self.text_scale.key());
+        fingerprint.raw(&self.font_family);
+
+        match page {
+            View::About => self.fingerprint_about(&mut fingerprint),
+            View::Device => self.fingerprint_device(&mut fingerprint),
+            View::Settings => self.fingerprint_settings(&mut fingerprint),
+            _ => unreachable!("only form pages are cached"),
+        }
+
+        fingerprint.finish()
+    }
+
+    fn fingerprint_about(&self, fingerprint: &mut Fingerprint) {
+        fingerprint.raw(self.about_query.as_str());
+        fingerprint.raw(&self.about_expanded);
+        fingerprint.raw(self.about_groups.len());
+    }
+
+    fn fingerprint_device(&self, fingerprint: &mut Fingerprint) {
+        fingerprint.raw(self.player.status.as_str());
+        fingerprint.raw(self.dac.as_ref().map(hash_dac_status));
+        fingerprint.raw(self.sinks.len());
+        for sink in &self.sinks {
+            fingerprint.raw(hash_sink(sink));
+        }
+        fingerprint.f32_option(self.balance_drag);
+    }
+
+    fn fingerprint_settings(&self, fingerprint: &mut Fingerprint) {
+        fingerprint.raw(self.palette.is_some());
+        if self.palette.is_none() {
+            fingerprint.raw(self.idle_source);
+        }
+        fingerprint.raw(self.default_view.map(View::label));
+        fingerprint.raw(self.window_mode.key());
+        fingerprint.raw(self.frost_enabled);
+        fingerprint.raw(self.bar_blur);
+        fingerprint.raw(self.bar_blur_pending);
+        fingerprint.raw(self.quality_pref.as_str());
+        fingerprint.raw(self.natural_scroll);
+        fingerprint.raw(self.player.audio_mode.as_u8());
+        fingerprint.raw(self.player.dsd_mode.as_u8());
+        fingerprint.raw(self.player.dsd_max);
+        fingerprint.raw(self.player.dsd_form.as_str());
+        fingerprint.raw(self.player.dsd_convert);
+        fingerprint.raw(self.player.loudness_enabled);
+        fingerprint.f32(self.player.loudness_amount);
+        fingerprint.raw(self.player.spatial_enabled);
+        fingerprint.raw(self.meting_url.as_str());
+        fingerprint.raw(self.font_query.as_str());
+        fingerprint.raw(self.fonts_loaded);
+        fingerprint.raw(self.font_families.len());
+        fingerprint.raw(self.ui_theme_name());
+        fingerprint.raw(self.ui_theme_file());
+        fingerprint.raw(self.ui_theme_source());
+        fingerprint.raw(&self.ui_theme_files);
+        fingerprint.raw(self.ui_theme_error());
+        fingerprint.watermark(&self.watermark_draft);
+        fingerprint.raw(self.watermark_notice());
+        fingerprint.raw(&self.music_roots);
+        fingerprint.raw(self.daemon_online);
+        fingerprint.raw(self.root_draft.as_str());
+        fingerprint.raw(self.strict_covers);
+        fingerprint.raw(self.wall_effect.key());
+        fingerprint.raw(self.bar_hint);
+        fingerprint.f32(self.safe_inset);
+    }
+}
+
+/// A small deterministic hasher wrapper for non-`Hash` fields (floats, colours
+/// and core enums whose stable label already exists).
+struct Fingerprint(DefaultHasher);
+
+impl Fingerprint {
+    fn new() -> Self {
+        Self(DefaultHasher::new())
+    }
+
+    fn finish(self) -> u64 {
+        self.0.finish()
+    }
+
+    fn raw(&mut self, value: impl Hash) {
+        value.hash(&mut self.0);
+    }
+
+    fn f32(&mut self, value: f32) {
+        value.to_bits().hash(&mut self.0);
+    }
+
+    fn f32_option(&mut self, value: Option<f32>) {
+        match value {
+            Some(value) => {
+                1u8.hash(&mut self.0);
+                self.f32(value);
+            }
+            None => 0u8.hash(&mut self.0),
+        }
+    }
+
+    fn color(&mut self, color: Color) {
+        self.f32(color.r);
+        self.f32(color.g);
+        self.f32(color.b);
+        self.f32(color.a);
+    }
+
+    fn watermark(&mut self, watermark: &WatermarkConfig) {
+        self.raw(watermark.enabled);
+        self.raw(match watermark.kind {
+            WatermarkKind::Text => "text",
+            WatermarkKind::Image => "image",
+        });
+        self.raw(watermark.text.as_str());
+        self.raw(&watermark.font);
+        self.f32(watermark.size);
+        self.f32(watermark.opacity);
+        self.f32(watermark.angle);
+        self.f32(watermark.spacing[0]);
+        self.f32(watermark.spacing[1]);
+        self.raw(watermark.repeat);
+        self.raw(watermark.group);
+        self.f32(watermark.position[0]);
+        self.f32(watermark.position[1]);
+        self.raw(&watermark.image);
+        self.f32(watermark.image_scale);
+        self.raw(&watermark.color);
+    }
+}
+
+fn hash_dac_status(status: &DacStatus) -> u64 {
+    let mut fingerprint = Fingerprint::new();
+    fingerprint.raw(status.detected);
+    fingerprint.raw(status.vendor_id);
+    fingerprint.raw(status.product_id);
+    fingerprint.raw(&status.manufacturer);
+    fingerprint.raw(&status.product);
+    fingerprint.raw(&status.serial);
+    fingerprint.raw(&status.usb_version);
+    fingerprint.raw(&status.bus_id);
+    fingerprint.raw(&status.firmware);
+    fingerprint.raw(&status.sample_rate);
+    fingerprint.raw(&status.filter);
+    fingerprint.raw(status.filter_code);
+    fingerprint.raw(&status.output);
+    fingerprint.raw(status.output_code);
+    fingerprint.raw(&status.led);
+    fingerprint.raw(status.led_code);
+    fingerprint.raw(&status.dac_class);
+    fingerprint.raw(status.dac_class_code);
+    fingerprint.raw(&status.hvc);
+    fingerprint.raw(status.hvc_code);
+    fingerprint.raw(&status.volume);
+    fingerprint.raw(&status.balance);
+    fingerprint.raw(status.balance_left);
+    fingerprint.raw(status.balance_right);
+    fingerprint.raw(status.permission);
+    fingerprint.raw(&status.error);
+    fingerprint.finish()
+}
+
+fn hash_sink(sink: &SinkInfo) -> u64 {
+    let mut fingerprint = Fingerprint::new();
+    fingerprint.raw(sink.node_name.as_str());
+    fingerprint.raw(sink.description.as_str());
+    fingerprint.raw(sink.is_default);
+    fingerprint.raw(sink.is_virtual);
+    fingerprint.raw(sink.supports_dsd);
+    fingerprint.raw(&sink.card_name);
+    fingerprint.raw(sink.is_preferred);
+    fingerprint.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::update::update;
+    use crate::app::{DeviceUpdate, Message};
+
+    fn app_on(view: View) -> App {
+        let mut app = App {
+            view,
+            ..App::default()
+        };
+        app.sync_form_revision();
+        app
+    }
+
+    #[test]
+    fn cached_form_revision_ignores_unrelated_messages() {
+        let mut app = app_on(View::About);
+        let before = app.form_revision;
+
+        let _ = update(&mut app, Message::LyricHover(None));
+        assert_eq!(app.form_revision, before);
+
+        let _ = update(&mut app, Message::AboutToggle("MIT".into()));
+        assert_ne!(app.form_revision, before);
+    }
+
+    #[test]
+    fn settings_revision_tracks_form_fields() {
+        let mut app = app_on(View::Settings);
+        let before = app.form_revision;
+
+        let _ = update(
+            &mut app,
+            Message::MetingUrlChanged("https://example.invalid/meting/".into()),
+        );
+        assert_ne!(app.form_revision, before);
+
+        let after = app.form_revision;
+        let _ = update(&mut app, Message::LyricHover(None));
+        assert_eq!(app.form_revision, after);
+    }
+
+    #[test]
+    fn device_revision_tracks_status() {
+        let mut app = app_on(View::Device);
+        let before = app.form_revision;
+
+        let _ = update(&mut app, Message::Resized(900.0));
+        assert_eq!(app.form_revision, before);
+
+        let _ = update(
+            &mut app,
+            Message::DeviceChanged(DeviceUpdate {
+                dac: Some(DacStatus {
+                    detected: true,
+                    ..DacStatus::default()
+                }),
+                ..DeviceUpdate::default()
+            }),
+        );
+        assert_ne!(app.form_revision, before);
+    }
+
+    #[test]
+    fn leaving_and_returning_to_a_form_page_refreshes() {
+        let mut app = app_on(View::About);
+        let before = app.form_revision;
+
+        app.view = View::Library;
+        app.sync_form_revision();
+        assert_eq!(app.form_revision, before);
+
+        app.view = View::About;
+        app.sync_form_revision();
+        assert_ne!(app.form_revision, before);
+    }
+}

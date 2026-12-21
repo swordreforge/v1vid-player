@@ -8,12 +8,12 @@ use crate::app::{App, Message, WatermarkMessage};
 use crate::typography;
 use crate::watermark::WatermarkKind;
 
-pub(super) fn push<'a>(
-    state: &'a App,
+pub(super) fn push(
+    state: &App,
     accent: Color,
     muted: Color,
     warning: Color,
-    rows: &mut Vec<Element<'a, Message>>,
+    rows: &mut Vec<Element<'static, Message>>,
 ) {
     rows.push(scope("字体", accent, state.px(typography::TITLE)));
     rows.push(
@@ -21,16 +21,22 @@ pub(super) fn push<'a>(
             text("界面字体")
                 .font(typography::ui_font())
                 .size(state.px(typography::BODY)),
-            text(state.font_family.as_deref().unwrap_or("跟随系统默认"))
-                .size(state.px(typography::SUBTITLE))
-                .font(
-                    state
-                        .font_family
-                        .as_deref()
-                        .map(|name| state.font_for(name))
-                        .unwrap_or(iced::Font::DEFAULT)
-                )
-                .color(muted),
+            text(
+                state
+                    .font_family
+                    .as_deref()
+                    .unwrap_or("跟随系统默认")
+                    .to_string(),
+            )
+            .size(state.px(typography::SUBTITLE))
+            .font(
+                state
+                    .font_family
+                    .as_deref()
+                    .map(|name| state.font_for(name))
+                    .unwrap_or(iced::Font::DEFAULT)
+            )
+            .color(muted),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -84,7 +90,7 @@ pub(super) fn push<'a>(
         .into(),
     );
 
-    let mut themes: Vec<Element<'_, Message>> = vec![choice(
+    let mut themes: Vec<Element<'static, Message>> = vec![choice(
         "默认（封面取色）",
         state.ui_theme_file().is_none(),
         Message::SelectUiTheme(None),

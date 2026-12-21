@@ -12,11 +12,11 @@ use crate::app::view::settings::form::{
 use crate::app::{App, EqSection, Message, SpatialMessage};
 use crate::typography;
 
-pub(super) fn push<'a>(
-    state: &'a App,
+pub(super) fn push(
+    state: &App,
     accent: Color,
     muted: Color,
-    rows: &mut Vec<Element<'a, Message>>,
+    rows: &mut Vec<Element<'static, Message>>,
 ) {
     rows.push(scope("音质", accent, state.px(typography::TITLE)));
     rows.push(label_row(

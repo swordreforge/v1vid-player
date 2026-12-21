@@ -15,18 +15,18 @@ const OPTION_WIDTH: f32 = 124.0;
 /// The value is committed by the caller's `on_release`, so the canvas is not
 /// rebuilt for every intermediate position.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn slide_row<'a>(
-    label: &'a str,
+pub(super) fn slide_row(
+    label: &'static str,
     value: String,
     range: std::ops::RangeInclusive<f32>,
     current: f32,
     step: f32,
-    on_input: impl Fn(f32) -> Message + 'a,
+    on_input: impl Fn(f32) -> Message + 'static,
     on_release: Message,
     label_size: f32,
     hint_size: f32,
     muted: Color,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     column![
         label_row(label, value, label_size, hint_size, muted),
         slider(range, current, on_input)
@@ -38,7 +38,7 @@ pub(super) fn slide_row<'a>(
     .into()
 }
 
-pub(super) fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
+pub(super) fn scope(title: &'static str, accent: Color, size: f32) -> Element<'static, Message> {
     text(title)
         .font(typography::ui_font())
         .size(size)
@@ -65,13 +65,13 @@ pub(super) fn dsd_max_label(max: u32) -> &'static str {
     }
 }
 
-pub(super) fn label_row<'a>(
-    label: &'a str,
-    hint: impl iced::widget::text::IntoFragment<'a>,
+pub(super) fn label_row(
+    label: &'static str,
+    hint: impl iced::widget::text::IntoFragment<'static>,
     label_size: f32,
     hint_size: f32,
     muted: Color,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     row![
         text(label).font(typography::ui_font()).size(label_size),
         text(hint)
@@ -84,11 +84,11 @@ pub(super) fn label_row<'a>(
     .into()
 }
 
-pub(super) fn note<'a>(
-    message: impl iced::widget::text::IntoFragment<'a>,
+pub(super) fn note(
+    message: impl iced::widget::text::IntoFragment<'static>,
     size: f32,
     muted: Color,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     text(message)
         .font(typography::ui_font())
         .size(size)
@@ -96,14 +96,14 @@ pub(super) fn note<'a>(
         .into()
 }
 
-pub(super) fn option<'a>(
-    label: &'a str,
+pub(super) fn option(
+    label: &'static str,
     selected: bool,
     message: Message,
     accent: Color,
     muted: Color,
     size: f32,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     choice(
         label,
         selected,
@@ -118,17 +118,17 @@ pub(super) fn option<'a>(
 /// One search result, rendered in the family it names. A family without Latin
 /// glyphs shows tofu for its own name; that is the honest coverage signal and is
 /// not something the picker should hide behind a fallback font.
-pub(super) fn font_choice<'a>(
-    entry: &'a FontEntry,
+pub(super) fn font_choice(
+    entry: &FontEntry,
     selected: bool,
     message: Message,
     accent: Color,
     muted: Color,
     size: f32,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     button(
         row![
-            text(entry.name.as_str())
+            text(entry.name.clone())
                 .size(size)
                 .font(entry.font)
                 .width(Length::Fill)
@@ -143,19 +143,23 @@ pub(super) fn font_choice<'a>(
     .into()
 }
 
-pub(super) fn choice<'a>(
-    label: &'a str,
+pub(super) fn choice(
+    label: &str,
     selected: bool,
     message: Message,
     accent: Color,
     muted: Color,
     size: f32,
     width: Length,
-) -> Element<'a, Message> {
-    button(text(label).font(typography::ui_font()).size(size))
-        .on_press(message)
-        .width(width)
-        .padding(8)
-        .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
-        .into()
+) -> Element<'static, Message> {
+    button(
+        text(label.to_string())
+            .font(typography::ui_font())
+            .size(size),
+    )
+    .on_press(message)
+    .width(width)
+    .padding(8)
+    .style(crate::glass::glass_selected(accent, muted, 6.0, selected))
+    .into()
 }

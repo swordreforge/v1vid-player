@@ -9,7 +9,7 @@ rust-version.workspace = true
 # `image-without-codecs` rather than `image`: the latter also turns on
 # `image/default`, which drags in AVIF/av1 (ravif -> rav1e) for a music player
 # that only ever shows covers. The codecs we do need are enabled below.
-iced = { version = "0.14.0", features = ["image-without-codecs", "canvas", "tokio", "advanced"] }
+iced = { version = "0.14.0", features = ["image-without-codecs", "canvas", "tokio", "advanced", "lazy"] }
 # UserInterface loop for `v1vid capture`, which drives the real App through
 # the iced_wgpu headless renderer without a window.
 iced_runtime = "0.14.0"

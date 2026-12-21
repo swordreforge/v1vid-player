@@ -266,10 +266,16 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
         // bar floats. The body keeps a top inset equal to the expanded bar,
         // otherwise the labels would slide underneath it on hover.
         let body = match state.view {
-            View::Device => state.device_page(),
+            View::Device => {
+                iced::widget::lazy(state.form_revision, move |_| state.device_page_owned()).into()
+            }
             View::Eq => state.eq_page(),
-            View::Settings => state.settings_page(),
-            View::About => state.about_page(),
+            View::Settings => {
+                iced::widget::lazy(state.form_revision, move |_| state.settings_page_owned()).into()
+            }
+            View::About => {
+                iced::widget::lazy(state.form_revision, move |_| state.about_page_owned()).into()
+            }
             _ => unreachable!(),
         };
 

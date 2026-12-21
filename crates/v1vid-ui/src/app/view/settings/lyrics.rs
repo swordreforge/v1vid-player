@@ -11,11 +11,11 @@ use crate::typography;
 /// thousands of pixels tall, so a narrower query is the way to reach the rest.
 const FONT_RESULTS: usize = 24;
 
-pub(super) fn push<'a>(
-    state: &'a App,
+pub(super) fn push(
+    state: &App,
     accent: Color,
     muted: Color,
-    rows: &mut Vec<Element<'a, Message>>,
+    rows: &mut Vec<Element<'static, Message>>,
 ) {
     rows.push(scope("歌词", accent, state.px(typography::TITLE)));
     rows.push(label_row(
@@ -87,7 +87,7 @@ pub(super) fn push<'a>(
         if matches.is_empty() {
             rows.push(note("没有匹配的字体", state.px(typography::CAPTION), muted));
         } else {
-            let choices: Vec<Element<'_, Message>> = matches
+            let choices: Vec<Element<'static, Message>> = matches
                 .iter()
                 .map(|entry| {
                     font_choice(

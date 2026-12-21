@@ -20,12 +20,12 @@ use crate::app::{App, Message};
 use crate::typography;
 
 impl App {
-    pub(crate) fn settings_page(&self) -> Element<'_, Message> {
+    pub(crate) fn settings_page_owned(&self) -> Element<'static, Message> {
         let accent = self.accent();
         let muted = self.muted();
         let warning = Color::from_rgb(1.0, 0.62, 0.35);
 
-        let mut rows: Vec<Element<'_, Message>> = vec![
+        let mut rows: Vec<Element<'static, Message>> = vec![
             row![
                 text("设置")
                     .font(typography::ui_font())

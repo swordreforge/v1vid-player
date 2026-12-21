@@ -486,10 +486,13 @@ impl Default for App {
             wall_dragging: false,
             wall_moved: 0.0,
             shift_held: false,
+            form_revision: 0,
+            form_fingerprint: None,
         };
         app.sync_transport_labels();
         app.refresh_wall_view();
         app.refresh_stage_channels();
+        app.sync_form_revision();
         app
     }
 }
@@ -770,4 +773,10 @@ pub struct App {
     wall_moved: f32,
     /// Canvas wheel events carry no modifiers, so the EQ curve reads Shift from here.
     shift_held: bool,
+    /// Monotonic revision passed to `iced::widget::lazy` for the cached form
+    /// pages. Bumped whenever their rendered state changes.
+    form_revision: u64,
+    /// Last form page and its state fingerprint, so the revision only moves
+    /// when that page's rendered fields actually changed.
+    form_fingerprint: Option<(View, u64)>,
 }

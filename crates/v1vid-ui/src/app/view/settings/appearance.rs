@@ -7,11 +7,11 @@ use crate::app::view::settings::form::{label_row, note, option, scope};
 use crate::app::{App, Message, View, WindowMode};
 use crate::typography;
 
-pub(super) fn push<'a>(
-    state: &'a App,
+pub(super) fn push(
+    state: &App,
     accent: Color,
     muted: Color,
-    rows: &mut Vec<Element<'a, Message>>,
+    rows: &mut Vec<Element<'static, Message>>,
 ) {
     rows.push(scope("配色", accent, state.px(typography::TITLE)));
     let palette_source = state.idle_palette_source();
@@ -36,7 +36,7 @@ pub(super) fn push<'a>(
         muted,
     ));
 
-    let mut choices: Vec<Element<'_, Message>> = vec![option(
+    let mut choices: Vec<Element<'static, Message>> = vec![option(
         "跟上次一样",
         state.default_view.is_none(),
         Message::SetDefaultView(None),

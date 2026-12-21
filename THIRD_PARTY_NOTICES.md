@@ -2,7 +2,7 @@
 
 v1vid is distributed under the MIT License; see [LICENSE](LICENSE).
 
-It links 415 third-party Rust crates: 418 packages in the normal dependency
+It links 476 third-party Rust crates: 479 packages in the normal dependency
 graph, including the three `v1vid` workspace crates. Each one stays under its
 own license; this file lists them by license and reproduces the notice texts
 they require.

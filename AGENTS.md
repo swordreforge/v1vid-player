@@ -417,7 +417,11 @@ The workspace has three crates:
   `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
   `ui.json.text_scale`, main-window mode `ui.json.window_mode`, top-bar blur
   `ui.json.bar_blur`) is a form page like the
-  device page. Its 音质 section owns 输出质量 (`AudioMode`) and DSD 输出 (`DsdMode`):
+  device page. The settings, device and about pages are wrapped in
+  `iced::widget::lazy` (the `lazy` feature) and cache their owned widget tree
+  behind `App::form_revision`; `view/form_cache.rs` fingerprints each page's
+  rendered fields after every update and bumps the revision only when one
+  changed. Their 音质 section owns 输出质量 (`AudioMode`) and DSD 输出 (`DsdMode`):
   Windows shows 自动/DoP/PCM, Linux shows 自动/原生/PCM, and the player toolbar's
   DSD button cycles the same `player.dsd` state.
   `View::About` is its own tab and page rather than a settings section, because it is

@@ -8,11 +8,11 @@ use crate::app::{App, Message, WindowMode};
 use crate::library::WallEffect;
 use crate::typography;
 
-pub(super) fn push<'a>(
-    state: &'a App,
+pub(super) fn push(
+    state: &App,
     accent: Color,
     muted: Color,
-    rows: &mut Vec<Element<'a, Message>>,
+    rows: &mut Vec<Element<'static, Message>>,
 ) {
     rows.push(scope("主窗口", accent, state.px(typography::TITLE)));
     rows.push(label_row(
@@ -71,7 +71,7 @@ pub(super) fn push<'a>(
     for root in &state.music_roots {
         rows.push(
             row![
-                text(root)
+                text(root.clone())
                     .font(typography::ui_font())
                     .size(state.px(typography::LABEL))
                     .width(Length::Fill),

@@ -3,6 +3,7 @@ mod album;
 mod device;
 mod drawer;
 mod eq;
+mod form_cache;
 mod player;
 mod settings;
 mod shader_edit;

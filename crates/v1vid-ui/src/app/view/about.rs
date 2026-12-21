@@ -140,11 +140,11 @@ fn groups(
 }
 
 impl App {
-    pub(crate) fn about_page(&self) -> Element<'_, Message> {
+    pub(crate) fn about_page_owned(&self) -> Element<'static, Message> {
         let accent = self.accent();
         let muted = self.muted();
 
-        let mut rows: Vec<Element<'_, Message>> = vec![
+        let mut rows: Vec<Element<'static, Message>> = vec![
             row![
                 text("关于")
                     .font(typography::ui_font())
@@ -264,7 +264,7 @@ impl App {
                 }
             }
 
-            let entries: Vec<Element<'_, Message>> = crates
+            let entries: Vec<Element<'static, Message>> = crates
                 .iter()
                 .map(|entry| {
                     row![
@@ -330,13 +330,13 @@ impl App {
 }
 
 /// A collapsed/expanded switch: the label says what pressing it does.
-fn toggle<'a>(
+fn toggle(
     open: bool,
     message: Message,
     accent: Color,
     muted: Color,
     size: f32,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     button(
         text(if open { "收起" } else { "原文" })
             .font(typography::ui_font())
@@ -350,7 +350,7 @@ fn toggle<'a>(
 
 /// A license text, in a darker panel: 300 lines of legal prose on top of the
 /// blurred cover is unreadable without one.
-fn verbatim<'a>(body: &'a str, size: f32, muted: Color) -> Element<'a, Message> {
+fn verbatim(body: &'static str, size: f32, muted: Color) -> Element<'static, Message> {
     container(
         text(body)
             .font(typography::ui_font())
@@ -370,7 +370,7 @@ fn verbatim<'a>(body: &'a str, size: f32, muted: Color) -> Element<'a, Message> 
     .into()
 }
 
-fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
+fn scope(title: &'static str, accent: Color, size: f32) -> Element<'static, Message> {
     text(title)
         .font(typography::ui_font())
         .size(size)
@@ -378,11 +378,11 @@ fn scope(title: &str, accent: Color, size: f32) -> Element<'_, Message> {
         .into()
 }
 
-fn note<'a>(
-    message: impl iced::widget::text::IntoFragment<'a>,
+fn note(
+    message: impl iced::widget::text::IntoFragment<'static>,
     size: f32,
     muted: Color,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     text(message)
         .font(typography::ui_font())
         .size(size)

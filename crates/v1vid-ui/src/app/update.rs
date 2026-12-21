@@ -20,14 +20,17 @@ const QUEUE_POLL: Duration = Duration::from_secs(2);
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     let task = route(state, message);
 
+    // Artwork is checked after every message, so a track change from any source
+    // (poll, keyboard, playlist) picks up its cover without each caller knowing.
+    let art = state.ensure_palette();
+
     // Keep cached formatter output and the stage's derived channels in step
     // with state changes before the next view reads them.
     state.sync_transport_labels();
     state.refresh_stage_channels();
+    state.sync_form_revision();
 
-    // Artwork is checked after every message, so a track change from any source
-    // (poll, keyboard, playlist) picks up its cover without each caller knowing.
-    Task::batch([task, state.ensure_palette()])
+    Task::batch([task, art])
 }
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
