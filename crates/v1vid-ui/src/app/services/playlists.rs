@@ -7,6 +7,7 @@ use crate::app::App;
 
 impl App {
     pub(crate) fn refresh_queue(&mut self) {
+        self.queue_polled_at = Some(std::time::Instant::now());
         match api::player_queue() {
             Ok(queue) => self.queue = queue,
             Err(error) => self.note_error("queue", error),

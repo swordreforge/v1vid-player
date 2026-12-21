@@ -21,6 +21,10 @@ use crate::wall;
 
 /// How often the UI asks the daemon about a running scan.
 const SCAN_POLL: Duration = Duration::from_secs(2);
+/// How often to look for a scan started elsewhere while none is known to run.
+/// A scan triggered from this window is reported by its command immediately;
+/// this slower poll only catches `ctl scan` or another client.
+const SCAN_IDLE_POLL: Duration = Duration::from_secs(30);
 
 /// A scan has finished since the last look: the generation moved on and nothing
 /// is running any more.
@@ -137,9 +141,14 @@ impl App {
     /// Follows the library scan: shows its progress and reloads the tracks once
     /// it has finished. Asked every few seconds, not on every tick.
     pub(crate) fn poll_scan(&mut self) -> Task<Message> {
+        let interval = if self.scan_running {
+            SCAN_POLL
+        } else {
+            SCAN_IDLE_POLL
+        };
         let due = self
             .scan_polled_at
-            .is_none_or(|at| at.elapsed() >= SCAN_POLL);
+            .is_none_or(|at| at.elapsed() >= interval);
         if !due {
             return Task::none();
         }

@@ -1,9 +1,16 @@
 //! Periodic session refresh: player state, lyrics and cover theme.
 
+use std::time::{Duration, Instant};
+
 use v1vid_core::api;
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 
 use crate::app::{App, EqSection, View};
+
+/// A track without lyrics is asked again while its background online lookup is
+/// pending, but once a second is enough: the daemon answers from memory and a
+/// 500 ms poll would otherwise keep hitting the socket after every miss.
+const LYRICS_MISSING_RETRY: Duration = Duration::from_secs(1);
 
 impl App {
     /// Records routine feedback (a mode change, a scan that started).
@@ -134,18 +141,26 @@ impl App {
 
                 let path = self.player.track.as_ref().map(|track| track.path.as_str());
                 let track_changed = self.lyrics_for.as_deref() != path;
-                // While a track has no lyrics it is asked again on every poll: the
-                // daemon answers from memory, so an online result appears as soon
-                // as the background lookup finishes.
-                let lyrics_missing = self.lyrics.is_none();
+                // While a track has no lyrics it is asked again so an online
+                // result appears once the background lookup finishes, but not
+                // on every half-second poll when nothing changed.
+                let lyrics_missing = self.lyrics.is_none() && path.is_some();
+                let retry_due = self
+                    .lyrics_retry_at
+                    .is_none_or(|at| at.elapsed() >= LYRICS_MISSING_RETRY);
 
-                if track_changed || lyrics_missing {
+                if track_changed || (lyrics_missing && retry_due) {
                     let fetched = match path {
                         Some(path) => api::lyrics_get(path).ok().flatten(),
                         None => None,
                     };
                     let lyrics_changed = fetched.is_some() != self.lyrics.is_some();
                     self.lyrics = fetched;
+                    self.lyrics_retry_at = if self.lyrics.is_none() {
+                        Some(Instant::now())
+                    } else {
+                        None
+                    };
                     if track_changed {
                         self.lyrics_for = path.map(str::to_string);
                     }

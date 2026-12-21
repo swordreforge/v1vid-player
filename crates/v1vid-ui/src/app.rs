@@ -430,6 +430,8 @@ impl Default for App {
             scan_generation: None,
             scan_polled_at: None,
             scan_running: false,
+            lyrics_retry_at: None,
+            queue_polled_at: None,
             daemon_online: false,
             window_mode,
             wallpaper_background,
@@ -677,6 +679,11 @@ pub struct App {
     /// button, so it is cleared when the poll stops hearing back rather than
     /// leaving the button stuck on "扫描中".
     scan_running: bool,
+    /// Last time a missing-lyrics lookup was attempted, to throttle retries.
+    lyrics_retry_at: Option<Instant>,
+    /// Last time the queue was fetched, so an open drawer polls at 2 s instead
+    /// of on every tick.
+    queue_polled_at: Option<Instant>,
     /// Whether the last daemon call succeeded; the status line only changes on a
     /// transition, so progress messages are not overwritten every tick.
     daemon_online: bool,

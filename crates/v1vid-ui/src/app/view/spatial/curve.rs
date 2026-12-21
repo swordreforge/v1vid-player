@@ -45,6 +45,9 @@ pub(super) struct SpatialCurveProgram<'a> {
 #[derive(Default)]
 pub(super) struct SpatialCurveState {
     drag: Option<Drag>,
+    /// Whether the last pointer move was inside the plot (so the readout is
+    /// visible). Moves elsewhere need no redraw unless this changes.
+    readout_visible: bool,
 }
 
 enum Drag {
@@ -89,10 +92,18 @@ impl canvas::Program<Message> for SpatialCurveProgram<'_> {
                 Some(canvas::Action::capture())
             }
             Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                let local = Point::new(position.x - bounds.x, position.y - bounds.y);
+                let plot = plot_rect(bounds);
+                let readout_visible =
+                    plot.width > 1.0 && plot.height > 1.0 && plot_contains(plot, local);
                 let Some(drag) = state.drag.as_ref() else {
+                    if readout_visible == state.readout_visible {
+                        return None;
+                    }
+                    state.readout_visible = readout_visible;
                     return Some(canvas::Action::request_redraw());
                 };
-                let local = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.readout_visible = readout_visible;
                 match drag {
                     Drag::Pan { start_x, view } => {
                         let view = pan_view(*view, local.x - start_x, bounds.width);

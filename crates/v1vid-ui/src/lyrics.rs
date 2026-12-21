@@ -91,6 +91,9 @@ struct Lyrics {
     /// ran. Polling at 5 Hz must not read and parse the whole file every tick.
     font_stamp: Option<PrefsStamp>,
     font_checked_at: Option<Instant>,
+    /// Last time a track without lyrics was retried, so 5 Hz ticks do not hit
+    /// the daemon on every frame while waiting for an online result.
+    lyrics_retry_at: Option<Instant>,
 }
 
 #[to_exwlshell_message]
@@ -140,14 +143,23 @@ impl Lyrics {
 
         let track_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let track_changed = track_path != self.lyrics_for.as_deref();
-        // Same as the main window: a track without lyrics is asked again each
-        // poll, and the daemon answers from memory.
-        let lyrics_missing = self.lyrics.is_none();
+        // Same as the main window: a track without lyrics is retried while its
+        // background lookup may finish, throttled so the 5 Hz tick does not ask
+        // the daemon five times a second.
+        let lyrics_missing = self.lyrics.is_none() && track_path.is_some();
+        let retry_due = self
+            .lyrics_retry_at
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1));
 
-        if track_changed || lyrics_missing {
+        if track_changed || (lyrics_missing && retry_due) {
             self.lyrics = match track_path {
                 Some(path) => api::lyrics_get(path).ok().flatten(),
                 None => None,
+            };
+            self.lyrics_retry_at = if self.lyrics.is_none() {
+                Some(now)
+            } else {
+                None
             };
             if track_changed {
                 self.lyrics_for = self.player.track.as_ref().map(|track| track.path.clone());

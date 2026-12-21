@@ -9,8 +9,17 @@ use v1vid_core::model::PlaybackStatus;
 use crate::app::{App, EqMessage, Message, StageMessage, View};
 
 pub(super) fn subscription(state: &App) -> Subscription<Message> {
+    // While paused or stopped there is no position to advance: polling at 1 s
+    // still notices a `ctl play` or another client starting playback, without
+    // rebuilding the whole window twice a second. Playback keeps the half-second
+    // cadence the progress labels need.
+    let tick_interval = if state.player.status == PlaybackStatus::Playing {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(1)
+    };
     let mut subscriptions = vec![
-        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
+        iced::time::every(tick_interval).map(|_| Message::Tick),
         iced::window::resize_events().map(|(_id, size)| Message::Resized(size.width)),
     ];
 
@@ -54,40 +63,46 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     // count when no widget captured them, so a focused text field keeps its
     // arrows. The update router forwards these to the spatial editor while
     // its section is active.
-    subscriptions.push(iced::event::listen_with(
-        |event, status, _window| match event {
-            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
-                Some(Message::ShiftHeld(modifiers.shift()))
-            }
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: iced::keyboard::Key::Named(named),
-                ..
-            }) if status == iced::event::Status::Ignored => match named {
-                iced::keyboard::key::Named::Escape => Some(Message::Eq(EqMessage::CancelPress)),
-                iced::keyboard::key::Named::ArrowLeft
-                | iced::keyboard::key::Named::ArrowRight
-                | iced::keyboard::key::Named::ArrowUp
-                | iced::keyboard::key::Named::ArrowDown => {
-                    Some(Message::Eq(EqMessage::NudgeKey(named)))
+    //
+    // Only the EQ page consumes these messages; keeping the listener attached
+    // everywhere would turn every modifier press or click on another page into
+    // a full update + view rebuild.
+    if state.view == View::Eq {
+        subscriptions.push(iced::event::listen_with(
+            |event, status, _window| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                    Some(Message::ShiftHeld(modifiers.shift()))
                 }
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(named),
+                    ..
+                }) if status == iced::event::Status::Ignored => match named {
+                    iced::keyboard::key::Named::Escape => Some(Message::Eq(EqMessage::CancelPress)),
+                    iced::keyboard::key::Named::ArrowLeft
+                    | iced::keyboard::key::Named::ArrowRight
+                    | iced::keyboard::key::Named::ArrowUp
+                    | iced::keyboard::key::Named::ArrowDown => {
+                        Some(Message::Eq(EqMessage::NudgeKey(named)))
+                    }
+                    _ => None,
+                },
+                iced::Event::Keyboard(iced::keyboard::Event::KeyReleased {
+                    key:
+                        iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::ArrowLeft
+                            | iced::keyboard::key::Named::ArrowRight
+                            | iced::keyboard::key::Named::ArrowUp
+                            | iced::keyboard::key::Named::ArrowDown,
+                        ),
+                    ..
+                }) => Some(Message::Eq(EqMessage::NudgeRelease)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::Eq(EqMessage::PointerPressed)),
                 _ => None,
             },
-            iced::Event::Keyboard(iced::keyboard::Event::KeyReleased {
-                key:
-                    iced::keyboard::Key::Named(
-                        iced::keyboard::key::Named::ArrowLeft
-                        | iced::keyboard::key::Named::ArrowRight
-                        | iced::keyboard::key::Named::ArrowUp
-                        | iced::keyboard::key::Named::ArrowDown,
-                    ),
-                ..
-            }) => Some(Message::Eq(EqMessage::NudgeRelease)),
-            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
-                Some(Message::Eq(EqMessage::PointerPressed))
-            }
-            _ => None,
-        },
-    ));
+        ));
+    }
 
     // `OpenAlbum` remembers the row to jump to, but the scroll operation only
     // reaches the tree the previous view built. One short interval later the

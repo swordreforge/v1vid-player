@@ -12,6 +12,10 @@ use crate::app::{
 
 /// How long a wheel-browsed lyric position is held before following playback.
 const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
+/// Background refresh for the open queue drawer. Opening the drawer and queue
+/// actions already refresh immediately; this only catches changes made by
+/// another client while the drawer stays open.
+const QUEUE_POLL: Duration = Duration::from_secs(2);
 
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     let task = route(state, message);
@@ -62,7 +66,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             state.poll();
             let scan = state.poll_scan();
-            if state.drawer.value() {
+            if state.drawer.value()
+                && state
+                    .queue_polled_at
+                    .is_none_or(|at| at.elapsed() >= QUEUE_POLL)
+            {
                 state.refresh_queue();
             }
             let thumbs = if state.view == View::Library {

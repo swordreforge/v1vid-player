@@ -48,6 +48,9 @@ pub(super) struct CurveProgram<'a> {
 #[derive(Default)]
 pub(super) struct CurveState {
     drag: Option<Drag>,
+    /// Whether the last pointer move was inside the plot (so the readout is
+    /// visible). Moves outside the plot need no redraw unless this changes.
+    readout_visible: bool,
 }
 
 enum Drag {
@@ -96,14 +99,23 @@ impl canvas::Program<Message> for CurveProgram<'_> {
             }
             Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 // Not a drag: only the hover readout needs to follow the pointer.
-                // Requested on every move, including the one that leaves the
-                // plot, so the readout clears.
+                // Request a redraw while inside the plot, or once on the move
+                // that leaves it; pointer moves elsewhere on the page do not
+                // change anything in this canvas.
+                let local = Point::new(position.x - bounds.x, position.y - bounds.y);
+                let plot = plot_rect(bounds);
+                let readout_visible =
+                    plot.width > 1.0 && plot.height > 1.0 && plot_contains(plot, local);
                 let Some(drag) = state.drag.as_ref() else {
+                    if readout_visible == state.readout_visible {
+                        return None;
+                    }
+                    state.readout_visible = readout_visible;
                     return Some(canvas::Action::request_redraw());
                 };
                 // `position` is window-relative while the drag origin came from
                 // `position_in`, so convert to canvas-local coordinates.
-                let local = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.readout_visible = readout_visible;
 
                 match drag {
                     Drag::Pan { start_x, view } => {
