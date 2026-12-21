@@ -20,9 +20,6 @@ pub struct Canvas<'a, Message> {
     width: Length,
     height: Length,
     size: Size,
-    /// Optional pointer-move gate. Returning `None` suppresses the message;
-    /// the wall uses this to publish only when the hovered tile changes.
-    on_hover_move: Option<Box<dyn Fn(Point) -> Option<Message> + 'a>>,
 }
 
 impl<'a, Message> Canvas<'a, Message> {
@@ -37,16 +34,7 @@ impl<'a, Message> Canvas<'a, Message> {
             width,
             height,
             size,
-            on_hover_move: None,
         }
-    }
-
-    /// Adds a pointer-move gate to the canvas. Returning `None` suppresses the
-    /// message, so moving within one hovered child no longer publishes on every
-    /// pixel.
-    pub fn on_hover_move(mut self, listener: impl Fn(Point) -> Option<Message> + 'a) -> Self {
-        self.on_hover_move = Some(Box::new(listener));
-        self
     }
 }
 
@@ -134,14 +122,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Canvas<'_, Messag
             if shell.is_event_captured() {
                 return;
             }
-        }
-
-        if let Event::Mouse(mouse::Event::CursorMoved { .. }) = event
-            && let Some(listener) = &self.on_hover_move
-            && let Some(position) = cursor.position_in(layout.bounds())
-            && let Some(message) = listener(position)
-        {
-            shell.publish(message);
         }
     }
 

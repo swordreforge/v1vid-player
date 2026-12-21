@@ -1,9 +1,7 @@
 //! Cover wall: wrapped tile layout, panning and tile rendering.
 
 use iced::widget::{column, container, image, stack, text};
-use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Rectangle, Size,
-};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
 
 use crate::app::{App, Message, WallArt};
 use crate::canvas::{Canvas, Placed};
@@ -15,35 +13,6 @@ use crate::wall;
 const WALL_GAP: f32 = 0.0;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
-
-/// Decides whether a pointer move should become a `WallHover` message.
-///
-/// While the pointer stays inside the already focused tile, only the tile's
-/// focus matters, so rebuilding the whole window for every pixel would be
-/// wasted work. Dragging is left to the window-level drag subscription, and a
-/// floating bar or the search overlay suppresses hover altogether.
-fn wall_pointer_message(
-    point: Point,
-    focus_rects: &[Rectangle],
-    dragging: bool,
-    hover_suppressed: bool,
-    width: f32,
-    height: f32,
-) -> Option<Message> {
-    if dragging || hover_suppressed {
-        return None;
-    }
-    let inside_focus = focus_rects.iter().any(|rect| {
-        point.x >= rect.x
-            && point.x <= rect.x + rect.width
-            && point.y >= rect.y
-            && point.y <= rect.y + rect.height
-    });
-    if inside_focus {
-        return None;
-    }
-    Some(Message::WallHover(point.x, point.y, width, height))
-}
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -87,7 +56,6 @@ impl App {
         let copies: [i32; 3] = if wraps_y { [-1, 0, 1] } else { [0, 0, 0] };
 
         let mut tiles: Vec<Placed<'_, Message>> = Vec::new();
-        let mut focus_rects: Vec<Rectangle> = Vec::new();
 
         for copy_y in copies {
             for copy_x in -1_i32..=1 {
@@ -114,14 +82,6 @@ impl App {
                         .get(group.key.as_str())
                         .and_then(|art| art.as_ref());
                     let dimmed = focus.as_deref().is_none_or(|focused| focused != group.key);
-                    if !dimmed {
-                        focus_rects.push(Rectangle {
-                            x,
-                            y,
-                            width: placement.width,
-                            height: placement.height,
-                        });
-                    }
                     let treatment = dimmed.then_some(self.wall_effect);
                     let tile = self.tile(group, placement, art, is_playing, accent, treatment);
 
@@ -155,19 +115,6 @@ impl App {
         .align_x(Alignment::End)
         .padding(6);
 
-        let dragging = self.wall_dragging;
-        let hover_suppressed = self.bar_hover.is_some() || self.search_open;
-        let on_hover_move = move |point: Point| {
-            wall_pointer_message(
-                point,
-                &focus_rects,
-                dragging,
-                hover_suppressed,
-                width,
-                height,
-            )
-        };
-
         let canvas = stack([
             Canvas::new(
                 tiles,
@@ -175,7 +122,6 @@ impl App {
                 Length::Fixed(height),
                 Size::new(width, height),
             )
-            .on_hover_move(on_hover_move)
             .into(),
             overlay.into(),
         ])
@@ -185,6 +131,7 @@ impl App {
         iced::widget::mouse_area(canvas)
             .on_press(Message::WallPress)
             .on_release(Message::WallRelease)
+            .on_move(move |point| Message::WallHover(point.x, point.y, width, height))
             .on_exit(Message::WallLeave)
             .on_scroll(|delta| {
                 let (x, y) = match delta {
@@ -203,19 +150,12 @@ impl App {
 
     pub(crate) fn wall_hover_at(&mut self, x: f32, y: f32, width: f32, height: f32) {
         if self.wall_dragging {
-            if self.wall_drag_just_started {
-                // Hover moves inside one tile are suppressed, so `wall_hover`
-                // can be older than the press point. Anchor the drag at the
-                // first move instead of jumping by the skipped distance.
-                self.wall_drag_just_started = false;
-            } else {
-                let [previous_x, previous_y] = self.wall_hover.unwrap_or([x, y]);
-                let delta = [x - previous_x, y - previous_y];
+            let [previous_x, previous_y] = self.wall_hover.unwrap_or([x, y]);
+            let delta = [x - previous_x, y - previous_y];
 
-                self.wall_offset[0] += delta[0];
-                self.wall_offset[1] += delta[1];
-                self.wall_moved += delta[0].abs() + delta[1].abs();
-            }
+            self.wall_offset[0] += delta[0];
+            self.wall_offset[1] += delta[1];
+            self.wall_moved += delta[0].abs() + delta[1].abs();
         }
 
         self.wall_hover = Some([x, y]);
@@ -229,7 +169,6 @@ impl App {
     pub(crate) fn wall_released(&mut self) {
         let was_drag = self.wall_moved > WALL_DRAG_THRESHOLD;
         self.wall_dragging = false;
-        self.wall_drag_just_started = false;
         self.wall_moved = 0.0;
 
         if was_drag {
@@ -420,59 +359,5 @@ impl App {
             .on_double_click(Message::PlayAlbum(group.key.clone(), 0))
             .interaction(iced::mouse::Interaction::Pointer)
             .into()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hover_moves_inside_the_focused_tile_are_suppressed() {
-        let focus = Rectangle {
-            x: 10.0,
-            y: 20.0,
-            width: 100.0,
-            height: 80.0,
-        };
-        let inside = Point::new(50.0, 40.0);
-        assert!(wall_pointer_message(inside, &[focus], false, false, 800.0, 600.0).is_none());
-
-        let outside = Point::new(200.0, 40.0);
-        let message = wall_pointer_message(outside, &[focus], false, false, 800.0, 600.0)
-            .expect("moving to another tile publishes");
-        assert!(matches!(
-            message,
-            Message::WallHover(200.0, 40.0, 800.0, 600.0)
-        ));
-    }
-
-    #[test]
-    fn without_a_focus_tile_or_while_suppressed_the_gate_is_explicit() {
-        let point = Point::new(50.0, 40.0);
-        // No focused tile: the first move still has to establish hover.
-        assert!(wall_pointer_message(point, &[], false, false, 800.0, 600.0).is_some());
-        // Dragging is owned by the window-level drag subscription.
-        assert!(wall_pointer_message(point, &[], true, false, 800.0, 600.0).is_none());
-        // A bar or the search overlay dims everything; hover does not matter.
-        assert!(wall_pointer_message(point, &[], false, true, 800.0, 600.0).is_none());
-    }
-
-    #[test]
-    fn a_wrapped_tile_has_one_focus_rect_per_visible_copy() {
-        let a = Rectangle {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 100.0,
-        };
-        let b = Rectangle {
-            x: 800.0,
-            y: 0.0,
-            width: 100.0,
-            height: 100.0,
-        };
-        let point = Point::new(850.0, 50.0);
-        assert!(wall_pointer_message(point, &[a, b], false, false, 900.0, 600.0).is_none());
     }
 }

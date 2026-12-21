@@ -302,7 +302,6 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::WallPress => {
             state.wall_dragging = true;
-            state.wall_drag_just_started = true;
             state.wall_moved = 0.0;
             state.wall_press = state.wall_hover;
         }
