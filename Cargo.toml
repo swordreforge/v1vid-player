@@ -34,11 +34,13 @@ overflow-checks = false
 v1vid-core = { path = "crates/v1vid-core" }
 v1vid-ui = { path = "crates/v1vid-ui" }
 
-# v1vid patch: iced_wgpu reads WGPU_DX12_PRESENTATION_SYSTEM so the Windows
-# backend can use DirectComposition (transparent surfaces). See
-# vendor/iced_wgpu/PATCH.md; remove with the upstream release that exposes it.
+# v1vid patches: iced_wgpu reads WGPU_DX12_PRESENTATION_SYSTEM so the Windows
+# backend can use DirectComposition (transparent surfaces), and iced_exwlshell
+# honours RedrawAll/RelayoutAll so async image uploads refresh layer surfaces.
+# See vendor/*/PATCH.md; remove each entry with the upstream release that fixes it.
 [patch.crates-io]
 iced_wgpu = { path = "vendor/iced_wgpu" }
+iced_exwlshell = { path = "vendor/iced_exwlshell" }
 
 [profile.dev.package.v1vid-core]
 opt-level = 3

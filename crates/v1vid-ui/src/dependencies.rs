@@ -191,7 +191,6 @@ pub(crate) const CRATES: &[Crate] = &[
     Crate { name: "iced_debug", version: "0.14.0", license: "MIT" },
     Crate { name: "iced_devtools", version: "0.14.0", license: "MIT" },
     Crate { name: "iced_exdevtools", version: "0.21.4", license: "MIT" },
-    Crate { name: "iced_exwlshell", version: "0.21.4", license: "MIT" },
     Crate { name: "iced_exwlshell_macros", version: "0.21.4", license: "MIT" },
     Crate { name: "iced_futures", version: "0.14.0", license: "MIT" },
     Crate { name: "iced_graphics", version: "0.14.0", license: "MIT" },

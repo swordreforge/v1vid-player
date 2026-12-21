@@ -672,7 +672,11 @@ that file fails the check instead of silently widening the policy.
 SVF, soft-knee and envelope code in `eq.rs` is original and adds no dependency.
 `vendor/iced_wgpu` is an MIT copy of `iced_wgpu` 0.14.0 with the documented
 DirectComposition patch (`vendor/iced_wgpu/PATCH.md`); remove it when upstream
-exposes the wgpu backend options.
+exposes the wgpu backend options. `vendor/iced_exwlshell` is an MIT copy of
+`iced_exwlshell` 0.21.4 patched to handle `RedrawAll`/`RelayoutAll`
+(`vendor/iced_exwlshell/PATCH.md`), so asynchronous image uploads request a
+refresh in layer-shell/wallpaper mode; remove it when upstream handles those
+window actions.
 
 `assets/hrtf/mit_kemar_normal_pinna.sofa` and `mit_kemar_large_pinna.sofa` are
 MIT KEMAR HRTF measurements bundled under their no-restrictions license with the
