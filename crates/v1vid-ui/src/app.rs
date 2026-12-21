@@ -485,7 +485,6 @@ impl Default for App {
             wall_press: None,
             wall_dragging: false,
             wall_moved: 0.0,
-            cover_dirty: false,
             shift_held: false,
         };
         app.sync_transport_labels();
@@ -769,8 +768,6 @@ pub struct App {
     wall_press: Option<[f32; 2]>,
     wall_dragging: bool,
     wall_moved: f32,
-    /// A cover check is due after a track or cover-setting change.
-    cover_dirty: bool,
     /// Canvas wheel events carry no modifiers, so the EQ curve reads Shift from here.
     shift_held: bool,
 }

@@ -86,18 +86,6 @@ impl App {
                 let previous_path = old.track.as_ref().map(|track| track.path.as_str());
                 let path_changed =
                     self.player.track.as_ref().map(|track| track.path.as_str()) != previous_path;
-                if old
-                    .track
-                    .as_ref()
-                    .and_then(|track| track.cover_path.as_deref())
-                    != self
-                        .player
-                        .track
-                        .as_ref()
-                        .and_then(|track| track.cover_path.as_deref())
-                {
-                    self.cover_dirty = true;
-                }
 
                 if let Some(amount) = self.loudness_amount_pending {
                     // Keep the slider under the pointer while the daemon still
