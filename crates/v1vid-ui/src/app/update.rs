@@ -18,6 +18,7 @@ const LYRICS_BROWSE_HOLD: Duration = Duration::from_secs(3);
 const QUEUE_POLL: Duration = Duration::from_secs(2);
 
 pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
+    let periodic = matches!(message, Message::Tick);
     let task = route(state, message);
 
     // Keep cached formatter output and the stage's derived channels in step
@@ -25,9 +26,18 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     state.sync_transport_labels();
     state.refresh_stage_channels();
 
-    // Artwork is checked after every message, so a track change from any source
-    // (poll, keyboard, playlist) picks up its cover without each caller knowing.
-    Task::batch([task, state.ensure_palette()])
+    // Artwork only needs checking when a track/cover preference changed or on
+    // the periodic tick (which also notices an edited cover file). Doing the
+    // check after every hover or key message was pure repeated work.
+    if periodic {
+        state.cover_dirty = true;
+    }
+    let art = if std::mem::take(&mut state.cover_dirty) {
+        state.ensure_palette()
+    } else {
+        Task::none()
+    };
+    Task::batch([task, art])
 }
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
@@ -292,6 +302,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::WallPress => {
             state.wall_dragging = true;
+            state.wall_drag_just_started = true;
             state.wall_moved = 0.0;
             state.wall_press = state.wall_hover;
         }

@@ -207,6 +207,7 @@ impl App {
         save_bar_blur(radius);
         self.palette_for = None;
         self.art_requested = None;
+        self.cover_dirty = true;
         self.set_status(if radius == 0 {
             "顶栏模糊：关".into()
         } else {
