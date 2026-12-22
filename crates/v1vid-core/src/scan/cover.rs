@@ -407,8 +407,17 @@ mod tests {
     const COVER_PNG: &[u8] = include_bytes!("../../../../assets/icon/v1vid-16.png");
 
     fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let directory =
-            std::env::temp_dir().join(format!("v1vid-ape-cover-{}-{name}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        // Tests run in parallel and two of them use `track.wv`; a pid-only
+        // directory makes one test's cleanup delete the other's directory
+        // before its write (manifesting as a transient NotFound on Windows).
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-ape-cover-{}-{unique}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         (directory.clone(), directory.join(name))
