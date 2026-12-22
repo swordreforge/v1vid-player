@@ -10,6 +10,7 @@ use v1vid_core::api;
 use v1vid_core::model::{AudioMode, DsdMode, NoticeLevel};
 use v1vid_core::variant::QualityPreference;
 
+use crate::app::ipc_queue::ControlCommand;
 use crate::app::{
     App, DeviceUpdate, MAX_BAR_BLUR, MAX_SAFE_INSET, Message, TextScale, View, WindowMode,
     save_bar_blur, save_bar_hint, save_default_view, save_font_family, save_frost,
@@ -271,18 +272,7 @@ impl App {
     /// track that misses locally uses the new value without a restart.
     pub(crate) fn commit_meting_url(&mut self) {
         let url = self.meting_url.trim().to_string();
-
-        match api::lyrics_meting_set(&url) {
-            Ok(()) => {
-                self.meting_url = url.clone();
-                self.set_status(if url.is_empty() {
-                    "歌词兜底：关".into()
-                } else {
-                    format!("歌词兜底：{url}")
-                });
-            }
-            Err(error) => self.note_error("歌词兜底保存失败", error),
-        }
+        self.enqueue_control(ControlCommand::MetingUrlSet(url));
     }
 
     /// Adds the typed directory, saves it and starts a scan. The daemon rejects
@@ -294,14 +284,7 @@ impl App {
             return;
         }
 
-        match api::library_roots_add(&path) {
-            Ok(roots) => {
-                self.music_roots = roots;
-                self.root_draft.clear();
-                self.set_status(format!("曲库目录：已添加 {path}，正在扫描"));
-            }
-            Err(error) => self.note_error("添加曲库目录失败", error),
-        }
+        self.enqueue_control(ControlCommand::RootAdd(path));
     }
 
     /// Persists the strict cover policy. `cover_path` is written at index
@@ -309,29 +292,12 @@ impl App {
     /// cover. The status line only promises a rescan when the value changed.
     pub(crate) fn set_strict_covers(&mut self, enabled: bool) {
         let changed = self.strict_covers != enabled;
-        match api::library_covers_set(enabled) {
-            Ok(strict) => {
-                self.strict_covers = strict;
-                let label = if strict { "开" } else { "关" };
-                self.set_status(if changed {
-                    format!("封面严格模式：{label}，正在重新扫描曲库")
-                } else {
-                    format!("封面严格模式：{label}")
-                });
-            }
-            Err(error) => self.note_error("封面严格模式保存失败", error),
-        }
+        self.enqueue_control(ControlCommand::StrictCoversSet { enabled, changed });
     }
 
     /// Stops scanning a root. Indexed tracks stay in the library.
     pub(crate) fn remove_root(&mut self, path: &str) {
-        match api::library_roots_remove(path) {
-            Ok(roots) => {
-                self.music_roots = roots;
-                self.set_status(format!("曲库目录：已移除 {path}"));
-            }
-            Err(error) => self.note_error("移除曲库目录失败", error),
-        }
+        self.enqueue_control(ControlCommand::RootRemove(path.to_string()));
     }
 
     /// Asks the running window for its HWND once, so the Windows wallpaper host
@@ -386,9 +352,14 @@ impl App {
             WindowMode::Window => "window",
             WindowMode::Wallpaper => "wallpaper",
         };
-        if let Err(error) = api::frontend_request_surface(surface) {
-            self.note_error("显示模式", error);
-        }
+        self.request_frontend_surface(surface, true);
+    }
+
+    pub(crate) fn request_frontend_surface(&mut self, surface: &'static str, report_error: bool) {
+        self.enqueue_control(ControlCommand::FrontendSurface {
+            surface,
+            report_error,
+        });
     }
 
     /// Whether the wallpaper surface is showing only the toolbar over the
@@ -449,10 +420,7 @@ impl App {
     /// Asks the daemon to respawn the UI and the lyrics overlay; the supervisor
     /// owns that lifecycle.
     pub(crate) fn restart_ui(&mut self) {
-        match api::frontend_set(None, None, true, true) {
-            Ok(()) => self.set_status("正在重启界面…".into()),
-            Err(error) => self.note_error("重启界面", error),
-        }
+        self.enqueue_control(ControlCommand::RestartUi);
     }
 }
 

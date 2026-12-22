@@ -5,6 +5,7 @@ use iced::Task;
 use v1vid_core::api;
 use v1vid_core::model::{NoticeLevel, Track};
 
+use crate::app::ipc_queue::ControlCommand;
 use crate::app::{App, Message};
 use crate::background;
 
@@ -73,16 +74,8 @@ impl App {
     }
 
     pub(crate) fn jump_queue(&mut self, index: usize) -> Task<Message> {
-        match api::player_jump(index) {
-            Ok(_) => {
-                self.seeking = false;
-                Task::batch([self.request_poll(), self.refresh_queue()])
-            }
-            Err(error) => {
-                self.note_error("jump", error);
-                Task::none()
-            }
-        }
+        self.enqueue_control(ControlCommand::JumpQueue(index));
+        Task::none()
     }
 
     pub(crate) fn open_playlist_summary(&mut self, id: i64) -> Task<Message> {
@@ -117,17 +110,8 @@ impl App {
             return Task::none();
         };
 
-        match api::playlist_add_item(id, &path) {
-            Ok(_) => {
-                self.add_picker_open = false;
-                self.clear_status();
-                self.refresh_playlists()
-            }
-            Err(error) => {
-                self.note_error("add to playlist", error);
-                Task::none()
-            }
-        }
+        self.enqueue_control(ControlCommand::PlaylistAddCurrent { id, path });
+        Task::none()
     }
 
     pub(crate) fn create_list_and_add_current(&mut self) -> Task<Message> {
@@ -137,16 +121,9 @@ impl App {
             return Task::none();
         }
 
-        match api::playlist_create(&name) {
-            Ok(created) => {
-                self.new_list_name.clear();
-                self.add_current_to(created.id)
-            }
-            Err(error) => {
-                self.note_error("create playlist", error);
-                Task::none()
-            }
-        }
+        let track_path = self.player.track.as_ref().map(|track| track.path.clone());
+        self.enqueue_control(ControlCommand::PlaylistCreateAndAdd { name, track_path });
+        Task::none()
     }
 
     pub(crate) fn close_playlist(&mut self) {
@@ -155,16 +132,8 @@ impl App {
     }
 
     pub(crate) fn play_playlist(&mut self, id: i64, index: usize) -> Task<Message> {
-        match api::playlist_play(id, index) {
-            Ok(_) => {
-                self.seeking = false;
-                Task::batch([self.request_poll(), self.refresh_queue()])
-            }
-            Err(error) => {
-                self.note_error("playlist", error);
-                Task::none()
-            }
-        }
+        self.enqueue_control(ControlCommand::PlayPlaylist { id, index });
+        Task::none()
     }
 
     pub(crate) fn save_queue_as_playlist(&mut self) -> Task<Message> {
@@ -174,35 +143,25 @@ impl App {
             return Task::none();
         }
 
-        match api::playlist_save_queue(&name) {
-            Ok(_) => {
-                self.playlist_name.clear();
-                self.clear_status();
-                self.refresh_playlists()
-            }
-            Err(error) => {
-                self.note_error("save playlist", error);
-                Task::none()
-            }
-        }
+        self.enqueue_control(ControlCommand::PlaylistSaveQueue(name));
+        Task::none()
     }
 
     pub(crate) fn delete_playlist(&mut self, id: i64) -> Task<Message> {
-        match api::playlist_delete(id) {
-            Ok(_) => {
-                if self
-                    .open_playlist
-                    .as_ref()
-                    .is_some_and(|list| list.id == id)
-                {
-                    self.close_playlist();
-                }
-                self.refresh_playlists()
-            }
-            Err(error) => {
-                self.note_error("delete playlist", error);
-                Task::none()
-            }
+        self.enqueue_control(ControlCommand::PlaylistDelete(id));
+        Task::none()
+    }
+
+    pub(crate) fn remove_playlist_item(&mut self, id: i64, path: String) {
+        self.enqueue_control(ControlCommand::PlaylistRemoveItem { id, path });
+    }
+
+    pub(crate) fn confirm_drawer_new_list(&mut self) {
+        let name = self.drawer_new_name.trim().to_string();
+        if name.is_empty() {
+            self.status = "输入歌单名称".into();
+        } else {
+            self.enqueue_control(ControlCommand::DrawerPlaylistCreate(name));
         }
     }
 }

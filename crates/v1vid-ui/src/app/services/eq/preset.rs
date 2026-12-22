@@ -1,11 +1,10 @@
 //! Named preset save/rename/delete, AutoEQ import and the A/B pair.
 
 use iced::Task;
-use v1vid_core::api;
 use v1vid_core::spatial::SpatialState;
 
-use crate::app::{App, EqMessage, Message};
-use crate::background;
+use crate::app::ipc_queue::{EqCommand, SpatialCommand};
+use crate::app::{App, Message};
 
 impl App {
     pub(crate) fn set_eq_preset_name(&mut self, name: String) {
@@ -43,15 +42,8 @@ impl App {
     /// Starts loading the spatial preset referenced by a loaded EQ preset.
     pub(crate) fn load_eq_bound_spatial(&mut self, name: String) -> Task<Message> {
         self.spatial_editor.preset_busy = true;
-        let request = name.clone();
-        background::task(
-            move || {
-                let result =
-                    api::player_spatial_preset_load(&request).map_err(|error| error.to_string());
-                (request, result)
-            },
-            |(name, result)| Message::Eq(EqMessage::BoundSpatialLoaded(name, Box::new(result))),
-        )
+        self.enqueue_spatial(SpatialCommand::BoundPresetLoad(name));
+        Task::none()
     }
 
     /// Applies a bound spatial preset result asynchronously. A stale binding
@@ -97,32 +89,12 @@ impl App {
 
         let mut preset = self.eq_editor.draft.clone();
         preset.name = new_name.clone();
-        let config = match api::player_eq_preset_save(&preset) {
-            Ok(config) => config,
-            Err(error) => {
-                self.note_eq_error("均衡", error);
-                return;
-            }
-        };
-        self.merge_saved(config);
-
-        if rename && old_name != new_name && old_was_saved {
-            match api::player_eq_preset_delete(&old_name) {
-                Ok(config) => self.merge_saved(config),
-                Err(error) => {
-                    self.note_eq_error("均衡: 旧名称删除失败", error);
-                }
-            }
-        }
-
-        self.eq_editor.draft.name = new_name.clone();
-        self.eq_editor.preset_name = new_name;
-        self.eq_editor.settle();
-        self.send_eq(true);
-        self.eq_editor.notice = Some(if rename {
-            "已重命名".into()
-        } else {
-            "已保存预设".into()
+        self.enqueue_eq(EqCommand::PresetSave {
+            preset,
+            new_name,
+            rename,
+            old_name,
+            old_was_saved,
         });
     }
 
@@ -141,13 +113,7 @@ impl App {
             return;
         }
 
-        match api::player_eq_preset_delete(&name) {
-            Ok(config) => {
-                self.merge_saved(config);
-                self.eq_editor.notice = Some(format!("已删除预设「{name}」"));
-            }
-            Err(error) => self.note_eq_error("均衡", error),
-        }
+        self.enqueue_eq(EqCommand::PresetDelete { name });
     }
 
     /// Imports an AutoEQ/APO file. The daemon stores it as the active preset,
@@ -162,16 +128,7 @@ impl App {
             return;
         }
 
-        match api::player_eq_import(&path) {
-            Ok(()) => match api::player_eq_get() {
-                Ok(config) => {
-                    self.apply_eq_loaded(Ok(config));
-                    self.eq_editor.notice = Some("已导入预设".into());
-                }
-                Err(error) => self.note_eq_error("均衡", error),
-            },
-            Err(error) => self.note_eq_error("均衡", error),
-        }
+        self.enqueue_eq(EqCommand::Import(path));
     }
 
     pub(crate) fn copy_eq_to_b(&mut self) {

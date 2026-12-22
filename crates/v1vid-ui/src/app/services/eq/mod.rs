@@ -7,12 +7,11 @@
 //! every step.
 
 use iced::Task;
-use v1vid_core::api;
 use v1vid_core::eq::{EqConfig, EqPreset};
 
 use crate::app::eq::{freq_from_log, q_from_log};
+use crate::app::ipc_queue::EqCommand;
 use crate::app::{App, EqMessage, EqSection, Message, SpatialMessage, View};
-use crate::background;
 
 mod band;
 mod curve;
@@ -31,11 +30,8 @@ impl App {
             return spatial;
         }
         self.eq_editor.loading = true;
-        let eq = background::task(
-            || api::player_eq_get().map_err(|error| error.to_string()),
-            |result| Message::Eq(EqMessage::Loaded(result)),
-        );
-        Task::batch([eq, spatial])
+        self.enqueue_eq(EqCommand::Get);
+        spatial
     }
 
     pub(crate) fn apply_eq_loaded(&mut self, result: Result<EqConfig, String>) {
@@ -56,14 +52,7 @@ impl App {
     }
 
     pub(crate) fn set_eq_enabled(&mut self, enabled: bool) {
-        match api::player_eq(enabled) {
-            Ok(()) => {
-                self.player.eq_enabled = enabled;
-                self.eq_editor.enabled = enabled;
-                self.eq_editor.status = None;
-            }
-            Err(error) => self.note_eq_error("均衡", error),
-        }
+        self.enqueue_eq(EqCommand::SetEnabled(enabled));
     }
 
     /// Replaces the draft with a saved preset. The daemon is told on the same
@@ -194,7 +183,7 @@ impl App {
         }
     }
 
-    fn merge_saved(&mut self, config: EqConfig) {
+    pub(crate) fn merge_saved(&mut self, config: EqConfig) {
         let saved = config.saved;
         let version = config.version;
         match self.eq_editor.config.as_mut() {
@@ -221,31 +210,22 @@ impl App {
 
     pub(crate) fn send_eq(&mut self, persist: bool) {
         let enabled = self.eq_editor.enabled;
-
         if persist {
-            if let Err(error) = api::player_eq_set(&self.eq_editor.draft, enabled, true) {
-                self.note_eq_error("均衡", error);
-                return;
-            }
-            self.record_eq_sent(true);
-            self.eq_editor.status = None;
-            if let Some(solo) = self.solo_preset() {
-                // The full draft is what config.json stores; the runtime goes
-                // back to the one-band preview so solo stays a UI-only state.
-                if let Err(error) = api::player_eq_set(&solo, enabled, false) {
-                    self.note_eq_error("均衡", error);
-                }
-            }
+            self.enqueue_eq(EqCommand::Commit {
+                draft: self.eq_editor.draft.clone(),
+                solo: self.solo_preset(),
+                enabled,
+            });
         } else {
-            let result = {
-                let solo = self.solo_preset();
-                let preset = solo.as_ref().unwrap_or(&self.eq_editor.draft);
-                api::player_eq_set(preset, enabled, false)
-            };
-            match result {
-                Ok(()) => self.record_eq_sent(false),
-                Err(error) => self.note_eq_error("均衡", error),
-            }
+            let preset = self
+                .solo_preset()
+                .unwrap_or_else(|| self.eq_editor.draft.clone());
+            let preset_name = self.eq_editor.draft.name.clone();
+            self.enqueue_eq(EqCommand::Preview {
+                preset,
+                enabled,
+                preset_name,
+            });
         }
     }
 
@@ -265,19 +245,6 @@ impl App {
         })
     }
 
-    fn record_eq_sent(&mut self, persist: bool) {
-        let enabled = self.eq_editor.enabled;
-        self.player.eq_enabled = enabled;
-        self.player.eq_preset = self.eq_editor.draft.name.clone();
-        if let Some(config) = self.eq_editor.config.as_mut() {
-            config.enabled = enabled;
-            // A preview is runtime-only; replacing config.preset here cloned
-            // the whole preset on every 60 ms drag tick for no reader.
-            if persist {
-                config.preset = self.eq_editor.draft.clone();
-            }
-        }
-    }
     /// Routes one EQ message. `update.rs` keeps a single arm for the page.
     /// Keyboard/pointer/preview events come through the shared EQ listener;
     /// when the spatial section is active they belong to the spatial editor.

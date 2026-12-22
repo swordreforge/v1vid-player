@@ -66,6 +66,12 @@ The workspace has three crates:
   `player.queue`, `playlist.list`, `lyrics.get` and the settings reads through
   `background::task` (with in-flight/pending guards) and applies the result
   messages in `update`; keep new periodic reads off the UI thread the same way.
+  Interactive writes go through the serialized queues in `app/ipc_queue.rs`
+  (`pending_tasks` drains their worker tasks at the end of `update`): playback,
+  volume, playlist and settings writes share the control queue, EQ has its own
+  queue and Spatial its own, so a slow IR/HRTF load cannot block volume. Slider
+  previews coalesce by replacing the last queued preview. Keep new writes on
+  these queues rather than calling `api::*` on the UI thread.
 - **Audio path**: decoder thread → `rtrb` f32 ring → backend callback (PipeWire today).
   EQ (static and dynamic bands), spatial processing (matrix/M-S/width/balance,
   per-channel static EQ, IIR bass mono, crossfeed, optional static HRTF binaural

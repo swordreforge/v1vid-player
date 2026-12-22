@@ -13,6 +13,7 @@ use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{NoticeLevel, PlayerState, Track};
 use v1vid_core::variant::{QualityPreference, SongKey};
 
+use crate::app::ipc_queue::{ControlCommand, EqCommand, PendingQueue, SpatialCommand};
 use crate::library::{AlbumGroup, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
 use crate::stage::StageState;
@@ -26,6 +27,7 @@ pub(crate) mod capture;
 mod eq;
 mod format;
 mod glsl_highlight;
+mod ipc_queue;
 mod message;
 #[cfg(test)]
 mod perf;
@@ -441,6 +443,10 @@ impl Default for App {
             queue_poll_pending: false,
             playlists_poll_in_flight: false,
             playlists_poll_pending: false,
+            control_queue: PendingQueue::default(),
+            eq_queue: PendingQueue::default(),
+            spatial_queue: PendingQueue::default(),
+            pending_tasks: Vec::new(),
             daemon_online: false,
             window_mode,
             wallpaper_background,
@@ -716,6 +722,13 @@ pub struct App {
     /// Same in-flight bookkeeping for `playlist.list`.
     playlists_poll_in_flight: bool,
     playlists_poll_pending: bool,
+    /// Serialized interactive daemon write queues (control, EQ, Spatial).
+    control_queue: PendingQueue<ControlCommand>,
+    eq_queue: PendingQueue<EqCommand>,
+    spatial_queue: PendingQueue<SpatialCommand>,
+    /// Tasks created by queue helpers/outcomes during `update`, drained into
+    /// the batch returned at the end of the message.
+    pending_tasks: Vec<Task<Message>>,
     /// Whether the last daemon call succeeded; the status line only changes on a
     /// transition, so progress messages are not overwritten every tick.
     daemon_online: bool,

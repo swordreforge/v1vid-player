@@ -2,7 +2,6 @@
 //! EQ edits, crossfeed/matrix controls and asynchronous FIR import.
 
 use iced::Task;
-use v1vid_core::api;
 use v1vid_core::eq::{FilterKind, MAX_BANDS};
 use v1vid_core::spatial::{
     ChannelMode, CrossfeedConfig, CrossfeedPreset, HrtfConfig, HrtfProfile, MatrixConfig,
@@ -10,12 +9,12 @@ use v1vid_core::spatial::{
 };
 
 use crate::app::eq::{freq_from_log, q_from_log};
+use crate::app::ipc_queue::SpatialCommand;
 use crate::app::spatial::{
     MatrixPreset, SPATIAL_HRTF_PATH_INPUT, SPATIAL_IR_PATH_INPUT, SPATIAL_PRESET_NAME_INPUT,
     SpatialChannel, SpatialCurvePress,
 };
 use crate::app::{App, EqSection, Message, SpatialMessage, View};
-use crate::background;
 
 const GAIN_NOTCH: f32 = 0.5;
 const Q_NOTCH: f32 = 1.1;
@@ -29,10 +28,8 @@ impl App {
             return Task::none();
         }
         self.spatial_editor.loading = true;
-        background::task(
-            || api::player_spatial_get().map_err(|error| error.to_string()),
-            |result| Message::Spatial(SpatialMessage::Loaded(result)),
-        )
+        self.enqueue_spatial(SpatialCommand::Get);
+        Task::none()
     }
 
     /// The equalizer section reads saved spatial names for its binding picker,
@@ -78,16 +75,7 @@ impl App {
     }
 
     pub(crate) fn set_spatial_enabled(&mut self, enabled: bool) {
-        match api::player_spatial(enabled) {
-            Ok(()) => {
-                self.player.spatial_enabled = enabled;
-                self.spatial_editor.enabled = enabled;
-                self.spatial_editor.ui_error = None;
-            }
-            Err(error) => {
-                self.spatial_editor.ui_error = Some(format!("空间处理: {error}"));
-            }
-        }
+        self.enqueue_spatial(SpatialCommand::SetEnabled(enabled));
     }
 
     pub(crate) fn send_spatial(&mut self, persist: bool) {
@@ -96,19 +84,11 @@ impl App {
             return;
         }
         let enabled = self.spatial_editor.enabled;
-        match api::player_spatial_set(&self.spatial_editor.draft, enabled, persist) {
-            Ok(()) => {
-                self.spatial_editor.ui_error = None;
-                self.player.spatial_enabled = enabled;
-                if persist && let Some(config) = self.spatial_editor.config.as_mut() {
-                    config.enabled = enabled;
-                    config.preset = self.spatial_editor.draft.clone();
-                }
-            }
-            Err(error) => {
-                self.spatial_editor.ui_error = Some(format!("空间处理: {error}"));
-            }
-        }
+        self.enqueue_spatial(SpatialCommand::Set {
+            preset: self.spatial_editor.draft.clone(),
+            enabled,
+            persist,
+        });
     }
 
     pub(crate) fn preview_spatial(&mut self) {
@@ -199,28 +179,33 @@ impl App {
             return;
         }
         self.send_spatial(false);
-        if let Ok(state) = api::player_spatial_get() {
-            let had_ir = self.spatial_editor.status.ir_info.clone();
-            let had_hrtf = self.spatial_editor.status.hrtf_info.clone();
-            if let Some(config) = self.spatial_editor.config.as_mut() {
-                config.enabled = state.config.enabled;
-                config.saved = state.config.saved;
-                config.version = state.config.version;
-            }
-            self.spatial_editor.status = state.status;
-            if had_ir != self.spatial_editor.status.ir_info {
-                self.spatial_editor.ir_touch();
-            }
-            if had_hrtf != self.spatial_editor.status.hrtf_info {
-                self.spatial_editor.hrtf_touch();
-            }
-            self.player.spatial_latency_frames = self.spatial_editor.status.latency_frames;
-            self.player.spatial_latency_ms = self.spatial_editor.status.latency_ms;
-            self.player.crossfeed = self.spatial_editor.draft.crossfeed.preset;
-        }
+        self.enqueue_spatial(SpatialCommand::AbGet);
         let slot = if self.spatial_editor.on_b { "B" } else { "A" };
         self.spatial_editor.notice =
             Some(format!("A/B 已切到 {slot}（仅试听，不写入 config.json）"));
+    }
+
+    pub(crate) fn apply_spatial_ab_loaded(&mut self, result: Result<SpatialState, String>) {
+        let Ok(state) = result else {
+            return;
+        };
+        let had_ir = self.spatial_editor.status.ir_info.clone();
+        let had_hrtf = self.spatial_editor.status.hrtf_info.clone();
+        if let Some(config) = self.spatial_editor.config.as_mut() {
+            config.enabled = state.config.enabled;
+            config.saved = state.config.saved;
+            config.version = state.config.version;
+        }
+        self.spatial_editor.status = state.status;
+        if had_ir != self.spatial_editor.status.ir_info {
+            self.spatial_editor.ir_touch();
+        }
+        if had_hrtf != self.spatial_editor.status.hrtf_info {
+            self.spatial_editor.hrtf_touch();
+        }
+        self.player.spatial_latency_frames = self.spatial_editor.status.latency_frames;
+        self.player.spatial_latency_ms = self.spatial_editor.status.latency_ms;
+        self.player.crossfeed = self.spatial_editor.draft.crossfeed.preset;
     }
 
     pub(crate) fn reset_spatial(&mut self) {
@@ -312,11 +297,8 @@ impl App {
         self.spatial_editor.ir_loading = true;
         self.spatial_editor.ir_error = None;
         self.spatial_editor.notice = None;
-        let request = path;
-        background::task(
-            move || api::player_spatial_ir_load(&request, true).map_err(|error| error.to_string()),
-            |result| Message::Spatial(SpatialMessage::IrLoaded(result)),
-        )
+        self.enqueue_spatial(SpatialCommand::IrLoad(path));
+        Task::none()
     }
 
     pub(crate) fn apply_spatial_ir_loaded(&mut self, result: Result<SpatialState, String>) {
@@ -382,10 +364,8 @@ impl App {
         self.spatial_editor.hrtf_loading = true;
         self.spatial_editor.hrtf_error = None;
         self.spatial_editor.notice = None;
-        background::task(
-            move || api::player_spatial_hrtf_load(&hrtf, true).map_err(|error| error.to_string()),
-            |result| Message::Spatial(SpatialMessage::HrtfLoaded(result)),
-        )
+        self.enqueue_spatial(SpatialCommand::HrtfLoad(hrtf));
+        Task::none()
     }
 
     pub(crate) fn spatial_import_hrtf(&mut self) -> Task<Message> {
@@ -480,15 +460,8 @@ impl App {
         self.spatial_editor.preset_busy = true;
         self.spatial_editor.ui_error = None;
         self.spatial_editor.notice = None;
-        let request = name.clone();
-        background::task(
-            move || {
-                let result = api::player_spatial_preset_load(&request)
-                    .map_err(|error| format!("加载空间预设「{request}」失败：{error}"));
-                (request, result)
-            },
-            |(name, result)| Message::Spatial(SpatialMessage::PresetLoaded(name, result)),
-        )
+        self.enqueue_spatial(SpatialCommand::PresetLoad(name));
+        Task::none()
     }
 
     pub(crate) fn apply_spatial_preset_loaded(
@@ -533,29 +506,13 @@ impl App {
         self.spatial_editor.preset_busy = true;
         self.spatial_editor.ui_error = None;
         self.spatial_editor.notice = None;
-        let request_name = new_name.clone();
-        background::task(
-            move || {
-                let result = (|| -> Result<(SpatialState, Option<String>), String> {
-                    let mut state = api::player_spatial_preset_save(&preset)
-                        .map_err(|error| error.to_string())?;
-                    let mut warning = None;
-                    if let Some(old_name) = delete_old {
-                        match api::player_spatial_preset_delete(&old_name) {
-                            Ok(updated) => state = updated,
-                            Err(error) => {
-                                warning = Some(format!("旧名称「{old_name}」删除失败：{error}"));
-                            }
-                        }
-                    }
-                    Ok((state, warning))
-                })();
-                (request_name, rename, result)
-            },
-            |(name, renamed, result)| {
-                Message::Spatial(SpatialMessage::PresetSaved(name, renamed, result))
-            },
-        )
+        self.enqueue_spatial(SpatialCommand::PresetSave {
+            preset,
+            new_name,
+            rename,
+            delete_old,
+        });
+        Task::none()
     }
 
     pub(crate) fn apply_spatial_preset_saved(
@@ -603,15 +560,8 @@ impl App {
         self.spatial_editor.preset_busy = true;
         self.spatial_editor.ui_error = None;
         self.spatial_editor.notice = None;
-        let request = name.clone();
-        background::task(
-            move || {
-                let result =
-                    api::player_spatial_preset_delete(&request).map_err(|error| error.to_string());
-                (request, result)
-            },
-            |(name, result)| Message::Spatial(SpatialMessage::PresetDeleted(name, result)),
-        )
+        self.enqueue_spatial(SpatialCommand::PresetDelete(name));
+        Task::none()
     }
 
     pub(crate) fn apply_spatial_preset_deleted(

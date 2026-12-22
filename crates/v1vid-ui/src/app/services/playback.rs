@@ -2,10 +2,10 @@
 
 use iced::Task;
 
-use v1vid_core::api;
 use v1vid_core::model::{DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode};
 use v1vid_core::spatial::CrossfeedPreset;
 
+use crate::app::ipc_queue::ControlCommand;
 use crate::app::{App, Message};
 
 impl App {
@@ -25,32 +25,22 @@ impl App {
         }
 
         let paths: Vec<String> = self.tracks.iter().map(|track| track.path.clone()).collect();
-
-        match api::player_play_queue(&paths, index) {
-            Ok(_) => {
-                self.seeking = false;
-                self.clear_status();
-                self.request_poll()
-            }
-            Err(error) => {
-                self.note_error("play", error);
-                Task::none()
-            }
-        }
+        self.enqueue_control(ControlCommand::PlayQueue {
+            paths,
+            index,
+            clear_status: true,
+        });
+        Task::none()
     }
 
     pub(crate) fn next(&mut self) -> Task<Message> {
-        if let Err(error) = api::player_next() {
-            self.note_error("next", error);
-        }
-        self.request_poll()
+        self.enqueue_control(ControlCommand::Next);
+        Task::none()
     }
 
     pub(crate) fn previous(&mut self) -> Task<Message> {
-        if let Err(error) = api::player_previous() {
-            self.note_error("previous", error);
-        }
-        self.request_poll()
+        self.enqueue_control(ControlCommand::Previous);
+        Task::none()
     }
 
     pub(crate) fn cycle_loop(&mut self) {
@@ -60,11 +50,8 @@ impl App {
             LoopMode::One => LoopMode::Off,
         };
 
-        if let Err(error) = api::player_loop(mode) {
-            self.note_error("loop", error);
-        }
-
         self.player.loop_mode = mode;
+        self.enqueue_control(ControlCommand::Loop(mode));
     }
 
     pub(crate) fn cycle_crossfade(&mut self) {
@@ -74,11 +61,8 @@ impl App {
             _ => 0,
         };
 
-        if let Err(error) = api::player_crossfade(crossfade_ms) {
-            self.note_error("crossfade", error);
-        }
-
         self.player.crossfade_ms = crossfade_ms;
+        self.enqueue_control(ControlCommand::Crossfade(crossfade_ms));
     }
 
     pub(crate) fn cycle_dsd(&mut self) {
@@ -94,30 +78,19 @@ impl App {
             DsdMode::Pcm => DsdMode::Auto,
         };
 
-        if let Err(error) = api::player_dsd(mode) {
-            self.note_error("dsd", error);
-        }
-
         self.player.dsd_mode = mode;
+        self.enqueue_control(ControlCommand::Dsd(mode));
     }
 
     pub(crate) fn cycle_eq(&mut self) {
         let enabled = !self.player.eq_enabled;
 
-        if let Err(error) = api::player_eq(enabled) {
-            self.note_error("eq", error);
-        }
-
         self.player.eq_enabled = enabled;
+        self.enqueue_control(ControlCommand::EqToggle(enabled));
     }
 
     pub(crate) fn set_loudness(&mut self, enabled: bool) {
-        if let Err(error) = api::player_loudness(enabled) {
-            self.note_error("loudness", error);
-            return;
-        }
-
-        self.player.loudness_enabled = enabled;
+        self.enqueue_control(ControlCommand::Loudness(enabled));
     }
 
     pub(crate) fn commit_loudness_amount(&mut self) {
@@ -125,12 +98,7 @@ impl App {
             return;
         };
 
-        if let Err(error) = api::player_loudness_amount(amount) {
-            self.note_error("loudness amount", error);
-            return;
-        }
-
-        self.player.loudness_amount = amount;
+        self.enqueue_control(ControlCommand::LoudnessAmount(amount));
     }
 
     pub(crate) fn cycle_replaygain(&mut self) {
@@ -140,11 +108,8 @@ impl App {
             ReplayGainMode::Album => ReplayGainMode::Off,
         };
 
-        if let Err(error) = api::player_replaygain(mode) {
-            self.note_error("replaygain", error);
-        }
-
         self.player.replaygain_mode = mode;
+        self.enqueue_control(ControlCommand::ReplayGain(mode));
     }
 
     pub(crate) fn cycle_crossfeed(&mut self) {
@@ -154,24 +119,11 @@ impl App {
             CrossfeedPreset::Strong | CrossfeedPreset::Custom => CrossfeedPreset::Off,
         };
 
-        if let Err(error) = api::player_crossfeed(mode) {
-            self.note_error("crossfeed", error);
-        } else if self.spatial_editor.loaded
-            && !self.spatial_editor.dirty
-            && self.spatial_editor.gesture.is_none()
-        {
-            self.spatial_editor.draft.crossfeed =
-                v1vid_core::spatial::CrossfeedConfig::with_preset(mode);
-            if mode != CrossfeedPreset::Off {
-                self.spatial_editor.enabled = true;
-            }
-            self.spatial_editor.touch();
-        }
         if mode != CrossfeedPreset::Off {
             self.player.spatial_enabled = true;
         }
-
         self.player.crossfeed = mode;
+        self.enqueue_control(ControlCommand::Crossfeed(mode));
     }
 
     pub(crate) fn commit_seek(&mut self) -> Task<Message> {
@@ -184,12 +136,10 @@ impl App {
             .seek_position
             .clamp(0.0, self.player.duration_ms as f32) as u64;
 
-        if let Err(error) = api::player_seek(position_ms) {
-            self.note_error("seek", error);
-        }
-
         self.seeking = false;
-        self.request_poll()
+        self.player.position_ms = position_ms;
+        self.enqueue_control(ControlCommand::Seek(position_ms));
+        Task::none()
     }
 
     /// Jumps to the start of a lyric line.
@@ -210,13 +160,10 @@ impl App {
             return Task::none();
         };
 
-        if let Err(error) = api::player_seek(target) {
-            self.note_error("seek", error);
-        }
-
         self.lyrics_browse = 0.0;
         self.lyrics_browse_at = None;
-        self.request_poll()
+        self.enqueue_control(ControlCommand::Seek(target));
+        Task::none()
     }
 
     pub(crate) fn display_position(&self) -> f32 {
@@ -228,16 +175,30 @@ impl App {
     }
 
     pub(crate) fn toggle_pause(&mut self) -> Task<Message> {
-        let result = if self.player.status == PlaybackStatus::Playing {
-            api::player_pause()
+        let pause = self.player.status == PlaybackStatus::Playing;
+        self.player.status = if pause {
+            PlaybackStatus::Paused
         } else {
-            api::player_resume()
+            PlaybackStatus::Playing
         };
+        self.enqueue_control(ControlCommand::PauseResume(pause));
+        Task::none()
+    }
 
-        if let Err(error) = result {
-            self.note_error("pause", error);
-        }
-        self.request_poll()
+    pub(crate) fn stop_playback(&mut self) {
+        self.seeking = false;
+        self.player.status = PlaybackStatus::Stopped;
+        self.enqueue_control(ControlCommand::Stop);
+    }
+
+    pub(crate) fn preview_volume(&mut self, volume: f32) {
+        self.player.volume = volume;
+        self.enqueue_control(ControlCommand::VolumePreview(volume));
+    }
+
+    pub(crate) fn commit_volume(&mut self) {
+        let volume = self.player.volume;
+        self.enqueue_control(ControlCommand::VolumeCommit(volume));
     }
 }
 

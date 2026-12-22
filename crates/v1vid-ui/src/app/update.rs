@@ -4,8 +4,6 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api;
-
 use crate::app::{
     App, BarSide, DrawerTab, EqSection, Message, View, WallArt, save_eq_section, save_view,
 };
@@ -34,8 +32,9 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
+    let queued = Task::batch(std::mem::take(&mut state.pending_tasks));
 
-    Task::batch([task, art, warm])
+    Task::batch([task, art, warm, queued])
 }
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
@@ -154,7 +153,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     // Persist the fallback through the daemon and restart as a
                     // window; a wallpaper that cannot attach must not leave the
                     // app in a hidden borderless state.
-                    let _ = v1vid_core::api::frontend_request_surface("window");
+                    state.request_frontend_surface("window", false);
                     crate::wallpaper::show_as_window(hwnd);
                 }
             }
@@ -358,12 +357,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::PlaylistNameChanged(name) => state.playlist_name = name,
         Message::SaveQueueAsPlaylist => return state.save_queue_as_playlist(),
         Message::DeletePlaylist(id) => return state.delete_playlist(id),
-        Message::RemovePlaylistItem(id, path) => match api::playlist_remove_item(id, &path) {
-            Ok(_) => {
-                return Task::batch([state.open_playlist_summary(id), state.refresh_playlists()]);
-            }
-            Err(error) => state.note_error("remove item", error),
-        },
+        Message::RemovePlaylistItem(id, path) => state.remove_playlist_item(id, path),
         Message::OpenAddPicker => {
             state.add_picker_open = true;
             return state.refresh_playlists();
@@ -376,21 +370,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.drawer_new_name.clear();
         }
         Message::DrawerNewNameChanged(name) => state.drawer_new_name = name,
-        Message::ConfirmDrawerNewList => {
-            let name = state.drawer_new_name.trim().to_string();
-            if name.is_empty() {
-                state.status = "输入歌单名称".into();
-            } else {
-                match api::playlist_create(&name) {
-                    Ok(_) => {
-                        state.drawer_new_open = false;
-                        state.drawer_new_name.clear();
-                        return state.refresh_playlists();
-                    }
-                    Err(error) => state.note_error("create playlist", error),
-                }
-            }
-        }
+        Message::ConfirmDrawerNewList => state.confirm_drawer_new_list(),
         Message::CancelDrawerNewList => {
             state.drawer_new_open = false;
             state.drawer_new_name.clear();
@@ -508,24 +488,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             state.seek_position = position;
         }
         Message::SeekCommit => return state.commit_seek(),
-        Message::Stop => {
-            if let Err(error) = api::player_stop() {
-                state.note_error("stop", error);
-            }
-            state.seeking = false;
-            return state.request_poll();
-        }
-        Message::Volume(volume) => {
-            if let Err(error) = api::player_volume_preview(volume) {
-                state.note_error("volume", error);
-            }
-            state.player.volume = volume;
-        }
-        Message::VolumeCommit => {
-            if let Err(error) = api::player_volume(state.player.volume) {
-                state.note_error("volume", error);
-            }
-        }
+        Message::Stop => state.stop_playback(),
+        Message::Volume(volume) => state.preview_volume(volume),
+        Message::VolumeCommit => state.commit_volume(),
         Message::PlayerPolled(result) => return state.apply_player_poll(result),
         Message::LyricsLoaded(path, doc) => state.apply_lyrics_loaded(path, doc),
         Message::ScanStarted(result) => state.apply_scan_started(result),
@@ -537,6 +502,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::WallArtAllocated { key, tone, result } => {
             state.apply_wall_allocation(key, tone, result)
         }
+        Message::ControlDone(outcome) => state.apply_control_done(outcome),
+        Message::EqDone(outcome) => state.apply_eq_done(outcome),
+        Message::SpatialDone(outcome) => state.apply_spatial_done(outcome),
     }
 
     Task::none()

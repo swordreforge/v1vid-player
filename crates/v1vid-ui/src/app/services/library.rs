@@ -12,6 +12,7 @@ use v1vid_core::model::Track;
 use v1vid_core::scan::ScanStatus;
 use v1vid_core::variant::{SongKey, best_variant_with, quality_label};
 
+use crate::app::ipc_queue::ControlCommand;
 use crate::app::{
     ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, View, WallArt, format_ms,
 };
@@ -665,16 +666,13 @@ impl App {
             return Task::none();
         }
 
-        match api::player_play_queue(&paths, start.min(paths.len() - 1)) {
-            Ok(_) => {
-                self.seeking = false;
-                self.request_poll()
-            }
-            Err(error) => {
-                self.note_error("play", error);
-                Task::none()
-            }
-        }
+        let index = start.min(paths.len() - 1);
+        self.enqueue_control(ControlCommand::PlayQueue {
+            paths,
+            index,
+            clear_status: false,
+        });
+        Task::none()
     }
 
     pub(crate) fn playing_album(&self) -> Option<String> {

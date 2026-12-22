@@ -18,6 +18,7 @@ use crate::art::ArtResult;
 use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
+use crate::app::ipc_queue::{ControlOutcome, EqOutcome, SpatialOutcome};
 use crate::app::spatial::{MatrixPreset, SpatialChannel};
 use crate::app::{
     BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, PlaylistEntry,
@@ -468,6 +469,9 @@ pub enum Message {
     PlaylistEntriesLoaded(i64, Result<Vec<PlaylistEntry>, String>),
     /// Background reads made when the settings page opens.
     SettingsLoaded(SettingsSnapshot),
+    ControlDone(ControlOutcome),
+    EqDone(EqOutcome),
+    SpatialDone(SpatialOutcome),
     /// A prewarmed wall texture finished allocating in the renderer.
     WallArtAllocated {
         key: Arc<str>,
