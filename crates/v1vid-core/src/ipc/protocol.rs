@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Largest newline-delimited request or response both transports accept.
-/// Shared so the Unix socket cannot grow an unbounded line while Windows
-/// already enforces a cap.
-pub(crate) const MAX_MESSAGE: usize = 1 << 20;
+///
+/// 16 MiB: `library.list` serializes the whole track table, and a modest
+/// library of a few thousand tracks already exceeds 1 MiB. Shared so the Unix
+/// socket cannot grow an unbounded line while Windows already enforces a cap.
+pub(crate) const MAX_MESSAGE: usize = 16 << 20;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {

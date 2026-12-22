@@ -73,9 +73,12 @@ pub fn spawn(
 }
 
 fn run_ipc(events: taut::Sender<Event>, commands: Receiver<IpcCommand>, stop: Arc<AtomicBool>) {
-    // Populate the main window immediately, then poll or process commands.
-    send_player(&events);
-    send_library(&events);
+    // Populate the main window immediately, then poll or process commands. A
+    // cold start can already have the daemon booting (the lite window spawns it
+    // before opening), so a failed initial read must be retried once the
+    // daemon answers instead of leaving the library empty until Refresh.
+    let mut player_online = send_player(&events);
+    let mut library_ok = send_library(&events);
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -85,35 +88,47 @@ fn run_ipc(events: taut::Sender<Event>, commands: Receiver<IpcCommand>, stop: Ar
         let command = match commands.recv_timeout(POLL_INTERVAL) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
-                send_player(&events);
+                player_online = poll_player(&events, &mut library_ok, player_online);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
 
-        let poll_after = apply_command(&events, command);
+        let poll_after = apply_command(&events, command, &mut library_ok);
         if poll_after {
-            send_player(&events);
+            player_online = poll_player(&events, &mut library_ok, player_online);
         }
     }
 }
 
-fn send_player(events: &taut::Sender<Event>) {
-    events.send(Event::Player(
-        api::player_state().map_err(|error| error.to_string()),
-    ));
+/// Fetches the player snapshot and, on a reconnect that follows a failed cold
+/// start, retries the library list too.
+fn poll_player(events: &taut::Sender<Event>, library_ok: &mut bool, was_online: bool) -> bool {
+    let online = send_player(events);
+    if online && !was_online && !*library_ok {
+        *library_ok = send_library(events);
+    }
+    online
 }
 
-fn send_library(events: &taut::Sender<Event>) {
-    events.send(Event::Library(
-        api::library_list().map_err(|error| error.to_string()),
-    ));
+fn send_player(events: &taut::Sender<Event>) -> bool {
+    let result = api::player_state().map_err(|error| error.to_string());
+    let online = result.is_ok();
+    events.send(Event::Player(result));
+    online
+}
+
+fn send_library(events: &taut::Sender<Event>) -> bool {
+    let result = api::library_list().map_err(|error| error.to_string());
+    let ok = result.is_ok();
+    events.send(Event::Library(result));
+    ok
 }
 
 /// Runs one command on the IPC worker. Returns whether the player snapshot
 /// should be fetched immediately afterwards; slider previews avoid that extra
 /// round trip because they will be followed by a commit or the next poll.
-fn apply_command(events: &taut::Sender<Event>, command: IpcCommand) -> bool {
+fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: &mut bool) -> bool {
     let poll_after = !matches!(
         command,
         IpcCommand::VolumePreview(_) | IpcCommand::RefreshLibrary
@@ -121,7 +136,7 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand) -> bool {
 
     let result = match command {
         IpcCommand::RefreshLibrary => {
-            send_library(events);
+            *library_ok = send_library(events);
             Ok(())
         }
         IpcCommand::PlayQueue { paths, index } => api::player_play_queue(&paths, index),

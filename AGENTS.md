@@ -26,7 +26,11 @@ The workspace has three crates:
   the stage renderer, wallpaper layer and lyrics overlay; blocking IPC and cover
   decoding run on persistent worker threads and reach the UI through a
   `taut::channel`, with the library list virtualized and all player writes routed
-  through one serialized IPC worker.
+  through one serialized IPC worker. On a cold start with no daemon answering it
+  spawns the sibling `v1vid daemon` detached (after clearing `state.ui`/surface
+  request in `state.json` so the supervisor does not also open the full iced UI)
+  and retries the library fetch once the daemon comes online; `V1VID_DAEMON`
+  overrides the daemon path for tests.
 - `crates/v1vid` — one binary with `daemon` / `ui` / `lyrics` / `ctl` roles.
 
 ## Architecture Notes
@@ -58,7 +62,8 @@ The workspace has three crates:
   chooses window or wallpaper. A tray-requested surface is saved as the UI preference
   when the child starts, so a later manual launch matches it.
 - **IPC**: newline-delimited JSON, one request per connection; `ipc/protocol.rs`
-  holds the wire types, `ipc/unix.rs` serves `$XDG_RUNTIME_DIR/v1vid/control.sock`
+  holds the wire types (`MAX_MESSAGE` is 16 MiB so a few-thousand-track
+  `library.list` response still fits), `ipc/unix.rs` serves `$XDG_RUNTIME_DIR/v1vid/control.sock`
   and `ipc/windows.rs` serves the named pipe `\\.\pipe\v1vid-<SID>` (the name
   comes from `platform/windows/identity.rs`; the pipe inherits the token's default
   DACL, so other accounts cannot connect). The Windows daemon also takes the

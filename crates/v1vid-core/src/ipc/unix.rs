@@ -176,4 +176,11 @@ mod tests {
         let mut reader = std::io::Cursor::new(b"{\"id\":1}\n".to_vec());
         assert_eq!(read_line_limited(&mut reader).unwrap(), "{\"id\":1}\n");
     }
+
+    #[test]
+    fn a_library_list_response_larger_than_one_megabyte_is_accepted() {
+        let line = format!("{}\n", "x".repeat(2 * 1024 * 1024));
+        let mut reader = std::io::Cursor::new(line.clone().into_bytes());
+        assert_eq!(read_line_limited(&mut reader).unwrap(), line);
+    }
 }
