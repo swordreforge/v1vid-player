@@ -26,7 +26,9 @@ The workspace has three crates:
   the stage renderer, wallpaper layer and lyrics overlay; blocking IPC and cover
   decoding run on persistent worker threads and reach the UI through a
   `taut::channel`, with the library list virtualized and all player writes routed
-  through one serialized IPC worker. On a cold start with no daemon answering it
+  through one serialized IPC worker. Its main window has 曲库 / 队列 / 歌单 tabs
+  (virtualized searchable library, queue refresh/jump, playlist create/save
+  queue/add/remove current/play). On a cold start with no daemon answering it
   spawns the sibling `v1vid daemon` detached (after clearing `state.ui`/surface
   request in `state.json` so the supervisor does not also open the full iced UI)
   and retries the library fetch once the daemon comes online; `V1VID_DAEMON`

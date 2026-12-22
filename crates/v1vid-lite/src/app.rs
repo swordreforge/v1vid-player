@@ -10,13 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use taut::{Align, Button, Color, Font, Length, Picture, Role, Ui};
+use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
 use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState, Track};
 use v1vid_core::variant::quality_label;
 
 use crate::cover::CoverCommand;
 use crate::worker::{self, Event, IpcCommand};
 
-const LIBRARY_ROW_HEIGHT: f32 = 34.0;
+const TRACK_ROW_HEIGHT: f32 = 34.0;
+const TAB_LIBRARY: usize = 0;
+const TAB_QUEUE: usize = 1;
+const TAB_PLAYLISTS: usize = 2;
 
 struct RowMeta {
     quality: String,
@@ -39,10 +43,20 @@ pub struct LiteApp {
     seek_value: f32,
     seek_dragging: bool,
 
+    tab: usize,
     tracks: Vec<Track>,
     row_meta: Vec<RowMeta>,
     visible: Vec<usize>,
     query: String,
+    queue: Vec<Track>,
+    queue_meta: Vec<RowMeta>,
+    playlists: Vec<PlaylistSummary>,
+    playlists_loaded: bool,
+    selected_playlist: Option<i64>,
+    playlist_entries: Vec<PlaylistEntry>,
+    playlist_meta: Vec<Option<RowMeta>>,
+    playlist_loading: bool,
+    playlist_name_input: String,
 
     cover_key: Option<String>,
     cover_loading: bool,
@@ -65,10 +79,20 @@ impl Default for LiteApp {
             volume_dragging: false,
             seek_value: 0.0,
             seek_dragging: false,
+            tab: TAB_LIBRARY,
             tracks: Vec::new(),
             row_meta: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
+            queue: Vec::new(),
+            queue_meta: Vec::new(),
+            playlists: Vec::new(),
+            playlists_loaded: false,
+            selected_playlist: None,
+            playlist_entries: Vec::new(),
+            playlist_meta: Vec::new(),
+            playlist_loading: false,
+            playlist_name_input: String::new(),
             cover_key: None,
             cover_loading: false,
             cover_failed: false,
@@ -142,6 +166,68 @@ impl LiteApp {
                     self.status = format!("曲库读取失败：{error}");
                 }
             },
+            Event::Queue(result) => match result {
+                Ok(tracks) => {
+                    self.queue_meta = build_row_meta(&tracks);
+                    self.queue = tracks;
+                }
+                Err(error) => {
+                    self.status = format!("队列读取失败：{error}");
+                }
+            },
+            Event::Playlists(result) => match result {
+                Ok(playlists) => {
+                    self.playlists = playlists;
+                    self.playlists_loaded = true;
+                    let selected_exists = self
+                        .selected_playlist
+                        .is_some_and(|id| self.playlists.iter().any(|playlist| playlist.id == id));
+                    if !selected_exists {
+                        if let Some(first) = self.playlists.first().map(|playlist| playlist.id) {
+                            self.selected_playlist = Some(first);
+                            self.playlist_entries.clear();
+                            self.playlist_meta.clear();
+                            self.playlist_loading = true;
+                            self.send_ipc(IpcCommand::LoadPlaylist(first));
+                        } else {
+                            self.selected_playlist = None;
+                            self.playlist_entries.clear();
+                            self.playlist_meta.clear();
+                            self.playlist_loading = false;
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.playlists_loaded = false;
+                    self.status = format!("歌单读取失败：{error}");
+                }
+            },
+            Event::PlaylistLoaded { id, entries } => {
+                if self.selected_playlist != Some(id) {
+                    return;
+                }
+                self.playlist_loading = false;
+                match entries {
+                    Ok(entries) => {
+                        self.playlist_meta = entries
+                            .iter()
+                            .map(|entry| entry.track.as_ref().map(row_meta_for))
+                            .collect();
+                        self.playlist_entries = entries;
+                    }
+                    Err(error) => {
+                        self.playlist_entries.clear();
+                        self.playlist_meta.clear();
+                        self.status = format!("歌单读取失败：{error}");
+                    }
+                }
+            }
+            Event::PlaylistCreated(id) => {
+                self.selected_playlist = Some(id);
+                self.playlist_entries.clear();
+                self.playlist_meta.clear();
+                self.playlist_loading = true;
+            }
             Event::Cover { key, picture } => {
                 if self.cover_key.as_deref() != Some(key.as_str()) {
                     return;
@@ -164,18 +250,16 @@ impl LiteApp {
     }
 
     fn apply_library(&mut self, tracks: Vec<Track>) {
-        self.row_meta = tracks
-            .iter()
-            .map(|track| RowMeta {
-                quality: quality_label(track),
-                duration: format_ms(track.duration_ms),
-            })
-            .collect();
+        self.row_meta = build_row_meta(&tracks);
         self.tracks = tracks;
         self.rebuild_visible();
     }
 
     fn apply_player(&mut self, player: PlayerState) {
+        let queue_changed = self.player.queue_len != player.queue_len
+            || self.player.queue_index != player.queue_index
+            || self.player.track.as_ref().map(|track| track.path.as_str())
+                != player.track.as_ref().map(|track| track.path.as_str());
         if !self.seek_dragging {
             self.seek_value = player.position_ms as f32;
         }
@@ -183,6 +267,34 @@ impl LiteApp {
             self.volume = player.volume;
         }
         self.player = player;
+        if queue_changed && self.tab == TAB_QUEUE {
+            self.send_ipc(IpcCommand::LoadQueue);
+        }
+    }
+
+    fn select_playlist(&mut self, id: i64) {
+        if self.selected_playlist == Some(id) {
+            return;
+        }
+        self.selected_playlist = Some(id);
+        self.playlist_entries.clear();
+        self.playlist_meta.clear();
+        self.playlist_loading = true;
+        self.send_ipc(IpcCommand::LoadPlaylist(id));
+    }
+
+    fn on_tab_changed(&mut self) {
+        match self.tab {
+            TAB_QUEUE => self.send_ipc(IpcCommand::LoadQueue),
+            TAB_PLAYLISTS => {
+                self.send_ipc(IpcCommand::LoadPlaylists);
+                if let Some(id) = self.selected_playlist {
+                    self.playlist_loading = true;
+                    self.send_ipc(IpcCommand::LoadPlaylist(id));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn rebuild_visible(&mut self) {
@@ -269,7 +381,12 @@ impl LiteApp {
         }
         self.now_playing(ui, t);
         ui.separator();
-        self.library(ui, t);
+        self.tab_bar(ui, t);
+        match self.tab {
+            TAB_QUEUE => self.queue_panel(ui, t),
+            TAB_PLAYLISTS => self.playlists_panel(ui, t),
+            _ => self.library_panel(ui, t),
+        }
         ui.close();
     }
 
@@ -445,11 +562,15 @@ impl LiteApp {
             self.send_ipc(IpcCommand::VolumeCommit(self.volume));
         }
         if self.player.queue_len > 0 {
-            ui.note(&format!(
+            let label = format!(
                 "队列 {}/{}",
                 self.player.queue_index.saturating_add(1),
                 self.player.queue_len
-            ));
+            );
+            if ui.button(&label).clicked {
+                self.tab = TAB_QUEUE;
+                self.on_tab_changed();
+            }
         }
         ui.close();
 
@@ -465,18 +586,16 @@ impl LiteApp {
         ui.close();
     }
 
-    fn library(&mut self, ui: &mut Ui, t: taut::Theme) {
-        let search = {
-            ui.row()
-                .w(Length::Grow(1.0))
-                .gap(10.0)
-                .align(Align::Start, Align::Center)
-                .open();
-            ui.text("曲库", Font::new(16.0).bold(), t.text);
-            let search = ui.search(&mut self.query, "搜索曲目 / 艺术家 / 专辑");
-            ui.close();
-            search
-        };
+    fn tab_bar(&mut self, ui: &mut Ui, _t: taut::Theme) {
+        let before = self.tab;
+        ui.tabs(&mut self.tab, &["曲库", "队列", "歌单"]);
+        if self.tab != before {
+            self.on_tab_changed();
+        }
+    }
+
+    fn library_panel(&mut self, ui: &mut Ui, t: taut::Theme) {
+        let search = ui.search(&mut self.query, "搜索曲目 / 艺术家 / 专辑");
         if search.changed {
             self.rebuild_visible();
         }
@@ -512,71 +631,23 @@ impl LiteApp {
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let mut play_request = None;
 
-        let range = ui.list(self.visible.len(), LIBRARY_ROW_HEIGHT);
+        let range = ui.list(self.visible.len(), TRACK_ROW_HEIGHT);
         for position in range {
             let track_index = self.visible[position];
             let Some(track) = self.tracks.get(track_index) else {
                 continue;
             };
             let selected = playing_path == Some(track.path.as_str());
-            let fill = if selected { t.selected } else { Color::NONE };
-            let row = ui
-                .row()
-                .key(track.path.as_str())
-                .w(Length::Grow(1.0))
-                .h(Length::Px(LIBRARY_ROW_HEIGHT))
-                .pad((8.0, 0.0))
-                .gap(10.0)
-                .fill(fill)
-                .radius(4.0)
-                .align(Align::Start, Align::Center)
-                .sense()
-                .open();
-
-            ui.el()
-                .w(Length::Px(34.0))
-                .text(&format!("{}", position + 1), t.small_font, t.text_faint)
-                .show();
-            ui.el()
-                .w(Length::Grow(1.0))
-                .text(text_or(&track.title, "未知标题"), t.font, t.text)
-                .clip()
-                .show();
-            ui.el()
-                .w(Length::Px(170.0))
-                .text(
-                    text_or(&track.artist, "未知艺术家"),
-                    t.small_font,
-                    t.text_dim,
-                )
-                .clip()
-                .show();
-            ui.el()
-                .w(Length::Px(180.0))
-                .text(text_or(&track.album, "未知专辑"), t.small_font, t.text_dim)
-                .clip()
-                .show();
-            if let Some(meta) = self.row_meta.get(track_index) {
-                ui.el()
-                    .w(Length::Px(110.0))
-                    .text(&meta.quality, t.small_font, t.text_faint)
-                    .clip()
-                    .show();
-                ui.el()
-                    .w(Length::Px(48.0))
-                    .text(&meta.duration, t.small_font, t.text_dim)
-                    .text_align(Align::End)
-                    .show();
-            }
-            let row_name = format!(
-                "{} · {}",
-                text_or(&track.title, ""),
-                text_or(&track.artist, "")
-            );
-            ui.close();
-            ui.tell(&row, Role::Row, Some(selected), &row_name);
-
-            if row.clicked {
+            let meta = self.row_meta.get(track_index);
+            if track_row(
+                ui,
+                t,
+                ("library", track.path.as_str()),
+                position + 1,
+                track,
+                meta,
+                selected,
+            ) {
                 play_request = Some(track_index);
             }
         }
@@ -585,6 +656,338 @@ impl LiteApp {
         if let Some(index) = play_request {
             self.play_index(index);
         }
+    }
+
+    fn queue_panel(&mut self, ui: &mut Ui, t: taut::Theme) {
+        let mut reload = false;
+        ui.row()
+            .w(Length::Grow(1.0))
+            .gap(8.0)
+            .align(Align::Start, Align::Center)
+            .open();
+        ui.note("点击曲目跳转到队列中的位置");
+        ui.spacer();
+        if ui.button("刷新队列").clicked {
+            reload = true;
+        }
+        ui.close();
+        if reload {
+            self.send_ipc(IpcCommand::LoadQueue);
+        }
+
+        if self.queue.is_empty() {
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .gap(6.0)
+                .open();
+            ui.text("播放队列为空", t.font, t.text_dim);
+            ui.note("从曲库选择一首歌开始播放");
+            ui.close();
+            return;
+        }
+
+        let mut jump_request = None;
+        let range = ui.list(self.queue.len(), TRACK_ROW_HEIGHT);
+        for position in range {
+            let Some(track) = self.queue.get(position) else {
+                continue;
+            };
+            let selected = position == self.player.queue_index;
+            let meta = self.queue_meta.get(position);
+            if track_row(
+                ui,
+                t,
+                ("queue", position, track.path.as_str()),
+                position + 1,
+                track,
+                meta,
+                selected,
+            ) {
+                jump_request = Some(position);
+            }
+        }
+        ui.close();
+
+        if let Some(index) = jump_request {
+            self.player.queue_index = index;
+            self.send_ipc(IpcCommand::Jump(index));
+        }
+    }
+
+    fn playlists_panel(&mut self, ui: &mut Ui, t: taut::Theme) {
+        let mut refresh = false;
+        ui.row()
+            .w(Length::Grow(1.0))
+            .gap(8.0)
+            .align(Align::Start, Align::Center)
+            .open();
+        ui.note("新建歌单、保存当前队列，或选择歌单管理曲目");
+        ui.spacer();
+        if ui.button("刷新歌单").clicked {
+            refresh = true;
+        }
+        ui.close();
+        if refresh {
+            self.send_ipc(IpcCommand::LoadPlaylists);
+            if let Some(id) = self.selected_playlist {
+                self.playlist_loading = true;
+                self.send_ipc(IpcCommand::LoadPlaylist(id));
+            }
+        }
+
+        ui.row()
+            .w(Length::Grow(1.0))
+            .gap(8.0)
+            .align(Align::Start, Align::Center)
+            .open();
+        ui.text_box(&mut self.playlist_name_input, "新歌单名称");
+        let name = self.playlist_name_input.trim().to_string();
+        let can_act = !name.is_empty();
+        ui.set_enabled(can_act);
+        if ui.button("新建").clicked {
+            self.send_ipc(IpcCommand::CreatePlaylist { name: name.clone() });
+            self.playlist_name_input.clear();
+        }
+        if ui.button("保存队列").clicked {
+            self.send_ipc(IpcCommand::SaveQueueAsPlaylist { name: name.clone() });
+            self.playlist_name_input.clear();
+        }
+        ui.set_enabled(true);
+        ui.close();
+
+        if !self.playlists_loaded {
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .gap(6.0)
+                .open();
+            ui.text("加载歌单…", t.font, t.text_dim);
+            ui.close();
+            return;
+        }
+        if self.playlists.is_empty() {
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .gap(6.0)
+                .open();
+            ui.text("还没有歌单", t.font, t.text_dim);
+            ui.close();
+            return;
+        }
+
+        ui.row().grow().gap(12.0).open();
+        ui.column()
+            .w(Length::Px(170.0))
+            .grow()
+            .gap(4.0)
+            .scroll()
+            .open();
+        let mut select_request = None;
+        for playlist in &self.playlists {
+            let label = format!("{} ({})", playlist.name, playlist.count);
+            if ui
+                .selectable(self.selected_playlist == Some(playlist.id), &label)
+                .clicked
+            {
+                select_request = Some(playlist.id);
+            }
+        }
+        ui.close();
+        if let Some(id) = select_request {
+            self.select_playlist(id);
+        }
+
+        ui.column().grow().gap(6.0).open();
+        if let Some(id) = self.selected_playlist {
+            let current_track = self.player.track.clone();
+            let current_label = current_track
+                .as_ref()
+                .map(|track| format!("当前：{}", text_or(&track.title, "未知标题")));
+            let mut add_current = false;
+            let mut remove_current = false;
+            ui.row()
+                .w(Length::Grow(1.0))
+                .gap(8.0)
+                .align(Align::Start, Align::Center)
+                .open();
+            match current_label.as_deref() {
+                Some(label) => ui.note(label),
+                None => ui.note("当前未播放"),
+            };
+            ui.spacer();
+            ui.set_enabled(current_track.is_some());
+            if ui.button("加入当前").clicked {
+                add_current = true;
+            }
+            if ui.button("移除当前").clicked {
+                remove_current = true;
+            }
+            ui.set_enabled(true);
+            ui.close();
+
+            if add_current && let Some(track) = &current_track {
+                self.send_ipc(IpcCommand::PlaylistAddCurrent {
+                    id,
+                    path: track.path.clone(),
+                });
+            }
+            if remove_current && let Some(track) = &current_track {
+                self.send_ipc(IpcCommand::PlaylistRemoveCurrent {
+                    id,
+                    path: track.path.clone(),
+                });
+            }
+
+            if self.playlist_loading {
+                ui.note("加载中…");
+            } else if self.playlist_entries.is_empty() {
+                ui.note("歌单为空");
+            } else {
+                let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
+                let mut play_request = None;
+                let range = ui.list(self.playlist_entries.len(), TRACK_ROW_HEIGHT);
+                for position in range {
+                    let Some(entry) = self.playlist_entries.get(position) else {
+                        continue;
+                    };
+                    let Some(track) = entry.track.as_ref() else {
+                        ui.row()
+                            .key(("playlist-missing", id, position, entry.path.as_str()))
+                            .w(Length::Grow(1.0))
+                            .h(Length::Px(TRACK_ROW_HEIGHT))
+                            .pad((8.0, 0.0))
+                            .gap(10.0)
+                            .align(Align::Start, Align::Center)
+                            .open();
+                        ui.el()
+                            .w(Length::Px(34.0))
+                            .text(&format!("{}", position + 1), t.small_font, t.text_faint)
+                            .show();
+                        ui.el()
+                            .w(Length::Grow(1.0))
+                            .text(&entry.path, t.small_font, t.text_dim)
+                            .clip()
+                            .show();
+                        ui.note("文件缺失");
+                        ui.close();
+                        continue;
+                    };
+                    let meta = self
+                        .playlist_meta
+                        .get(position)
+                        .and_then(|meta| meta.as_ref());
+                    let selected = playing_path == Some(entry.path.as_str());
+                    if track_row(
+                        ui,
+                        t,
+                        ("playlist", id, position, entry.path.as_str()),
+                        position + 1,
+                        track,
+                        meta,
+                        selected,
+                    ) {
+                        play_request = Some((id, position));
+                    }
+                }
+                ui.close();
+                if let Some((id, index)) = play_request {
+                    self.send_ipc(IpcCommand::PlaylistPlay { id, index });
+                }
+            }
+        } else {
+            ui.note("选择一个歌单");
+        }
+        ui.close();
+        ui.close();
+    }
+}
+
+/// One track row shared by the library, queue and playlist panels. Returns
+/// whether the row was clicked.
+fn track_row(
+    ui: &mut Ui,
+    t: taut::Theme,
+    key: impl std::hash::Hash,
+    number: usize,
+    track: &Track,
+    meta: Option<&RowMeta>,
+    selected: bool,
+) -> bool {
+    let wide = ui.available_size().w >= 760.0;
+    let fill = if selected { t.selected } else { Color::NONE };
+    let row = ui
+        .row()
+        .key(key)
+        .w(Length::Grow(1.0))
+        .h(Length::Px(TRACK_ROW_HEIGHT))
+        .pad((8.0, 0.0))
+        .gap(10.0)
+        .fill(fill)
+        .radius(4.0)
+        .align(Align::Start, Align::Center)
+        .sense()
+        .open();
+
+    ui.el()
+        .w(Length::Px(34.0))
+        .text(&format!("{number}"), t.small_font, t.text_faint)
+        .show();
+    ui.el()
+        .w(Length::Grow(1.0))
+        .text(text_or(&track.title, "未知标题"), t.font, t.text)
+        .clip()
+        .show();
+    ui.el()
+        .w(Length::Px(if wide { 170.0 } else { 120.0 }))
+        .text(
+            text_or(&track.artist, "未知艺术家"),
+            t.small_font,
+            t.text_dim,
+        )
+        .clip()
+        .show();
+    if wide {
+        ui.el()
+            .w(Length::Px(180.0))
+            .text(text_or(&track.album, "未知专辑"), t.small_font, t.text_dim)
+            .clip()
+            .show();
+    }
+    if let Some(meta) = meta {
+        if wide {
+            ui.el()
+                .w(Length::Px(110.0))
+                .text(&meta.quality, t.small_font, t.text_faint)
+                .clip()
+                .show();
+        }
+        ui.el()
+            .w(Length::Px(48.0))
+            .text(&meta.duration, t.small_font, t.text_dim)
+            .text_align(Align::End)
+            .show();
+    }
+    let row_name = format!(
+        "{} · {}",
+        text_or(&track.title, ""),
+        text_or(&track.artist, "")
+    );
+    ui.close();
+    ui.tell(&row, Role::Row, Some(selected), &row_name);
+
+    row.clicked
+}
+
+fn build_row_meta(tracks: &[Track]) -> Vec<RowMeta> {
+    tracks.iter().map(row_meta_for).collect()
+}
+
+fn row_meta_for(track: &Track) -> RowMeta {
+    RowMeta {
+        quality: quality_label(track),
+        duration: format_ms(track.duration_ms),
     }
 }
 
@@ -796,6 +1199,125 @@ mod tests {
             rx.try_recv(),
             Ok(CoverCommand { key, path }) if key == "/covers/two.jpg" && path == "/covers/two.jpg"
         ));
+    }
+
+    #[test]
+    fn queue_tab_loads_and_jumps_to_a_row() {
+        let mut app = app_with(
+            library_tracks(),
+            playing_state("/music/one.flac", Some("/covers/one.jpg")),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.ipc_commands = Some(tx);
+        let mut trial = trial(app);
+
+        trial.press(Role::Tab, "队列");
+        assert!(matches!(rx.try_recv(), Ok(IpcCommand::LoadQueue)));
+
+        let queue = vec![
+            track("/music/one.flac", "当前曲目", "周杰伦", "范特西", None),
+            track("/music/two.flac", "队列歌曲", "歌手乙", "专辑二", None),
+        ];
+        trial
+            .app
+            .handle_event(Event::Queue(Ok(queue)), &mut trial.ui);
+        trial.run();
+        assert!(trial.has(Role::Row, "队列歌曲 · 歌手乙"));
+
+        trial.press(Role::Row, "队列歌曲 · 歌手乙");
+        assert!(matches!(rx.try_recv(), Ok(IpcCommand::Jump(1))));
+        assert_eq!(trial.app.player.queue_index, 1);
+    }
+
+    #[test]
+    fn playlist_tab_plays_entries_and_manages_the_current_track() {
+        let mut app = app_with(
+            library_tracks(),
+            playing_state("/music/one.flac", Some("/covers/one.jpg")),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.ipc_commands = Some(tx);
+        app.playlists = vec![PlaylistSummary {
+            id: 7,
+            name: "通勤".into(),
+            count: 1,
+        }];
+        app.playlists_loaded = true;
+        app.selected_playlist = Some(7);
+        let entry_track = track("/music/two.flac", "列表歌曲", "歌手乙", "专辑二", None);
+        app.playlist_meta = vec![Some(row_meta_for(&entry_track))];
+        app.playlist_entries = vec![PlaylistEntry {
+            path: "/music/two.flac".into(),
+            track: Some(entry_track),
+        }];
+        app.tab = TAB_PLAYLISTS;
+        let mut trial = trial(app);
+
+        assert!(trial.has(Role::Row, "通勤 (1)"));
+        assert!(trial.has(Role::Row, "列表歌曲 · 歌手乙"));
+
+        trial.press(Role::Row, "列表歌曲 · 歌手乙");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IpcCommand::PlaylistPlay { id: 7, index: 0 })
+        ));
+
+        trial.press(Role::Button, "加入当前");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IpcCommand::PlaylistAddCurrent { id: 7, path }) if path == "/music/one.flac"
+        ));
+        trial.press(Role::Button, "移除当前");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IpcCommand::PlaylistRemoveCurrent { id: 7, path }) if path == "/music/one.flac"
+        ));
+
+        trial.fill("新歌单名称", "夜跑");
+        trial.press(Role::Button, "新建");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IpcCommand::CreatePlaylist { name }) if name == "夜跑"
+        ));
+    }
+
+    #[test]
+    fn loading_playlists_selects_the_first_and_loads_its_entries() {
+        let mut app = app_with(
+            library_tracks(),
+            playing_state("/music/one.flac", Some("/covers/one.jpg")),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.ipc_commands = Some(tx);
+        app.tab = TAB_PLAYLISTS;
+        let mut trial = trial(app);
+
+        trial.app.handle_event(
+            Event::Playlists(Ok(vec![PlaylistSummary {
+                id: 3,
+                name: "夜间".into(),
+                count: 1,
+            }])),
+            &mut trial.ui,
+        );
+        assert_eq!(trial.app.selected_playlist, Some(3));
+        assert!(matches!(rx.try_recv(), Ok(IpcCommand::LoadPlaylist(3))));
+
+        let entry_track = track("/music/two.flac", "列表歌曲", "歌手乙", "专辑二", None);
+        trial.app.handle_event(
+            Event::PlaylistLoaded {
+                id: 3,
+                entries: Ok(vec![PlaylistEntry {
+                    path: "/music/two.flac".into(),
+                    track: Some(entry_track.clone()),
+                }]),
+            },
+            &mut trial.ui,
+        );
+        trial.run();
+        assert!(!trial.app.playlist_loading);
+        assert_eq!(trial.app.playlist_entries.len(), 1);
+        assert!(trial.has(Role::Row, "列表歌曲 · 歌手乙"));
     }
 
     #[test]

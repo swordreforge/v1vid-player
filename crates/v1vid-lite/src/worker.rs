@@ -13,7 +13,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-use v1vid_core::api;
+use v1vid_core::api::{self, PlaylistEntry, PlaylistSummary};
 use v1vid_core::model::{LoopMode, PlayerState, Track};
 
 use crate::cover::{self, CoverCommand};
@@ -29,6 +29,13 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub enum Event {
     Player(Result<PlayerState, String>),
     Library(Result<Vec<Track>, String>),
+    Queue(Result<Vec<Track>, String>),
+    Playlists(Result<Vec<PlaylistSummary>, String>),
+    PlaylistLoaded {
+        id: i64,
+        entries: Result<Vec<PlaylistEntry>, String>,
+    },
+    PlaylistCreated(i64),
     Cover {
         key: String,
         picture: Option<(usize, Vec<u32>)>,
@@ -44,6 +51,7 @@ pub enum Event {
 pub enum IpcCommand {
     RefreshLibrary,
     PlayQueue { paths: Vec<String>, index: usize },
+    Jump(usize),
     Previous,
     Next,
     PauseResume { pause: bool },
@@ -52,6 +60,14 @@ pub enum IpcCommand {
     Seek(u64),
     VolumePreview(f32),
     VolumeCommit(f32),
+    LoadQueue,
+    LoadPlaylists,
+    LoadPlaylist(i64),
+    PlaylistPlay { id: i64, index: usize },
+    PlaylistAddCurrent { id: i64, path: String },
+    PlaylistRemoveCurrent { id: i64, path: String },
+    CreatePlaylist { name: String },
+    SaveQueueAsPlaylist { name: String },
 }
 
 pub fn spawn(
@@ -125,13 +141,41 @@ fn send_library(events: &taut::Sender<Event>) -> bool {
     ok
 }
 
+fn send_queue(events: &taut::Sender<Event>) {
+    events.send(Event::Queue(
+        api::player_queue().map_err(|error| error.to_string()),
+    ));
+}
+
+fn send_playlists(events: &taut::Sender<Event>) {
+    events.send(Event::Playlists(
+        api::playlist_list().map_err(|error| error.to_string()),
+    ));
+}
+
+fn send_playlist(events: &taut::Sender<Event>, id: i64) {
+    events.send(Event::PlaylistLoaded {
+        id,
+        entries: api::playlist_get(id).map_err(|error| error.to_string()),
+    });
+}
+
 /// Runs one command on the IPC worker. Returns whether the player snapshot
-/// should be fetched immediately afterwards; slider previews avoid that extra
-/// round trip because they will be followed by a commit or the next poll.
+/// should be fetched immediately afterwards; slider previews and list reads
+/// avoid that extra round trip because they will be followed by a commit or
+/// the next timer poll.
 fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: &mut bool) -> bool {
     let poll_after = !matches!(
         command,
-        IpcCommand::VolumePreview(_) | IpcCommand::RefreshLibrary
+        IpcCommand::VolumePreview(_)
+            | IpcCommand::RefreshLibrary
+            | IpcCommand::LoadQueue
+            | IpcCommand::LoadPlaylists
+            | IpcCommand::LoadPlaylist(_)
+            | IpcCommand::PlaylistAddCurrent { .. }
+            | IpcCommand::PlaylistRemoveCurrent { .. }
+            | IpcCommand::CreatePlaylist { .. }
+            | IpcCommand::SaveQueueAsPlaylist { .. }
     );
 
     let result = match command {
@@ -140,6 +184,7 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: 
             Ok(())
         }
         IpcCommand::PlayQueue { paths, index } => api::player_play_queue(&paths, index),
+        IpcCommand::Jump(index) => api::player_jump(index),
         IpcCommand::Previous => api::player_previous(),
         IpcCommand::Next => api::player_next(),
         IpcCommand::PauseResume { pause } => {
@@ -154,6 +199,51 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: 
         IpcCommand::Seek(position_ms) => api::player_seek(position_ms),
         IpcCommand::VolumePreview(volume) => api::player_volume_preview(volume),
         IpcCommand::VolumeCommit(volume) => api::player_volume(volume),
+        IpcCommand::LoadQueue => {
+            send_queue(events);
+            Ok(())
+        }
+        IpcCommand::LoadPlaylists => {
+            send_playlists(events);
+            Ok(())
+        }
+        IpcCommand::LoadPlaylist(id) => {
+            send_playlist(events, id);
+            Ok(())
+        }
+        IpcCommand::PlaylistPlay { id, index } => api::playlist_play(id, index),
+        IpcCommand::PlaylistAddCurrent { id, path } => {
+            let result = api::playlist_add_item(id, &path);
+            if result.is_ok() {
+                send_playlists(events);
+                send_playlist(events, id);
+            }
+            result
+        }
+        IpcCommand::PlaylistRemoveCurrent { id, path } => {
+            let result = api::playlist_remove_item(id, &path);
+            if result.is_ok() {
+                send_playlists(events);
+                send_playlist(events, id);
+            }
+            result
+        }
+        IpcCommand::CreatePlaylist { name } => match api::playlist_create(&name) {
+            Ok(created) => {
+                events.send(Event::PlaylistCreated(created.id));
+                send_playlists(events);
+                send_playlist(events, created.id);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+        IpcCommand::SaveQueueAsPlaylist { name } => {
+            let result = api::playlist_save_queue(&name);
+            if result.is_ok() {
+                send_playlists(events);
+            }
+            result
+        }
     };
 
     if let Err(error) = result {
