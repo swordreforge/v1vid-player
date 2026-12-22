@@ -210,9 +210,19 @@ impl LibrarySnapshot {
     /// `format = "rkyv"`. The format features are pinned in Cargo.toml and the
     /// frame schema in `ipc::protocol`; changing either is a wire break.
     pub fn to_rkyv(&self) -> Result<Vec<u8>> {
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self)
+        let mut buffer = Vec::new();
+        self.to_rkyv_into(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    /// Serialize into a caller-supplied buffer, clearing it first and keeping
+    /// its capacity for the next snapshot. Avoids the `AlignedVec` temporary
+    /// that `rkyv::to_bytes` would otherwise allocate and copy.
+    pub fn to_rkyv_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
+        buffer.clear();
+        rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, &mut *buffer)
             .map_err(|error| Error::Other(format!("rkyv encode snapshot: {error}")))?;
-        Ok(bytes.into_vec())
+        Ok(())
     }
 
     /// Validate a received rkyv snapshot with `bytecheck` and rebuild the
@@ -514,9 +524,16 @@ impl PlaylistSnapshot {
     }
 
     pub fn to_rkyv(&self) -> Result<Vec<u8>> {
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self)
+        let mut buffer = Vec::new();
+        self.to_rkyv_into(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    pub fn to_rkyv_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
+        buffer.clear();
+        rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, &mut *buffer)
             .map_err(|error| Error::Other(format!("rkyv encode playlist: {error}")))?;
-        Ok(bytes.into_vec())
+        Ok(())
     }
 
     pub fn from_rkyv(bytes: &[u8]) -> Result<Self> {
@@ -552,9 +569,16 @@ impl LibrarySync {
     }
 
     pub fn to_rkyv(&self) -> Result<Vec<u8>> {
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self)
+        let mut buffer = Vec::new();
+        self.to_rkyv_into(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    pub fn to_rkyv_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
+        buffer.clear();
+        rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, &mut *buffer)
             .map_err(|error| Error::Other(format!("rkyv encode sync: {error}")))?;
-        Ok(bytes.into_vec())
+        Ok(())
     }
 
     pub fn from_rkyv(bytes: &[u8]) -> Result<Self> {
@@ -853,5 +877,48 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged.row(0).unwrap().path(), "/music/b.flac");
         assert_eq!(merged.row(0).unwrap().duration_ms(), 20_000);
+    }
+
+    #[test]
+    fn rkyv_encoding_reuses_the_callers_buffer_without_appending() {
+        let track = compact_artist("/music/a.flac", "A", "Artist", "Album", 12_000);
+        let snapshot = LibrarySnapshot::from_tracks(vec![track]);
+        let playlist = PlaylistSnapshot::from_items(vec![(
+            "/music/a.flac".into(),
+            Some(compact_artist(
+                "/music/a.flac",
+                "A",
+                "Artist",
+                "Album",
+                12_000,
+            )),
+        )]);
+        let sync = LibrarySync {
+            revision: 7,
+            full: false,
+            snapshot: Some(snapshot.clone()),
+            removed: vec!["/music/gone.flac".into()],
+        };
+
+        let mut buffer = Vec::with_capacity(4096);
+        buffer.extend_from_slice(b"stale bytes from a previous response");
+        let pointer = buffer.as_ptr();
+
+        snapshot.to_rkyv_into(&mut buffer).unwrap();
+        assert_eq!(buffer.as_ptr(), pointer);
+        assert_eq!(buffer, snapshot.to_rkyv().unwrap());
+        assert_eq!(LibrarySnapshot::from_rkyv(&buffer).unwrap().len(), 1);
+
+        playlist.to_rkyv_into(&mut buffer).unwrap();
+        assert_eq!(buffer.as_ptr(), pointer);
+        assert_eq!(buffer, playlist.to_rkyv().unwrap());
+        assert!(PlaylistSnapshot::from_rkyv(&buffer).is_ok());
+
+        sync.to_rkyv_into(&mut buffer).unwrap();
+        assert_eq!(buffer.as_ptr(), pointer);
+        assert_eq!(buffer, sync.to_rkyv().unwrap());
+        let restored = LibrarySync::from_rkyv(&buffer).unwrap();
+        assert_eq!(restored.revision, 7);
+        assert_eq!(restored.removed, ["/music/gone.flac"]);
     }
 }

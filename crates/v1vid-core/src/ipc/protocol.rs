@@ -64,7 +64,9 @@ pub enum Reply {
     Binary {
         format: u8,
         schema: u16,
-        payload: Arc<[u8]>,
+        /// `Arc<Vec<u8>>` keeps a freshly encoded `Vec` movable without
+        /// copying its bytes into a new `Arc<[u8]>` allocation.
+        payload: Arc<Vec<u8>>,
     },
 }
 
@@ -81,7 +83,7 @@ impl Reply {
     }
 
     /// Frame a binary payload for the current connection.
-    pub fn binary(format: u8, schema: u16, payload: impl Into<Arc<[u8]>>) -> Self {
+    pub fn binary(format: u8, schema: u16, payload: impl Into<Arc<Vec<u8>>>) -> Self {
         Self::Binary {
             format,
             schema,
@@ -187,20 +189,35 @@ pub(crate) fn decode_json_result(line: &[u8]) -> Result<String> {
     Ok(view.result.get().to_owned())
 }
 
-/// Encode a binary response frame with its length/version header.
-pub(crate) fn encode_binary_frame(format: u8, schema: u16, payload: &[u8]) -> Result<Vec<u8>> {
+/// Encode only the 11-byte binary frame header. Transports use this to write
+/// header + payload directly instead of copying a large payload into a second
+/// frame buffer.
+pub(crate) fn encode_binary_header(
+    format: u8,
+    schema: u16,
+    payload_len: usize,
+) -> Result<[u8; BINARY_HEADER_LEN]> {
     let total = BINARY_HEADER_LEN
-        .checked_add(payload.len())
+        .checked_add(payload_len)
         .ok_or(Error::MessageTooLarge)?;
     if total > MAX_MESSAGE {
         return Err(Error::MessageTooLarge);
     }
-    let length = u32::try_from(payload.len()).map_err(|_| Error::MessageTooLarge)?;
-    let mut frame = Vec::with_capacity(total);
-    frame.extend_from_slice(&BINARY_MAGIC);
-    frame.push(format);
-    frame.extend_from_slice(&schema.to_le_bytes());
-    frame.extend_from_slice(&length.to_le_bytes());
+    let length = u32::try_from(payload_len).map_err(|_| Error::MessageTooLarge)?;
+    let mut header = [0u8; BINARY_HEADER_LEN];
+    header[..4].copy_from_slice(&BINARY_MAGIC);
+    header[4] = format;
+    header[5..7].copy_from_slice(&schema.to_le_bytes());
+    header[7..11].copy_from_slice(&length.to_le_bytes());
+    Ok(header)
+}
+
+/// Encode a binary response frame with its length/version header.
+#[cfg(test)]
+pub(crate) fn encode_binary_frame(format: u8, schema: u16, payload: &[u8]) -> Result<Vec<u8>> {
+    let header = encode_binary_header(format, schema, payload.len())?;
+    let mut frame = Vec::with_capacity(BINARY_HEADER_LEN + payload.len());
+    frame.extend_from_slice(&header);
     frame.extend_from_slice(payload);
     Ok(frame)
 }

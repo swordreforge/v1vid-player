@@ -34,6 +34,7 @@ use v1vid_core::model::{PlaybackStatus, ReplayGainMode, Track};
 use v1vid_core::spectrum::{self, Spectrum, SpectrumStatus};
 
 use super::{App, BarSide, Message, View, WallArt, WindowMode};
+use crate::app::services::prepare_library;
 use crate::art::ArtResult;
 use crate::library::{WallEffect, WallFacet};
 use crate::palette::{self, CoverPalette};
@@ -1110,10 +1111,12 @@ impl CaptureProgram {
             frost_enabled: true,
             ..Default::default()
         };
-        let _ = app.apply_library(Ok(LibrarySync::full(
-            0,
-            LibrarySnapshot::from_tracks(self.fixture.tracks.clone()),
-        )));
+        let prepared = prepare_library(
+            LibrarySync::full(0, LibrarySnapshot::from_tracks(self.fixture.tracks.clone())),
+            &LibrarySnapshot::default(),
+            WallFacet::Album,
+        );
+        let _ = app.apply_library(Ok(prepared));
 
         app.wall_thumbs.clear();
         app.wall_requested.clear();

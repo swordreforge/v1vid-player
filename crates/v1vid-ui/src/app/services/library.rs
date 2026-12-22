@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api::{self, LibraryRow, LibrarySync};
+use v1vid_core::api::{self, LibraryRow, LibrarySnapshot, LibrarySync};
 use v1vid_core::scan::ScanStatus;
 use v1vid_core::variant::{SongKey, TrackInfo, compare_quality, quality_label};
 
@@ -16,7 +16,9 @@ use crate::app::{
     ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, View, WallArt, format_ms,
 };
 use crate::background;
-use crate::library::{AlbumGroup, AlbumSongGroup, WallEffect, WallFacet, wall_groups};
+use crate::library::{
+    AlbumGroup, AlbumSongGroup, WallEffect, WallFacet, sort_wall_groups, wall_groups,
+};
 use crate::wall;
 
 /// How often the UI asks the daemon about a running scan.
@@ -38,6 +40,80 @@ fn scan_finished(seen: Option<u64>, status: &ScanStatus) -> bool {
     !status.running && seen.is_some_and(|seen| status.generation > seen)
 }
 
+/// Per-row label caches and grouped album data derived off the UI thread.
+#[derive(Debug, Clone)]
+pub(crate) struct LibraryDerived {
+    pub(crate) quality_labels: HashMap<String, String>,
+    pub(crate) duration_labels: HashMap<String, String>,
+    pub(crate) wall_groups: Vec<AlbumGroup>,
+    pub(crate) facet: WallFacet,
+    pub(crate) summary: String,
+}
+
+/// Result prepared on a background worker: either an empty delta carrying only
+/// the new revision, or a replaced/merged snapshot plus its derived caches.
+#[derive(Debug, Clone)]
+pub struct LibraryPrepared {
+    pub(crate) revision: u64,
+    pub(crate) tracks: Option<Arc<LibrarySnapshot>>,
+    pub(crate) derived: Option<LibraryDerived>,
+}
+
+fn derive_library(tracks: &LibrarySnapshot, facet: WallFacet) -> LibraryDerived {
+    let mut quality_labels = HashMap::with_capacity(tracks.len());
+    let mut duration_labels = HashMap::with_capacity(tracks.len());
+    for track in tracks.rows() {
+        quality_labels.insert(track.path().to_owned(), quality_label(&track));
+        duration_labels.insert(track.path().to_owned(), format_ms(track.duration_ms()));
+    }
+    let wall_groups = wall_groups(tracks, facet);
+    let summary = format!("{} 首 · {} 专辑", tracks.len(), wall_groups.len());
+    LibraryDerived {
+        quality_labels,
+        duration_labels,
+        wall_groups,
+        facet,
+        summary,
+    }
+}
+
+/// Applies a sync answer to the previous snapshot and derives UI caches. Runs
+/// on the background worker so the UI thread only swaps the finished values.
+pub(crate) fn prepare_library(
+    sync: LibrarySync,
+    current: &LibrarySnapshot,
+    facet: WallFacet,
+) -> LibraryPrepared {
+    let LibrarySync {
+        revision,
+        full,
+        snapshot,
+        removed,
+    } = sync;
+    let changed = full || snapshot.is_some() || !removed.is_empty();
+    if !changed {
+        return LibraryPrepared {
+            revision,
+            tracks: None,
+            derived: None,
+        };
+    }
+
+    let tracks = if full {
+        Arc::new(snapshot.unwrap_or_default())
+    } else {
+        let mut merged = current.clone();
+        merged.merge_delta(snapshot.unwrap_or_default(), &removed);
+        Arc::new(merged)
+    };
+    let derived = derive_library(&tracks, facet);
+    LibraryPrepared {
+        revision,
+        tracks: Some(tracks),
+        derived: Some(derived),
+    }
+}
+
 impl App {
     /// Reloads the track list on a worker; the result arrives as
     /// `Message::LibraryLoaded`. Overlapping requests are coalesced into one
@@ -49,50 +125,60 @@ impl App {
         }
         self.library_refresh_in_flight = true;
         let since_revision = self.library_revision;
+        let facet = self.wall_facet;
+        let current = Arc::clone(&self.tracks);
         background::task(
-            move || api::library_sync(since_revision).map_err(|error| error.to_string()),
+            move || {
+                api::library_sync(since_revision)
+                    .map(|sync| prepare_library(sync, &current, facet))
+                    .map_err(|error| error.to_string())
+            },
             Message::LibraryLoaded,
         )
     }
 
-    pub(crate) fn apply_library(&mut self, result: Result<LibrarySync, String>) -> Task<Message> {
+    pub(crate) fn apply_library(
+        &mut self,
+        result: Result<LibraryPrepared, String>,
+    ) -> Task<Message> {
         self.library_refresh_in_flight = false;
 
         match result {
-            Ok(sync) => {
+            Ok(prepared) => {
                 let selected_path = self
                     .selected
                     .and_then(|index| self.tracks.row(index).map(|row| row.path().to_owned()));
-                let mut changed = sync.full;
-                if sync.full {
-                    self.tracks = Arc::new(sync.snapshot.unwrap_or_default());
-                } else if sync.snapshot.is_some() || !sync.removed.is_empty() {
-                    let update = sync.snapshot.unwrap_or_default();
-                    Arc::make_mut(&mut self.tracks).merge_delta(update, &sync.removed);
-                    changed = true;
+                self.library_revision = prepared.revision;
+                if let Some(tracks) = prepared.tracks {
+                    self.tracks = tracks;
                 }
-                self.library_revision = sync.revision;
-                if changed {
-                    let tracks = Arc::clone(&self.tracks);
-                    let mut labels = HashMap::with_capacity(tracks.len());
-                    let mut durations = HashMap::with_capacity(tracks.len());
-                    for track in tracks.rows() {
-                        labels.insert(track.path().to_owned(), quality_label(&track));
-                        durations.insert(track.path().to_owned(), format_ms(track.duration_ms()));
+                if let Some(derived) = prepared.derived {
+                    let LibraryDerived {
+                        quality_labels,
+                        duration_labels,
+                        wall_groups: groups,
+                        facet,
+                        summary,
+                    } = derived;
+                    self.quality_labels = quality_labels;
+                    self.duration_labels = duration_labels;
+                    self.wall_groups = if facet == self.wall_facet {
+                        groups
+                    } else {
+                        // The user changed the grouping while the refresh ran;
+                        // re-sort the already-grouped albums for the new facet.
+                        sort_wall_groups(groups, self.wall_facet)
+                    };
+                    self.library_summary = summary;
+                    if !self.variant_choices.is_empty() {
+                        let existing: HashSet<&str> =
+                            self.tracks.rows().map(|track| track.path()).collect();
+                        self.variant_choices
+                            .retain(|_, path| existing.contains(path.as_str()));
                     }
-                    // Borrow the paths while retaining manual choices; cloning
-                    // every library path into a second set is wasted work.
-                    let existing: HashSet<&str> = tracks.rows().map(|track| track.path()).collect();
-                    self.variant_choices
-                        .retain(|_, path| existing.contains(path.as_str()));
-                    self.quality_labels = labels;
-                    self.duration_labels = durations;
-                    self.wall_groups = wall_groups(&tracks, self.wall_facet);
-                    self.library_summary =
-                        format!("{} 首 · {} 专辑", tracks.len(), self.wall_groups.len());
                     self.selected = selected_path
-                        .and_then(|path| tracks.rows().position(|row| row.path() == path))
-                        .or_else(|| (!tracks.is_empty()).then_some(0));
+                        .and_then(|path| self.tracks.rows().position(|row| row.path() == path))
+                        .or_else(|| (!self.tracks.is_empty()).then_some(0));
                     if self
                         .wall_album
                         .as_deref()
@@ -102,7 +188,7 @@ impl App {
                         self.album_scroll_to = None;
                     }
                     self.refresh_wall_view();
-                    self.set_status(format!("{} tracks", tracks.len()));
+                    self.set_status(format!("{} tracks", self.tracks.len()));
                 }
             }
             Err(error) => self.note_error("曲库加载失败", error),
@@ -126,7 +212,7 @@ impl App {
 
         self.wall_facet = facet;
         crate::app::prefs::save_wall_facet(facet);
-        self.wall_groups = wall_groups(&self.tracks, facet);
+        self.wall_groups = sort_wall_groups(std::mem::take(&mut self.wall_groups), facet);
         self.refresh_wall_view();
         self.wall_album = None;
         self.album_scroll_to = None;
@@ -866,7 +952,6 @@ fn track_matches(track: LibraryRow<'_>, query_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use v1vid_core::api::LibrarySnapshot;
     use v1vid_core::model::Track;
 
     fn status(running: bool, generation: u64) -> ScanStatus {
@@ -896,7 +981,11 @@ mod tests {
             wall_size: [1100.0, 720.0],
             ..App::default()
         };
-        let _ = app.apply_library(Ok(LibrarySync::full(1, tracks)));
+        let _ = app.apply_library(Ok(prepare_library(
+            LibrarySync::full(1, tracks),
+            &app.tracks,
+            app.wall_facet,
+        )));
 
         let warm = app.wall_warm_keys();
         assert!(!warm.is_empty());
@@ -996,11 +1085,18 @@ mod tests {
 
     fn app_with_library(tracks: Vec<Track>) -> App {
         let mut app = App::default();
-        let _ = app.apply_library(Ok(LibrarySync::full(
-            1,
-            LibrarySnapshot::from_tracks(tracks),
-        )));
+        let prepared = prepare_library(
+            LibrarySync::full(1, LibrarySnapshot::from_tracks(tracks)),
+            &app.tracks,
+            app.wall_facet,
+        );
+        let _ = app.apply_library(Ok(prepared));
         app
+    }
+
+    fn apply_sync(app: &mut App, sync: LibrarySync) {
+        let prepared = prepare_library(sync, &app.tracks, app.wall_facet);
+        let _ = app.apply_library(Ok(prepared));
     }
 
     #[test]
@@ -1055,12 +1151,15 @@ mod tests {
             duration_ms: 10_000,
             ..Track::default()
         };
-        let _ = app.apply_library(Ok(LibrarySync {
-            revision: 2,
-            full: false,
-            snapshot: Some(LibrarySnapshot::from_tracks(vec![updated_b, c])),
-            removed: vec!["/music/a.flac".into()],
-        }));
+        apply_sync(
+            &mut app,
+            LibrarySync {
+                revision: 2,
+                full: false,
+                snapshot: Some(LibrarySnapshot::from_tracks(vec![updated_b, c])),
+                removed: vec!["/music/a.flac".into()],
+            },
+        );
 
         assert_eq!(app.library_revision, 2);
         let paths: Vec<&str> = app.tracks.rows().map(|row| row.path()).collect();
@@ -1076,20 +1175,206 @@ mod tests {
     }
 
     #[test]
+    fn prepare_library_derives_caches_and_keeps_the_snapshot_unchanged() {
+        let track = |path: &str, album: &str, duration_ms| Track {
+            path: path.into(),
+            title: path.into(),
+            artist: "Artist".into(),
+            album: album.into(),
+            duration_ms,
+            codec: Some("Flac".into()),
+            ..Track::default()
+        };
+        let current = LibrarySnapshot::from_tracks(vec![track("/music/old.flac", "Old", 1)]);
+        let prepared = prepare_library(
+            LibrarySync::full(
+                4,
+                LibrarySnapshot::from_tracks(vec![
+                    track("/music/a.flac", "Album A", 61_000),
+                    track("/music/b.flac", "Album B", 125_000),
+                ]),
+            ),
+            &current,
+            WallFacet::Artist,
+        );
+
+        assert_eq!(prepared.revision, 4);
+        assert_eq!(prepared.tracks.as_ref().unwrap().len(), 2);
+        let derived = prepared.derived.unwrap();
+        assert_eq!(derived.facet, WallFacet::Artist);
+        assert_eq!(derived.summary, "2 首 · 2 专辑");
+        assert_eq!(derived.quality_labels.len(), 2);
+        assert_eq!(
+            derived
+                .duration_labels
+                .get("/music/a.flac")
+                .map(String::as_str),
+            Some("01:01")
+        );
+        assert_eq!(derived.wall_groups.len(), 2);
+        // The worker cloned/merged for the result; the UI's old snapshot (and
+        // the input snapshot) stays untouched until apply_library swaps it.
+        assert_eq!(current.len(), 1);
+        assert_eq!(current.row(0).unwrap().path(), "/music/old.flac");
+    }
+
+    #[test]
+    fn preparing_a_delta_merges_a_clone_and_empty_delta_skips_derivation() {
+        let app = app_with_library(vec![
+            variant("/music/a.flac", "Flac", 950),
+            variant("/music/b.flac", "Flac", 950),
+        ]);
+        let old = Arc::clone(&app.tracks);
+
+        let update = Track {
+            path: "/music/c.flac".into(),
+            title: "C".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            codec: Some("Flac".into()),
+            ..Track::default()
+        };
+        let prepared = prepare_library(
+            LibrarySync {
+                revision: 2,
+                full: false,
+                snapshot: Some(LibrarySnapshot::from_tracks(vec![update])),
+                removed: vec!["/music/a.flac".into()],
+            },
+            &app.tracks,
+            app.wall_facet,
+        );
+        let paths: Vec<&str> = prepared
+            .tracks
+            .as_ref()
+            .unwrap()
+            .rows()
+            .map(|row| row.path())
+            .collect();
+        assert_eq!(paths, ["/music/b.flac", "/music/c.flac"]);
+        assert!(Arc::ptr_eq(&old, &app.tracks));
+        assert_eq!(app.tracks.len(), 2);
+
+        let empty = prepare_library(
+            LibrarySync {
+                revision: 3,
+                full: false,
+                snapshot: None,
+                removed: Vec::new(),
+            },
+            &app.tracks,
+            app.wall_facet,
+        );
+        assert_eq!(empty.revision, 3);
+        assert!(empty.tracks.is_none());
+        assert!(empty.derived.is_none());
+    }
+
+    #[test]
+    fn applying_a_result_after_a_facet_change_sorts_the_groups_for_the_new_facet() {
+        let track = |path: &str, album: &str, artist: &str| Track {
+            path: path.into(),
+            title: path.into(),
+            artist: artist.into(),
+            album: album.into(),
+            ..Track::default()
+        };
+        let prepared = prepare_library(
+            LibrarySync::full(
+                2,
+                LibrarySnapshot::from_tracks(vec![
+                    track("/music/a1.flac", "A1", "Alice"),
+                    track("/music/a2.flac", "A1", "Alice"),
+                    track("/music/a3.flac", "A2", "Alice"),
+                    track("/music/a4.flac", "A2", "Alice"),
+                    track("/music/b1.flac", "B1", "Bob"),
+                    track("/music/b2.flac", "B1", "Bob"),
+                    track("/music/b3.flac", "B1", "Bob"),
+                ]),
+            ),
+            &LibrarySnapshot::default(),
+            WallFacet::Album,
+        );
+        assert_eq!(
+            prepared
+                .derived
+                .as_ref()
+                .unwrap()
+                .wall_groups
+                .iter()
+                .map(|group| group.key.as_str())
+                .collect::<Vec<_>>(),
+            ["B1", "A1", "A2"]
+        );
+
+        let mut app = App {
+            wall_facet: WallFacet::Artist,
+            ..App::default()
+        };
+        let _ = app.apply_library(Ok(prepared));
+        assert_eq!(
+            app.wall_groups
+                .iter()
+                .map(|group| group.key.as_str())
+                .collect::<Vec<_>>(),
+            ["A1", "A2", "B1"]
+        );
+    }
+
+    #[test]
+    fn switching_facet_reorders_existing_groups_without_regrouping() {
+        let mut app = app_with_library(vec![
+            Track {
+                path: "/music/a1.flac".into(),
+                title: "a1".into(),
+                artist: "Alice".into(),
+                album: "A1".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/a2.flac".into(),
+                title: "a2".into(),
+                artist: "Alice".into(),
+                album: "A1".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b1.flac".into(),
+                title: "b1".into(),
+                artist: "Bob".into(),
+                album: "B1".into(),
+                ..Track::default()
+            },
+        ]);
+        let _ = app.set_wall_facet(WallFacet::Artist);
+        assert_eq!(app.wall_facet, WallFacet::Artist);
+        assert_eq!(
+            app.wall_groups
+                .iter()
+                .map(|group| group.key.as_str())
+                .collect::<Vec<_>>(),
+            ["A1", "B1"]
+        );
+    }
+
+    #[test]
     fn empty_delta_keeps_the_snapshot_and_updates_revision() {
         let mut app = app_with_library(vec![variant("/music/song.flac", "Flac", 950)]);
         let before = Arc::clone(&app.tracks);
-        let _ = app.apply_library(Ok(LibrarySync {
-            revision: 5,
-            full: false,
-            snapshot: None,
-            removed: Vec::new(),
-        }));
+        apply_sync(
+            &mut app,
+            LibrarySync {
+                revision: 5,
+                full: false,
+                snapshot: None,
+                removed: Vec::new(),
+            },
+        );
 
         assert_eq!(app.library_revision, 5);
         assert!(Arc::ptr_eq(&before, &app.tracks));
 
-        let _ = app.apply_library(Ok(LibrarySync::full(0, LibrarySnapshot::default())));
+        apply_sync(&mut app, LibrarySync::full(0, LibrarySnapshot::default()));
         assert_eq!(app.library_revision, 0);
         assert!(app.tracks.is_empty());
     }
@@ -1101,21 +1386,27 @@ mod tests {
             variant("/music/b.flac", "Flac", 950),
         ]);
         app.selected = Some(1);
-        let _ = app.apply_library(Ok(LibrarySync {
-            revision: 2,
-            full: false,
-            snapshot: None,
-            removed: vec!["/music/b.flac".into()],
-        }));
+        apply_sync(
+            &mut app,
+            LibrarySync {
+                revision: 2,
+                full: false,
+                snapshot: None,
+                removed: vec!["/music/b.flac".into()],
+            },
+        );
         assert_eq!(app.tracks.len(), 1);
         assert_eq!(app.selected, Some(0));
 
-        let _ = app.apply_library(Ok(LibrarySync {
-            revision: 3,
-            full: false,
-            snapshot: None,
-            removed: vec!["/music/a.flac".into()],
-        }));
+        apply_sync(
+            &mut app,
+            LibrarySync {
+                revision: 3,
+                full: false,
+                snapshot: None,
+                removed: vec!["/music/a.flac".into()],
+            },
+        );
         assert!(app.tracks.is_empty());
         assert_eq!(app.selected, None);
         assert_eq!(app.library_summary, "0 首 · 0 专辑");
@@ -1132,7 +1423,11 @@ mod tests {
         assert!(app.library_refresh_pending);
 
         app.library_refresh_pending = false;
-        let _ = app.apply_library(Ok(LibrarySync::default()));
+        let _ = app.apply_library(Ok(prepare_library(
+            LibrarySync::default(),
+            &app.tracks,
+            app.wall_facet,
+        )));
         assert!(!app.library_refresh_in_flight);
     }
 

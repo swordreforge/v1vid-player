@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
-use v1vid_core::api::{LibrarySnapshot, LibrarySync, PlaylistSnapshot};
+use v1vid_core::api::{LibrarySnapshot, PlaylistSnapshot};
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::PlayerState;
@@ -20,6 +20,7 @@ use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
 use crate::app::ipc_queue::{ControlOutcome, EqOutcome, SpatialOutcome};
+use crate::app::services::LibraryPrepared;
 use crate::app::spatial::{MatrixPreset, SpatialChannel};
 use crate::app::{
     BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, PlaylistSummary,
@@ -465,7 +466,7 @@ pub enum Message {
         result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
     },
     FontsReady(Vec<FontEntry>),
-    LibraryLoaded(Result<LibrarySync, String>),
+    LibraryLoaded(Result<LibraryPrepared, String>),
     /// Background `player.state` snapshot.
     PlayerPolled(Result<PlayerState, String>),
     /// Background `lyrics.get` answer for the track path in flight.

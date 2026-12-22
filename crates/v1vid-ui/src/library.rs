@@ -79,6 +79,7 @@ impl WallEffect {
 
 /// One logical song inside an album: quality variants of the same metadata
 /// point at the same normalized key, while `indices` stays in disc/track order.
+#[derive(Debug, Clone)]
 pub(crate) struct AlbumSongGroup {
     pub(crate) key: SongKey,
     pub(crate) indices: Vec<usize>,
@@ -86,6 +87,7 @@ pub(crate) struct AlbumSongGroup {
     pub(crate) number_label: String,
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct AlbumGroup {
     pub(crate) key: String,
     pub(crate) album: String,
@@ -236,8 +238,12 @@ pub(crate) fn track_artist<'a>(track: LibraryRow<'a>) -> &'a str {
 /// total track count, so the wall still starts with the biggest material
 /// without splitting an artist across the mosaic.
 pub(crate) fn wall_groups(tracks: &LibrarySnapshot, facet: WallFacet) -> Vec<AlbumGroup> {
-    let mut groups = album_groups(tracks);
+    sort_wall_groups(album_groups(tracks), facet)
+}
 
+/// Orders already-built album groups for the active facet. Switching the
+/// facet uses this instead of regrouping every song from the library.
+pub(crate) fn sort_wall_groups(mut groups: Vec<AlbumGroup>, facet: WallFacet) -> Vec<AlbumGroup> {
     match facet {
         WallFacet::Album => groups.sort_by(|left, right| {
             right

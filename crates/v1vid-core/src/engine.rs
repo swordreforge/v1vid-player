@@ -38,18 +38,18 @@ pub struct Engine {
 pub(crate) struct LibrarySnapshotCache {
     revision: u64,
     json: Arc<RawValue>,
-    rkyv: Arc<[u8]>,
+    rkyv: Arc<Vec<u8>>,
     sync_json: Arc<RawValue>,
-    sync_rkyv: Arc<[u8]>,
+    sync_rkyv: Arc<Vec<u8>>,
 }
 
 impl LibrarySnapshotCache {
     pub(crate) fn build(revision: u64, snapshot: &LibrarySnapshot) -> Result<Self> {
         let json: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(snapshot)?);
-        let rkyv: Arc<[u8]> = Arc::from(snapshot.to_rkyv()?.into_boxed_slice());
+        let rkyv = Arc::new(snapshot.to_rkyv()?);
         let sync = LibrarySync::full(revision, snapshot.clone());
         let sync_json: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(&sync)?);
-        let sync_rkyv: Arc<[u8]> = Arc::from(sync.to_rkyv()?.into_boxed_slice());
+        let sync_rkyv = Arc::new(sync.to_rkyv()?);
         Ok(Self {
             revision,
             json,

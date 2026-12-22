@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::ipc::pool::{WorkerPool, worker_count};
 use crate::ipc::protocol::{
     BINARY_HEADER_LEN, BINARY_MAGIC, MAX_MESSAGE, RawResponse, Reply, Request, Response,
-    decode_binary_header, decode_json_result, decode_response, encode_binary_frame,
+    decode_binary_header, decode_json_result, decode_response, encode_binary_header,
 };
 use crate::paths;
 
@@ -196,19 +196,22 @@ fn read_line_limited(reader: &mut impl BufRead) -> Result<String> {
 }
 
 fn write_response(mut stream: UnixStream, response: &Response) -> Result<()> {
-    let payload = match &response.result {
+    match &response.result {
         Reply::Binary {
             format,
             schema,
             payload,
-        } => encode_binary_frame(*format, *schema, payload.as_ref())?,
+        } => {
+            let header = encode_binary_header(*format, *schema, payload.len())?;
+            stream.write_all(&header)?;
+            stream.write_all(payload)?;
+        }
         _ => {
             let mut payload = serde_json::to_vec(response)?;
             payload.push(b'\n');
-            payload
+            stream.write_all(&payload)?;
         }
-    };
-    stream.write_all(&payload)?;
+    }
     stream.flush()?;
     Ok(())
 }
@@ -234,6 +237,8 @@ mod tests {
     #[test]
     fn raw_response_reads_json_and_binary_frames() {
         use std::io::Write;
+
+        use crate::ipc::protocol::encode_binary_frame;
 
         let (mut writer, reader) = UnixStream::pair().unwrap();
         let mut reader = BufReader::new(reader);

@@ -33,7 +33,7 @@ use crate::error::{Error, Result};
 use crate::ipc::pool::{WorkerPool, worker_count};
 use crate::ipc::protocol::{
     BINARY_HEADER_LEN, BINARY_MAGIC, MAX_MESSAGE, RawResponse, Reply, Request, Response,
-    decode_binary_header, decode_json_result, decode_response, encode_binary_frame,
+    decode_binary_header, decode_json_result, decode_response, encode_binary_header,
 };
 use crate::platform::windows::identity;
 
@@ -246,19 +246,22 @@ fn handle_connection(handle: HANDLE, handler: &Handler) -> Result<()> {
 }
 
 fn write_response(handle: HANDLE, response: &Response) -> Result<()> {
-    let payload = match &response.result {
+    match &response.result {
         Reply::Binary {
             format,
             schema,
             payload,
-        } => encode_binary_frame(*format, *schema, payload.as_ref())?,
+        } => {
+            let header = encode_binary_header(*format, *schema, payload.len())?;
+            write_all(handle, &header)?;
+            write_all(handle, payload)?;
+        }
         _ => {
             let mut payload = serde_json::to_vec(response)?;
             payload.push(b'\n');
-            payload
+            write_all(handle, &payload)?;
         }
-    };
-    write_all(handle, &payload)?;
+    }
     // Wait until the client has read the response before the instance is
     // disconnected, otherwise a short reply can be lost with the pipe.
     unsafe { FlushFileBuffers(handle) }.map_err(|error| Error::Ipc(format!("flush: {error}")))

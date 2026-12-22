@@ -241,3 +241,27 @@ rkyv 是三者里最符合当前 Rust-only、无外部 schema 编译器路线的
   重新添加清理、full/empty/delta/未来版本查询、`LibrarySync` JSON/rkyv 往返与
   损坏字节、`merge_delta` 字符串重映射/增删改/update 优先、handler 协商与缓存、
   客户端旧格式回退、UI/lite 增量合并与选中/变体保留。
+
+
+## 后续优化：rkyv 缓冲复用、fuzz 与 UI 后台派生（2026-12-22）
+
+- **编码缓冲复用**：`LibrarySnapshot` / `PlaylistSnapshot` / `LibrarySync`
+  新增 `to_rkyv_into(&mut Vec<u8>)`，先 `clear` 再调用
+  `rkyv::api::high::to_bytes_in`，保留调用方容量并去掉 `rkyv::to_bytes`
+  的 `AlignedVec` 临时分配与 `into_vec()` 二次复制；`to_rkyv()` 复用同一路径。
+- **响应/传输少复制**：`Reply::Binary` payload 改为 `Arc<Vec<u8>>`，新编码
+  的 `Vec` 直接移入 `Arc` 而不是复制成 `Arc<[u8]>`；Unix socket / Windows
+  named pipe 的 `write_response` 直接写 11 字节栈头 + payload 切片，不再构造
+  整帧 `Vec` 复制大响应。线格式仍是 `V1RK` 头 + rkyv payload，完全兼容。
+- **fuzz**：新增 `rkyv_ipc` libFuzzer target，对任意输入尝试三类 DTO 的
+  `from_rkyv`，成功时经复用缓冲重编码往返、遍历行字符串表并对 `LibrarySync`
+  做 `merge_delta` 的越界下标/重复路径/墓碑合并，结果再次编码校验；
+  `fuzz/corpus/rkyv_ipc/` 提供有效 snapshot/sync/playlist seeds。
+- **UI 后台派生数据**：`services/library.rs` 新增 `LibraryPrepared` /
+  `LibraryDerived`。曲库刷新在 worker pool 内完成 `api::library_sync`、
+  delta 合并（在后台克隆当前快照，不修改 UI 正在用的 Arc）、
+  `quality_labels`、`duration_labels`、`wall_groups` 和 summary 构建；
+  `Message::LibraryLoaded` 返回准备好的数据，UI 线程只交换结果、按 path
+  恢复选中、清理已删除的 variant/album 状态并刷新可见布局。若刷新期间切换
+  了 `WallFacet`，apply 只对已分好的组调用 `sort_wall_groups` 重排；
+  切换 facet 本身也复用现有组而非重新分组。

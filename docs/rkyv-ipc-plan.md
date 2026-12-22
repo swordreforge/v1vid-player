@@ -235,3 +235,13 @@ UI/lite 已改为持有 `Arc<LibrarySnapshot>` 并通过借用 `LibraryRow` 读�
 旧客户端不带该参数仍收到格式不变的 `LibrarySnapshot`（format id 1 / JSON）。
 客户端 `api::library_sync` 同时接受 format 4、旧 format 1 与旧 JSON 快照，
 后两者按 `full = true, revision = 0` 回退。
+
+
+## 缓冲复用与 fuzz 跟进（2026-12-22）
+
+- DTO 新增 `to_rkyv_into(&mut Vec<u8>)`，避免 `AlignedVec` 中间分配与
+  `into_vec()` 复制；`to_rkyv()` 走同一实现。
+- `Reply::Binary` 的 payload 改为 `Arc<Vec<u8>>`，Unix/Windows 写响应直接写
+  帧头 + payload，不再复制整帧。
+- 新增 `fuzz/fuzz_targets/rkyv_ipc.rs`（`rkyv_ipc` target）及有效 seed corpus，
+  覆盖 `from_rkyv`、复用缓冲重编码与 `merge_delta` 的恶意输入。
