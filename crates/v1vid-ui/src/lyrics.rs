@@ -12,6 +12,7 @@ use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LyricsLayer, PlayerState};
 
 use crate::app::{PrefsStamp, load_font_family, load_text_scale, ui_stamp};
+use crate::background;
 use crate::typography::{self, TextScale};
 
 pub fn run() -> iced_exwlshell::Result {
@@ -94,28 +95,50 @@ struct Lyrics {
     /// Last time a track without lyrics was retried, so 5 Hz ticks do not hit
     /// the daemon on every frame while waiting for an online result.
     lyrics_retry_at: Option<Instant>,
+    /// A background `player.state` poll is in flight. A stalled daemon then
+    /// cannot freeze this overlay's frame loop.
+    poll_in_flight: bool,
+    /// A tick fired while a poll was running; run the next one as soon as the
+    /// current result arrives instead of waiting for another tick.
+    poll_pending: bool,
+    /// Track path whose lyrics lookup is running on a worker.
+    lyrics_pending_for: Option<String>,
 }
 
 #[to_exwlshell_message]
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    PlayerPolled(Result<PlayerState, String>),
+    LyricsLoaded(String, Option<LyricDoc>),
 }
 
 fn update(state: &mut Lyrics, message: Message) -> Task<Message> {
-    if let Message::Tick = message {
-        state.poll()
+    match message {
+        Message::Tick => state.poll(),
+        Message::PlayerPolled(result) => state.apply_player_poll(result),
+        Message::LyricsLoaded(path, doc) => {
+            state.apply_lyrics_loaded(path, doc);
+            Task::none()
+        }
+        _ => Task::none(),
     }
-
-    Task::none()
 }
 
 impl Lyrics {
-    fn poll(&mut self) {
-        // The settings page writes the choice to ui.json; this process is a
-        // separate window, so it picks the change up here. Check the file
-        // fingerprint at most once a second and only parse on an actual change.
-        let now = Instant::now();
+    fn poll(&mut self) -> Task<Message> {
+        self.check_preferences(Instant::now());
+        if self.poll_in_flight {
+            self.poll_pending = true;
+            return Task::none();
+        }
+        self.start_poll()
+    }
+
+    /// The settings page writes the choice to ui.json; this process is a
+    /// separate window, so it picks the change up here. Check the file
+    /// fingerprint at most once a second and only parse on an actual change.
+    fn check_preferences(&mut self, now: Instant) {
         if self
             .font_checked_at
             .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
@@ -135,12 +158,29 @@ impl Lyrics {
                 }
             }
         }
+    }
 
-        let Ok(player) = api::player_state() else {
-            return;
+    fn start_poll(&mut self) -> Task<Message> {
+        self.poll_in_flight = true;
+        background::task(
+            || api::player_state().map_err(|error| error.to_string()),
+            Message::PlayerPolled,
+        )
+    }
+
+    fn apply_player_poll(&mut self, result: Result<PlayerState, String>) -> Task<Message> {
+        self.poll_in_flight = false;
+        let mut tasks = Vec::new();
+        if std::mem::take(&mut self.poll_pending) {
+            tasks.push(self.start_poll());
+        }
+
+        let Ok(player) = result else {
+            return Task::batch(tasks);
         };
         self.player = player;
 
+        let now = Instant::now();
         let track_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let track_changed = track_path != self.lyrics_for.as_deref();
         // Same as the main window: a track without lyrics is retried while its
@@ -151,20 +191,57 @@ impl Lyrics {
             .lyrics_retry_at
             .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1));
 
-        if track_changed || (lyrics_missing && retry_due) {
-            self.lyrics = match track_path {
-                Some(path) => api::lyrics_get(path).ok().flatten(),
-                None => None,
-            };
-            self.lyrics_retry_at = if self.lyrics.is_none() {
-                Some(now)
-            } else {
-                None
-            };
-            if track_changed {
-                self.lyrics_for = self.player.track.as_ref().map(|track| track.path.clone());
+        let request_path = if track_changed || (lyrics_missing && retry_due) {
+            track_path.map(str::to_owned)
+        } else {
+            None
+        };
+
+        if track_changed {
+            self.lyrics = None;
+            self.lyrics_retry_at = None;
+            self.lyrics_for = request_path.clone();
+            if request_path.is_none() {
+                self.lyrics_pending_for = None;
             }
         }
+
+        if let Some(path) = request_path {
+            self.request_lyrics(path, &mut tasks);
+        }
+
+        Task::batch(tasks)
+    }
+
+    fn request_lyrics(&mut self, path: String, tasks: &mut Vec<Task<Message>>) {
+        if self.lyrics_pending_for.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        self.lyrics_pending_for = Some(path.clone());
+        tasks.push(background::task(
+            move || {
+                let doc = api::lyrics_get(&path).ok().flatten();
+                (path, doc)
+            },
+            |(path, doc)| Message::LyricsLoaded(path, doc),
+        ));
+    }
+
+    /// Applies a background lyrics lookup, ignoring one that belongs to a
+    /// track the player has already left.
+    fn apply_lyrics_loaded(&mut self, path: String, doc: Option<LyricDoc>) {
+        if self.lyrics_for.as_deref() != Some(path.as_str()) {
+            return;
+        }
+        if self.lyrics_pending_for.as_deref() == Some(path.as_str()) {
+            self.lyrics_pending_for = None;
+        }
+        self.lyrics = doc;
+        self.lyrics_retry_at = if self.lyrics.is_none() {
+            Some(Instant::now())
+        } else {
+            None
+        };
     }
 }
 
@@ -262,5 +339,68 @@ fn style(_state: &Lyrics, _theme: &Theme) -> iced::theme::Style {
     iced::theme::Style {
         background_color: Color::TRANSPARENT,
         text_color: Color::WHITE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overlay() -> Lyrics {
+        Lyrics {
+            font_checked_at: Some(Instant::now()),
+            ..Lyrics::default()
+        }
+    }
+
+    #[test]
+    fn ticks_coalesce_while_a_poll_is_in_flight() {
+        let mut state = overlay();
+        state.poll_in_flight = true;
+
+        let _ = state.poll();
+
+        assert!(state.poll_in_flight);
+        assert!(state.poll_pending);
+    }
+
+    #[test]
+    fn a_cleared_track_clears_old_lyrics_without_ipc() {
+        let mut state = overlay();
+        state.lyrics_for = Some("/music/old.flac".into());
+        state.lyrics = Some(LyricDoc::default());
+
+        let _ = state.apply_player_poll(Ok(PlayerState::default()));
+
+        assert!(state.lyrics.is_none());
+        assert_eq!(state.lyrics_for, None);
+        assert_eq!(state.lyrics_pending_for, None);
+        assert!(!state.poll_in_flight);
+    }
+
+    #[test]
+    fn stale_lyrics_are_ignored() {
+        let mut state = overlay();
+        state.lyrics_for = Some("/music/new.flac".into());
+        state.lyrics_pending_for = Some("/music/new.flac".into());
+        state.lyrics = Some(LyricDoc::default());
+
+        state.apply_lyrics_loaded("/music/old.flac".into(), None);
+
+        assert!(state.lyrics.is_some());
+        assert_eq!(state.lyrics_pending_for.as_deref(), Some("/music/new.flac"));
+    }
+
+    #[test]
+    fn current_lyrics_replace_the_previous_document() {
+        let mut state = overlay();
+        state.lyrics_for = Some("/music/new.flac".into());
+        state.lyrics_pending_for = Some("/music/new.flac".into());
+
+        state.apply_lyrics_loaded("/music/new.flac".into(), Some(LyricDoc::default()));
+
+        assert!(state.lyrics.is_some());
+        assert_eq!(state.lyrics_pending_for, None);
+        assert_eq!(state.lyrics_retry_at, None);
     }
 }

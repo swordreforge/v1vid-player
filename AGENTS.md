@@ -65,7 +65,9 @@ The workspace has three crates:
   reachable from the CLI. The UI polls `player.state`, `library.scan_status`,
   `player.queue`, `playlist.list`, `lyrics.get` and the settings reads through
   `background::task` (with in-flight/pending guards) and applies the result
-  messages in `update`; keep new periodic reads off the UI thread the same way.
+  messages in `update`; the `lyrics.rs` overlay does the same for its 5 Hz
+  `player.state`/`lyrics.get` poll. Keep new periodic reads off the UI thread
+  the same way.
   Interactive writes go through the serialized queues in `app/ipc_queue.rs`
   (`pending_tasks` drains their worker tasks at the end of `update`): playback,
   volume, playlist and settings writes share the control queue, EQ has its own
