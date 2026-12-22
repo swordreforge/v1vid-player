@@ -8,9 +8,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use taut::{Align, Button, Color, Font, Length, Picture, Role, Ui};
 use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
+use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState, Track};
 use v1vid_core::variant::quality_label;
 
@@ -18,9 +20,11 @@ use crate::cover::CoverCommand;
 use crate::worker::{self, Event, IpcCommand};
 
 const TRACK_ROW_HEIGHT: f32 = 34.0;
+const LYRIC_ROW_HEIGHT: f32 = 58.0;
 const TAB_LIBRARY: usize = 0;
 const TAB_QUEUE: usize = 1;
 const TAB_PLAYLISTS: usize = 2;
+const TAB_LYRICS: usize = 3;
 
 struct RowMeta {
     quality: String,
@@ -57,6 +61,11 @@ pub struct LiteApp {
     playlist_meta: Vec<Option<RowMeta>>,
     playlist_loading: bool,
     playlist_name_input: String,
+    lyrics: Option<LyricDoc>,
+    lyrics_for: Option<String>,
+    lyrics_pending: Option<String>,
+    lyrics_retry_at: Option<Instant>,
+    lyrics_scrolled: Option<(String, usize)>,
 
     cover_key: Option<String>,
     cover_loading: bool,
@@ -93,6 +102,11 @@ impl Default for LiteApp {
             playlist_meta: Vec::new(),
             playlist_loading: false,
             playlist_name_input: String::new(),
+            lyrics: None,
+            lyrics_for: None,
+            lyrics_pending: None,
+            lyrics_retry_at: None,
+            lyrics_scrolled: None,
             cover_key: None,
             cover_loading: false,
             cover_failed: false,
@@ -228,6 +242,26 @@ impl LiteApp {
                 self.playlist_meta.clear();
                 self.playlist_loading = true;
             }
+            Event::Lyrics { path, doc } => {
+                if self.lyrics_pending.as_deref() == Some(path.as_str()) {
+                    self.lyrics_pending = None;
+                }
+                let current = self.player.track.as_ref().map(|track| track.path.as_str());
+                if current != Some(path.as_str()) {
+                    return;
+                }
+                if let Some(doc) = doc {
+                    self.lyrics_for = Some(path);
+                    self.lyrics = Some(doc);
+                    self.lyrics_retry_at = None;
+                    self.lyrics_scrolled = None;
+                } else {
+                    self.lyrics_for = Some(path);
+                    self.lyrics = None;
+                    self.lyrics_retry_at = Some(Instant::now());
+                    self.lyrics_scrolled = None;
+                }
+            }
             Event::Cover { key, picture } => {
                 if self.cover_key.as_deref() != Some(key.as_str()) {
                     return;
@@ -256,10 +290,11 @@ impl LiteApp {
     }
 
     fn apply_player(&mut self, player: PlayerState) {
+        let track_changed = self.player.track.as_ref().map(|track| track.path.as_str())
+            != player.track.as_ref().map(|track| track.path.as_str());
         let queue_changed = self.player.queue_len != player.queue_len
             || self.player.queue_index != player.queue_index
-            || self.player.track.as_ref().map(|track| track.path.as_str())
-                != player.track.as_ref().map(|track| track.path.as_str());
+            || track_changed;
         if !self.seek_dragging {
             self.seek_value = player.position_ms as f32;
         }
@@ -267,9 +302,42 @@ impl LiteApp {
             self.volume = player.volume;
         }
         self.player = player;
+        if track_changed {
+            self.lyrics = None;
+            self.lyrics_for = None;
+            self.lyrics_pending = None;
+            self.lyrics_retry_at = None;
+            self.lyrics_scrolled = None;
+        }
         if queue_changed && self.tab == TAB_QUEUE {
             self.send_ipc(IpcCommand::LoadQueue);
         }
+        if self.tab == TAB_LYRICS {
+            self.ensure_lyrics();
+        }
+    }
+
+    fn ensure_lyrics(&mut self) {
+        let Some(path) = self.player.track.as_ref().map(|track| track.path.clone()) else {
+            return;
+        };
+        if self.lyrics_pending.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        if self.lyrics_for.as_deref() == Some(path.as_str()) {
+            if self.lyrics.is_some() {
+                return;
+            }
+            if self
+                .lyrics_retry_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            {
+                return;
+            }
+        }
+        self.lyrics_pending = Some(path.clone());
+        self.lyrics_retry_at = Some(Instant::now());
+        self.send_ipc(IpcCommand::LoadLyrics(path));
     }
 
     fn select_playlist(&mut self, id: i64) {
@@ -293,6 +361,7 @@ impl LiteApp {
                     self.send_ipc(IpcCommand::LoadPlaylist(id));
                 }
             }
+            TAB_LYRICS => self.ensure_lyrics(),
             _ => {}
         }
     }
@@ -385,6 +454,7 @@ impl LiteApp {
         match self.tab {
             TAB_QUEUE => self.queue_panel(ui, t),
             TAB_PLAYLISTS => self.playlists_panel(ui, t),
+            TAB_LYRICS => self.lyrics_panel(ui, t),
             _ => self.library_panel(ui, t),
         }
         ui.close();
@@ -588,7 +658,7 @@ impl LiteApp {
 
     fn tab_bar(&mut self, ui: &mut Ui, _t: taut::Theme) {
         let before = self.tab;
-        ui.tabs(&mut self.tab, &["曲库", "队列", "歌单"]);
+        ui.tabs(&mut self.tab, &["曲库", "队列", "歌单", "歌词"]);
         if self.tab != before {
             self.on_tab_changed();
         }
@@ -712,6 +782,142 @@ impl LiteApp {
         if let Some(index) = jump_request {
             self.player.queue_index = index;
             self.send_ipc(IpcCommand::Jump(index));
+        }
+    }
+
+    fn lyrics_panel(&mut self, ui: &mut Ui, t: taut::Theme) {
+        self.ensure_lyrics();
+        let Some(path) = self.player.track.as_ref().map(|track| track.path.clone()) else {
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .open();
+            ui.text("未播放", t.font, t.text_dim);
+            ui.close();
+            return;
+        };
+        let Some(doc) = self.lyrics.as_ref() else {
+            let loading = self.lyrics_pending.is_some() || self.lyrics_for.is_none();
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .gap(6.0)
+                .open();
+            ui.text(
+                if loading {
+                    "正在加载歌词…"
+                } else {
+                    "暂无歌词"
+                },
+                t.font,
+                t.text_dim,
+            );
+            if !loading {
+                ui.note("可以稍后切回歌词页重试");
+            }
+            ui.close();
+            return;
+        };
+        if doc.lines.is_empty() {
+            ui.column()
+                .grow()
+                .align(Align::Center, Align::Center)
+                .open();
+            ui.text("暂无歌词", t.font, t.text_dim);
+            ui.close();
+            return;
+        }
+
+        let position = self.seek_value.max(0.0) as i64;
+        let active = doc.line_at(position).map(|(index, _)| index);
+        if let Some(index) = active {
+            let already_scrolled = matches!(
+                &self.lyrics_scrolled,
+                Some((scrolled_path, scrolled_index))
+                    if scrolled_path == &path && *scrolled_index == index
+            );
+            if !already_scrolled {
+                ui.scroll_to_row(index);
+                self.lyrics_scrolled = Some((path, index));
+            }
+        }
+
+        let lines = &doc.lines;
+        let mut seek_request = None;
+        let range = ui.list(lines.len(), LYRIC_ROW_HEIGHT);
+        for index in range {
+            let line = &lines[index];
+            let is_active = active == Some(index);
+            let fill = if is_active { t.selected } else { Color::NONE };
+            let row = ui
+                .row()
+                .key(("lyric", index, line.text.as_str()))
+                .w(Length::Grow(1.0))
+                .h(Length::Px(LYRIC_ROW_HEIGHT))
+                .pad((12.0, 4.0))
+                .fill(fill)
+                .radius(6.0)
+                .align(Align::Center, Align::Center)
+                .sense()
+                .open();
+            ui.column()
+                .w(Length::Grow(1.0))
+                .gap(2.0)
+                .align(Align::Center, Align::Center)
+                .open();
+            let text_color = if is_active { t.accent } else { t.text_dim };
+            let font = Font {
+                size: t.font.size + if is_active { 1.0 } else { 0.0 },
+                ..t.font
+            };
+            if line.text.trim().is_empty() {
+                ui.text("· · ·", t.small_font, text_color);
+            } else {
+                ui.el()
+                    .w(Length::Grow(1.0))
+                    .text(&line.text, font, text_color)
+                    .wrap()
+                    .text_align(Align::Center)
+                    .show();
+            }
+            if let Some(translation) = line
+                .translation
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                ui.el()
+                    .w(Length::Grow(1.0))
+                    .text(
+                        translation,
+                        t.small_font,
+                        if is_active { t.text_dim } else { t.text_faint },
+                    )
+                    .wrap()
+                    .text_align(Align::Center)
+                    .show();
+            }
+            ui.close();
+            ui.close();
+            ui.tell(
+                &row,
+                Role::Row,
+                Some(is_active),
+                text_or(&line.text, "· · ·"),
+            );
+            if row.clicked {
+                seek_request = Some(line.start_ms);
+            }
+        }
+        ui.close();
+
+        if let Some(start_ms) = seek_request
+            && self.player.duration_ms > 0
+        {
+            let target = (start_ms.max(0) as u64).min(self.player.duration_ms);
+            self.seek_value = target as f32;
+            self.player.position_ms = target;
+            self.send_ipc(IpcCommand::Seek(target));
         }
     }
 
@@ -1026,6 +1232,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use taut::testing::Trial;
+    use v1vid_core::lyrics::LyricLine;
 
     fn track(path: &str, title: &str, artist: &str, album: &str, cover: Option<&str>) -> Track {
         Track {
@@ -1318,6 +1525,55 @@ mod tests {
         assert!(!trial.app.playlist_loading);
         assert_eq!(trial.app.playlist_entries.len(), 1);
         assert!(trial.has(Role::Row, "列表歌曲 · 歌手乙"));
+    }
+
+    #[test]
+    fn lyrics_tab_loads_syncs_and_seeks() {
+        let mut app = app_with(
+            library_tracks(),
+            playing_state("/music/one.flac", Some("/covers/one.jpg")),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.ipc_commands = Some(tx);
+        let mut trial = trial(app);
+
+        trial.press(Role::Tab, "歌词");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IpcCommand::LoadLyrics(path)) if path == "/music/one.flac"
+        ));
+
+        let doc = LyricDoc {
+            source: "test".into(),
+            format: "lrc".into(),
+            offset_ms: 0,
+            lines: vec![
+                LyricLine {
+                    start_ms: 0,
+                    text: "第一句".into(),
+                    ..Default::default()
+                },
+                LyricLine {
+                    start_ms: 10_000,
+                    text: "第二句".into(),
+                    translation: Some("second".into()),
+                    ..Default::default()
+                },
+            ],
+        };
+        trial.app.handle_event(
+            Event::Lyrics {
+                path: "/music/one.flac".into(),
+                doc: Some(doc),
+            },
+            &mut trial.ui,
+        );
+        trial.run();
+
+        assert!(trial.has(Role::Row, "第一句"));
+        assert!(trial.has(Role::Row, "第二句"));
+        trial.press(Role::Row, "第一句");
+        assert!(matches!(rx.try_recv(), Ok(IpcCommand::Seek(0))));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use v1vid_core::api::{self, PlaylistEntry, PlaylistSummary};
+use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LoopMode, PlayerState, Track};
 
 use crate::cover::{self, CoverCommand};
@@ -36,6 +37,10 @@ pub enum Event {
         entries: Result<Vec<PlaylistEntry>, String>,
     },
     PlaylistCreated(i64),
+    Lyrics {
+        path: String,
+        doc: Option<LyricDoc>,
+    },
     Cover {
         key: String,
         picture: Option<(usize, Vec<u32>)>,
@@ -68,6 +73,7 @@ pub enum IpcCommand {
     PlaylistRemoveCurrent { id: i64, path: String },
     CreatePlaylist { name: String },
     SaveQueueAsPlaylist { name: String },
+    LoadLyrics(String),
 }
 
 pub fn spawn(
@@ -176,6 +182,7 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: 
             | IpcCommand::PlaylistRemoveCurrent { .. }
             | IpcCommand::CreatePlaylist { .. }
             | IpcCommand::SaveQueueAsPlaylist { .. }
+            | IpcCommand::LoadLyrics(_)
     );
 
     let result = match command {
@@ -243,6 +250,11 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: 
                 send_playlists(events);
             }
             result
+        }
+        IpcCommand::LoadLyrics(path) => {
+            let doc = api::lyrics_get(&path).ok().flatten();
+            events.send(Event::Lyrics { path, doc });
+            Ok(())
         }
     };
 
