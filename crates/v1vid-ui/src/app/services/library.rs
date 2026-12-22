@@ -370,6 +370,87 @@ impl App {
         }
     }
 
+    /// Keeps the open album detail page's cover texture pinned while it is on
+    /// screen, and releases it when the album page closes or changes album.
+    ///
+    /// One allocation covers the single 260 px cover; the wall's warm set is
+    /// left untouched so returning to the wall does not have to upload its
+    /// tiles again.
+    pub(crate) fn prewarm_album_cover(&mut self) -> Task<Message> {
+        let current = if self.view == View::Library {
+            self.wall_album.as_ref().and_then(|key| {
+                self.wall_thumbs
+                    .get(key.as_str())
+                    .and_then(|art| art.as_ref())
+                    .map(|art| (key.clone(), art.thumb.clone()))
+            })
+        } else {
+            None
+        };
+
+        let Some((key, handle)) = current else {
+            self.album_art_allocation = None;
+            self.album_art_requested = None;
+            return Task::none();
+        };
+
+        if self
+            .album_art_allocation
+            .as_ref()
+            .is_some_and(|allocation| allocation.handle().id() == handle.id())
+        {
+            return Task::none();
+        }
+        if self
+            .album_art_requested
+            .as_ref()
+            .is_some_and(|(requested_key, requested_handle)| {
+                requested_key == &key && requested_handle.id() == handle.id()
+            })
+        {
+            return Task::none();
+        }
+
+        self.album_art_allocation = None;
+        self.album_art_requested = Some((key.clone(), handle.clone()));
+        iced_runtime::image::allocate(handle.clone()).map(move |result| {
+            Message::AlbumArtAllocated {
+                key: key.clone(),
+                handle: handle.clone(),
+                result,
+            }
+        })
+    }
+
+    /// Stores the album cover allocation if the same album is still open; a
+    /// result for an album the user already left is dropped.
+    pub(crate) fn apply_album_art_allocation(
+        &mut self,
+        key: String,
+        handle: iced::widget::image::Handle,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    ) {
+        if self.view != View::Library || self.wall_album.as_deref() != Some(key.as_str()) {
+            return;
+        }
+        let requested =
+            self.album_art_requested
+                .as_ref()
+                .is_some_and(|(requested_key, requested_handle)| {
+                    requested_key == &key && requested_handle.id() == handle.id()
+                });
+        if !requested {
+            return;
+        }
+
+        if let Ok(allocation) = result
+            && allocation.handle().id() == handle.id()
+        {
+            self.album_art_allocation = Some(allocation);
+            self.album_art_requested = None;
+        }
+    }
+
     /// Album keys intersecting the viewport plus a margin, nearest first and
     /// capped to keep the pinned GPU texture set modest.
     fn wall_warm_keys(&self) -> HashSet<String> {
@@ -976,6 +1057,53 @@ mod tests {
         assert_eq!(group.songs[0].number_label, " 1");
         assert_eq!(group.songs[1].number_label, " 2");
         assert_eq!(groups.len(), 2);
+    }
+
+    /// A fake allocation used only to verify ownership guards; it is never
+    /// rendered or passed to a renderer.
+    fn fake_allocation(handle: &iced::widget::image::Handle) -> iced_runtime::image::Allocation {
+        // SAFETY: tests only inspect the handle id and drop the value.
+        unsafe { iced::advanced::image::allocate(handle, iced::Size::new(1, 1)) }
+    }
+
+    #[test]
+    fn album_detail_cover_allocation_is_held_only_while_the_album_is_open() {
+        let mut app = App {
+            view: View::Library,
+            ..App::default()
+        };
+        let key = "Album".to_string();
+        let handle = iced::widget::image::Handle::from_path("/nonexistent/album-cover.jpg");
+        app.wall_album = Some(key.clone());
+        app.wall_thumbs.insert(
+            Arc::from(key.as_str()),
+            Some(WallArt::new(handle.clone(), None, iced::Color::TRANSPARENT)),
+        );
+
+        let _ = app.prewarm_album_cover();
+        assert!(app.album_art_requested.as_ref().is_some_and(
+            |(requested_key, requested_handle)| {
+                requested_key == &key && requested_handle.id() == handle.id()
+            }
+        ));
+
+        app.apply_album_art_allocation(key.clone(), handle.clone(), Ok(fake_allocation(&handle)));
+        assert!(app.album_art_allocation.is_some());
+        assert!(app.album_art_requested.is_none());
+
+        // An answer for another album cannot displace the open one.
+        app.apply_album_art_allocation(
+            "Other".into(),
+            handle.clone(),
+            Ok(fake_allocation(&handle)),
+        );
+        assert!(app.album_art_allocation.is_some());
+
+        // Leaving the library page releases the pin.
+        app.view = View::Player;
+        let _ = app.prewarm_album_cover();
+        assert!(app.album_art_allocation.is_none());
+        assert!(app.album_art_requested.is_none());
     }
 
     #[test]

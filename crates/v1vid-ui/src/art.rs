@@ -21,6 +21,17 @@ use crate::wall;
 /// result prepared for the old radius must not be applied to the new one.
 pub type Key = (String, u64, u32);
 
+/// One of the images produced for a prepared cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtLayer {
+    /// The now-playing thumbnail.
+    Thumb,
+    /// The window-wide blurred backdrop.
+    Frost,
+    /// The top bar's own blurred backdrop.
+    BarFrost,
+}
+
 #[derive(Debug, Clone)]
 pub struct ArtResult {
     pub key: Key,

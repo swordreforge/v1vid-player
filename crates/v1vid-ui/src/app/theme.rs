@@ -9,7 +9,7 @@ use iced::widget::{container, stack};
 use iced::{Background, Color, Element, Length, Task, Theme};
 
 use crate::app::{App, Message, WindowMode};
-use crate::art::{self, ArtResult};
+use crate::art::{self, ArtLayer, ArtResult, Key as ArtKey};
 use crate::palette::{self, CoverPalette};
 use crate::system_theme;
 
@@ -60,6 +60,9 @@ impl App {
         else {
             self.art_requested = None;
             self.art_checked_at = None;
+            self.now_art_allocation = None;
+            self.frost_allocation = None;
+            self.bar_frost_allocation = None;
             if self.palette_for.is_some() {
                 self.palette = Some(self.idle_palette());
                 self.palette_for = None;
@@ -98,22 +101,95 @@ impl App {
         Task::run(art::spawn(cover, key), Message::ArtReady)
     }
 
-    /// Applies a finished cover if it is still the newest request.
-    pub(super) fn apply_art(&mut self, result: ArtResult) {
+    /// Applies a finished cover if it is still the newest request and starts
+    /// prewarming its player-page textures.
+    ///
+    /// Holding the returned allocations keeps the thumbnail and both blurred
+    /// backdrops resident in iced's image cache, so switching pages or tracks
+    /// does not show a blank first frame while the texture uploads again.
+    pub(super) fn apply_art(&mut self, result: ArtResult) -> Task<Message> {
         if self.art_requested.as_ref() != Some(&result.key) {
-            return;
+            return Task::none();
         }
 
         let cover = result.key.0.clone();
+        let key = result.key;
 
         self.palette = Some(result.palette);
-        self.palette_for = Some(result.key);
+        self.palette_for = Some(key.clone());
         self.frost = result.frost;
         self.bar_frost = result.bar_frost;
         self.now_art = result.thumb;
+        // Drop the previous track's pins before requesting this cover's, so
+        // only one fixed set of player art textures is held at a time.
+        self.now_art_allocation = None;
+        self.frost_allocation = None;
+        self.bar_frost_allocation = None;
         self.theme = Some(theme_for(self.palette()));
         self.last_cover = Some(std::path::PathBuf::from(&cover));
         crate::app::prefs::save_last_art(result.palette, &cover);
+
+        let mut tasks = Vec::new();
+        let layers = [
+            (ArtLayer::Thumb, self.now_art.as_ref()),
+            (ArtLayer::Frost, self.frost.as_ref()),
+            (ArtLayer::BarFrost, self.bar_frost.as_ref()),
+        ];
+        for (layer, handle) in layers {
+            let Some(handle) = handle else {
+                continue;
+            };
+            let handle = handle.clone();
+            let msg_key = key.clone();
+            tasks.push(iced_runtime::image::allocate(handle).map(move |result| {
+                Message::ArtAllocated {
+                    key: msg_key.clone(),
+                    layer,
+                    result,
+                }
+            }));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Stores a player-page texture pin if it still belongs to the cover on
+    /// screen; results for a track that has since changed are dropped.
+    pub(super) fn apply_art_allocation(
+        &mut self,
+        key: ArtKey,
+        layer: ArtLayer,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    ) {
+        if self.palette_for.as_ref() != Some(&key) {
+            return;
+        }
+        let Ok(allocation) = result else {
+            return;
+        };
+
+        let matches = match layer {
+            ArtLayer::Thumb => self
+                .now_art
+                .as_ref()
+                .is_some_and(|handle| handle.id() == allocation.handle().id()),
+            ArtLayer::Frost => self
+                .frost
+                .as_ref()
+                .is_some_and(|handle| handle.id() == allocation.handle().id()),
+            ArtLayer::BarFrost => self
+                .bar_frost
+                .as_ref()
+                .is_some_and(|handle| handle.id() == allocation.handle().id()),
+        };
+        if !matches {
+            return;
+        }
+
+        match layer {
+            ArtLayer::Thumb => self.now_art_allocation = Some(allocation),
+            ArtLayer::Frost => self.frost_allocation = Some(allocation),
+            ArtLayer::BarFrost => self.bar_frost_allocation = Some(allocation),
+        }
     }
 
     /// Artwork for the stage's `cover` channels: the current track's cover, or
@@ -525,7 +601,7 @@ mod tests {
             bar_frost: None,
             thumb: None,
         };
-        app.apply_art(stale);
+        let _ = app.apply_art(stale);
         assert!(app.palette_for.is_none());
 
         let fresh = ArtResult {
@@ -537,9 +613,59 @@ mod tests {
                 "/nonexistent/v1vid-art/thumb.jpg",
             )),
         };
-        app.apply_art(fresh);
+        let _ = app.apply_art(fresh);
         assert_eq!(app.palette_for, Some(requested));
         assert!(app.now_art.is_some());
+    }
+
+    /// A fake `Allocation` used only to check ownership and key guards in
+    /// tests; it is never drawn or freed through a renderer.
+    fn fake_allocation(handle: &iced::widget::image::Handle) -> iced_runtime::image::Allocation {
+        // SAFETY: the allocation is only compared by handle id and dropped in
+        // the test; no renderer ever reads its size or texture.
+        unsafe { iced::advanced::image::allocate(handle, iced::Size::new(1, 1)) }
+    }
+
+    #[test]
+    fn player_art_allocations_follow_the_current_cover() {
+        let mut app = playing("/nonexistent/v1vid-art/current.jpg");
+        let _ = app.ensure_palette();
+        let key = app.art_requested.clone().expect("cover requested");
+        let thumb =
+            iced::widget::image::Handle::from_path("/nonexistent/v1vid-art/current-thumb.jpg");
+        let _ = app.apply_art(ArtResult {
+            key: key.clone(),
+            palette: palette::fallback(),
+            frost: None,
+            bar_frost: None,
+            thumb: Some(thumb.clone()),
+        });
+
+        app.apply_art_allocation(key.clone(), ArtLayer::Thumb, Ok(fake_allocation(&thumb)));
+        assert!(app.now_art_allocation.is_some());
+
+        // A stale key from an earlier track must not overwrite anything.
+        app.apply_art_allocation(
+            ("/nonexistent/v1vid-art/old.jpg".into(), 0, 0),
+            ArtLayer::Thumb,
+            Ok(fake_allocation(&thumb)),
+        );
+        assert!(app.now_art_allocation.is_some());
+
+        // Replacing the cover releases the previous track's pin.
+        let next_key = ("/nonexistent/v1vid-art/next.jpg".into(), 0, 0);
+        app.art_requested = Some(next_key.clone());
+        let _ = app.apply_art(ArtResult {
+            key: next_key,
+            palette: palette::fallback(),
+            frost: None,
+            bar_frost: None,
+            thumb: None,
+        });
+        assert!(app.now_art_allocation.is_none());
+        assert!(app.frost_allocation.is_none());
+        assert!(app.bar_frost_allocation.is_none());
+        assert!(app.now_art.is_none());
     }
 }
 

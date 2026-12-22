@@ -411,7 +411,10 @@ The workspace has three crates:
   the visible wall plus a 360 px margin (capped at 32 albums, both thumb and tone in
   duotone mode) so sliding into view or switching from tone to thumb draws immediately
   and iced's image cache cannot trim those textures; leaving the warm window releases
-  the pins. The header's
+  the pins. The player page similarly pins the current track's `now_art`, `frost` and
+  `bar_frost` after `ArtReady` (three fixed allocations), and
+  `prewarm_album_cover` pins the open album detail cover; changing the track/album or
+  closing the page releases the old pins. The header's
   搜索 button toggles a mini-search overlay that `app/view/shell.rs` stacks on *every*
   page, including the album detail page (otherwise a plain column): it is a layer, not
   part of the page, and leaving it out flips `search_open` while nothing is drawn.

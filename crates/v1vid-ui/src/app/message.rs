@@ -14,7 +14,7 @@ use v1vid_core::spatial::{
     ChannelMode, ConvolutionChannelMode, CrossfeedPreset, HrtfProfile, SpatialState,
 };
 
-use crate::art::ArtResult;
+use crate::art::{ArtLayer, ArtResult, Key as ArtKey};
 use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
@@ -451,6 +451,18 @@ pub enum Message {
     /// accent.
     ThumbReady(Arc<str>, Option<(PathBuf, Option<PathBuf>, iced::Color)>),
     ArtReady(ArtResult),
+    /// A player-page cover layer finished allocating in the renderer.
+    ArtAllocated {
+        key: ArtKey,
+        layer: ArtLayer,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    },
+    /// The open album detail page's cover finished allocating.
+    AlbumArtAllocated {
+        key: String,
+        handle: iced::widget::image::Handle,
+        result: Result<iced_runtime::image::Allocation, iced_runtime::image::Error>,
+    },
     FontsReady(Vec<FontEntry>),
     LibraryLoaded(Result<Vec<Track>, String>),
     /// Background `player.state` snapshot.

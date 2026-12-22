@@ -32,9 +32,10 @@ pub(super) fn update(state: &mut App, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
+    let album_art = state.prewarm_album_cover();
     let queued = Task::batch(std::mem::take(&mut state.pending_tasks));
 
-    Task::batch([task, art, warm, queued])
+    Task::batch([task, art, warm, album_art, queued])
 }
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
@@ -382,7 +383,15 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             return state.sync_wallpaper_input();
         }
-        Message::ArtReady(result) => state.apply_art(result),
+        Message::ArtReady(result) => return state.apply_art(result),
+        Message::ArtAllocated { key, layer, result } => {
+            state.apply_art_allocation(key, layer, result)
+        }
+        Message::AlbumArtAllocated {
+            key,
+            handle,
+            result,
+        } => state.apply_album_art_allocation(key, handle, result),
         Message::FontsReady(families) => {
             state.font_families = families;
             state.fonts_loaded = true;

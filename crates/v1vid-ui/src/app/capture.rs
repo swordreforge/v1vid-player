@@ -1160,7 +1160,7 @@ impl CaptureProgram {
             .expect("fixture cover asset");
         let key = (self.fixture.featured_cover.clone(), 0, app.bar_blur);
         app.art_requested = Some(key.clone());
-        app.apply_art(ArtResult {
+        let _ = app.apply_art(ArtResult {
             key,
             palette: asset.palette,
             frost: asset.frost.clone(),

@@ -370,6 +370,11 @@ impl Default for App {
             now_art: None,
             frost: None,
             bar_frost: None,
+            now_art_allocation: None,
+            frost_allocation: None,
+            bar_frost_allocation: None,
+            album_art_allocation: None,
+            album_art_requested: None,
             bar_blur: prefs.bar_blur(),
             bar_blur_pending: None,
             theme: None,
@@ -573,6 +578,20 @@ pub struct App {
     frost: Option<ImageHandle>,
     /// The top bar's own backdrop; `None` when its radius is 0.
     bar_frost: Option<ImageHandle>,
+    /// Texture pins for the current track's cover and frost layers. Keeping
+    /// the allocations alive stops iced's image cache from dropping them
+    /// between frames; they are replaced on the next cover and released when
+    /// no track has a cover.
+    now_art_allocation: Option<iced_runtime::image::Allocation>,
+    frost_allocation: Option<iced_runtime::image::Allocation>,
+    bar_frost_allocation: Option<iced_runtime::image::Allocation>,
+    /// Texture pin for the open album detail page's cover. Only one album is
+    /// open at a time, so this stays a single allocation.
+    album_art_allocation: Option<iced_runtime::image::Allocation>,
+    /// `(album key, handle)` whose allocation was requested for the open album
+    /// (or failed to allocate). Guards against duplicate requests and stale
+    /// results; cleared when the album page closes.
+    album_art_requested: Option<(String, ImageHandle)>,
     /// Radius the bar backdrop is blurred with, in pixels of the downscaled
     /// cover. Part of the art key, so a change rebuilds the image.
     bar_blur: u32,
