@@ -43,13 +43,13 @@ impl App {
         let total_ms: u64 = group
             .songs
             .iter()
-            .filter_map(|song| self.selected_song_track(song))
-            .map(|track| track.duration_ms)
+            .filter_map(|song| self.selected_song_row(song))
+            .map(|track| track.duration_ms())
             .sum();
         let artist = group
             .songs
             .iter()
-            .find_map(|song| self.selected_song_track(song))
+            .find_map(|song| self.selected_song_row(song))
             .map(track_artist)
             .unwrap_or_default();
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
@@ -107,14 +107,14 @@ impl App {
         let row_height = self.px(ALBUM_ROW_HEIGHT);
         let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(group.songs.len());
         for (position, song) in group.songs.iter().enumerate() {
-            let Some(selected) = self.selected_song_track(song) else {
+            let Some(selected) = self.selected_song_row(song) else {
                 continue;
             };
             let is_playing = playing_path.is_some_and(|playing| {
                 song.indices.iter().any(|&index| {
                     self.tracks
-                        .get(index)
-                        .is_some_and(|track| track.path == playing)
+                        .row(index)
+                        .is_some_and(|track| track.path() == playing)
                 })
             });
             let matched = has_query && self.song_matches_query(song);
@@ -131,17 +131,17 @@ impl App {
                         .size(self.px(typography::BODY))
                         .color(muted)
                         .width(Length::Fixed(28.0)),
-                    text(selected.title.as_str())
+                    text(selected.title())
                         .font(typography::ui_font())
                         .size(self.px(typography::CALLOUT))
                         .color(color)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
-                    text(self.quality_label(selected))
+                    text(self.quality_label(&selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(muted),
-                    text(self.duration_label(selected))
+                    text(self.duration_label(&selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted),
@@ -173,11 +173,11 @@ impl App {
                 let chips: Vec<Element<'_, Message>> = song
                     .indices
                     .iter()
-                    .filter_map(|&index| self.tracks.get(index).map(|variant| (index, variant)))
+                    .filter_map(|&index| self.tracks.row(index).map(|variant| (index, variant)))
                     .map(|(index, variant)| {
-                        let chosen = variant.path == selected.path;
+                        let chosen = variant.path() == selected.path();
                         button(
-                            text(self.quality_label(variant))
+                            text(self.quality_label(&variant))
                                 .font(typography::ui_font())
                                 .size(self.px(typography::LABEL))
                                 .color(if chosen { accent } else { muted }),

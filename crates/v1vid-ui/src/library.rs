@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use v1vid_core::model::Track;
+use v1vid_core::api::{LibraryRow, LibrarySnapshot};
 use v1vid_core::variant::SongKey;
 
 /// Which field the wall groups and emphasises.
@@ -121,15 +121,15 @@ impl AlbumGroup {
     }
 }
 
-pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
+pub(crate) fn album_groups(tracks: &LibrarySnapshot) -> Vec<AlbumGroup> {
     let mut groups: Vec<AlbumGroup> = Vec::new();
     let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
-    for (index, track) in tracks.iter().enumerate() {
-        let album = if track.album.trim().is_empty() {
+    for (index, track) in tracks.rows().enumerate() {
+        let album = if track.album().trim().is_empty() {
             "未知专辑".to_string()
         } else {
-            track.album.clone()
+            track.album().to_string()
         };
 
         let key = album.clone();
@@ -156,7 +156,7 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
         let mut artists: Vec<&str> = group
             .indices
             .iter()
-            .filter_map(|index| tracks.get(*index))
+            .filter_map(|index| tracks.row(*index))
             .map(track_artist)
             .filter(|artist| !artist.trim().is_empty())
             .collect();
@@ -187,21 +187,21 @@ pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup> {
 
 /// Groups an album's track indices by logical song once, preserving the
 /// disc/track order for the first occurrence of each song.
-fn group_album_songs(tracks: &[Track], indices: &[usize]) -> Vec<AlbumSongGroup> {
+fn group_album_songs(tracks: &LibrarySnapshot, indices: &[usize]) -> Vec<AlbumSongGroup> {
     let mut ordered: Vec<usize> = indices.to_vec();
     ordered.sort_by_key(|&index| {
-        tracks.get(index).map_or((0, 0), |track| {
-            (track.disc_no.unwrap_or(0), track.track_no.unwrap_or(0))
+        tracks.row(index).map_or((0, 0), |track| {
+            (track.disc_no().unwrap_or(0), track.track_no().unwrap_or(0))
         })
     });
 
     let mut order: Vec<SongKey> = Vec::with_capacity(ordered.len());
     let mut variants: HashMap<SongKey, Vec<usize>> = HashMap::with_capacity(ordered.len());
     for index in ordered {
-        let Some(track) = tracks.get(index) else {
+        let Some(track) = tracks.row(index) else {
             continue;
         };
-        let key = SongKey::from_track(track);
+        let key = SongKey::from_fields(track.title(), track.artist(), track.album());
         if !variants.contains_key(&key) {
             order.push(key.clone());
         }
@@ -225,12 +225,8 @@ fn group_album_songs(tracks: &[Track], indices: &[usize]) -> Vec<AlbumSongGroup>
     songs
 }
 
-pub(crate) fn track_artist(track: &Track) -> &str {
-    track
-        .album_artist
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(&track.artist)
+pub(crate) fn track_artist<'a>(track: LibraryRow<'a>) -> &'a str {
+    track.artist_or_album_artist()
 }
 
 /// Albums in wall order.
@@ -239,7 +235,7 @@ pub(crate) fn track_artist(track: &Track) -> &str {
 /// mode keeps one artist's albums adjacent and orders the artists by their
 /// total track count, so the wall still starts with the biggest material
 /// without splitting an artist across the mosaic.
-pub(crate) fn wall_groups(tracks: &[Track], facet: WallFacet) -> Vec<AlbumGroup> {
+pub(crate) fn wall_groups(tracks: &LibrarySnapshot, facet: WallFacet) -> Vec<AlbumGroup> {
     let mut groups = album_groups(tracks);
 
     match facet {
@@ -289,6 +285,7 @@ pub(crate) fn wrap(value: f32, period: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::model::Track;
 
     fn track(album: &str, artist: &str, title: &str) -> Track {
         Track {
@@ -301,14 +298,14 @@ mod tests {
 
     #[test]
     fn artist_mode_keeps_an_artists_albums_together() {
-        let tracks = vec![
+        let tracks = LibrarySnapshot::from_tracks(vec![
             track("A1", "Alice", "a1"),
             track("A1", "Alice", "a2"),
             track("B1", "Bob", "b1"),
             track("A2", "Alice", "a3"),
             track("B1", "Bob", "b2"),
             track("B1", "Bob", "b3"),
-        ];
+        ]);
 
         let groups = wall_groups(&tracks, WallFacet::Artist);
         let order: Vec<(&str, &str)> = groups
@@ -323,7 +320,7 @@ mod tests {
 
     #[test]
     fn artist_mode_emphasises_the_artist() {
-        let tracks = vec![track("Album", "Artist", "Song")];
+        let tracks = LibrarySnapshot::from_tracks(vec![track("Album", "Artist", "Song")]);
         let groups = wall_groups(&tracks, WallFacet::Artist);
 
         assert_eq!(groups[0].title(WallFacet::Artist), "Artist");
@@ -332,11 +329,11 @@ mod tests {
 
     #[test]
     fn album_mode_keeps_the_biggest_album_first() {
-        let tracks = vec![
+        let tracks = LibrarySnapshot::from_tracks(vec![
             track("Small", "Artist", "one"),
             track("Big", "Artist", "one"),
             track("Big", "Artist", "two"),
-        ];
+        ]);
 
         let groups = wall_groups(&tracks, WallFacet::Album);
         assert_eq!(groups[0].album, "Big");
@@ -346,7 +343,7 @@ mod tests {
 
     #[test]
     fn an_empty_artist_still_has_a_title() {
-        let tracks = vec![track("Album", "", "Song")];
+        let tracks = LibrarySnapshot::from_tracks(vec![track("Album", "", "Song")]);
         let groups = wall_groups(&tracks, WallFacet::Artist);
         assert_eq!(groups[0].title(WallFacet::Artist), "未知艺术家");
     }

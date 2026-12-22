@@ -20,11 +20,15 @@ impl App {
             return Task::none();
         };
 
-        if self.tracks.get(index).is_none() {
+        if self.tracks.row(index).is_none() {
             return Task::none();
         }
 
-        let paths: Vec<String> = self.tracks.iter().map(|track| track.path.clone()).collect();
+        let paths: Vec<String> = self
+            .tracks
+            .rows()
+            .map(|track| track.path().to_owned())
+            .collect();
         self.enqueue_control(ControlCommand::PlayQueue {
             paths,
             index,

@@ -11,12 +11,14 @@
 //! cargo test -p v1vid-ui --release wall_hover_frame -- --ignored --nocapture
 //! ```
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use iced::widget::image::Handle;
 use iced::{Element, Point, Subscription, Task, Theme};
 use iced_test::instruction::{Interaction, Mouse, Target};
 
+use v1vid_core::api::LibrarySnapshot;
 use v1vid_core::model::Track;
 
 use crate::app::{App, Message, View, WallArt};
@@ -55,7 +57,7 @@ impl iced_test::program::Program for WallProgram {
 
     fn boot(&self) -> (App, Task<Message>) {
         let mut app = App::default();
-        app.tracks = self.tracks.clone();
+        app.tracks = Arc::new(LibrarySnapshot::from_tracks(self.tracks.clone()));
         app.wall_groups = wall_groups(&app.tracks, WallFacet::Album);
         app.wall_facet = WallFacet::Album;
         app.wall_effect = WallEffect::Off;

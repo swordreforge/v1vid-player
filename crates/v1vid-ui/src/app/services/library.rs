@@ -7,10 +7,9 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api;
-use v1vid_core::model::Track;
+use v1vid_core::api::{self, LibraryRow, LibrarySnapshot};
 use v1vid_core::scan::ScanStatus;
-use v1vid_core::variant::{SongKey, best_variant_with, quality_label};
+use v1vid_core::variant::{SongKey, TrackInfo, compare_quality, quality_label};
 
 use crate::app::ipc_queue::ControlCommand;
 use crate::app::{
@@ -44,24 +43,27 @@ impl App {
     /// `Message::LibraryLoaded`.
     pub(crate) fn refresh_library(&mut self) -> Task<Message> {
         background::task(
-            || api::library_list().map_err(|error| error.to_string()),
+            || {
+                api::library_snapshot()
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            },
             Message::LibraryLoaded,
         )
     }
 
-    pub(crate) fn apply_library(&mut self, result: Result<Vec<Track>, String>) {
+    pub(crate) fn apply_library(&mut self, result: Result<Arc<LibrarySnapshot>, String>) {
         match result {
             Ok(tracks) => {
                 let mut labels = HashMap::with_capacity(tracks.len());
                 let mut durations = HashMap::with_capacity(tracks.len());
-                for track in &tracks {
-                    labels.insert(track.path.clone(), quality_label(track));
-                    durations.insert(track.path.clone(), format_ms(track.duration_ms));
+                for track in tracks.rows() {
+                    labels.insert(track.path().to_owned(), quality_label(&track));
+                    durations.insert(track.path().to_owned(), format_ms(track.duration_ms()));
                 }
                 // Borrow the paths while retaining manual choices; cloning
                 // every library path into a second set is wasted work.
-                let existing: HashSet<&str> =
-                    tracks.iter().map(|track| track.path.as_str()).collect();
+                let existing: HashSet<&str> = tracks.rows().map(|track| track.path()).collect();
                 self.variant_choices
                     .retain(|_, path| existing.contains(path.as_str()));
                 self.tracks = tracks;
@@ -76,7 +78,7 @@ impl App {
                     self.selected = Some(0);
                 }
             }
-            Err(error) => self.note_error("daemon offline", error),
+            Err(error) => self.note_error("曲库加载失败", error),
         }
     }
 
@@ -238,7 +240,10 @@ impl App {
 
             let mut covers: Vec<String> = Vec::new();
             for index in &group.indices {
-                if let Some(cover) = self.tracks.get(*index).and_then(|t| t.cover_path.clone())
+                if let Some(cover) = self
+                    .tracks
+                    .row(*index)
+                    .and_then(|track| track.cover_path().map(str::to_owned))
                     && !covers.contains(&cover)
                 {
                     covers.push(cover);
@@ -543,7 +548,7 @@ impl App {
                     || group.artist_lower.contains(&self.query_lower)
                     || group.indices.iter().any(|&track_index| {
                         self.tracks
-                            .get(track_index)
+                            .row(track_index)
                             .is_some_and(|track| track_matches(track, &self.query_lower))
                     });
                 if matches {
@@ -585,14 +590,14 @@ impl App {
         self.visible_indices.len()
     }
 
-    pub(crate) fn album_tracks(&self, key: &str) -> Vec<&Track> {
+    pub(crate) fn album_tracks(&self, key: &str) -> Vec<LibraryRow<'_>> {
         let Some(group) = self.album_group(key) else {
             return Vec::new();
         };
         group
             .songs
             .iter()
-            .filter_map(|song| self.selected_song_track(song))
+            .filter_map(|song| self.selected_song_row(song))
             .collect()
     }
 
@@ -600,29 +605,43 @@ impl App {
         self.wall_groups.iter().find(|group| group.key == key)
     }
 
-    pub(crate) fn selected_song_track<'a>(&'a self, song: &AlbumSongGroup) -> Option<&'a Track> {
+    /// Resolves the manually chosen variant or ranks the logical song's
+    /// variants using the current quality preference.
+    fn selected_variant_index(&self, song: &AlbumSongGroup) -> Option<usize> {
         if let Some(path) = self.variant_choices.get(&song.key)
-            && let Some(track) = song
-                .indices
-                .iter()
-                .filter_map(|&index| self.tracks.get(index))
-                .find(|track| &track.path == path)
+            && let Some(index) = song.indices.iter().copied().find(|&index| {
+                self.tracks
+                    .row(index)
+                    .is_some_and(|track| track.path() == path)
+            })
         {
-            return Some(track);
+            return Some(index);
         }
-        best_variant_with(
-            song.indices
-                .iter()
-                .filter_map(|&index| self.tracks.get(index)),
-            self.quality_pref,
-        )
+
+        let mut best: Option<(usize, LibraryRow<'_>)> = None;
+        for &index in &song.indices {
+            let Some(track) = self.tracks.row(index) else {
+                continue;
+            };
+            if best.is_none_or(|(_, current)| {
+                compare_quality(&track, &current, self.quality_pref) == std::cmp::Ordering::Greater
+            }) {
+                best = Some((index, track));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
+    pub(crate) fn selected_song_row(&self, song: &AlbumSongGroup) -> Option<LibraryRow<'_>> {
+        self.selected_variant_index(song)
+            .and_then(|index| self.tracks.row(index))
     }
 
     /// Cached logical-song groups paired with their normalized keys. Used by
     /// the grouping tests; the album view iterates the cached groups directly
-    /// without building a per-frame `Vec<&Track>` for every song.
+    /// without building a per-frame `Vec<LibraryRow>` for every song.
     #[cfg(test)]
-    pub(crate) fn album_song_views<'a>(&'a self, key: &str) -> Vec<(&'a SongKey, Vec<&'a Track>)> {
+    pub(crate) fn album_song_views(&self, key: &str) -> Vec<(&SongKey, Vec<LibraryRow<'_>>)> {
         let Some(group) = self.album_group(key) else {
             return Vec::new();
         };
@@ -633,48 +652,61 @@ impl App {
                 let variants = song
                     .indices
                     .iter()
-                    .filter_map(|&index| self.tracks.get(index))
+                    .filter_map(|&index| self.tracks.row(index))
                     .collect();
                 (&song.key, variants)
             })
             .collect()
     }
 
-    /// Cached quality badge for a track; a path from outside the loaded
-    /// library falls back to formatting on demand.
-    pub(crate) fn quality_label<'a>(&'a self, track: &'a Track) -> Cow<'a, str> {
-        match self.quality_labels.get(&track.path) {
+    /// Cached quality badge for a track or snapshot row; a path from outside
+    /// the loaded library falls back to formatting on demand.
+    pub(crate) fn quality_label<'a, T: TrackInfo + ?Sized>(&'a self, track: &T) -> Cow<'a, str> {
+        match self.quality_labels.get(track.path()) {
             Some(label) => Cow::Borrowed(label),
             None => Cow::Owned(quality_label(track)),
         }
     }
 
-    /// Cached formatted duration for a track, mirroring `quality_label`.
-    pub(crate) fn duration_label<'a>(&'a self, track: &'a Track) -> Cow<'a, str> {
-        match self.duration_labels.get(&track.path) {
+    /// Cached formatted duration for a track or snapshot row, mirroring
+    /// `quality_label`.
+    pub(crate) fn duration_label<'a, T: TrackInfo + ?Sized>(&'a self, track: &T) -> Cow<'a, str> {
+        match self.duration_labels.get(track.path()) {
             Some(label) => Cow::Borrowed(label),
-            None => Cow::Owned(format_ms(track.duration_ms)),
+            None => Cow::Owned(format_ms(track.duration_ms())),
         }
     }
 
     /// Remembers the user's quality choice for the song that owns `path`.
     #[cfg(test)]
     pub(crate) fn select_variant(&mut self, path: &str) {
-        let Some(track) = self.tracks.iter().find(|track| track.path == path) else {
+        let Some((key, selected_path)) =
+            self.tracks
+                .rows()
+                .find(|track| track.path() == path)
+                .map(|track| {
+                    (
+                        SongKey::from_fields(track.title(), track.artist(), track.album()),
+                        track.path().to_owned(),
+                    )
+                })
+        else {
             return;
         };
-        self.variant_choices
-            .insert(SongKey::from_track(track), track.path.clone());
+        self.variant_choices.insert(key, selected_path);
     }
 
     /// Chooses a variant by its index in the loaded library; the album page
     /// uses this so its chips do not clone a path on every frame.
     pub(crate) fn select_variant_index(&mut self, index: usize) {
-        let Some(track) = self.tracks.get(index) else {
+        let Some((key, path)) = self.tracks.row(index).map(|track| {
+            (
+                SongKey::from_fields(track.title(), track.artist(), track.album()),
+                track.path().to_owned(),
+            )
+        }) else {
             return;
         };
-        let key = SongKey::from_track(track);
-        let path = track.path.clone();
         self.variant_choices.insert(key, path);
     }
 
@@ -693,7 +725,7 @@ impl App {
         }
         song.indices.iter().any(|&index| {
             self.tracks
-                .get(index)
+                .row(index)
                 .is_some_and(|track| track_matches(track, &self.query_lower))
         })
     }
@@ -739,8 +771,8 @@ impl App {
     pub(crate) fn play_album(&mut self, key: &str, start: usize) -> Task<Message> {
         let paths: Vec<String> = self
             .album_tracks(key)
-            .iter()
-            .map(|track| track.path.clone())
+            .into_iter()
+            .map(|track| track.path().to_owned())
             .collect();
 
         if paths.is_empty() {
@@ -789,19 +821,19 @@ fn contains_lower(haystack: &str, query_lower: &str) -> bool {
 /// Whether one track matches an already-lowercased search query. The file
 /// name is part of the identity, so a track tagged in a different language
 /// than its file name is still findable.
-fn track_matches(track: &Track, query_lower: &str) -> bool {
-    contains_lower(&track.title, query_lower)
-        || contains_lower(&track.artist, query_lower)
-        || contains_lower(&track.path, query_lower)
+fn track_matches(track: LibraryRow<'_>, query_lower: &str) -> bool {
+    contains_lower(track.title(), query_lower)
+        || contains_lower(track.artist(), query_lower)
+        || contains_lower(track.path(), query_lower)
         || track
-            .media_path
-            .as_deref()
+            .media_path()
             .is_some_and(|path| contains_lower(path, query_lower))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::model::Track;
 
     fn status(running: bool, generation: u64) -> ScanStatus {
         ScanStatus {
@@ -813,14 +845,16 @@ mod tests {
 
     #[test]
     fn warm_keys_cover_the_viewport_and_skip_distant_tiles() {
-        let tracks: Vec<Track> = (0..60)
-            .map(|index| Track {
-                path: format!("/music/{index}.flac"),
-                album: format!("Album {index}"),
-                artist: "Artist".into(),
-                ..Track::default()
-            })
-            .collect();
+        let tracks = LibrarySnapshot::from_tracks(
+            (0..60)
+                .map(|index| Track {
+                    path: format!("/music/{index}.flac"),
+                    album: format!("Album {index}"),
+                    artist: "Artist".into(),
+                    ..Track::default()
+                })
+                .collect(),
+        );
         let mut app = App {
             view: View::Library,
             window_width: 1100.0,
@@ -828,7 +862,7 @@ mod tests {
             wall_size: [1100.0, 720.0],
             ..App::default()
         };
-        app.apply_library(Ok(tracks));
+        app.apply_library(Ok(Arc::new(tracks)));
 
         let warm = app.wall_warm_keys();
         assert!(!warm.is_empty());
@@ -880,26 +914,27 @@ mod tests {
 
     #[test]
     fn a_track_is_found_by_its_file_name_when_the_tags_differ() {
-        let track = Track {
+        let snapshot = LibrarySnapshot::from_tracks(vec![Track {
             path: "/music/老鹰乐队 - Hotel California.flac".into(),
             title: "Hotel California".into(),
             artist: "Eagles".into(),
             ..Track::default()
-        };
-        assert!(track_matches(&track, "老鹰"));
-        assert!(track_matches(&track, "eagles"));
-        assert!(!track_matches(&track, "加州"));
+        }]);
+        let track = snapshot.row(0).unwrap();
+        assert!(track_matches(track, "老鹰"));
+        assert!(track_matches(track, "eagles"));
+        assert!(!track_matches(track, "加州"));
     }
 
     #[test]
     fn a_cue_span_is_found_by_its_media_file_name() {
-        let track = Track {
+        let snapshot = LibrarySnapshot::from_tracks(vec![Track {
             path: "/music/album.wv#cue2".into(),
             media_path: Some("/music/老鹰 - 专辑.wv".into()),
             title: "Track 2".into(),
             ..Track::default()
-        };
-        assert!(track_matches(&track, "老鹰"));
+        }]);
+        assert!(track_matches(snapshot.row(0).unwrap(), "老鹰"));
     }
 
     #[test]
@@ -927,7 +962,7 @@ mod tests {
 
     fn app_with_library(tracks: Vec<Track>) -> App {
         let mut app = App::default();
-        app.apply_library(Ok(tracks));
+        app.apply_library(Ok(Arc::new(LibrarySnapshot::from_tracks(tracks))));
         app
     }
 
@@ -944,7 +979,7 @@ mod tests {
 
         let tracks = app.album_tracks("Album");
         assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].path, "/music/song.flac");
+        assert_eq!(tracks[0].path(), "/music/song.flac");
     }
 
     #[test]
@@ -956,7 +991,7 @@ mod tests {
 
         app.select_variant("/music/song.mp3");
         let tracks = app.album_tracks("Album");
-        assert_eq!(tracks[0].path, "/music/song.mp3");
+        assert_eq!(tracks[0].path(), "/music/song.mp3");
     }
 
     #[test]
@@ -967,13 +1002,13 @@ mod tests {
                 variant("/music/song.flac", "Flac", 200),
             ]);
 
-            assert_eq!(app.album_tracks("Album")[0].path, "/music/song.flac");
+            assert_eq!(app.album_tracks("Album")[0].path(), "/music/song.flac");
 
             app.set_quality_preference(v1vid_core::variant::QualityPreference::BitrateFirst);
-            assert_eq!(app.album_tracks("Album")[0].path, "/music/song.mp3");
+            assert_eq!(app.album_tracks("Album")[0].path(), "/music/song.mp3");
 
             app.cycle_quality_preference();
-            assert_eq!(app.album_tracks("Album")[0].path, "/music/song.flac");
+            assert_eq!(app.album_tracks("Album")[0].path(), "/music/song.flac");
         });
     }
 
@@ -1031,7 +1066,8 @@ mod tests {
             ..Track::default()
         }]);
 
-        let label = app.duration_label(&app.tracks[0]);
+        let track = app.tracks.row(0).unwrap();
+        let label = app.duration_label(&track);
         assert_eq!(label.as_ref(), "01:01");
         assert!(matches!(label, Cow::Borrowed(_)));
     }
@@ -1113,7 +1149,8 @@ mod tests {
             variant("/music/song.flac", "Flac", 950),
         ]);
 
-        let label = app.quality_label(&app.tracks[0]);
+        let track = app.tracks.row(0).unwrap();
+        let label = app.quality_label(&track);
         assert_eq!(label.as_ref(), "MP3 44.1k 320k");
         assert!(matches!(label, Cow::Borrowed(_)));
 

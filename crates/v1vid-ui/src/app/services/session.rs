@@ -137,13 +137,13 @@ impl App {
                 if let Some(track) = self.player.track.as_ref() {
                     let selected_matches = self
                         .selected
-                        .and_then(|index| self.tracks.get(index))
-                        .is_some_and(|selected| selected.path == track.path);
+                        .and_then(|index| self.tracks.row(index))
+                        .is_some_and(|selected| selected.path() == track.path.as_str());
                     if !selected_matches
                         && let Some(index) = self
                             .tracks
-                            .iter()
-                            .position(|candidate| candidate.path == track.path)
+                            .rows()
+                            .position(|candidate| candidate.path() == track.path.as_str())
                     {
                         self.selected = Some(index);
                     }
@@ -211,7 +211,7 @@ impl App {
             }
             Err(error) => {
                 self.daemon_online = false;
-                self.note_error("daemon offline", error);
+                self.note_error("daemon 通信失败", error);
             }
         }
 

@@ -25,6 +25,7 @@ use iced::{Color, Settings, Size, Theme};
 use iced_runtime::user_interface::{self, UserInterface};
 
 use v1vid_core::analysis;
+use v1vid_core::api::LibrarySnapshot;
 use v1vid_core::config::Config;
 use v1vid_core::db::Db;
 use v1vid_core::eq::{EqConfig, EqPreset};
@@ -929,7 +930,8 @@ impl Fixture {
         }
 
         let config = Config::load();
-        let groups = crate::library::wall_groups(&tracks, WallFacet::Album);
+        let snapshot = LibrarySnapshot::from_tracks(tracks.clone());
+        let groups = crate::library::wall_groups(&snapshot, WallFacet::Album);
         let mut featured_index = 0usize;
         let mut featured_lyrics = None;
         let mut best_lines = 0usize;
@@ -1108,7 +1110,9 @@ impl CaptureProgram {
             frost_enabled: true,
             ..Default::default()
         };
-        app.apply_library(Ok(self.fixture.tracks.clone()));
+        app.apply_library(Ok(Arc::new(LibrarySnapshot::from_tracks(
+            self.fixture.tracks.clone(),
+        ))));
 
         app.wall_thumbs.clear();
         app.wall_requested.clear();
@@ -1119,8 +1123,8 @@ impl CaptureProgram {
                 let cover = group
                     .indices
                     .iter()
-                    .filter_map(|&index| app.tracks.get(index))
-                    .filter_map(|track| track.cover_path.as_deref())
+                    .filter_map(|&index| app.tracks.row(index))
+                    .filter_map(|track| track.cover_path())
                     .find(|cover| self.fixture.covers.contains_key(*cover));
                 let art = cover
                     .and_then(|cover| self.fixture.covers.get(cover))

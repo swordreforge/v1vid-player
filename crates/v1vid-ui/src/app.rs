@@ -7,10 +7,10 @@ use iced::widget::canvas;
 use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
-use v1vid_core::api::SinkInfo;
+use v1vid_core::api::{LibrarySnapshot, PlaylistSnapshot, SinkInfo};
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{NoticeLevel, PlayerState, Track};
+use v1vid_core::model::{NoticeLevel, PlayerState};
 use v1vid_core::variant::{QualityPreference, SongKey};
 
 use crate::app::ipc_queue::{ControlCommand, EqCommand, PendingQueue, SpatialCommand};
@@ -62,7 +62,7 @@ pub(crate) use types::{
     BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, View, WallArt,
     WindowMode,
 };
-pub(crate) use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
+pub(crate) use v1vid_core::api::PlaylistSummary;
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Wallpaper mode needs a layer-shell surface on Linux and the WorkerW host
@@ -338,7 +338,7 @@ impl Default for App {
         let (watermark_images, watermark_notice) = watermark::load_images(&watermark);
 
         let mut app = Self {
-            tracks: Vec::new(),
+            tracks: Arc::new(LibrarySnapshot::default()),
             quality_labels: HashMap::new(),
             duration_labels: HashMap::new(),
             transport: TransportLabels::default(),
@@ -496,10 +496,10 @@ impl Default for App {
             search_open: false,
             drawer: Animation::new(false).very_quick(),
             drawer_tab: DrawerTab::Queue,
-            queue: Vec::new(),
+            queue: Arc::new(LibrarySnapshot::default()),
             playlists: Vec::new(),
             open_playlist: None,
-            open_playlist_entries: Vec::new(),
+            open_playlist_entries: Arc::new(PlaylistSnapshot::default()),
             playlist_name: String::new(),
             add_picker_open: false,
             new_list_name: String::new(),
@@ -530,7 +530,7 @@ const ALBUM_ROW_GAP: f32 = 2.0;
 const ALBUM_SCROLL_ID: &str = "album-tracks";
 
 pub struct App {
-    tracks: Vec<Track>,
+    tracks: Arc<LibrarySnapshot>,
     /// Preformatted quality badge per track path, rebuilt with the library so
     /// album/queue/playlist rows do not allocate labels on every frame.
     quality_labels: HashMap<String, String>,
@@ -826,10 +826,10 @@ pub struct App {
     search_open: bool,
     drawer: Animation<bool>,
     drawer_tab: DrawerTab,
-    queue: Vec<Track>,
+    queue: Arc<LibrarySnapshot>,
     playlists: Vec<PlaylistSummary>,
     open_playlist: Option<PlaylistSummary>,
-    open_playlist_entries: Vec<PlaylistEntry>,
+    open_playlist_entries: Arc<PlaylistSnapshot>,
     playlist_name: String,
     add_picker_open: bool,
     new_list_name: String,

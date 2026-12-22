@@ -5,10 +5,9 @@ use std::time::Instant;
 use iced::widget::{button, column, container, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use v1vid_core::model::Track;
+use v1vid_core::api::LibraryRow;
 
 use crate::app::{App, DrawerTab, Message, PlaylistSummary, WindowMode};
-use crate::library::track_artist;
 use crate::typography::{self, TextScale};
 
 /// Width of the queue drawer. Fixed so the slide distance does not depend on
@@ -231,7 +230,7 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
     }
 
     let current = state.player.queue_index;
-    let rows = state.queue.iter().enumerate().map(|(index, track)| {
+    let rows = state.queue.rows().enumerate().map(|(index, track)| {
         let is_current = index == current;
         let number = format!("{:>3}", index + 1);
         button(
@@ -245,7 +244,7 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
                         } else {
                             state.text_color()
                         }),
-                    text(track.title.as_str())
+                    text(track.title())
                         .font(typography::ui_font())
                         .size(state.px(typography::SUBTITLE))
                         .color(if is_current {
@@ -378,9 +377,9 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
 }
 
 /// Artist and cached quality badge on one line without per-frame `format!`.
-fn track_meta<'a>(state: &'a App, track: &'a Track, muted: Color) -> Element<'a, Message> {
+fn track_meta<'a>(state: &'a App, track: LibraryRow<'a>, muted: Color) -> Element<'a, Message> {
     row![
-        text(track_artist(track))
+        text(track.artist_or_album_artist())
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
             .color(muted),
@@ -388,7 +387,7 @@ fn track_meta<'a>(state: &'a App, track: &'a Track, muted: Color) -> Element<'a,
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
             .color(muted),
-        text(state.quality_label(track))
+        text(state.quality_label(&track))
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
             .color(muted),
@@ -406,14 +405,14 @@ fn playlist_detail<'a>(
 ) -> Element<'a, Message> {
     let rows = state
         .open_playlist_entries
-        .iter()
+        .rows()
         .enumerate()
         .map(|(index, entry)| {
-            let title = match &entry.track {
-                Some(track) => track.title.as_str(),
-                None => entry.path.as_str(),
+            let title = match entry.track() {
+                Some(track) => track.title(),
+                None => entry.path(),
             };
-            let subtitle: Element<'_, Message> = match &entry.track {
+            let subtitle: Element<'_, Message> = match entry.track() {
                 Some(track) => track_meta(state, track, muted),
                 None => text("文件缺失")
                     .font(typography::ui_font())
@@ -421,7 +420,7 @@ fn playlist_detail<'a>(
                     .color(muted)
                     .into(),
             };
-            let playable = entry.track.is_some();
+            let playable = entry.track().is_some();
             let mut row_button = button(
                 column![
                     text(title)
@@ -442,7 +441,7 @@ fn playlist_detail<'a>(
                 row_button = row_button.on_press(Message::PlayPlaylist(list.id, index));
             }
 
-            let path = entry.path.clone();
+            let path = entry.path().to_owned();
             row![
                 row_button,
                 button(crate::icons::trash(muted, 15.0))

@@ -2,8 +2,10 @@
 
 use iced::Task;
 
-use v1vid_core::api;
-use v1vid_core::model::{NoticeLevel, Track};
+use std::sync::Arc;
+
+use v1vid_core::api::{self, LibrarySnapshot, PlaylistSnapshot};
+use v1vid_core::model::NoticeLevel;
 
 use crate::app::ipc_queue::ControlCommand;
 use crate::app::{App, Message};
@@ -20,14 +22,18 @@ impl App {
         }
         self.queue_poll_in_flight = true;
         background::task(
-            || api::player_queue().map_err(|error| error.to_string()),
+            || {
+                api::player_queue()
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            },
             Message::QueueLoaded,
         )
     }
 
     pub(crate) fn apply_queue_loaded(
         &mut self,
-        result: Result<Vec<Track>, String>,
+        result: Result<Arc<LibrarySnapshot>, String>,
     ) -> Task<Message> {
         self.queue_poll_in_flight = false;
         let follow = if std::mem::take(&mut self.queue_poll_pending) {
@@ -80,9 +86,16 @@ impl App {
 
     pub(crate) fn open_playlist_summary(&mut self, id: i64) -> Task<Message> {
         self.open_playlist = self.playlists.iter().find(|list| list.id == id).cloned();
-        self.open_playlist_entries.clear();
+        self.open_playlist_entries = Arc::new(PlaylistSnapshot::default());
         background::task(
-            move || (id, api::playlist_get(id).map_err(|error| error.to_string())),
+            move || {
+                (
+                    id,
+                    api::playlist_get(id)
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string()),
+                )
+            },
             |(id, result)| Message::PlaylistEntriesLoaded(id, result),
         )
     }
@@ -90,7 +103,7 @@ impl App {
     pub(crate) fn apply_playlist_entries(
         &mut self,
         id: i64,
-        result: Result<Vec<v1vid_core::api::PlaylistEntry>, String>,
+        result: Result<Arc<PlaylistSnapshot>, String>,
     ) {
         if self.open_playlist.as_ref().is_none_or(|list| list.id != id) {
             return;
@@ -98,7 +111,7 @@ impl App {
         match result {
             Ok(entries) => self.open_playlist_entries = entries,
             Err(error) => {
-                self.open_playlist_entries.clear();
+                self.open_playlist_entries = Arc::new(PlaylistSnapshot::default());
                 self.note_error("playlist", error);
             }
         }
@@ -128,7 +141,7 @@ impl App {
 
     pub(crate) fn close_playlist(&mut self) {
         self.open_playlist = None;
-        self.open_playlist_entries.clear();
+        self.open_playlist_entries = Arc::new(PlaylistSnapshot::default());
     }
 
     pub(crate) fn play_playlist(&mut self, id: i64, index: usize) -> Task<Message> {
@@ -169,6 +182,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::model::Track;
 
     #[test]
     fn queue_snapshot_is_applied_after_the_worker_answers() {
@@ -177,7 +191,9 @@ mod tests {
             ..App::default()
         };
 
-        let _ = app.apply_queue_loaded(Ok(vec![Track::default()]));
+        let _ = app.apply_queue_loaded(Ok(Arc::new(LibrarySnapshot::from_tracks(vec![
+            Track::default(),
+        ]))));
 
         assert!(!app.queue_poll_in_flight);
         assert_eq!(app.queue.len(), 1);
