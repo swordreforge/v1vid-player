@@ -21,7 +21,9 @@ mod imp;
 #[path = "stub.rs"]
 mod imp;
 
+pub(crate) use imp::request_raw_with_timeout;
 pub use imp::{request, request_with_timeout, serve};
+pub use protocol::Reply;
 
 /// True when a daemon already answers on this session's control socket.
 ///

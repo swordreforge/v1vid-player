@@ -4,16 +4,18 @@ use serde_json::{Value, json};
 
 use crate::engine::handlers::bool_param;
 use crate::error::{Error, Result};
+use crate::ipc::Reply;
 use crate::scan::ScanOptions;
 
-use crate::engine::Engine;
+use crate::engine::{Engine, LibrarySnapshotCache};
 
 /// One `library.*` IPC method.
-type LibraryRoute = fn(&Engine, Value) -> Result<Value>;
+type LibraryRoute = fn(&Engine, Value) -> Result<Reply>;
 
 /// The `library.*` surface, in the same table shape as the player routes.
 const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
     ("library.list", Engine::library_list),
+    ("library.snapshot", Engine::library_snapshot),
     ("library.search", Engine::library_search),
     ("library.scan", Engine::library_scan),
     ("library.scan.status", Engine::library_scan_status),
@@ -26,7 +28,7 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
 ];
 
 impl Engine {
-    pub(crate) fn handle_library(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn handle_library(&self, method: &str, params: Value) -> Result<Reply> {
         let route = LIBRARY_ROUTES
             .iter()
             .find_map(|(name, route)| (*name == method).then_some(*route))
@@ -35,47 +37,82 @@ impl Engine {
         route(self, params)
     }
 
-    fn library_list(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.db.list_tracks()?)?)
+    fn library_list(&self, _params: Value) -> Result<Reply> {
+        let tracks = self.db.list_tracks()?;
+        Reply::typed(&tracks)
     }
 
-    fn library_search(&self, params: Value) -> Result<Value> {
+    fn library_snapshot(&self, params: Value) -> Result<Reply> {
+        Ok(self.snapshot_cache()?.reply(&params))
+    }
+
+    /// Reuses the encoded JSON/rkyv snapshot while `Db::library_revision`
+    /// stays unchanged. Building happens without holding the cache lock so a
+    /// slow database read cannot block other snapshot readers.
+    fn snapshot_cache(&self) -> Result<LibrarySnapshotCache> {
+        let revision = self.db.library_revision();
+        {
+            let guard = self
+                .snapshot_cache
+                .lock()
+                .map_err(|_| Error::Other("snapshot cache lock poisoned".into()))?;
+            if let Some(cache) = guard.as_ref().filter(|cache| cache.matches(revision)) {
+                return Ok(cache.clone());
+            }
+        }
+
+        let snapshot = self.db.library_snapshot()?;
+        let cache = LibrarySnapshotCache::build(revision, &snapshot)?;
+        let mut guard = self
+            .snapshot_cache
+            .lock()
+            .map_err(|_| Error::Other("snapshot cache lock poisoned".into()))?;
+        if guard
+            .as_ref()
+            .is_none_or(|cached| cached.revision() < cache.revision())
+        {
+            *guard = Some(cache.clone());
+        }
+        Ok(cache)
+    }
+
+    fn library_search(&self, params: Value) -> Result<Reply> {
         let query = crate::engine::handlers::str_param(&params, "query").unwrap_or_default();
-        Ok(serde_json::to_value(self.db.search(query)?)?)
+        let tracks = self.db.search(query)?;
+        Reply::typed(&tracks)
     }
 
-    fn library_scan(&self, _params: Value) -> Result<Value> {
+    fn library_scan(&self, _params: Value) -> Result<Reply> {
         let roots = self.music_roots()?;
         let options = self.scan_options()?;
-        Ok(serde_json::to_value(self.scan_job.start(
-            self.db.clone(),
-            roots,
-            options,
-        ))?)
+        let status = self.scan_job.start(self.db.clone(), roots, options);
+        Reply::typed(&status)
     }
 
-    fn library_scan_status(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.scan_job.status())?)
+    fn library_scan_status(&self, _params: Value) -> Result<Reply> {
+        let status = self.scan_job.status();
+        Reply::typed(&status)
     }
 
-    fn library_analyze(&self, params: Value) -> Result<Value> {
+    fn library_analyze(&self, params: Value) -> Result<Reply> {
         let force = bool_param(&params, "force").unwrap_or(false);
         let started = self.analysis.start(self.db.clone(), force);
-        Ok(json!({
+        Ok(Reply::from(json!({
             "started": started,
             "status": self.analysis.status(),
-        }))
+        })))
     }
 
-    fn library_analyze_status(&self, _params: Value) -> Result<Value> {
-        Ok(json!(self.analysis.status()))
+    fn library_analyze_status(&self, _params: Value) -> Result<Reply> {
+        Ok(Reply::from(json!(self.analysis.status())))
     }
 
-    fn library_roots(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.music_roots()?)?)
+    fn library_roots(&self, _params: Value) -> Result<Reply> {
+        let roots = self.music_roots()?;
+        Reply::typed(&roots)
     }
 
-    fn library_roots_add(&self, params: Value) -> Result<Value> {
+    fn library_roots_add(&self, params: Value) -> Result<Reply> {
         let path = root_argument(&params)?;
         if !path.is_dir() {
             return Err(Error::Other(format!(
@@ -97,15 +134,17 @@ impl Engine {
         // here instead of waiting for the next manual scan.
         let options = self.scan_options()?;
         self.scan_job.start(self.db.clone(), roots.clone(), options);
-        Ok(serde_json::to_value(roots)?)
+        Reply::typed(&roots)
     }
 
     /// Reads or changes the strict cover policy. Setting it starts a scan:
     /// `cover_path` is written at index time, so existing rows keep a sidecar
     /// cover until they are read again.
-    fn library_covers(&self, params: Value) -> Result<Value> {
+    fn library_covers(&self, params: Value) -> Result<Reply> {
         let Some(strict) = bool_param(&params, "strict") else {
-            return Ok(json!({ "strict": self.scan_options()?.strict_covers }));
+            return Ok(Reply::from(
+                json!({ "strict": self.scan_options()?.strict_covers }),
+            ));
         };
 
         let (roots, changed) = {
@@ -128,10 +167,10 @@ impl Engine {
             );
         }
 
-        Ok(json!({ "strict": strict }))
+        Ok(Reply::from(json!({ "strict": strict })))
     }
 
-    fn library_roots_remove(&self, params: Value) -> Result<Value> {
+    fn library_roots_remove(&self, params: Value) -> Result<Reply> {
         let path = root_argument(&params)?;
 
         let roots = {
@@ -146,7 +185,7 @@ impl Engine {
 
         // Removing a root only stops future scans; already indexed rows stay,
         // and pruning them is not part of a scan.
-        Ok(serde_json::to_value(roots)?)
+        Reply::typed(&roots)
     }
 
     /// The configured scan roots.
@@ -180,7 +219,36 @@ fn root_argument(params: &Value) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use crate::engine::handlers::library::LIBRARY_ROUTES;
+    use serde_json::json;
+
+    use super::LIBRARY_ROUTES;
+    use crate::api::dto::LibrarySnapshot;
+    use crate::engine::LibrarySnapshotCache;
+    use crate::ipc::Reply;
+    use crate::ipc::protocol::{BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_SCHEMA_SNAPSHOT};
+
+    #[test]
+    fn snapshot_format_negotiates_binary_and_defaults_to_json() {
+        let snapshot = LibrarySnapshot::default();
+        let cache = LibrarySnapshotCache::build(7, &snapshot).unwrap();
+        assert!(cache.matches(7));
+        assert!(!cache.matches(8));
+        match cache.reply(&json!({ "format": "rkyv" })) {
+            Reply::Binary {
+                format,
+                schema,
+                payload,
+            } => {
+                assert_eq!(format, BINARY_FORMAT_SNAPSHOT_RKYV);
+                assert_eq!(schema, BINARY_SCHEMA_SNAPSHOT);
+                let decoded = LibrarySnapshot::from_rkyv(&payload).unwrap();
+                assert!(decoded.tracks.is_empty());
+                assert!(decoded.strings.is_empty());
+            }
+            _ => panic!("expected binary reply"),
+        }
+        assert!(matches!(cache.reply(&json!({})), Reply::Raw(_)));
+    }
 
     #[test]
     fn library_routes_are_unique_and_namespaced() {

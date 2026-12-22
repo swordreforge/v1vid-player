@@ -11,10 +11,10 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use taut::{Align, Button, Color, Font, Length, Picture, Role, Ui};
-use v1vid_core::api::{PlaylistEntry, PlaylistSummary};
+use v1vid_core::api::{LibraryRow, LibrarySnapshot, PlaylistSnapshot, PlaylistSummary};
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState, Track};
-use v1vid_core::variant::quality_label;
+use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState};
+use v1vid_core::variant::{TrackInfo, quality_label};
 
 use crate::cover::CoverCommand;
 use crate::worker::{self, Event, IpcCommand};
@@ -48,16 +48,16 @@ pub struct LiteApp {
     seek_dragging: bool,
 
     tab: usize,
-    tracks: Vec<Track>,
+    tracks: Arc<LibrarySnapshot>,
     row_meta: Vec<RowMeta>,
     visible: Vec<usize>,
     query: String,
-    queue: Vec<Track>,
+    queue: Arc<LibrarySnapshot>,
     queue_meta: Vec<RowMeta>,
     playlists: Vec<PlaylistSummary>,
     playlists_loaded: bool,
     selected_playlist: Option<i64>,
-    playlist_entries: Vec<PlaylistEntry>,
+    playlist_entries: Arc<PlaylistSnapshot>,
     playlist_meta: Vec<Option<RowMeta>>,
     playlist_loading: bool,
     playlist_name_input: String,
@@ -89,16 +89,16 @@ impl Default for LiteApp {
             seek_value: 0.0,
             seek_dragging: false,
             tab: TAB_LIBRARY,
-            tracks: Vec::new(),
+            tracks: Arc::new(LibrarySnapshot::default()),
             row_meta: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
-            queue: Vec::new(),
+            queue: Arc::new(LibrarySnapshot::default()),
             queue_meta: Vec::new(),
             playlists: Vec::new(),
             playlists_loaded: false,
             selected_playlist: None,
-            playlist_entries: Vec::new(),
+            playlist_entries: Arc::new(PlaylistSnapshot::default()),
             playlist_meta: Vec::new(),
             playlist_loading: false,
             playlist_name_input: String::new(),
@@ -182,7 +182,7 @@ impl LiteApp {
             },
             Event::Queue(result) => match result {
                 Ok(tracks) => {
-                    self.queue_meta = build_row_meta(&tracks);
+                    self.queue_meta = tracks.rows().map(|track| row_meta_for(&track)).collect();
                     self.queue = tracks;
                 }
                 Err(error) => {
@@ -199,13 +199,13 @@ impl LiteApp {
                     if !selected_exists {
                         if let Some(first) = self.playlists.first().map(|playlist| playlist.id) {
                             self.selected_playlist = Some(first);
-                            self.playlist_entries.clear();
+                            self.playlist_entries = Arc::new(PlaylistSnapshot::default());
                             self.playlist_meta.clear();
                             self.playlist_loading = true;
                             self.send_ipc(IpcCommand::LoadPlaylist(first));
                         } else {
                             self.selected_playlist = None;
-                            self.playlist_entries.clear();
+                            self.playlist_entries = Arc::new(PlaylistSnapshot::default());
                             self.playlist_meta.clear();
                             self.playlist_loading = false;
                         }
@@ -224,13 +224,13 @@ impl LiteApp {
                 match entries {
                     Ok(entries) => {
                         self.playlist_meta = entries
-                            .iter()
-                            .map(|entry| entry.track.as_ref().map(row_meta_for))
+                            .rows()
+                            .map(|entry| entry.track().map(|track| row_meta_for(&track)))
                             .collect();
                         self.playlist_entries = entries;
                     }
                     Err(error) => {
-                        self.playlist_entries.clear();
+                        self.playlist_entries = Arc::new(PlaylistSnapshot::default());
                         self.playlist_meta.clear();
                         self.status = format!("歌单读取失败：{error}");
                     }
@@ -238,7 +238,7 @@ impl LiteApp {
             }
             Event::PlaylistCreated(id) => {
                 self.selected_playlist = Some(id);
-                self.playlist_entries.clear();
+                self.playlist_entries = Arc::new(PlaylistSnapshot::default());
                 self.playlist_meta.clear();
                 self.playlist_loading = true;
             }
@@ -283,7 +283,7 @@ impl LiteApp {
         }
     }
 
-    fn apply_library(&mut self, tracks: Vec<Track>) {
+    fn apply_library(&mut self, tracks: Arc<LibrarySnapshot>) {
         self.row_meta = build_row_meta(&tracks);
         self.tracks = tracks;
         self.rebuild_visible();
@@ -345,7 +345,7 @@ impl LiteApp {
             return;
         }
         self.selected_playlist = Some(id);
-        self.playlist_entries.clear();
+        self.playlist_entries = Arc::new(PlaylistSnapshot::default());
         self.playlist_meta.clear();
         self.playlist_loading = true;
         self.send_ipc(IpcCommand::LoadPlaylist(id));
@@ -373,11 +373,11 @@ impl LiteApp {
             self.visible.extend(0..self.tracks.len());
             return;
         }
-        for (index, track) in self.tracks.iter().enumerate() {
-            let matches = contains_ci(&track.title, &query)
-                || contains_ci(&track.artist, &query)
-                || contains_ci(&track.album, &query)
-                || contains_ci(&track.path, &query);
+        for (index, track) in self.tracks.rows().enumerate() {
+            let matches = contains_ci(track.title(), &query)
+                || contains_ci(track.artist(), &query)
+                || contains_ci(track.album(), &query)
+                || contains_ci(track.path(), &query);
             if matches {
                 self.visible.push(index);
             }
@@ -428,10 +428,14 @@ impl LiteApp {
     }
 
     fn play_index(&mut self, index: usize) {
-        if self.tracks.get(index).is_none() {
+        if self.tracks.row(index).is_none() {
             return;
         }
-        let paths: Vec<String> = self.tracks.iter().map(|track| track.path.clone()).collect();
+        let paths: Vec<String> = self
+            .tracks
+            .rows()
+            .map(|track| track.path().to_owned())
+            .collect();
         self.send_ipc(IpcCommand::PlayQueue { paths, index });
     }
 
@@ -704,17 +708,17 @@ impl LiteApp {
         let range = ui.list(self.visible.len(), TRACK_ROW_HEIGHT);
         for position in range {
             let track_index = self.visible[position];
-            let Some(track) = self.tracks.get(track_index) else {
+            let Some(track) = self.tracks.row(track_index) else {
                 continue;
             };
-            let selected = playing_path == Some(track.path.as_str());
+            let selected = playing_path == Some(track.path());
             let meta = self.row_meta.get(track_index);
             if track_row(
                 ui,
                 t,
-                ("library", track.path.as_str()),
+                ("library", track.path()),
                 position + 1,
-                track,
+                TrackLine::from_row(track),
                 meta,
                 selected,
             ) {
@@ -760,7 +764,7 @@ impl LiteApp {
         let mut jump_request = None;
         let range = ui.list(self.queue.len(), TRACK_ROW_HEIGHT);
         for position in range {
-            let Some(track) = self.queue.get(position) else {
+            let Some(track) = self.queue.row(position) else {
                 continue;
             };
             let selected = position == self.player.queue_index;
@@ -768,9 +772,9 @@ impl LiteApp {
             if track_row(
                 ui,
                 t,
-                ("queue", position, track.path.as_str()),
+                ("queue", position, track.path()),
                 position + 1,
-                track,
+                TrackLine::from_row(track),
                 meta,
                 selected,
             ) {
@@ -1055,12 +1059,12 @@ impl LiteApp {
                 let mut play_request = None;
                 let range = ui.list(self.playlist_entries.len(), TRACK_ROW_HEIGHT);
                 for position in range {
-                    let Some(entry) = self.playlist_entries.get(position) else {
+                    let Some(entry) = self.playlist_entries.row(position) else {
                         continue;
                     };
-                    let Some(track) = entry.track.as_ref() else {
+                    let Some(track) = entry.track() else {
                         ui.row()
-                            .key(("playlist-missing", id, position, entry.path.as_str()))
+                            .key(("playlist-missing", id, position, entry.path()))
                             .w(Length::Grow(1.0))
                             .h(Length::Px(TRACK_ROW_HEIGHT))
                             .pad((8.0, 0.0))
@@ -1073,7 +1077,7 @@ impl LiteApp {
                             .show();
                         ui.el()
                             .w(Length::Grow(1.0))
-                            .text(&entry.path, t.small_font, t.text_dim)
+                            .text(entry.path(), t.small_font, t.text_dim)
                             .clip()
                             .show();
                         ui.note("文件缺失");
@@ -1084,13 +1088,13 @@ impl LiteApp {
                         .playlist_meta
                         .get(position)
                         .and_then(|meta| meta.as_ref());
-                    let selected = playing_path == Some(entry.path.as_str());
+                    let selected = playing_path == Some(entry.path());
                     if track_row(
                         ui,
                         t,
-                        ("playlist", id, position, entry.path.as_str()),
+                        ("playlist", id, position, entry.path()),
                         position + 1,
-                        track,
+                        TrackLine::from_row(track),
                         meta,
                         selected,
                     ) {
@@ -1110,6 +1114,23 @@ impl LiteApp {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TrackLine<'a> {
+    title: &'a str,
+    artist: &'a str,
+    album: &'a str,
+}
+
+impl<'a> TrackLine<'a> {
+    fn from_row(track: LibraryRow<'a>) -> Self {
+        Self {
+            title: track.title(),
+            artist: track.artist(),
+            album: track.album(),
+        }
+    }
+}
+
 /// One track row shared by the library, queue and playlist panels. Returns
 /// whether the row was clicked.
 fn track_row(
@@ -1117,7 +1138,7 @@ fn track_row(
     t: taut::Theme,
     key: impl std::hash::Hash,
     number: usize,
-    track: &Track,
+    track: TrackLine<'_>,
     meta: Option<&RowMeta>,
     selected: bool,
 ) -> bool {
@@ -1142,13 +1163,13 @@ fn track_row(
         .show();
     ui.el()
         .w(Length::Grow(1.0))
-        .text(text_or(&track.title, "未知标题"), t.font, t.text)
+        .text(text_or(track.title, "未知标题"), t.font, t.text)
         .clip()
         .show();
     ui.el()
         .w(Length::Px(if wide { 170.0 } else { 120.0 }))
         .text(
-            text_or(&track.artist, "未知艺术家"),
+            text_or(track.artist, "未知艺术家"),
             t.small_font,
             t.text_dim,
         )
@@ -1157,7 +1178,7 @@ fn track_row(
     if wide {
         ui.el()
             .w(Length::Px(180.0))
-            .text(text_or(&track.album, "未知专辑"), t.small_font, t.text_dim)
+            .text(text_or(track.album, "未知专辑"), t.small_font, t.text_dim)
             .clip()
             .show();
     }
@@ -1177,8 +1198,8 @@ fn track_row(
     }
     let row_name = format!(
         "{} · {}",
-        text_or(&track.title, ""),
-        text_or(&track.artist, "")
+        text_or(track.title, ""),
+        text_or(track.artist, "")
     );
     ui.close();
     ui.tell(&row, Role::Row, Some(selected), &row_name);
@@ -1186,14 +1207,14 @@ fn track_row(
     row.clicked
 }
 
-fn build_row_meta(tracks: &[Track]) -> Vec<RowMeta> {
-    tracks.iter().map(row_meta_for).collect()
+fn build_row_meta(tracks: &LibrarySnapshot) -> Vec<RowMeta> {
+    tracks.rows().map(|track| row_meta_for(&track)).collect()
 }
 
-fn row_meta_for(track: &Track) -> RowMeta {
+fn row_meta_for<T: TrackInfo + ?Sized>(track: &T) -> RowMeta {
     RowMeta {
         quality: quality_label(track),
-        duration: format_ms(track.duration_ms),
+        duration: format_ms(track.duration_ms()),
     }
 }
 
@@ -1233,6 +1254,7 @@ mod tests {
     use std::sync::mpsc;
     use taut::testing::Trial;
     use v1vid_core::lyrics::LyricLine;
+    use v1vid_core::model::Track;
 
     fn track(path: &str, title: &str, artist: &str, album: &str, cover: Option<&str>) -> Track {
         Track {
@@ -1250,7 +1272,7 @@ mod tests {
 
     fn app_with(tracks: Vec<Track>, player: PlayerState) -> LiteApp {
         let mut app = LiteApp::default();
-        app.apply_library(tracks);
+        app.apply_library(Arc::new(LibrarySnapshot::from_tracks(tracks)));
         app.apply_player(player);
         app
     }
@@ -1421,10 +1443,10 @@ mod tests {
         trial.press(Role::Tab, "队列");
         assert!(matches!(rx.try_recv(), Ok(IpcCommand::LoadQueue)));
 
-        let queue = vec![
+        let queue = Arc::new(LibrarySnapshot::from_tracks(vec![
             track("/music/one.flac", "当前曲目", "周杰伦", "范特西", None),
             track("/music/two.flac", "队列歌曲", "歌手乙", "专辑二", None),
-        ];
+        ]));
         trial
             .app
             .handle_event(Event::Queue(Ok(queue)), &mut trial.ui);
@@ -1453,10 +1475,10 @@ mod tests {
         app.selected_playlist = Some(7);
         let entry_track = track("/music/two.flac", "列表歌曲", "歌手乙", "专辑二", None);
         app.playlist_meta = vec![Some(row_meta_for(&entry_track))];
-        app.playlist_entries = vec![PlaylistEntry {
-            path: "/music/two.flac".into(),
-            track: Some(entry_track),
-        }];
+        app.playlist_entries = Arc::new(PlaylistSnapshot::from_items(vec![(
+            "/music/two.flac".into(),
+            Some(entry_track),
+        )]));
         app.tab = TAB_PLAYLISTS;
         let mut trial = trial(app);
 
@@ -1514,10 +1536,10 @@ mod tests {
         trial.app.handle_event(
             Event::PlaylistLoaded {
                 id: 3,
-                entries: Ok(vec![PlaylistEntry {
-                    path: "/music/two.flac".into(),
-                    track: Some(entry_track.clone()),
-                }]),
+                entries: Ok(Arc::new(PlaylistSnapshot::from_items(vec![(
+                    "/music/two.flac".into(),
+                    Some(entry_track.clone()),
+                )]))),
             },
             &mut trial.ui,
         );

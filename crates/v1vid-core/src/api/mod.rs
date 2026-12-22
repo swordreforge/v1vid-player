@@ -8,4 +8,7 @@ pub mod dto;
 
 pub use crate::sink::{OutputPreference, SinkInfo};
 pub use client::*;
-pub use dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
+pub use dto::{
+    CreatedPlaylist, LibraryRow, LibrarySnapshot, LibraryTrack, OutputPreferenceStatus,
+    PlaylistEntry, PlaylistRow, PlaylistSnapshot, PlaylistSummary,
+};

@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
@@ -30,7 +31,10 @@ use windows::core::{Error as WinError, HRESULT, PCWSTR};
 
 use crate::error::{Error, Result};
 use crate::ipc::pool::{WorkerPool, worker_count};
-use crate::ipc::protocol::{MAX_MESSAGE, Request, Response};
+use crate::ipc::protocol::{
+    BINARY_HEADER_LEN, BINARY_MAGIC, MAX_MESSAGE, RawResponse, Reply, Request, Response,
+    decode_binary_header, decode_json_result, decode_response, encode_binary_frame,
+};
 use crate::platform::windows::identity;
 
 const BUFFER_SIZE: u32 = 64 * 1024;
@@ -39,7 +43,11 @@ pub fn request(method: &str, params: Value) -> Result<Value> {
     request_with_timeout(method, params, Duration::from_secs(15))
 }
 
-pub fn request_with_timeout(method: &str, params: Value, timeout: Duration) -> Result<Value> {
+pub fn request_with_timeout<T: DeserializeOwned>(
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<T> {
     let handle = connect(&identity::pipe_name(), timeout)?;
     let result = exchange(handle, method, params, timeout);
     unsafe {
@@ -48,7 +56,20 @@ pub fn request_with_timeout(method: &str, params: Value, timeout: Duration) -> R
     result
 }
 
-fn exchange(handle: HANDLE, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+pub(crate) fn request_raw_with_timeout(
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<RawResponse> {
+    let handle = connect(&identity::pipe_name(), timeout)?;
+    let result = exchange_raw(handle, method, params, timeout);
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
+fn write_request(handle: HANDLE, method: &str, params: Value) -> Result<()> {
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos() as u64)
@@ -62,23 +83,33 @@ fn exchange(handle: HANDLE, method: &str, params: Value, timeout: Duration) -> R
 
     let mut payload = serde_json::to_vec(&request)?;
     payload.push(b'\n');
-    write_all(handle, &payload)?;
+    write_all(handle, &payload)
+}
+
+fn exchange<T: DeserializeOwned>(
+    handle: HANDLE,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<T> {
+    write_request(handle, method, params)?;
 
     let line = read_line(handle, timeout)?;
     if line.is_empty() {
         return Err(Error::Ipc("empty response from daemon".into()));
     }
 
-    let response: Response = serde_json::from_slice(&line)?;
-    if response.ok {
-        Ok(response.result)
-    } else {
-        Err(Error::Ipc(
-            response
-                .error
-                .unwrap_or_else(|| "unknown daemon error".to_string()),
-        ))
-    }
+    decode_response(&line)
+}
+
+fn exchange_raw(
+    handle: HANDLE,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<RawResponse> {
+    write_request(handle, method, params)?;
+    read_raw_response(handle, timeout)
 }
 
 fn connect(name: &str, timeout: Duration) -> Result<HANDLE> {
@@ -124,11 +155,11 @@ fn connect(name: &str, timeout: Duration) -> Result<HANDLE> {
     }
 }
 
-type Handler = dyn Fn(&str, Value) -> Result<Value> + Send + Sync;
+type Handler = dyn Fn(&str, Value) -> Result<Reply> + Send + Sync;
 
 pub fn serve<F>(handler: F) -> Result<()>
 where
-    F: Fn(&str, Value) -> Result<Value> + Send + Sync + 'static,
+    F: Fn(&str, Value) -> Result<Reply> + Send + Sync + 'static,
 {
     let wide = identity::wide(&identity::pipe_name());
     let handler: Arc<Handler> = Arc::new(handler);
@@ -215,8 +246,18 @@ fn handle_connection(handle: HANDLE, handler: &Handler) -> Result<()> {
 }
 
 fn write_response(handle: HANDLE, response: &Response) -> Result<()> {
-    let mut payload = serde_json::to_vec(response)?;
-    payload.push(b'\n');
+    let payload = match &response.result {
+        Reply::Binary {
+            format,
+            schema,
+            payload,
+        } => encode_binary_frame(*format, *schema, payload.as_ref())?,
+        _ => {
+            let mut payload = serde_json::to_vec(response)?;
+            payload.push(b'\n');
+            payload
+        }
+    };
     write_all(handle, &payload)?;
     // Wait until the client has read the response before the instance is
     // disconnected, otherwise a short reply can be lost with the pipe.
@@ -269,7 +310,104 @@ fn read_line(handle: HANDLE, timeout: Duration) -> Result<Vec<u8>> {
         }
         line.extend_from_slice(&chunk[..read as usize]);
         if line.len() > MAX_MESSAGE {
-            return Err(Error::Ipc("message is too large".into()));
+            return Err(Error::MessageTooLarge);
         }
     }
+}
+
+struct PipeReader {
+    handle: HANDLE,
+    deadline: Instant,
+    pending: Vec<u8>,
+}
+
+impl PipeReader {
+    fn new(handle: HANDLE, timeout: Duration) -> Self {
+        Self {
+            handle,
+            deadline: Instant::now() + timeout,
+            pending: Vec::new(),
+        }
+    }
+
+    fn fill_at_least(&mut self, needed: usize) -> Result<()> {
+        while self.pending.len() < needed {
+            if self.pending.len() > MAX_MESSAGE {
+                return Err(Error::MessageTooLarge);
+            }
+            let mut available = 0u32;
+            unsafe { PeekNamedPipe(self.handle, None, 0, None, Some(&mut available), None) }
+                .map_err(|error| Error::Ipc(format!("peek: {error}")))?;
+
+            if available == 0 {
+                if Instant::now() >= self.deadline {
+                    return Err(Error::Ipc("timed out waiting for the daemon".into()));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+
+            let take = (available as usize).min(4096);
+            let mut chunk = [0u8; 4096];
+            let mut read = 0u32;
+            unsafe { ReadFile(self.handle, Some(&mut chunk[..take]), Some(&mut read), None) }
+                .map_err(|error| Error::Ipc(format!("read: {error}")))?;
+            if read == 0 {
+                return Err(Error::Ipc("the daemon closed the pipe".into()));
+            }
+            self.pending.extend_from_slice(&chunk[..read as usize]);
+            if self.pending.len() > MAX_MESSAGE {
+                return Err(Error::MessageTooLarge);
+            }
+        }
+        Ok(())
+    }
+
+    fn first_byte(&mut self) -> Result<u8> {
+        self.fill_at_least(1)?;
+        self.pending
+            .first()
+            .copied()
+            .ok_or_else(|| Error::Ipc("empty response from daemon".into()))
+    }
+
+    fn read_exact_bytes(&mut self, out: &mut [u8]) -> Result<()> {
+        self.fill_at_least(out.len())?;
+        out.copy_from_slice(&self.pending[..out.len()]);
+        self.pending.drain(..out.len());
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> Result<Vec<u8>> {
+        loop {
+            if let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+                return Ok(self.pending.drain(..=end).collect());
+            }
+            self.fill_at_least(self.pending.len() + 1)?;
+        }
+    }
+}
+
+fn read_raw_response(handle: HANDLE, timeout: Duration) -> Result<RawResponse> {
+    let mut reader = PipeReader::new(handle, timeout);
+    let first = reader.first_byte()?;
+    if first == b'{' {
+        let line = reader.read_line()?;
+        return decode_json_result(&line).map(RawResponse::Json);
+    }
+    if first == BINARY_MAGIC[0] {
+        let mut header = [0u8; BINARY_HEADER_LEN];
+        reader.read_exact_bytes(&mut header)?;
+        let (format, schema, length) = decode_binary_header(&header)?;
+        let mut payload = vec![0u8; length];
+        reader.read_exact_bytes(&mut payload)?;
+        return Ok(RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        });
+    }
+    Err(Error::Ipc(format!(
+        "unexpected response prefix: {first:#04x}"
+    )))
 }

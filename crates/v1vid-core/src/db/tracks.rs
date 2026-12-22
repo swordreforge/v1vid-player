@@ -5,6 +5,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::api::dto::{LibrarySnapshot, LibraryTrack, SnapshotInterner};
 use crate::error::{Error, Result};
 use crate::model::Track;
 
@@ -24,6 +25,9 @@ const LIST_TRACKS_SQL: &str = concat!(
     track_cols!(),
     " FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
 );
+/// Only the columns `LibrarySnapshot` carries, in the same order as the full
+/// list query, so the snapshot query never materializes a full `Track`.
+const LIBRARY_SNAPSHOT_SQL: &str = "SELECT path, title, artist, album, album_artist, track_no, disc_no, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, media_path FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title";
 const SEARCH_TRACKS_SQL: &str = concat!(
     "SELECT ",
     track_cols!(),
@@ -109,7 +113,9 @@ fn upsert_row(conn: &rusqlite::Connection, track: &Track) -> Result<i64> {
 impl Db {
     pub fn upsert_track(&self, track: &Track) -> Result<i64> {
         let conn = self.lock()?;
-        upsert_row(&conn, track)
+        let id = upsert_row(&conn, track)?;
+        self.bump_library_revision();
+        Ok(id)
     }
 
     /// Writes several tracks in one transaction and returns the tracks that
@@ -124,8 +130,74 @@ impl Db {
                 failures.push((index, error));
             }
         }
+        let changed = failures.len() < tracks.len();
         transaction.commit()?;
+        if changed {
+            self.bump_library_revision();
+        }
         Ok(failures)
+    }
+
+    /// Reads the compact snapshot rows directly from SQLite. The string table
+    /// is built during row iteration, avoiding a temporary `Vec<Track>`.
+    pub fn library_snapshot(&self) -> Result<LibrarySnapshot> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
+        let mut rows = stmt.query([])?;
+        let mut strings = SnapshotInterner::new();
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let title: String = row.get(1)?;
+            let artist_value: String = row.get(2)?;
+            let artist = strings.intern(&artist_value);
+            let album_value: String = row.get(3)?;
+            let album = strings.intern(&album_value);
+            let album_artist_value: Option<String> = row.get(4)?;
+            let album_artist = album_artist_value
+                .as_deref()
+                .and_then(|value| strings.intern(value));
+            let track_no = row.get::<_, Option<i64>>(5)?.map(|value| value as u32);
+            let disc_no = row.get::<_, Option<i64>>(6)?.map(|value| value as u32);
+            let duration_ms = row.get::<_, i64>(7)?.max(0) as u64;
+            let bitrate = row.get::<_, Option<i64>>(8)?.map(|value| value as u32);
+            let sample_rate = row.get::<_, Option<i64>>(9)?.map(|value| value as u32);
+            let channels = row.get::<_, Option<i64>>(10)?.map(|value| value as u32);
+            let codec_value: Option<String> = row.get(11)?;
+            let codec = codec_value
+                .as_deref()
+                .and_then(|value| strings.intern(value));
+            let cover_value: Option<String> = row.get(12)?;
+            let cover_path = cover_value
+                .as_deref()
+                .and_then(|value| strings.intern(value));
+            let size = row.get::<_, i64>(13)?.max(0) as u64;
+            let media_value: Option<String> = row.get(14)?;
+            let media_path = media_value
+                .as_deref()
+                .and_then(|value| strings.intern(value));
+            tracks.push(LibraryTrack {
+                path,
+                title,
+                artist,
+                album,
+                album_artist,
+                track_no,
+                disc_no,
+                duration_ms,
+                bitrate,
+                sample_rate,
+                channels,
+                codec,
+                cover_path,
+                size,
+                media_path,
+            });
+        }
+        Ok(LibrarySnapshot {
+            strings: strings.into_strings(),
+            tracks,
+        })
     }
 
     pub fn list_tracks(&self) -> Result<Vec<Track>> {
@@ -216,6 +288,9 @@ impl Db {
     pub fn remove_track_by_path(&self, path: &str) -> Result<bool> {
         let conn = self.lock()?;
         let removed = conn.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
+        if removed > 0 {
+            self.bump_library_revision();
+        }
         Ok(removed > 0)
     }
 
@@ -235,6 +310,9 @@ impl Db {
             }
         }
         transaction.commit()?;
+        if removed > 0 {
+            self.bump_library_revision();
+        }
         Ok(removed)
     }
 

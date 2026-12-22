@@ -9,67 +9,67 @@ pub struct Track {
     #[serde(default)]
     pub id: i64,
     pub path: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub album: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_artist: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_no: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_no: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<String>,
     #[serde(default)]
     pub duration_ms: u64,
     /// Audio bitrate in kbps (lofty's unit; the DSD scan path derives the same
     /// unit from its sample rate and channel count).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate: Option<u32>,
     /// Sample rate in Hz.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_path: Option<String>,
     #[serde(default)]
     pub size: u64,
     #[serde(default)]
     pub mtime: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaygain_track_gain: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaygain_track_peak: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaygain_album_gain: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaygain_album_peak: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lufs: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lufs_peak: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_lufs: Option<f32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_lufs_peak: Option<f32>,
     /// Audio file that holds the samples. `None` for ordinary files; a CUE
     /// virtual track keeps the whole-file path here while `path` carries the
     /// `#cueN` fragment that makes the row unique.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_path: Option<String>,
     /// Start of this track inside [`Self::media`], for CUE virtual tracks.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_start_ms: Option<u64>,
     /// End of this track inside [`Self::media`], for CUE virtual tracks.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_end_ms: Option<u64>,
 }
 
@@ -436,6 +436,84 @@ impl PlayerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_json_omits_unset_optional_and_empty_text_fields() {
+        let track = Track {
+            path: "/music/a.flac".into(),
+            title: "A".into(),
+            ..Track::default()
+        };
+        let value = serde_json::to_value(&track).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(
+            object.get("path"),
+            Some(&serde_json::json!("/music/a.flac"))
+        );
+        assert_eq!(object.get("title"), Some(&serde_json::json!("A")));
+        assert!(!object.contains_key("album"), "{value}");
+        assert!(!object.contains_key("cover_path"), "{value}");
+        assert!(!object.contains_key("cue_start_ms"), "{value}");
+        assert!(!object.contains_key("replaygain_track_gain"), "{value}");
+
+        let decoded: Track = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.path, track.path);
+        assert_eq!(decoded.title, track.title);
+        assert!(decoded.album.is_empty());
+        assert_eq!(decoded.cover_path, None);
+        assert_eq!(decoded.cue_start_ms, None);
+
+        // A minimal row from an older or newer peer still fills in defaults.
+        let minimal: Track = serde_json::from_str(r#"{"path":"/music/b.flac"}"#).unwrap();
+        assert_eq!(minimal.path, "/music/b.flac");
+        assert!(minimal.title.is_empty());
+        assert_eq!(minimal.track_no, None);
+    }
+
+    #[test]
+    fn track_json_round_trips_set_optional_fields() {
+        let track = Track {
+            id: 9,
+            path: "/music/album/track.flac#cue1".into(),
+            title: "Title".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: Some("Album Artist".into()),
+            track_no: Some(3),
+            disc_no: Some(1),
+            year: Some(1999),
+            genre: Some("Jazz".into()),
+            duration_ms: 180_000,
+            bitrate: Some(950),
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            codec: Some("Flac".into()),
+            cover_path: Some("/covers/a.jpg".into()),
+            size: 1234,
+            mtime: 5678,
+            replaygain_track_gain: Some(-2.5),
+            replaygain_track_peak: Some(0.9),
+            replaygain_album_gain: Some(-2.0),
+            replaygain_album_peak: Some(0.8),
+            lufs: Some(-14.0),
+            lufs_peak: Some(0.9),
+            album_lufs: Some(-13.0),
+            album_lufs_peak: Some(1.0),
+            media_path: Some("/music/album/track.flac".into()),
+            cue_start_ms: Some(1_000),
+            cue_end_ms: Some(2_000),
+        };
+        let value = serde_json::to_value(&track).unwrap();
+        let decoded: Track = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.path, track.path);
+        assert_eq!(decoded.album_artist, track.album_artist);
+        assert_eq!(decoded.genre, track.genre);
+        assert_eq!(decoded.codec, track.codec);
+        assert_eq!(decoded.cover_path, track.cover_path);
+        assert_eq!(decoded.media_path, track.media_path);
+        assert_eq!(decoded.cue_start_ms, track.cue_start_ms);
+        assert_eq!(decoded.cue_end_ms, track.cue_end_ms);
+    }
 
     #[test]
     fn a_shared_fallback_still_counts_as_a_dsp_bypass() {

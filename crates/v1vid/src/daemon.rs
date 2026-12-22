@@ -89,10 +89,10 @@ pub fn run() -> anyhow::Result<()> {
             .spawn(move || {
                 let handler = move |method: &str,
                                     params: serde_json::Value|
-                      -> v1vid_core::Result<serde_json::Value> {
+                      -> v1vid_core::Result<v1vid_core::ipc::Reply> {
                     if method == "app.quit" {
                         shutdown.store(true, Ordering::Relaxed);
-                        return Ok(json!({ "ok": true }));
+                        return Ok(json!({ "ok": true }).into());
                     }
 
                     if method == "frontend.set" {
@@ -150,7 +150,8 @@ pub fn run() -> anyhow::Result<()> {
                             "ui_request": state.ui_request.map(supervisor::UiSurface::key),
                             "ui_surface": state.ui_surface.map(supervisor::UiSurface::key),
                             "ui_mode": state.ui_mode.map(supervisor::UiSurface::key),
-                        }));
+                        })
+                        .into());
                     }
 
                     engine.dispatch(method, params)

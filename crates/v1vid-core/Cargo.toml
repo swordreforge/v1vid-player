@@ -19,13 +19,24 @@ nusb = "0.2"
 oxideav-ape = { version = "0.0.5", default-features = false }
 oxideav-wavpack = "0.0.5"
 rtrb = "0.4.1"
+# Fixed format features on purpose: the wire format is binary and versioned in
+# `ipc::protocol`; enabling workspace features that change the layout must bump
+# the frame schema. `unaligned` lets socket/pipe bytes be read without copying
+# into an aligned buffer.
+rkyv = { version = "0.8", default-features = false, features = [
+    "std",
+    "bytecheck",
+    "little_endian",
+    "pointer_width_32",
+    "unaligned",
+] }
 # 0.41 pulls libsqlite3-sys 0.39, the first release bundling a SQLite that
 # carries the fix for RUSTSEC-2026-0459 (crafted db + -wal pair leaking
 # page-cache memory). It declares Rust 1.89, hence the workspace MSRV.
 rusqlite = { version = "0.41", features = ["bundled"] }
 rusty-opus = "1.0.2"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["raw_value"] }
 symphonia = { version = "0.6.1", features = ["all"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"

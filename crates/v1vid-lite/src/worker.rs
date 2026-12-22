@@ -13,9 +13,9 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-use v1vid_core::api::{self, PlaylistEntry, PlaylistSummary};
+use v1vid_core::api::{self, LibrarySnapshot, PlaylistSnapshot, PlaylistSummary};
 use v1vid_core::lyrics::LyricDoc;
-use v1vid_core::model::{LoopMode, PlayerState, Track};
+use v1vid_core::model::{LoopMode, PlayerState};
 
 use crate::cover::{self, CoverCommand};
 
@@ -29,12 +29,12 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 pub enum Event {
     Player(Result<PlayerState, String>),
-    Library(Result<Vec<Track>, String>),
-    Queue(Result<Vec<Track>, String>),
+    Library(Result<Arc<LibrarySnapshot>, String>),
+    Queue(Result<Arc<LibrarySnapshot>, String>),
     Playlists(Result<Vec<PlaylistSummary>, String>),
     PlaylistLoaded {
         id: i64,
-        entries: Result<Vec<PlaylistEntry>, String>,
+        entries: Result<Arc<PlaylistSnapshot>, String>,
     },
     PlaylistCreated(i64),
     Lyrics {
@@ -141,7 +141,9 @@ fn send_player(events: &taut::Sender<Event>) -> bool {
 }
 
 fn send_library(events: &taut::Sender<Event>) -> bool {
-    let result = api::library_list().map_err(|error| error.to_string());
+    let result = api::library_snapshot()
+        .map(Arc::new)
+        .map_err(|error| error.to_string());
     let ok = result.is_ok();
     events.send(Event::Library(result));
     ok
@@ -149,7 +151,9 @@ fn send_library(events: &taut::Sender<Event>) -> bool {
 
 fn send_queue(events: &taut::Sender<Event>) {
     events.send(Event::Queue(
-        api::player_queue().map_err(|error| error.to_string()),
+        api::player_queue()
+            .map(Arc::new)
+            .map_err(|error| error.to_string()),
     ));
 }
 
@@ -162,7 +166,9 @@ fn send_playlists(events: &taut::Sender<Event>) {
 fn send_playlist(events: &taut::Sender<Event>, id: i64) {
     events.send(Event::PlaylistLoaded {
         id,
-        entries: api::playlist_get(id).map_err(|error| error.to_string()),
+        entries: api::playlist_get(id)
+            .map(Arc::new)
+            .map_err(|error| error.to_string()),
     });
 }
 

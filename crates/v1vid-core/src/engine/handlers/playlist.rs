@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 
+use crate::api::dto::{PlaylistEntry, PlaylistSnapshot};
 use crate::engine::handlers::{str_param, u64_param};
 use crate::error::{Error, Result};
+use crate::ipc::Reply;
+use crate::ipc::protocol::{BINARY_FORMAT_PLAYLIST_RKYV, BINARY_SCHEMA_PLAYLIST};
 use crate::model::Track;
 
 use crate::engine::Engine;
@@ -17,7 +20,6 @@ const PLAYLIST_ROUTES: &[(&str, PlaylistRoute)] = &[
     ("playlist.create", Engine::playlist_create),
     ("playlist.rename", Engine::playlist_rename),
     ("playlist.delete", Engine::playlist_delete),
-    ("playlist.get", Engine::playlist_get),
     ("playlist.save_queue", Engine::playlist_save_queue),
     ("playlist.add_item", Engine::playlist_add_item),
     ("playlist.remove_item", Engine::playlist_remove_item),
@@ -26,13 +28,16 @@ const PLAYLIST_ROUTES: &[(&str, PlaylistRoute)] = &[
 ];
 
 impl Engine {
-    pub(crate) fn handle_playlist(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn handle_playlist(&self, method: &str, params: Value) -> Result<Reply> {
+        if method == "playlist.get" {
+            return self.playlist_get_reply(params);
+        }
         let route = PLAYLIST_ROUTES
             .iter()
             .find_map(|(name, route)| (*name == method).then_some(*route))
             .ok_or_else(|| Error::Ipc(format!("unknown method: {method}")))?;
 
-        route(self, params)
+        route(self, params).map(Reply::from)
     }
 
     fn playlist_list(&self, _params: Value) -> Result<Value> {
@@ -68,15 +73,23 @@ impl Engine {
         Ok(json!({ "ok": true }))
     }
 
-    fn playlist_get(&self, params: Value) -> Result<Value> {
+    fn playlist_get_reply(&self, params: Value) -> Result<Reply> {
         let id = playlist_id(&params)?;
-        let items: Vec<Value> = self
-            .db
-            .playlist_items(id)?
+        let items = self.db.playlist_items(id)?;
+        if params.get("format").and_then(Value::as_str) == Some("rkyv") {
+            let snapshot = PlaylistSnapshot::from_items(items);
+            let payload = snapshot.to_rkyv()?;
+            return Ok(Reply::binary(
+                BINARY_FORMAT_PLAYLIST_RKYV,
+                BINARY_SCHEMA_PLAYLIST,
+                payload,
+            ));
+        }
+        let entries: Vec<PlaylistEntry> = items
             .into_iter()
-            .map(|(path, track)| json!({ "path": path, "track": track }))
+            .map(|(path, track)| PlaylistEntry { path, track })
             .collect();
-        Ok(Value::Array(items))
+        Reply::typed(&entries)
     }
 
     fn playlist_save_queue(&self, params: Value) -> Result<Value> {

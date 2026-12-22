@@ -10,6 +10,49 @@ use std::collections::HashMap;
 
 use crate::model::Track;
 
+/// Fields needed to classify and label a track's audio quality. Implemented
+/// for full `Track` rows and for borrowed `LibrarySnapshot` rows so UI code
+/// does not have to reconstruct `Track` values just to render quality chips.
+pub trait TrackInfo {
+    fn path(&self) -> &str;
+    fn codec(&self) -> Option<&str>;
+    fn bitrate(&self) -> Option<u32>;
+    fn sample_rate(&self) -> Option<u32>;
+    fn channels(&self) -> Option<u32>;
+    fn size(&self) -> u64;
+    fn duration_ms(&self) -> u64;
+}
+
+impl TrackInfo for Track {
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn codec(&self) -> Option<&str> {
+        self.codec.as_deref()
+    }
+
+    fn bitrate(&self) -> Option<u32> {
+        self.bitrate
+    }
+
+    fn sample_rate(&self) -> Option<u32> {
+        self.sample_rate
+    }
+
+    fn channels(&self) -> Option<u32> {
+        self.channels
+    }
+
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn duration_ms(&self) -> u64 {
+        self.duration_ms
+    }
+}
+
 /// Normalized metadata that identifies one logical song across qualities.
 ///
 /// Deliberately conservative: only fields that describe the recording and are
@@ -48,12 +91,8 @@ fn normalize(value: &str) -> String {
 }
 
 /// Whether the track is a DSD/DSF/DFF stream.
-pub fn is_dsd(track: &Track) -> bool {
-    let codec = track
-        .codec
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+pub fn is_dsd<T: TrackInfo + ?Sized>(track: &T) -> bool {
+    let codec = track.codec().unwrap_or_default().to_ascii_lowercase();
     codec.contains("dsd") || has_extension(track, &["dsf", "dff"])
 }
 
@@ -68,12 +107,8 @@ const MP4_LOSSLESS_HINT_KBPS: u32 = 500;
 /// The scan layer stores lofty's container file type (`Flac`, `Mpeg`, `Mp4`,
 /// …), so an `.m4a` can be ALAC or AAC. High-bitrate MP4 is treated as
 /// lossless-ish only as a ranking hint; the user can always switch manually.
-pub fn is_lossless(track: &Track) -> bool {
-    let codec = track
-        .codec
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+pub fn is_lossless<T: TrackInfo + ?Sized>(track: &T) -> bool {
+    let codec = track.codec().unwrap_or_default().to_ascii_lowercase();
     codec.contains("dsd")
         || codec.contains("flac")
         || codec.contains("wavpack")
@@ -87,11 +122,11 @@ pub fn is_lossless(track: &Track) -> bool {
             &["flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff"],
         )
         || ((codec.contains("mp4") || has_extension(track, &["m4a", "mp4"]))
-            && track.bitrate.unwrap_or(0) >= MP4_LOSSLESS_HINT_KBPS)
+            && track.bitrate().unwrap_or(0) >= MP4_LOSSLESS_HINT_KBPS)
 }
 
-fn has_extension(track: &Track, extensions: &[&str]) -> bool {
-    std::path::Path::new(&track.path)
+fn has_extension<T: TrackInfo + ?Sized>(track: &T, extensions: &[&str]) -> bool {
+    std::path::Path::new(track.path())
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -150,12 +185,13 @@ pub struct QualityRank {
     pub size: u64,
 }
 
-fn rank_parts(track: &Track) -> (u8, u32, u32, u32, u64) {
+fn rank_parts<T: TrackInfo + ?Sized>(track: &T) -> (u8, u32, u32, u32, u64) {
     let tier = if is_dsd(track) {
         3
     } else if is_lossless(track) {
         2
-    } else if track.codec.is_some() || track.sample_rate.is_some() || track.bitrate.is_some() {
+    } else if track.codec().is_some() || track.sample_rate().is_some() || track.bitrate().is_some()
+    {
         1
     } else {
         0
@@ -163,14 +199,14 @@ fn rank_parts(track: &Track) -> (u8, u32, u32, u32, u64) {
 
     (
         tier,
-        track.bitrate.unwrap_or(0),
-        track.sample_rate.unwrap_or(0),
-        track.channels.unwrap_or(0),
-        track.size,
+        track.bitrate().unwrap_or(0),
+        track.sample_rate().unwrap_or(0),
+        track.channels().unwrap_or(0),
+        track.size(),
     )
 }
 
-pub fn quality_rank(track: &Track) -> QualityRank {
+pub fn quality_rank<T: TrackInfo + ?Sized>(track: &T) -> QualityRank {
     let (tier, bitrate, sample_rate, channels, size) = rank_parts(track);
     QualityRank {
         tier,
@@ -182,9 +218,9 @@ pub fn quality_rank(track: &Track) -> QualityRank {
 }
 
 /// Compare two files under the selected preference. Larger means better.
-pub fn compare_quality(
-    left: &Track,
-    right: &Track,
+pub fn compare_quality<T: TrackInfo + ?Sized>(
+    left: &T,
+    right: &T,
     preference: QualityPreference,
 ) -> std::cmp::Ordering {
     let (left_tier, left_bitrate, left_rate, left_channels, left_size) = rank_parts(left);
@@ -223,7 +259,15 @@ pub fn best_variant_with<'a>(
     tracks: impl IntoIterator<Item = &'a Track>,
     preference: QualityPreference,
 ) -> Option<&'a Track> {
-    let mut best: Option<&Track> = None;
+    best_variant_with_info(tracks, preference)
+}
+
+/// Best variant over any iterator yielding references to `TrackInfo` values.
+pub fn best_variant_with_info<'a, T: TrackInfo + ?Sized>(
+    tracks: impl IntoIterator<Item = &'a T>,
+    preference: QualityPreference,
+) -> Option<&'a T> {
+    let mut best: Option<&'a T> = None;
     for track in tracks {
         if best.is_none_or(|current| {
             compare_quality(track, current, preference) == std::cmp::Ordering::Greater
@@ -290,13 +334,13 @@ pub fn dedupe_tracks_with_index(tracks: Vec<Track>, selected_index: usize) -> (V
 ///
 /// Built directly in one buffer: the album/queue views call this per row and
 /// chip, so avoiding temporary `format!` strings keeps redraws allocation-light.
-pub fn quality_label(track: &Track) -> String {
+pub fn quality_label<T: TrackInfo + ?Sized>(track: &T) -> String {
     use std::fmt::Write;
 
     let mut label = String::with_capacity(24);
-    let raw = track.codec.as_deref().unwrap_or("").trim();
+    let raw = track.codec().unwrap_or("").trim();
     if raw.is_empty() {
-        if let Some(extension) = std::path::Path::new(&track.path)
+        if let Some(extension) = std::path::Path::new(track.path())
             .extension()
             .and_then(|extension| extension.to_str())
             .filter(|extension| !extension.is_empty())
@@ -311,7 +355,7 @@ pub fn quality_label(track: &Track) -> String {
         label.extend(raw.chars().map(|ch| ch.to_ascii_uppercase()));
     }
 
-    if let Some(sample_rate) = track.sample_rate.filter(|rate| *rate > 0) {
+    if let Some(sample_rate) = track.sample_rate().filter(|rate| *rate > 0) {
         if sample_rate >= 1_000_000 {
             let _ = write!(label, " {:.1}M", sample_rate as f32 / 1_000_000.0);
         } else {
@@ -324,7 +368,7 @@ pub fn quality_label(track: &Track) -> String {
         }
     }
 
-    if let Some(bitrate) = track.bitrate.filter(|rate| *rate > 0) {
+    if let Some(bitrate) = track.bitrate().filter(|rate| *rate > 0) {
         let _ = write!(label, " {bitrate}k");
     }
 

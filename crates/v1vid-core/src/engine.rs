@@ -1,11 +1,15 @@
 use std::sync::{Arc, Mutex};
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::analysis::AnalysisJob;
+use crate::api::dto::LibrarySnapshot;
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
+use crate::ipc::Reply;
+use crate::ipc::protocol::{BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_SCHEMA_SNAPSHOT};
 use crate::lyrics_lookup::LyricsLookup;
 use crate::paths;
 use crate::player::Player;
@@ -22,6 +26,48 @@ pub struct Engine {
     scan_job: Arc<ScanJob>,
     spectrum: Arc<SpectrumCache>,
     lyrics_lookup: LyricsLookup,
+    snapshot_cache: Mutex<Option<LibrarySnapshotCache>>,
+}
+
+/// Pre-encoded outputs for the current `library.snapshot`. Both payloads are
+/// kept as shared immutable buffers so concurrent clients only clone an `Arc`.
+#[derive(Clone)]
+pub(crate) struct LibrarySnapshotCache {
+    revision: u64,
+    json: Arc<RawValue>,
+    rkyv: Arc<[u8]>,
+}
+
+impl LibrarySnapshotCache {
+    pub(crate) fn build(revision: u64, snapshot: &LibrarySnapshot) -> Result<Self> {
+        let json: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(snapshot)?);
+        let rkyv: Arc<[u8]> = Arc::from(snapshot.to_rkyv()?.into_boxed_slice());
+        Ok(Self {
+            revision,
+            json,
+            rkyv,
+        })
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn matches(&self, revision: u64) -> bool {
+        self.revision == revision
+    }
+
+    pub(crate) fn reply(&self, params: &Value) -> Reply {
+        if params.get("format").and_then(Value::as_str) == Some("rkyv") {
+            Reply::binary(
+                BINARY_FORMAT_SNAPSHOT_RKYV,
+                BINARY_SCHEMA_SNAPSHOT,
+                self.rkyv.clone(),
+            )
+        } else {
+            Reply::raw(self.json.clone())
+        }
+    }
 }
 
 impl Engine {
@@ -54,19 +100,24 @@ impl Engine {
             analysis: AnalysisJob::new(),
             scan_job: ScanJob::new(),
             spectrum: Arc::new(SpectrumCache::new()),
+            snapshot_cache: Mutex::new(None),
         })
     }
 
-    pub fn dispatch(&self, method: &str, params: Value) -> Result<Value> {
+    pub fn dispatch(&self, method: &str, params: Value) -> Result<Reply> {
         match method {
-            "ping" => Ok(json!("pong")),
-            "app.version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
-            _ if method.starts_with("lyrics.") => self.handle_lyrics(method, params),
+            "ping" => Ok(Reply::from(json!("pong"))),
+            "app.version" => Ok(Reply::from(json!(env!("CARGO_PKG_VERSION")))),
+            _ if method.starts_with("lyrics.") => {
+                self.handle_lyrics(method, params).map(Reply::from)
+            }
             _ if method.starts_with("library.") => self.handle_library(method, params),
             _ if method.starts_with("player.") => self.handle_player(method, params),
-            _ if method.starts_with("output.") => self.handle_output(method, params),
+            _ if method.starts_with("output.") => {
+                self.handle_output(method, params).map(Reply::from)
+            }
             _ if method.starts_with("playlist.") => self.handle_playlist(method, params),
-            _ if method.starts_with("dac.") => self.handle_device(method, params),
+            _ if method.starts_with("dac.") => self.handle_device(method, params).map(Reply::from),
             _ => Err(Error::Ipc(format!("unknown method: {method}"))),
         }
     }

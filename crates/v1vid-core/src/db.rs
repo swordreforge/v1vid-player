@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, Row};
 
@@ -13,6 +14,9 @@ mod tracks;
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// Monotonic counter for rows/fields that affect library snapshots.
+    /// Engine caches can invalidate without hashing the whole table.
+    library_revision: AtomicU64,
 }
 
 impl Db {
@@ -23,6 +27,7 @@ impl Db {
         let conn = Connection::open(path)?;
         let db = Self {
             conn: Mutex::new(conn),
+            library_revision: AtomicU64::new(1),
         };
         db.migrate()?;
         db.seed_default_playlist()?;
@@ -33,6 +38,16 @@ impl Db {
         self.conn
             .lock()
             .map_err(|_| Error::Other("database lock poisoned".into()))
+    }
+
+    /// Revision of data that affects `library.snapshot` rows. Loudness-only
+    /// updates are excluded because those fields are not in the snapshot.
+    pub fn library_revision(&self) -> u64 {
+        self.library_revision.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn bump_library_revision(&self) {
+        self.library_revision.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -209,6 +224,58 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn library_snapshot_is_built_directly_and_revision_tracks_mutations() {
+        use crate::api::dto::LibrarySnapshot;
+
+        let (db, path) = open_temp("snapshot-revision");
+        let initial = db.library_revision();
+        let first = Track {
+            id: 0,
+            path: "/music/a.flac".into(),
+            title: "A".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: Some("Album Artist".into()),
+            track_no: Some(2),
+            disc_no: Some(1),
+            duration_ms: 123_000,
+            bitrate: Some(950),
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            codec: Some("Flac".into()),
+            cover_path: Some("/covers/a.jpg".into()),
+            size: 456,
+            media_path: Some("/music/album.wv".into()),
+            ..Track::default()
+        };
+        db.upsert_track(&first).unwrap();
+        let after_single = db.library_revision();
+        assert!(after_single > initial);
+
+        let batch = vec![sample_track("/music/b.flac"), sample_track("/music/c.flac")];
+        db.upsert_tracks(&batch).unwrap();
+        let after_batch = db.library_revision();
+        assert!(after_batch > after_single);
+
+        let snapshot = db.library_snapshot().unwrap();
+        let expected = LibrarySnapshot::from_tracks(db.list_tracks().unwrap());
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+
+        db.remove_track_by_path("/music/a.flac").unwrap();
+        let after_single_remove = db.library_revision();
+        assert!(after_single_remove > after_batch);
+
+        db.remove_tracks_by_paths(&["/music/b.flac".into(), "/music/c.flac".into()])
+            .unwrap();
+        assert!(db.library_revision() > after_single_remove);
+        assert!(db.library_snapshot().unwrap().tracks.is_empty());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

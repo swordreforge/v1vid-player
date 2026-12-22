@@ -2,8 +2,11 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::api::dto::LibrarySnapshot;
 use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
+use crate::ipc::Reply;
+use crate::ipc::protocol::{BINARY_FORMAT_QUEUE_RKYV, BINARY_SCHEMA_QUEUE};
 use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track};
 use crate::scan;
 use crate::spatial::{CrossfeedConfig, CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
@@ -25,7 +28,6 @@ type PlayerRoute = fn(&Engine, Value) -> Result<Value>;
 const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
     ("player.play", Engine::player_play),
     ("player.play_queue", Engine::player_play_queue),
-    ("player.queue", Engine::player_queue),
     ("player.jump", Engine::player_jump),
     ("player.next", Engine::player_next),
     ("player.previous", Engine::player_previous),
@@ -81,13 +83,16 @@ const PLAYER_ROUTES: &[(&str, PlayerRoute)] = &[
 ];
 
 impl Engine {
-    pub(crate) fn handle_player(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn handle_player(&self, method: &str, params: Value) -> Result<Reply> {
+        if method == "player.queue" {
+            return self.player_queue_reply(params);
+        }
         let route = PLAYER_ROUTES
             .iter()
             .find_map(|(name, route)| (*name == method).then_some(*route))
             .ok_or_else(|| Error::Ipc(format!("unknown method: {method}")))?;
 
-        route(self, params)
+        route(self, params).map(Reply::from)
     }
 
     fn player_play(&self, params: Value) -> Result<Value> {
@@ -132,8 +137,18 @@ impl Engine {
         Ok(json!({ "ok": true, "index": index }))
     }
 
-    fn player_queue(&self, _params: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.player.queue())?)
+    fn player_queue_reply(&self, params: Value) -> Result<Reply> {
+        let queue = self.player.queue();
+        if params.get("format").and_then(Value::as_str) == Some("rkyv") {
+            let snapshot = LibrarySnapshot::from_tracks(queue);
+            let payload = snapshot.to_rkyv()?;
+            return Ok(Reply::binary(
+                BINARY_FORMAT_QUEUE_RKYV,
+                BINARY_SCHEMA_QUEUE,
+                payload,
+            ));
+        }
+        Reply::typed(&queue)
     }
 
     fn player_jump(&self, params: Value) -> Result<Value> {

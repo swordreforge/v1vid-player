@@ -6,12 +6,19 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
-use crate::api::dto::{CreatedPlaylist, OutputPreferenceStatus, PlaylistEntry, PlaylistSummary};
+use crate::api::dto::{
+    CreatedPlaylist, LibrarySnapshot, OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot,
+    PlaylistSummary,
+};
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
 use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::{Error, Result};
 use crate::ipc;
+use crate::ipc::protocol::{
+    BINARY_FORMAT_PLAYLIST_RKYV, BINARY_FORMAT_QUEUE_RKYV, BINARY_FORMAT_SNAPSHOT_RKYV,
+    BINARY_SCHEMA_PLAYLIST, BINARY_SCHEMA_QUEUE, BINARY_SCHEMA_SNAPSHOT, RawResponse,
+};
 use crate::lyrics::LyricDoc;
 use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
 use crate::scan::ScanStatus;
@@ -32,11 +39,10 @@ fn request_timeout() -> Duration {
     Duration::from_millis(REQUEST_TIMEOUT_MS.load(Ordering::Relaxed))
 }
 
-/// One request with the process timeout. A socket read timeout arrives as
-/// `WouldBlock` on Linux, so it is reported as "no answer" rather than as a
-/// raw I/O error the status bar would show verbatim.
-fn call(method: &str, params: Value) -> Result<Value> {
-    ipc::request_with_timeout(method, params, request_timeout()).map_err(|error| match error {
+/// Map transport errors once so every request path reports a timeout or an
+/// oversized frame consistently.
+fn map_request_error(error: Error) -> Error {
+    match error {
         Error::Io(source)
             if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
         {
@@ -45,17 +51,35 @@ fn call(method: &str, params: Value) -> Result<Value> {
                 request_timeout().as_secs_f32()
             ))
         }
+        Error::MessageTooLarge => Error::Ipc(format!(
+            "消息超过 {} MiB 上限（曲库过大或 v1vid 组件版本不一致）",
+            crate::ipc::protocol::MAX_MESSAGE >> 20
+        )),
         other => other,
-    })
+    }
+}
+
+/// One request with the process timeout. A socket read timeout arrives as
+/// `WouldBlock` on Linux, so it is reported as "no answer" rather than as a
+/// raw I/O error the status bar would show verbatim.
+fn request<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
+    ipc::request_with_timeout(method, params, request_timeout()).map_err(map_request_error)
+}
+
+fn request_raw(method: &str, params: Value) -> Result<RawResponse> {
+    ipc::request_raw_with_timeout(method, params, request_timeout()).map_err(map_request_error)
+}
+
+fn call(method: &str, params: Value) -> Result<Value> {
+    request(method, params)
 }
 
 fn get<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
-    let value = call(method, params)?;
-    serde_json::from_value(value).map_err(Error::from)
+    request(method, params)
 }
 
 fn send(method: &str, params: Value) -> Result<()> {
-    call(method, params)?;
+    let _: serde::de::IgnoredAny = request(method, params)?;
     Ok(())
 }
 
@@ -76,8 +100,32 @@ pub fn player_level() -> Result<f32> {
         .ok_or_else(|| Error::Ipc("player.level: missing level".into()))
 }
 
-pub fn player_queue() -> Result<Vec<Track>> {
-    get("player.queue", json!({}))
+pub fn player_queue() -> Result<LibrarySnapshot> {
+    decode_queue_response(request_raw("player.queue", json!({ "format": "rkyv" }))?)
+}
+
+fn decode_queue_response(response: RawResponse) -> Result<LibrarySnapshot> {
+    match response {
+        RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        } => {
+            if format != BINARY_FORMAT_QUEUE_RKYV {
+                return Err(Error::Ipc(format!("不支持的队列快照格式：{format}")));
+            }
+            if schema != BINARY_SCHEMA_QUEUE {
+                return Err(Error::Ipc(format!(
+                    "队列快照版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_QUEUE}），请更新 v1vid 组件"
+                )));
+            }
+            LibrarySnapshot::from_rkyv(&payload)
+        }
+        RawResponse::Json(raw) => {
+            let tracks: Vec<Track> = serde_json::from_str(&raw).map_err(Error::from)?;
+            Ok(LibrarySnapshot::from_tracks(tracks))
+        }
+    }
 }
 
 pub fn lyrics_get(path: &str) -> Result<Option<LyricDoc>> {
@@ -377,6 +425,40 @@ pub fn library_list() -> Result<Vec<Track>> {
     get("library.list", json!({}))
 }
 
+/// Compact library list for the main UI and lite shell. Repeated artist,
+/// album, codec and artwork strings are interned in the snapshot; UI/lite
+/// consume borrowed [`LibraryRow`](crate::api::dto::LibraryRow) views.
+///
+/// Requests the rkyv binary frame, while an older daemon that ignores the
+/// `format` parameter falls back to the JSON envelope transparently.
+pub fn library_snapshot() -> Result<LibrarySnapshot> {
+    decode_snapshot_response(request_raw(
+        "library.snapshot",
+        json!({ "format": "rkyv" }),
+    )?)
+}
+
+fn decode_snapshot_response(response: RawResponse) -> Result<LibrarySnapshot> {
+    match response {
+        RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        } => {
+            if format != BINARY_FORMAT_SNAPSHOT_RKYV {
+                return Err(Error::Ipc(format!("不支持的曲库快照格式：{format}")));
+            }
+            if schema != BINARY_SCHEMA_SNAPSHOT {
+                return Err(Error::Ipc(format!(
+                    "曲库快照版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_SNAPSHOT}），请更新 v1vid 组件"
+                )));
+            }
+            LibrarySnapshot::from_rkyv(&payload)
+        }
+        RawResponse::Json(raw) => serde_json::from_str(&raw).map_err(Error::from),
+    }
+}
+
 /// Starts a library scan and returns at once; follow it with
 /// `library_scan_status`. A scan that is already running is reported instead.
 pub fn library_scan() -> Result<ScanStatus> {
@@ -447,8 +529,35 @@ pub fn playlist_list() -> Result<Vec<PlaylistSummary>> {
     get("playlist.list", json!({}))
 }
 
-pub fn playlist_get(id: i64) -> Result<Vec<PlaylistEntry>> {
-    get("playlist.get", json!({ "id": id }))
+pub fn playlist_get(id: i64) -> Result<PlaylistSnapshot> {
+    decode_playlist_response(request_raw(
+        "playlist.get",
+        json!({ "id": id, "format": "rkyv" }),
+    )?)
+}
+
+fn decode_playlist_response(response: RawResponse) -> Result<PlaylistSnapshot> {
+    match response {
+        RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        } => {
+            if format != BINARY_FORMAT_PLAYLIST_RKYV {
+                return Err(Error::Ipc(format!("不支持的歌单快照格式：{format}")));
+            }
+            if schema != BINARY_SCHEMA_PLAYLIST {
+                return Err(Error::Ipc(format!(
+                    "歌单快照版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_PLAYLIST}），请更新 v1vid 组件"
+                )));
+            }
+            PlaylistSnapshot::from_rkyv(&payload)
+        }
+        RawResponse::Json(raw) => {
+            let entries: Vec<PlaylistEntry> = serde_json::from_str(&raw).map_err(Error::from)?;
+            Ok(PlaylistSnapshot::from_legacy_entries(entries))
+        }
+    }
 }
 
 pub fn playlist_create(name: &str) -> Result<CreatedPlaylist> {
@@ -504,4 +613,163 @@ pub fn dac_set(field: &str, value: u8) -> Result<DacStatus> {
 
 pub fn dac_balance(left: u8, right: u8) -> Result<DacStatus> {
     get("dac.balance", json!({ "left": left, "right": right }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_snapshot() -> LibrarySnapshot {
+        LibrarySnapshot::from_tracks(vec![Track {
+            path: "/music/a.flac".into(),
+            title: "A".into(),
+            artist: "Artist".into(),
+            ..Track::default()
+        }])
+    }
+
+    #[test]
+    fn snapshot_response_accepts_rkyv_and_json_fallback() {
+        let snapshot = sample_snapshot();
+
+        let binary = RawResponse::Binary {
+            format: BINARY_FORMAT_SNAPSHOT_RKYV,
+            schema: BINARY_SCHEMA_SNAPSHOT,
+            payload: snapshot.to_rkyv().unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(decode_snapshot_response(binary).unwrap()).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+
+        let json = RawResponse::Json(serde_json::to_string(&snapshot).unwrap());
+        assert_eq!(
+            serde_json::to_value(decode_snapshot_response(json).unwrap()).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+    }
+
+    #[test]
+    fn snapshot_response_reports_format_and_schema_mismatches() {
+        let payload = sample_snapshot().to_rkyv().unwrap();
+        let wrong_format = decode_snapshot_response(RawResponse::Binary {
+            format: 9,
+            schema: BINARY_SCHEMA_SNAPSHOT,
+            payload: payload.clone(),
+        })
+        .unwrap_err();
+        assert!(wrong_format.to_string().contains("不支持的曲库快照格式"));
+
+        let wrong_schema = decode_snapshot_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SNAPSHOT_RKYV,
+            schema: BINARY_SCHEMA_SNAPSHOT + 1,
+            payload,
+        })
+        .unwrap_err();
+        assert!(wrong_schema.to_string().contains("版本不一致"));
+
+        let damaged = decode_snapshot_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SNAPSHOT_RKYV,
+            schema: BINARY_SCHEMA_SNAPSHOT,
+            payload: vec![1, 2, 3],
+        })
+        .unwrap_err();
+        assert!(damaged.to_string().contains("rkyv decode snapshot"));
+    }
+
+    fn sample_playlist() -> PlaylistSnapshot {
+        PlaylistSnapshot::from_items(vec![
+            (
+                "/music/a.flac".into(),
+                Some(Track {
+                    path: "/music/a.flac".into(),
+                    title: "A".into(),
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    ..Track::default()
+                }),
+            ),
+            ("/music/missing.flac".into(), None),
+        ])
+    }
+
+    #[test]
+    fn queue_response_accepts_rkyv_and_legacy_json() {
+        let snapshot = sample_snapshot();
+        let binary = RawResponse::Binary {
+            format: BINARY_FORMAT_QUEUE_RKYV,
+            schema: BINARY_SCHEMA_QUEUE,
+            payload: snapshot.to_rkyv().unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(decode_queue_response(binary).unwrap()).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+
+        let legacy = RawResponse::Json(
+            serde_json::to_string(&vec![Track {
+                path: "/music/a.flac".into(),
+                title: "A".into(),
+                artist: "Artist".into(),
+                ..Track::default()
+            }])
+            .unwrap(),
+        );
+        let decoded = decode_queue_response(legacy).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded.row(0).unwrap().path(), "/music/a.flac");
+
+        let mismatch = decode_queue_response(RawResponse::Binary {
+            format: 99,
+            schema: BINARY_SCHEMA_QUEUE,
+            payload: snapshot.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(mismatch.to_string().contains("不支持的队列快照格式"));
+    }
+
+    #[test]
+    fn playlist_response_accepts_rkyv_and_legacy_json() {
+        let snapshot = sample_playlist();
+        let binary = RawResponse::Binary {
+            format: BINARY_FORMAT_PLAYLIST_RKYV,
+            schema: BINARY_SCHEMA_PLAYLIST,
+            payload: snapshot.to_rkyv().unwrap(),
+        };
+        let decoded = decode_playlist_response(binary).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+
+        let legacy_entries = vec![
+            PlaylistEntry {
+                path: "/music/a.flac".into(),
+                track: Some(Track {
+                    path: "/music/a.flac".into(),
+                    title: "A".into(),
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    ..Track::default()
+                }),
+            },
+            PlaylistEntry {
+                path: "/music/missing.flac".into(),
+                track: None,
+            },
+        ];
+        let legacy = RawResponse::Json(serde_json::to_string(&legacy_entries).unwrap());
+        let decoded = decode_playlist_response(legacy).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded.row(0).unwrap().track().unwrap().title(), "A");
+        assert!(decoded.row(1).unwrap().track().is_none());
+
+        let mismatch = decode_playlist_response(RawResponse::Binary {
+            format: 99,
+            schema: BINARY_SCHEMA_PLAYLIST,
+            payload: snapshot.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(mismatch.to_string().contains("不支持的歌单快照格式"));
+    }
 }
