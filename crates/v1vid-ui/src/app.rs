@@ -339,6 +339,7 @@ impl Default for App {
 
         let mut app = Self {
             tracks: Arc::new(LibrarySnapshot::default()),
+            library_revision: 0,
             quality_labels: HashMap::new(),
             duration_labels: HashMap::new(),
             transport: TransportLabels::default(),
@@ -439,6 +440,8 @@ impl Default for App {
             scan_polled_at: None,
             scan_running: false,
             scan_poll_in_flight: false,
+            library_refresh_in_flight: false,
+            library_refresh_pending: false,
             player_poll_in_flight: false,
             player_poll_pending: false,
             lyrics_pending_for: None,
@@ -531,6 +534,9 @@ const ALBUM_SCROLL_ID: &str = "album-tracks";
 
 pub struct App {
     tracks: Arc<LibrarySnapshot>,
+    /// Last library revision applied; the next refresh asks for changes after
+    /// it and falls back to a full snapshot when an old daemon answers 0.
+    library_revision: u64,
     /// Preformatted quality badge per track path, rebuilt with the library so
     /// album/queue/playlist rows do not allocate labels on every frame.
     quality_labels: HashMap<String, String>,
@@ -721,6 +727,10 @@ pub struct App {
     scan_running: bool,
     /// A background `library.scan_status` request is in flight.
     scan_poll_in_flight: bool,
+    /// A background `library.snapshot` refresh is in flight, plus a follow-up
+    /// queued while it ran so overlapping scans cannot apply out of order.
+    library_refresh_in_flight: bool,
+    library_refresh_pending: bool,
     /// A background `player.state` request is in flight. Keeping the socket
     /// call off the UI thread means a stalled daemon cannot freeze a frame.
     player_poll_in_flight: bool,

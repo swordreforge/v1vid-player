@@ -12,6 +12,8 @@ mod schema;
 mod settings;
 mod tracks;
 
+pub(crate) use tracks::LibrarySyncData;
+
 pub struct Db {
     conn: Mutex<Connection>,
     /// Monotonic counter for rows/fields that affect library snapshots.
@@ -30,6 +32,16 @@ impl Db {
             library_revision: AtomicU64::new(1),
         };
         db.migrate()?;
+        {
+            let conn = db.lock()?;
+            let revision: i64 = conn.query_row(
+                "SELECT revision FROM library_state WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            db.library_revision
+                .store(revision.max(0) as u64, Ordering::Release);
+        }
         db.seed_default_playlist()?;
         Ok(db)
     }
@@ -43,11 +55,11 @@ impl Db {
     /// Revision of data that affects `library.snapshot` rows. Loudness-only
     /// updates are excluded because those fields are not in the snapshot.
     pub fn library_revision(&self) -> u64 {
-        self.library_revision.load(Ordering::Relaxed)
+        self.library_revision.load(Ordering::Acquire)
     }
 
-    pub(super) fn bump_library_revision(&self) {
-        self.library_revision.fetch_add(1, Ordering::Relaxed);
+    pub(super) fn set_library_revision(&self, revision: u64) {
+        self.library_revision.store(revision, Ordering::Release);
     }
 }
 
@@ -275,6 +287,287 @@ mod tests {
             .unwrap();
         assert!(db.library_revision() > after_single_remove);
         assert!(db.library_snapshot().unwrap().tracks.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_tracks_table_is_migrated_for_incremental_sync() {
+        let path =
+            std::env::temp_dir().join(format!("v1vid-db-legacy-sync-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE tracks (
+                     id INTEGER PRIMARY KEY,
+                     path TEXT NOT NULL UNIQUE,
+                     title TEXT NOT NULL DEFAULT '',
+                     artist TEXT NOT NULL DEFAULT '',
+                     album TEXT NOT NULL DEFAULT '',
+                     album_artist TEXT,
+                     track_no INTEGER,
+                     disc_no INTEGER,
+                     year INTEGER,
+                     genre TEXT,
+                     duration_ms INTEGER NOT NULL DEFAULT 0,
+                     bitrate INTEGER,
+                     sample_rate INTEGER,
+                     channels INTEGER,
+                     codec TEXT,
+                     cover_path TEXT,
+                     size INTEGER NOT NULL DEFAULT 0,
+                     mtime INTEGER NOT NULL DEFAULT 0,
+                     rg_track_gain REAL,
+                     rg_track_peak REAL,
+                     rg_album_gain REAL,
+                     rg_album_peak REAL,
+                     lufs REAL,
+                     lufs_peak REAL,
+                     album_lufs REAL,
+                     album_lufs_peak REAL,
+                     media_path TEXT,
+                     cue_start_ms INTEGER,
+                     cue_end_ms INTEGER,
+                     added_at INTEGER NOT NULL DEFAULT (unixepoch())
+                 );
+                 INSERT INTO tracks (path, title, artist, album)
+                     VALUES ('/music/legacy.flac', 'Legacy', 'Artist', 'Album');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.library_revision(), 1);
+        {
+            let conn = db.lock().unwrap();
+            let mut stmt = conn.prepare("PRAGMA table_info(tracks)").unwrap();
+            let columns: Vec<String> = stmt
+                .query_map([], |row| row.get(1))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect();
+            assert!(columns.iter().any(|column| column == "library_rev"));
+            let row_rev: i64 = conn
+                .query_row(
+                    "SELECT library_rev FROM tracks WHERE path = '/music/legacy.flac'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(row_rev, 1);
+            let state_rev: i64 = conn
+                .query_row(
+                    "SELECT revision FROM library_state WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(state_rev, 1);
+            let deletions: i64 = conn
+                .query_row("SELECT COUNT(*) FROM library_deletions", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(deletions, 0);
+        }
+        let snapshot = db.library_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot.row(0).unwrap().path(), "/music/legacy.flac");
+
+        db.upsert_track(&sample_track("/music/new.flac")).unwrap();
+        assert_eq!(db.library_revision(), 2);
+        let sync = db.library_sync(1).unwrap();
+        assert!(!sync.full);
+        assert_eq!(sync.snapshot.len(), 1);
+        assert_eq!(sync.snapshot.row(0).unwrap().path(), "/music/new.flac");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn revision_is_persisted_and_bumped_once_per_batch_or_remove() {
+        let (db, path) = open_temp("revision-persist");
+        assert_eq!(db.library_revision(), 1);
+
+        let batch = vec![
+            sample_track("/music/a.flac"),
+            sample_track("/music/b.flac"),
+            sample_track("/music/c.flac"),
+        ];
+        assert!(db.upsert_tracks(&batch).unwrap().is_empty());
+        assert_eq!(db.library_revision(), 2);
+        assert!(db.upsert_tracks(&[]).unwrap().is_empty());
+        assert_eq!(db.library_revision(), 2);
+        db.upsert_track(&sample_track("/music/d.flac")).unwrap();
+        assert_eq!(db.library_revision(), 3);
+        drop(db);
+
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(reopened.library_revision(), 3);
+        let removed = reopened
+            .remove_tracks_by_paths(&[
+                "/music/a.flac".into(),
+                "/music/a.flac".into(),
+                "/music/b.flac".into(),
+                "/music/missing.flac".into(),
+            ])
+            .unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(reopened.library_revision(), 4);
+        assert_eq!(
+            reopened
+                .remove_tracks_by_paths(&["/music/missing.flac".into()])
+                .unwrap(),
+            0
+        );
+        assert_eq!(reopened.library_revision(), 4);
+        drop(reopened);
+
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(reopened.library_revision(), 4);
+        {
+            let conn = reopened.lock().unwrap();
+            let state_rev: i64 = conn
+                .query_row(
+                    "SELECT revision FROM library_state WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(state_rev, 4);
+            let mut stmt = conn
+                .prepare("SELECT path FROM library_deletions ORDER BY path")
+                .unwrap();
+            let tombstones: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect();
+            assert_eq!(tombstones, ["/music/a.flac", "/music/b.flac"]);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_batch_rolls_back_revision_and_partial_batch_commits_once() {
+        let (db, path) = open_temp("revision-failure");
+        {
+            let conn = db.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER reject_bad BEFORE INSERT ON tracks
+                 WHEN NEW.path LIKE '/music/bad%'
+                 BEGIN SELECT RAISE(ABORT, 'bad track'); END;",
+            )
+            .unwrap();
+        }
+
+        let failures = db
+            .upsert_tracks(&[
+                sample_track("/music/bad1.flac"),
+                sample_track("/music/bad2.flac"),
+            ])
+            .unwrap();
+        assert_eq!(failures.len(), 2);
+        assert_eq!(db.library_revision(), 1);
+        assert!(db.library_snapshot().unwrap().is_empty());
+
+        let failures = db
+            .upsert_tracks(&[
+                sample_track("/music/good.flac"),
+                sample_track("/music/bad3.flac"),
+            ])
+            .unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, 1);
+        assert_eq!(db.library_revision(), 2);
+        let snapshot = db.library_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot.row(0).unwrap().path(), "/music/good.flac");
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn sync_paths(data: &LibrarySyncData) -> Vec<String> {
+        data.snapshot
+            .rows()
+            .map(|row| row.path().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn library_sync_returns_full_empty_and_deltas_with_tombstones() {
+        let (db, path) = open_temp("library-sync");
+        let track = |path: &str, title: &str| Track {
+            path: path.into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            ..Track::default()
+        };
+        db.upsert_track(&track("/music/a.flac", "A")).unwrap();
+        db.upsert_track(&track("/music/b.flac", "B")).unwrap();
+        db.upsert_track(&track("/music/c.flac", "C")).unwrap();
+        assert_eq!(db.library_revision(), 4);
+
+        let full = db.library_sync(0).unwrap();
+        assert_eq!(full.revision, 4);
+        assert!(full.full);
+        assert_eq!(
+            sync_paths(&full),
+            ["/music/a.flac", "/music/b.flac", "/music/c.flac"]
+        );
+        assert!(full.removed.is_empty());
+
+        let empty = db.library_sync(4).unwrap();
+        assert_eq!(empty.revision, 4);
+        assert!(!empty.full);
+        assert!(empty.snapshot.is_empty());
+        assert!(empty.removed.is_empty());
+
+        let future = db.library_sync(5).unwrap();
+        assert_eq!(future.revision, 4);
+        assert!(future.full);
+        assert_eq!(sync_paths(&future).len(), 3);
+
+        let delta = db.library_sync(2).unwrap();
+        assert_eq!(delta.revision, 4);
+        assert!(!delta.full);
+        assert_eq!(sync_paths(&delta), ["/music/b.flac", "/music/c.flac"]);
+        assert!(delta.removed.is_empty());
+
+        db.upsert_track(&track("/music/b.flac", "B2")).unwrap();
+        let delta = db.library_sync(4).unwrap();
+        assert_eq!(delta.revision, 5);
+        assert!(!delta.full);
+        assert_eq!(sync_paths(&delta), ["/music/b.flac"]);
+        assert_eq!(delta.snapshot.row(0).unwrap().title(), "B2");
+        assert!(delta.removed.is_empty());
+
+        assert!(db.remove_track_by_path("/music/a.flac").unwrap());
+        assert!(!db.remove_track_by_path("/music/missing.flac").unwrap());
+        let delta = db.library_sync(5).unwrap();
+        assert_eq!(delta.revision, 6);
+        assert!(!delta.full);
+        assert!(delta.snapshot.is_empty());
+        assert_eq!(delta.removed, ["/music/a.flac"]);
+
+        assert_eq!(
+            db.remove_tracks_by_paths(&["/music/c.flac".into()])
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.library_revision(), 7);
+        let delta = db.library_sync(5).unwrap();
+        assert!(delta.snapshot.is_empty());
+        assert_eq!(delta.removed, ["/music/a.flac", "/music/c.flac"]);
+
+        db.upsert_track(&track("/music/a.flac", "A again")).unwrap();
+        assert_eq!(db.library_revision(), 8);
+        let delta = db.library_sync(5).unwrap();
+        assert_eq!(sync_paths(&delta), ["/music/a.flac"]);
+        assert_eq!(delta.removed, ["/music/c.flac"]);
+        let delta = db.library_sync(7).unwrap();
+        assert_eq!(sync_paths(&delta), ["/music/a.flac"]);
+        assert!(delta.removed.is_empty());
         let _ = std::fs::remove_file(path);
     }
 

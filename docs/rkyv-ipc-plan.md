@@ -226,3 +226,12 @@ UI/lite 已改为持有 `Arc<LibrarySnapshot>` 并通过借用 `LibraryRow` 读�
 （format id 3，payload `PlaylistSnapshot`）已按同一协商/回退模式迁移到 typed/rkyv；
 缺省 JSON 仍保持旧 `Vec<Track>` / `Vec<PlaylistEntry>` 形状，UI/lite 队列和歌单
 直接使用 `Arc<LibrarySnapshot>` / `Arc<PlaylistSnapshot>` 与借用行。
+
+
+## 增量同步扩展（2026-12-22）
+
+`library.snapshot` 在带 `since_revision` 参数时返回 `LibrarySync`（format id 4，
+`BINARY_SCHEMA_SYNC = 1`）：全量快照或仅变更 `LibraryTrack` 行 + 删除路径，
+旧客户端不带该参数仍收到格式不变的 `LibrarySnapshot`（format id 1 / JSON）。
+客户端 `api::library_sync` 同时接受 format 4、旧 format 1 与旧 JSON 快照，
+后两者按 `full = true, revision = 0` 回退。

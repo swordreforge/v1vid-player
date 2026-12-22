@@ -2,12 +2,14 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::api::dto::LibrarySync;
+use crate::db::LibrarySyncData;
 use crate::engine::handlers::bool_param;
+use crate::engine::{Engine, LibrarySnapshotCache, wants_rkyv};
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
+use crate::ipc::protocol::{BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_SYNC};
 use crate::scan::ScanOptions;
-
-use crate::engine::{Engine, LibrarySnapshotCache};
 
 /// One `library.*` IPC method.
 type LibraryRoute = fn(&Engine, Value) -> Result<Reply>;
@@ -43,6 +45,13 @@ impl Engine {
     }
 
     fn library_snapshot(&self, params: Value) -> Result<Reply> {
+        if let Some(since) = since_revision_param(&params) {
+            if since == 0 {
+                return Ok(self.snapshot_cache()?.reply_sync_full(&params));
+            }
+            let data = self.db.library_sync(since)?;
+            return sync_reply(&params, data);
+        }
         Ok(self.snapshot_cache()?.reply(&params))
     }
 
@@ -202,6 +211,37 @@ impl Engine {
     }
 }
 
+/// `since_revision` asks for an incremental answer; an invalid/missing value
+/// is treated as 0 (full snapshot) rather than failing the UI refresh.
+fn since_revision_param(params: &Value) -> Option<u64> {
+    params
+        .get("since_revision")
+        .map(|value| value.as_u64().unwrap_or(0))
+}
+
+fn sync_reply(params: &Value, data: LibrarySyncData) -> Result<Reply> {
+    let snapshot = if data.full || !data.snapshot.is_empty() {
+        Some(data.snapshot)
+    } else {
+        None
+    };
+    let sync = LibrarySync {
+        revision: data.revision,
+        full: data.full,
+        snapshot,
+        removed: data.removed,
+    };
+    if wants_rkyv(params) {
+        Ok(Reply::binary(
+            BINARY_FORMAT_SYNC_RKYV,
+            BINARY_SCHEMA_SYNC,
+            sync.to_rkyv()?,
+        ))
+    } else {
+        Reply::typed(&sync)
+    }
+}
+
 /// `library.roots.*` takes one path. An unquoted `~` is expanded here because
 /// the daemon's cwd is not the shell that typed it.
 fn root_argument(params: &Value) -> Result<PathBuf> {
@@ -221,11 +261,15 @@ fn root_argument(params: &Value) -> Result<PathBuf> {
 mod tests {
     use serde_json::json;
 
-    use super::LIBRARY_ROUTES;
-    use crate::api::dto::LibrarySnapshot;
+    use super::{LIBRARY_ROUTES, since_revision_param, sync_reply};
+    use crate::api::dto::{LibrarySnapshot, LibrarySync};
+    use crate::db::LibrarySyncData;
     use crate::engine::LibrarySnapshotCache;
     use crate::ipc::Reply;
-    use crate::ipc::protocol::{BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_SCHEMA_SNAPSHOT};
+    use crate::ipc::protocol::{
+        BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_SNAPSHOT,
+        BINARY_SCHEMA_SYNC,
+    };
 
     #[test]
     fn snapshot_format_negotiates_binary_and_defaults_to_json() {
@@ -248,6 +292,96 @@ mod tests {
             _ => panic!("expected binary reply"),
         }
         assert!(matches!(cache.reply(&json!({})), Reply::Raw(_)));
+
+        match cache.reply_sync_full(&json!({ "format": "rkyv" })) {
+            Reply::Binary {
+                format,
+                schema,
+                payload,
+            } => {
+                assert_eq!(format, BINARY_FORMAT_SYNC_RKYV);
+                assert_eq!(schema, BINARY_SCHEMA_SYNC);
+                let decoded = LibrarySync::from_rkyv(&payload).unwrap();
+                assert_eq!(decoded.revision, 7);
+                assert!(decoded.full);
+                assert!(decoded.snapshot.unwrap().is_empty());
+                assert!(decoded.removed.is_empty());
+            }
+            _ => panic!("expected binary sync reply"),
+        }
+        match cache.reply_sync_full(&json!({})) {
+            Reply::Raw(raw) => {
+                let decoded: LibrarySync = serde_json::from_str(raw.get()).unwrap();
+                assert_eq!(decoded.revision, 7);
+                assert!(decoded.full);
+                assert!(decoded.removed.is_empty());
+            }
+            _ => panic!("expected raw JSON sync reply"),
+        }
+    }
+
+    #[test]
+    fn since_revision_param_treats_missing_and_invalid_as_full() {
+        assert_eq!(since_revision_param(&json!({})), None);
+        assert_eq!(
+            since_revision_param(&json!({ "since_revision": 9 })),
+            Some(9)
+        );
+        assert_eq!(
+            since_revision_param(&json!({ "since_revision": null })),
+            Some(0)
+        );
+        assert_eq!(
+            since_revision_param(&json!({ "since_revision": -3 })),
+            Some(0)
+        );
+        assert_eq!(
+            since_revision_param(&json!({ "since_revision": "bad" })),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn sync_reply_encodes_tombstone_only_delta_and_empty_snapshot() {
+        let data = LibrarySyncData {
+            revision: 9,
+            full: false,
+            snapshot: LibrarySnapshot::default(),
+            removed: vec!["/music/gone.flac".into()],
+        };
+        match sync_reply(&json!({ "format": "rkyv" }), data).unwrap() {
+            Reply::Binary {
+                format,
+                schema,
+                payload,
+            } => {
+                assert_eq!(format, BINARY_FORMAT_SYNC_RKYV);
+                assert_eq!(schema, BINARY_SCHEMA_SYNC);
+                let decoded = LibrarySync::from_rkyv(&payload).unwrap();
+                assert_eq!(decoded.revision, 9);
+                assert!(!decoded.full);
+                assert!(decoded.snapshot.is_none());
+                assert_eq!(decoded.removed, ["/music/gone.flac"]);
+            }
+            _ => panic!("expected binary sync reply"),
+        }
+
+        let data = LibrarySyncData {
+            revision: 10,
+            full: true,
+            snapshot: LibrarySnapshot::default(),
+            removed: Vec::new(),
+        };
+        match sync_reply(&json!({}), data).unwrap() {
+            Reply::Raw(raw) => {
+                let decoded: LibrarySync = serde_json::from_str(raw.get()).unwrap();
+                assert_eq!(decoded.revision, 10);
+                assert!(decoded.full);
+                assert!(decoded.snapshot.is_some());
+                assert!(decoded.removed.is_empty());
+            }
+            _ => panic!("expected raw JSON sync reply"),
+        }
     }
 
     #[test]

@@ -66,7 +66,46 @@ The workspace has three crates:
   when the child starts, so a later manual launch matches it.
 - **IPC**: newline-delimited JSON, one request per connection; `ipc/protocol.rs`
   holds the wire types (`MAX_MESSAGE` is 16 MiB so a few-thousand-track
-  `library.list` response still fits), `ipc/unix.rs` serves `$XDG_RUNTIME_DIR/v1vid/control.sock`
+  `library.list` response still fits; `Track` omits `None`, empty text and
+  other unset optional fields from its JSON, so the same library stays well
+  under that cap, and an over-cap frame becomes `Error::MessageTooLarge`
+  instead of being reported as the daemon going offline). Typed handlers
+  return `Reply::typed(...)` (`Box<RawValue>`) so the response embeds raw JSON
+  without an intermediate `Value`; the client decodes the envelope with a
+  borrowed `RawValue` straight into the target type. `library.snapshot` returns
+  a compact `LibrarySnapshot` (interned strings, display/quality fields only)
+  for UI/lite, while `library.list` keeps the full `Vec<Track>` shape for
+  `ctl` and older clients; design in `docs/ipc-slimming.md`. With
+  `format = "rkyv"`, `library.snapshot` returns a length-prefixed binary frame
+  (`V1RK` magic + format + u16 schema + u32 length + rkyv payload); `rkyv` 0.8
+  format features are pinned in `crates/v1vid-core/Cargo.toml` and the schema
+  version lives in `ipc/protocol.rs`, so layout changes must bump it. An older
+  daemon ignores `format` and returns JSON, which the client still accepts;
+  plan in `docs/rkyv-ipc-plan.md`. `Db::library_snapshot` reads only the
+  snapshot columns and interns strings directly (no `Vec<Track>` temporary);
+  `Engine` caches the encoded JSON and rkyv payloads keyed by
+  `Db::library_revision`, which upsert/remove bump (loudness-only updates do
+  not invalidate it). The same revision is persisted in `library_state`, each
+  changed row records `tracks.library_rev` and deletes write
+  `library_deletions` tombstones, so `library.snapshot` with `since_revision`
+  returns `LibrarySync` (rkyv format id 4: full/empty/delta rows plus removed
+  paths) while calls without the parameter keep the old snapshot shape. The
+  cache also keeps the encoded full `LibrarySync` for `since_revision = 0`; an
+  old daemon answers with format id 1 or JSON, which clients treat as a full
+  revision-0 fallback. UI and lite merge deltas through
+  `LibrarySnapshot::merge_delta`, retain selected paths/manual variant choices
+  and rebuild derived groups; overlapping UI refreshes are coalesced into one
+  pending follow-up. UI and lite keep `Arc<LibrarySnapshot>` and read
+  borrowed `LibraryRow` views resolving the string table; they no longer
+  reconstruct `Vec<Track>` from the snapshot. `player.queue` and
+  `playlist.get` also accept `format = "rkyv"` (format ids 2/3): the queue
+  uses the `LibrarySnapshot` shape and the playlist uses `PlaylistSnapshot`
+  (a `LibrarySnapshot` plus entry links, with `PlaylistRow` views and missing
+  paths preserved); their default JSON stays the legacy `Vec<Track>` /
+  `Vec<PlaylistEntry>` shape for old clients and `ctl`, while new clients
+  request rkyv and accept legacy JSON as a fallback. UI/lite queue and open
+  playlist state are `Arc<LibrarySnapshot>` / `Arc<PlaylistSnapshot>`.
+  `ipc/unix.rs` serves `$XDG_RUNTIME_DIR/v1vid/control.sock`
   and `ipc/windows.rs` serves the named pipe `\\.\pipe\v1vid-<SID>` (the name
   comes from `platform/windows/identity.rs`; the pipe inherits the token's default
   DACL, so other accounts cannot connect). The Windows daemon also takes the

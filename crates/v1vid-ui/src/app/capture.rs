@@ -25,7 +25,7 @@ use iced::{Color, Settings, Size, Theme};
 use iced_runtime::user_interface::{self, UserInterface};
 
 use v1vid_core::analysis;
-use v1vid_core::api::LibrarySnapshot;
+use v1vid_core::api::{LibrarySnapshot, LibrarySync};
 use v1vid_core::config::Config;
 use v1vid_core::db::Db;
 use v1vid_core::eq::{EqConfig, EqPreset};
@@ -1110,9 +1110,10 @@ impl CaptureProgram {
             frost_enabled: true,
             ..Default::default()
         };
-        app.apply_library(Ok(Arc::new(LibrarySnapshot::from_tracks(
-            self.fixture.tracks.clone(),
-        ))));
+        let _ = app.apply_library(Ok(LibrarySync::full(
+            0,
+            LibrarySnapshot::from_tracks(self.fixture.tracks.clone()),
+        )));
 
         app.wall_thumbs.clear();
         app.wall_requested.clear();

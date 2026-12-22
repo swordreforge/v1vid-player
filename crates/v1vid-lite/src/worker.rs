@@ -13,7 +13,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-use v1vid_core::api::{self, LibrarySnapshot, PlaylistSnapshot, PlaylistSummary};
+use v1vid_core::api::{self, LibrarySnapshot, LibrarySync, PlaylistSnapshot, PlaylistSummary};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LoopMode, PlayerState};
 
@@ -29,7 +29,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 pub enum Event {
     Player(Result<PlayerState, String>),
-    Library(Result<Arc<LibrarySnapshot>, String>),
+    Library(Result<LibrarySync, String>),
     Queue(Result<Arc<LibrarySnapshot>, String>),
     Playlists(Result<Vec<PlaylistSummary>, String>),
     PlaylistLoaded {
@@ -100,7 +100,8 @@ fn run_ipc(events: taut::Sender<Event>, commands: Receiver<IpcCommand>, stop: Ar
     // before opening), so a failed initial read must be retried once the
     // daemon answers instead of leaving the library empty until Refresh.
     let mut player_online = send_player(&events);
-    let mut library_ok = send_library(&events);
+    let mut library_revision = 0u64;
+    let mut library_ok = send_library(&events, &mut library_revision);
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -110,25 +111,40 @@ fn run_ipc(events: taut::Sender<Event>, commands: Receiver<IpcCommand>, stop: Ar
         let command = match commands.recv_timeout(POLL_INTERVAL) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
-                player_online = poll_player(&events, &mut library_ok, player_online);
+                player_online = poll_player(
+                    &events,
+                    &mut library_ok,
+                    &mut library_revision,
+                    player_online,
+                );
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
 
-        let poll_after = apply_command(&events, command, &mut library_ok);
+        let poll_after = apply_command(&events, command, &mut library_ok, &mut library_revision);
         if poll_after {
-            player_online = poll_player(&events, &mut library_ok, player_online);
+            player_online = poll_player(
+                &events,
+                &mut library_ok,
+                &mut library_revision,
+                player_online,
+            );
         }
     }
 }
 
 /// Fetches the player snapshot and, on a reconnect that follows a failed cold
 /// start, retries the library list too.
-fn poll_player(events: &taut::Sender<Event>, library_ok: &mut bool, was_online: bool) -> bool {
+fn poll_player(
+    events: &taut::Sender<Event>,
+    library_ok: &mut bool,
+    library_revision: &mut u64,
+    was_online: bool,
+) -> bool {
     let online = send_player(events);
     if online && !was_online && !*library_ok {
-        *library_ok = send_library(events);
+        *library_ok = send_library(events, library_revision);
     }
     online
 }
@@ -140,10 +156,11 @@ fn send_player(events: &taut::Sender<Event>) -> bool {
     online
 }
 
-fn send_library(events: &taut::Sender<Event>) -> bool {
-    let result = api::library_snapshot()
-        .map(Arc::new)
-        .map_err(|error| error.to_string());
+fn send_library(events: &taut::Sender<Event>, revision: &mut u64) -> bool {
+    let result = api::library_sync(*revision).map_err(|error| error.to_string());
+    if let Ok(sync) = &result {
+        *revision = sync.revision;
+    }
     let ok = result.is_ok();
     events.send(Event::Library(result));
     ok
@@ -176,7 +193,12 @@ fn send_playlist(events: &taut::Sender<Event>, id: i64) {
 /// should be fetched immediately afterwards; slider previews and list reads
 /// avoid that extra round trip because they will be followed by a commit or
 /// the next timer poll.
-fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: &mut bool) -> bool {
+fn apply_command(
+    events: &taut::Sender<Event>,
+    command: IpcCommand,
+    library_ok: &mut bool,
+    library_revision: &mut u64,
+) -> bool {
     let poll_after = !matches!(
         command,
         IpcCommand::VolumePreview(_)
@@ -193,7 +215,7 @@ fn apply_command(events: &taut::Sender<Event>, command: IpcCommand, library_ok: 
 
     let result = match command {
         IpcCommand::RefreshLibrary => {
-            *library_ok = send_library(events);
+            *library_ok = send_library(events, library_revision);
             Ok(())
         }
         IpcCommand::PlayQueue { paths, index } => api::player_play_queue(&paths, index),

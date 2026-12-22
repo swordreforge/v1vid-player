@@ -132,10 +132,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => {
-            state.apply_library(result);
+            let follow = state.apply_library(result);
             if state.view == View::Library {
-                return state.request_thumbs();
+                return Task::batch([follow, state.request_thumbs()]);
             }
+            return follow;
         }
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),

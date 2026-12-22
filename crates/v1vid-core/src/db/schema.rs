@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     media_path   TEXT,
     cue_start_ms INTEGER,
     cue_end_ms   INTEGER,
+    library_rev  INTEGER NOT NULL DEFAULT 1,
     added_at     INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -66,6 +67,19 @@ CREATE TABLE IF NOT EXISTS playlist_items (
     path        TEXT NOT NULL,
     PRIMARY KEY (playlist_id, position)
 );
+
+CREATE TABLE IF NOT EXISTS library_state (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO library_state (id, revision) VALUES (1, 1);
+
+CREATE TABLE IF NOT EXISTS library_deletions (
+    path     TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_library_deletions_revision
+    ON library_deletions(revision);
 "#;
 
 impl Db {
@@ -97,6 +111,8 @@ impl Db {
             ("media_path", "TEXT"),
             ("cue_start_ms", "INTEGER"),
             ("cue_end_ms", "INTEGER"),
+            // Incremental snapshot revision; old rows belong to revision 1.
+            ("library_rev", "INTEGER NOT NULL DEFAULT 1"),
         ];
         for (column, kind) in migrations {
             if track_columns.insert(column.to_string()) {
@@ -106,6 +122,10 @@ impl Db {
                 )?;
             }
         }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_library_rev ON tracks(library_rev)",
+            [],
+        )?;
 
         // Older builds let the same song be added twice. Keep the first
         // occurrence and close the gaps left in `position` afterwards, so the

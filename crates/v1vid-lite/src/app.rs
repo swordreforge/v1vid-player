@@ -11,7 +11,9 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use taut::{Align, Button, Color, Font, Length, Picture, Role, Ui};
-use v1vid_core::api::{LibraryRow, LibrarySnapshot, PlaylistSnapshot, PlaylistSummary};
+use v1vid_core::api::{
+    LibraryRow, LibrarySnapshot, LibrarySync, PlaylistSnapshot, PlaylistSummary,
+};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LoopMode, PlaybackStatus, PlayerState};
 use v1vid_core::variant::{TrackInfo, quality_label};
@@ -175,7 +177,7 @@ impl LiteApp {
                 }
             }
             Event::Library(result) => match result {
-                Ok(tracks) => self.apply_library(tracks),
+                Ok(sync) => self.apply_library(sync),
                 Err(error) => {
                     self.status = format!("曲库读取失败：{error}");
                 }
@@ -283,10 +285,24 @@ impl LiteApp {
         }
     }
 
-    fn apply_library(&mut self, tracks: Arc<LibrarySnapshot>) {
-        self.row_meta = build_row_meta(&tracks);
-        self.tracks = tracks;
-        self.rebuild_visible();
+    fn apply_library(&mut self, sync: LibrarySync) {
+        let LibrarySync {
+            full,
+            snapshot,
+            removed,
+            ..
+        } = sync;
+        let changed = full || snapshot.is_some() || !removed.is_empty();
+        if full {
+            self.tracks = Arc::new(snapshot.unwrap_or_default());
+        } else if changed {
+            let update = snapshot.unwrap_or_default();
+            Arc::make_mut(&mut self.tracks).merge_delta(update, &removed);
+        }
+        if changed {
+            self.row_meta = build_row_meta(&self.tracks);
+            self.rebuild_visible();
+        }
     }
 
     fn apply_player(&mut self, player: PlayerState) {
@@ -1272,7 +1288,7 @@ mod tests {
 
     fn app_with(tracks: Vec<Track>, player: PlayerState) -> LiteApp {
         let mut app = LiteApp::default();
-        app.apply_library(Arc::new(LibrarySnapshot::from_tracks(tracks)));
+        app.apply_library(LibrarySync::full(1, LibrarySnapshot::from_tracks(tracks)));
         app.apply_player(player);
         app
     }
@@ -1334,6 +1350,53 @@ mod tests {
         assert!(trial.has(Role::Row, "列表歌曲 · 歌手乙"));
         assert!(trial.has(Role::Button, "暂停"));
         assert_eq!(trial.app.visible, vec![0, 1]);
+    }
+
+    #[test]
+    fn incremental_library_delta_merges_and_rebuilds_visible_rows() {
+        let mut app = app_with(library_tracks(), PlayerState::default());
+        let updated = track("/music/two.flac", "更新歌曲", "歌手乙", "专辑二", None);
+        let added = track("/music/three.flac", "新增歌曲", "歌手丙", "专辑三", None);
+        app.apply_library(LibrarySync {
+            revision: 2,
+            full: false,
+            snapshot: Some(LibrarySnapshot::from_tracks(vec![updated, added])),
+            removed: vec!["/music/one.flac".into()],
+        });
+        assert_eq!(app.tracks.len(), 2);
+        let paths: Vec<&str> = app.tracks.rows().map(|row| row.path()).collect();
+        assert_eq!(paths, ["/music/two.flac", "/music/three.flac"]);
+        assert_eq!(app.visible, vec![0, 1]);
+        assert_eq!(app.row_meta.len(), 2);
+
+        let mut trial = trial(app);
+        assert!(trial.has(Role::Row, "更新歌曲 · 歌手乙"));
+        assert!(trial.has(Role::Row, "新增歌曲 · 歌手丙"));
+        assert!(!trial.has(Role::Row, "当前曲目 · 周杰伦"));
+
+        trial.app.query = "新增".into();
+        trial.app.rebuild_visible();
+        assert_eq!(trial.app.visible, vec![1]);
+
+        let mut app = trial.app;
+        app.query.clear();
+        app.apply_library(LibrarySync {
+            revision: 3,
+            full: false,
+            snapshot: None,
+            removed: vec!["/music/two.flac".into(), "/music/three.flac".into()],
+        });
+        assert!(app.tracks.is_empty());
+        assert!(app.visible.is_empty());
+        assert!(app.row_meta.is_empty());
+
+        app.apply_library(LibrarySync {
+            revision: 4,
+            full: false,
+            snapshot: None,
+            removed: Vec::new(),
+        });
+        assert!(app.tracks.is_empty());
     }
 
     #[test]

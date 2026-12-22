@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api::{self, LibraryRow, LibrarySnapshot};
+use v1vid_core::api::{self, LibraryRow, LibrarySync};
 use v1vid_core::scan::ScanStatus;
 use v1vid_core::variant::{SongKey, TrackInfo, compare_quality, quality_label};
 
@@ -40,45 +40,78 @@ fn scan_finished(seen: Option<u64>, status: &ScanStatus) -> bool {
 
 impl App {
     /// Reloads the track list on a worker; the result arrives as
-    /// `Message::LibraryLoaded`.
+    /// `Message::LibraryLoaded`. Overlapping requests are coalesced into one
+    /// follow-up so an older delta cannot overwrite a newer revision.
     pub(crate) fn refresh_library(&mut self) -> Task<Message> {
+        if self.library_refresh_in_flight {
+            self.library_refresh_pending = true;
+            return Task::none();
+        }
+        self.library_refresh_in_flight = true;
+        let since_revision = self.library_revision;
         background::task(
-            || {
-                api::library_snapshot()
-                    .map(Arc::new)
-                    .map_err(|error| error.to_string())
-            },
+            move || api::library_sync(since_revision).map_err(|error| error.to_string()),
             Message::LibraryLoaded,
         )
     }
 
-    pub(crate) fn apply_library(&mut self, result: Result<Arc<LibrarySnapshot>, String>) {
+    pub(crate) fn apply_library(&mut self, result: Result<LibrarySync, String>) -> Task<Message> {
+        self.library_refresh_in_flight = false;
+
         match result {
-            Ok(tracks) => {
-                let mut labels = HashMap::with_capacity(tracks.len());
-                let mut durations = HashMap::with_capacity(tracks.len());
-                for track in tracks.rows() {
-                    labels.insert(track.path().to_owned(), quality_label(&track));
-                    durations.insert(track.path().to_owned(), format_ms(track.duration_ms()));
+            Ok(sync) => {
+                let selected_path = self
+                    .selected
+                    .and_then(|index| self.tracks.row(index).map(|row| row.path().to_owned()));
+                let mut changed = sync.full;
+                if sync.full {
+                    self.tracks = Arc::new(sync.snapshot.unwrap_or_default());
+                } else if sync.snapshot.is_some() || !sync.removed.is_empty() {
+                    let update = sync.snapshot.unwrap_or_default();
+                    Arc::make_mut(&mut self.tracks).merge_delta(update, &sync.removed);
+                    changed = true;
                 }
-                // Borrow the paths while retaining manual choices; cloning
-                // every library path into a second set is wasted work.
-                let existing: HashSet<&str> = tracks.rows().map(|track| track.path()).collect();
-                self.variant_choices
-                    .retain(|_, path| existing.contains(path.as_str()));
-                self.tracks = tracks;
-                self.quality_labels = labels;
-                self.duration_labels = durations;
-                self.wall_groups = wall_groups(&self.tracks, self.wall_facet);
-                self.library_summary =
-                    format!("{} 首 · {} 专辑", self.tracks.len(), self.wall_groups.len());
-                self.refresh_wall_view();
-                self.set_status(format!("{} tracks", self.tracks.len()));
-                if self.selected.is_none() && !self.tracks.is_empty() {
-                    self.selected = Some(0);
+                self.library_revision = sync.revision;
+                if changed {
+                    let tracks = Arc::clone(&self.tracks);
+                    let mut labels = HashMap::with_capacity(tracks.len());
+                    let mut durations = HashMap::with_capacity(tracks.len());
+                    for track in tracks.rows() {
+                        labels.insert(track.path().to_owned(), quality_label(&track));
+                        durations.insert(track.path().to_owned(), format_ms(track.duration_ms()));
+                    }
+                    // Borrow the paths while retaining manual choices; cloning
+                    // every library path into a second set is wasted work.
+                    let existing: HashSet<&str> = tracks.rows().map(|track| track.path()).collect();
+                    self.variant_choices
+                        .retain(|_, path| existing.contains(path.as_str()));
+                    self.quality_labels = labels;
+                    self.duration_labels = durations;
+                    self.wall_groups = wall_groups(&tracks, self.wall_facet);
+                    self.library_summary =
+                        format!("{} 首 · {} 专辑", tracks.len(), self.wall_groups.len());
+                    self.selected = selected_path
+                        .and_then(|path| tracks.rows().position(|row| row.path() == path))
+                        .or_else(|| (!tracks.is_empty()).then_some(0));
+                    if self
+                        .wall_album
+                        .as_deref()
+                        .is_some_and(|key| !self.wall_groups.iter().any(|group| group.key == key))
+                    {
+                        self.wall_album = None;
+                        self.album_scroll_to = None;
+                    }
+                    self.refresh_wall_view();
+                    self.set_status(format!("{} tracks", tracks.len()));
                 }
             }
             Err(error) => self.note_error("曲库加载失败", error),
+        }
+
+        if std::mem::take(&mut self.library_refresh_pending) {
+            self.refresh_library()
+        } else {
+            Task::none()
         }
     }
 
@@ -833,6 +866,7 @@ fn track_matches(track: LibraryRow<'_>, query_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::api::LibrarySnapshot;
     use v1vid_core::model::Track;
 
     fn status(running: bool, generation: u64) -> ScanStatus {
@@ -862,7 +896,7 @@ mod tests {
             wall_size: [1100.0, 720.0],
             ..App::default()
         };
-        app.apply_library(Ok(Arc::new(tracks)));
+        let _ = app.apply_library(Ok(LibrarySync::full(1, tracks)));
 
         let warm = app.wall_warm_keys();
         assert!(!warm.is_empty());
@@ -962,8 +996,144 @@ mod tests {
 
     fn app_with_library(tracks: Vec<Track>) -> App {
         let mut app = App::default();
-        app.apply_library(Ok(Arc::new(LibrarySnapshot::from_tracks(tracks))));
+        let _ = app.apply_library(Ok(LibrarySync::full(
+            1,
+            LibrarySnapshot::from_tracks(tracks),
+        )));
         app
+    }
+
+    #[test]
+    fn incremental_sync_preserves_selection_and_variant_and_clears_deleted_album() {
+        let mut app = app_with_library(vec![
+            Track {
+                path: "/music/a.flac".into(),
+                title: "A".into(),
+                artist: "Artist".into(),
+                album: "Album A".into(),
+                duration_ms: 61_000,
+                codec: Some("Flac".into()),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b.flac".into(),
+                title: "B Song".into(),
+                artist: "Artist".into(),
+                album: "Album B".into(),
+                duration_ms: 125_000,
+                codec: Some("Flac".into()),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b.mp3".into(),
+                title: "B Song".into(),
+                artist: "Artist".into(),
+                album: "Album B".into(),
+                duration_ms: 125_000,
+                codec: Some("Mpeg".into()),
+                ..Track::default()
+            },
+        ]);
+        app.selected = Some(2);
+        app.select_variant("/music/b.mp3");
+        app.wall_album = Some("Album A".into());
+
+        let updated_b = Track {
+            path: "/music/b.flac".into(),
+            title: "B Song".into(),
+            artist: "Artist".into(),
+            album: "Album B".into(),
+            duration_ms: 130_000,
+            codec: Some("Flac".into()),
+            ..Track::default()
+        };
+        let c = Track {
+            path: "/music/c.flac".into(),
+            title: "C".into(),
+            artist: "Artist".into(),
+            album: "Album C".into(),
+            duration_ms: 10_000,
+            ..Track::default()
+        };
+        let _ = app.apply_library(Ok(LibrarySync {
+            revision: 2,
+            full: false,
+            snapshot: Some(LibrarySnapshot::from_tracks(vec![updated_b, c])),
+            removed: vec!["/music/a.flac".into()],
+        }));
+
+        assert_eq!(app.library_revision, 2);
+        let paths: Vec<&str> = app.tracks.rows().map(|row| row.path()).collect();
+        assert_eq!(paths, ["/music/b.flac", "/music/b.mp3", "/music/c.flac"]);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.album_tracks("Album B")[0].path(), "/music/b.mp3");
+        assert_eq!(
+            app.duration_labels.get("/music/b.flac").map(String::as_str),
+            Some("02:10")
+        );
+        assert!(app.wall_groups.iter().all(|group| group.key != "Album A"));
+        assert!(app.wall_album.is_none());
+    }
+
+    #[test]
+    fn empty_delta_keeps_the_snapshot_and_updates_revision() {
+        let mut app = app_with_library(vec![variant("/music/song.flac", "Flac", 950)]);
+        let before = Arc::clone(&app.tracks);
+        let _ = app.apply_library(Ok(LibrarySync {
+            revision: 5,
+            full: false,
+            snapshot: None,
+            removed: Vec::new(),
+        }));
+
+        assert_eq!(app.library_revision, 5);
+        assert!(Arc::ptr_eq(&before, &app.tracks));
+
+        let _ = app.apply_library(Ok(LibrarySync::full(0, LibrarySnapshot::default())));
+        assert_eq!(app.library_revision, 0);
+        assert!(app.tracks.is_empty());
+    }
+
+    #[test]
+    fn deleting_the_selected_track_or_the_last_track_updates_selection() {
+        let mut app = app_with_library(vec![
+            variant("/music/a.flac", "Flac", 950),
+            variant("/music/b.flac", "Flac", 950),
+        ]);
+        app.selected = Some(1);
+        let _ = app.apply_library(Ok(LibrarySync {
+            revision: 2,
+            full: false,
+            snapshot: None,
+            removed: vec!["/music/b.flac".into()],
+        }));
+        assert_eq!(app.tracks.len(), 1);
+        assert_eq!(app.selected, Some(0));
+
+        let _ = app.apply_library(Ok(LibrarySync {
+            revision: 3,
+            full: false,
+            snapshot: None,
+            removed: vec!["/music/a.flac".into()],
+        }));
+        assert!(app.tracks.is_empty());
+        assert_eq!(app.selected, None);
+        assert_eq!(app.library_summary, "0 首 · 0 专辑");
+    }
+
+    #[test]
+    fn overlapping_library_refreshes_are_coalesced() {
+        let mut app = App {
+            library_refresh_in_flight: true,
+            ..App::default()
+        };
+        let _ = app.refresh_library();
+        assert!(app.library_refresh_in_flight);
+        assert!(app.library_refresh_pending);
+
+        app.library_refresh_pending = false;
+        let _ = app.apply_library(Ok(LibrarySync::default()));
+        assert!(!app.library_refresh_in_flight);
     }
 
     #[test]

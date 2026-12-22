@@ -203,3 +203,41 @@ rkyv 是三者里最符合当前 Rust-only、无外部 schema 编译器路线的
     保持为空 track 的 `PlaylistRow`。
 - 测试覆盖 queue/playlist 的 rkyv 往返、legacy JSON 回退、格式不匹配报错和
   缺失文件条目；覆盖 UI/lite 队列与歌单渲染/交互路径。
+
+
+## 扩展：`since_revision` 增量同步（2026-12-22）
+
+- **协议**：仍复用 `library.snapshot`。不带 `since_revision` 时响应保持
+  `LibrarySnapshot`（独立 JSON / format id 1），旧客户端不变；带
+  `since_revision` 时响应改为 `LibrarySync`，rkyv 使用 format id 4 / schema 1：
+  ```rust
+  struct LibrarySync {
+      revision: u64,
+      full: bool,
+      snapshot: Option<LibrarySnapshot>, // 全量或仅变更行
+      removed: Vec<String>,              // 删除路径墓碑
+  }
+  ```
+  `full = true` 返回完整库；`full = false, snapshot = Some(rows)` 返回增量行；
+  空增量 `snapshot = None, removed = []`；仅删除时 `snapshot = None` 且
+  `removed` 非空。`since_revision = 0`、非法/未来 revision 按全量。
+- **持久化 revision**：SQLite 新增 `tracks.library_rev`、`library_state(id=1,
+  revision)` 与 `library_deletions(path, revision)`。`upsert_track` /
+  `upsert_tracks` 和 `remove_track_by_path` / `remove_tracks_by_paths` 在事务内
+  分配一次新 revision、写行 revision 和维护墓碑；批量全失败回滚且不推进
+  revision；重新添加路径清除墓碑；响度字段更新不推进 revision。
+- **查询与缓存**：`Db::library_sync(since)` 在同一连接锁内读取当前 revision、
+  过滤 `library_rev > since` 的行和 `revision > since` 的墓碑；`Engine` 的
+  `LibrarySnapshotCache` 同时缓存全量快照和全量 `LibrarySync` 的 JSON/rkyv
+  payload，`since_revision = 0` 直接复用。
+- **客户端/UI/lite**：`api::library_sync(since)` 解析 format 4；旧 daemon
+  返回的 format 1 rkyv 或 JSON `LibrarySnapshot` 转为
+  `full = true, revision = 0` 回退。`LibrarySnapshot::merge_delta` 扩展字符串表
+  并按 path 删除/原位替换/追加，update 优先于同路径删除。UI 的 `App` 保存
+  `library_revision`，刷新请求带 in-flight/pending 保护；应用增量后重建缓存标签、
+  `wall_groups`、可见索引，按 path 保留选中项和手动变体选择，清理已删除专辑的
+  展开状态。lite worker 持有 revision，`LiteApp` 用同一 `merge_delta` 合并。
+- **测试**：覆盖旧库迁移、revision 持久化/批量一次递增/失败回滚、删除墓碑与
+  重新添加清理、full/empty/delta/未来版本查询、`LibrarySync` JSON/rkyv 往返与
+  损坏字节、`merge_delta` 字符串重映射/增删改/update 优先、handler 协商与缓存、
+  客户端旧格式回退、UI/lite 增量合并与选中/变体保留。

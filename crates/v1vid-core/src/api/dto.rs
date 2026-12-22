@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
@@ -271,6 +271,105 @@ impl LibrarySnapshot {
             tracks: rows,
         }
     }
+
+    /// Merges an incremental `library.sync` delta into this snapshot in place.
+    ///
+    /// Rows whose path is in `removed` disappear unless the same delta also
+    /// supplies that path (the update wins), changed paths replace their row
+    /// in place and new paths are appended. Strings from the update table are
+    /// remapped onto this snapshot's interned table so no table is duplicated.
+    pub fn merge_delta(&mut self, mut update: LibrarySnapshot, removed: &[String]) {
+        if update.tracks.is_empty() && removed.is_empty() {
+            return;
+        }
+
+        if !update.tracks.is_empty() {
+            let mut new_strings = Vec::new();
+            let remap = if update.strings.is_empty() {
+                Vec::new()
+            } else {
+                let existing: HashMap<&str, u32> = self
+                    .strings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| (value.as_str(), index as u32))
+                    .collect();
+                let base = self.strings.len() as u32;
+                let mut new_map: HashMap<&str, u32> = HashMap::new();
+                let mut remap = Vec::with_capacity(update.strings.len());
+                for value in &update.strings {
+                    if let Some(&index) = existing.get(value.as_str()) {
+                        remap.push(index);
+                    } else if let Some(&index) = new_map.get(value.as_str()) {
+                        remap.push(index);
+                    } else {
+                        let index = base + new_strings.len() as u32;
+                        new_strings.push(value.clone());
+                        new_map.insert(value.as_str(), index);
+                        remap.push(index);
+                    }
+                }
+                drop(existing);
+                remap
+            };
+            self.strings.extend(new_strings);
+
+            for row in &mut update.tracks {
+                row.artist = remap_index(row.artist, &remap);
+                row.album = remap_index(row.album, &remap);
+                row.album_artist = remap_index(row.album_artist, &remap);
+                row.codec = remap_index(row.codec, &remap);
+                row.cover_path = remap_index(row.cover_path, &remap);
+                row.media_path = remap_index(row.media_path, &remap);
+            }
+        }
+
+        if !removed.is_empty() {
+            let updated: HashSet<&str> =
+                update.tracks.iter().map(|row| row.path.as_str()).collect();
+            let removed: HashSet<&str> = removed.iter().map(String::as_str).collect();
+            self.tracks.retain(|row| {
+                !removed.contains(row.path.as_str()) || updated.contains(row.path.as_str())
+            });
+        }
+
+        if update.tracks.is_empty() {
+            return;
+        }
+
+        let replacements: Vec<Option<usize>> = {
+            let existing: HashMap<&str, usize> = self
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.path.as_str(), index))
+                .collect();
+            update
+                .tracks
+                .iter()
+                .map(|row| existing.get(row.path.as_str()).copied())
+                .collect()
+        };
+        let mut appended: HashMap<String, usize> = HashMap::new();
+        for (row, replacement) in update.tracks.into_iter().zip(replacements) {
+            match replacement {
+                Some(index) => self.tracks[index] = row,
+                None => {
+                    if let Some(&index) = appended.get(row.path.as_str()) {
+                        self.tracks[index] = row;
+                    } else {
+                        let index = self.tracks.len();
+                        appended.insert(row.path.clone(), index);
+                        self.tracks.push(row);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn remap_index(index: Option<u32>, remap: &[u32]) -> Option<u32> {
+    index.and_then(|index| remap.get(index as usize).copied())
 }
 
 /// String table shared by the snapshot builders so the DB path and the
@@ -423,6 +522,44 @@ impl PlaylistSnapshot {
     pub fn from_rkyv(bytes: &[u8]) -> Result<Self> {
         rkyv::from_bytes::<Self, rkyv::rancor::Error>(bytes)
             .map_err(|error| Error::Other(format!("rkyv decode playlist: {error}")))
+    }
+}
+
+/// Incremental `library.snapshot` answer when the client supplies
+/// `since_revision`. A full snapshot carries `snapshot = Some(complete)` and
+/// no removals; a delta carries only changed rows (or `None` when none changed)
+/// plus removed paths.
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
+)]
+pub struct LibrarySync {
+    pub revision: u64,
+    pub full: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<LibrarySnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+impl LibrarySync {
+    pub fn full(revision: u64, snapshot: LibrarySnapshot) -> Self {
+        Self {
+            revision,
+            full: true,
+            snapshot: Some(snapshot),
+            removed: Vec::new(),
+        }
+    }
+
+    pub fn to_rkyv(&self) -> Result<Vec<u8>> {
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self)
+            .map_err(|error| Error::Other(format!("rkyv encode sync: {error}")))?;
+        Ok(bytes.into_vec())
+    }
+
+    pub fn from_rkyv(bytes: &[u8]) -> Result<Self> {
+        rkyv::from_bytes::<Self, rkyv::rancor::Error>(bytes)
+            .map_err(|error| Error::Other(format!("rkyv decode sync: {error}")))
     }
 }
 
@@ -585,5 +722,136 @@ mod tests {
         assert_eq!(row.album_artist(), None);
         assert_eq!(row.codec(), None);
         assert_eq!(row.media_path(), None);
+    }
+
+    fn compact_artist(
+        path: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: u64,
+    ) -> Track {
+        Track {
+            path: path.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            duration_ms,
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn library_sync_round_trips_rkyv_and_json() {
+        let snapshot = LibrarySnapshot::from_tracks(vec![compact_artist(
+            "/music/a.flac",
+            "A",
+            "Artist",
+            "Album",
+            12_000,
+        )]);
+        let sync = LibrarySync {
+            revision: 7,
+            full: false,
+            snapshot: Some(snapshot.clone()),
+            removed: vec!["/music/gone.flac".into()],
+        };
+
+        let bytes = sync.to_rkyv().unwrap();
+        let restored = LibrarySync::from_rkyv(&bytes).unwrap();
+        assert_eq!(restored.revision, 7);
+        assert!(!restored.full);
+        assert_eq!(restored.removed, ["/music/gone.flac"]);
+        let row = restored.snapshot.as_ref().unwrap().row(0).unwrap();
+        assert_eq!(row.path(), "/music/a.flac");
+        assert_eq!(row.artist(), "Artist");
+        assert!(LibrarySync::from_rkyv(&[]).is_err());
+        assert!(LibrarySync::from_rkyv(&bytes[..bytes.len() / 2]).is_err());
+
+        let json = serde_json::to_value(&sync).unwrap();
+        let parsed: LibrarySync = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.revision, 7);
+        assert_eq!(parsed.removed, ["/music/gone.flac"]);
+        assert!(parsed.snapshot.is_some());
+
+        let empty = LibrarySync {
+            revision: 8,
+            full: false,
+            snapshot: None,
+            removed: Vec::new(),
+        };
+        let compact = serde_json::to_string(&empty).unwrap();
+        assert!(!compact.contains("snapshot"), "{compact}");
+        assert!(!compact.contains("removed"), "{compact}");
+        let parsed: LibrarySync = serde_json::from_str(&compact).unwrap();
+        assert_eq!(parsed.revision, 8);
+        assert!(!parsed.full);
+        assert!(parsed.snapshot.is_none());
+        assert!(parsed.removed.is_empty());
+    }
+
+    #[test]
+    fn merge_delta_remaps_strings_and_updates_paths_in_place() {
+        let a = compact_artist("/music/a.flac", "A", "Shared", "Album A", 10_000);
+        let b = compact_artist("/music/b.flac", "B", "Shared", "Album B", 10_000);
+        let mut merged = LibrarySnapshot::from_tracks(vec![a, b]);
+
+        let updated_b = compact_artist("/music/b.flac", "B2", "New Artist", "Album B", 20_000);
+        let c = compact_artist("/music/c.flac", "C", "Shared", "Album A", 30_000);
+        let update = LibrarySnapshot::from_tracks(vec![updated_b, c]);
+        merged.merge_delta(update, &["/music/a.flac".into()]);
+
+        assert_eq!(merged.len(), 2);
+        let first = merged.row(0).unwrap();
+        assert_eq!(first.path(), "/music/b.flac");
+        assert_eq!(first.title(), "B2");
+        assert_eq!(first.artist(), "New Artist");
+        assert_eq!(first.album(), "Album B");
+        assert_eq!(first.duration_ms(), 20_000);
+        let second = merged.row(1).unwrap();
+        assert_eq!(second.path(), "/music/c.flac");
+        assert_eq!(second.artist(), "Shared");
+        assert_eq!(second.album(), "Album A");
+
+        assert_eq!(
+            merged
+                .strings
+                .iter()
+                .filter(|value| *value == "Shared")
+                .count(),
+            1
+        );
+        assert_eq!(
+            merged
+                .strings
+                .iter()
+                .filter(|value| *value == "Album A")
+                .count(),
+            1
+        );
+        assert_eq!(merged.strings.len(), 4);
+    }
+
+    #[test]
+    fn merge_delta_lets_updates_win_and_handles_empty_or_removal_only() {
+        let a = compact_artist("/music/a.flac", "A", "Artist", "Album", 10_000);
+        let b = compact_artist("/music/b.flac", "B", "Artist", "Album", 10_000);
+        let mut merged = LibrarySnapshot::from_tracks(vec![a, b]);
+
+        let replaced_b = compact_artist("/music/b.flac", "B replaced", "Artist", "Album", 20_000);
+        let update = LibrarySnapshot::from_tracks(vec![replaced_b]);
+        merged.merge_delta(update, &["/music/b.flac".into()]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.row(1).unwrap().path(), "/music/b.flac");
+        assert_eq!(merged.row(1).unwrap().title(), "B replaced");
+
+        let before = serde_json::to_value(&merged).unwrap();
+        merged.merge_delta(LibrarySnapshot::default(), &[]);
+        assert_eq!(serde_json::to_value(&merged).unwrap(), before);
+
+        merged.merge_delta(LibrarySnapshot::default(), &["/music/a.flac".into()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged.row(0).unwrap().path(), "/music/b.flac");
+        assert_eq!(merged.row(0).unwrap().duration_ms(), 20_000);
     }
 }

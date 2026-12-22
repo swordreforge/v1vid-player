@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Rows, params};
 
 use crate::api::dto::{LibrarySnapshot, LibraryTrack, SnapshotInterner};
 use crate::error::{Error, Result};
@@ -25,9 +25,26 @@ const LIST_TRACKS_SQL: &str = concat!(
     track_cols!(),
     " FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
 );
+macro_rules! snapshot_cols {
+    () => {
+        "path, title, artist, album, album_artist, track_no, disc_no, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, media_path"
+    };
+}
+
 /// Only the columns `LibrarySnapshot` carries, in the same order as the full
 /// list query, so the snapshot query never materializes a full `Track`.
-const LIBRARY_SNAPSHOT_SQL: &str = "SELECT path, title, artist, album, album_artist, track_no, disc_no, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, media_path FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title";
+const LIBRARY_SNAPSHOT_SQL: &str = concat!(
+    "SELECT ",
+    snapshot_cols!(),
+    " FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+);
+/// Same row shape as `LIBRARY_SNAPSHOT_SQL`, restricted to rows changed after
+/// the client's revision.
+const DELTA_LIBRARY_SNAPSHOT_SQL: &str = concat!(
+    "SELECT ",
+    snapshot_cols!(),
+    " FROM tracks WHERE library_rev > ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+);
 const SEARCH_TRACKS_SQL: &str = concat!(
     "SELECT ",
     track_cols!(),
@@ -46,8 +63,8 @@ INSERT INTO tracks (
     path, title, artist, album, album_artist, track_no, disc_no, year, genre,
     duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, mtime,
     rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak,
-    media_path, cue_start_ms, cue_end_ms
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+    media_path, cue_start_ms, cue_end_ms, library_rev
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
 ON CONFLICT(path) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
@@ -71,12 +88,24 @@ ON CONFLICT(path) DO UPDATE SET
     rg_album_peak = excluded.rg_album_peak,
     media_path = excluded.media_path,
     cue_start_ms = excluded.cue_start_ms,
-    cue_end_ms = excluded.cue_end_ms
+    cue_end_ms = excluded.cue_end_ms,
+    library_rev = excluded.library_rev
 RETURNING id
 "#;
 
+/// Allocates the next persistent library revision inside the caller's write
+/// transaction.
+fn allocate_revision(conn: &Connection) -> Result<u64> {
+    let revision: i64 = conn.query_row(
+        "UPDATE library_state SET revision = revision + 1 WHERE id = 1 RETURNING revision",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(revision.max(0) as u64)
+}
+
 /// One upsert on a connection or an open transaction.
-fn upsert_row(conn: &rusqlite::Connection, track: &Track) -> Result<i64> {
+fn upsert_row(conn: &rusqlite::Connection, track: &Track, library_rev: u64) -> Result<i64> {
     let id = conn.query_row(
         UPSERT,
         params![
@@ -104,17 +133,89 @@ fn upsert_row(conn: &rusqlite::Connection, track: &Track) -> Result<i64> {
             track.media_path.as_deref(),
             track.cue_start_ms.map(|value| value as i64),
             track.cue_end_ms.map(|value| value as i64),
+            library_rev as i64,
         ],
         |row| row.get(0),
     )?;
     Ok(id)
 }
 
+pub(crate) struct LibrarySyncData {
+    pub(crate) revision: u64,
+    pub(crate) full: bool,
+    pub(crate) snapshot: LibrarySnapshot,
+    pub(crate) removed: Vec<String>,
+}
+
+fn read_snapshot_rows(rows: &mut Rows<'_>) -> Result<LibrarySnapshot> {
+    let mut strings = SnapshotInterner::new();
+    let mut tracks = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        let artist_value: String = row.get(2)?;
+        let artist = strings.intern(&artist_value);
+        let album_value: String = row.get(3)?;
+        let album = strings.intern(&album_value);
+        let album_artist_value: Option<String> = row.get(4)?;
+        let album_artist = album_artist_value
+            .as_deref()
+            .and_then(|value| strings.intern(value));
+        let track_no = row.get::<_, Option<i64>>(5)?.map(|value| value as u32);
+        let disc_no = row.get::<_, Option<i64>>(6)?.map(|value| value as u32);
+        let duration_ms = row.get::<_, i64>(7)?.max(0) as u64;
+        let bitrate = row.get::<_, Option<i64>>(8)?.map(|value| value as u32);
+        let sample_rate = row.get::<_, Option<i64>>(9)?.map(|value| value as u32);
+        let channels = row.get::<_, Option<i64>>(10)?.map(|value| value as u32);
+        let codec_value: Option<String> = row.get(11)?;
+        let codec = codec_value
+            .as_deref()
+            .and_then(|value| strings.intern(value));
+        let cover_value: Option<String> = row.get(12)?;
+        let cover_path = cover_value
+            .as_deref()
+            .and_then(|value| strings.intern(value));
+        let size = row.get::<_, i64>(13)?.max(0) as u64;
+        let media_value: Option<String> = row.get(14)?;
+        let media_path = media_value
+            .as_deref()
+            .and_then(|value| strings.intern(value));
+        tracks.push(LibraryTrack {
+            path,
+            title,
+            artist,
+            album,
+            album_artist,
+            track_no,
+            disc_no,
+            duration_ms,
+            bitrate,
+            sample_rate,
+            channels,
+            codec,
+            cover_path,
+            size,
+            media_path,
+        });
+    }
+    Ok(LibrarySnapshot {
+        strings: strings.into_strings(),
+        tracks,
+    })
+}
+
 impl Db {
     pub fn upsert_track(&self, track: &Track) -> Result<i64> {
         let conn = self.lock()?;
-        let id = upsert_row(&conn, track)?;
-        self.bump_library_revision();
+        let transaction = conn.unchecked_transaction()?;
+        let revision = allocate_revision(&transaction)?;
+        let id = upsert_row(&transaction, track, revision)?;
+        transaction.execute(
+            "DELETE FROM library_deletions WHERE path = ?1",
+            [track.path.as_str()],
+        )?;
+        transaction.commit()?;
+        self.set_library_revision(revision);
         Ok(id)
     }
 
@@ -122,19 +223,33 @@ impl Db {
     /// failed with their error. A scan pays one commit per batch instead of one
     /// per file, while the scanner keeps its per-file error reporting.
     pub fn upsert_tracks(&self, tracks: &[Track]) -> Result<Vec<(usize, Error)>> {
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
         let conn = self.lock()?;
         let transaction = conn.unchecked_transaction()?;
+        let revision = allocate_revision(&transaction)?;
         let mut failures = Vec::new();
+        let mut changed = false;
         for (index, track) in tracks.iter().enumerate() {
-            if let Err(error) = upsert_row(&transaction, track) {
+            if let Err(error) = upsert_row(&transaction, track, revision) {
                 failures.push((index, error));
+            } else {
+                changed = true;
+                transaction.execute(
+                    "DELETE FROM library_deletions WHERE path = ?1",
+                    [track.path.as_str()],
+                )?;
             }
         }
-        let changed = failures.len() < tracks.len();
-        transaction.commit()?;
-        if changed {
-            self.bump_library_revision();
+        if !changed {
+            // Every statement failed: dropping the transaction rolls the
+            // allocated revision back so no client sees an empty version.
+            drop(transaction);
+            return Ok(failures);
         }
+        transaction.commit()?;
+        self.set_library_revision(revision);
         Ok(failures)
     }
 
@@ -144,59 +259,56 @@ impl Db {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
         let mut rows = stmt.query([])?;
-        let mut strings = SnapshotInterner::new();
-        let mut tracks = Vec::new();
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            let title: String = row.get(1)?;
-            let artist_value: String = row.get(2)?;
-            let artist = strings.intern(&artist_value);
-            let album_value: String = row.get(3)?;
-            let album = strings.intern(&album_value);
-            let album_artist_value: Option<String> = row.get(4)?;
-            let album_artist = album_artist_value
-                .as_deref()
-                .and_then(|value| strings.intern(value));
-            let track_no = row.get::<_, Option<i64>>(5)?.map(|value| value as u32);
-            let disc_no = row.get::<_, Option<i64>>(6)?.map(|value| value as u32);
-            let duration_ms = row.get::<_, i64>(7)?.max(0) as u64;
-            let bitrate = row.get::<_, Option<i64>>(8)?.map(|value| value as u32);
-            let sample_rate = row.get::<_, Option<i64>>(9)?.map(|value| value as u32);
-            let channels = row.get::<_, Option<i64>>(10)?.map(|value| value as u32);
-            let codec_value: Option<String> = row.get(11)?;
-            let codec = codec_value
-                .as_deref()
-                .and_then(|value| strings.intern(value));
-            let cover_value: Option<String> = row.get(12)?;
-            let cover_path = cover_value
-                .as_deref()
-                .and_then(|value| strings.intern(value));
-            let size = row.get::<_, i64>(13)?.max(0) as u64;
-            let media_value: Option<String> = row.get(14)?;
-            let media_path = media_value
-                .as_deref()
-                .and_then(|value| strings.intern(value));
-            tracks.push(LibraryTrack {
-                path,
-                title,
-                artist,
-                album,
-                album_artist,
-                track_no,
-                disc_no,
-                duration_ms,
-                bitrate,
-                sample_rate,
-                channels,
-                codec,
-                cover_path,
-                size,
-                media_path,
+        read_snapshot_rows(&mut rows)
+    }
+
+    /// Reads the rows changed after `since` and the deletion tombstones under
+    /// one connection lock, so the returned data and revision are consistent.
+    pub(crate) fn library_sync(&self, since: u64) -> Result<LibrarySyncData> {
+        let conn = self.lock()?;
+        let revision: i64 = conn.query_row(
+            "SELECT revision FROM library_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let revision = revision.max(0) as u64;
+
+        if since == 0 || since > revision {
+            let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
+            let mut rows = stmt.query([])?;
+            let snapshot = read_snapshot_rows(&mut rows)?;
+            return Ok(LibrarySyncData {
+                revision,
+                full: true,
+                snapshot,
+                removed: Vec::new(),
             });
         }
-        Ok(LibrarySnapshot {
-            strings: strings.into_strings(),
-            tracks,
+        if since == revision {
+            return Ok(LibrarySyncData {
+                revision,
+                full: false,
+                snapshot: LibrarySnapshot::default(),
+                removed: Vec::new(),
+            });
+        }
+
+        let since_sql = i64::try_from(since)
+            .map_err(|_| Error::Other("library revision out of range".into()))?;
+        let mut stmt = conn.prepare(DELTA_LIBRARY_SNAPSHOT_SQL)?;
+        let mut rows = stmt.query([since_sql])?;
+        let snapshot = read_snapshot_rows(&mut rows)?;
+        let mut deletions = conn.prepare(
+            "SELECT path FROM library_deletions WHERE revision > ?1 ORDER BY revision, path",
+        )?;
+        let removed = deletions
+            .query_map([since_sql], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(LibrarySyncData {
+            revision,
+            full: false,
+            snapshot,
+            removed,
         })
     }
 
@@ -287,11 +399,20 @@ impl Db {
 
     pub fn remove_track_by_path(&self, path: &str) -> Result<bool> {
         let conn = self.lock()?;
-        let removed = conn.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
-        if removed > 0 {
-            self.bump_library_revision();
+        let transaction = conn.unchecked_transaction()?;
+        let removed = transaction.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
+        if removed == 0 {
+            return Ok(false);
         }
-        Ok(removed > 0)
+        let revision = allocate_revision(&transaction)?;
+        transaction.execute(
+            "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+            params![path, revision as i64],
+        )?;
+        transaction.commit()?;
+        self.set_library_revision(revision);
+        Ok(true)
     }
 
     /// Deletes a batch of rows in one transaction; returns how many existed.
@@ -302,18 +423,31 @@ impl Db {
 
         let conn = self.lock()?;
         let transaction = conn.unchecked_transaction()?;
-        let mut removed = 0u64;
+        let mut removed_paths: Vec<&str> = Vec::new();
         {
             let mut statement = transaction.prepare("DELETE FROM tracks WHERE path = ?1")?;
             for path in paths {
-                removed += statement.execute([path])? as u64;
+                if statement.execute([path])? > 0 {
+                    removed_paths.push(path.as_str());
+                }
+            }
+        }
+        if removed_paths.is_empty() {
+            return Ok(0);
+        }
+        let revision = allocate_revision(&transaction)?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+            )?;
+            for path in &removed_paths {
+                statement.execute(params![path, revision as i64])?;
             }
         }
         transaction.commit()?;
-        if removed > 0 {
-            self.bump_library_revision();
-        }
-        Ok(removed)
+        self.set_library_revision(revision);
+        Ok(removed_paths.len() as u64)
     }
 
     /// Every CUE span of `media`, in disc order.

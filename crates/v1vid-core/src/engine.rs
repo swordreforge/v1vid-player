@@ -4,12 +4,15 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::analysis::AnalysisJob;
-use crate::api::dto::LibrarySnapshot;
+use crate::api::dto::{LibrarySnapshot, LibrarySync};
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
-use crate::ipc::protocol::{BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_SCHEMA_SNAPSHOT};
+use crate::ipc::protocol::{
+    BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_SNAPSHOT,
+    BINARY_SCHEMA_SYNC,
+};
 use crate::lyrics_lookup::LyricsLookup;
 use crate::paths;
 use crate::player::Player;
@@ -36,16 +39,23 @@ pub(crate) struct LibrarySnapshotCache {
     revision: u64,
     json: Arc<RawValue>,
     rkyv: Arc<[u8]>,
+    sync_json: Arc<RawValue>,
+    sync_rkyv: Arc<[u8]>,
 }
 
 impl LibrarySnapshotCache {
     pub(crate) fn build(revision: u64, snapshot: &LibrarySnapshot) -> Result<Self> {
         let json: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(snapshot)?);
         let rkyv: Arc<[u8]> = Arc::from(snapshot.to_rkyv()?.into_boxed_slice());
+        let sync = LibrarySync::full(revision, snapshot.clone());
+        let sync_json: Arc<RawValue> = Arc::from(serde_json::value::to_raw_value(&sync)?);
+        let sync_rkyv: Arc<[u8]> = Arc::from(sync.to_rkyv()?.into_boxed_slice());
         Ok(Self {
             revision,
             json,
             rkyv,
+            sync_json,
+            sync_rkyv,
         })
     }
 
@@ -58,7 +68,7 @@ impl LibrarySnapshotCache {
     }
 
     pub(crate) fn reply(&self, params: &Value) -> Reply {
-        if params.get("format").and_then(Value::as_str) == Some("rkyv") {
+        if wants_rkyv(params) {
             Reply::binary(
                 BINARY_FORMAT_SNAPSHOT_RKYV,
                 BINARY_SCHEMA_SNAPSHOT,
@@ -68,6 +78,24 @@ impl LibrarySnapshotCache {
             Reply::raw(self.json.clone())
         }
     }
+
+    /// Full `LibrarySync` response for `since_revision = 0` or an unsupported
+    /// revision, reusing the encoded full snapshot while the revision matches.
+    pub(crate) fn reply_sync_full(&self, params: &Value) -> Reply {
+        if wants_rkyv(params) {
+            Reply::binary(
+                BINARY_FORMAT_SYNC_RKYV,
+                BINARY_SCHEMA_SYNC,
+                self.sync_rkyv.clone(),
+            )
+        } else {
+            Reply::raw(self.sync_json.clone())
+        }
+    }
+}
+
+pub(crate) fn wants_rkyv(params: &Value) -> bool {
+    params.get("format").and_then(Value::as_str) == Some("rkyv")
 }
 
 impl Engine {

@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
-    CreatedPlaylist, LibrarySnapshot, OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot,
-    PlaylistSummary,
+    CreatedPlaylist, LibrarySnapshot, LibrarySync, OutputPreferenceStatus, PlaylistEntry,
+    PlaylistSnapshot, PlaylistSummary,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -17,7 +17,8 @@ use crate::error::{Error, Result};
 use crate::ipc;
 use crate::ipc::protocol::{
     BINARY_FORMAT_PLAYLIST_RKYV, BINARY_FORMAT_QUEUE_RKYV, BINARY_FORMAT_SNAPSHOT_RKYV,
-    BINARY_SCHEMA_PLAYLIST, BINARY_SCHEMA_QUEUE, BINARY_SCHEMA_SNAPSHOT, RawResponse,
+    BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_PLAYLIST, BINARY_SCHEMA_QUEUE, BINARY_SCHEMA_SNAPSHOT,
+    BINARY_SCHEMA_SYNC, RawResponse,
 };
 use crate::lyrics::LyricDoc;
 use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
@@ -459,6 +460,54 @@ fn decode_snapshot_response(response: RawResponse) -> Result<LibrarySnapshot> {
     }
 }
 
+/// Incremental library refresh: asks for changes after `since_revision` and
+/// receives `LibrarySync` (binary format id 4). An older daemon ignores the
+/// parameter and answers with the full `LibrarySnapshot` (format id 1 or
+/// JSON); both are converted to `full = true, revision = 0`, so the next
+/// request retries as a full sync safely.
+pub fn library_sync(since_revision: u64) -> Result<LibrarySync> {
+    decode_sync_response(request_raw(
+        "library.snapshot",
+        json!({ "since_revision": since_revision, "format": "rkyv" }),
+    )?)
+}
+
+fn decode_sync_response(response: RawResponse) -> Result<LibrarySync> {
+    match response {
+        RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        } => match format {
+            BINARY_FORMAT_SYNC_RKYV => {
+                if schema != BINARY_SCHEMA_SYNC {
+                    return Err(Error::Ipc(format!(
+                        "曲库增量快照版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_SYNC}），请更新 v1vid 组件"
+                    )));
+                }
+                LibrarySync::from_rkyv(&payload)
+            }
+            BINARY_FORMAT_SNAPSHOT_RKYV => {
+                if schema != BINARY_SCHEMA_SNAPSHOT {
+                    return Err(Error::Ipc(format!(
+                        "曲库快照版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_SNAPSHOT}），请更新 v1vid 组件"
+                    )));
+                }
+                let snapshot = LibrarySnapshot::from_rkyv(&payload)?;
+                Ok(LibrarySync::full(0, snapshot))
+            }
+            other => Err(Error::Ipc(format!("不支持的曲库增量快照格式：{other}"))),
+        },
+        RawResponse::Json(raw) => {
+            if let Ok(sync) = serde_json::from_str::<LibrarySync>(&raw) {
+                return Ok(sync);
+            }
+            let snapshot: LibrarySnapshot = serde_json::from_str(&raw).map_err(Error::from)?;
+            Ok(LibrarySync::full(0, snapshot))
+        }
+    }
+}
+
 /// Starts a library scan and returns at once; follow it with
 /// `library_scan_status`. A scan that is already running is reported instead.
 pub fn library_scan() -> Result<ScanStatus> {
@@ -675,6 +724,102 @@ mod tests {
         })
         .unwrap_err();
         assert!(damaged.to_string().contains("rkyv decode snapshot"));
+    }
+
+    fn sample_sync() -> LibrarySync {
+        LibrarySync {
+            revision: 12,
+            full: false,
+            snapshot: Some(sample_snapshot()),
+            removed: vec!["/music/gone.flac".into()],
+        }
+    }
+
+    #[test]
+    fn sync_response_accepts_rkyv_json_and_old_snapshot_fallbacks() {
+        let sync = sample_sync();
+        let decoded = decode_sync_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SYNC_RKYV,
+            schema: BINARY_SCHEMA_SYNC,
+            payload: sync.to_rkyv().unwrap(),
+        })
+        .unwrap();
+        assert_eq!(decoded.revision, 12);
+        assert!(!decoded.full);
+        assert_eq!(decoded.removed, ["/music/gone.flac"]);
+        assert_eq!(
+            serde_json::to_value(&decoded.snapshot).unwrap(),
+            serde_json::to_value(&sync.snapshot).unwrap()
+        );
+
+        let decoded =
+            decode_sync_response(RawResponse::Json(serde_json::to_string(&sync).unwrap())).unwrap();
+        assert_eq!(decoded.revision, 12);
+        assert_eq!(decoded.removed, ["/music/gone.flac"]);
+
+        let snapshot = sample_snapshot();
+        let decoded = decode_sync_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SNAPSHOT_RKYV,
+            schema: BINARY_SCHEMA_SNAPSHOT,
+            payload: snapshot.to_rkyv().unwrap(),
+        })
+        .unwrap();
+        assert_eq!(decoded.revision, 0);
+        assert!(decoded.full);
+        assert_eq!(
+            serde_json::to_value(&decoded.snapshot).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+
+        let decoded =
+            decode_sync_response(RawResponse::Json(serde_json::to_string(&snapshot).unwrap()))
+                .unwrap();
+        assert_eq!(decoded.revision, 0);
+        assert!(decoded.full);
+        assert_eq!(
+            serde_json::to_value(&decoded.snapshot).unwrap(),
+            serde_json::to_value(&snapshot).unwrap()
+        );
+    }
+
+    #[test]
+    fn sync_response_reports_format_schema_and_decode_errors() {
+        let sync = sample_sync();
+        let wrong_format = decode_sync_response(RawResponse::Binary {
+            format: 99,
+            schema: BINARY_SCHEMA_SYNC,
+            payload: sync.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(
+            wrong_format
+                .to_string()
+                .contains("不支持的曲库增量快照格式")
+        );
+
+        let wrong_schema = decode_sync_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SYNC_RKYV,
+            schema: BINARY_SCHEMA_SYNC + 1,
+            payload: sync.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(wrong_schema.to_string().contains("版本不一致"));
+
+        let old_wrong_schema = decode_sync_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SNAPSHOT_RKYV,
+            schema: BINARY_SCHEMA_SNAPSHOT + 1,
+            payload: sample_snapshot().to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(old_wrong_schema.to_string().contains("曲库快照版本不一致"));
+
+        let damaged = decode_sync_response(RawResponse::Binary {
+            format: BINARY_FORMAT_SYNC_RKYV,
+            schema: BINARY_SCHEMA_SYNC,
+            payload: vec![1, 2, 3],
+        })
+        .unwrap_err();
+        assert!(damaged.to_string().contains("rkyv decode sync"));
     }
 
     fn sample_playlist() -> PlaylistSnapshot {
