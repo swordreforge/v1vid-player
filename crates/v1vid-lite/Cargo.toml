@@ -1,0 +1,16 @@
+[package]
+name = "v1vid-lite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "v1vid-lite"
+path = "src/main.rs"
+
+[dependencies]
+# CPU-only GUI for old machines. The default features keep the renderer on the
+# CPU; shaping and fallback-fonts cover CJK system text on Windows/Linux.
+taut = { version = "1.0.0", features = ["shaping", "fallback-fonts"] }
+v1vid-core.workspace = true

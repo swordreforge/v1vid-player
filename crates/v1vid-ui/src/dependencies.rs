@@ -403,6 +403,7 @@ pub(crate) const CRATES: &[Crate] = &[
     Crate { name: "sys-locale", version: "0.3.2", license: "MIT OR Apache-2.0" },
     Crate { name: "system-deps", version: "7.0.8", license: "MIT OR Apache-2.0" },
     Crate { name: "target-lexicon", version: "0.13.5", license: "Apache-2.0 WITH LLVM-exception" },
+    Crate { name: "taut", version: "1.0.0", license: "(MIT OR Apache-2.0) AND Unicode-3.0 AND BSD-2-Clause AND BSD-3-Clause" },
     Crate { name: "tempfile", version: "3.27.0", license: "MIT OR Apache-2.0" },
     Crate { name: "term", version: "1.2.1", license: "MIT OR Apache-2.0" },
     Crate { name: "text-size", version: "1.1.1", license: "MIT OR Apache-2.0" },

@@ -5107,6 +5107,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
+name = "taut"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64c9dd489c915e3a33f306ce2c9c5bf64291e06b1f869feee404e7a57df2b838"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5642,6 +5648,14 @@ dependencies = [
  "walkdir",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "v1vid-lite"
+version = "0.1.0"
+dependencies = [
+ "taut",
+ "v1vid-core",
 ]
 
 [[package]]

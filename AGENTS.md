@@ -21,6 +21,12 @@ The workspace has three crates:
   LRC, decoding, DSP, PipeWire output, IPC, supervisor.
 - `crates/v1vid-ui` — iced 0.14 main window (cover wall, queue drawer, device page,
   palette/frost/glass widgets) and the `iced_exwlshell` lyrics overlay.
+- `crates/v1vid-lite` — prototype CPU-only, main-window-first companion binary
+  (`v1vid-lite`) built on `taut` 1.0 for old machines. It intentionally leaves out
+  the stage renderer, wallpaper layer and lyrics overlay; blocking IPC and cover
+  decoding run on persistent worker threads and reach the UI through a
+  `taut::channel`, with the library list virtualized and all player writes routed
+  through one serialized IPC worker.
 - `crates/v1vid` — one binary with `daemon` / `ui` / `lyrics` / `ctl` roles.
 
 ## Architecture Notes
