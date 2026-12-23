@@ -1,0 +1,55 @@
+name: Bug
+description: 问题反馈 / Bug report
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "关于页或 `v1vid ctl version` 输出"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux / Wayland (niri)
+        - Linux / Wayland (other)
+        - Linux / X11
+        - Windows
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题
+      description: 实际发生了什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 日志 / 截图 / 音频格式 / 设备
+      render: text

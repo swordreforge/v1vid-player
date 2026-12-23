@@ -1,0 +1,24 @@
+name: Feature
+description: 功能建议 / Feature request
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题 / 使用场景
+      description: 现在哪里不方便，为什么需要这个功能
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 建议做法
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案 / 补充信息
