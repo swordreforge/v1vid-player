@@ -398,7 +398,11 @@ fn is_cover_image_name(path: &Path) -> bool {
 /// Image files that make up an album's cover art and must be shared by both
 /// sides of a split. Cover-like names anywhere in the album tree count; if
 /// none exist, generic images directly in the album root are shared.
-fn collect_album_cover_files(tracks: &[&Track], source_dir: &Path) -> Vec<PathBuf> {
+fn collect_album_cover_files(
+    tracks: &[&Track],
+    source_dir: &Path,
+    album_dirs: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
     let mut named = HashSet::new();
     let mut root_generic = Vec::new();
     let mut stack = vec![source_dir.to_path_buf()];
@@ -412,6 +416,13 @@ fn collect_album_cover_files(tracks: &[&Track], source_dir: &Path) -> Vec<PathBu
                 continue;
             };
             if meta.is_dir() {
+                // A nested album directory (e.g. an alternate release stored
+                // under the parent album) owns its own cover files. Copying
+                // them into the parent group would collide with the nested
+                // group's own target cover path.
+                if path != source_dir && album_dirs.contains(&path) {
+                    continue;
+                }
                 stack.push(path);
                 continue;
             }
@@ -989,6 +1000,7 @@ fn build_album_plan(
     let mut cleanup_dirs: Vec<String> = Vec::new();
     let mut rollback_cleanup_dirs: Vec<String> = Vec::new();
     let mut planned_targets: HashSet<String> = HashSet::new();
+    let album_dirs: HashSet<PathBuf> = groups.iter().map(|group| group.dir.clone()).collect();
 
     for group in &groups {
         let is_cue = album::group_is_cue(group);
@@ -1544,7 +1556,7 @@ fn build_album_plan(
 
         let source_stays =
             !unknown_tracks.is_empty() || sides.iter().any(|side| side.target_dir == source_dir);
-        let cover_files = collect_album_cover_files(&group.tracks, &source_dir);
+        let cover_files = collect_album_cover_files(&group.tracks, &source_dir, &album_dirs);
         if !cover_files.is_empty() && !sides.is_empty() {
             if source_stays {
                 for side in &mut sides {
@@ -3767,6 +3779,76 @@ mod tests {
             settled_entry.reason_code.as_deref(),
             Some("already_organized")
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_album_cover_files_do_not_collide_with_parent_album_targets() {
+        let base = temp_root("nested-cover");
+        let root = base.join("music");
+        let release = root.join("Artist").join("Release");
+        let nested = release.join("MUSIC PARTS").join("FLAC+JPG+LOG");
+        fs::create_dir_all(&nested).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+
+        let root_vocal = release.join("01 root vocal.flac");
+        let root_inst = release.join("02 root inst.flac");
+        let nested_vocal = nested.join("01 nested vocal.flac");
+        let nested_inst = nested.join("02 nested inst.flac");
+        for song in [&root_vocal, &root_inst, &nested_vocal, &nested_inst] {
+            fs::write(song, b"audio").unwrap();
+        }
+        fs::write(release.join("cover.jpg"), b"root-cover").unwrap();
+        fs::write(nested.join("Cover.jpg"), b"nested-cover").unwrap();
+        let root_track = add_track(&db, &root_vocal, "Root Vocal", None);
+        let root_inst_track = add_track(&db, &root_inst, "Root Inst", None);
+        let nested_track = add_track(&db, &nested_vocal, "Nested Vocal", None);
+        let nested_inst_track = add_track(&db, &nested_inst, "Nested Inst", None);
+        set_model_class(&db, &root_track, VocalClass::Vocal);
+        set_model_class(&db, &root_inst_track, VocalClass::Instrumental);
+        set_model_class(&db, &nested_track, VocalClass::Vocal);
+        set_model_class(&db, &nested_inst_track, VocalClass::Instrumental);
+
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.public.summary.conflicts, 0,
+            "{:?}",
+            built.public.entries
+        );
+        assert_eq!(built.public.summary.movable, 4);
+        let root_entries: Vec<_> = built
+            .public
+            .entries
+            .iter()
+            .filter(|entry| entry.source == release.to_string_lossy())
+            .collect();
+        assert_eq!(root_entries.len(), 2);
+        assert!(root_entries.iter().all(|entry| {
+            entry
+                .companions
+                .iter()
+                .all(|companion| !companion.source.ends_with("Cover.jpg"))
+        }));
+        let nested_entries: Vec<_> = built
+            .public
+            .entries
+            .iter()
+            .filter(|entry| entry.source == nested.to_string_lossy())
+            .collect();
+        assert_eq!(nested_entries.len(), 2);
+        assert!(nested_entries.iter().any(|entry| {
+            entry
+                .companions
+                .iter()
+                .any(|companion| companion.source.ends_with("Cover.jpg"))
+        }));
+        assert!(nested_entries.iter().all(|entry| {
+            entry
+                .companions
+                .iter()
+                .all(|companion| companion.target.contains("FLAC+JPG+LOG"))
+        }));
 
         let _ = fs::remove_dir_all(&base);
     }
