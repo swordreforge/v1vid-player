@@ -2845,12 +2845,12 @@ mod tests {
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
 
-        let song_target = root.join("人声/Album/song.flac");
+        let song_target = root.join("人声").join("Album").join("song.flac");
         assert!(song_target.is_file());
         assert!(!song.exists());
-        assert!(root.join("人声/Album/song.lrc").is_file());
+        assert!(root.join("人声").join("Album").join("song.lrc").is_file());
         assert!(!album.join("song.lrc").exists());
-        let inst_target = root.join("未判定/Other/inst.flac");
+        let inst_target = root.join("未判定").join("Other").join("inst.flac");
         assert!(inst_target.is_file());
         assert!(!inst.exists());
 
@@ -2963,18 +2963,25 @@ mod tests {
         assert_eq!(entry.action, OrganizeAction::Move);
         assert_eq!(entry.tracks, 2);
         assert_eq!(entry.companions.len(), 2);
-        assert_eq!(entry.target, root.join("人声/album.wv").to_string_lossy());
+        assert_eq!(
+            entry.target,
+            root.join("人声").join("album.wv").to_string_lossy()
+        );
 
         let journal_dir = base.join("journals");
         let journal = journal_from_plan(&built, "cue-1");
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
 
-        assert!(root.join("人声/album.wv").is_file());
-        assert!(root.join("人声/album.cue").is_file());
-        assert!(root.join("人声/album.lrc").is_file());
+        assert!(root.join("人声").join("album.wv").is_file());
+        assert!(root.join("人声").join("album.cue").is_file());
+        assert!(root.join("人声").join("album.lrc").is_file());
         assert!(!media.exists());
-        let new_media = root.join("人声/album.wv").to_string_lossy().into_owned();
+        let new_media = root
+            .join("人声")
+            .join("album.wv")
+            .to_string_lossy()
+            .into_owned();
         assert!(db.get_track_by_path(&spans[0].path).unwrap().is_none());
         let new_span = db
             .get_track_by_path(&format!("{new_media}#cue1"))
@@ -3083,7 +3090,7 @@ mod tests {
         fs::write(&source, b"audio").unwrap();
         let track = add_track(&db, &source, "Song", None);
         set_model_class(&db, &track, VocalClass::Vocal);
-        let target_dir = root.join("人声/Album");
+        let target_dir = root.join("人声").join("Album");
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(target_dir.join("song.flac"), b"existing").unwrap();
 
@@ -3159,7 +3166,10 @@ mod tests {
         assert_eq!(entry.source, album_key);
         assert_eq!(entry.action, OrganizeAction::Move);
         assert_eq!(entry.category, CATEGORY_VOCAL);
-        assert_eq!(entry.target, root.join("人声/Album").to_string_lossy());
+        assert_eq!(
+            entry.target,
+            root.join("人声").join("Album").to_string_lossy()
+        );
         assert_eq!(built.album_moves[0].file_count, 4);
 
         let journal_dir = base.join("journals");
@@ -3167,7 +3177,7 @@ mod tests {
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
 
-        let target = root.join("人声/Album");
+        let target = root.join("人声").join("Album");
         assert!(target.join("01.flac").is_file());
         assert!(target.join("02.flac").is_file());
         assert!(target.join("cover.jpg").is_file());
@@ -3297,10 +3307,14 @@ mod tests {
         assert!(
             split_entries
                 .iter()
-                .any(|entry| entry.target == root.join("人声/Split").to_string_lossy())
+                .any(|entry| entry.target == root.join("人声").join("Split").to_string_lossy())
         );
         assert!(split_entries.iter().any(|entry| {
-            entry.target == root.join("纯音乐/Split (Instrumental)").to_string_lossy()
+            entry.target
+                == root
+                    .join("纯音乐")
+                    .join("Split (Instrumental)")
+                    .to_string_lossy()
         }));
         let cue_plan_entry = built
             .public
@@ -3345,7 +3359,8 @@ mod tests {
         assert_eq!(cue_plan_entry.category, CATEGORY_INSTRUMENTAL);
         assert_eq!(
             cue_plan_entry.target,
-            root.join("纯音乐/CueAlbum (Instrumental)")
+            root.join("纯音乐")
+                .join("CueAlbum (Instrumental)")
                 .to_string_lossy()
         );
 
@@ -3353,7 +3368,7 @@ mod tests {
         let journal = journal_from_plan(&built, "cue-apply-1");
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
-        let target = root.join("纯音乐/CueAlbum (Instrumental)");
+        let target = root.join("纯音乐").join("CueAlbum (Instrumental)");
         assert!(target.join("album.wv").is_file());
         assert!(target.join("album.cue").is_file());
         assert!(target.join("album.lrc").is_file());
@@ -3442,7 +3457,10 @@ mod tests {
         assert_eq!(vocal_entry.action, OrganizeAction::Move);
         assert_eq!(
             vocal_entry.target,
-            root.join("人声/Artist/Album").to_string_lossy()
+            root.join("人声")
+                .join("Artist")
+                .join("Album")
+                .to_string_lossy()
         );
         let inst_entry = built
             .public
@@ -3453,7 +3471,9 @@ mod tests {
         assert_eq!(inst_entry.action, OrganizeAction::Move);
         assert_eq!(
             inst_entry.target,
-            root.join("纯音乐/Artist/Album (Instrumental)")
+            root.join("纯音乐")
+                .join("Artist")
+                .join("Album (Instrumental)")
                 .to_string_lossy()
         );
 
@@ -3462,8 +3482,11 @@ mod tests {
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
 
-        let vocal_target = root.join("人声/Artist/Album");
-        let inst_target = root.join("纯音乐/Artist/Album (Instrumental)");
+        let vocal_target = root.join("人声").join("Artist").join("Album");
+        let inst_target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)");
         assert!(!album.exists());
         assert!(vocal_target.join("01 vocal.flac").is_file());
         assert!(vocal_target.join("01 vocal.lrc").is_file());
@@ -3605,8 +3628,11 @@ mod tests {
         assert!(album.join("cover.jpg").is_file());
         assert!(!album.join("01 vocal.flac").exists());
         assert!(!album.join("02 inst.flac").exists());
-        let vocal_target = root.join("人声/Artist/Album");
-        let inst_target = root.join("纯音乐/Artist/Album (Instrumental)");
+        let vocal_target = root.join("人声").join("Artist").join("Album");
+        let inst_target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)");
         assert!(vocal_target.join("01 vocal.flac").is_file());
         assert!(vocal_target.join("cover.jpg").is_file());
         assert!(inst_target.join("02 inst.flac").is_file());
@@ -3671,10 +3697,15 @@ mod tests {
         assert_eq!(entry.category, CATEGORY_INSTRUMENTAL);
         assert_eq!(
             entry.target,
-            root.join("纯音乐/Artist/Album (Instrumental)")
+            root.join("纯音乐")
+                .join("Artist")
+                .join("Album (Instrumental)")
                 .to_string_lossy()
         );
-        let target = root.join("纯音乐/Artist/Album (Instrumental)");
+        let target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)");
         let journal_dir = base.join("journals");
         let journal = journal_from_plan(&built, "inst-rename-apply");
         write_journal(&journal_dir, &journal).unwrap();
