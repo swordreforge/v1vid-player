@@ -393,6 +393,10 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
   JSON 日志可回滚；重新扫描后 `(Instrumental)` 目录约定仍保持拆分；
 - 工具页人工分类列表、播放页纠错浮层与旧 daemon 回退均有构建/状态测试。
 
+> 路径移动/元数据迁移的原子性、journal 回滚、快照与并发缺陷审计见
+> [`docs/organize-path-audit-2026-12.md`](organize-path-audit-2026-12.md)。
+> 已记录的分类失败技术债务见 [`docs/technical-debt.md`](technical-debt.md)。
+
 ## 备选模型测试记录
 
 | 模型 | 权重许可证 | 体积/依赖 | 结论 |
