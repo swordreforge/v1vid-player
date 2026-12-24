@@ -114,7 +114,7 @@ v1vid ctl analyze              # background EBU R128 scan
 v1vid ctl vocal analyze        # user-initiated vocal/instrumental classification
 v1vid ctl vocal snapshot       # revision + per-track class/score/source
 v1vid ctl organize plan        # album-directory dry-run move plan
-v1vid ctl organize apply       # confirm token and move whole album dirs (stop playback first)
+v1vid ctl organize apply       # confirm token; move/split albums (stop playback first)
 v1vid ctl organize rollback    # restore the latest applied move journal
 v1vid ctl lyrics on            # toggle lyric overlay
 v1vid ctl quit

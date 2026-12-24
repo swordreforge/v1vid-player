@@ -23,6 +23,29 @@ use crate::scan::cover::{
 };
 use crate::scan::extension_is;
 
+/// Keep the split-album convention durable across rescans: an album directory
+/// renamed to `... (Instrumental)` names instrumental tracks accordingly even
+/// when their embedded album tag still carries the original title.
+pub(super) fn album_with_directory_convention(album: String, path: &Path) -> String {
+    let album_dir = crate::album::album_dir_for_media(path);
+    let Some(directory_name) = album_dir.file_name().and_then(|value| value.to_str()) else {
+        return album;
+    };
+    let directory_lower = directory_name.to_ascii_lowercase();
+    if !directory_lower.contains("(instrumental)") {
+        return album;
+    }
+    if album.to_ascii_lowercase().contains("instrumental") {
+        return album;
+    }
+    let trimmed = album.trim();
+    if trimmed.is_empty() {
+        directory_name.to_string()
+    } else {
+        format!("{trimmed} (Instrumental)")
+    }
+}
+
 /// Reads one track with a fresh sidecar cache. The library scan uses the
 /// shared-cache form so an album's directory is listed once, not per track.
 pub fn read_track(path: &Path, options: ScanOptions) -> Option<Track> {
@@ -84,6 +107,7 @@ pub(super) fn read_track_cached(
                 .map(str::to_string)
         })
         .unwrap_or_default();
+    let album = album_with_directory_convention(album, path);
     let album_artist = tag
         .and_then(|tag| tag.get_string(ItemKey::AlbumArtist))
         .map(|value| value.to_string())
@@ -265,6 +289,7 @@ fn dsd_track(
         .and_then(|tag| tag.album())
         .unwrap_or_default()
         .to_string();
+    let album = album_with_directory_convention(album, path);
     let album_artist = tag
         .as_ref()
         .and_then(|tag| tag.album_artist())
@@ -424,5 +449,34 @@ mod tests {
         assert_eq!(values.track_peak, Some(0.98));
         assert_eq!(values.album_gain, Some(-8.5));
         assert_eq!(values.album_peak, None, "negative peak is invalid");
+    }
+    #[test]
+    fn instrumental_directory_name_keeps_album_split_across_rescans() {
+        let album = album_with_directory_convention(
+            "Album".into(),
+            Path::new("/music/纯音乐/Artist/Album (Instrumental)/01.flac"),
+        );
+        assert_eq!(album, "Album (Instrumental)");
+        assert_eq!(
+            album_with_directory_convention(
+                "Album (Instrumental)".into(),
+                Path::new("/music/纯音乐/Artist/Album (Instrumental)/01.flac"),
+            ),
+            "Album (Instrumental)"
+        );
+        assert_eq!(
+            album_with_directory_convention(
+                "Album".into(),
+                Path::new("/music/Artist/Album/01.flac"),
+            ),
+            "Album"
+        );
+        assert_eq!(
+            album_with_directory_convention(
+                "Album".into(),
+                Path::new("/music/纯音乐/Artist/Album (Instrumental)/Disc 1/01.flac"),
+            ),
+            "Album (Instrumental)"
+        );
     }
 }

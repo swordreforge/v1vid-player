@@ -18,7 +18,7 @@ seconds="${1:-60}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-targets=(dst_frame dff dsf wavpack ape aac cue lrc pipeline spatial_ir spatial_hrtf scene)
+targets=(dst_frame dff dsf wavpack ape aac cue lrc pipeline spatial_ir spatial_hrtf scene rkyv_ipc)
 bin_dir="fuzz/target/x86_64-unknown-linux-gnu/release"
 work_dir="fuzz/work"
 

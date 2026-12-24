@@ -50,13 +50,15 @@
   one-click 人声/纯音乐/未判定 verdicts per song via `library.vocal.set`; the
   now-playing header carries only a quiet song-class line + `纠错` action opening
   a song-details/correction overlay. The tools page also has an independent
-  按分类整理文件 card: album mode (`mode: album`) derives move eligibility on the
-  fly from song classifications (all vocal → 人声/, all instrumental → 纯音乐/;
-  mixed/unknown/stale/CUE-unreviewed skip) with token/conflict/space checks,
-  confirmed background move of whole album directories (including covers/CUE/LRC
-  sidecars), atomic DB path updates plus tombstones, persistent JSON journal and
-  rollback; `mode: file`
-  keeps the per-file fallback. See `docs/vocal-classification-plan.md`.
+  按分类整理文件 card: album mode (`mode: album`) splits/moves albums from live
+  song classifications (vocal → original album name under 人声/; instrumental →
+  renamed `原专辑名 (Instrumental)` under 纯音乐/; mixed albums split into both
+  with shared covers; unknown stays in place unless manually migrated; stale and
+  mixed CUE skip) with token/conflict/space checks, confirmed background moves of
+  directories/files/cover copies, atomic path/album/cover DB updates plus tombstones,
+  persistent JSON journal and rollback; scanner keeps the `(Instrumental)` directory
+  convention across rescans. `mode: file` keeps the per-file fallback. See
+  `docs/vocal-classification-plan.md`.
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
   trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),

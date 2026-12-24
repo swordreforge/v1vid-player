@@ -356,7 +356,10 @@ fn cue_spans(
                 .clone()
                 .or_else(|| sheet.performer.clone())
                 .unwrap_or_else(|| base.artist.clone()),
-            album: sheet.title.clone().unwrap_or_else(|| base.album.clone()),
+            album: track::album_with_directory_convention(
+                sheet.title.clone().unwrap_or_else(|| base.album.clone()),
+                &media,
+            ),
             album_artist: sheet
                 .performer
                 .clone()

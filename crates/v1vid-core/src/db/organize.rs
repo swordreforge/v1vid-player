@@ -21,6 +21,16 @@ pub(crate) struct TrackPathMove {
     pub old_media: Option<String>,
     #[serde(default)]
     pub new_media: Option<String>,
+    /// Album title before/after a split `(Instrumental)` rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_album: Option<String>,
+    /// Sidecar cover path when it moved with the album directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_cover: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_cover: Option<String>,
 }
 
 /// Album row identity/state change recorded in the organize journal.
@@ -111,11 +121,16 @@ impl Db {
         for path_move in moves {
             let updated = tx.execute(
                 "UPDATE tracks
-                 SET path = ?1, media_path = ?2, library_rev = ?3
-                 WHERE path = ?4",
+                 SET path = ?1, media_path = ?2,
+                     album = COALESCE(?3, album),
+                     cover_path = COALESCE(?4, cover_path),
+                     library_rev = ?5
+                 WHERE path = ?6",
                 params![
                     path_move.new_path,
                     path_move.new_media,
+                    path_move.new_album,
+                    path_move.new_cover,
                     revision as i64,
                     path_move.old_path,
                 ],
@@ -193,11 +208,16 @@ impl Db {
         for path_move in moves {
             let updated = tx.execute(
                 "UPDATE tracks
-                 SET path = ?1, media_path = ?2, library_rev = ?3
-                 WHERE path = ?4",
+                 SET path = ?1, media_path = ?2,
+                     album = COALESCE(?3, album),
+                     cover_path = COALESCE(?4, cover_path),
+                     library_rev = ?5
+                 WHERE path = ?6",
                 params![
                     path_move.new_path,
                     path_move.new_media,
+                    path_move.new_album,
+                    path_move.new_cover,
                     revision as i64,
                     path_move.old_path,
                 ],

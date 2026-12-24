@@ -140,11 +140,16 @@ must-follow rules and pointers.
   `core/src/organize.rs` + `db/organize.rs` (`library.organize.plan/apply/status/
   rollback`, `ctl organize`, tools page card, `data_dir/organize` journals, rollback;
   requires stopped playback and token/conflict/space checks). `organize.plan` defaults
-  to `mode: "album"` in UI/CLI: whole album dir incl. covers/CUE/LRC as one unit only
-  when live song classifications agree (all vocal → 人声/, all instrumental → 纯音乐/;
-  mixed/unknown/stale/CUE-unreviewed skip with `reason_code`), atomic
-  path/track_vocal/playlist/tombstone updates, journal snapshots for rollback;
-  `mode: "file"` remains per-file fallback. Details: @docs/vocal-classification-plan.md.
+  to `mode: "album"` in UI/CLI: vocal songs keep the original album name in `人声/`,
+  instrumentals move to `纯音乐/` with album/dir renamed `原专辑名 (Instrumental)`;
+  mixed albums split strictly into those two albums with shared cover art and
+  remapped `tracks.cover_path`; unknown songs stay in place with a skip entry until
+  manually classified/migrated; stale blocks the album; mixed/unknown CUE skips
+  (one media file cannot split). Scanner applies the `(Instrumental)` directory
+  convention on rescan without rewriting audio tags. Atomic path/album/cover/
+  track_vocal/playlist/tombstone updates, journal file-move + cover-copy ops for
+  rollback; `mode: "file"` remains per-file fallback. Details:
+  @docs/vocal-classification-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual

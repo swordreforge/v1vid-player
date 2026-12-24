@@ -59,6 +59,7 @@ ATTRIBUTIONS = {
     "DST: ported from `orpheic-decoders`",
     "Opus: `rusty-opus`",
     "Web encoding tables",
+    "MusicNN: vocal/instrumental model",
     "HRTF assets: MIT KEMAR",
     "HRTF assets: Meta SS2 (CC BY 4.0)",
     "SOFA parser: `sofar` (libmysofa-derived)",

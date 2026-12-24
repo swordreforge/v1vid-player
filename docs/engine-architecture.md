@@ -225,13 +225,17 @@ verdicts. `core/src/album.rs` still identifies album directories (multi-disc
 `Disc N` subdirs collapse into the parent) and computes name hints, but there is
 no album classification/verdict surface: the legacy `album_vocal` table/schema is
 dormant and ignored by the planner and UI. `organize.plan`/`apply` with
-`mode: "album"` moves a whole album directory as one unit (including covers/CUE/
-LRC and multi-disc structure) only when the live track classifications agree:
-all `vocal` → `人声/`, all `instrumental` → `纯音乐/`; mixed tracks, unknown/
-unclassified, stale tracks, playing albums and complex targets skip with
-machine-readable `reason_code` (`mixed`, `unknown`, `stale`, `cue_needs_manual`,
-...). CUE albums require every span to have a manual song verdict and agree.
-The JSON journal snapshots files/tracks/legacy album rows for rollback.
+`mode: "album"` splits/moves album directories from live song verdicts. Vocal
+songs keep the original album name under `人声/`; instrumentals go to a separate
+`<album> (Instrumental)` album under `纯音乐/` and their `tracks.album` is
+renamed; mixed albums are split strictly into those two albums (audio + `.lrc`
+moved, cover images shared and `cover_path` remapped). Unknown songs stay in
+place with the cover and an `unknown` skip plan entry unless the user manually
+classifies/migrates them; stale rows block the album (`stale`); mixed/unknown
+CUE media still skips because one media file cannot be split. The scanner keeps
+the split on rescan by applying the `(Instrumental)` directory convention to
+album names without rewriting audio tags. Journals record file moves, shared
+cover copies (`copy=true`), path/album/cover changes and rollback cleanup dirs.
 `mode: "file"` remains the legacy per-file plan.
 
 ## Loudness compensation

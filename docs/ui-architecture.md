@@ -50,7 +50,7 @@ without a global error.
 The tools page has a second card, `按分类整理文件` (`app/services/organize.rs`). It requests a
 read-only `library.organize.plan` with `mode: album` on click and renders movable album count /
 file count / skipped / conflict / space summary plus up to 12 preview rows (album entries show
-`移动整张专辑`; skip reasons include CUE/manual review); `确认移动` sends the previewed plan token
+`移动整张专辑` / split-side entries; skips include `unknown` songs left in place, stale and CUE/manual reviews); `确认移动` sends the previewed plan token
 with `confirm=true`, requires stopped playback, and polls `library.organize.status` only while
 running. Progress shows current path, done/total, moved/error counts; `回滚上次移动` is two-click
 armed and confirms against the latest journal; `刷新状态` re-reads journals/status. Old daemons

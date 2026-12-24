@@ -5,8 +5,9 @@
 （无新二进制、不依赖 core）；`vocal` 任务、`track_vocal` 表、`library.vocal.*`
 IPC、`ctl vocal` 与 UI（工具页卡片、曲库筛选、播放页纠错、人工分类歌曲列表）已接入；
 按歌曲分类移动文件作为独立的 `organize` 模块/IPC/CLI/工具卡片落地，带 dry-run 计划、
-确认令牌、冲突/空间检查、持久日志与回滚。`mode: album` 整张专辑目录迁移仍保留，
-但专辑只是移动聚合单位，不存在专辑分类/专辑判决；CUE 与混合/未判定专辑默认跳过。
+确认令牌、冲突/空间检查、持久日志与回滚。`mode: album` 按单曲判决拆分专辑：
+人声部分保留原专辑名，非人声部分主动改名/移入 `专辑名 (Instrumental)`，两边共享封面；
+unknown 暂留原地（可之后手动分类/迁移）；CUE 媒体以整张为单位、混合 CUE 暂跳过。
 
 ## 当前结论（2026-12-24）
 
@@ -31,8 +32,10 @@ IPC、`ctl vocal` 与 UI（工具页卡片、曲库筛选、播放页纠错、�
   `data_dir/organize` 日志与回滚均已实现（见第 5 节）。
 - **判决对象是歌曲，不是专辑**：`track_vocal` + `library.vocal.set` 是唯一分类/人工
   判决；不存在“人声专辑/器乐专辑”分类或专辑级 verdict。`organize.plan` 的
-  `mode: album` 只按目录聚合歌曲结果来整张移动：全部人声→`人声/`，全部器乐→`纯音乐/`，
-  混合/未判定/过期按 `mixed`/`unknown`/`stale` 跳过；CUE 需要每个 span 都有人工歌曲判决。
+  `mode: album` 按单曲结果拆分/移动专辑目录：人声歌曲保留原专辑名进入 `人声/`；
+  器乐/非人声歌曲主动改名 `专辑名 (Instrumental)` 进入 `纯音乐/`；拆分后的两个专辑
+  共享封面；`unknown` 暂留原目录（除非用户通过工具手动迁移）。过期 `stale` 仍阻止该专辑
+  移动；CUE 需要每个 span 都有人工判决且整张媒体一致，混合 CUE 暂不拆。
 - **专辑元数据/命名约定当作提示**：`(Instrumental)`、`伴奏` 等文件名/目录名/元数据
   约定小幅修正歌曲分数（`-0.20`/`+0.06`），不另建专辑分类字段，也不把分类桶当提示。
 - 下一步：继续用人工标注复核阈值/unknown 比例，并按试听结果调整阈值与名称提示权重。
@@ -299,7 +302,8 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 核心原则：**分类判决的对象是歌曲，不是专辑**。专辑只负责两件事：
 
 1. 从歌曲元数据/命名约定读取 `(Instrumental)` / `伴奏` 等提示（不冒充分类结果）；
-2. 在文件整理时把同目录歌曲聚合判断能否整张目录移动。
+2. 在文件整理时按同目录歌曲的分类拆分/移动：人声保留原专辑名，器乐改名
+   `原专辑名 (Instrumental)`，两边共享封面。
 
 #### 6.1 数据与判决
 
@@ -323,29 +327,45 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 - 强模型结果不会被提示单方面翻转；手动判决仍永久优先；
 - 符合元数据规范 `(Instrumental)` 的专辑/歌曲可直接作为提示使用，不需要再造专辑分类。
 
-#### 6.3 专辑目录移动（仅聚合）
+#### 6.3 专辑拆分移动规则（按单曲判决）
 
-`organize.plan`/`apply` 的 `mode: album` 按专辑目录（多碟 `Disc N` 归并父目录）聚合
-实时 `track_vocal` 结果，不读取任何专辑分类表：
+`organize.plan`/`apply` 的 `mode: album` 按专辑目录（多碟 `Disc N` 归并父目录）读取实时
+`track_vocal` 结果并严格拆分专辑，不读取任何专辑分类表：
 
-- 全部歌曲统一 `vocal` 且非过期 → 整张目录移动到 `人声/<原相对路径>/...`；
-- 全部歌曲统一 `instrumental` 且非过期 → 整张目录移动到 `纯音乐/<原相对路径>/...`；
-- 混合曲目 → `skip`，`reason_code=mixed`（逐曲处理，不自动拆分）；
-- 存在 unknown/未分类 → `skip`，`reason_code=unknown`；
-- 存在过期模型行 → `skip`，`reason_code=stale`；
-- 含 CUE 媒体 → 每个 span 都必须有手动歌曲判决且一致，否则 `skip` +
-  `cue_needs_manual`；复杂 CUE 路径/多工作表继续 `skip` + `cue_complex`；
-- 正在播放该专辑 → `skip` + `playing`；已在分类目录 → `already_organized`；
-- 目标目录冲突、空间不足、数据库路径冲突阻止 apply；必须停止播放并校验计划 token。
+- 全部 `vocal` 且非过期 → 整张目录移动到 `人声/<原相对路径>/...`（保留原专辑名）；
+- 全部 `instrumental` 且非过期 → 整张目录移动到 `纯音乐/.../<专辑名> (Instrumental)`，
+  同时把曲库 `tracks.album` 改为 `<原专辑名> (Instrumental)`（已有 instrumental/伴奏命名
+  不重复加后缀）；
+- 同一专辑既有 `vocal` 又有 `instrumental` → 拆成两个独立专辑：
+  - 人声歌曲 → `人声/<原相对路径>/...`，专辑名保持原样；
+  - 非人声（器乐）歌曲 → `纯音乐/.../<专辑名> (Instrumental)`，`tracks.album` 改为
+    `<原专辑名> (Instrumental)`；
+  - 两边共享同一张封面：目录内封面图片复制/移动到两个目标并重写 `tracks.cover_path`；
+    `.lrc` 跟随各自音频移动；源目录清空后再移除；
+  - 同步更新 `track_vocal.path`、歌单、`tracks.album`/`cover_path`，支持整张日志回滚；
+- 存在 `unknown`/未分类歌曲 → unknown 歌曲及其封面暂不动；已知的人声/器乐歌曲仍按上面
+  规则拆分/移动，`entries` 额外给出 `skip` + `reason_code=unknown`；除非用户把该曲分类或
+  通过工具手动迁移（legacy `mode: file` 仍是显式逐文件入口）；
+- 存在过期模型行 → 整张专辑 `skip` + `reason_code=stale`，提示先重新分析；
+- 正在播放该专辑 → `skip` + `playing`；已在目标分类目录 → `already_organized`；
+- 含 CUE 媒体 → 每个 span 都必须有人工歌曲判决；全部同为人声/器乐才移动整张 CUE 目录
+  （器乐目录/专辑名同样加 `(Instrumental)`），混合 CUE/未知 CUE/复杂 CUE 暂跳过
+  （`mixed` / `unknown` / `cue_complex`），因为同一媒体文件无法物理拆成两半；
+- 目标目录/文件冲突、空间不足、数据库路径冲突阻止 apply；必须停止播放并校验计划 token。
+- 为让拆分在重新扫描后不合并，扫描器读取专辑目录名中的 `(Instrumental)` 约定：如果目录
+  名带 `(Instrumental)` 而音频标签仍是原专辑名，索引入库时按目录约定补上
+  `(Instrumental)`；不重写音频标签文件本身。
 
 #### 6.4 目录/附属文件与 JSON 回滚
 
-- 整张专辑目录为一个移动单位，连同多碟结构、封面、`.lrc`、匹配的 `.cue` 一起移动；
-- 单事务更新 `tracks.path` / `media_path`、`track_vocal.path`、`playlist_items.path`、
-  `library_deletions` tombstone、空闲队列/已停止当前曲目路径；
-- 日志 `data_dir/organize/<id>.json` 记录目录文件、曲目路径映射、旧兼容专辑行快照与
-  `warnings`；回滚按逆序恢复目录、数据库路径/分类路径和队列，支持中断重试；
-- 日志保留最近 50 份。
+- 整张目录移动仍用目录 rename；拆分专辑按文件移动音频与 `.lrc`，封面图片通过
+  `cover`/`cover_copy` 操作共享（主目标移动原图，其余目标复制同一张图）；
+- 单事务更新 `tracks.path` / `media_path` / `album` / `cover_path`、`track_vocal.path`、
+  `playlist_items.path`、`library_deletions` tombstone、空闲队列/已停止当前曲目路径；
+- 日志 `data_dir/organize/<id>.json` 记录目录/文件移动、封面复制（`copy=true`）、曲目路径
+  /专辑名/封面路径映射、旧兼容专辑行快照、源/目标空目录清理与 `warnings`；回滚按逆序
+  删除封面复制、移回文件、恢复数据库路径/专辑名/封面字段和队列，支持中断重试；
+- 日志保留最近 50 份；旧版本日志字段缺省为 `copy=false` / 空清理列表，仍可回滚。
 
 #### 6.5 UI / CLI
 
@@ -367,8 +387,10 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
   按 `#cueN` 单独分类；
 - 名称提示对 `(Instrumental)`/`伴奏`/`清唱` 等生效，不误伤 `Vocaloid`/普通名称，忽略
   分类桶名；
-- 专辑整目录移动要求所有歌曲一致且非过期；混合/unknown/stale/CUE 未逐曲人工判定全部跳过；
-- 迁移后 track/vocal/playlist/tombstone/队列一致，JSON 日志可回滚；
+- 混合专辑拆成原专辑名与 `专辑名 (Instrumental)` 两个专辑；器乐专辑主动改名；
+  封面共享且 `cover_path` 正确；unknown 留原地；stale 阻止移动；混合 CUE 跳过；
+- 迁移后 track/vocal/playlist/tombstone/队列/album/cover 一致，封面复制随回滚删除，
+  JSON 日志可回滚；重新扫描后 `(Instrumental)` 目录约定仍保持拆分；
 - 工具页人工分类列表、播放页纠错浮层与旧 daemon 回退均有构建/状态测试。
 
 ## 备选模型测试记录
