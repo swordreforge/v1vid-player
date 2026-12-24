@@ -96,6 +96,11 @@ RETURNING id
 /// Allocates the next persistent library revision inside the caller's write
 /// transaction.
 fn allocate_revision(conn: &Connection) -> Result<u64> {
+    allocate_revision_pub(conn)
+}
+
+/// Same allocator for sibling db modules that write inside a transaction.
+pub(super) fn allocate_revision_pub(conn: &Connection) -> Result<u64> {
     let revision: i64 = conn.query_row(
         "UPDATE library_state SET revision = revision + 1 WHERE id = 1 RETURNING revision",
         [],
@@ -214,6 +219,7 @@ impl Db {
             "DELETE FROM library_deletions WHERE path = ?1",
             [track.path.as_str()],
         )?;
+        crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
         self.set_library_revision(revision);
         Ok(id)
@@ -248,6 +254,7 @@ impl Db {
             drop(transaction);
             return Ok(failures);
         }
+        crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
         self.set_library_revision(revision);
         Ok(failures)
@@ -400,6 +407,7 @@ impl Db {
     pub fn remove_track_by_path(&self, path: &str) -> Result<bool> {
         let conn = self.lock()?;
         let transaction = conn.unchecked_transaction()?;
+        Db::delete_vocal_for_paths(&transaction, &[path])?;
         let removed = transaction.execute("DELETE FROM tracks WHERE path = ?1", [path])?;
         if removed == 0 {
             return Ok(false);
@@ -410,6 +418,7 @@ impl Db {
              ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
             params![path, revision as i64],
         )?;
+        crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
         self.set_library_revision(revision);
         Ok(true)
@@ -423,6 +432,8 @@ impl Db {
 
         let conn = self.lock()?;
         let transaction = conn.unchecked_transaction()?;
+        let all_paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        Db::delete_vocal_for_paths(&transaction, &all_paths)?;
         let mut removed_paths: Vec<&str> = Vec::new();
         {
             let mut statement = transaction.prepare("DELETE FROM tracks WHERE path = ?1")?;
@@ -445,6 +456,7 @@ impl Db {
                 statement.execute(params![path, revision as i64])?;
             }
         }
+        crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
         self.set_library_revision(revision);
         Ok(removed_paths.len() as u64)

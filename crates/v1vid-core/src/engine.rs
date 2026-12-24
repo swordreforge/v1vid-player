@@ -14,20 +14,24 @@ use crate::ipc::protocol::{
     BINARY_SCHEMA_SYNC,
 };
 use crate::lyrics_lookup::LyricsLookup;
+use crate::organize::OrganizeJob;
 use crate::paths;
 use crate::player::Player;
 use crate::scan::ScanJob;
 use crate::spectrum::SpectrumCache;
+use crate::vocal::VocalJob;
 
 mod handlers;
 
 pub struct Engine {
     pub db: Arc<Db>,
     pub config: Arc<Mutex<Config>>,
-    pub player: Player,
+    pub player: Arc<Player>,
     analysis: Arc<AnalysisJob>,
     scan_job: Arc<ScanJob>,
     spectrum: Arc<SpectrumCache>,
+    vocal: Arc<VocalJob>,
+    organize: Arc<OrganizeJob>,
     lyrics_lookup: LyricsLookup,
     snapshot_cache: Mutex<Option<LibrarySnapshotCache>>,
 }
@@ -102,7 +106,7 @@ impl Engine {
     pub fn new() -> Result<Self> {
         let config = Config::load();
         let db = Db::open(&paths::db_path())?;
-        let player = Player::new()?;
+        let player = Arc::new(Player::new()?);
         // The player starts from its own defaults; apply the persisted software
         // volume and remember the hardware value for the next mixer adoption.
         player.set_startup_volume(config.volume, config.hardware_volume);
@@ -128,6 +132,8 @@ impl Engine {
             analysis: AnalysisJob::new(),
             scan_job: ScanJob::new(),
             spectrum: Arc::new(SpectrumCache::new()),
+            vocal: VocalJob::new(),
+            organize: OrganizeJob::new(),
             snapshot_cache: Mutex::new(None),
         })
     }

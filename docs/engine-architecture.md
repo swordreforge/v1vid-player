@@ -181,6 +181,59 @@ mtime + size + CUE span) served by `player.spectrum`. It is not a real-time anal
 and does not touch the audio callback. `bitperfect` and native DSD bypass the EQ
 module, but the spectrum still describes the source file.
 
+## Vocal / instrumental classification
+
+`v1vid-core/src/vocal.rs` owns the user-initiated `VocalJob`; the pure logic
+lives in the leaf crate `v1vid-tool` (`crates/v1vid-tool/src/vocal/`, no
+`v1vid-core` dependency, no binary). The tool crate samples 3-second windows,
+computes 96-bin Slaney log-mel (sparse mel projection), runs the embedded
+MusicNN MTT weights in pure Rust through runtime-dispatched AVX2+FMA kernels
+(`vocal/simd.rs`, direct fused timbral convolution, scalar fallback for baseline
+packages), maps tags with `0.5 + max(positive) - max(negative)`, aggregates with
+`top25`, and classifies `low=0.52` / `high=0.60` as
+`instrumental / unknown / vocal`. The job combines the model score with explicit naming conventions from title/album/
+file/album-directory (`(Instrumental)`, `off vocal`, `伴奏`, `(Vocal)`, `清唱`, ...)
+as a modest score adjustment (`-0.20` / `+0.06`); category bucket names
+`人声`/`纯音乐`/`未判定` are ignored so moves never feed back. The job decodes only sampled windows
+(`Reader::open_span` + `seek`, target rate 16 kHz, stereo folded to mono,
+`-50 dBFS` silence skip), runs on its own `v1vid-vocal` thread, and is never
+started by scan/startup/playback. Sampled windows are evaluated by a worker
+pool that steals window indices; each worker keeps its own `Reader`, so decode
+and model inference overlap across windows while results are written back by
+original window index.
+
+Storage is the independent `track_vocal` table (FK to `tracks(path)` cascade)
+plus `vocal_state.revision`; `LibrarySnapshot`/V1RK layouts stay unchanged.
+Rows store class (`0 unknown / 1 vocal / 2 instrumental`), score, source
+(`model/manual`), model id, analyzed `mtime/size`, revision and updated time;
+snapshot rows report `stale` when model `mtime/size` differ from the track.
+`library.vocal.analyze` skips fresh model rows and always skips manual rows
+unless `force` refreshes stale/model rows; `library.vocal.set` writes manual
+overrides; `library.vocal.snapshot/status/cancel` return JSON. Removing tracks
+deletes their vocal rows and bumps the vocal revision. `ctl vocal ...` is the
+CLI; the UI tools cards, library filter and album-row per-track manual marking are wired.
+The separate classification-based file-moving layer lives in `organize.rs` +
+`db/organize.rs` (`library.organize.plan/apply/status/rollback`, `ctl organize`,
+tools-page card): dry-run token plans, stopped-playback requirement, conflict and
+space checks, `人声/纯音乐/未判定` destination buckets, `.lrc`/CUE companion moves,
+transactional `tracks.path`/`media_path`/`track_vocal`/playlist/tombstone updates,
+idle-queue path rewrite and `data_dir/organize/*.json` journals with rollback.
+Details: @docs/vocal-classification-plan.md section 5.
+
+Classification is song-level: `track_vocal` + `library.vocal.set` are the only
+verdicts. `core/src/album.rs` still identifies album directories (multi-disc
+`Disc N` subdirs collapse into the parent) and computes name hints, but there is
+no album classification/verdict surface: the legacy `album_vocal` table/schema is
+dormant and ignored by the planner and UI. `organize.plan`/`apply` with
+`mode: "album"` moves a whole album directory as one unit (including covers/CUE/
+LRC and multi-disc structure) only when the live track classifications agree:
+all `vocal` → `人声/`, all `instrumental` → `纯音乐/`; mixed tracks, unknown/
+unclassified, stale tracks, playing albums and complex targets skip with
+machine-readable `reason_code` (`mixed`, `unknown`, `stale`, `cue_needs_manual`,
+...). CUE albums require every span to have a manual song verdict and agree.
+The JSON journal snapshots files/tracks/legacy album rows for rollback.
+`mode: "file"` remains the legacy per-file plan.
+
 ## Loudness compensation
 
 `core/src/equal_loudness.rs` is volume-dependent, not

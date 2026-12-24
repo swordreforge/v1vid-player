@@ -93,6 +93,24 @@ impl EqSection {
     }
 }
 
+/// In-page sections of `View::Tools`. Session-only; Tools always opens on the
+/// overview so classification runs and file moves remain explicit actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolsTab {
+    #[default]
+    Overview,
+    Manual,
+}
+
+impl ToolsTab {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            ToolsTab::Overview => "分类与整理",
+            ToolsTab::Manual => "人工分类",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -103,6 +121,8 @@ pub enum View {
     /// Equalizer editor: preset, response curve and band list.
     Eq,
     Device,
+    /// User-initiated local tools (vocal classification and later movers).
+    Tools,
     /// Disguise page: only the toolbar is drawn, so the wallpaper below shows
     /// through. Wallpaper mode only; selecting another page leaves it.
     Wallpaper,
@@ -119,6 +139,7 @@ impl View {
             View::Stage => "演出",
             View::Eq => "均衡",
             View::Device => "设备",
+            View::Tools => "工具",
             View::Wallpaper => "壁纸",
             View::Settings => "设置",
             View::About => "关于",

@@ -1,14 +1,20 @@
 # Fuzz targets
 
 Coverage-guided robustness testing for every audio container the player opens,
-plus the scene JSON the stage editor rewrites (`scene`). libFuzzer mutates the
-seed corpus in `corpus/` and reports any panic, abort, out-of-bounds read, hang
-or OOM with the exact input that caused it.
+the scene JSON the stage editor rewrites (`scene`), and the rkyv IPC payloads
+(`rkyv_ipc`). libFuzzer mutates the seed corpus in `corpus/` and reports any
+panic, abort, out-of-bounds read, hang or OOM with the exact input that caused
+it.
 
 The `scene` target keeps to the schema: deserialize, sanitize, validate, write
 back and deserialize again, with the round trip asserted. It does not compile
 shaders (that needs files, and `tests/shadertoy_compat.rs` covers it). Because
 the schema lives in `v1vid-ui`, that target is the only one that links iced.
+
+The `rkyv_ipc` target treats arbitrary bytes as `LibrarySnapshot`,
+`LibrarySync` or `PlaylistSnapshot` rkyv payloads, and for accepted archives
+re-encodes through the buffer-reusing encoder and exercises `merge_delta` with
+the decoded rows and tombstones.
 
 ## Running
 
@@ -46,6 +52,7 @@ binary:
 | `pipeline` | `player::analyze_loudness` | the real entry point: container probe → decoder → resampler → EBU R128. |
 | `spatial_ir` | `spatial::inspect_ir` | WAV/AIFF FIR loader: hostile RIFF/FORM lengths, channels, sample widths, AIFF-C compression tags and packet data, bounded by the IR duration cap. |
 | `spatial_hrtf` | `spatial::inspect_hrtf` | SOFA/HDF5 HRTF loader: hostile headers/datasets, source-rate/filter bounds, receiver count, directional interpolation and convolution preparation. |
+| `rkyv_ipc` | `LibrarySnapshot` / `LibrarySync` / `PlaylistSnapshot` rkyv decoding, re-encoding and `merge_delta` | hostile archived bytes, string-table indices, duplicate paths and tombstones; seeded with valid payloads. |
 
 `dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
 `&Path`, so the targets write the input to a file first (`fuzz_targets/common.rs`).
@@ -62,7 +69,9 @@ binary:
 * an AAC-LC config plus four raw frames;
 * ffmpeg-encoded clips for the Symphonia (mp3/flac/ogg/opus/m4a), WavPack and
   generic-pipeline paths;
-* one cue sheet and one LRC file.
+* one cue sheet and one LRC file;
+* small valid rkyv `LibrarySnapshot`, `LibrarySync` and `PlaylistSnapshot`
+  payloads for `rkyv_ipc`.
 
 These are tracked so a fresh clone starts with structural coverage instead of
 random noise. Everything libFuzzer discovers goes to `work/<target>/` instead,

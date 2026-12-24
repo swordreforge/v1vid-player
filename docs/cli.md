@@ -44,6 +44,18 @@ v1vid ctl replaygain target -18
 v1vid ctl analyze          # background EBU R128 scan
 v1vid ctl analyze status   # progress/status
 v1vid ctl analyze force    # re-analyze everything
+v1vid ctl vocal            # vocal/instrumental snapshot (revision + entries)
+v1vid ctl vocal analyze    # user-initiated classification; waits for progress
+v1vid ctl vocal analyze force  # re-run model rows (manual rows are kept)
+v1vid ctl vocal status     # progress/counters
+v1vid ctl vocal cancel     # stop before the next track
+v1vid ctl vocal set /path/to/song.flac vocal       # vocal / instrumental / unknown
+v1vid ctl organize plan          # album-directory dry-run plan (whole Album dirs by default)
+v1vid ctl organize plan file     # legacy per-file plan (人声/纯音乐/未判定)
+v1vid ctl organize apply         # confirm latest album plan token and wait for the move
+v1vid ctl organize apply file    # apply legacy per-file plan (or pass an explicit token)
+v1vid ctl organize status        # move/rollback progress and last/rollback journals
+v1vid ctl organize rollback      # restore the most recent applied move (stop playback first)
 v1vid ctl volume 0.6
 v1vid ctl hwvolume 0.6   # native DSD hardware volume (persisted in config.json)
 v1vid ctl lyric

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use v1vid_core::api;
+use v1vid_core::api::{self, VocalClass};
 use v1vid_core::eq::{DynamicMode, DynamicParams, EqPreset, FilterKind};
 use v1vid_core::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode};
 use v1vid_core::spatial::{CrossfeedPreset, HrtfProfile, SpatialPreset};
@@ -507,6 +507,143 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "organize" {
+        fn wait_for_status() -> anyhow::Result<v1vid_core::api::OrganizeStatus> {
+            let mut last_done = 0usize;
+            loop {
+                let status = api::library_organize_status().map_err(ctl_err)?;
+                if status.done != last_done {
+                    eprintln!("organize {}/{}", status.done, status.total);
+                    last_done = status.done;
+                }
+                if !status.running {
+                    return Ok(status);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+
+        fn show_plan(mode: &str) -> anyhow::Result<v1vid_core::api::OrganizePlan> {
+            let plan = api::library_organize_plan_mode(mode).map_err(ctl_err)?;
+            show!(plan);
+            Ok(plan)
+        }
+
+        match second {
+            None => {
+                let _ = show_plan("album")?;
+            }
+            Some("plan") => {
+                let mode = match args.get(2).map(String::as_str) {
+                    None | Some("album") => "album",
+                    Some("file") => "file",
+                    Some(other) => {
+                        return Err(anyhow::anyhow!(
+                            "unknown organize plan mode: {other} (expected album or file)"
+                        ));
+                    }
+                };
+                let _ = show_plan(mode)?;
+            }
+            Some("status") => {
+                let status = api::library_organize_status().map_err(ctl_err)?;
+                show!(status);
+            }
+            Some("apply") => {
+                let mode_arg = args.get(2).map(String::as_str);
+                let (mode, explicit_token) = match mode_arg {
+                    Some("file") => ("file", args.get(3).cloned()),
+                    Some("album") => ("album", args.get(3).cloned()),
+                    _ => ("album", args.get(2).cloned()),
+                };
+                let plan = api::library_organize_plan_mode(mode).map_err(ctl_err)?;
+                let token = explicit_token.unwrap_or_else(|| plan.token.clone());
+                if plan.summary.conflicts > 0 || !plan.space_ok {
+                    show!(plan);
+                    return Err(anyhow::anyhow!(
+                        "移动计划存在冲突或空间不足，未执行；请根据 plan 输出处理后重试"
+                    ));
+                }
+                api::library_organize_apply(&token, true).map_err(ctl_err)?;
+                let status = wait_for_status()?;
+                show!(status);
+                if let Some(error) = status.last_error {
+                    return Err(anyhow::anyhow!(error));
+                }
+            }
+            Some("rollback") => {
+                let id = args.get(2).map(String::as_str);
+                api::library_organize_rollback(id).map_err(ctl_err)?;
+                let status = wait_for_status()?;
+                show!(status);
+                if let Some(error) = status.last_error {
+                    return Err(anyhow::anyhow!(error));
+                }
+            }
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "usage: v1vid ctl organize [plan [album|file]|status|apply [album|file] [token]|rollback [id]]"
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    if command == "vocal" {
+        match second {
+            None | Some("snapshot") => {
+                let snapshot = api::library_vocal_snapshot().map_err(ctl_err)?;
+                show!(snapshot);
+            }
+            Some("status") => {
+                let status = api::library_vocal_status().map_err(ctl_err)?;
+                show!(status);
+            }
+            Some("cancel") => {
+                let status = api::library_vocal_cancel().map_err(ctl_err)?;
+                show!(status);
+            }
+            Some("set") => {
+                let path = args.get(2).ok_or_else(|| {
+                    anyhow::anyhow!("usage: v1vid ctl vocal set <path> vocal|instrumental|unknown")
+                })?;
+                let class_value = args.get(3).ok_or_else(|| {
+                    anyhow::anyhow!("usage: v1vid ctl vocal set <path> vocal|instrumental|unknown")
+                })?;
+                let class = VocalClass::parse(class_value).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown vocal class: {class_value} (expected vocal, instrumental or unknown)"
+                    )
+                })?;
+                api::library_vocal_set(path, class).map_err(ctl_err)?;
+                show!(json!({ "ok": true, "path": path, "class": class.as_str() }));
+            }
+            Some("analyze") => {
+                let force = args.get(2).is_some_and(|value| value == "force");
+                api::library_vocal_analyze(force).map_err(ctl_err)?;
+                let mut last_done = 0usize;
+                loop {
+                    let status = api::library_vocal_status().map_err(ctl_err)?;
+                    if status.done != last_done {
+                        eprintln!("vocal {}/{}", status.done, status.total);
+                        last_done = status.done;
+                    }
+                    if !status.running {
+                        show!(status);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "usage: v1vid ctl vocal [snapshot|analyze [force]|status|cancel|set <path> vocal|instrumental|unknown]"
+                ));
+            }
+        }
+        return Ok(());
+    }
+
     if command == "output" {
         match second {
             Some("set") => {
@@ -676,7 +813,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|ir <file>|hrtf [kemar_normal|kemar_large|custom <file.sofa>]|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
+                "usage: v1vid ctl status|version|dac [set <field> <value>|balance <left> <right>]|output [set <sink>|preferred [off]]|list|scan|analyze [force|status]|vocal [snapshot|analyze [force]|status|cancel|set <path> vocal|instrumental|unknown]|organize [plan [album|file]|status|apply [album|file] [token]|rollback [id]]|roots [add|remove <path>]|lyric|quit|queue <index> <path>...|ui on|off|lyrics on|off|overlay|background|meting [url|off]|play <path>|pause|resume|stop|next|prev|seek <ms>|loop off|all|one|crossfade <ms>|crossfeed off|weak|strong|spatial on|off|get|set <file>|ir <file>|hrtf [kemar_normal|kemar_large|custom <file.sofa>]|preset list|save <name>|load <name>|delete <name>|dsd auto|pcm|native|dop|convert on|off|max <64|128|256|512|1024>|quality fixed48|follow|bitperfect|loudness [on|off|amount <0..1>]|eq on|off|get|set <file>|band <n> <type> <freq> <gain> <q>|dyn <n> <threshold> <ratio> <attack> <release> <range> [cut|boost]|preset list|save <name>|load <name>|delete <name>|bind <eq> <spatial|none>|flat|import <file>|replaygain off|track|album|target <lufs>|volume <0..1>|hwvolume <0..1>"
             );
             std::process::exit(2);
         }

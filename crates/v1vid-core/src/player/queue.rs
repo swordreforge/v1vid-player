@@ -39,6 +39,16 @@ impl QueueState {
         self.index = 0;
     }
 
+    /// Replaces an idle queue while keeping its current index when possible.
+    pub(super) fn replace(&mut self, tracks: Arc<[Arc<Track>]>, index: usize) {
+        self.tracks = tracks;
+        self.index = if self.tracks.is_empty() {
+            0
+        } else {
+            index.min(self.tracks.len() - 1)
+        };
+    }
+
     pub(super) fn jump(&mut self, index: usize) -> Option<Arc<Track>> {
         if index >= self.tracks.len() {
             return None;

@@ -1,6 +1,7 @@
 mod device;
 mod library;
 mod lyrics;
+mod organize;
 mod output;
 mod player;
 mod playlist;

@@ -67,6 +67,11 @@ pub fn cover_cache_dir() -> PathBuf {
     cache_dir().join("covers")
 }
 
+/// Persistent move journals and rollback metadata for `library.organize.*`.
+pub fn organize_journal_dir() -> PathBuf {
+    data_dir().join("organize")
+}
+
 pub fn ensure_dirs() -> Result<()> {
     for dir in [
         data_dir(),
@@ -75,6 +80,7 @@ pub fn ensure_dirs() -> Result<()> {
         lyrics_cache_dir(),
         cover_cache_dir(),
         data_dir().join("themes"),
+        organize_journal_dir(),
     ] {
         std::fs::create_dir_all(&dir)?;
     }

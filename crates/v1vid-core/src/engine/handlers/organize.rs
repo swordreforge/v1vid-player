@@ -1,0 +1,154 @@
+use serde_json::{Value, json};
+
+use crate::api::dto::{OrganizeAction, OrganizeMode};
+use crate::engine::Engine;
+use crate::engine::handlers::{bool_param, str_param};
+use crate::error::{Error, Result};
+use crate::ipc::Reply;
+use crate::model::PlaybackStatus;
+use crate::organize;
+
+fn mode_param(params: &Value) -> Result<Option<OrganizeMode>> {
+    let Some(value) = params.get("mode") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = value.as_str() else {
+        return Err(Error::Ipc(
+            "library.organize: mode must be \"file\" or \"album\"".into(),
+        ));
+    };
+    OrganizeMode::parse(text).map(Some).ok_or_else(|| {
+        Error::Ipc(format!(
+            "library.organize: unknown mode {text:?} (expected file or album)"
+        ))
+    })
+}
+
+fn plan_has_moves(built: &organize::BuiltPlan) -> bool {
+    !built.moves.is_empty() || !built.album_moves.is_empty()
+}
+
+impl Engine {
+    pub(crate) fn library_organize_plan(&self, params: Value) -> Result<Reply> {
+        let mode = mode_param(&params)?.unwrap_or(OrganizeMode::File);
+        let roots = self.config_lock()?.music_roots.clone();
+        let state = self.player.state();
+        let built = organize::build_plan_mode(
+            &self.db,
+            &roots,
+            state.status,
+            state.track.as_deref(),
+            mode,
+        )?;
+        Reply::typed(&built.public)
+    }
+
+    pub(crate) fn library_organize_apply(&self, params: Value) -> Result<Reply> {
+        let token = str_param(&params, "token")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                Error::Ipc("library.organize.apply: missing token (run plan first)".into())
+            })?;
+        if !bool_param(&params, "confirm").unwrap_or(false) {
+            return Err(Error::Ipc(
+                "library.organize.apply: confirm=true required".into(),
+            ));
+        }
+        if self.organize.running() {
+            return Err(Error::Other("文件移动任务正在运行".into()));
+        }
+
+        let state = self.player.state();
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再移动文件".into()));
+        }
+        let roots = self.config_lock()?.music_roots.clone();
+        let requested = mode_param(&params)?;
+        let modes: Vec<OrganizeMode> = match requested {
+            Some(mode) => vec![mode],
+            None => vec![OrganizeMode::Album, OrganizeMode::File],
+        };
+        let mut matched = None;
+        let mut fallback = None;
+        for mode in modes {
+            let built = organize::build_plan_mode(
+                &self.db,
+                &roots,
+                state.status,
+                state.track.as_deref(),
+                mode,
+            )?;
+            if built.public.token == token {
+                matched = Some(built);
+                break;
+            }
+            if fallback.is_none() {
+                fallback = Some(built);
+            }
+        }
+        let Some(built) = matched else {
+            let _ = fallback;
+            return Err(Error::Other("移动计划已变化，请重新预览".into()));
+        };
+        if built.public.summary.conflicts > 0 {
+            let detail = built
+                .public
+                .entries
+                .iter()
+                .find(|entry| entry.action == OrganizeAction::Conflict)
+                .and_then(|entry| entry.reason.as_deref())
+                .unwrap_or("存在冲突");
+            return Err(Error::Other(format!(
+                "计划存在 {} 个冲突，不能移动：{detail}",
+                built.public.summary.conflicts
+            )));
+        }
+        if !built.public.space_ok {
+            return Err(Error::Other(
+                built
+                    .public
+                    .space_error
+                    .clone()
+                    .unwrap_or_else(|| "目标空间不足".into()),
+            ));
+        }
+        if !plan_has_moves(&built) {
+            return Err(Error::Other("计划中没有可移动的文件".into()));
+        }
+
+        let started = self
+            .organize
+            .start_apply(self.db.clone(), self.player.clone(), built);
+        if !started {
+            return Err(Error::Other("文件移动任务启动失败".into()));
+        }
+        Ok(Reply::from(json!({
+            "started": true,
+            "status": self.organize.status(),
+        })))
+    }
+
+    pub(crate) fn library_organize_status(&self, _params: Value) -> Result<Reply> {
+        Reply::typed(&self.organize.status())
+    }
+
+    pub(crate) fn library_organize_rollback(&self, params: Value) -> Result<Reply> {
+        if self.organize.running() {
+            return Err(Error::Other("文件移动任务正在运行".into()));
+        }
+        if self.player.state().status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再回滚文件移动".into()));
+        }
+        let id = str_param(&params, "id").map(str::to_string);
+        let started = self
+            .organize
+            .start_rollback(self.db.clone(), self.player.clone(), id)?;
+        Ok(Reply::from(json!({
+            "started": started,
+            "status": self.organize.status(),
+        })))
+    }
+}

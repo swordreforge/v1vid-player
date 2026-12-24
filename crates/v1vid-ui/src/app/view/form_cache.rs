@@ -22,7 +22,10 @@ use crate::watermark::{WatermarkConfig, WatermarkKind};
 
 /// Pages rendered through `iced::widget::lazy`.
 pub(crate) fn is_form_page(view: View) -> bool {
-    matches!(view, View::Device | View::Settings | View::About)
+    matches!(
+        view,
+        View::Device | View::Settings | View::About | View::Tools
+    )
 }
 
 impl App {
@@ -56,6 +59,7 @@ impl App {
             View::About => self.fingerprint_about(&mut fingerprint),
             View::Device => self.fingerprint_device(&mut fingerprint),
             View::Settings => self.fingerprint_settings(&mut fingerprint),
+            View::Tools => self.fingerprint_tools(&mut fingerprint),
             _ => unreachable!("only form pages are cached"),
         }
 
@@ -76,6 +80,72 @@ impl App {
             fingerprint.raw(hash_sink(sink));
         }
         fingerprint.f32_option(self.balance_drag);
+    }
+
+    fn fingerprint_tools(&self, fingerprint: &mut Fingerprint) {
+        fingerprint.raw(self.vocal_supported);
+        fingerprint.raw(self.vocal_error.as_deref());
+        fingerprint.raw(self.vocal_snapshot.revision);
+        fingerprint.raw(self.vocal_derived.total);
+        fingerprint.raw(self.vocal_derived.vocal);
+        fingerprint.raw(self.vocal_derived.instrumental);
+        fingerprint.raw(self.vocal_derived.unknown);
+        fingerprint.raw(self.vocal_derived.unclassified);
+        fingerprint.raw(self.vocal_derived.stale);
+        fingerprint.raw(self.vocal_derived.manual);
+        fingerprint.raw(self.vocal_derived.pending);
+        fingerprint.raw(self.vocal_derived.has_any_data());
+        fingerprint.raw(self.tools_tab.label());
+        fingerprint.raw(self.correction_open);
+        fingerprint.raw(self.vocal_running);
+        fingerprint.raw(self.vocal_starting);
+        fingerprint.raw(self.vocal_cancelling);
+        fingerprint.raw(self.vocal_status.running);
+        fingerprint.raw(self.vocal_status.total);
+        fingerprint.raw(self.vocal_status.done);
+        fingerprint.raw(self.vocal_status.analyzed);
+        fingerprint.raw(self.vocal_status.skipped);
+        fingerprint.raw(self.vocal_status.errors);
+        fingerprint.raw(self.vocal_status.current.as_deref());
+        fingerprint.raw(self.vocal_status.last_error.as_deref());
+        fingerprint.raw(self.vocal_status.cancelled);
+        fingerprint.raw(self.organize_supported);
+        fingerprint.raw(self.organize_error.as_deref());
+        fingerprint.raw(self.organize_planning);
+        fingerprint.raw(self.organize_action_in_flight);
+        fingerprint.raw(self.organize_running);
+        fingerprint.raw(self.organize_rollback_armed);
+        fingerprint.raw(self.organize_status.running);
+        fingerprint.raw(self.organize_status.operation.as_deref());
+        fingerprint.raw(self.organize_status.total);
+        fingerprint.raw(self.organize_status.done);
+        fingerprint.raw(self.organize_status.moved);
+        fingerprint.raw(self.organize_status.errors);
+        fingerprint.raw(self.organize_status.current.as_deref());
+        fingerprint.raw(self.organize_status.last_error.as_deref());
+        fingerprint.raw(self.organize_status.journal_id.as_deref());
+        if let Some(summary) = &self.organize_status.last_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+            fingerprint.raw(summary.files);
+            fingerprint.raw(summary.tracks);
+        }
+        if let Some(summary) = &self.organize_status.rollback_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+        }
+        if let Some(plan) = &self.organize_plan {
+            fingerprint.raw(plan.token.as_str());
+            fingerprint.raw(plan.entries.len());
+            fingerprint.raw(plan.summary.movable);
+            fingerprint.raw(plan.summary.skipped);
+            fingerprint.raw(plan.summary.conflicts);
+            fingerprint.raw(plan.summary.files);
+            fingerprint.raw(plan.summary.tracks);
+            fingerprint.raw(plan.summary.bytes);
+            fingerprint.raw(plan.space_ok);
+            fingerprint.raw(plan.space_error.as_deref());
+        }
     }
 
     fn fingerprint_settings(&self, fingerprint: &mut Fingerprint) {
@@ -285,6 +355,27 @@ mod tests {
             }),
         );
         assert_ne!(app.form_revision, before);
+    }
+
+    #[test]
+    fn tools_revision_tracks_vocal_status() {
+        let mut app = app_on(View::Tools);
+        let before = app.form_revision;
+
+        let _ = update(
+            &mut app,
+            Message::VocalStatusLoaded(Ok(v1vid_core::vocal::VocalStatus {
+                running: true,
+                total: 3,
+                done: 1,
+                ..Default::default()
+            })),
+        );
+        assert_ne!(app.form_revision, before);
+
+        let after = app.form_revision;
+        let _ = update(&mut app, Message::LyricHover(None));
+        assert_eq!(app.form_revision, after);
     }
 
     #[test]

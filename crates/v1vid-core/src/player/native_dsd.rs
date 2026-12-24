@@ -911,6 +911,7 @@ fn apply_command(state: &mut NativeDsdState, command: PlayerCommand) -> bool {
         }
         PlayerCommand::SetLoop(mode) => state.shared.set_loop(mode),
         PlayerCommand::SetVolume(volume) => state.shared.set_volume(volume),
+        PlayerCommand::ReplaceQueue { .. } => {}
     }
 
     true

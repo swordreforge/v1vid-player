@@ -260,7 +260,7 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
 
     if matches!(
         state.view,
-        View::Device | View::Settings | View::Eq | View::About
+        View::Device | View::Settings | View::Eq | View::About | View::Tools
     ) {
         // These pages are forms rather than full-bleed artwork, so only the top
         // bar floats. The body keeps a top inset equal to the expanded bar,
@@ -275,6 +275,9 @@ pub(crate) fn view(state: &App) -> Element<'_, Message> {
             }
             View::About => {
                 iced::widget::lazy(state.form_revision, move |_| state.about_page_owned()).into()
+            }
+            View::Tools => {
+                iced::widget::lazy(state.form_revision, move |_| state.tools_page_owned()).into()
             }
             _ => unreachable!(),
         };

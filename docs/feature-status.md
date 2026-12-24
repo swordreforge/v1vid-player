@@ -33,6 +33,30 @@
   frost comes from the in-app backdrop. Buttons are translucent glass with an
   accent-tinted edge and deeper accent on hover/press (`glass.rs`).
 - Library scan and IPC (`status`, `list`, `scan`).
+- Vocal / instrumental classification: user-initiated `library.vocal.analyze`
+  (`ctl vocal analyze [force]`) runs `VocalJob` over sampled 3-second windows
+  using the pure-Rust `v1vid-tool` crate (embedded 3.1 MB MusicNN MTT weight,
+  no Python at runtime), with modest explicit filename/album convention hints
+  (`(Instrumental)`, `伴奏`, `(Vocal)`, `清唱`; category bucket names ignored). Results live in the separate `track_vocal` table with
+  an independent revision; `library.vocal.snapshot/status/cancel/set` and
+  `ctl vocal ...` expose it. Manual overrides win over model runs and are
+  skipped by re-analysis; stale rows are detected by `mtime` + `size`; CUE spans
+  are classified individually via `Reader::open_span`. The `工具` page has the
+  user-initiated classification card with progress/cancel and old-daemon
+  fallback; the library header has a session-only vocal filter and album rows
+  have a three-state manual badge. Verdicts are song-level only; there is no
+  album classification/verdict surface. The tools page `人工分类` sub-tab lists
+  pending songs (unclassified/unknown/stale) with inline audition/next/pause and
+  one-click 人声/纯音乐/未判定 verdicts per song via `library.vocal.set`; the
+  now-playing header carries only a quiet song-class line + `纠错` action opening
+  a song-details/correction overlay. The tools page also has an independent
+  按分类整理文件 card: album mode (`mode: album`) derives move eligibility on the
+  fly from song classifications (all vocal → 人声/, all instrumental → 纯音乐/;
+  mixed/unknown/stale/CUE-unreviewed skip) with token/conflict/space checks,
+  confirmed background move of whole album directories (including covers/CUE/LRC
+  sidecars), atomic DB path updates plus tombstones, persistent JSON journal and
+  rollback; `mode: file`
+  keeps the per-file fallback. See `docs/vocal-classification-plan.md`.
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
   trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),

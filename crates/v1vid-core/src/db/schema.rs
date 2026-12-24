@@ -80,6 +80,51 @@ CREATE TABLE IF NOT EXISTS library_deletions (
 );
 CREATE INDEX IF NOT EXISTS idx_library_deletions_revision
     ON library_deletions(revision);
+
+CREATE TABLE IF NOT EXISTS track_vocal (
+    path            TEXT PRIMARY KEY REFERENCES tracks(path) ON DELETE CASCADE,
+    class           INTEGER NOT NULL,
+    score           REAL,
+    source          INTEGER NOT NULL,
+    model_id        TEXT,
+    analyzed_mtime  INTEGER,
+    analyzed_size   INTEGER,
+    revision        INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_track_vocal_revision
+    ON track_vocal(revision);
+
+CREATE TABLE IF NOT EXISTS vocal_state (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO vocal_state (id, revision) VALUES (1, 1);
+
+CREATE TABLE IF NOT EXISTS album_vocal (
+    album_key         TEXT PRIMARY KEY,
+    class             INTEGER NOT NULL,
+    score             REAL,
+    source            INTEGER NOT NULL,
+    vocal_count       INTEGER NOT NULL DEFAULT 0,
+    instrumental_count INTEGER NOT NULL DEFAULT 0,
+    unknown_count     INTEGER NOT NULL DEFAULT 0,
+    needs_review      INTEGER NOT NULL DEFAULT 0,
+    reviewed          INTEGER NOT NULL DEFAULT 0,
+    model_id          TEXT,
+    stale             INTEGER NOT NULL DEFAULT 0,
+    fingerprint       TEXT NOT NULL DEFAULT '',
+    revision          INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_album_vocal_revision
+    ON album_vocal(revision);
+
+CREATE TABLE IF NOT EXISTS album_vocal_state (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO album_vocal_state (id, revision) VALUES (1, 1);
 "#;
 
 impl Db {

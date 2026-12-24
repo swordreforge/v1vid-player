@@ -597,6 +597,218 @@ pub struct OutputPreferenceStatus {
     pub resolved: Option<String>,
 }
 
+pub use v1vid_tool::vocal::VocalClass;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VocalSource {
+    Model,
+    Manual,
+}
+
+impl VocalSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// One row of `library.vocal.snapshot`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VocalEntry {
+    pub path: String,
+    pub class: VocalClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
+    pub source: VocalSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// True when a model result was computed for an older `mtime`/`size`.
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// Full vocal-classification map plus its independent revision.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VocalSnapshot {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<VocalEntry>,
+}
+
+/// One current album directory with its effective classification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumVocalEntry {
+    /// Album directory path; used as the stable row key until the album moves.
+    pub album_key: String,
+    pub album_dir: String,
+    pub album: String,
+    pub artist: String,
+    pub class: VocalClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
+    pub source: VocalSource,
+    pub vocal_count: usize,
+    pub instrumental_count: usize,
+    pub unknown_count: usize,
+    pub track_count: usize,
+    /// Must be resolved by the user before the album can move automatically.
+    pub needs_review: bool,
+    pub reviewed: bool,
+    pub stale: bool,
+    pub cue: bool,
+    /// Machine-readable gate: `cue_needs_manual`, `manual_conflict`, `stale`,
+    /// `needs_review` or absent when clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+/// Full album-level classification map plus its independent revision.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlbumVocalSnapshot {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<AlbumVocalEntry>,
+}
+
+/// How `library.organize.*` builds a plan: one media file at a time or one
+/// whole album directory at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrganizeMode {
+    #[default]
+    File,
+    Album,
+}
+
+impl OrganizeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Album => "album",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "file" | "track" | "tracks" => Some(Self::File),
+            "album" | "albums" => Some(Self::Album),
+            _ => None,
+        }
+    }
+}
+
+/// Result of one physical file considered by the organize planner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrganizeAction {
+    Move,
+    Skip,
+    Conflict,
+}
+
+/// A companion file (CUE sheet or LRC sidecar) that travels with an audio file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrganizePlanFile {
+    pub source: String,
+    pub target: String,
+    /// `"cue"` or `"lrc"`.
+    pub kind: String,
+}
+
+/// One audio media file in a dry-run move plan, with all CUE spans grouped.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizePlanEntry {
+    pub source: String,
+    pub target: String,
+    pub action: OrganizeAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<VocalClass>,
+    /// Destination bucket: `人声`, `纯音乐` or `未判定`.
+    pub category: String,
+    #[serde(default)]
+    pub tracks: usize,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<OrganizePlanFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Machine-readable skip/gate code (for example `cue_needs_manual`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OrganizeSummary {
+    pub movable: usize,
+    pub skipped: usize,
+    pub conflicts: usize,
+    /// Physical files that would be renamed (audio + companions).
+    pub files: usize,
+    /// Indexed track rows that would be updated.
+    pub tracks: usize,
+    pub bytes: u64,
+}
+
+/// Read-only dry-run of a classification-based file move.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizePlan {
+    #[serde(default)]
+    pub mode: OrganizeMode,
+    /// Digest of the plan; `library.organize.apply` refuses a stale token.
+    pub token: String,
+    pub entries: Vec<OrganizePlanEntry>,
+    pub summary: OrganizeSummary,
+    pub required_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    pub space_ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_error: Option<String>,
+}
+
+/// Persistent move journal summary exposed to clients and `ctl`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizeJournalSummary {
+    pub id: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// `applying`, `applied` or `rolled_back`.
+    pub state: String,
+    pub files: usize,
+    pub tracks: usize,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Background move/rollback progress and available rollback journal.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OrganizeStatus {
+    pub running: bool,
+    /// `apply` or `rollback` while a job is active.
+    #[serde(default)]
+    pub operation: Option<String>,
+    pub total: usize,
+    pub done: usize,
+    pub moved: usize,
+    pub errors: usize,
+    pub current: Option<String>,
+    pub last_error: Option<String>,
+    pub journal_id: Option<String>,
+    #[serde(default)]
+    pub last_journal: Option<OrganizeJournalSummary>,
+    #[serde(default)]
+    pub rollback_journal: Option<OrganizeJournalSummary>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

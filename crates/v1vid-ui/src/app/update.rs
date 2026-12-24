@@ -51,6 +51,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 let wallpaper = state.request_wallpaper_attach();
                 #[cfg(not(windows))]
                 let wallpaper = Task::none();
+                let vocal = state.refresh_vocal();
+                let vocal_status = if state.view == View::Tools {
+                    state.request_vocal_status()
+                } else {
+                    Task::none()
+                };
+                let organize_status = if state.view == View::Tools {
+                    state.request_organize_status()
+                } else {
+                    Task::none()
+                };
                 return Task::batch([
                     iced::window::latest()
                         .and_then(iced::window::size)
@@ -59,6 +70,9 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     state.refresh_library(),
                     poll,
                     wallpaper,
+                    vocal,
+                    vocal_status,
+                    organize_status,
                 ]);
             }
             let device = if state.view == View::Device && state.dac.is_none() {
@@ -118,6 +132,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let vocal = state.poll_vocal();
+            let organize = state.poll_organize();
             return Task::batch([
                 device,
                 poll,
@@ -128,15 +144,18 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 spatial,
                 spatial_presets,
                 spectrum,
+                vocal,
+                organize,
             ]);
         }
         Message::Refresh => return state.refresh_library(),
         Message::LibraryLoaded(result) => {
             let follow = state.apply_library(result);
+            let vocal = state.refresh_vocal();
             if state.view == View::Library {
-                return Task::batch([follow, state.request_thumbs()]);
+                return Task::batch([follow, vocal, state.request_thumbs()]);
             }
-            return follow;
+            return Task::batch([follow, vocal]);
         }
         Message::SetDefaultView(view) => state.set_default_view(view),
         Message::SetNaturalScroll(enabled) => state.set_natural_scroll(enabled),
@@ -275,6 +294,18 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let vocal = if view == View::Tools {
+                Task::batch([state.refresh_vocal(), state.request_vocal_status()])
+            } else if view == View::Library {
+                state.refresh_vocal()
+            } else {
+                Task::none()
+            };
+            let organize = if view == View::Tools {
+                state.request_organize_status()
+            } else {
+                Task::none()
+            };
             if view == View::Wallpaper {
                 state.bar_hover = None;
             }
@@ -287,9 +318,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             if view == View::Library {
                 state.wall_tracks_seen = usize::MAX;
                 state.bar_hover = None;
-                return Task::batch([input, fonts, device, eq, state.request_thumbs()]);
+                return Task::batch([
+                    input,
+                    fonts,
+                    device,
+                    eq,
+                    vocal,
+                    organize,
+                    state.request_thumbs(),
+                ]);
             }
-            return Task::batch([input, fonts, device, eq]);
+            return Task::batch([input, fonts, device, eq, vocal, organize]);
         }
         Message::OpenAlbum(key) => {
             // The query stays active, so the album can mark the tracks it was
@@ -305,6 +344,64 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::AlbumScroll => return state.album_scroll_task(),
         Message::CycleWallFacet => return state.cycle_wall_facet(),
+        Message::CycleVocalFilter => {
+            state.vocal_filter = state.vocal_filter.next();
+            state.refresh_wall_view();
+        }
+        Message::OpenLibraryVocalFilter => {
+            state.view = View::Library;
+            state.wall_album = None;
+            state.album_scroll_to = None;
+            if state.vocal_filter == crate::library::VocalFilter::All {
+                state.vocal_filter = crate::library::VocalFilter::Vocal;
+            }
+            state.refresh_wall_view();
+            save_view(View::Library);
+            state.wall_tracks_seen = usize::MAX;
+            state.bar_hover = None;
+            return state.request_thumbs();
+        }
+        Message::VocalAnalyze(force) => return state.start_vocal(force),
+        Message::VocalCancel => return state.cancel_vocal(),
+        Message::OrganizePreview => return state.request_organize_plan(),
+        Message::OrganizeRefresh => return state.request_organize_status(),
+        Message::OrganizeApply => return state.start_organize_apply(),
+        Message::OrganizeRollback => return state.request_organize_rollback(),
+        Message::OrganizePlanned(result) => return state.apply_organize_plan(result),
+        Message::OrganizeStarted(result) => return state.apply_organize_started(result),
+        Message::OrganizeRollbackStarted(result) => {
+            return state.apply_organize_rollback_started(result);
+        }
+        Message::OrganizeStatusLoaded(result) => {
+            return state.apply_organize_status(result, false);
+        }
+        Message::OrganizePolled(result) => return state.apply_organize_status(result, true),
+        Message::CycleVocalMark(path) => return state.cycle_vocal_mark(path),
+        Message::ToolsTabSelected(tab) => {
+            state.tools_tab = tab;
+            if tab == crate::app::ToolsTab::Manual {
+                return state.refresh_vocal();
+            }
+        }
+        Message::AuditionTrack(path) => return state.audition_track(path),
+        Message::OpenCorrection => {
+            if state.player.track.is_some() {
+                state.correction_open = true;
+                return state.refresh_vocal();
+            }
+        }
+        Message::CloseCorrection => state.correction_open = false,
+        Message::TrackVocalJudge { path, class } => return state.judge_track(path, class),
+        Message::VocalSetDone {
+            path,
+            class,
+            result,
+        } => return state.apply_vocal_set_done(path, class, result),
+        Message::VocalLoaded(result) => return state.apply_vocal_loaded(result),
+        Message::VocalStatusLoaded(result) => return state.apply_vocal_status(result, false),
+        Message::VocalPolled(result) => return state.apply_vocal_status(result, true),
+        Message::VocalStarted(result) => return state.apply_vocal_started(result),
+        Message::VocalCancelled(result) => return state.apply_vocal_cancelled(result),
         Message::WallHover(x, y, width, height) => state.wall_hover_at(x, y, width, height),
         Message::WallLeave => {
             // The pointer left the wall (or a floating bar took it); the wall

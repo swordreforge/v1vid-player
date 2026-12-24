@@ -111,6 +111,11 @@ v1vid ctl dsd auto             # auto / pcm / native / dop
 v1vid ctl volume 0.6
 v1vid ctl output set <sink>
 v1vid ctl analyze              # background EBU R128 scan
+v1vid ctl vocal analyze        # user-initiated vocal/instrumental classification
+v1vid ctl vocal snapshot       # revision + per-track class/score/source
+v1vid ctl organize plan        # album-directory dry-run move plan
+v1vid ctl organize apply       # confirm token and move whole album dirs (stop playback first)
+v1vid ctl organize rollback    # restore the latest applied move journal
 v1vid ctl lyrics on            # toggle lyric overlay
 v1vid ctl quit
 ```
@@ -124,6 +129,7 @@ More examples (EQ/spatial, DAC, queue, roots, loudness, ReplayGain) are in
 crates/v1vid-core/   engine: DB (+ playlists), scanner, tags, LRC, player, PipeWire/output routing, IPC, supervisor
 crates/v1vid-ui/     iced main window (wall, player/lyrics, EQ/spatial, device, settings/about) + lyrics overlay
 crates/v1vid-lite/   CPU-only taut main window (library/queue/playlists/lyrics tabs)
+crates/v1vid-tool/   pure-Rust leaf library: vocal/instrumental classifier (embedded MusicNN weight)
 crates/v1vid/        one binary: daemon / ui / lyrics / ctl
 ```
 

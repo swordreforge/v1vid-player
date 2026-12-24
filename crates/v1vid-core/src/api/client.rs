@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
-    CreatedPlaylist, LibrarySnapshot, LibrarySync, OutputPreferenceStatus, PlaylistEntry,
-    PlaylistSnapshot, PlaylistSummary,
+    CreatedPlaylist, LibrarySnapshot, LibrarySync, OrganizePlan, OrganizeStatus,
+    OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot, PlaylistSummary, VocalClass,
+    VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -26,6 +27,7 @@ use crate::scan::ScanStatus;
 use crate::sink::SinkInfo;
 use crate::spatial::{CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
 use crate::spectrum::SpectrumResponse;
+use crate::vocal::VocalStatus;
 
 /// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
 /// lyrics overlay lower it so a daemon that stops answering cannot hold the
@@ -570,6 +572,78 @@ pub fn library_analyze(force: bool) -> Result<()> {
 
 pub fn library_analyze_status() -> Result<AnalysisStatus> {
     get("library.analyze.status", json!({}))
+}
+
+pub fn library_vocal_snapshot() -> Result<VocalSnapshot> {
+    get("library.vocal.snapshot", json!({}))
+}
+
+/// Starts the user-initiated vocal/instrumental classification job. Follow its
+/// progress with [`library_vocal_status`].
+pub fn library_vocal_analyze(force: bool) -> Result<()> {
+    send("library.vocal.analyze", json!({ "force": force }))
+}
+
+pub fn library_vocal_status() -> Result<VocalStatus> {
+    get("library.vocal.status", json!({}))
+}
+
+pub fn library_vocal_cancel() -> Result<VocalStatus> {
+    get("library.vocal.cancel", json!({}))
+}
+
+/// Sets a manual override (`vocal`, `instrumental` or `unknown`).
+pub fn library_vocal_set(path: &str, class: VocalClass) -> Result<()> {
+    send(
+        "library.vocal.set",
+        json!({ "path": path, "class": class.as_str() }),
+    )
+}
+
+// Classification-based file relocation (dry-run plan, confirmed apply, rollback).
+
+/// Album-directory plan (the default for the UI and CLI).
+pub fn library_organize_plan() -> Result<OrganizePlan> {
+    library_organize_plan_mode("album")
+}
+
+/// Explicit plan mode: `album` moves whole album directories; `file` is the
+/// legacy per-media plan.
+pub fn library_organize_plan_mode(mode: &str) -> Result<OrganizePlan> {
+    get("library.organize.plan", json!({ "mode": mode }))
+}
+
+/// Starts moving files from a previously previewed plan token. Requires
+/// `confirm = true`; stale tokens and active playback are rejected by the
+/// daemon. Follow progress with [`library_organize_status`].
+pub fn library_organize_apply(token: &str, confirm: bool) -> Result<OrganizeStatus> {
+    let value = call(
+        "library.organize.apply",
+        json!({ "token": token, "confirm": confirm }),
+    )?;
+    organize_status_from(value)
+}
+
+pub fn library_organize_status() -> Result<OrganizeStatus> {
+    get("library.organize.status", json!({}))
+}
+
+/// Rolls back the latest applied journal, or `id` when supplied.
+pub fn library_organize_rollback(id: Option<&str>) -> Result<OrganizeStatus> {
+    let params = match id {
+        Some(id) => json!({ "id": id }),
+        None => json!({}),
+    };
+    let value = call("library.organize.rollback", params)?;
+    organize_status_from(value)
+}
+
+fn organize_status_from(value: Value) -> Result<OrganizeStatus> {
+    let status = value
+        .get("status")
+        .cloned()
+        .ok_or_else(|| Error::Other("organize response is missing status".into()))?;
+    serde_json::from_value(status).map_err(Error::from)
 }
 
 // Playlists.

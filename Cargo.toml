@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/v1vid-core", "crates/v1vid-ui", "crates/v1vid-lite", "crates/v1vid"]
+members = ["crates/v1vid-core", "crates/v1vid-ui", "crates/v1vid-lite", "crates/v1vid-tool", "crates/v1vid"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +32,7 @@ overflow-checks = false
 
 [workspace.dependencies]
 v1vid-core = { path = "crates/v1vid-core" }
+v1vid-tool = { path = "crates/v1vid-tool" }
 v1vid-ui = { path = "crates/v1vid-ui" }
 
 # v1vid patches: iced_wgpu reads WGPU_DX12_PRESENTATION_SYSTEM so the Windows

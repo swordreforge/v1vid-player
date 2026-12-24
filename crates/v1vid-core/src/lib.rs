@@ -1,3 +1,4 @@
+pub mod album;
 #[cfg(target_os = "linux")]
 mod alsa_log;
 pub mod analysis;
@@ -27,6 +28,7 @@ pub mod lyrics_lookup;
 pub mod meting;
 pub mod model;
 pub mod online_lyrics;
+pub mod organize;
 pub mod paths;
 #[cfg(any(windows, test))]
 pub mod platform;
@@ -40,5 +42,6 @@ pub mod spatial;
 pub mod spectrum;
 pub mod supervisor;
 pub mod variant;
+pub mod vocal;
 
 pub use error::{Error, Result};

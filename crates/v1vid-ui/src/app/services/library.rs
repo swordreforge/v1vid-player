@@ -17,7 +17,7 @@ use crate::app::{
 };
 use crate::background;
 use crate::library::{
-    AlbumGroup, AlbumSongGroup, WallEffect, WallFacet, sort_wall_groups, wall_groups,
+    AlbumGroup, AlbumSongGroup, VocalFilter, WallEffect, WallFacet, sort_wall_groups, wall_groups,
 };
 use crate::wall;
 
@@ -659,20 +659,30 @@ impl App {
     pub(crate) fn refresh_wall_view(&mut self) {
         self.query_lower = self.query.trim().to_lowercase();
         let mut visible = Vec::with_capacity(self.wall_groups.len());
-        if self.query_lower.is_empty() {
-            visible.extend(0..self.wall_groups.len());
-        } else {
-            for (index, group) in self.wall_groups.iter().enumerate() {
-                let matches = group.album_lower.contains(&self.query_lower)
-                    || group.artist_lower.contains(&self.query_lower)
-                    || group.indices.iter().any(|&track_index| {
-                        self.tracks
-                            .row(track_index)
-                            .is_some_and(|track| track_matches(track, &self.query_lower))
-                    });
-                if matches {
-                    visible.push(index);
-                }
+        for (index, group) in self.wall_groups.iter().enumerate() {
+            if self.vocal_filter != VocalFilter::All
+                && !group.indices.iter().any(|&track_index| {
+                    self.tracks.row(track_index).is_some_and(|track| {
+                        self.vocal_filter
+                            .matches(self.vocal_derived.class_of(track.path()))
+                    })
+                })
+            {
+                continue;
+            }
+            if self.query_lower.is_empty() {
+                visible.push(index);
+                continue;
+            }
+            let matches = group.album_lower.contains(&self.query_lower)
+                || group.artist_lower.contains(&self.query_lower)
+                || group.indices.iter().any(|&track_index| {
+                    self.tracks
+                        .row(track_index)
+                        .is_some_and(|track| track_matches(track, &self.query_lower))
+                });
+            if matches {
+                visible.push(index);
             }
         }
         self.visible_indices = visible;
@@ -709,14 +719,16 @@ impl App {
         self.visible_indices.len()
     }
 
+    /// Selected rows for the album page under the active vocal filter, in
+    /// disc/track order. Used by "play all" and row playback so hidden rows
+    /// are not queued.
     pub(crate) fn album_tracks(&self, key: &str) -> Vec<LibraryRow<'_>> {
         let Some(group) = self.album_group(key) else {
             return Vec::new();
         };
-        group
-            .songs
-            .iter()
-            .filter_map(|song| self.selected_song_row(song))
+        self.album_visible_song_positions(group)
+            .into_iter()
+            .filter_map(|position| self.selected_song_row(&group.songs[position]))
             .collect()
     }
 
@@ -754,6 +766,38 @@ impl App {
     pub(crate) fn selected_song_row(&self, song: &AlbumSongGroup) -> Option<LibraryRow<'_>> {
         self.selected_variant_index(song)
             .and_then(|index| self.tracks.row(index))
+    }
+
+    /// Classification entry for a track path, if classification has a row.
+    pub(crate) fn vocal_entry(&self, path: &str) -> Option<&v1vid_core::api::VocalEntry> {
+        self.vocal_derived.entry(path)
+    }
+
+    /// Whether a single album song (its selected quality variant) passes the
+    /// session-only vocal filter.
+    pub(crate) fn song_matches_vocal_filter(&self, song: &AlbumSongGroup) -> bool {
+        if self.vocal_filter == VocalFilter::All {
+            return true;
+        }
+        self.selected_song_row(song).is_some_and(|track| {
+            self.vocal_filter
+                .matches(self.vocal_derived.class_of(track.path()))
+        })
+    }
+
+    /// Positions into `album.songs` that pass the active vocal filter, in
+    /// display order. `All` is the identity and does not allocate per-song
+    /// filter checks.
+    pub(crate) fn album_visible_song_positions(&self, album: &AlbumGroup) -> Vec<usize> {
+        if self.vocal_filter == VocalFilter::All {
+            return (0..album.songs.len()).collect();
+        }
+        album
+            .songs
+            .iter()
+            .enumerate()
+            .filter_map(|(position, song)| self.song_matches_vocal_filter(song).then_some(position))
+            .collect()
     }
 
     /// Cached logical-song groups paired with their normalized keys. Used by
@@ -849,17 +893,22 @@ impl App {
         })
     }
 
-    /// Display index of the first track-level match in the album, if any.
+    /// Display index (after the vocal filter) of the first track-level match
+    /// in the album, if any.
     pub(crate) fn album_match_index(&self, key: &str) -> Option<usize> {
         if self.query.trim().is_empty() {
             return None;
         }
 
         let group = self.album_group(key)?;
-        group
-            .songs
-            .iter()
-            .position(|song| self.song_matches_query(song))
+        let positions = self.album_visible_song_positions(group);
+        positions
+            .into_iter()
+            .enumerate()
+            .find_map(|(display, position)| {
+                self.song_matches_query(&group.songs[position])
+                    .then_some(display)
+            })
     }
 
     /// Scrolls the album track list to the row remembered when it was opened.
@@ -1475,6 +1524,110 @@ mod tests {
             app.cycle_quality_preference();
             assert_eq!(app.album_tracks("Album")[0].path(), "/music/song.flac");
         });
+    }
+
+    #[test]
+    fn vocal_filter_hides_empty_albums_and_limits_album_tracks() {
+        use v1vid_core::api::{VocalClass, VocalEntry, VocalSnapshot, VocalSource};
+
+        let mut app = app_with_library(vec![
+            Track {
+                path: "/music/a1.flac".into(),
+                title: "A1".into(),
+                artist: "Artist".into(),
+                album: "Album A".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/a2.flac".into(),
+                title: "A2".into(),
+                artist: "Artist".into(),
+                album: "Album A".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b1.flac".into(),
+                title: "B1".into(),
+                artist: "Artist".into(),
+                album: "Album B".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/c1.flac".into(),
+                title: "C1".into(),
+                artist: "Artist".into(),
+                album: "Album C".into(),
+                ..Track::default()
+            },
+        ]);
+        let entry = |path: &str, class: VocalClass, source: VocalSource, stale: bool| VocalEntry {
+            path: path.into(),
+            class,
+            score: None,
+            source,
+            model_id: None,
+            stale,
+        };
+        let snapshot = VocalSnapshot {
+            revision: 2,
+            entries: vec![
+                entry(
+                    "/music/a1.flac",
+                    VocalClass::Vocal,
+                    VocalSource::Model,
+                    false,
+                ),
+                entry(
+                    "/music/a2.flac",
+                    VocalClass::Instrumental,
+                    VocalSource::Manual,
+                    false,
+                ),
+                entry(
+                    "/music/b1.flac",
+                    VocalClass::Unknown,
+                    VocalSource::Model,
+                    true,
+                ),
+            ],
+        };
+        app.vocal_derived = crate::app::services::derive_vocal(&snapshot, &app.tracks);
+        app.vocal_snapshot = Arc::new(snapshot);
+
+        app.vocal_filter = VocalFilter::Vocal;
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 1);
+        assert_eq!(app.wall_groups[app.visible_indices[0]].key, "Album A");
+        let paths: Vec<&str> = app
+            .album_tracks("Album A")
+            .into_iter()
+            .map(|track| track.path())
+            .collect();
+        assert_eq!(paths, ["/music/a1.flac"]);
+
+        app.vocal_filter = VocalFilter::Instrumental;
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 1);
+        let paths: Vec<&str> = app
+            .album_tracks("Album A")
+            .into_iter()
+            .map(|track| track.path())
+            .collect();
+        assert_eq!(paths, ["/music/a2.flac"]);
+
+        app.vocal_filter = VocalFilter::Unclassified;
+        app.refresh_wall_view();
+        let keys: Vec<&str> = app
+            .visible_indices
+            .iter()
+            .map(|&index| app.wall_groups[index].key.as_str())
+            .collect();
+        assert_eq!(keys, ["Album B", "Album C"]);
+
+        app.vocal_filter = VocalFilter::All;
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 3);
+        assert_eq!(app.album_tracks("Album A").len(), 2);
     }
 
     #[test]

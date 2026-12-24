@@ -654,6 +654,34 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 # Audio DSP assets
 
+## MusicNN: vocal/instrumental model
+
+`crates/v1vid-tool/assets/musicnn-mtt.safetensors` contains the MusicNN MTT
+weights distributed by <https://huggingface.co/oriyonay/musicnn-pytorch>
+(Apache-2.0 conversion of the original MusicNN checkpoint) and used by the
+embedded vocal/instrumental classifier. The original MusicNN license is:
+
+```text
+Copyright (c) Music Technology Group, Universitat Pompeu Fabra 2019.
+Code developed by Jordi Pons (www.jordipons.me).
+Source: https://github.com/jordipons/musicnn
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+The Hugging Face conversion repository is licensed under Apache-2.0; its
+copyright and license notice is retained in the upstream repository.
+
 ## HRTF assets: MIT KEMAR
 
 `assets/hrtf/mit_kemar_normal_pinna.sofa` and `assets/hrtf/mit_kemar_large_pinna.sofa`

@@ -32,6 +32,58 @@ writing and reloads the scene; the editor is colourised by a local GLSL lexer
 dependency was added. `stage` is a leaf below `App`, shared with the
 `lyrics` process; `ui.json.last_cover` backs a `cover` channel with no track.
 
+## UI — tools and vocal classification
+
+`View::Tools` is a form page (`app/view/tools.rs`, cached via `form_cache`) with two sub-tabs:
+`分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`) and `人工分类`. The overview
+hides the verbose skip list and long explanatory paragraphs. `app/services/vocal.rs` fetches
+`library.vocal.snapshot` on the background pool, derives the per-path lookup, pending-song count
+and counters there (`VocalDerived`), and stores the snapshot as `Arc<VocalSnapshot>`. The vocal
+card shows classified/total, vocal/instrumental/unknown/unclassified/stale/manual counts, one start
+(`library.vocal.analyze`) or re-analysis (`force`) button, cancel while running, a progress
+bar/current track/error line and one short local-offline note; it never starts a job on entry.
+`library.vocal.status` is polled only while `vocal_running`, through the background pool;
+entering the tools page does one status read and one snapshot refresh. An old daemon answering
+`unknown method` shows `当前 daemon 不支持工具（请更新或重启 daemon）` on the tools page only,
+without a global error.
+
+The tools page has a second card, `按分类整理文件` (`app/services/organize.rs`). It requests a
+read-only `library.organize.plan` with `mode: album` on click and renders movable album count /
+file count / skipped / conflict / space summary plus up to 12 preview rows (album entries show
+`移动整张专辑`; skip reasons include CUE/manual review); `确认移动` sends the previewed plan token
+with `confirm=true`, requires stopped playback, and polls `library.organize.status` only while
+running. Progress shows current path, done/total, moved/error counts; `回滚上次移动` is two-click
+armed and confirms against the latest journal; `刷新状态` re-reads journals/status. Old daemons
+without `library.organize.*` show a separate unsupported note in that card; old daemons returning
+a legacy file-mode plan deserialize with `mode: file` and remain usable. No organize action runs
+on page entry.
+
+The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row,
+model `unknown`, or stale model row; manual verdicts including manual `未判定` leave the list).
+Each row shows title/artist/album and pending reason, with inline buttons: `试听` (plays the
+pending-song queue from this row; same row toggles pause/resume), `下一首`, `人声`, `纯音乐`, and
+`未判定`. Every verdict calls `library.vocal.set` for that one song path only and removes the row
+from the pending list. There is no album-level verdict or album classification anywhere in the UI.
+
+The library header adds a session-only `筛选: 全部 / 人声 / 纯音乐 / 未判定` cycle chip next to
+`分组` (not written to `ui.json`). The filter applies to the cover wall (albums without a
+matching track are hidden) and the album detail page (rows are filtered and the heading shows
+`筛选中：<filter>（N 首）`; playback queues only visible rows). Each album row has a classification
+badge (`人声` / `纯音乐` / `未定` / `未分类`); clicking it cycles the manual override
+`unknown → vocal → instrumental → unknown` and writes `library.vocal.set` in the background.
+Manual badges use the accent-selected glass while model badges stay neutral. CUE tracks are
+keyed by their virtual `#cueN` path so each span is marked separately. The album detail page keeps its cover/track layout and shows no album classification badge.
+
+### Playback correction loop
+
+The now-playing header shows only a restrained one-line current-song classification (`人声/纯音乐/
+未判定/未分类`, with `已过期` when stale) and a small `纠错` action; it is not a cycle badge.
+Clicking opens the `view/correction.rs` overlay, which shows the current track's title/artist/
+album/meta/path and track class/score, with explicit per-song `人声 / 纯音乐 / 未判定` buttons
+(`library.vocal.set`). There are no album verdict controls. Corrections update only that song's
+classification, never move files, and the tools organize plan remains the move step. The overlay
+closes with `关闭` or `CloseCorrection` and updates live after a write.
+
 ## UI — spatial page
 
 `View::Eq` has an in-page secondary nav
@@ -115,14 +167,18 @@ it. That scroll waits one 30 ms one-shot subscription (`Message::AlbumScroll`), 
 an iced widget operation runs against the tree the *previous* view built. The floating
 top bar is a wordmark plus text tabs; the current page is marked by accent text and a
 2px underline inside the tab, not a glass chip, and the wordmark and the `曲库` tab both
-clear an open album. `分组`/`刷新曲库`/`搜索` sit in a right-aligned action cluster, and the
-tail holds the track/album counts unless `App::status_level` is `Warn`/`Error` or
+clear an open album. Tabs are ordered `播放 / 曲库 / 演出 / 均衡 / 设备 / 工具 / 设置 / 关于`
+(with `壁纸` in wallpaper mode); when the window is narrow or text scale is large, `均衡` and
+`关于` drop first while `工具` stays visible, and the settings page always ends with an
+`打开关于页` button so About is never stranded. `分组`/`筛选`/`刷新曲库`/`搜索` sit in a
+right-aligned action cluster, and the tail holds the track/album counts unless
+`App::status_level` is `Warn`/`Error` or
 `PlayerState.output_notice` exists; `App::set_status` records routine confirmations,
 which the bar deliberately does not repeat. Every floating page builds the bar through
 `top_bar`, so the wordmark and the counts keep the same inset when the page changes;
 the album detail page is the exception, because it keeps the header in flow as ordinary
 content. Pages live in
-`app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/
+`app/view/*` with actions in `app/services/*`; `View` covers player/library/stage/eq/device/tools/
 settings/about and the settings page (cold-start page `ui.json.default_view`, wheel gesture
 `ui.json.natural_scroll`, font `ui.json.font_family`, text scale
 `ui.json.text_scale`, main-window mode `ui.json.window_mode`, top-bar blur

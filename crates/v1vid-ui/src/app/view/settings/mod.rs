@@ -13,10 +13,10 @@ mod lyrics;
 mod themes;
 mod window;
 
-use iced::widget::{column, row, scrollable, text};
+use iced::widget::{button, column, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, View};
 use crate::typography;
 
 impl App {
@@ -46,6 +46,36 @@ impl App {
         audio::push(self, accent, muted, &mut rows);
         themes::push(self, accent, muted, warning, &mut rows);
         lyrics::push(self, accent, muted, &mut rows);
+
+        // About is also reachable from the top bar when it fits; keeping this
+        // entry means narrow windows and large text never strand the page.
+        rows.push(
+            text("关于")
+                .font(typography::ui_font())
+                .size(self.px(typography::TITLE))
+                .color(accent)
+                .into(),
+        );
+        rows.push(
+            row![
+                text("版本、许可证与第三方依赖")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fill),
+                button(
+                    text("打开关于页")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::TITLE)),
+                )
+                .on_press(Message::SelectView(View::About))
+                .padding(8)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
 
         scrollable(column(rows).spacing(10))
             .height(Length::Fill)

@@ -1,0 +1,920 @@
+//! 「工具」 page: user-initiated local tasks.
+//!
+//! Cards are built as plain form rows inside the shared scrollable. Only
+//! implemented tools appear; anything that starts work is a button here and
+//! never runs on entry.
+
+use iced::widget::{button, column, container, progress_bar, row, scrollable, text};
+use iced::{Alignment, Color, Element, Length};
+
+use v1vid_core::api::{OrganizeAction, OrganizeJournalSummary, VocalClass};
+use v1vid_core::model::PlaybackStatus;
+
+use crate::app::{App, Message, ToolsTab};
+use crate::typography;
+
+const WARNING: Color = Color::from_rgb(0.95, 0.55, 0.45);
+const ERROR_TEXT: Color = Color::from_rgb(1.0, 0.62, 0.35);
+
+impl App {
+    pub(crate) fn tools_page_owned(&self) -> Element<'static, Message> {
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+
+        let mut rows: Vec<Element<'static, Message>> = vec![
+            row![
+                text("工具")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::HEADING))
+                    .color(accent),
+                text("用户发起")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+            row![self.tools_tab_button(ToolsTab::Overview, accent, muted, text_color)]
+                .push(self.tools_tab_button(ToolsTab::Manual, accent, muted, text_color))
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+        ];
+
+        if self.tools_tab == ToolsTab::Manual {
+            rows.extend(self.tools_manual_rows(accent, muted));
+            return scrollable(column(rows).spacing(10))
+                .height(Length::Fill)
+                .into();
+        }
+
+        let vocal_unavailable = self.vocal_supported == Some(false);
+        let organize_unavailable = self.organize_supported == Some(false);
+        if vocal_unavailable && organize_unavailable {
+            rows.push(
+                container(
+                    text("当前 daemon 不支持工具（请更新或重启 daemon）")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::SUBTITLE))
+                        .color(ERROR_TEXT),
+                )
+                .padding(16)
+                .style(crate::glass::glass_panel(
+                    self.background(),
+                    accent,
+                    12.0,
+                    0.72,
+                ))
+                .into(),
+            );
+        } else {
+            if !vocal_unavailable {
+                rows.push(self.vocal_tool_card(accent, muted));
+            }
+            if organize_unavailable {
+                rows.push(
+                    container(
+                        text("当前 daemon 不支持按分类整理文件（请更新或重启 daemon）")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::SUBTITLE))
+                            .color(ERROR_TEXT),
+                    )
+                    .padding(16)
+                    .style(crate::glass::glass_panel(
+                        self.background(),
+                        accent,
+                        12.0,
+                        0.72,
+                    ))
+                    .into(),
+                );
+            } else {
+                rows.push(self.organize_tool_card(accent, muted));
+            }
+        }
+
+        scrollable(column(rows).spacing(10))
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn tools_tab_button(
+        &self,
+        tab: ToolsTab,
+        accent: Color,
+        muted: Color,
+        text_color: Color,
+    ) -> Element<'static, Message> {
+        let selected = self.tools_tab == tab;
+        let label = if tab == ToolsTab::Manual {
+            format!("{} ({})", tab.label(), self.vocal_derived.pending)
+        } else {
+            tab.label().to_string()
+        };
+        let button = button(
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE))
+                .color(if selected { text_color } else { muted }),
+        )
+        .on_press(Message::ToolsTabSelected(tab))
+        .padding([5, 12])
+        .style(crate::glass::glass_selected(
+            accent, text_color, 6.0, selected,
+        ));
+        button.into()
+    }
+
+    fn tools_manual_rows(&self, accent: Color, muted: Color) -> Vec<Element<'static, Message>> {
+        let text_color = self.text_color();
+        let mut rows: Vec<Element<'static, Message>> = Vec::new();
+
+        if let Some(error) = &self.vocal_error {
+            rows.push(
+                text(format!("分类状态读取失败：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        if self.vocal_supported == Some(false) {
+            rows.push(
+                text("当前 daemon 不支持分类（请更新或重启 daemon）")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(WARNING)
+                    .into(),
+            );
+            return rows;
+        }
+        if self.vocal_supported.is_none() && self.vocal_error.is_none() {
+            rows.push(
+                text("正在读取待人工分类的歌曲…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+            return rows;
+        }
+
+        let derived = &self.vocal_derived;
+        rows.push(
+            text(format!(
+                "待人工分类歌曲 {} 首 · 过期 {} · 判决后从列表移除；试听按列表顺序播放，移动在「分类与整理」预览确认。",
+                derived.pending, derived.stale
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::BODY))
+            .color(muted)
+            .into(),
+        );
+
+        if derived.pending == 0 {
+            rows.push(
+                text("待人工分类的歌曲已清空")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(text_color)
+                    .into(),
+            );
+            return rows;
+        }
+
+        for track in self.tracks.rows() {
+            if !derived.is_pending(track.path()) {
+                continue;
+            }
+            let reason = match derived.entry(track.path()) {
+                None => "未分类".to_string(),
+                Some(entry) if entry.stale => "分类过期".to_string(),
+                Some(entry) => match entry.score {
+                    Some(score) => format!("未判定 · 分数 {score:.2}"),
+                    None => "未判定".to_string(),
+                },
+            };
+            let artist = if track.artist().trim().is_empty() {
+                "未知艺术家"
+            } else {
+                track.artist()
+            };
+            let album = if track.album().trim().is_empty() {
+                "未知专辑"
+            } else {
+                track.album()
+            };
+            let info = column![
+                text(format!("{} — {}", track.title(), artist))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CALLOUT))
+                    .color(text_color),
+                text(format!("{album} · {reason}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill);
+
+            let audition_label = self.track_audition_label(track.path());
+            let path = track.path().to_owned();
+            let actions = row![
+                self.manual_action_button(
+                    audition_label,
+                    Message::AuditionTrack(path.clone()),
+                    accent,
+                    text_color,
+                ),
+                self.manual_action_button("下一首", Message::Next, accent, text_color),
+                self.manual_action_button(
+                    "人声",
+                    Message::TrackVocalJudge {
+                        path: path.clone(),
+                        class: VocalClass::Vocal,
+                    },
+                    accent,
+                    text_color,
+                ),
+                self.manual_action_button(
+                    "纯音乐",
+                    Message::TrackVocalJudge {
+                        path: path.clone(),
+                        class: VocalClass::Instrumental,
+                    },
+                    accent,
+                    text_color,
+                ),
+                self.manual_action_button(
+                    "未判定",
+                    Message::TrackVocalJudge {
+                        path,
+                        class: VocalClass::Unknown,
+                    },
+                    accent,
+                    muted,
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            rows.push(
+                container(row![info, actions].spacing(12).align_y(Alignment::Center))
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(crate::glass::glass_panel(
+                        self.background(),
+                        accent,
+                        8.0,
+                        0.48,
+                    ))
+                    .into(),
+            );
+        }
+        rows
+    }
+
+    fn manual_action_button(
+        &self,
+        label: &'static str,
+        message: Message,
+        accent: Color,
+        text_color: Color,
+    ) -> Element<'static, Message> {
+        button(
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(text_color),
+        )
+        .on_press(message)
+        .padding([3, 8])
+        .style(crate::glass::glass(accent, text_color, 5.0))
+        .into()
+    }
+
+    fn vocal_tool_card(&self, accent: Color, muted: Color) -> Element<'static, Message> {
+        let text_color = self.text_color();
+        let derived = &self.vocal_derived;
+        let status = &self.vocal_status;
+
+        let mut card: Vec<Element<'static, Message>> = vec![
+            row![
+                text("人声 / 纯音乐分类")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text("MusicNN MTT · 本地离线")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+            text(format!(
+                "已分类 {} / {} · 人声 {} · 纯音乐 {} · 未判定 {} · 未分类 {} · 过期 {} · 手动 {}",
+                derived.classified(),
+                derived.total,
+                derived.vocal,
+                derived.instrumental,
+                derived.unknown,
+                derived.unclassified,
+                derived.stale,
+                derived.manual,
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::BODY))
+            .color(text_color)
+            .into(),
+        ];
+
+        if let Some(error) = &self.vocal_error {
+            card.push(
+                text(format!("状态读取失败：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        if self.vocal_supported.is_none() && self.vocal_error.is_none() {
+            card.push(
+                text("正在读取分类状态…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        // Buttons: running shows cancel while the start button stays disabled.
+        let has_data = derived.has_any_data();
+        let idle = !self.vocal_running && !self.vocal_starting;
+        let start_label = if self.vocal_starting {
+            "启动中…"
+        } else if has_data {
+            "重新分析"
+        } else {
+            "开始分类"
+        };
+        let start_button = button(
+            text(start_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, text_color, 6.0));
+        let start_button = if idle {
+            start_button.on_press(Message::VocalAnalyze(has_data))
+        } else {
+            start_button
+        };
+
+        let mut actions = row![start_button].spacing(8).align_y(Alignment::Center);
+
+        if self.vocal_running {
+            let cancel_label = if self.vocal_cancelling {
+                "取消中…"
+            } else {
+                "取消"
+            };
+            let cancel_button = button(
+                text(cancel_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .padding([6, 14])
+            .style(crate::glass::glass(accent, text_color, 6.0));
+            actions = actions.push(if self.vocal_cancelling {
+                cancel_button
+            } else {
+                cancel_button.on_press(Message::VocalCancel)
+            });
+        }
+
+        actions = actions.push(
+            button(
+                text("去曲库筛选")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .on_press(Message::OpenLibraryVocalFilter)
+            .padding([6, 14])
+            .style(crate::glass::glass(accent, muted, 6.0)),
+        );
+        card.push(actions.into());
+
+        // Progress stays visible after a run so counters/error are readable.
+        let show_progress = self.vocal_running
+            || self.vocal_starting
+            || status.total > 0
+            || status.running
+            || status.cancelled
+            || status.last_error.is_some();
+        if show_progress {
+            let ratio = if status.total > 0 {
+                (status.done as f32 / status.total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            card.push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(Length::Fixed(8.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+
+            let state_label = if self.vocal_running {
+                if status.cancelled || self.vocal_cancelling {
+                    "正在取消…"
+                } else {
+                    "分类中…"
+                }
+            } else if status.cancelled {
+                "上次已取消"
+            } else if status.total > 0 {
+                "上次运行"
+            } else {
+                "准备中…"
+            };
+            let current = status
+                .current
+                .as_deref()
+                .map_or_else(|| "—".to_string(), str::to_string);
+            card.push(
+                text(format!("{state_label} · 当前：{current}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(text_color)
+                    .into(),
+            );
+            card.push(
+                text(format!(
+                    "已处理 {}/{} · 新分析 {} · 跳过 {} · 错误 {}",
+                    status.done, status.total, status.analyzed, status.skipped, status.errors
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .into(),
+            );
+            if let Some(error) = &status.last_error {
+                card.push(
+                    text(format!("最近错误：{error}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
+        }
+
+        card.push(
+            text("只判断是否有人声，不判断歌词语义；点击才运行，本地离线。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        );
+
+        let (base, alpha) = self.panel_fill();
+        container(column(card).spacing(10))
+            .width(Length::Fill)
+            .padding(16)
+            .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+            .into()
+    }
+    fn organize_tool_card(&self, accent: Color, muted: Color) -> Element<'static, Message> {
+        let text_color = self.text_color();
+        let status = &self.organize_status;
+        let plan = self.organize_plan.as_ref();
+        let stopped = self.player.status == PlaybackStatus::Stopped;
+
+        let mut card: Vec<Element<'static, Message>> = vec![
+            row![
+                text("按分类整理文件")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text("整张专辑 · 先预览再确认 · 可回滚")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        if let Some(error) = &self.organize_error {
+            card.push(
+                text(format!("整理状态错误：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        if self.organize_supported.is_none() && self.organize_error.is_none() {
+            card.push(
+                text("正在读取整理状态…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+        if !stopped {
+            card.push(
+                text("播放中：停止播放后才能确认移动或回滚。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
+                    .into(),
+            );
+        }
+
+        let busy =
+            self.organize_running || self.organize_planning || self.organize_action_in_flight;
+        let preview_label = if self.organize_planning {
+            "生成计划中…"
+        } else if plan.is_some() {
+            "重新预览"
+        } else {
+            "预览移动计划"
+        };
+        let preview_button = button(
+            text(preview_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, text_color, 6.0));
+        let preview_button = if busy {
+            preview_button
+        } else {
+            preview_button.on_press(Message::OrganizePreview)
+        };
+
+        let can_apply = plan.is_some_and(|plan| {
+            plan.summary.movable > 0 && plan.summary.conflicts == 0 && plan.space_ok
+        }) && !busy
+            && stopped;
+        let apply_label = if self.organize_action_in_flight && !self.organize_running {
+            "处理中…"
+        } else {
+            "确认移动"
+        };
+        let apply_button = button(
+            text(apply_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, text_color, 6.0));
+        let apply_button = if can_apply {
+            apply_button.on_press(Message::OrganizeApply)
+        } else {
+            apply_button
+        };
+
+        let mut actions = row![preview_button, apply_button]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+        if status.rollback_journal.is_some() || self.organize_rollback_armed {
+            let rollback_label = if self.organize_rollback_armed {
+                "再次点击确认回滚"
+            } else {
+                "回滚上次移动"
+            };
+            let can_rollback = status.rollback_journal.is_some() && !busy && stopped;
+            let rollback_button = button(
+                text(rollback_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .padding([6, 14])
+            .style(crate::glass::glass_selected(
+                accent,
+                text_color,
+                6.0,
+                self.organize_rollback_armed,
+            ));
+            actions = actions.push(if can_rollback {
+                rollback_button.on_press(Message::OrganizeRollback)
+            } else {
+                rollback_button
+            });
+        }
+
+        let refresh_button = button(
+            text("刷新状态")
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, muted, 6.0));
+        let refresh_button = if self.organize_status_in_flight || self.organize_running {
+            refresh_button
+        } else {
+            refresh_button.on_press(Message::OrganizeRefresh)
+        };
+        actions = actions.push(refresh_button);
+        card.push(actions.into());
+
+        if let Some(plan) = plan {
+            let summary_color = if plan.summary.conflicts > 0 {
+                ERROR_TEXT
+            } else {
+                text_color
+            };
+            let summary_line = if plan.mode == v1vid_core::api::OrganizeMode::Album {
+                format!(
+                    "专辑计划：可移动 {} 个专辑（{} 个文件，{}）· 跳过 {} · 冲突 {} · 计划令牌 {}",
+                    plan.summary.movable,
+                    plan.summary.files,
+                    format_bytes(plan.summary.bytes),
+                    plan.summary.skipped,
+                    plan.summary.conflicts,
+                    plan.token,
+                )
+            } else {
+                format!(
+                    "计划：可移动 {} 首（{} 个文件，{}）· 跳过 {} · 冲突 {} · 计划令牌 {}",
+                    plan.summary.movable,
+                    plan.summary.files,
+                    format_bytes(plan.summary.bytes),
+                    plan.summary.skipped,
+                    plan.summary.conflicts,
+                    plan.token,
+                )
+            };
+            card.push(
+                text(summary_line)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(summary_color)
+                    .into(),
+            );
+            if !plan.space_ok
+                && let Some(error) = &plan.space_error
+            {
+                card.push(
+                    text(error.clone())
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
+
+            let conflicts: Vec<&v1vid_core::api::OrganizePlanEntry> = plan
+                .entries
+                .iter()
+                .filter(|entry| entry.action == OrganizeAction::Conflict)
+                .take(5)
+                .collect();
+            for entry in conflicts {
+                card.push(
+                    text(format!(
+                        "冲突 {}：{}",
+                        entry.source,
+                        entry.reason.as_deref().unwrap_or("冲突")
+                    ))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+                );
+            }
+            if plan.summary.movable == 0 && plan.summary.conflicts == 0 {
+                card.push(
+                    text("没有可移动的专辑；待人工确认的专辑在「人工分类」页签处理。")
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .into(),
+                );
+            }
+        } else {
+            card.push(
+                text("点击「预览移动计划」检查可移动专辑与冲突，不会改动文件。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        let show_progress = self.organize_running
+            || self.organize_action_in_flight
+            || status.done > 0
+            || status.last_error.is_some();
+        if show_progress {
+            let ratio = if status.total > 0 {
+                (status.done as f32 / status.total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            card.push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(Length::Fixed(8.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+            let state_label = if self.organize_running {
+                match status.operation.as_deref() {
+                    Some("rollback") => "正在回滚…",
+                    _ => "正在移动…",
+                }
+            } else if self.organize_action_in_flight {
+                "启动中…"
+            } else if status.last_error.is_some() {
+                "上次任务失败"
+            } else {
+                "上次任务"
+            };
+            let current = status
+                .current
+                .as_deref()
+                .map_or_else(|| "—".to_string(), str::to_string);
+            card.push(
+                text(format!("{state_label} · 当前：{current}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(text_color)
+                    .into(),
+            );
+            let verb = if status.operation.as_deref() == Some("rollback") {
+                "恢复"
+            } else {
+                "移动"
+            };
+            card.push(
+                text(format!(
+                    "已处理 {}/{} · 已{verb} {} 项 · 错误 {}",
+                    status.done, status.total, status.moved, status.errors
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .into(),
+            );
+            if let Some(error) = &status.last_error {
+                card.push(
+                    text(format!("最近错误：{error}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
+        }
+
+        if let Some(journal) = &status.last_journal {
+            card.push(
+                text(format!(
+                    "最近日志：{} · {} 项 · {} 个曲目 · {}",
+                    journal.id,
+                    journal.files,
+                    journal.tracks,
+                    journal_state_label(journal),
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+            );
+        }
+
+        card.push(
+            text(format!(
+                "整张专辑移动到 人声 / 纯音乐；停止播放后确认计划。日志：{}",
+                self.data_dir.join("organize").display()
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::CAPTION))
+            .color(muted)
+            .into(),
+        );
+
+        let (base, alpha) = self.panel_fill();
+        container(column(card).spacing(10))
+            .width(Length::Fill)
+            .padding(16)
+            .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+            .into()
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn journal_state_label(journal: &OrganizeJournalSummary) -> &'static str {
+    match journal.state.as_str() {
+        "applied" => "已移动",
+        "rolled_back" => "已回滚",
+        "applying" => "未完成",
+        "rolling_back" => "回滚中",
+        _ => "状态未知",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::View;
+    use v1vid_core::vocal::VocalStatus;
+
+    #[test]
+    fn tools_page_builds_in_loading_running_and_old_daemon_states() {
+        let mut app = App {
+            view: View::Tools,
+            ..App::default()
+        };
+        let _ = app.tools_page_owned();
+
+        app.vocal_supported = Some(true);
+        app.vocal_status = VocalStatus {
+            running: true,
+            total: 4,
+            done: 1,
+            analyzed: 1,
+            current: Some("Song".into()),
+            errors: 1,
+            last_error: Some("decode failed".into()),
+            ..VocalStatus::default()
+        };
+        app.vocal_running = true;
+        let _ = app.tools_page_owned();
+
+        app.vocal_supported = Some(false);
+        let _ = app.tools_page_owned();
+
+        app.vocal_supported = Some(true);
+        app.organize_supported = Some(true);
+        app.organize_status = v1vid_core::api::OrganizeStatus {
+            running: true,
+            operation: Some("apply".into()),
+            total: 2,
+            done: 1,
+            moved: 1,
+            current: Some("/music/a.flac".into()),
+            last_journal: Some(v1vid_core::api::OrganizeJournalSummary {
+                id: "j1".into(),
+                created_at: 1,
+                updated_at: 1,
+                state: "applying".into(),
+                files: 2,
+                tracks: 1,
+                bytes: 10,
+                error: None,
+            }),
+            ..Default::default()
+        };
+        app.organize_running = true;
+        let _ = app.tools_page_owned();
+
+        app.organize_running = false;
+        app.organize_supported = Some(false);
+        let _ = app.tools_page_owned();
+
+        // The manual classification tab is a compact song list and builds for
+        // pending songs and an empty queue without any extra side effect.
+        app.tools_tab = ToolsTab::Manual;
+        app.vocal_supported = Some(false);
+        let _ = app.tools_page_owned();
+        app.vocal_supported = Some(true);
+        app.tracks = std::sync::Arc::new(v1vid_core::api::LibrarySnapshot::from_tracks(vec![
+            v1vid_core::model::Track {
+                path: "/music/Album/01.flac".into(),
+                title: "Unknown Song".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                ..Default::default()
+            },
+        ]));
+        app.vocal_derived = crate::app::services::derive_vocal(
+            &v1vid_core::api::VocalSnapshot::default(),
+            &app.tracks,
+        );
+        let _ = app.tools_page_owned();
+    }
+}

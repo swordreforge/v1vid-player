@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use v1vid_core::api::{LibraryRow, LibrarySnapshot};
+use v1vid_core::api::{LibraryRow, LibrarySnapshot, VocalClass};
 use v1vid_core::variant::SongKey;
 
 /// Which field the wall groups and emphasises.
@@ -41,6 +41,49 @@ impl WallFacet {
         match self {
             WallFacet::Album => WallFacet::Artist,
             WallFacet::Artist => WallFacet::Album,
+        }
+    }
+}
+
+/// Session-only filter over the cover wall and album detail page.
+///
+/// `Unclassified` includes model `unknown` rows, manual `unknown` rows and
+/// tracks with no vocal row at all. Never persisted in `ui.json`: reopening
+/// the window should not silently hide part of the library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VocalFilter {
+    #[default]
+    All,
+    Vocal,
+    Instrumental,
+    Unclassified,
+}
+
+impl VocalFilter {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::All => Self::Vocal,
+            Self::Vocal => Self::Instrumental,
+            Self::Instrumental => Self::Unclassified,
+            Self::Unclassified => Self::All,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Vocal => "人声",
+            Self::Instrumental => "纯音乐",
+            Self::Unclassified => "未判定",
+        }
+    }
+
+    pub(crate) fn matches(self, class: Option<VocalClass>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Vocal => class == Some(VocalClass::Vocal),
+            Self::Instrumental => class == Some(VocalClass::Instrumental),
+            Self::Unclassified => matches!(class, None | Some(VocalClass::Unknown)),
         }
     }
 }
@@ -352,6 +395,22 @@ mod tests {
         let tracks = LibrarySnapshot::from_tracks(vec![track("Album", "", "Song")]);
         let groups = wall_groups(&tracks, WallFacet::Artist);
         assert_eq!(groups[0].title(WallFacet::Artist), "未知艺术家");
+    }
+
+    #[test]
+    fn vocal_filter_cycles_and_buckets_unknown_and_missing_together() {
+        assert_eq!(VocalFilter::All.next(), VocalFilter::Vocal);
+        assert_eq!(VocalFilter::Vocal.next(), VocalFilter::Instrumental);
+        assert_eq!(VocalFilter::Instrumental.next(), VocalFilter::Unclassified);
+        assert_eq!(VocalFilter::Unclassified.next(), VocalFilter::All);
+
+        assert!(VocalFilter::All.matches(None));
+        assert!(VocalFilter::Vocal.matches(Some(VocalClass::Vocal)));
+        assert!(!VocalFilter::Vocal.matches(Some(VocalClass::Unknown)));
+        assert!(VocalFilter::Instrumental.matches(Some(VocalClass::Instrumental)));
+        assert!(VocalFilter::Unclassified.matches(None));
+        assert!(VocalFilter::Unclassified.matches(Some(VocalClass::Unknown)));
+        assert!(!VocalFilter::Unclassified.matches(Some(VocalClass::Vocal)));
     }
 
     #[test]

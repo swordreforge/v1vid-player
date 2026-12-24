@@ -7,14 +7,17 @@ use iced::widget::canvas;
 use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
-use v1vid_core::api::{LibrarySnapshot, PlaylistSnapshot, SinkInfo};
+use v1vid_core::api::{
+    LibrarySnapshot, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo, VocalSnapshot,
+};
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{NoticeLevel, PlayerState};
 use v1vid_core::variant::{QualityPreference, SongKey};
+use v1vid_core::vocal::VocalStatus;
 
 use crate::app::ipc_queue::{ControlCommand, EqCommand, PendingQueue, SpatialCommand};
-use crate::library::{AlbumGroup, WallEffect, WallFacet};
+use crate::library::{AlbumGroup, VocalFilter, WallEffect, WallFacet};
 use crate::palette::CoverPalette;
 use crate::stage::StageState;
 use crate::typography;
@@ -53,14 +56,15 @@ pub(crate) use prefs::{
 };
 // The desktop lyrics overlay is Linux-only; these helpers are only used there
 // (the stamp is also exercised by unit tests on every target).
+use crate::app::services::VocalDerived;
 #[cfg(target_os = "linux")]
 pub(crate) use prefs::{PrefsStamp, load_text_scale, ui_stamp};
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub(crate) use spatial::SpatialEditor;
 pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use types::{
-    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, View, WallArt,
-    WindowMode,
+    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, ToolsTab, View,
+    WallArt, WindowMode,
 };
 pub(crate) use v1vid_core::api::PlaylistSummary;
 
@@ -483,6 +487,31 @@ impl Default for App {
             wall_facet: prefs.wall_facet(),
             wall_effect: prefs.wall_effect(),
             quality_pref: prefs.quality_preference(),
+            vocal_snapshot: Arc::new(VocalSnapshot::default()),
+            vocal_derived: VocalDerived::default(),
+            tools_tab: ToolsTab::Overview,
+            correction_open: false,
+            vocal_filter: VocalFilter::All,
+            vocal_supported: None,
+            vocal_error: None,
+            vocal_status: VocalStatus::default(),
+            vocal_running: false,
+            vocal_starting: false,
+            vocal_cancelling: false,
+            vocal_refresh_in_flight: false,
+            vocal_refresh_pending: false,
+            vocal_status_in_flight: false,
+            vocal_status_polled_at: None,
+            organize_plan: None,
+            organize_status: OrganizeStatus::default(),
+            organize_supported: None,
+            organize_error: None,
+            organize_planning: false,
+            organize_action_in_flight: false,
+            organize_status_in_flight: false,
+            organize_status_polled_at: None,
+            organize_running: false,
+            organize_rollback_armed: false,
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -807,6 +836,42 @@ pub struct App {
     wall_effect: WallEffect,
     /// Default quality preference for logical songs with several files.
     quality_pref: QualityPreference,
+    /// Last fetched vocal-classification snapshot, plus its derived lookup and
+    /// counters. `None` until the daemon answers; old daemons mark tools
+    /// unavailable instead of failing the library.
+    vocal_snapshot: Arc<VocalSnapshot>,
+    vocal_derived: VocalDerived,
+    /// Session-only sub-tab of the tools page.
+    tools_tab: ToolsTab,
+    /// Session-only overlay opened by the quiet 纠错 affordance on the player page.
+    correction_open: bool,
+    /// Session-only library filter over vocal class; never persisted.
+    vocal_filter: VocalFilter,
+    /// `None` while unsupported/loading is unknown, `Some(false)` for an old
+    /// daemon without `library.vocal.*`.
+    vocal_supported: Option<bool>,
+    vocal_error: Option<String>,
+    vocal_status: VocalStatus,
+    vocal_running: bool,
+    vocal_starting: bool,
+    vocal_cancelling: bool,
+    vocal_refresh_in_flight: bool,
+    vocal_refresh_pending: bool,
+    vocal_status_in_flight: bool,
+    vocal_status_polled_at: Option<Instant>,
+    /// Last previewed classification-based move plan; applying requires its
+    /// token and a fresh preview after any change.
+    organize_plan: Option<OrganizePlan>,
+    organize_status: OrganizeStatus,
+    organize_supported: Option<bool>,
+    organize_error: Option<String>,
+    organize_planning: bool,
+    organize_action_in_flight: bool,
+    organize_status_in_flight: bool,
+    organize_status_polled_at: Option<Instant>,
+    organize_running: bool,
+    /// First click arms rollback; the second click actually starts it.
+    organize_rollback_armed: bool,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

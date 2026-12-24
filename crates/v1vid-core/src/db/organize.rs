@@ -1,0 +1,308 @@
+//! Atomic path relocation across every table keyed by track or media path.
+
+use std::path::Path;
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use crate::db::Db;
+use crate::db::vocal::{
+    StoredAlbumVocal, allocate_album_revision, delete_album_row, read_album_row, write_album_row,
+};
+use crate::error::{Error, Result};
+
+/// One indexed track row whose identity path (and optional CUE media path)
+/// changes when its media file moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TrackPathMove {
+    pub old_path: String,
+    pub new_path: String,
+    #[serde(default)]
+    pub old_media: Option<String>,
+    #[serde(default)]
+    pub new_media: Option<String>,
+}
+
+/// Album row identity/state change recorded in the organize journal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AlbumKeyMove {
+    pub old_key: String,
+    pub new_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_row: Option<StoredAlbumVocal>,
+    pub applied_row: StoredAlbumVocal,
+}
+
+fn rewrite_playlist_dir(tx: &Connection, old_dir: &str, new_dir: &str) -> Result<()> {
+    if old_dir == new_dir {
+        return Ok(());
+    }
+    let old_path = Path::new(old_dir);
+    let new_path = Path::new(new_dir);
+    let paths: Vec<String> = {
+        let mut statement = tx.prepare("SELECT DISTINCT path FROM playlist_items")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut paths = Vec::new();
+        for row in rows {
+            paths.push(row?);
+        }
+        paths
+    };
+    for path in paths {
+        let Ok(relative) = Path::new(&path).strip_prefix(old_path) else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let rewritten = new_path.join(relative).to_string_lossy().into_owned();
+        if rewritten != path {
+            rename_playlist_path(tx, &path, &rewritten)?;
+        }
+    }
+    Ok(())
+}
+
+fn rename_playlist_path(tx: &Connection, old: &str, new: &str) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    // If a playlist already mentions the new path (for example a missing entry
+    // from before the move), drop the stale duplicate so the playlist keeps one
+    // slot per path.
+    tx.execute(
+        "DELETE FROM playlist_items
+         WHERE path = ?1
+           AND EXISTS (
+               SELECT 1 FROM playlist_items AS existing
+               WHERE existing.playlist_id = playlist_items.playlist_id
+                 AND existing.path = ?2
+           )",
+        params![old, new],
+    )?;
+    tx.execute(
+        "UPDATE playlist_items SET path = ?1 WHERE path = ?2",
+        params![new, old],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    /// Moves every path reference in one transaction: tracks, track_vocal,
+    /// playlist items, library tombstones and revisions. On any failure the
+    /// transaction rolls back and leaves the old paths untouched.
+    pub(crate) fn relocate_paths(
+        &self,
+        moves: &[TrackPathMove],
+        media_moves: &[(String, String)],
+    ) -> Result<u64> {
+        if moves.is_empty() && media_moves.is_empty() {
+            return Ok(self.library_revision());
+        }
+
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction()?;
+        // track_vocal references tracks(path); defer the FK check until both
+        // sides have been rewritten inside this transaction.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        let revision = super::tracks::allocate_revision_pub(&tx)?;
+
+        let mut vocal_changed = 0usize;
+        for path_move in moves {
+            let updated = tx.execute(
+                "UPDATE tracks
+                 SET path = ?1, media_path = ?2, library_rev = ?3
+                 WHERE path = ?4",
+                params![
+                    path_move.new_path,
+                    path_move.new_media,
+                    revision as i64,
+                    path_move.old_path,
+                ],
+            )?;
+            if updated != 1 {
+                return Err(Error::Other(format!(
+                    "track to relocate not found: {}",
+                    path_move.old_path
+                )));
+            }
+            vocal_changed += tx.execute(
+                "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
+                params![path_move.new_path, path_move.old_path],
+            )?;
+        }
+
+        if vocal_changed > 0 {
+            tx.execute(
+                "UPDATE vocal_state SET revision = revision + 1 WHERE id = 1",
+                [],
+            )?;
+        }
+        super::vocal::allocate_album_revision(&tx)?;
+
+        for path_move in moves {
+            rename_playlist_path(&tx, &path_move.old_path, &path_move.new_path)?;
+        }
+        for (old, new) in media_moves {
+            let already = moves
+                .iter()
+                .any(|path_move| path_move.old_path == *old && path_move.new_path == *new);
+            if !already {
+                rename_playlist_path(&tx, old, new)?;
+            }
+        }
+
+        for path_move in moves {
+            // Old identity paths become incremental-sync tombstones; a path
+            // that is alive again must not remain tombstoned.
+            tx.execute(
+                "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+                params![path_move.old_path, revision as i64],
+            )?;
+            tx.execute(
+                "DELETE FROM library_deletions WHERE path = ?1",
+                [path_move.new_path.as_str()],
+            )?;
+        }
+
+        tx.commit()?;
+        self.set_library_revision(revision);
+        Ok(revision)
+    }
+
+    /// Album-level relocation: rewrites every track/media/playlist path under
+    /// the moved album directories, updates `album_vocal` keys (restoring or
+    /// deleting rows on rollback with conflict warnings) and bumps revisions in
+    /// one transaction.
+    pub(crate) fn relocate_album_paths(
+        &self,
+        moves: &[TrackPathMove],
+        albums: &[AlbumKeyMove],
+        invert: bool,
+    ) -> Result<(u64, Vec<String>)> {
+        if moves.is_empty() && albums.is_empty() {
+            return Ok((self.library_revision(), Vec::new()));
+        }
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        let revision = super::tracks::allocate_revision_pub(&tx)?;
+
+        let mut vocal_changed = 0usize;
+        for path_move in moves {
+            let updated = tx.execute(
+                "UPDATE tracks
+                 SET path = ?1, media_path = ?2, library_rev = ?3
+                 WHERE path = ?4",
+                params![
+                    path_move.new_path,
+                    path_move.new_media,
+                    revision as i64,
+                    path_move.old_path,
+                ],
+            )?;
+            if updated != 1 {
+                return Err(Error::Other(format!(
+                    "track to relocate not found: {}",
+                    path_move.old_path
+                )));
+            }
+            vocal_changed += tx.execute(
+                "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
+                params![path_move.new_path, path_move.old_path],
+            )?;
+        }
+        if vocal_changed > 0 {
+            tx.execute(
+                "UPDATE vocal_state SET revision = revision + 1 WHERE id = 1",
+                [],
+            )?;
+        }
+
+        for album in albums {
+            let (old_dir, new_dir) = if invert {
+                (album.new_key.as_str(), album.old_key.as_str())
+            } else {
+                (album.old_key.as_str(), album.new_key.as_str())
+            };
+            rewrite_playlist_dir(&tx, old_dir, new_dir)?;
+        }
+        for path_move in moves {
+            rename_playlist_path(&tx, &path_move.old_path, &path_move.new_path)?;
+        }
+
+        let mut warnings = Vec::new();
+        if !albums.is_empty() {
+            let album_revision = allocate_album_revision(&tx)?;
+            for album in albums {
+                if album.old_key == album.new_key {
+                    continue;
+                }
+                if !invert {
+                    let mut applied = album.applied_row.clone();
+                    applied.album_key = album.new_key.clone();
+                    write_album_row(&tx, &applied, album_revision)?;
+                    delete_album_row(&tx, &album.old_key)?;
+                } else {
+                    let current = read_album_row(&tx, &album.new_key)?;
+                    match current {
+                        Some(row) if row == album.applied_row => {
+                            delete_album_row(&tx, &album.new_key)?;
+                            if let Some(old) = &album.old_row {
+                                let mut restored = old.clone();
+                                restored.album_key = album.old_key.clone();
+                                write_album_row(&tx, &restored, album_revision)?;
+                            }
+                        }
+                        Some(mut row) => {
+                            warnings.push(format!(
+                                "回滚时专辑分类已被修改，保留当前分类并移回 {}",
+                                album.old_key
+                            ));
+                            delete_album_row(&tx, &album.new_key)?;
+                            row.album_key = album.old_key.clone();
+                            write_album_row(&tx, &row, album_revision)?;
+                        }
+                        None => {
+                            if let Some(old) = &album.old_row {
+                                let mut restored = old.clone();
+                                restored.album_key = album.old_key.clone();
+                                write_album_row(&tx, &restored, album_revision)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for path_move in moves {
+            tx.execute(
+                "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+                params![path_move.old_path, revision as i64],
+            )?;
+            tx.execute(
+                "DELETE FROM library_deletions WHERE path = ?1",
+                [path_move.new_path.as_str()],
+            )?;
+        }
+
+        tx.commit()?;
+        self.set_library_revision(revision);
+        Ok((revision, warnings))
+    }
+
+    /// Whether a path currently has an indexed track row.
+    pub(crate) fn has_track_path(&self, path: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM tracks WHERE path = ?1 LIMIT 1",
+                [path],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(found.is_some())
+    }
+}

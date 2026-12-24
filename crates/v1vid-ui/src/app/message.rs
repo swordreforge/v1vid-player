@@ -6,7 +6,9 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
-use v1vid_core::api::{LibrarySnapshot, PlaylistSnapshot};
+use v1vid_core::api::{
+    LibrarySnapshot, OrganizePlan, OrganizeStatus, PlaylistSnapshot, VocalClass,
+};
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::PlayerState;
@@ -14,17 +16,18 @@ use v1vid_core::scan::ScanStatus;
 use v1vid_core::spatial::{
     ChannelMode, ConvolutionChannelMode, CrossfeedPreset, HrtfProfile, SpatialState,
 };
+use v1vid_core::vocal::VocalStatus;
 
 use crate::art::{ArtLayer, ArtResult, Key as ArtKey};
 use crate::library::WallEffect;
 use crate::watermark::WatermarkKind;
 
 use crate::app::ipc_queue::{ControlOutcome, EqOutcome, SpatialOutcome};
-use crate::app::services::LibraryPrepared;
+use crate::app::services::{LibraryPrepared, VocalPrepared};
 use crate::app::spatial::{MatrixPreset, SpatialChannel};
 use crate::app::{
     BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, FontEntry, PlaylistSummary,
-    SettingsSnapshot, TextScale, View,
+    SettingsSnapshot, TextScale, ToolsTab, View,
 };
 
 /// Everything the watermark form sends. Sliders edit a draft and commit on
@@ -410,6 +413,35 @@ pub enum Message {
     CloseAlbum,
     /// Switches the cover wall between album and artist emphasis.
     CycleWallFacet,
+    /// Cycle the session-only library vocal filter: all → vocal → instrumental → unclassified.
+    CycleVocalFilter,
+    /// Jump from the tools page to the library with the vocal filter applied.
+    OpenLibraryVocalFilter,
+    /// Switch the tools page between its overview cards and the manual review list.
+    ToolsTabSelected(ToolsTab),
+    /// Start/pause the pending-song audition queue at this track.
+    AuditionTrack(String),
+    /// Open the restrained current-track detail/correction overlay.
+    OpenCorrection,
+    /// Close the correction overlay.
+    CloseCorrection,
+    /// Correct one song's classification (the only verdict object).
+    TrackVocalJudge {
+        path: String,
+        class: VocalClass,
+    },
+    /// Start or re-run the user-initiated vocal classification job.
+    VocalAnalyze(bool),
+    /// Ask the running vocal job to stop before the next track.
+    VocalCancel,
+    /// Cycle one album row's manual class and write `library.vocal.set`.
+    CycleVocalMark(String),
+    /// Result of writing a manual override.
+    VocalSetDone {
+        path: String,
+        class: VocalClass,
+        result: Result<(), String>,
+    },
     /// One frame after an album opens: now the track list exists, so the
     /// deferred search jump can scroll it.
     AlbumScroll,
@@ -467,6 +499,29 @@ pub enum Message {
     },
     FontsReady(Vec<FontEntry>),
     LibraryLoaded(Result<LibraryPrepared, String>),
+    /// Background vocal snapshot + derived counts.
+    VocalLoaded(Result<VocalPrepared, String>),
+    /// One status read when entering tools or after starting.
+    VocalStatusLoaded(Result<VocalStatus, String>),
+    /// Status poll while a classification job is running.
+    VocalPolled(Result<VocalStatus, String>),
+    /// Result of starting a classification job plus its first status.
+    VocalStarted(Result<VocalStatus, String>),
+    /// Result of requesting cancellation.
+    VocalCancelled(Result<VocalStatus, String>),
+    /// Generate a read-only classification-based file move plan (dry run).
+    OrganizePreview,
+    /// Re-read the last move/rollback journal and status.
+    OrganizeRefresh,
+    /// Confirm and start moving files from the previewed plan token.
+    OrganizeApply,
+    /// Arm, then confirm, rollback of the latest applied move journal.
+    OrganizeRollback,
+    OrganizePlanned(Result<OrganizePlan, String>),
+    OrganizeStarted(Result<OrganizeStatus, String>),
+    OrganizeRollbackStarted(Result<OrganizeStatus, String>),
+    OrganizeStatusLoaded(Result<OrganizeStatus, String>),
+    OrganizePolled(Result<OrganizeStatus, String>),
     /// Background `player.state` snapshot.
     PlayerPolled(Result<PlayerState, String>),
     /// Background `lyrics.get` answer for the track path in flight.

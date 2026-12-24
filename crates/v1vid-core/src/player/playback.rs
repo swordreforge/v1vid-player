@@ -241,6 +241,13 @@ fn idle_command(command: PlayerCommand, queue: &mut QueueState, shared: &Shared)
                 .cloned()
                 .map_or(Step::Idle, |track| Step::track(pending(track)))
         }
+        PlayerCommand::ReplaceQueue { tracks, index } => {
+            queue.replace(tracks, index);
+            shared.mirror_queue(&queue.tracks);
+            let (len, index) = queue.info();
+            shared.set_queue_info(len, index, false);
+            Step::Idle
+        }
         PlayerCommand::Play => match queue.current().cloned() {
             Some(track) => Step::track(pending(track)),
             None => {
@@ -592,6 +599,8 @@ fn apply_command(
         PlayerCommand::Resume | PlayerCommand::Play => shared.resume(),
         PlayerCommand::SetLoop(mode) => shared.set_loop(mode),
         PlayerCommand::SetVolume(volume) => shared.set_volume(volume),
+        // Only sent to a stopped decoder; ignored if a race arrives mid-track.
+        PlayerCommand::ReplaceQueue { .. } => {}
     }
 
     Ok(None)
@@ -832,6 +841,7 @@ fn push_pcm(
             Ok(PlayerCommand::Pause) => shared.pause(),
             Ok(PlayerCommand::Resume) => shared.resume(),
             Ok(PlayerCommand::SetVolume(volume)) => shared.set_volume(volume),
+            Ok(PlayerCommand::ReplaceQueue { .. }) => {}
             Ok(PlayerCommand::Play) => {}
             Err(_) => {}
         }

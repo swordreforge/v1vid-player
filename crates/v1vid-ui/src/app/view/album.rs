@@ -5,8 +5,10 @@ use std::fmt::Write as _;
 use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
+use v1vid_core::api::{VocalClass, VocalEntry, VocalSource};
+
 use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms_into};
-use crate::library::track_artist;
+use crate::library::{VocalFilter, track_artist};
 use crate::typography;
 
 impl App {
@@ -28,6 +30,8 @@ impl App {
                 .color(muted)
                 .into();
         };
+        let filter_active = self.vocal_filter != VocalFilter::All;
+        let visible_songs = self.album_visible_song_positions(group);
 
         let cover = self
             .wall_thumbs
@@ -55,10 +59,9 @@ impl App {
         let playing_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let has_query = !self.query_lower.is_empty();
         let matched = if has_query {
-            group
-                .songs
+            visible_songs
                 .iter()
-                .filter(|song| self.song_matches_query(song))
+                .filter(|&&position| self.song_matches_query(&group.songs[position]))
                 .count()
         } else {
             0
@@ -80,6 +83,19 @@ impl App {
                 .color(muted),
         ]
         .spacing(10);
+
+        if filter_active {
+            head = head.push(
+                text(format!(
+                    "筛选中：{}（{} 首）",
+                    self.vocal_filter.label(),
+                    visible_songs.len()
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(accent),
+            );
+        }
 
         if matched > 0 {
             head = head.push(
@@ -105,8 +121,9 @@ impl App {
         }
 
         let row_height = self.px(ALBUM_ROW_HEIGHT);
-        let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(group.songs.len());
-        for (position, song) in group.songs.iter().enumerate() {
+        let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(visible_songs.len());
+        for (display_position, position) in visible_songs.into_iter().enumerate() {
+            let song = &group.songs[position];
             let Some(selected) = self.selected_song_row(song) else {
                 continue;
             };
@@ -137,6 +154,14 @@ impl App {
                         .color(color)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
+                    vocal_mark_button(
+                        self,
+                        self.vocal_entry(selected.path()),
+                        selected.path(),
+                        accent,
+                        muted,
+                        text_color,
+                    ),
                     text(self.quality_label(&selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
@@ -149,7 +174,7 @@ impl App {
                 .spacing(10)
                 .align_y(Alignment::Center),
             )
-            .on_press(Message::PlayAlbumAt(position))
+            .on_press(Message::PlayAlbumAt(display_position))
             .width(Length::Fill)
             .height(Length::Fixed(row_height))
             .clip(true);
@@ -214,4 +239,41 @@ impl App {
         .spacing(16)
         .into()
     }
+}
+
+fn vocal_mark_label(entry: Option<&VocalEntry>) -> &'static str {
+    match entry {
+        None => "未分类",
+        Some(entry) => match entry.class {
+            VocalClass::Vocal => "人声",
+            VocalClass::Instrumental => "纯音乐",
+            VocalClass::Unknown => "未定",
+        },
+    }
+}
+
+/// One album row's classification badge. Manual rows use the selected accent
+/// glass while model rows stay neutral; clicking cycles the manual override.
+fn vocal_mark_button<'a>(
+    state: &'a App,
+    entry: Option<&VocalEntry>,
+    path: &str,
+    accent: iced::Color,
+    muted: iced::Color,
+    text_color: iced::Color,
+) -> Element<'a, Message> {
+    let manual = entry.is_some_and(|entry| entry.source == VocalSource::Manual);
+    let color = if entry.is_some() { text_color } else { muted };
+    button(
+        text(vocal_mark_label(entry))
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL))
+            .color(color),
+    )
+    .on_press(Message::CycleVocalMark(path.to_owned()))
+    .padding([2, 6])
+    .style(crate::glass::glass_selected(
+        accent, text_color, 5.0, manual,
+    ))
+    .into()
 }

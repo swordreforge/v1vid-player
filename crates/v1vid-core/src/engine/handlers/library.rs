@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::api::dto::LibrarySync;
+use crate::api::dto::{LibrarySync, VocalClass};
 use crate::db::LibrarySyncData;
-use crate::engine::handlers::bool_param;
+use crate::engine::handlers::{bool_param, str_param};
 use crate::engine::{Engine, LibrarySnapshotCache, wants_rkyv};
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
@@ -23,6 +23,18 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
     ("library.scan.status", Engine::library_scan_status),
     ("library.analyze", Engine::library_analyze),
     ("library.analyze.status", Engine::library_analyze_status),
+    ("library.vocal.snapshot", Engine::library_vocal_snapshot),
+    ("library.vocal.analyze", Engine::library_vocal_analyze),
+    ("library.vocal.status", Engine::library_vocal_status),
+    ("library.vocal.cancel", Engine::library_vocal_cancel),
+    ("library.vocal.set", Engine::library_vocal_set),
+    ("library.organize.plan", Engine::library_organize_plan),
+    ("library.organize.apply", Engine::library_organize_apply),
+    ("library.organize.status", Engine::library_organize_status),
+    (
+        "library.organize.rollback",
+        Engine::library_organize_rollback,
+    ),
     ("library.roots", Engine::library_roots),
     ("library.roots.add", Engine::library_roots_add),
     ("library.roots.remove", Engine::library_roots_remove),
@@ -114,6 +126,46 @@ impl Engine {
 
     fn library_analyze_status(&self, _params: Value) -> Result<Reply> {
         Ok(Reply::from(json!(self.analysis.status())))
+    }
+
+    fn library_vocal_snapshot(&self, _params: Value) -> Result<Reply> {
+        Reply::typed(&self.db.vocal_snapshot()?)
+    }
+
+    fn library_vocal_analyze(&self, params: Value) -> Result<Reply> {
+        let force = bool_param(&params, "force").unwrap_or(false);
+        let started = self.vocal.start(self.db.clone(), force);
+        Ok(Reply::from(json!({
+            "started": started,
+            "status": self.vocal.status(),
+        })))
+    }
+
+    fn library_vocal_status(&self, _params: Value) -> Result<Reply> {
+        Reply::typed(&self.vocal.status())
+    }
+
+    fn library_vocal_cancel(&self, _params: Value) -> Result<Reply> {
+        Reply::typed(&self.vocal.request_cancel())
+    }
+
+    fn library_vocal_set(&self, params: Value) -> Result<Reply> {
+        let path = str_param(&params, "path")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| Error::Ipc("library.vocal.set: missing path".into()))?;
+        let class_value = str_param(&params, "class")
+            .ok_or_else(|| Error::Ipc("library.vocal.set: missing class".into()))?;
+        let class = VocalClass::parse(class_value).ok_or_else(|| {
+            Error::Ipc(format!(
+                "library.vocal.set: unknown class {class_value:?} (expected vocal, instrumental or unknown)"
+            ))
+        })?;
+        self.db.set_vocal_manual(path, class)?;
+        Ok(Reply::from(json!({
+            "ok": true,
+            "path": path,
+            "class": class.as_str(),
+        })))
     }
 
     fn library_roots(&self, _params: Value) -> Result<Reply> {

@@ -7,12 +7,16 @@ use rusqlite::{Connection, Row};
 use crate::error::{Error, Result};
 use crate::model::Track;
 
+mod organize;
 mod playlists;
 mod schema;
 mod settings;
 mod tracks;
+mod vocal;
 
+pub(crate) use organize::{AlbumKeyMove, TrackPathMove};
 pub(crate) use tracks::LibrarySyncData;
+pub(crate) use vocal::StoredAlbumVocal;
 
 pub struct Db {
     conn: Mutex<Connection>,

@@ -3,6 +3,7 @@
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 
+use crate::app::view::correction;
 use crate::app::{App, Message};
 use crate::typography;
 
@@ -87,7 +88,8 @@ impl App {
         )
         .on_press(Message::OpenAddPicker)
         .padding(6);
-        header = column![header, add_button]
+        let classification = correction::player_indicator(self, accent, muted);
+        header = column![header, classification, add_button]
             .spacing(8)
             .width(Length::Fill)
             .align_x(Alignment::Center);

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +54,12 @@ pub enum PlayerCommand {
     },
     PlayQueue {
         tracks: Vec<Arc<Track>>,
+        index: usize,
+    },
+    /// Updates an idle (stopped) queue's paths after files moved, without
+    /// starting playback.
+    ReplaceQueue {
+        tracks: Arc<[Arc<Track>]>,
         index: usize,
     },
     JumpTo(usize),
@@ -728,6 +735,68 @@ impl Player {
             .lock()
             .map(|tracks| tracks.iter().map(|track| track.path.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Rewrites queued and current track paths after a file relocation.
+    /// Only allowed while playback is stopped: the decoder updates its idle
+    /// queue through a `ReplaceQueue` command without starting it.
+    pub fn relocate_paths(
+        &self,
+        path_map: &HashMap<String, String>,
+        media_map: &HashMap<String, String>,
+    ) -> Result<usize> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Other("player state lock poisoned".into()))?;
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再移动当前队列中的文件".into()));
+        }
+
+        let rewrite = |track: &Arc<Track>| -> Option<Arc<Track>> {
+            let new_path = path_map.get(&track.path)?;
+            let mut changed = (**track).clone();
+            changed.path = new_path.clone();
+            if let Some(media) = &track.media_path
+                && let Some(new_media) = media_map.get(media)
+            {
+                changed.media_path = Some(new_media.clone());
+            }
+            Some(Arc::new(changed))
+        };
+
+        let mut queue = self
+            .queue_tracks
+            .lock()
+            .map_err(|_| Error::Other("player queue lock poisoned".into()))?;
+        let old_queue = queue.clone();
+        let mut changed = 0usize;
+        let mut rewritten = Vec::with_capacity(old_queue.len());
+        for track in old_queue.iter() {
+            match rewrite(track) {
+                Some(updated) => {
+                    changed += 1;
+                    rewritten.push(updated);
+                }
+                None => rewritten.push(track.clone()),
+            }
+        }
+
+        if let Some(track) = state.track.as_ref()
+            && let Some(updated) = rewrite(track)
+        {
+            state.track = Some(updated);
+        }
+        if changed > 0 {
+            let rewritten: Arc<[Arc<Track>]> = rewritten.into();
+            *queue = rewritten.clone();
+            let index = state.queue_index.min(rewritten.len().saturating_sub(1));
+            let _ = self.tx.send(PlayerCommand::ReplaceQueue {
+                tracks: rewritten,
+                index,
+            });
+        }
+        Ok(changed)
     }
 
     pub fn jump_to(&self, index: usize) -> Result<()> {

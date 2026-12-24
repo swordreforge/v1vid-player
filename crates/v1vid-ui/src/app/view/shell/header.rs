@@ -90,10 +90,11 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Seven tabs plus the actions fit the 1100 px default. A fifth page tab
-    // would push the counts out, so narrow windows reach the EQ page through
-    // the settings entry instead.
-    if state.window_width >= 980.0 {
+    // The tools tab is always reachable. On narrow windows or large text we
+    // first drop the low-frequency EQ and About tabs instead of hiding tools:
+    // About stays reachable from the settings page, and EQ from its entry.
+    let scale = state.text_scale.factor();
+    if state.window_width >= 980.0 * scale {
         tabs = tabs.push(tab(
             "均衡",
             View::Eq,
@@ -108,6 +109,15 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
     tabs = tabs.push(tab(
         "设备",
         View::Device,
+        state.view,
+        accent,
+        muted,
+        state.text_color(),
+        state.text_scale,
+    ));
+    tabs = tabs.push(tab(
+        "工具",
+        View::Tools,
         state.view,
         accent,
         muted,
@@ -136,15 +146,17 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
         state.text_color(),
         state.text_scale,
     ));
-    tabs = tabs.push(tab(
-        "关于",
-        View::About,
-        state.view,
-        accent,
-        muted,
-        state.text_color(),
-        state.text_scale,
-    ));
+    if state.window_width >= 1040.0 * scale {
+        tabs = tabs.push(tab(
+            "关于",
+            View::About,
+            state.view,
+            accent,
+            muted,
+            state.text_color(),
+            state.text_scale,
+        ));
+    }
 
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
 
@@ -163,6 +175,17 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
                     .size(state.px(typography::SUBTITLE)),
             )
             .on_press(Message::CycleWallFacet)
+            .padding(8)
+            .style(crate::glass::glass(accent, muted, 6.0)),
+        );
+        let filter_label = format!("筛选: {}", state.vocal_filter.label());
+        actions = actions.push(
+            button(
+                text(filter_label)
+                    .font(typography::ui_font())
+                    .size(state.px(typography::SUBTITLE)),
+            )
+            .on_press(Message::CycleVocalFilter)
             .padding(8)
             .style(crate::glass::glass(accent, muted, 6.0)),
         );

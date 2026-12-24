@@ -7,7 +7,7 @@ niri), written in Rust. See @README.md for the feature overview, @Cargo.toml
 for the workspace and profiles, and @docs/PROGRESS.md for detailed design
 history.
 
-The workspace has four crates:
+The workspace has five crates:
 
 - `crates/v1vid-core` — engine: config, SQLite library/playlists, scanner/tags/covers,
   LRC, decoding, DSP, PipeWire output, IPC, supervisor.
@@ -16,6 +16,9 @@ The workspace has four crates:
 - `crates/v1vid-lite` — prototypical CPU-only, main-window-first companion binary
   (`v1vid-lite`) on `taut` 1.0 for old machines; no stage renderer, wallpaper layer or
   lyrics overlay. See @docs/lite-ui.md.
+- `crates/v1vid-tool` — pure-Rust leaf library (no binary, no `v1vid-core` dependency)
+  for user-initiated logic tools; currently the MusicNN vocal/instrumental classifier
+  with an embedded 3.1 MB weight. See @docs/vocal-classification-plan.md.
 - `crates/v1vid` — one binary with `daemon` / `ui` / `lyrics` / `ctl` roles.
 
 ### Where the details live
@@ -36,7 +39,8 @@ The workspace has four crates:
   - @docs/wasapi.md, @docs/cross-platform.md, @docs/windows-wallpaper.md,
     @docs/windows-tray.md, @docs/ui-theme.md
   - @docs/wall-effects.md, @docs/refactor-plan.md,
-    @docs/testing.md, @docs/code-audit-2026-12.md, @docs/headless-capture.md
+    @docs/testing.md, @docs/code-audit-2026-12.md, @docs/headless-capture.md,
+    @docs/vocal-classification-plan.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
 
 ## Architecture Notes
@@ -115,6 +119,32 @@ must-follow rules and pointers.
   tabs. On cold start with no daemon it clears supervised full-UI state in
   `state.json` and spawns the sibling `v1vid daemon` detached (or `V1VID_DAEMON`);
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
+- **Vocal classification**: pure Rust logic lives in the leaf crate `crates/v1vid-tool`
+  (no binary, no core dependency, embedded 3.1 MB MusicNN MTT weight); core integration
+  in `crates/v1vid-core/src/vocal.rs` runs user-initiated `VocalJob` over sampled 3 s
+  windows and stores results in the independent `track_vocal` table (`vocal_state`
+  revision; manual overrides win; stale by `mtime + size`; CUE spans via
+  `open_span`; windows run decode+score in parallel, one `Reader` per worker,
+  results ordered by window). IPC is `library.vocal.snapshot/analyze/status/cancel/set` (JSON), CLI
+  is `ctl vocal ...`; UI (`View::Tools` card, session-only library vocal filter,
+  album-row manual cycle) is wired via `app/services/vocal.rs`. Verdicts are
+  song-level only: `track_vocal` + `library.vocal.set`; there is **no album
+  classification or album verdict** (`album_vocal` table consumed by old builds is
+  dormant/ignored; no `library.album.vocal.*` / `ctl album-vocal`). `core/src/album.rs`
+  only groups album directories (multi-disc `Disc N`/`CD N` collapse) and name hints
+  (`(Instrumental)`/`伴奏`/`清唱` etc. adjust song score; category buckets ignored).
+  UI tools `人工分类` sub-tab lists pending songs with inline audition/next/pause and
+  one-click 人声/纯音乐/未判定 verdicts; the player page shows a restrained song-class
+  line + `纠错` song-details overlay (song correction only, no file moves); album/wall
+  pages have no manual badges. Separate classification-based file relocation lives in
+  `core/src/organize.rs` + `db/organize.rs` (`library.organize.plan/apply/status/
+  rollback`, `ctl organize`, tools page card, `data_dir/organize` journals, rollback;
+  requires stopped playback and token/conflict/space checks). `organize.plan` defaults
+  to `mode: "album"` in UI/CLI: whole album dir incl. covers/CUE/LRC as one unit only
+  when live song classifications agree (all vocal → 人声/, all instrumental → 纯音乐/;
+  mixed/unknown/stale/CUE-unreviewed skip with `reason_code`), atomic
+  path/track_vocal/playlist/tombstone updates, journal snapshots for rollback;
+  `mode: "file"` remains per-file fallback. Details: @docs/vocal-classification-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual
