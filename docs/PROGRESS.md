@@ -39,7 +39,7 @@ crates/
 - `oxideav-wavpack 0.0.5`（纯 Rust WavPack 解码；本库只用块层：头部扫描建索引 + 逐块解码；`rust-version` 1.95，实际 MSRV 由它决定）
 - `oxideav-ape 0.0.5`（纯 Rust Monkey's Audio 解码；MIT，`default-features = false` 关掉 oxideav 框架注册）
 - `memmap2 0.9.12`（`.wv`/`.ape` 只读整文件映射）
-- `rusty-opus 1.0.2`（纯 Rust Opus 解码）
+- `rusty-opus 1.2.1`（纯 Rust Opus 解码）
 - `fdk-aac-rs 0.1`（纯 Rust FDK-AAC 移植；AAC-LC/HE-AAC/xHE-AAC，需遵守上游许可证/专利条款）
 - `alsa 0.9.1`（native DSD 的硬件音量 mixer）
 - `nusb 0.2`（LETECIEL USB DAC 只读状态查询；纯 Rust）
@@ -110,7 +110,7 @@ crates/
 
 - AAC/M4A：Symphonia 做 MP4 demux，`fdk-aac-rs` 解码；支持 AAC-LC / HE-AAC / xHE-AAC/USAC（`mp4a.40.42`），seek 后重建解码器
 - AAC 输出采样率/声道以 FDK `stream_info` 为准；MP4 容器里的声道数偶有占位值（例如 32），不能直接使用
-- Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
+- Opus：Symphonia 做 Ogg demux，`rusty-opus` 解码（含 OpusHead mapping family 1 多声道 multistream，4.0/5.1/7.1 下混为 stereo）；48 kHz 输出，处理 Ogg `trim_start/trim_end`，seek 后重建解码器
 - DSF：自己解析 `DSD `/`fmt `/`data` 容器头，支持 DSD64/128/256/512/1024、单/双声道、LSB-first、block size
 - DSF 元数据：读取 header 的 metadata pointer，用 `id3` 解析 ID3v2；标题/艺术家/专辑/音轨/年份/流派/封面
 - DSDIFF（`.dff`）：lofty 不支持，自己解析 FRM8 容器：`FVER`（必需，缺了 ffmpeg 会把文件当成 iff 拒绝）、`PROP`（`SND ` 下的 `FS  `/`CHNL`/`CMPR`）、`DSD ` 或 `DST ` 声音块、可选 `ID3 ` 块

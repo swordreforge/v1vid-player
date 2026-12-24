@@ -5,6 +5,9 @@
 ## 1. 分类任务：15 首 4 声道 Opus 解码失败
 
 - 记录日期：2026-12-24
+- 状态：已修复（2026-12-25）。升级 `rusty-opus 1.2.1`，按 OpusHead 使用
+  `OpusMSDecoder`，多声道 Opus 按 Vorbis 顺序下混为 stereo；新增 quad/5.1
+  夹具测试。真实曲库重启后重跑分类确认验收结果
 - 来源：MusicNN 人声/纯音乐分类任务，`已处理 2205/2205`，
   `分析 2190`，`错误 15`，曲库分类卡片显示 `未分类 15`
 - 共同错误：
@@ -58,15 +61,19 @@
 - 播放解码路径同样依赖 `rusty_opus::OpusDecoder`，需要确认是否是编解码器
   声道支持限制而非仅分类读取路径问题。
 
-### 建议修复方向
+### 已实施修复（2026-12-25）
 
-1. 确认 `rusty_opus`/Opus multistream 对 4 声道映射（4.0/quad）的支持边界；
-   优先使用 Symphonia Opus decoder 或补齐 channel mapping 解码。
-2. 分类/播放统一走多声道下混（保留前两声道或按 4.0/5.1 规则 fold 到单声道），
-   避免打开文件阶段直接失败。
-3. 增加 4 声道 Opus 测试夹具，覆盖打开、窗口解码、分类和无静音读取。
-4. 分类任务至少记录失败路径列表（或独立失败表/日志），避免只有 `errors=15`
-   与最后一条 `last_error` 无法排查。
+1. `rusty-opus` 从 `1.0.2` 升级到 `1.2.1`，使用 `ChannelLayout::from_opus_head`
+   解析 Symphonia 放进 `extra_data` 的完整 OpusHead；`1–2` 声道继续走
+   `OpusDecoder`，多声道走 `OpusMSDecoder`，reset/seek 按保存的 layout 重建。
+2. 多声道 family 1 在 Decoder 输出阶段按标准 Vorbis 声道顺序下混为 stereo
+   （与 ffmpeg `-ac 2` 默认系数一致：前置 1.0、中置/环绕 0.707、丢弃 LFE，
+   4.0/5.1/7.1 均覆盖）；family 255 无固定声道语义时取前两个 mapped 声道。
+3. 新增 `tests/fixtures/opus_quad.opus`（4 声道 4.0）与
+   `opus_5_1.opus`（6 声道 5.1）回归夹具，覆盖打开、16 kHz 分类窗口重采样、
+   seek 后重建、stereo 下混；另有 Vorbis 声道顺序/系数单测。
+4. 逐曲失败列表持久化尚未单独实现；当前失败日志的 `last_error` 已包含路径，
+   可按需再增加有限长度列表。
 
 ### 验收
 

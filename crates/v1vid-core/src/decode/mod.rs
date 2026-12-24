@@ -164,12 +164,18 @@ pub(crate) enum Decoder {
     Symphonia(Box<dyn AudioDecoder>),
     Aac(Box<AacDecoder>),
     Opus {
-        decoder: Box<rusty_opus::OpusDecoder>,
-        channels: usize,
-        /// Decoder output buffer, sized once because `OpusDecoder::decode`
-        /// needs a full max-frame slice even when a packet is shorter.
+        decoder: OpusDecoderState,
+        layout: rusty_opus::multistream::ChannelLayout,
+        mapping_family: u8,
+        /// Decoder output buffer, sized once because the decoder needs a full
+        /// max-frame slice even when a packet is shorter.
         scratch: Vec<f32>,
     },
+}
+
+pub(crate) enum OpusDecoderState {
+    Standard(Box<rusty_opus::OpusDecoder>),
+    Multistream(Box<rusty_opus::multistream::OpusMSDecoder>),
 }
 
 impl Reader {
@@ -236,16 +242,21 @@ impl Reader {
 
             Decoder::Aac(Box::new(AacDecoder::new(asc, rate, channels)?))
         } else if audio_params.codec == CODEC_ID_OPUS {
-            let channels = audio_params
+            let reported_channels = audio_params
                 .channels
                 .as_ref()
                 .map(|channels| channels.count())
                 .unwrap_or(2)
                 .max(1);
+            let (layout, mapping_family) =
+                opus_layout(audio_params.extra_data.as_deref(), reported_channels)?;
+            let channels = layout.nb_channels;
+            let decoder = OpusDecoderState::new(&layout)?;
 
             Decoder::Opus {
-                decoder: Box::new(new_opus_decoder(channels)?),
-                channels,
+                decoder,
+                layout,
+                mapping_family,
                 scratch: vec![0.0f32; OPUS_MAX_FRAMES * channels],
             }
         } else {
@@ -633,24 +644,38 @@ impl Decoder {
             }
             Self::Opus {
                 decoder,
-                channels,
+                layout,
+                mapping_family,
                 scratch,
             } => {
-                let frames = decoder
-                    .decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)
-                    .map_err(|error| Error::Audio(format!("opus: {error}")))?;
+                let channels = layout.nb_channels;
+                let frames = decoder.decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)?;
 
                 let start = (packet.trim_start.get() as usize).min(frames);
                 let end = (packet.trim_end.get() as usize).min(frames.saturating_sub(start));
                 let valid = frames - start - end;
-                let begin = start * *channels;
-                let end = begin + valid * *channels;
+                let begin = start * channels;
+                let end = begin + valid * channels;
+                let samples = &scratch[begin..end];
+
+                let (samples, output_channels) = if channels > 2 {
+                    let stereo = if *mapping_family == 1 {
+                        downmix_vorbis_surround(samples, channels)
+                    } else {
+                        // Arbitrary family 255 mappings carry no channel-order
+                        // convention; take the first two mapped channels.
+                        into_stereo(samples.to_vec(), channels)
+                    };
+                    (stereo, 2)
+                } else {
+                    (samples.to_vec(), channels)
+                };
 
                 Ok(Some(DecodedAudio {
-                    samples: scratch[begin..end].to_vec(),
+                    samples,
                     rate: SAMPLE_RATE,
-                    channels: *channels,
-                    mono: *channels == 1,
+                    channels: output_channels,
+                    mono: channels == 1,
                 }))
             }
         }
@@ -664,18 +689,115 @@ impl Decoder {
             }
             Self::Aac(decoder) => decoder.reset(),
             Self::Opus {
-                decoder, channels, ..
+                decoder, layout, ..
             } => {
-                **decoder = new_opus_decoder(*channels)?;
+                *decoder = OpusDecoderState::new(layout)?;
                 Ok(())
             }
         }
     }
 }
 
-fn new_opus_decoder(channels: usize) -> Result<rusty_opus::OpusDecoder> {
-    rusty_opus::OpusDecoder::new(SAMPLE_RATE as i32, channels)
-        .map_err(|error| Error::Audio(format!("opus decoder: {error}")))
+impl OpusDecoderState {
+    fn new(layout: &rusty_opus::multistream::ChannelLayout) -> Result<Self> {
+        let channels = layout.nb_channels;
+        let identity_mapping = layout
+            .mapping
+            .iter()
+            .enumerate()
+            .all(|(index, &mapped)| mapped == index as u8);
+        if channels <= 2 && layout.nb_streams == 1 && identity_mapping {
+            let decoder = rusty_opus::OpusDecoder::new(SAMPLE_RATE as i32, channels)
+                .map_err(|error| Error::Audio(format!("opus decoder: {error}")))?;
+            Ok(Self::Standard(Box::new(decoder)))
+        } else {
+            let decoder = rusty_opus::multistream::OpusMSDecoder::with_layout(
+                SAMPLE_RATE as i32,
+                layout.clone(),
+            )
+            .map_err(|error| Error::Audio(format!("opus decoder: {error}")))?;
+            Ok(Self::Multistream(Box::new(decoder)))
+        }
+    }
+
+    fn decode(&mut self, packet: &[u8], frame_size: usize, output: &mut [f32]) -> Result<usize> {
+        let result = match self {
+            Self::Standard(decoder) => decoder.decode(packet, frame_size, output),
+            Self::Multistream(decoder) => decoder.decode(packet, frame_size, output),
+        };
+        result.map_err(|error| Error::Audio(format!("opus: {error}")))
+    }
+}
+
+/// Reads the channel layout from an OpusHead identification packet and keeps
+/// its mapping family for the stereo downmix.
+///
+/// Symphonia's Ogg demuxer stores the whole OpusHead packet in `extra_data`.
+/// Containers that do not pass one still get the standard family 0 layout for
+/// mono/stereo, or the standard family 1 layout for surround channel counts.
+fn opus_layout(
+    extra_data: Option<&[u8]>,
+    reported_channels: usize,
+) -> Result<(rusty_opus::multistream::ChannelLayout, u8)> {
+    if let Some(head) = extra_data.filter(|data| data.starts_with(b"OpusHead")) {
+        let mapping_family = head.get(18).copied().unwrap_or(0);
+        let layout = rusty_opus::multistream::ChannelLayout::from_opus_head(head)
+            .map_err(|error| Error::Audio(format!("opus head: {error}")))?;
+        return Ok((layout, mapping_family));
+    }
+
+    let channels = reported_channels.max(1);
+    let family = if channels <= 2 { 0 } else { 1 };
+    let layout = rusty_opus::multistream::ChannelLayout::surround(channels, family)
+        .map_err(|error| Error::Audio(format!("opus layout: {error}")))?;
+    Ok((layout, family as u8))
+}
+
+/// Folds a standard Vorbis/Opus surround channel order (`FL, FC, FR, ...`)
+/// down to interleaved stereo, matching ffmpeg's default `-ac 2` coefficients
+/// (front 1.0, centre and rear `1/sqrt(2)`, LFE dropped).
+fn downmix_vorbis_surround(samples: &[f32], channels: usize) -> Vec<f32> {
+    const SURROUND: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let frames = samples.len() / channels;
+    let mut out = Vec::with_capacity(frames * 2);
+    for frame in samples.chunks_exact(channels) {
+        let (left, right) = match channels {
+            // FL, FC, FR
+            3 => (
+                frame[0] + SURROUND * frame[1],
+                frame[2] + SURROUND * frame[1],
+            ),
+            // FL, FR, BL, BR
+            4 => (
+                frame[0] + SURROUND * frame[2],
+                frame[1] + SURROUND * frame[3],
+            ),
+            // FL, FC, FR, BL, BR
+            5 => (
+                frame[0] + SURROUND * frame[1] + SURROUND * frame[3],
+                frame[2] + SURROUND * frame[1] + SURROUND * frame[4],
+            ),
+            // FL, FC, FR, BL, BR, LFE
+            6 => (
+                frame[0] + SURROUND * frame[1] + SURROUND * frame[3],
+                frame[2] + SURROUND * frame[1] + SURROUND * frame[4],
+            ),
+            // FL, FC, FR, SL, SR, BC, LFE
+            7 => (
+                frame[0] + SURROUND * frame[1] + SURROUND * frame[3] + SURROUND * frame[5],
+                frame[2] + SURROUND * frame[1] + SURROUND * frame[4] + SURROUND * frame[5],
+            ),
+            // FL, FC, FR, SL, SR, BL, BR, LFE
+            8 => (
+                frame[0] + SURROUND * frame[1] + SURROUND * frame[3] + SURROUND * frame[5],
+                frame[2] + SURROUND * frame[1] + SURROUND * frame[4] + SURROUND * frame[6],
+            ),
+            _ => (frame[0], frame[1]),
+        };
+        out.push(left);
+        out.push(right);
+    }
+    out
 }
 
 /// Milliseconds converted to frames at `rate`, saturating instead of
@@ -801,6 +923,75 @@ mod tests {
             vec![1.0, 2.0, 4.0, 5.0]
         );
         assert!(into_stereo(vec![1.0, 2.0], 0).is_empty());
+    }
+
+    fn opus_fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn quad_opus_multistream_decodes_resamples_and_seeks() {
+        let mut reader = Reader::open(&opus_fixture("opus_quad.opus")).unwrap();
+        assert_eq!(reader.rate(), 48_000);
+        reader.set_target_rate(16_000);
+
+        let block = reader.next_audio().unwrap().expect("quad audio");
+        assert_eq!(block.rate, 16_000);
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().any(|sample| *sample != 0.0));
+
+        reader.seek(100).unwrap();
+        let block = reader.next_audio().unwrap().expect("after seek");
+        assert_eq!(block.rate, 16_000);
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn surround_opus_decodes_to_stereo_and_seeks() {
+        let mut reader = Reader::open(&opus_fixture("opus_5_1.opus")).unwrap();
+        let block = reader.next_audio().unwrap().expect("surround audio");
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().any(|sample| *sample != 0.0));
+
+        reader.seek(100).unwrap();
+        let block = reader.next_audio().unwrap().expect("after seek");
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn vorbis_surround_downmix_uses_vorbis_channel_order() {
+        const SURROUND: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+        // 5.1 order: FL, FC, FR, BL, BR, LFE. Centre goes to both sides.
+        let centre = downmix_vorbis_surround(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0], 6);
+        assert!((centre[0] - SURROUND).abs() < 1e-6);
+        assert!((centre[1] - SURROUND).abs() < 1e-6);
+
+        let front_and_rear_left = downmix_vorbis_surround(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 6);
+        assert!((front_and_rear_left[0] - (1.0 + SURROUND)).abs() < 1e-6);
+        assert!(front_and_rear_left[1].abs() < 1e-6);
+
+        // LFE is dropped.
+        assert_eq!(
+            downmix_vorbis_surround(&[0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 6),
+            vec![0.0, 0.0]
+        );
+
+        // Quad order: FL, FR, BL, BR.
+        let rear_left = downmix_vorbis_surround(&[0.0, 0.0, 1.0, 0.0], 4);
+        assert!((rear_left[0] - SURROUND).abs() < 1e-6);
+        assert!(rear_left[1].abs() < 1e-6);
+
+        // Missing OpusHead falls back to the standard family-1 layout.
+        let (layout, family) = opus_layout(None, 4).unwrap();
+        assert_eq!(family, 1);
+        assert_eq!(layout.nb_channels, 4);
+        assert_eq!(layout.nb_streams, 2);
+        assert_eq!(layout.mapping, vec![0, 1, 2, 3]);
     }
 
     #[test]

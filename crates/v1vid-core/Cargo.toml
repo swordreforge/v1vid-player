@@ -35,7 +35,7 @@ rkyv = { version = "0.8", default-features = false, features = [
 # carries the fix for RUSTSEC-2026-0459 (crafted db + -wal pair leaking
 # page-cache memory). It declares Rust 1.89, hence the workspace MSRV.
 rusqlite = { version = "0.41", features = ["bundled"] }
-rusty-opus = "1.0.2"
+rusty-opus = "1.2.1"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 symphonia = { version = "0.6.1", features = ["all"] }

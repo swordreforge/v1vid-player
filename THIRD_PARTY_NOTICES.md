@@ -1257,7 +1257,7 @@ Besides `rusty-opus`, the rendering stack (`tiny-skia`, `tiny-skia-path`) and
 
 Packages:
 
-  - rusty-opus 1.0.2
+  - rusty-opus 1.2.1
   - subtle 2.6.1
   - tiny-skia 0.11.4
   - tiny-skia-path 0.11.4

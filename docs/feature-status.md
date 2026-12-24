@@ -59,8 +59,8 @@
   persistent JSON journal and rollback; scanner keeps the `(Instrumental)` directory
   convention across rescans. `mode: file` keeps the per-file fallback. See
   `docs/vocal-classification-plan.md`.
-- Opus playback: Symphonia Ogg demux → `rusty-opus` decoder, with Ogg pre-skip/padding
-  trimming.
+- Opus playback: Symphonia Ogg demux → `rusty-opus` decoder (multistream mapping
+  family 1 downmixed to stereo), with Ogg pre-skip/padding trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
   covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a track starts it;
   playback state also syncs the wall/queue selection.

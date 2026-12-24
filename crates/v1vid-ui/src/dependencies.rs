@@ -346,7 +346,7 @@ pub(crate) const CRATES: &[Crate] = &[
     Crate { name: "rustls-pki-types", version: "1.16.0", license: "MIT OR Apache-2.0" },
     Crate { name: "rustls-webpki", version: "0.103.17", license: "ISC" },
     Crate { name: "rustversion", version: "1.0.23", license: "MIT OR Apache-2.0" },
-    Crate { name: "rusty-opus", version: "1.0.2", license: "BSD-3-Clause" },
+    Crate { name: "rusty-opus", version: "1.2.1", license: "BSD-3-Clause" },
     Crate { name: "same-file", version: "1.0.6", license: "Unlicense/MIT" },
     Crate { name: "scoped-tls", version: "1.0.1", license: "MIT/Apache-2.0" },
     Crate { name: "scopeguard", version: "1.2.0", license: "MIT OR Apache-2.0" },
