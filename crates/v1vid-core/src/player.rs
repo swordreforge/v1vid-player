@@ -744,6 +744,8 @@ impl Player {
         &self,
         path_map: &HashMap<String, String>,
         media_map: &HashMap<String, String>,
+        album_map: &HashMap<String, String>,
+        cover_map: &HashMap<String, String>,
     ) -> Result<usize> {
         let mut state = self
             .state
@@ -754,13 +756,20 @@ impl Player {
         }
 
         let rewrite = |track: &Arc<Track>| -> Option<Arc<Track>> {
-            let new_path = path_map.get(&track.path)?;
+            let old_path = track.path.clone();
+            let new_path = path_map.get(&old_path)?;
             let mut changed = (**track).clone();
             changed.path = new_path.clone();
             if let Some(media) = &track.media_path
                 && let Some(new_media) = media_map.get(media)
             {
                 changed.media_path = Some(new_media.clone());
+            }
+            if let Some(album) = album_map.get(&old_path) {
+                changed.album = album.clone();
+            }
+            if let Some(cover) = cover_map.get(&old_path) {
+                changed.cover_path = Some(cover.clone());
             }
             Some(Arc::new(changed))
         };

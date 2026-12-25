@@ -221,7 +221,6 @@ impl Db {
         )?;
         crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
-        self.set_library_revision(revision);
         Ok(id)
     }
 
@@ -256,29 +255,33 @@ impl Db {
         }
         crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
-        self.set_library_revision(revision);
         Ok(failures)
+    }
+
+    /// Reads the compact snapshot rows together with the library revision
+    /// under one connection lock, so the returned pair is a consistent
+    /// version even while another thread commits.
+    pub fn library_snapshot_with_revision(&self) -> Result<(u64, LibrarySnapshot)> {
+        let conn = self.lock()?;
+        let revision = crate::db::read_library_revision(&conn)?;
+        let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
+        let mut rows = stmt.query([])?;
+        let snapshot = read_snapshot_rows(&mut rows)?;
+        Ok((revision, snapshot))
     }
 
     /// Reads the compact snapshot rows directly from SQLite. The string table
     /// is built during row iteration, avoiding a temporary `Vec<Track>`.
     pub fn library_snapshot(&self) -> Result<LibrarySnapshot> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
-        let mut rows = stmt.query([])?;
-        read_snapshot_rows(&mut rows)
+        self.library_snapshot_with_revision()
+            .map(|(_, snapshot)| snapshot)
     }
 
     /// Reads the rows changed after `since` and the deletion tombstones under
     /// one connection lock, so the returned data and revision are consistent.
     pub(crate) fn library_sync(&self, since: u64) -> Result<LibrarySyncData> {
         let conn = self.lock()?;
-        let revision: i64 = conn.query_row(
-            "SELECT revision FROM library_state WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )?;
-        let revision = revision.max(0) as u64;
+        let revision = crate::db::read_library_revision(&conn)?;
 
         if since == 0 || since > revision {
             let mut stmt = conn.prepare(LIBRARY_SNAPSHOT_SQL)?;
@@ -420,7 +423,6 @@ impl Db {
         )?;
         crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
-        self.set_library_revision(revision);
         Ok(true)
     }
 
@@ -458,7 +460,6 @@ impl Db {
         }
         crate::db::vocal::allocate_album_revision(&transaction)?;
         transaction.commit()?;
-        self.set_library_revision(revision);
         Ok(removed_paths.len() as u64)
     }
 

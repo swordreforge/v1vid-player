@@ -235,14 +235,56 @@ apply 时重建 plan 比对 token 后，后台线程才移动文件。期间外�
 
 ## 6. 回归测试清单
 
-- [ ] 跨设备复制中断/源删除失败后可恢复、无残留 temp、无 source/target 双存在死锁
-- [ ] crash 在文件移动中/DB 提交后/journal applied 写前，启动自动恢复或明确冲突报告
-- [ ] 三个以上重叠 journal 的顺序回滚、跳级回滚、后续 journal 已改动路径的回滚
-- [ ] 元数据 CAS：apply 后修改 album/cover 再 rollback，不覆盖用户新值且有 warning
-- [ ] 同路径纯 album 改名保留 CUE `media_path`
-- [ ] `library.snapshot` / `library_sync` 并发写时 revision 与 payload 一致（多线程压力测试）
+- [x] 跨设备复制中断/源删除失败后可恢复、无残留 temp、无 source/target 双存在死锁
+  （确定性 temp 清理、独占复制+fsync、源删除失败撤销目标、重复副本内容校验恢复）
+- [x] crash 在文件移动中/DB 提交后/journal applied 写前，启动自动恢复或明确冲突报告
+  （v2 journal 启动自动回滚；旧版 journal 保持人工处理）
+- [x] 三个以上重叠 journal 的顺序回滚、跳级回滚、后续 journal 已改动路径的回滚
+  （较新未回滚 journal 路径重叠时拒绝旧 journal 回滚）
+- [x] 元数据 CAS：apply 后修改 album/cover 再 rollback，不覆盖用户新值且有 warning
+- [x] 同路径纯 album 改名保留 CUE `media_path`
+- [x] `library.snapshot` / `library_sync` 并发写时 revision 与 payload 一致（多线程压力测试）
 - [ ] library + vocal + playlist 在 split 后同一 revision 一致
-- [ ] 外部在 plan/apply 间创建目标文件时 apply 拒绝覆盖
-- [ ] 共享封面被替换/删除后 rollback 不误删、不丢失
-- [ ] 扫描与 organize 并发运行被拒绝或安全串行化
-- [ ] split 后 `album_lufs` / legacy `album_vocal` 状态一致
+- [x] 外部在 plan/apply 间创建目标文件时 apply 拒绝覆盖
+  （无覆盖 rename/copy，目标存在即失败）
+- [x] 共享封面被替换/删除后 rollback 不误删、不丢失
+  （journal 记录副本内容指纹，替换则保留并 warning，缺失记录 warning）
+- [x] 扫描与 organize 并发运行被拒绝或安全串行化
+  （Engine operation gate 串行化启动并双向拒绝）
+- [x] split 后 `album_lufs` / legacy `album_vocal` 状态一致
+  （清空两侧 album 聚合字段；旧 album_vocal 行 journal 记录删除/回滚恢复）
+
+## 7. 分阶段实施进度（2026-12-25）
+
+- **阶段 1：DB 数据正确性与元数据 CAS**
+  - `media_path = COALESCE(new_media, media_path)`，同路径 album/cover 改名不再清空 CUE 绑定。
+  - `tracks.album` / `cover_path` 更新改为 compare-and-swap：当前值与计划预期旧值不符时保留当前值并写入 warning。
+  - split 的歌曲记录 `reset_album_aggregates`，apply 清空 `album_lufs`、`album_lufs_peak`、`rg_album_gain`、`rg_album_peak`。
+  - split 失效的 legacy `album_vocal` 行纳入 journal（`AlbumKeyDelete`），apply 删除、rollback CAS 恢复。
+- **阶段 2：快照 revision 原子性**
+  - 移除 `Db::library_revision` 的内存原子影子；`library_revision()` 从 SQLite 读取。
+  - 新增 `Db::library_snapshot_with_revision()`，在同一连接锁内读取 revision 与 rows。
+  - `Engine::snapshot_cache` 使用配对返回值构建缓存，消除“旧 revision + 新数据”竞态；新增多线程压力测试。
+- **阶段 3：文件操作与 journal 状态机**
+  - journal v2：`format`、`version`、FNV-1a `checksum`、`phase`、每文件 `state`/source size/mtime/content hash；旧版无 envelope journal 仍可读取但不自动恢复。
+  - journal 写入使用独占临时文件 + `sync_all` + rename + 父目录 fsync；损坏/篡改校验失败拒绝加载。
+  - 启动时 `OrganizeJob::start_recovery` 自动回滚 v2 的 `applying`/`rolling_back` 日志（先清理确定性 `.v1vid-tmp`）。
+  - move/copy 不覆盖既有目标：Linux 使用 `renameat2(RENAME_NOREPLACE)`，其他平台先存在性检查再 rename；复制用 `create_new` 临时文件 + fsync + rename。
+  - 跨设备目录复制保留/复制 symlink，遇到不支持的特殊文件显式报错；删除源失败时撤销目标，恢复时对 source/target 同内容重复做内容校验。
+  - shared-cover 回滚校验内容指纹，用户替换的封面保留并 warning，副本缺失记录 warning。
+  - `prune_journals` 不裁剪 `applying`/`rolling_back`。
+- **阶段 4：journal 路径链与启动失败**
+  - 回滚前检查是否存在更新的、未 `rolled_back` 且路径重叠的 journal；存在则拒绝并要求先回滚较新的操作。
+  - `start_apply` 拒绝存在未完成 v2 journal 的新操作；`start_apply` spawn 失败清理新 journal，`start_rollback` spawn 失败恢复原 journal 状态。
+- **阶段 5：全局操作门与元数据边界**
+  - `Engine` 增加 operation gate：扫描、响度分析、人声分类、`vocal.set`、organize apply/rollback 的启动与检查串行化；organize 运行时拒绝扫描/分析/分类，后台任务运行时拒绝 organize。
+  - 播放器内存队列同步更新 `path`、`media_path`、`album`、`cover_path`，不再只改路径。
+  - plan token 纳入源文件 size/mtime、planned files/track moves/album moves/album deletes，文件被外部改动会让 token 失效。
+
+### 仍保留的边界
+
+- library / vocal / playlist / cover 仍是多个独立 IPC 快照，尚未合并成同一个全局版本（UI 仍可能短暂混用不同版本）。
+- 旧版（v1）未完成 journal 不自动恢复；现有 `rolling_back` 历史日志继续保留人工处理，避免自动覆盖旧操作。
+- 外部标签工具（非 daemon 进程）无法被 operation gate 拦截；音频标签改写仍与 organiser 路径迁移分层处理。
+- split 路径的缺失歌单目录条目、路径 Unicode/大小写归一化尚未改动。
+- 外部跨设备挂载未在当前环境实测；相关恢复逻辑通过单元测试覆盖。

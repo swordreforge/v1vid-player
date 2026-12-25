@@ -57,9 +57,11 @@ impl Engine {
                 "library.organize.apply: confirm=true required".into(),
             ));
         }
+        let _operation = self.lock_operations()?;
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行".into()));
         }
+        self.reject_background_before_organize()?;
 
         let state = self.player.state();
         if state.status != PlaybackStatus::Stopped {
@@ -123,7 +125,12 @@ impl Engine {
             .organize
             .start_apply(self.db.clone(), self.player.clone(), built);
         if !started {
-            return Err(Error::Other("文件移动任务启动失败".into()));
+            let detail = self
+                .organize
+                .status()
+                .last_error
+                .unwrap_or_else(|| "未知错误".into());
+            return Err(Error::Other(format!("文件移动任务启动失败：{detail}")));
         }
         Ok(Reply::from(json!({
             "started": true,
@@ -136,9 +143,11 @@ impl Engine {
     }
 
     pub(crate) fn library_organize_rollback(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行".into()));
         }
+        self.reject_background_before_organize()?;
         if self.player.state().status != PlaybackStatus::Stopped {
             return Err(Error::Other("请先停止播放再回滚文件移动".into()));
         }

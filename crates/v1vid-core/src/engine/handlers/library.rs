@@ -70,6 +70,10 @@ impl Engine {
     /// Reuses the encoded JSON/rkyv snapshot while `Db::library_revision`
     /// stays unchanged. Building happens without holding the cache lock so a
     /// slow database read cannot block other snapshot readers.
+    ///
+    /// The cache revision always comes from the same connection lock as the
+    /// snapshot rows, never from a separate counter that could advance in
+    /// between.
     fn snapshot_cache(&self) -> Result<LibrarySnapshotCache> {
         let revision = self.db.library_revision();
         {
@@ -82,7 +86,7 @@ impl Engine {
             }
         }
 
-        let snapshot = self.db.library_snapshot()?;
+        let (revision, snapshot) = self.db.library_snapshot_with_revision()?;
         let cache = LibrarySnapshotCache::build(revision, &snapshot)?;
         let mut guard = self
             .snapshot_cache
@@ -104,6 +108,8 @@ impl Engine {
     }
 
     fn library_scan(&self, _params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
         let roots = self.music_roots()?;
         let options = self.scan_options()?;
         let status = self.scan_job.start(self.db.clone(), roots, options);
@@ -116,6 +122,8 @@ impl Engine {
     }
 
     fn library_analyze(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
         let force = bool_param(&params, "force").unwrap_or(false);
         let started = self.analysis.start(self.db.clone(), force);
         Ok(Reply::from(json!({
@@ -133,6 +141,8 @@ impl Engine {
     }
 
     fn library_vocal_analyze(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
         let force = bool_param(&params, "force").unwrap_or(false);
         let started = self.vocal.start(self.db.clone(), force);
         Ok(Reply::from(json!({
@@ -150,6 +160,8 @@ impl Engine {
     }
 
     fn library_vocal_set(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
         let path = str_param(&params, "path")
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| Error::Ipc("library.vocal.set: missing path".into()))?;
@@ -174,6 +186,8 @@ impl Engine {
     }
 
     fn library_roots_add(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
         let path = root_argument(&params)?;
         if !path.is_dir() {
             return Err(Error::Other(format!(
@@ -202,6 +216,7 @@ impl Engine {
     /// `cover_path` is written at index time, so existing rows keep a sidecar
     /// cover until they are read again.
     fn library_covers(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
         let Some(strict) = bool_param(&params, "strict") else {
             return Ok(Reply::from(
                 json!({ "strict": self.scan_options()?.strict_covers }),
@@ -219,6 +234,7 @@ impl Engine {
         };
 
         if changed && !roots.is_empty() {
+            self.reject_while_organize_running()?;
             self.scan_job.start(
                 self.db.clone(),
                 roots,

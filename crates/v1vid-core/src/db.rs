@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, Row};
 
@@ -14,15 +13,12 @@ mod settings;
 mod tracks;
 mod vocal;
 
-pub(crate) use organize::{AlbumKeyMove, TrackPathMove};
+pub(crate) use organize::{AlbumKeyDelete, AlbumKeyMove, TrackPathMove};
 pub(crate) use tracks::LibrarySyncData;
 pub(crate) use vocal::StoredAlbumVocal;
 
 pub struct Db {
     conn: Mutex<Connection>,
-    /// Monotonic counter for rows/fields that affect library snapshots.
-    /// Engine caches can invalidate without hashing the whole table.
-    library_revision: AtomicU64,
 }
 
 impl Db {
@@ -33,19 +29,8 @@ impl Db {
         let conn = Connection::open(path)?;
         let db = Self {
             conn: Mutex::new(conn),
-            library_revision: AtomicU64::new(1),
         };
         db.migrate()?;
-        {
-            let conn = db.lock()?;
-            let revision: i64 = conn.query_row(
-                "SELECT revision FROM library_state WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )?;
-            db.library_revision
-                .store(revision.max(0) as u64, Ordering::Release);
-        }
         db.seed_default_playlist()?;
         Ok(db)
     }
@@ -58,13 +43,24 @@ impl Db {
 
     /// Revision of data that affects `library.snapshot` rows. Loudness-only
     /// updates are excluded because those fields are not in the snapshot.
+    ///
+    /// This always reads the committed value from SQLite instead of keeping a
+    /// second in-memory copy that can lag behind a commit.
     pub fn library_revision(&self) -> u64 {
-        self.library_revision.load(Ordering::Acquire)
+        let Ok(conn) = self.lock() else {
+            return 0;
+        };
+        read_library_revision(&conn).unwrap_or(0)
     }
+}
 
-    pub(super) fn set_library_revision(&self, revision: u64) {
-        self.library_revision.store(revision, Ordering::Release);
-    }
+pub(super) fn read_library_revision(conn: &Connection) -> Result<u64> {
+    let revision: i64 = conn.query_row(
+        "SELECT revision FROM library_state WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(revision.max(0) as u64)
 }
 
 fn row_to_track(row: &Row<'_>) -> rusqlite::Result<Track> {
@@ -1048,5 +1044,38 @@ mod tests {
         assert!(!spans.contains_key("/music/other.wv"));
 
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn library_snapshot_and_revision_stay_consistent_under_concurrent_writes() {
+        let (db, path) = open_temp("snapshot-race");
+        let db = std::sync::Arc::new(db);
+        db.upsert_track(&sample_track("/music/base.flac")).unwrap();
+        let base_revision = db.library_revision();
+        let writer_db = db.clone();
+        let writer = std::thread::spawn(move || {
+            for _ in 0..100 {
+                writer_db
+                    .upsert_track(&sample_track("/music/toggle.flac"))
+                    .unwrap();
+                assert!(
+                    writer_db
+                        .remove_track_by_path("/music/toggle.flac")
+                        .unwrap()
+                );
+            }
+        });
+        for _ in 0..1000 {
+            let (revision, snapshot) = db.library_snapshot_with_revision().unwrap();
+            let delta = revision - base_revision;
+            let expected = if delta % 2 == 0 { 1 } else { 2 };
+            assert_eq!(
+                snapshot.tracks.len(),
+                expected,
+                "revision {revision} base {base_revision}"
+            );
+        }
+        writer.join().unwrap();
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -40,7 +40,8 @@ The workspace has five crates:
     @docs/windows-tray.md, @docs/ui-theme.md
   - @docs/wall-effects.md, @docs/refactor-plan.md,
     @docs/testing.md, @docs/code-audit-2026-12.md, @docs/headless-capture.md,
-    @docs/vocal-classification-plan.md, @docs/organize-path-audit-2026-12.md,
+    @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
+    @docs/organize-path-audit-2026-12.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
 

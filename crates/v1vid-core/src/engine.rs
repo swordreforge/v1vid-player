@@ -34,6 +34,9 @@ pub struct Engine {
     organize: Arc<OrganizeJob>,
     lyrics_lookup: LyricsLookup,
     snapshot_cache: Mutex<Option<LibrarySnapshotCache>>,
+    /// Serializes background-job starts against organize's exclusive filesystem
+    /// and database passes. Individual jobs already reject duplicate starts.
+    operation_gate: Mutex<()>,
 }
 
 /// Pre-encoded outputs for the current `library.snapshot`. Both payloads are
@@ -123,6 +126,8 @@ impl Engine {
 
         let db = Arc::new(db);
         let config = Arc::new(Mutex::new(config));
+        let organize = OrganizeJob::new();
+        organize.start_recovery(db.clone(), player.clone());
 
         Ok(Self {
             lyrics_lookup: LyricsLookup::new(db.clone(), config.clone()),
@@ -133,9 +138,39 @@ impl Engine {
             scan_job: ScanJob::new(),
             spectrum: Arc::new(SpectrumCache::new()),
             vocal: VocalJob::new(),
-            organize: OrganizeJob::new(),
+            organize,
             snapshot_cache: Mutex::new(None),
+            operation_gate: Mutex::new(()),
         })
+    }
+
+    pub(crate) fn lock_operations(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.operation_gate
+            .lock()
+            .map_err(|_| Error::Other("operation gate lock poisoned".into()))
+    }
+
+    pub(crate) fn reject_while_organize_running(&self) -> Result<()> {
+        if self.organize.running() {
+            return Err(Error::Other("文件移动任务正在运行，请先等待完成".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reject_background_before_organize(&self) -> Result<()> {
+        let running = [
+            ("扫描", self.scan_job.status().running),
+            ("响度分析", self.analysis.status().running),
+            ("人声分类", self.vocal.status().running),
+        ]
+        .into_iter()
+        .find_map(|(name, running)| running.then_some(name));
+        if let Some(name) = running {
+            return Err(Error::Other(format!(
+                "{name}正在运行，请先等待完成或取消后再整理文件"
+            )));
+        }
+        Ok(())
     }
 
     pub fn dispatch(&self, method: &str, params: Value) -> Result<Reply> {

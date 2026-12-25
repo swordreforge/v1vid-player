@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,7 +22,7 @@ use crate::api::dto::{
     OrganizePlanFile, OrganizeStatus, OrganizeSummary, VocalClass, VocalEntry, VocalSource,
 };
 use crate::cue;
-use crate::db::{AlbumKeyMove, Db, StoredAlbumVocal, TrackPathMove};
+use crate::db::{AlbumKeyDelete, AlbumKeyMove, Db, StoredAlbumVocal, TrackPathMove};
 use crate::error::{Error, Result};
 use crate::model::{PlaybackStatus, Track};
 use crate::paths;
@@ -33,6 +33,12 @@ pub const CATEGORY_INSTRUMENTAL: &str = "纯音乐";
 pub const CATEGORY_UNKNOWN: &str = "未判定";
 
 const JOURNAL_KEEP: usize = 50;
+const JOURNAL_FORMAT: &str = "v1vid-organize-journal";
+const JOURNAL_VERSION: u32 = 2;
+
+fn legacy_journal_version() -> u32 {
+    1
+}
 
 /// One physical file move inside a journal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,22 +50,49 @@ struct JournalFile {
     /// Copy instead of move (shared cover image); rollback removes the copy.
     #[serde(default)]
     copy: bool,
+    /// `planned` or `moved`; recovery also verifies the filesystem, so a
+    /// crash between the move and a journal checkpoint is still recoverable.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_mtime: Option<i64>,
+    /// Content fingerprint for copied files (shared covers), used so rollback
+    /// never deletes a replacement the user put at the copy target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
 }
 
 /// Persistent record of one apply operation, enough to restore files and DB
 /// paths in reverse.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct OrganizeJournal {
+    /// Envelope format marker; empty only for legacy pre-v2 journals.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    /// Journal schema version (2 adds integrity fields and recovery state).
+    #[serde(default = "legacy_journal_version")]
+    pub version: u32,
+    /// FNV-1a of the journal with `checksum` cleared; legacy journals have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub checksum: String,
     pub id: String,
     pub created_at: u64,
     pub updated_at: u64,
     /// `applying`, `applied`, `rolling_back` or `rolled_back`.
     pub state: String,
+    /// Coarse progress checkpoint inside `applying`/`rolling_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     pub files: Vec<JournalFile>,
     pub tracks: Vec<TrackPathMove>,
     /// Album-level row key/state moves; empty for legacy file-mode journals.
     #[serde(default)]
     pub albums: Vec<AlbumKeyMove>,
+    /// Legacy `album_vocal` rows retired by a mixed-album split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub album_deletes: Vec<AlbumKeyDelete>,
     pub bytes: u64,
     #[serde(default)]
     pub error: Option<String>,
@@ -132,6 +165,7 @@ pub(crate) struct BuiltPlan {
     pub public: OrganizePlan,
     pub moves: Vec<PlannedMove>,
     pub album_moves: Vec<PlannedAlbumMove>,
+    pub album_deletes: Vec<AlbumKeyDelete>,
     pub cleanup_dirs: Vec<String>,
     pub rollback_cleanup_dirs: Vec<String>,
 }
@@ -328,18 +362,62 @@ fn file_size(path: &Path) -> u64 {
     fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
 }
 
-fn copy_file(source: &Path, target: &Path) -> Result<()> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| Error::Other(format!("创建目录失败 {}: {error}", parent.display())))?;
+fn path_stamp(path: &Path) -> (Option<u64>, Option<i64>) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return (None, None);
+    };
+    let size = if meta.is_file() {
+        Some(meta.len())
+    } else if meta.is_dir() {
+        Some(0)
+    } else {
+        None
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64);
+    (size, mtime)
+}
+
+fn hash_file_bytes(bytes: &[u8], hash: &mut u64) {
+    for byte in bytes {
+        *hash ^= u64::from(*byte);
+        *hash = hash.wrapping_mul(0x100000001b3);
     }
-    fs::copy(source, target).map(|_| ()).map_err(|error| {
-        Error::Other(format!(
-            "复制失败 {} -> {}: {error}",
-            source.display(),
-            target.display()
-        ))
-    })
+}
+
+fn file_content_hash(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| Error::Other(format!("读取文件失败 {}: {error}", path.display())))?;
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| Error::Other(format!("读取文件失败 {}: {error}", path.display())))?;
+        if read == 0 {
+            break;
+        }
+        hash_file_bytes(&buffer[..read], &mut hash);
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+fn journal_file(source: &Path, target: &Path, kind: &str, copy: bool) -> JournalFile {
+    let (source_size, source_mtime) = path_stamp(source);
+    let content_hash = copy.then(|| file_content_hash(source).ok()).flatten();
+    JournalFile {
+        source: source.to_string_lossy().into_owned(),
+        target: target.to_string_lossy().into_owned(),
+        kind: kind.to_string(),
+        copy,
+        state: "planned".into(),
+        source_size,
+        source_mtime,
+        content_hash,
+    }
 }
 
 fn remove_empty_dir_tree(directory: &Path) -> bool {
@@ -461,7 +539,42 @@ fn token_mix(hash: &mut u64, bytes: &[u8]) {
     *hash = hash.wrapping_mul(0x100000001b3);
 }
 
-fn plan_token(mode: OrganizeMode, entries: &[OrganizePlanEntry]) -> String {
+fn token_mix_option(hash: &mut u64, value: Option<&str>) {
+    match value {
+        Some(value) => token_mix(hash, value.as_bytes()),
+        None => token_mix(hash, b"none"),
+    }
+}
+
+fn token_mix_file(hash: &mut u64, file: &PlannedFile) {
+    token_mix(hash, file.source.to_string_lossy().as_bytes());
+    token_mix(hash, file.target.to_string_lossy().as_bytes());
+    token_mix(hash, file.kind.as_bytes());
+    token_mix(hash, &[u8::from(file.copy)]);
+    let (size, mtime) = path_stamp(&file.source);
+    token_mix(hash, &size.unwrap_or(u64::MAX).to_le_bytes());
+    token_mix(hash, &mtime.unwrap_or(i64::MIN).to_le_bytes());
+}
+
+fn token_mix_track_move(hash: &mut u64, track_move: &TrackPathMove) {
+    token_mix(hash, track_move.old_path.as_bytes());
+    token_mix(hash, track_move.new_path.as_bytes());
+    token_mix_option(hash, track_move.old_media.as_deref());
+    token_mix_option(hash, track_move.new_media.as_deref());
+    token_mix_option(hash, track_move.old_album.as_deref());
+    token_mix_option(hash, track_move.new_album.as_deref());
+    token_mix_option(hash, track_move.old_cover.as_deref());
+    token_mix_option(hash, track_move.new_cover.as_deref());
+    token_mix(hash, &[u8::from(track_move.reset_album_aggregates)]);
+}
+
+fn plan_token(
+    mode: OrganizeMode,
+    entries: &[OrganizePlanEntry],
+    moves: &[PlannedMove],
+    album_moves: &[PlannedAlbumMove],
+    album_deletes: &[AlbumKeyDelete],
+) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     token_mix(&mut hash, mode.as_str().as_bytes());
     for entry in entries {
@@ -493,6 +606,37 @@ fn plan_token(mode: OrganizeMode, entries: &[OrganizePlanEntry]) -> String {
             token_mix(&mut hash, companion.kind.as_bytes());
             token_mix(&mut hash, companion.source.as_bytes());
             token_mix(&mut hash, companion.target.as_bytes());
+        }
+    }
+    for planned in moves {
+        token_mix(&mut hash, planned.root.to_string_lossy().as_bytes());
+        for file in &planned.files {
+            token_mix_file(&mut hash, file);
+        }
+        for track_move in &planned.tracks {
+            token_mix_track_move(&mut hash, track_move);
+        }
+    }
+    for planned in album_moves {
+        token_mix(&mut hash, planned.root.to_string_lossy().as_bytes());
+        token_mix(&mut hash, planned.source_dir.to_string_lossy().as_bytes());
+        token_mix(&mut hash, planned.target_dir.to_string_lossy().as_bytes());
+        token_mix(&mut hash, &planned.bytes.to_le_bytes());
+        token_mix(&mut hash, &(planned.file_count as u64).to_le_bytes());
+        let (size, mtime) = path_stamp(&planned.source_dir);
+        token_mix(&mut hash, &size.unwrap_or(u64::MAX).to_le_bytes());
+        token_mix(&mut hash, &mtime.unwrap_or(i64::MIN).to_le_bytes());
+        for track_move in &planned.tracks {
+            token_mix_track_move(&mut hash, track_move);
+        }
+    }
+    for delete in album_deletes {
+        token_mix(&mut hash, delete.album_key.as_bytes());
+        if let Some(row) = &delete.old_row {
+            token_mix(&mut hash, row.fingerprint.as_bytes());
+            token_mix(&mut hash, &row.vocal_count.to_le_bytes());
+            token_mix(&mut hash, &row.instrumental_count.to_le_bytes());
+            token_mix(&mut hash, &row.unknown_count.to_le_bytes());
         }
     }
     format!("{hash:016x}")
@@ -690,6 +834,7 @@ fn build_file_plan(
                 new_album: None,
                 old_cover: None,
                 new_cover: None,
+                reset_album_aggregates: false,
             });
         }
         if let Some(reason) = track_error {
@@ -887,7 +1032,7 @@ fn build_file_plan(
         }
     }
     let space_ok = space_error.is_none();
-    let token = plan_token(OrganizeMode::File, &entries);
+    let token = plan_token(OrganizeMode::File, &entries, &moves, &[], &[]);
     let public = OrganizePlan {
         mode: OrganizeMode::File,
         token,
@@ -908,6 +1053,7 @@ fn build_file_plan(
         public,
         moves,
         album_moves: Vec::new(),
+        album_deletes: Vec::new(),
         cleanup_dirs: Vec::new(),
         rollback_cleanup_dirs: Vec::new(),
     })
@@ -997,6 +1143,7 @@ fn build_album_plan(
     let mut entries = Vec::with_capacity(groups.len());
     let mut file_moves: Vec<PlannedMove> = Vec::new();
     let mut album_moves: Vec<PlannedAlbumMove> = Vec::new();
+    let mut album_deletes: Vec<AlbumKeyDelete> = Vec::new();
     let mut cleanup_dirs: Vec<String> = Vec::new();
     let mut rollback_cleanup_dirs: Vec<String> = Vec::new();
     let mut planned_targets: HashSet<String> = HashSet::new();
@@ -1258,6 +1405,7 @@ fn build_album_plan(
                         new_album,
                         old_cover,
                         new_cover,
+                        reset_album_aggregates: false,
                     });
                 }
             }
@@ -1502,6 +1650,19 @@ fn build_album_plan(
                         new_album,
                         old_cover,
                         new_cover,
+                        reset_album_aggregates: true,
+                    });
+                } else {
+                    side.track_moves.push(TrackPathMove {
+                        old_path: track.path.clone(),
+                        new_path: track.path.clone(),
+                        old_media: None,
+                        new_media: None,
+                        old_album: None,
+                        new_album: None,
+                        old_cover: None,
+                        new_cover: None,
+                        reset_album_aggregates: true,
                     });
                 }
                 if target_changed {
@@ -1698,6 +1859,13 @@ fn build_album_plan(
         }
         planned_targets.extend(local_targets);
 
+        if let Some(old_row) = db.album_vocal_row(&group.key)? {
+            album_deletes.push(AlbumKeyDelete {
+                album_key: group.key.clone(),
+                old_row: Some(old_row),
+            });
+        }
+
         let mut any_side_changes = false;
         for side in sides {
             let has_changes = !side.files.is_empty() || !side.track_moves.is_empty();
@@ -1809,7 +1977,13 @@ fn build_album_plan(
             .map(|planned| planned.files.len())
             .sum::<usize>();
     let space_ok = space_error.is_none();
-    let token = plan_token(OrganizeMode::Album, &entries);
+    let token = plan_token(
+        OrganizeMode::Album,
+        &entries,
+        &file_moves,
+        &album_moves,
+        &album_deletes,
+    );
     let public = OrganizePlan {
         mode: OrganizeMode::Album,
         token,
@@ -1825,9 +1999,120 @@ fn build_album_plan(
         public,
         moves: file_moves,
         album_moves,
+        album_deletes,
         cleanup_dirs,
         rollback_cleanup_dirs,
     })
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && let Ok(directory) = fs::File::open(parent)
+    {
+        let _ = directory.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}
+
+fn copy_symlink(source: &Path, target: &Path) -> Result<()> {
+    let link = fs::read_link(source)
+        .map_err(|error| Error::Other(format!("读取符号链接失败 {}: {error}", source.display())))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&link, target).map_err(|error| {
+            Error::Other(format!(
+                "复制符号链接失败 {} -> {}: {error}",
+                source.display(),
+                target.display()
+            ))
+        })?;
+    }
+    #[cfg(windows)]
+    {
+        let is_dir = fs::metadata(source)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
+        let result = if is_dir {
+            std::os::windows::fs::symlink_dir(&link, target)
+        } else {
+            std::os::windows::fs::symlink_file(&link, target)
+        };
+        result.map_err(|error| {
+            Error::Other(format!(
+                "复制符号链接失败 {} -> {}: {error}",
+                source.display(),
+                target.display()
+            ))
+        })?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, target, link);
+        return Err(Error::Other(format!(
+            "当前平台不支持复制符号链接：{}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+fn copy_to_new_file(source: &Path, target: &Path) -> Result<()> {
+    let mut input = fs::File::open(source)
+        .map_err(|error| Error::Other(format!("打开源文件失败 {}: {error}", source.display())))?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| Error::Other(format!("创建目标文件失败 {}: {error}", target.display())))?;
+    let result = (|| -> std::io::Result<()> {
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    })();
+    drop(output);
+    if let Err(error) = result {
+        let _ = fs::remove_file(target);
+        return Err(Error::Other(format!(
+            "复制失败 {} -> {}: {error}",
+            source.display(),
+            target.display()
+        )));
+    }
+    if let Ok(meta) = fs::metadata(source) {
+        let _ = fs::set_permissions(target, meta.permissions());
+    }
+    Ok(())
+}
+
+fn copy_file(source: &Path, target: &Path) -> Result<()> {
+    if path_exists(target) {
+        return Err(Error::Other(format!(
+            "复制失败：目标已存在：{}",
+            target.display()
+        )));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| Error::Other(format!("创建目录失败 {}: {error}", parent.display())))?;
+    }
+    let temp = temp_sibling(target);
+    clear_temp(&temp)?;
+    if let Err(error) = copy_to_new_file(source, &temp) {
+        let _ = clear_temp(&temp);
+        return Err(error);
+    }
+    if let Err(error) = rename_no_replace(&temp, target) {
+        let _ = clear_temp(&temp);
+        return Err(Error::Other(format!(
+            "复制失败 {} -> {}: {error}",
+            source.display(),
+            target.display()
+        )));
+    }
+    sync_parent_dir(target);
+    Ok(())
 }
 
 fn copy_dir_tree(source: &Path, target: &Path) -> Result<()> {
@@ -1843,86 +2128,172 @@ fn copy_dir_tree(source: &Path, target: &Path) -> Result<()> {
         let to = target.join(entry.file_name());
         let meta = fs::symlink_metadata(&from)
             .map_err(|error| Error::Other(format!("读取元数据失败 {}: {error}", from.display())))?;
-        if meta.is_dir() {
+        if meta.file_type().is_symlink() {
+            copy_symlink(&from, &to)?;
+        } else if meta.is_dir() {
             copy_dir_tree(&from, &to)?;
         } else if meta.is_file() {
-            fs::copy(&from, &to).map_err(|error| {
-                Error::Other(format!(
-                    "复制失败 {} -> {}: {error}",
-                    from.display(),
-                    to.display()
-                ))
-            })?;
+            copy_to_new_file(&from, &to)?;
+        } else {
+            return Err(Error::Other(format!(
+                "不支持的特殊文件，无法跨设备复制：{}",
+                from.display()
+            )));
         }
     }
     Ok(())
 }
 
 fn temp_sibling(target: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = target
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("move");
-    target.with_file_name(format!(".{name}.v1vid-tmp-{}-{suffix}", std::process::id()))
+    target.with_file_name(format!(".{name}.v1vid-tmp"))
+}
+
+fn clear_temp(temp: &Path) -> Result<()> {
+    match fs::symlink_metadata(temp) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(temp)
+            .map_err(|error| Error::Other(format!("清理临时目录失败 {}: {error}", temp.display()))),
+        Ok(_) => fs::remove_file(temp)
+            .map_err(|error| Error::Other(format!("清理临时文件失败 {}: {error}", temp.display()))),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::Other(format!(
+            "检查临时路径失败 {}: {error}",
+            temp.display()
+        ))),
+    }
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let src = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(ErrorKind::InvalidInput, "source path contains NUL"))?;
+    let dst = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(ErrorKind::InvalidInput, "target path contains NUL"))?;
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            libc::AT_FDCWD,
+            dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS) | Some(libc::EINVAL)
+    ) {
+        if path_exists(target) {
+            return Err(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                "target exists",
+            ));
+        }
+        return fs::rename(source, target);
+    }
+    Err(error)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    if path_exists(target) {
+        return Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "target exists",
+        ));
+    }
+    fs::rename(source, target)
 }
 
 fn move_file(source: &Path, target: &Path) -> Result<()> {
+    if path_exists(target) {
+        return Err(Error::Other(format!(
+            "移动失败：目标已存在：{}",
+            target.display()
+        )));
+    }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| Error::Other(format!("创建目录失败 {}: {error}", parent.display())))?;
     }
-    let source_is_dir = fs::symlink_metadata(source)
-        .map(|meta| meta.is_dir())
-        .unwrap_or(false);
-    match fs::rename(source, target) {
-        Ok(()) => Ok(()),
+    let meta = fs::symlink_metadata(source)
+        .map_err(|error| Error::Other(format!("读取源路径失败 {}: {error}", source.display())))?;
+    match rename_no_replace(source, target) {
+        Ok(()) => {
+            sync_parent_dir(target);
+            sync_parent_dir(source);
+            Ok(())
+        }
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {
             let temp = temp_sibling(target);
-            if source_is_dir {
-                if let Err(error) = copy_dir_tree(source, &temp) {
-                    let _ = fs::remove_dir_all(&temp);
-                    return Err(error);
-                }
-                if let Err(error) = fs::rename(&temp, target) {
-                    let _ = fs::remove_dir_all(&temp);
-                    return Err(Error::Other(format!(
-                        "移动目录失败 {} -> {}: {error}",
-                        source.display(),
-                        target.display()
-                    )));
-                }
-                if let Err(error) = fs::remove_dir_all(source) {
-                    return Err(Error::Other(format!(
-                        "删除源目录失败 {}: {error}",
-                        source.display()
-                    )));
-                }
-                return Ok(());
+            clear_temp(&temp)?;
+            let copy_result = if meta.file_type().is_symlink() {
+                copy_symlink(source, &temp)
+            } else if meta.is_dir() {
+                copy_dir_tree(source, &temp)
+            } else if meta.is_file() {
+                copy_to_new_file(source, &temp)
+            } else {
+                Err(Error::Other(format!(
+                    "不支持的源文件类型：{}",
+                    source.display()
+                )))
+            };
+            if let Err(error) = copy_result {
+                let _ = clear_temp(&temp);
+                return Err(error);
             }
-            if let Err(error) = fs::copy(source, &temp) {
-                let _ = fs::remove_file(&temp);
-                return Err(Error::Other(format!(
-                    "复制失败 {} -> {}: {error}",
-                    source.display(),
-                    target.display()
-                )));
-            }
-            if let Err(error) = fs::rename(&temp, target) {
-                let _ = fs::remove_file(&temp);
+            if let Err(error) = rename_no_replace(&temp, target) {
+                let _ = clear_temp(&temp);
                 return Err(Error::Other(format!(
                     "移动失败 {} -> {}: {error}",
                     source.display(),
                     target.display()
                 )));
             }
-            if let Err(error) = fs::remove_file(source) {
-                return Err(Error::Other(format!(
-                    "删除源文件失败 {}: {error}",
-                    source.display()
-                )));
+            sync_parent_dir(target);
+            let remove_result = if meta.is_dir() {
+                fs::remove_dir_all(source)
+            } else {
+                fs::remove_file(source)
+            };
+            if let Err(error) = remove_result {
+                // The source is intact. Try to remove the just-created target
+                // so we do not leave both copies and block recovery.
+                return Err(match remove_path(target) {
+                    Ok(()) => {
+                        sync_parent_dir(target);
+                        Error::Other(format!(
+                            "删除源路径失败 {}: {error}；已撤销目标副本",
+                            source.display()
+                        ))
+                    }
+                    Err(undo_error) => Error::Other(format!(
+                        "删除源路径失败 {}: {error}；且撤销目标 {} 失败：{undo_error}",
+                        source.display(),
+                        target.display()
+                    )),
+                });
             }
+            sync_parent_dir(source);
             Ok(())
         }
         Err(error) => Err(Error::Other(format!(
@@ -1980,19 +2351,85 @@ fn journal_path(directory: &Path, id: &str) -> PathBuf {
     directory.join(format!("{id}.json"))
 }
 
+fn journal_checksum(journal: &OrganizeJournal) -> Result<String> {
+    let mut copy = journal.clone();
+    copy.format = JOURNAL_FORMAT.into();
+    copy.version = JOURNAL_VERSION;
+    copy.checksum.clear();
+    let bytes = serde_json::to_vec(&copy)?;
+    let mut hash = 0xcbf29ce484222325u64;
+    hash_file_bytes(&bytes, &mut hash);
+    Ok(format!("{hash:016x}"))
+}
+
 fn write_journal(directory: &Path, journal: &OrganizeJournal) -> Result<()> {
     fs::create_dir_all(directory)?;
     let target = journal_path(directory, &journal.id);
-    let temporary = target.with_extension(format!("json.tmp-{}", std::process::id()));
-    let bytes = serde_json::to_vec_pretty(journal)?;
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, &target)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temporary = target.with_extension(format!("json.tmp-{}-{nanos}", std::process::id()));
+    let mut normalized = journal.clone();
+    normalized.format = JOURNAL_FORMAT.into();
+    normalized.version = JOURNAL_VERSION;
+    normalized.checksum = journal_checksum(&normalized)?;
+    let bytes = serde_json::to_vec_pretty(&normalized)?;
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&temporary, &target) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    sync_parent_dir(&target);
     Ok(())
 }
 
 fn load_journal(path: &Path) -> Result<OrganizeJournal> {
     let bytes = fs::read(path)?;
-    serde_json::from_slice(&bytes).map_err(Error::from)
+    let journal: OrganizeJournal = serde_json::from_slice(&bytes)?;
+    if journal.format.is_empty() && journal.version <= 1 {
+        // Legacy journals predate the integrity envelope and stay readable so
+        // their history and manual rollback remain available.
+        return Ok(journal);
+    }
+    if journal.format != JOURNAL_FORMAT {
+        return Err(Error::Other(format!(
+            "organize journal {}: 格式标识无效",
+            path.display()
+        )));
+    }
+    if journal.version != JOURNAL_VERSION {
+        return Err(Error::Other(format!(
+            "organize journal {}: 不支持的版本 {}",
+            path.display(),
+            journal.version
+        )));
+    }
+    if journal.checksum.is_empty() {
+        return Err(Error::Other(format!(
+            "organize journal {}: 缺少校验和",
+            path.display()
+        )));
+    }
+    let expected = journal_checksum(&journal)?;
+    if expected != journal.checksum {
+        return Err(Error::Other(format!(
+            "organize journal {}: 校验和不匹配",
+            path.display()
+        )));
+    }
+    Ok(journal)
 }
 
 fn scan_journals(directory: &Path) -> Vec<(PathBuf, OrganizeJournal)> {
@@ -2042,9 +2479,18 @@ fn prune_journals(directory: &Path) {
     if journals.len() <= JOURNAL_KEEP {
         return;
     }
-    let remove = journals.len() - JOURNAL_KEEP;
-    for (path, _) in journals.into_iter().take(remove) {
+    let mut remove = journals.len() - JOURNAL_KEEP;
+    for (path, journal) in journals {
+        if remove == 0 {
+            break;
+        }
+        // Never prune an operation that is still mid-flight or awaiting
+        // recovery; only settled history is eligible.
+        if matches!(journal.state.as_str(), "applying" | "rolling_back") {
+            continue;
+        }
         let _ = fs::remove_file(path);
+        remove -= 1;
     }
 }
 
@@ -2063,14 +2509,142 @@ fn new_journal_id(directory: &Path) -> String {
     id
 }
 
-type JournalParts = (
-    Vec<JournalFile>,
-    Vec<TrackPathMove>,
-    Vec<AlbumKeyMove>,
-    u64,
-    Vec<String>,
-    Vec<String>,
-);
+fn journal_paths(journal: &OrganizeJournal) -> Vec<String> {
+    let mut paths = Vec::new();
+    for file in &journal.files {
+        if !file.source.is_empty() {
+            paths.push(file.source.clone());
+        }
+        if !file.target.is_empty() {
+            paths.push(file.target.clone());
+        }
+    }
+    for track in &journal.tracks {
+        for path in [
+            Some(&track.old_path),
+            Some(&track.new_path),
+            track.old_media.as_ref(),
+            track.new_media.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !path.is_empty() {
+                paths.push(path.clone());
+            }
+        }
+    }
+    paths
+}
+
+fn path_lineage(path: &str, lineage: &mut HashSet<PathBuf>) {
+    let path = PathBuf::from(path);
+    let mut current = Some(path.as_path());
+    while let Some(part) = current {
+        if part.as_os_str().is_empty() {
+            break;
+        }
+        lineage.insert(part.to_path_buf());
+        current = part.parent();
+    }
+}
+
+fn journal_overlaps(lineage: &HashSet<PathBuf>, other: &OrganizeJournal) -> bool {
+    journal_paths(other).iter().any(|path| {
+        let mut current = Some(Path::new(path));
+        while let Some(part) = current {
+            if part.as_os_str().is_empty() {
+                break;
+            }
+            if lineage.contains(part) {
+                return true;
+            }
+            current = part.parent();
+        }
+        false
+    })
+}
+
+/// A newer non-rolled-back journal touching any path of `selected` means the
+/// old absolute paths are no longer trustworthy until that newer operation is
+/// rolled back first.
+fn newer_overlapping_journal(
+    directory: &Path,
+    selected: &OrganizeJournal,
+) -> Option<(String, String)> {
+    let mut lineage = HashSet::new();
+    for path in journal_paths(selected) {
+        path_lineage(&path, &mut lineage);
+    }
+    if lineage.is_empty() {
+        return None;
+    }
+    let selected_key = (selected.created_at, selected.id.as_str());
+    scan_journals(directory)
+        .into_iter()
+        .filter_map(|(_, journal)| {
+            if journal.id == selected.id || journal.state == "rolled_back" {
+                return None;
+            }
+            let key = (journal.created_at, journal.id.as_str());
+            if key <= selected_key {
+                return None;
+            }
+            journal_overlaps(&lineage, &journal).then_some((journal.id, journal.state))
+        })
+        .next()
+}
+
+fn is_recoverable_journal(journal: &OrganizeJournal) -> bool {
+    journal.version >= JOURNAL_VERSION
+        && matches!(journal.state.as_str(), "applying" | "rolling_back")
+}
+
+fn recover_interrupted_journals(
+    db: &Db,
+    player: Option<&Player>,
+    journal_dir: &Path,
+    job: Option<&OrganizeJob>,
+) -> Vec<(String, String)> {
+    let journals = scan_journals(journal_dir);
+    let mut errors = Vec::new();
+    for (path, mut journal) in journals.into_iter().rev() {
+        if !is_recoverable_journal(&journal) {
+            continue;
+        }
+        // Clean any deterministic copy temp left by a crash before rolling
+        // the journal back.
+        for file in &journal.files {
+            let temp = temp_sibling(Path::new(&file.target));
+            let _ = clear_temp(&temp);
+        }
+        journal.state = "rolling_back".into();
+        journal.updated_at = now_secs();
+        journal.error = None;
+        if let Err(error) = write_journal(journal_dir, &journal) {
+            errors.push((journal.id.clone(), error.to_string()));
+            continue;
+        }
+        match run_rollback(db, player, &path, &journal, job) {
+            Ok(()) => tracing::info!("organize recovered interrupted journal {}", journal.id),
+            Err(error) => {
+                tracing::warn!("organize recover {}: {error}", journal.id);
+                errors.push((journal.id.clone(), error.to_string()));
+            }
+        }
+    }
+    errors
+}
+
+struct JournalParts {
+    files: Vec<JournalFile>,
+    tracks: Vec<TrackPathMove>,
+    albums: Vec<AlbumKeyMove>,
+    album_deletes: Vec<AlbumKeyDelete>,
+    bytes: u64,
+    cleanup_dirs: Vec<String>,
+    rollback_cleanup_dirs: Vec<String>,
+}
 
 fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
     if built.mode == OrganizeMode::File {
@@ -2079,24 +2653,25 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
     let mut files = Vec::new();
     let mut tracks = Vec::new();
     let mut albums = Vec::new();
+    let album_deletes = built.album_deletes.clone();
     for planned in &built.moves {
         for file in &planned.files {
-            files.push(JournalFile {
-                source: file.source.to_string_lossy().into_owned(),
-                target: file.target.to_string_lossy().into_owned(),
-                kind: file.kind.to_string(),
-                copy: file.copy,
-            });
+            files.push(journal_file(
+                &file.source,
+                &file.target,
+                file.kind,
+                file.copy,
+            ));
         }
         tracks.extend(planned.tracks.iter().cloned());
     }
     for planned in &built.album_moves {
-        files.push(JournalFile {
-            source: planned.source_dir.to_string_lossy().into_owned(),
-            target: planned.target_dir.to_string_lossy().into_owned(),
-            kind: "album".into(),
-            copy: false,
-        });
+        files.push(journal_file(
+            &planned.source_dir,
+            &planned.target_dir,
+            "album",
+            false,
+        ));
         tracks.extend(planned.tracks.iter().cloned());
         albums.push(planned.album.clone());
     }
@@ -2107,14 +2682,15 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
         .filter(|entry| entry.action == OrganizeAction::Move)
         .map(|entry| entry.bytes)
         .fold(0u64, u64::saturating_add);
-    (
+    JournalParts {
         files,
         tracks,
         albums,
+        album_deletes,
         bytes,
-        built.cleanup_dirs.clone(),
-        built.rollback_cleanup_dirs.clone(),
-    )
+        cleanup_dirs: built.cleanup_dirs.clone(),
+        rollback_cleanup_dirs: built.rollback_cleanup_dirs.clone(),
+    }
 }
 
 /// Background apply/rollback worker shared by the daemon and status polls.
@@ -2177,24 +2753,42 @@ impl OrganizeJob {
         {
             return false;
         }
+        if let Some((_, pending)) = scan_journals(&self.journal_dir)
+            .into_iter()
+            .rev()
+            .find(|(_, journal)| is_recoverable_journal(journal))
+        {
+            self.running.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.last_error = Some(format!(
+                    "存在未完成的整理日志 {}（{}），请先回滚或重新启动恢复",
+                    pending.id, pending.state
+                ));
+            });
+            return false;
+        }
 
         let id = new_journal_id(&self.journal_dir);
         let created_at = now_secs();
-        let (files, tracks, albums, bytes, cleanup_dirs, rollback_cleanup_dirs) =
-            built_journal_parts(&built);
+        let parts = built_journal_parts(&built);
         let journal = OrganizeJournal {
+            format: JOURNAL_FORMAT.into(),
+            version: JOURNAL_VERSION,
+            checksum: String::new(),
             id: id.clone(),
             created_at,
             updated_at: created_at,
             state: "applying".into(),
-            files,
-            tracks,
-            albums,
-            bytes,
+            phase: Some("prepared".into()),
+            files: parts.files,
+            tracks: parts.tracks,
+            albums: parts.albums,
+            album_deletes: parts.album_deletes,
+            bytes: parts.bytes,
             error: None,
             warnings: Vec::new(),
-            cleanup_dirs,
-            rollback_cleanup_dirs,
+            cleanup_dirs: parts.cleanup_dirs,
+            rollback_cleanup_dirs: parts.rollback_cleanup_dirs,
         };
 
         if let Err(error) = write_journal(&self.journal_dir, &journal) {
@@ -2248,9 +2842,64 @@ impl OrganizeJob {
             });
 
         if let Err(error) = spawned {
+            let _ = fs::remove_file(journal_path(&self.journal_dir, &id));
             self.running.store(false, Ordering::Release);
             self.update_status(|status| {
                 status.running = false;
+                status.last_error = Some(error.to_string());
+            });
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn start_recovery(self: &Arc<Self>, db: Arc<Db>, player: Arc<Player>) -> bool {
+        if !scan_journals(&self.journal_dir)
+            .iter()
+            .any(|(_, journal)| is_recoverable_journal(journal))
+        {
+            return false;
+        }
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        self.update_status(|status| {
+            *status = OrganizeStatus {
+                running: true,
+                operation: Some("recover".into()),
+                last_journal: status.last_journal.clone(),
+                rollback_journal: status.rollback_journal.clone(),
+                ..OrganizeStatus::default()
+            };
+        });
+        let job = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-organize-recover".into())
+            .spawn(move || {
+                let errors =
+                    recover_interrupted_journals(&db, Some(&player), &job.journal_dir, Some(&job));
+                job.running.store(false, Ordering::Release);
+                job.update_status(|status| {
+                    status.running = false;
+                    status.operation = None;
+                    status.current = None;
+                    if let Some((id, error)) = errors.first() {
+                        status.errors += errors.len();
+                        status.last_error = Some(format!("恢复日志 {id} 失败：{error}"));
+                    }
+                });
+                job.refresh_journals();
+                prune_journals(&job.journal_dir);
+            });
+        if let Err(error) = spawned {
+            self.running.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.running = false;
+                status.operation = None;
                 status.last_error = Some(error.to_string());
             });
             return false;
@@ -2286,6 +2935,13 @@ impl OrganizeJob {
             self.running.store(false, Ordering::Release);
             return Err(Error::Other("没有可回滚的文件移动日志".into()));
         };
+        if let Some((blocker, state)) = newer_overlapping_journal(&self.journal_dir, &journal) {
+            self.running.store(false, Ordering::Release);
+            return Err(Error::Other(format!(
+                "存在后续未回滚的文件移动日志 {blocker}（{state}），请先回滚较新的操作"
+            )));
+        }
+        let previous_journal = journal.clone();
 
         journal.state = "rolling_back".into();
         journal.updated_at = now_secs();
@@ -2340,6 +2996,7 @@ impl OrganizeJob {
             });
 
         if let Err(error) = spawned {
+            let _ = write_journal(&self.journal_dir, &previous_journal);
             self.running.store(false, Ordering::Release);
             self.update_status(|status| {
                 status.running = false;
@@ -2361,8 +3018,102 @@ fn note_progress(job: Option<&OrganizeJob>, current: Option<String>, done: usize
     }
 }
 
-fn restore_files(journal: &OrganizeJournal, job: Option<&OrganizeJob>) -> Result<usize> {
+fn files_identical(left: &Path, right: &Path) -> Result<bool> {
+    let left_meta = fs::metadata(left)
+        .map_err(|error| Error::Other(format!("读取文件元数据失败 {}: {error}", left.display())))?;
+    let right_meta = fs::metadata(right).map_err(|error| {
+        Error::Other(format!("读取文件元数据失败 {}: {error}", right.display()))
+    })?;
+    if left_meta.len() != right_meta.len() {
+        return Ok(false);
+    }
+    let mut left_file = fs::File::open(left)
+        .map_err(|error| Error::Other(format!("打开文件失败 {}: {error}", left.display())))?;
+    let mut right_file = fs::File::open(right)
+        .map_err(|error| Error::Other(format!("打开文件失败 {}: {error}", right.display())))?;
+    let mut left_buf = [0u8; 64 * 1024];
+    let mut right_buf = [0u8; 64 * 1024];
+    loop {
+        let left_read = left_file
+            .read(&mut left_buf)
+            .map_err(|error| Error::Other(format!("读取文件失败 {}: {error}", left.display())))?;
+        let right_read = right_file
+            .read(&mut right_buf)
+            .map_err(|error| Error::Other(format!("读取文件失败 {}: {error}", right.display())))?;
+        if left_read != right_read {
+            return Ok(false);
+        }
+        if left_read == 0 {
+            return Ok(true);
+        }
+        if left_buf[..left_read] != right_buf[..right_read] {
+            return Ok(false);
+        }
+    }
+}
+
+fn dirs_identical(left: &Path, right: &Path) -> Result<bool> {
+    let read_names = |directory: &Path| -> Result<Vec<(std::ffi::OsString, PathBuf)>> {
+        let entries = fs::read_dir(directory).map_err(|error| {
+            Error::Other(format!("读取目录失败 {}: {error}", directory.display()))
+        })?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                Error::Other(format!("读取目录项失败 {}: {error}", directory.display()))
+            })?;
+            names.push((entry.file_name(), entry.path()));
+        }
+        names.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(names)
+    };
+    let left_entries = read_names(left)?;
+    let right_entries = read_names(right)?;
+    if left_entries.len() != right_entries.len() {
+        return Ok(false);
+    }
+    for ((left_name, left_path), (right_name, right_path)) in
+        left_entries.iter().zip(right_entries.iter())
+    {
+        if left_name != right_name || !paths_identical(left_path, right_path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn paths_identical(left: &Path, right: &Path) -> Result<bool> {
+    let left_meta = fs::symlink_metadata(left)
+        .map_err(|error| Error::Other(format!("读取路径失败 {}: {error}", left.display())))?;
+    let right_meta = fs::symlink_metadata(right)
+        .map_err(|error| Error::Other(format!("读取路径失败 {}: {error}", right.display())))?;
+    if left_meta.file_type().is_symlink() || right_meta.file_type().is_symlink() {
+        if !(left_meta.file_type().is_symlink() && right_meta.file_type().is_symlink()) {
+            return Ok(false);
+        }
+        let left_link = fs::read_link(left).map_err(|error| {
+            Error::Other(format!("读取符号链接失败 {}: {error}", left.display()))
+        })?;
+        let right_link = fs::read_link(right).map_err(|error| {
+            Error::Other(format!("读取符号链接失败 {}: {error}", right.display()))
+        })?;
+        return Ok(left_link == right_link);
+    }
+    if left_meta.is_dir() && right_meta.is_dir() {
+        dirs_identical(left, right)
+    } else if left_meta.is_file() && right_meta.is_file() {
+        files_identical(left, right)
+    } else {
+        Ok(false)
+    }
+}
+
+fn restore_files(
+    journal: &OrganizeJournal,
+    job: Option<&OrganizeJob>,
+) -> Result<(usize, Vec<String>)> {
     let mut restored = 0usize;
+    let mut warnings = Vec::new();
     let total = journal.files.len();
     for (index, file) in journal.files.iter().rev().enumerate() {
         let source = Path::new(&file.source);
@@ -2378,8 +3129,23 @@ fn restore_files(journal: &OrganizeJournal, job: Option<&OrganizeJob>) -> Result
                         target.display()
                     )));
                 }
-                fs::remove_file(target)?;
-                restored += 1;
+                let matches = match &file.content_hash {
+                    Some(expected) => file_content_hash(target).is_ok_and(|hash| hash == *expected),
+                    None if source_exists => files_identical(source, target).unwrap_or(false),
+                    None => false,
+                };
+                if matches {
+                    remove_path(target)?;
+                    sync_parent_dir(target);
+                    restored += 1;
+                } else {
+                    warnings.push(format!(
+                        "回滚：共享封面副本已被修改，保留：{}",
+                        target.display()
+                    ));
+                }
+            } else if !source_exists {
+                warnings.push(format!("回滚：共享封面副本已丢失：{}", target.display()));
             }
             note_progress(job, Some(file.target.clone()), index + 1, restored);
             continue;
@@ -2390,11 +3156,20 @@ fn restore_files(journal: &OrganizeJournal, job: Option<&OrganizeJob>) -> Result
         } else if source_exists && !target_exists {
             // Already restored (for example retrying after a partial failure).
         } else if source_exists && target_exists {
-            return Err(Error::Other(format!(
-                "回滚冲突：源和目标同时存在：{} / {}",
-                source.display(),
-                target.display()
-            )));
+            if paths_identical(source, target)? {
+                // Cross-device move interrupted after the target was complete.
+                // The source is the original, so removing the duplicate target
+                // restores the pre-apply state without touching the source.
+                remove_path(target)?;
+                sync_parent_dir(target);
+                restored += 1;
+            } else {
+                return Err(Error::Other(format!(
+                    "回滚冲突：源和目标同时存在且内容不同：{} / {}",
+                    source.display(),
+                    target.display()
+                )));
+            }
         } else {
             return Err(Error::Other(format!(
                 "回滚失败：文件缺失：{} / {}",
@@ -2405,7 +3180,7 @@ fn restore_files(journal: &OrganizeJournal, job: Option<&OrganizeJob>) -> Result
         note_progress(job, Some(file.target.clone()), index + 1, restored);
     }
     note_progress(job, None, total, restored);
-    Ok(restored)
+    Ok((restored, warnings))
 }
 
 fn inverse_moves(db: &Db, journal: &OrganizeJournal) -> Result<Vec<TrackPathMove>> {
@@ -2430,6 +3205,7 @@ fn inverse_moves(db: &Db, journal: &OrganizeJournal) -> Result<Vec<TrackPathMove
                     new_album: path_move.old_album.clone(),
                     old_cover: path_move.new_cover.clone(),
                     new_cover: path_move.old_cover.clone(),
+                    reset_album_aggregates: path_move.reset_album_aggregates,
                 });
             }
             continue;
@@ -2446,6 +3222,7 @@ fn inverse_moves(db: &Db, journal: &OrganizeJournal) -> Result<Vec<TrackPathMove
                 new_album: path_move.old_album.clone(),
                 old_cover: path_move.new_cover.clone(),
                 new_cover: path_move.old_cover.clone(),
+                reset_album_aggregates: path_move.reset_album_aggregates,
             }),
             (false, true) => {}
             (true, true) => {
@@ -2468,11 +3245,30 @@ fn inverse_moves(db: &Db, journal: &OrganizeJournal) -> Result<Vec<TrackPathMove
 fn rewrite_player_paths(player: &Player, journal: &OrganizeJournal, invert: bool) -> Result<usize> {
     let mut path_map = HashMap::new();
     let mut media_map = HashMap::new();
+    let mut album_map = HashMap::new();
+    let mut cover_map = HashMap::new();
     for path_move in &journal.tracks {
-        if invert {
-            path_map.insert(path_move.new_path.clone(), path_move.old_path.clone());
+        let (old_path, new_path, album, cover) = if invert {
+            (
+                path_move.new_path.as_str(),
+                path_move.old_path.as_str(),
+                path_move.old_album.as_ref(),
+                path_move.old_cover.as_ref(),
+            )
         } else {
-            path_map.insert(path_move.old_path.clone(), path_move.new_path.clone());
+            (
+                path_move.old_path.as_str(),
+                path_move.new_path.as_str(),
+                path_move.new_album.as_ref(),
+                path_move.new_cover.as_ref(),
+            )
+        };
+        path_map.insert(old_path.to_string(), new_path.to_string());
+        if let Some(album) = album {
+            album_map.insert(old_path.to_string(), album.clone());
+        }
+        if let Some(cover) = cover {
+            cover_map.insert(old_path.to_string(), cover.clone());
         }
         if let (Some(old), Some(new)) = (&path_move.old_media, &path_move.new_media) {
             if invert {
@@ -2494,7 +3290,7 @@ fn rewrite_player_paths(player: &Player, journal: &OrganizeJournal, invert: bool
     if path_map.is_empty() {
         Ok(0)
     } else {
-        player.relocate_paths(&path_map, &media_map)
+        player.relocate_paths(&path_map, &media_map, &album_map, &cover_map)
     }
 }
 
@@ -2508,10 +3304,20 @@ fn inverse_audio_moves(journal: &OrganizeJournal) -> Vec<(String, String)> {
 
 fn db_apply_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>> {
     if journal.albums.is_empty() {
-        db.relocate_paths(&journal.tracks, &journal.audio_moves())?;
-        Ok(Vec::new())
+        let (_, warnings) = db.relocate_paths(
+            &journal.tracks,
+            &journal.audio_moves(),
+            &journal.album_deletes,
+            false,
+        )?;
+        Ok(warnings)
     } else {
-        let (_, warnings) = db.relocate_album_paths(&journal.tracks, &journal.albums, false)?;
+        let (_, warnings) = db.relocate_album_paths(
+            &journal.tracks,
+            &journal.albums,
+            &journal.album_deletes,
+            false,
+        )?;
         Ok(warnings)
     }
 }
@@ -2519,12 +3325,19 @@ fn db_apply_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>> {
 fn db_restore_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>> {
     let inverse = inverse_moves(db, journal)?;
     if journal.albums.is_empty() {
-        if !inverse.is_empty() {
-            db.relocate_paths(&inverse, &inverse_audio_moves(journal))?;
+        if !inverse.is_empty() || !journal.album_deletes.is_empty() {
+            let (_, warnings) = db.relocate_paths(
+                &inverse,
+                &inverse_audio_moves(journal),
+                &journal.album_deletes,
+                true,
+            )?;
+            return Ok(warnings);
         }
         Ok(Vec::new())
     } else {
-        let (_, warnings) = db.relocate_album_paths(&inverse, &journal.albums, true)?;
+        let (_, warnings) =
+            db.relocate_album_paths(&inverse, &journal.albums, &journal.album_deletes, true)?;
         Ok(warnings)
     }
 }
@@ -2541,7 +3354,7 @@ fn run_apply(
     if let Some(player) = player
         && player.state().status != PlaybackStatus::Stopped
     {
-        let error = Error::Other("请先停止播放再移动文件".into());
+        let error = Error::Other("请先停止移动播放中的文件".into());
         saved.error = Some(error.to_string());
         let _ = write_journal(journal_dir, &saved);
         return Err(error);
@@ -2560,7 +3373,8 @@ fn run_apply(
             let restore = restore_files(journal, job);
             saved.updated_at = now_secs();
             saved.error = Some(error.to_string());
-            if restore.is_ok() {
+            if let Ok((_, warnings)) = &restore {
+                saved.warnings.extend(warnings.iter().cloned());
                 saved.state = "rolled_back".into();
             }
             let _ = write_journal(journal_dir, &saved);
@@ -2576,14 +3390,44 @@ fn run_apply(
     }
     note_progress(job, None, journal.files.len(), done);
 
+    saved.phase = Some("files_moved".into());
+    for file in &mut saved.files {
+        file.state = "moved".into();
+    }
+    saved.updated_at = now_secs();
+    if let Err(error) = write_journal(journal_dir, &saved) {
+        let restore = restore_files(journal, job);
+        saved.error = Some(error.to_string());
+        if let Ok((_, warnings)) = &restore {
+            saved.warnings.extend(warnings.iter().cloned());
+            saved.state = "rolled_back".into();
+        }
+        let _ = write_journal(journal_dir, &saved);
+        return match restore {
+            Ok(_) => Err(error),
+            Err(restore_error) => Err(Error::Other(format!(
+                "{error}; 恢复文件失败：{restore_error}"
+            ))),
+        };
+    }
+
     // Stage 2: update all DB path references atomically.
     match db_apply_journal(db, journal) {
-        Ok(warnings) => saved.warnings = warnings,
+        Ok(warnings) => {
+            for warning in &warnings {
+                tracing::warn!("organize apply {}: {warning}", journal.id);
+            }
+            saved.warnings.extend(warnings);
+            saved.phase = Some("db_applied".into());
+            saved.updated_at = now_secs();
+            write_journal(journal_dir, &saved)?;
+        }
         Err(error) => {
             let restore = restore_files(journal, job);
             saved.updated_at = now_secs();
             saved.error = Some(error.to_string());
-            if restore.is_ok() {
+            if let Ok((_, warnings)) = &restore {
+                saved.warnings.extend(warnings.iter().cloned());
                 saved.state = "rolled_back".into();
             }
             let _ = write_journal(journal_dir, &saved);
@@ -2606,6 +3450,9 @@ fn run_apply(
         let file_restore = restore_files(journal, job);
         saved.updated_at = now_secs();
         saved.error = Some(error.to_string());
+        if let Ok((_, warnings)) = &file_restore {
+            saved.warnings.extend(warnings.iter().cloned());
+        }
         if db_restore.is_ok() && file_restore.is_ok() {
             saved.state = "rolled_back".into();
         }
@@ -2622,15 +3469,21 @@ fn run_apply(
             ))),
         };
     }
+    saved.phase = Some("player_synced".into());
+    saved.updated_at = now_secs();
+    write_journal(journal_dir, &saved)?;
 
     for directory in &journal.cleanup_dirs {
         let path = Path::new(directory);
-        if path.is_dir() {
-            let _ = remove_empty_dir_tree(path);
+        if path.is_dir() && !remove_empty_dir_tree(path) && path.is_dir() {
+            saved
+                .warnings
+                .push(format!("源目录未清空，已保留：{}", path.display()));
         }
     }
 
     saved.state = "applied".into();
+    saved.phase = Some("applied".into());
     saved.updated_at = now_secs();
     saved.error = None;
     write_journal(journal_dir, &saved)?;
@@ -2655,8 +3508,8 @@ fn run_rollback(
         // Reverse order: move files back, then revert DB references, then the
         // stopped queue. Every step checks current existence so a retry after
         // an interrupted rollback resumes safely.
-        restore_files(journal, job)?;
-        let warnings = db_restore_journal(db, journal)?;
+        let (_, mut warnings) = restore_files(journal, job)?;
+        warnings.extend(db_restore_journal(db, journal)?);
         saved.warnings = warnings;
         if let Some(player) = player {
             rewrite_player_paths(player, journal, true)?;
@@ -2677,6 +3530,7 @@ fn run_rollback(
     match result {
         Ok(()) => {
             saved.state = "rolled_back".into();
+            saved.phase = Some("rolled_back".into());
             saved.error = None;
             write_journal(
                 journal_path.parent().unwrap_or_else(|| Path::new(".")),
@@ -2756,21 +3610,51 @@ mod tests {
     }
 
     fn journal_from_plan(built: &BuiltPlan, id: &str) -> OrganizeJournal {
-        let (files, tracks, albums, bytes, cleanup_dirs, rollback_cleanup_dirs) =
-            built_journal_parts(built);
+        let parts = built_journal_parts(built);
         OrganizeJournal {
+            format: JOURNAL_FORMAT.into(),
+            version: JOURNAL_VERSION,
+            checksum: String::new(),
             id: id.into(),
             created_at: 1,
             updated_at: 1,
             state: "applying".into(),
-            files,
-            tracks,
-            albums,
-            bytes,
+            phase: Some("prepared".into()),
+            files: parts.files,
+            tracks: parts.tracks,
+            albums: parts.albums,
+            album_deletes: parts.album_deletes,
+            bytes: parts.bytes,
             error: None,
             warnings: Vec::new(),
-            cleanup_dirs,
-            rollback_cleanup_dirs,
+            cleanup_dirs: parts.cleanup_dirs,
+            rollback_cleanup_dirs: parts.rollback_cleanup_dirs,
+        }
+    }
+
+    fn test_journal(
+        id: &str,
+        files: Vec<JournalFile>,
+        tracks: Vec<TrackPathMove>,
+    ) -> OrganizeJournal {
+        OrganizeJournal {
+            format: JOURNAL_FORMAT.into(),
+            version: JOURNAL_VERSION,
+            checksum: String::new(),
+            id: id.into(),
+            created_at: 1,
+            updated_at: 1,
+            state: "applied".into(),
+            phase: Some("applied".into()),
+            files,
+            tracks,
+            albums: Vec::new(),
+            album_deletes: Vec::new(),
+            bytes: 0,
+            error: None,
+            warnings: Vec::new(),
+            cleanup_dirs: Vec::new(),
+            rollback_cleanup_dirs: Vec::new(),
         }
     }
 
@@ -3850,6 +4734,396 @@ mod tests {
                 .all(|companion| companion.target.contains("FLAC+JPG+LOG"))
         }));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn same_path_album_rename_keeps_cue_media_path() {
+        let base = temp_root("same-path-media");
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let media = "/music/album.flac";
+        let track = Track {
+            path: "/music/album.flac#cue1".into(),
+            media_path: Some(media.into()),
+            album: "Album".into(),
+            ..Track::default()
+        };
+        db.upsert_track(&track).unwrap();
+        let path_move = TrackPathMove {
+            old_path: track.path.clone(),
+            new_path: track.path.clone(),
+            old_media: None,
+            new_media: None,
+            old_album: Some("Album".into()),
+            new_album: Some("Album (Instrumental)".into()),
+            old_cover: None,
+            new_cover: None,
+            reset_album_aggregates: false,
+        };
+        let (_, warnings) = db.relocate_paths(&[path_move], &[], &[], false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let moved = db.get_track_by_path(&track.path).unwrap().unwrap();
+        assert_eq!(moved.album, "Album (Instrumental)");
+        assert_eq!(moved.media_path.as_deref(), Some(media));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn metadata_rollback_uses_cas_and_preserves_user_edits() {
+        let base = temp_root("meta-cas");
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let old = "/music/Album/song.flac";
+        let new = "/music/纯音乐/Album (Instrumental)/song.flac";
+        let old_cover = "/music/Album/cover.jpg";
+        let new_cover = "/music/纯音乐/Album (Instrumental)/cover.jpg";
+        let track = Track {
+            path: old.into(),
+            album: "Album".into(),
+            cover_path: Some(old_cover.into()),
+            ..Track::default()
+        };
+        db.upsert_track(&track).unwrap();
+        let applied = TrackPathMove {
+            old_path: old.into(),
+            new_path: new.into(),
+            old_media: None,
+            new_media: None,
+            old_album: Some("Album".into()),
+            new_album: Some("Album (Instrumental)".into()),
+            old_cover: Some(old_cover.into()),
+            new_cover: Some(new_cover.into()),
+            reset_album_aggregates: false,
+        };
+        let (_, warnings) = db
+            .relocate_paths(std::slice::from_ref(&applied), &[], &[], false)
+            .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let mut edited = db.get_track_by_path(new).unwrap().unwrap();
+        edited.album = "User Album".into();
+        edited.cover_path = Some("/music/user-cover.jpg".into());
+        db.upsert_track(&edited).unwrap();
+
+        let inverse = TrackPathMove {
+            old_path: new.into(),
+            new_path: old.into(),
+            old_media: None,
+            new_media: None,
+            old_album: Some("Album (Instrumental)".into()),
+            new_album: Some("Album".into()),
+            old_cover: Some(new_cover.into()),
+            new_cover: Some(old_cover.into()),
+            reset_album_aggregates: false,
+        };
+        let (_, warnings) = db.relocate_paths(&[inverse], &[], &[], true).unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|warning| warning.contains("专辑")));
+        assert!(warnings.iter().any(|warning| warning.contains("封面")));
+        let restored = db.get_track_by_path(old).unwrap().unwrap();
+        assert_eq!(restored.album, "User Album");
+        assert_eq!(
+            restored.cover_path.as_deref(),
+            Some("/music/user-cover.jpg")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn split_invalidates_album_aggregates_and_retires_legacy_album_row() {
+        let base = temp_root("split-aggregates");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let vocal_song = album.join("01 vocal.flac");
+        let inst_song = album.join("02 inst.flac");
+        fs::write(&vocal_song, b"vocal").unwrap();
+        fs::write(&inst_song, b"inst").unwrap();
+        let vocal_track = add_track(&db, &vocal_song, "Vocal", None);
+        let inst_track = add_track(&db, &inst_song, "Inst", None);
+        set_model_class(&db, &vocal_track, VocalClass::Vocal);
+        set_model_class(&db, &inst_track, VocalClass::Instrumental);
+        let ids: Vec<i64> = db
+            .list_tracks()
+            .unwrap()
+            .into_iter()
+            .map(|track| track.id)
+            .collect();
+        db.set_album_loudness(&ids, -14.0, 0.9).unwrap();
+        db.refresh_album_vocal_model().unwrap();
+        let album_key = album.to_string_lossy().into_owned();
+        assert!(db.album_vocal_row(&album_key).unwrap().is_some());
+
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "split-aggregates");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        for track in db.list_tracks().unwrap() {
+            assert!(track.album_lufs.is_none(), "{}", track.path);
+            assert!(track.album_lufs_peak.is_none(), "{}", track.path);
+            assert!(track.replaygain_album_gain.is_none(), "{}", track.path);
+            assert!(track.replaygain_album_peak.is_none(), "{}", track.path);
+        }
+        assert!(db.album_vocal_row(&album_key).unwrap().is_none());
+
+        let journal_path = journal_path(&journal_dir, "split-aggregates");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(db.album_vocal_row(&album_key).unwrap().is_some());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn journal_integrity_rejects_tampering_and_loads_legacy_entries() {
+        let base = temp_root("journal-integrity");
+        let journal = test_journal("j1", Vec::new(), Vec::new());
+        write_journal(&base, &journal).unwrap();
+        let path = journal_path(&base, "j1");
+        let loaded = load_journal(&path).unwrap();
+        assert_eq!(loaded.format, JOURNAL_FORMAT);
+        assert_eq!(loaded.version, JOURNAL_VERSION);
+        assert!(!loaded.checksum.is_empty());
+
+        let text = fs::read_to_string(&path).unwrap();
+        let tampered = text.replacen("\"applied\"", "\"rolled_back\"", 1);
+        assert_ne!(text, tampered);
+        fs::write(&path, tampered).unwrap();
+        assert!(load_journal(&path).is_err());
+
+        let legacy = r#"{"id":"legacy","created_at":1,"updated_at":1,"state":"applied","files":[],"tracks":[],"bytes":0}"#;
+        fs::write(&path, legacy).unwrap();
+        let loaded = load_journal(&path).unwrap();
+        assert_eq!(loaded.id, "legacy");
+        assert_eq!(loaded.version, 1);
+        assert!(!is_recoverable_journal(&loaded));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn file_moves_and_copies_never_overwrite_existing_targets() {
+        let base = temp_root("no-clobber");
+        let source = base.join("source.flac");
+        let target = base.join("target.flac");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&target, b"existing").unwrap();
+
+        assert!(move_file(&source, &target).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+
+        assert!(copy_file(&source, &target).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+        assert!(!path_exists(&temp_sibling(&target)));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_resolves_verified_duplicates_and_protects_replaced_copies() {
+        let base = temp_root("restore-duplicates");
+        let source = base.join("source.flac");
+        let target = base.join("target.flac");
+        fs::write(&source, b"same").unwrap();
+        fs::write(&target, b"same").unwrap();
+        let mut journal = test_journal(
+            "duplicate",
+            vec![journal_file(&source, &target, "audio", false)],
+            Vec::new(),
+        );
+        let (restored, warnings) = restore_files(&journal, None).unwrap();
+        assert_eq!(restored, 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(source.is_file());
+        assert!(!target.exists());
+
+        fs::write(&source, b"left").unwrap();
+        fs::write(&target, b"right").unwrap();
+        journal.files = vec![journal_file(&source, &target, "audio", false)];
+        assert!(restore_files(&journal, None).is_err());
+        assert!(source.is_file() && target.is_file());
+
+        let cover_source = base.join("cover-src.jpg");
+        let cover_target = base.join("cover-dst.jpg");
+        fs::write(&cover_source, b"original-cover").unwrap();
+        fs::write(&cover_target, b"user-cover").unwrap();
+        journal.files = vec![journal_file(&cover_source, &cover_target, "cover", true)];
+        let (restored, warnings) = restore_files(&journal, None).unwrap();
+        assert_eq!(restored, 0);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("已被修改"));
+        assert_eq!(fs::read(&cover_target).unwrap(), b"user-cover");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn interrupted_apply_after_db_commit_is_recovered() {
+        let base = temp_root("recover-db-commit");
+        let root = base.join("music");
+        let album = root.join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let song = album.join("song.flac");
+        fs::write(&song, b"audio").unwrap();
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Vocal);
+        let built = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+        )
+        .unwrap();
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "recover-db-commit");
+        write_journal(&journal_dir, &journal).unwrap();
+        let target = root.join("人声").join("Album").join("song.flac");
+        move_file(&song, &target).unwrap();
+        db_apply_journal(&db, &journal).unwrap();
+
+        let errors = recover_interrupted_journals(&db, None, &journal_dir, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(song.is_file());
+        assert!(!target.exists());
+        assert!(
+            db.get_track_by_path(&song.to_string_lossy())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db.get_track_by_path(&target.to_string_lossy())
+                .unwrap()
+                .is_none()
+        );
+        let loaded = load_journal(&journal_path(&journal_dir, "recover-db-commit")).unwrap();
+        assert_eq!(loaded.state, "rolled_back");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn interrupted_apply_is_recovered_on_startup() {
+        let base = temp_root("recover-apply");
+        let root = base.join("music");
+        let album = root.join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let song = album.join("song.flac");
+        fs::write(&song, b"audio").unwrap();
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Vocal);
+        let built = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+        )
+        .unwrap();
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "recover-apply");
+        write_journal(&journal_dir, &journal).unwrap();
+        let target = root.join("人声").join("Album").join("song.flac");
+        move_file(&song, &target).unwrap();
+
+        let errors = recover_interrupted_journals(&db, None, &journal_dir, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(song.is_file());
+        assert!(!target.exists());
+        let loaded = load_journal(&journal_path(&journal_dir, "recover-apply")).unwrap();
+        assert_eq!(loaded.state, "rolled_back");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn newer_overlapping_journal_blocks_older_rollback() {
+        let base = temp_root("journal-order");
+        let older = test_journal(
+            "older",
+            vec![JournalFile {
+                source: "/music/old/Album".into(),
+                target: "/music/new/Album".into(),
+                kind: "album".into(),
+                copy: false,
+                state: String::new(),
+                source_size: None,
+                source_mtime: None,
+                content_hash: None,
+            }],
+            Vec::new(),
+        );
+        let mut newer = test_journal(
+            "newer",
+            vec![JournalFile {
+                source: "/music/new/Album/01.flac".into(),
+                target: "/music/other/01.flac".into(),
+                kind: "audio".into(),
+                copy: false,
+                state: String::new(),
+                source_size: None,
+                source_mtime: None,
+                content_hash: None,
+            }],
+            Vec::new(),
+        );
+        newer.created_at = 2;
+        write_journal(&base, &older).unwrap();
+        write_journal(&base, &newer).unwrap();
+        assert_eq!(
+            newer_overlapping_journal(&base, &older),
+            Some(("newer".into(), "applied".into()))
+        );
+        newer.state = "rolled_back".into();
+        write_journal(&base, &newer).unwrap();
+        assert!(newer_overlapping_journal(&base, &older).is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn plan_token_changes_when_source_file_metadata_changes() {
+        let base = temp_root("token-metadata");
+        let root = base.join("music");
+        fs::create_dir_all(&root).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let song = root.join("song.flac");
+        fs::write(&song, b"audio").unwrap();
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Vocal);
+        let first = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+        )
+        .unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&song).unwrap();
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        drop(file);
+        let second = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+        )
+        .unwrap();
+        assert_ne!(first.public.token, second.public.token);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_copy_preserves_symlinks() {
+        let base = temp_root("dir-symlink");
+        let source = base.join("source");
+        let target = base.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("song.flac"), b"audio").unwrap();
+        std::os::unix::fs::symlink("song.flac", source.join("link.flac")).unwrap();
+        copy_dir_tree(&source, &target).unwrap();
+        assert_eq!(fs::read(target.join("song.flac")).unwrap(), b"audio");
+        assert_eq!(
+            fs::read_link(target.join("link.flac")).unwrap(),
+            PathBuf::from("song.flac")
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

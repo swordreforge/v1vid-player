@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
@@ -31,6 +31,15 @@ pub(crate) struct TrackPathMove {
     pub old_cover: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_cover: Option<String>,
+    /// Clear album-wide loudness/replay-gain aggregates after a split, since
+    /// both sides no longer contain the tracks the old values were computed
+    /// from. Rollback leaves them cleared for the next analysis pass.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reset_album_aggregates: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Album row identity/state change recorded in the organize journal.
@@ -41,6 +50,15 @@ pub(crate) struct AlbumKeyMove {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_row: Option<StoredAlbumVocal>,
     pub applied_row: StoredAlbumVocal,
+}
+
+/// Legacy `album_vocal` row invalidated by a mixed-album split, journaled so
+/// rollback can put it back if it was not modified in the meantime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AlbumKeyDelete {
+    pub album_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_row: Option<StoredAlbumVocal>,
 }
 
 fn rewrite_playlist_dir(tx: &Connection, old_dir: &str, new_dir: &str) -> Result<()> {
@@ -97,17 +115,176 @@ fn rename_playlist_path(tx: &Connection, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// Applies one track row move inside an open transaction.
+///
+/// `album` and `cover_path` use compare-and-swap semantics: if another writer
+/// changed the current value since the plan was made, the current value is
+/// preserved and a warning is recorded instead of silently overwriting it.
+fn relocate_track_rows(
+    tx: &Connection,
+    moves: &[TrackPathMove],
+    revision: u64,
+    invert: bool,
+    warnings: &mut Vec<String>,
+) -> Result<usize> {
+    let mut vocal_changed = 0usize;
+    for path_move in moves {
+        let current: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT album, cover_path FROM tracks WHERE path = ?1",
+                [path_move.old_path.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((current_album, current_cover)) = current else {
+            return Err(Error::Other(format!(
+                "track to relocate not found: {}",
+                path_move.old_path
+            )));
+        };
+
+        let next_album = match (
+            path_move.new_album.as_deref(),
+            path_move.old_album.as_deref(),
+        ) {
+            (Some(new), Some(expected)) => {
+                if current_album == new || current_album == expected {
+                    new.to_string()
+                } else {
+                    warnings.push(format!(
+                        "{}：曲目专辑已被修改，保留当前值（{}）：{}",
+                        if invert { "回滚" } else { "整理" },
+                        current_album,
+                        path_move.old_path,
+                    ));
+                    current_album.clone()
+                }
+            }
+            (Some(new), None) => new.to_string(),
+            _ => current_album.clone(),
+        };
+        let next_cover = match (
+            path_move.new_cover.as_deref(),
+            path_move.old_cover.as_deref(),
+        ) {
+            (Some(new), Some(expected)) => {
+                if current_cover.as_deref() == Some(new)
+                    || current_cover.as_deref() == Some(expected)
+                {
+                    Some(new.to_string())
+                } else {
+                    warnings.push(format!(
+                        "{}：曲目封面路径已被修改，保留当前值：{}",
+                        if invert { "回滚" } else { "整理" },
+                        path_move.old_path,
+                    ));
+                    current_cover.clone()
+                }
+            }
+            (Some(new), None) => Some(new.to_string()),
+            _ => current_cover.clone(),
+        };
+
+        let updated = tx.execute(
+            "UPDATE tracks
+             SET path = ?1,
+                 media_path = COALESCE(?2, media_path),
+                 album = ?3,
+                 cover_path = ?4,
+                 library_rev = ?5
+             WHERE path = ?6",
+            params![
+                path_move.new_path,
+                path_move.new_media,
+                next_album,
+                next_cover,
+                revision as i64,
+                path_move.old_path,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(Error::Other(format!(
+                "track to relocate not found: {}",
+                path_move.old_path
+            )));
+        }
+        if path_move.reset_album_aggregates && !invert {
+            tx.execute(
+                "UPDATE tracks
+                 SET album_lufs = NULL,
+                     album_lufs_peak = NULL,
+                     rg_album_gain = NULL,
+                     rg_album_peak = NULL
+                 WHERE path = ?1",
+                [path_move.new_path.as_str()],
+            )?;
+        }
+        vocal_changed += tx.execute(
+            "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
+            params![path_move.new_path, path_move.old_path],
+        )?;
+    }
+    Ok(vocal_changed)
+}
+
+/// Deletes legacy `album_vocal` rows retired by a split on apply, or restores
+/// them on rollback when the key was not re-created/changed in the meantime.
+fn apply_album_deletes(
+    tx: &Connection,
+    deletes: &[AlbumKeyDelete],
+    album_revision: u64,
+    invert: bool,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    for delete in deletes {
+        let Some(old_row) = &delete.old_row else {
+            continue;
+        };
+        let current = read_album_row(tx, &delete.album_key)?;
+        if !invert {
+            match current {
+                Some(row) if row == *old_row => {
+                    delete_album_row(tx, &delete.album_key)?;
+                }
+                Some(_) => warnings.push(format!(
+                    "整理：专辑分类已被修改，保留当前值：{}",
+                    delete.album_key
+                )),
+                None => {}
+            }
+        } else {
+            match current {
+                None => {
+                    write_album_row(tx, old_row, album_revision)?;
+                }
+                Some(row) if row == *old_row => {}
+                Some(_) => warnings.push(format!(
+                    "回滚时专辑分类已被修改，保留当前值：{}",
+                    delete.album_key
+                )),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     /// Moves every path reference in one transaction: tracks, track_vocal,
     /// playlist items, library tombstones and revisions. On any failure the
     /// transaction rolls back and leaves the old paths untouched.
+    ///
+    /// Album/cover metadata changes use CAS against the expected old value and
+    /// return warnings when the row changed underneath the plan. Same-path
+    /// metadata-only moves keep an existing CUE `media_path` intact.
     pub(crate) fn relocate_paths(
         &self,
         moves: &[TrackPathMove],
         media_moves: &[(String, String)],
-    ) -> Result<u64> {
-        if moves.is_empty() && media_moves.is_empty() {
-            return Ok(self.library_revision());
+        album_deletes: &[AlbumKeyDelete],
+        invert: bool,
+    ) -> Result<(u64, Vec<String>)> {
+        if moves.is_empty() && media_moves.is_empty() && album_deletes.is_empty() {
+            return Ok((self.library_revision(), Vec::new()));
         }
 
         let conn = self.lock()?;
@@ -117,43 +294,18 @@ impl Db {
         tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let revision = super::tracks::allocate_revision_pub(&tx)?;
 
-        let mut vocal_changed = 0usize;
-        for path_move in moves {
-            let updated = tx.execute(
-                "UPDATE tracks
-                 SET path = ?1, media_path = ?2,
-                     album = COALESCE(?3, album),
-                     cover_path = COALESCE(?4, cover_path),
-                     library_rev = ?5
-                 WHERE path = ?6",
-                params![
-                    path_move.new_path,
-                    path_move.new_media,
-                    path_move.new_album,
-                    path_move.new_cover,
-                    revision as i64,
-                    path_move.old_path,
-                ],
-            )?;
-            if updated != 1 {
-                return Err(Error::Other(format!(
-                    "track to relocate not found: {}",
-                    path_move.old_path
-                )));
-            }
-            vocal_changed += tx.execute(
-                "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
-                params![path_move.new_path, path_move.old_path],
-            )?;
-        }
-
+        let mut warnings = Vec::new();
+        let vocal_changed = relocate_track_rows(&tx, moves, revision, invert, &mut warnings)?;
         if vocal_changed > 0 {
             tx.execute(
                 "UPDATE vocal_state SET revision = revision + 1 WHERE id = 1",
                 [],
             )?;
         }
-        super::vocal::allocate_album_revision(&tx)?;
+        if !album_deletes.is_empty() {
+            let album_revision = allocate_album_revision(&tx)?;
+            apply_album_deletes(&tx, album_deletes, album_revision, invert, &mut warnings)?;
+        }
 
         for path_move in moves {
             rename_playlist_path(&tx, &path_move.old_path, &path_move.new_path)?;
@@ -182,8 +334,7 @@ impl Db {
         }
 
         tx.commit()?;
-        self.set_library_revision(revision);
-        Ok(revision)
+        Ok((revision, warnings))
     }
 
     /// Album-level relocation: rewrites every track/media/playlist path under
@@ -194,9 +345,10 @@ impl Db {
         &self,
         moves: &[TrackPathMove],
         albums: &[AlbumKeyMove],
+        album_deletes: &[AlbumKeyDelete],
         invert: bool,
     ) -> Result<(u64, Vec<String>)> {
-        if moves.is_empty() && albums.is_empty() {
+        if moves.is_empty() && albums.is_empty() && album_deletes.is_empty() {
             return Ok((self.library_revision(), Vec::new()));
         }
         let conn = self.lock()?;
@@ -204,35 +356,8 @@ impl Db {
         tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let revision = super::tracks::allocate_revision_pub(&tx)?;
 
-        let mut vocal_changed = 0usize;
-        for path_move in moves {
-            let updated = tx.execute(
-                "UPDATE tracks
-                 SET path = ?1, media_path = ?2,
-                     album = COALESCE(?3, album),
-                     cover_path = COALESCE(?4, cover_path),
-                     library_rev = ?5
-                 WHERE path = ?6",
-                params![
-                    path_move.new_path,
-                    path_move.new_media,
-                    path_move.new_album,
-                    path_move.new_cover,
-                    revision as i64,
-                    path_move.old_path,
-                ],
-            )?;
-            if updated != 1 {
-                return Err(Error::Other(format!(
-                    "track to relocate not found: {}",
-                    path_move.old_path
-                )));
-            }
-            vocal_changed += tx.execute(
-                "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
-                params![path_move.new_path, path_move.old_path],
-            )?;
-        }
+        let mut warnings = Vec::new();
+        let vocal_changed = relocate_track_rows(&tx, moves, revision, invert, &mut warnings)?;
         if vocal_changed > 0 {
             tx.execute(
                 "UPDATE vocal_state SET revision = revision + 1 WHERE id = 1",
@@ -252,8 +377,7 @@ impl Db {
             rename_playlist_path(&tx, &path_move.old_path, &path_move.new_path)?;
         }
 
-        let mut warnings = Vec::new();
-        if !albums.is_empty() {
+        if !albums.is_empty() || !album_deletes.is_empty() {
             let album_revision = allocate_album_revision(&tx)?;
             for album in albums {
                 if album.old_key == album.new_key {
@@ -294,6 +418,7 @@ impl Db {
                     }
                 }
             }
+            apply_album_deletes(&tx, album_deletes, album_revision, invert, &mut warnings)?;
         }
 
         for path_move in moves {
@@ -309,7 +434,6 @@ impl Db {
         }
 
         tx.commit()?;
-        self.set_library_revision(revision);
         Ok((revision, warnings))
     }
 
