@@ -2,6 +2,7 @@ mod appearance;
 mod device;
 mod eq;
 mod library;
+mod metadata;
 mod organize;
 mod playback;
 mod playlists;

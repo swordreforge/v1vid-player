@@ -7,7 +7,8 @@ use std::sync::Arc;
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
-    LibrarySnapshot, OrganizePlan, OrganizeStatus, PlaylistSnapshot, VocalClass,
+    LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
+    PlaylistSnapshot, VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -522,6 +523,20 @@ pub enum Message {
     OrganizeRollbackStarted(Result<OrganizeStatus, String>),
     OrganizeStatusLoaded(Result<OrganizeStatus, String>),
     OrganizePolled(Result<OrganizeStatus, String>),
+    /// Toggle the optional online providers for the next metadata preview.
+    MetadataToggleOnline,
+    MetadataToggleSidecar,
+    MetadataInventoryRequested,
+    MetadataInventoryLoaded(Result<MetadataInventory, String>),
+    MetadataPreview,
+    MetadataRefresh,
+    MetadataApply,
+    MetadataRollback,
+    MetadataPlanned(Result<MetadataPlan, String>),
+    MetadataStarted(Result<MetadataStatus, String>),
+    MetadataRollbackStarted(Result<MetadataStatus, String>),
+    MetadataStatusLoaded(Result<MetadataStatus, String>),
+    MetadataPolled(Result<MetadataStatus, String>),
     /// Background `player.state` snapshot.
     PlayerPolled(Result<PlayerState, String>),
     /// Background `lyrics.get` answer for the track path in flight.

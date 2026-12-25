@@ -14,10 +14,11 @@ use crate::ipc::protocol::{
     BINARY_SCHEMA_SYNC,
 };
 use crate::lyrics_lookup::LyricsLookup;
+use crate::metadata::MetadataJob;
 use crate::organize::OrganizeJob;
 use crate::paths;
 use crate::player::Player;
-use crate::scan::ScanJob;
+use crate::scan::{ScanJob, ScanOptions};
 use crate::spectrum::SpectrumCache;
 use crate::vocal::VocalJob;
 
@@ -32,6 +33,7 @@ pub struct Engine {
     spectrum: Arc<SpectrumCache>,
     vocal: Arc<VocalJob>,
     organize: Arc<OrganizeJob>,
+    pub(crate) metadata: Arc<MetadataJob>,
     lyrics_lookup: LyricsLookup,
     snapshot_cache: Mutex<Option<LibrarySnapshotCache>>,
     /// Serializes background-job starts against organize's exclusive filesystem
@@ -124,10 +126,13 @@ impl Engine {
         player.set_replaygain_target(config.replaygain_target_lufs)?;
         player.set_output_preference(config.output_preferred.clone());
 
+        let strict_covers = config.strict_covers;
         let db = Arc::new(db);
         let config = Arc::new(Mutex::new(config));
         let organize = OrganizeJob::new();
         organize.start_recovery(db.clone(), player.clone());
+        let metadata = MetadataJob::new();
+        metadata.start_recovery(db.clone(), ScanOptions { strict_covers });
 
         Ok(Self {
             lyrics_lookup: LyricsLookup::new(db.clone(), config.clone()),
@@ -139,6 +144,7 @@ impl Engine {
             spectrum: Arc::new(SpectrumCache::new()),
             vocal: VocalJob::new(),
             organize,
+            metadata,
             snapshot_cache: Mutex::new(None),
             operation_gate: Mutex::new(()),
         })
@@ -154,6 +160,26 @@ impl Engine {
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行，请先等待完成".into()));
         }
+        if self.metadata.running() {
+            return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reject_background_before_metadata(&self) -> Result<()> {
+        let running = [
+            ("扫描", self.scan_job.status().running),
+            ("响度分析", self.analysis.status().running),
+            ("人声分类", self.vocal.status().running),
+            ("文件整理", self.organize.running()),
+        ]
+        .into_iter()
+        .find_map(|(name, running)| running.then_some(name));
+        if let Some(name) = running {
+            return Err(Error::Other(format!(
+                "{name}正在运行，请先等待完成或取消后再补全元数据"
+            )));
+        }
         Ok(())
     }
 
@@ -162,6 +188,7 @@ impl Engine {
             ("扫描", self.scan_job.status().running),
             ("响度分析", self.analysis.status().running),
             ("人声分类", self.vocal.status().running),
+            ("元数据补全", self.metadata.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));

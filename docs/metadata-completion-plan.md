@@ -1,8 +1,13 @@
 # 元数据辅助补全工具方案
 
-状态：**计划阶段，尚未实现**。目标是把 `~/音乐/元数据工具/` 原型的补标签/封面流程，
-做成 v1vid 内置、可选、用户显式发起的原生工具；不调用 Python 脚本，不引入常驻联网行为，
-不改变现有整理（`library.organize.*`）的职责边界。
+状态：**主要功能已落地（2026-12-25）**；保留部分可选/未验证格式边界（见第 8 节）。
+目标是把 `~/音乐/元数据工具/` 原型的补标签/封面流程，做成 v1vid 内置、可选、
+用户显式发起的原生工具；不调用 Python 脚本，不引入常驻联网行为，不改变现有整理
+（`library.organize.*`）的职责边界。可执行拆分见 @docs/metadata-completion-impl-plan.md。
+
+已落地：`core/src/metadata/` 盘点/本地推断/联网匹配/写入/journal/恢复、`library.metadata.*`
+IPC、`ctl metadata`、工具页 `元数据补全` 同级子页签、五种格式标签+封面写入、只填空/白名单覆盖、
+停止播放与 operation gate、写后定向重扫、回滚与启动恢复。
 
 ## 1. 背景与原型
 
@@ -107,9 +112,12 @@
 - 方法名最终实现时按现有 `api/dto.rs` 风格定型；旧 daemon 返回 unknown method 时 UI/CLI
   显示“当前 daemon 不支持工具（请更新或重启 daemon）”，不影响其他页面。
 - CLI：`ctl metadata inventory|plan|apply|status|rollback`（具体参数实现时定）。
-- UI：工具页在现有工具卡片旁新增“元数据补全”卡片，最小交互：
+- UI：工具页顶部沿用现有子页签（`分类与整理` / `人工分类 (269)`），新增同级子页签
+  `元数据补全`（`ToolsTab::Metadata`，会话内状态，不写 `ui.json`；不放进“分类与整理”的卡片区）。
+  进入工具页默认仍停在 `分类与整理`，不会自动触发盘点/联网/写入。子页签内最小交互：
   - 盘点摘要：缺字段/缺封面/可匹配/歧义跳过数量；
   - 预览列表或报告：目录、来源、分数、预计修改字段、跳过原因；
+  - 选项：联网检索开关默认关闭，sidecar 可选；第一版 UI 不提供覆盖字段开关；
   - “应用”需确认；显示进度、错误与回滚入口；
   - 不默认显示/记录 AcoustID key 等敏感配置。
 - 配置（可选，默认关闭联网）：
@@ -144,14 +152,14 @@
 ### 阶段 3：安全写入、journal 与回滚
 
 - FLAC / Opus / MP3 / MP4 / WAV 标签写入与封面嵌入（含封面宽高）；
-- 临时文件原子替换、旧值记录、metadata journal v2、启动恢复；
+- 临时文件原子替换、旧值记录、独立 metadata journal（format/checksum/version 1）、启动恢复；
 - operation gate / 停止播放 / 写入后定向重扫；
 - 回滚与 CAS：写入后用户/外部改动过的字段不被静默覆盖，给出 warning；
 - 测试：只填空、显式覆盖、写入中断恢复、回滚、篡改/过期 token、并发互斥、格式兼容。
 
 ### 阶段 4：UI、CLI 完整化与可选高级能力
 
-- 工具页“元数据补全”卡片、进度/确认/回滚；
+- 工具页新增“元数据补全”子页签（与 `分类与整理` / `人工分类` 同级）、进度/确认/回滚；
 - 可选 AcoustID + `fpcalc` 声纹兜底；
 - 本地封面/CUE/`补漏` 规则接入；
 - 按需要支持 APEv2 / DSF / DFF；
@@ -179,3 +187,24 @@
 - 文档同步：实现后更新本计划、`docs/engine-architecture.md`、`docs/ui-architecture.md`、
   `docs/technical-debt.md` 与 `docs/vocal-classification-plan.md` 的边界；
 - 新增依赖（若有图像转换/其他库）需更新 `THIRD_PARTY_NOTICES.md` 与 `deny.toml` 策略检查。
+
+## 7. 实施状态（2026-12-25）
+
+- 代码：`crates/v1vid-core/src/metadata/`（`probe`、`normalize`、`providers/`、`matching`、
+  `plan`、`write`、`journal`、`job`、`util`）。
+- IPC/CLI：`library.metadata.inventory|plan|apply|status|rollback`，`ctl metadata
+  inventory|plan|apply|status|rollback`。
+- UI：工具页同级子页签 `元数据补全`（`ToolsTab::Metadata`），默认停在 `分类与整理`，
+  子页签内提供盘点/本地或联网预览/sidecar 开关/确认写入/回滚/状态。
+- 写入格式：FLAC / Opus / MP3 / MP4(M4A) / WAV（写后强制读回校验并用解码器回归）；
+  实机/夹具覆盖音频流写入后仍可解析。APEv2（`.ape`/`.wv`）、DSF/DFF、CUE 虚拟曲目
+  仍显式跳过或只读盘点。
+- 安全：副本上改标签 + 原子替换、metadata journal（checksum/恢复/重叠阻断）、
+  文件 hash CAS 回滚、已有字段/封面默认保护、停止播放、operation gate 双向互斥、
+  写后只重扫受影响文件、`lufs`/`album_lufs` 保留、`track_vocal` 保留但变 stale。
+- 真实网络仅做过只读冒烟：Carpenters《A Song For You》目录命中 iTunes 候选（0.866，
+  12/13 曲目），未改真实曲库；其余过滤/覆盖/回滚逻辑由临时目录测试覆盖。
+- 仍保留的边界：AcoustID 需要外部 `fpcalc` + key（环境变量或 `data_dir/acoustid.key`）；
+  CUE sheet 本地只读推断尚未实现（CUE 虚拟曲目直接跳过）；未实现 apply 前剩余空间预检
+  （写失败会清理并回滚）；`(Instrumental)` 实际音频标签写入仍待单独立项接入 organizer；
+  未实现单曲级合辑/OST/古典匹配。

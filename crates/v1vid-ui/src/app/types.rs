@@ -100,6 +100,7 @@ pub enum ToolsTab {
     #[default]
     Overview,
     Manual,
+    Metadata,
 }
 
 impl ToolsTab {
@@ -107,6 +108,7 @@ impl ToolsTab {
         match self {
             ToolsTab::Overview => "分类与整理",
             ToolsTab::Manual => "人工分类",
+            ToolsTab::Metadata => "元数据补全",
         }
     }
 }

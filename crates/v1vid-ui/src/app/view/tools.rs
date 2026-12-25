@@ -7,7 +7,10 @@
 use iced::widget::{button, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
 
-use v1vid_core::api::{OrganizeAction, OrganizeJournalSummary, VocalClass};
+use v1vid_core::api::{
+    MetadataAction, MetadataJournalSummary, MetadataSource, OrganizeAction, OrganizeJournalSummary,
+    VocalClass,
+};
 use v1vid_core::model::PlaybackStatus;
 
 use crate::app::{App, Message, ToolsTab};
@@ -38,6 +41,7 @@ impl App {
             .into(),
             row![self.tools_tab_button(ToolsTab::Overview, accent, muted, text_color)]
                 .push(self.tools_tab_button(ToolsTab::Manual, accent, muted, text_color))
+                .push(self.tools_tab_button(ToolsTab::Metadata, accent, muted, text_color))
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
@@ -45,6 +49,12 @@ impl App {
 
         if self.tools_tab == ToolsTab::Manual {
             rows.extend(self.tools_manual_rows(accent, muted));
+            return scrollable(column(rows).spacing(10))
+                .height(Length::Fill)
+                .into();
+        }
+        if self.tools_tab == ToolsTab::Metadata {
+            rows.push(self.metadata_tool_panel(accent, muted));
             return scrollable(column(rows).spacing(10))
                 .height(Length::Fill)
                 .into();
@@ -487,6 +497,435 @@ impl App {
             .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
             .into()
     }
+    fn metadata_tool_panel(&self, accent: Color, muted: Color) -> Element<'static, Message> {
+        let text_color = self.text_color();
+        let status = &self.metadata_status;
+        let plan = self.metadata_plan.as_ref();
+        let stopped = self.player.status == PlaybackStatus::Stopped;
+
+        let mut card: Vec<Element<'static, Message>> = vec![
+            row![
+                text("元数据补全")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text("默认只用本地事实 · 先预览再确认 · 可回滚")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+
+        if self.metadata_supported == Some(false) {
+            card.push(
+                text("当前 daemon 不支持元数据补全（请更新或重启 daemon）")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+            let (base, alpha) = self.panel_fill();
+            return container(column(card).spacing(10))
+                .width(Length::Fill)
+                .padding(16)
+                .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+                .into();
+        }
+        if let Some(error) = &self.metadata_error {
+            card.push(
+                text(format!("元数据状态错误：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        if self.metadata_supported.is_none()
+            && self.metadata_error.is_none()
+            && !self.metadata_status_in_flight
+        {
+            card.push(
+                text("正在读取元数据补全状态…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+        if !stopped {
+            card.push(
+                text("播放中：停止播放后才能确认写入或回滚。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
+                    .into(),
+            );
+        }
+
+        let busy = self.metadata_running
+            || self.metadata_planning
+            || self.metadata_inventory_in_flight
+            || self.metadata_action_in_flight;
+        let option_button = |label: String,
+                             selected: bool,
+                             on: bool,
+                             message: Message|
+         -> Element<'static, Message> {
+            let button = button(
+                text(label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(if selected { text_color } else { muted }),
+            )
+            .padding([5, 10])
+            .style(crate::glass::glass_selected(
+                accent, text_color, 6.0, selected,
+            ));
+            if on {
+                button.on_press(message).into()
+            } else {
+                button.into()
+            }
+        };
+        let online_label = if self.metadata_online {
+            "联网检索：开".to_string()
+        } else {
+            "联网检索：关（仅本地）".to_string()
+        };
+        let sidecar_label = if self.metadata_sidecar {
+            "写入 cover.jpg：开".to_string()
+        } else {
+            "写入 cover.jpg：关".to_string()
+        };
+        card.push(
+            row![
+                option_button(
+                    online_label,
+                    self.metadata_online,
+                    !busy,
+                    Message::MetadataToggleOnline,
+                ),
+                option_button(
+                    sidecar_label,
+                    self.metadata_sidecar,
+                    !busy,
+                    Message::MetadataToggleSidecar,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        card.push(
+            text("只补全空白字段，不覆盖已有标签/封面；联网检索会请求 Deezer / iTunes / QQ 音乐。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        );
+
+        let inventory_label = if self.metadata_inventory_in_flight {
+            "盘点中…"
+        } else if self.metadata_inventory.is_some() {
+            "重新盘点"
+        } else {
+            "盘点缺口"
+        };
+        let inventory_button = button(
+            text(inventory_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, muted, 6.0));
+        let inventory_button = if busy {
+            inventory_button
+        } else {
+            inventory_button.on_press(Message::MetadataInventoryRequested)
+        };
+
+        let preview_label = if self.metadata_planning {
+            if self.metadata_online {
+                "联网预览中…"
+            } else {
+                "生成计划中…"
+            }
+        } else if plan.is_some() {
+            "重新预览"
+        } else {
+            "生成补全计划"
+        };
+        let preview_button = button(
+            text(preview_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, text_color, 6.0));
+        let preview_button = if busy || self.metadata_supported == Some(false) {
+            preview_button
+        } else {
+            preview_button.on_press(Message::MetadataPreview)
+        };
+
+        let has_work =
+            plan.is_some_and(|plan| plan.summary.changed_files > 0 || plan.summary.covers > 0);
+        let can_apply = has_work && !busy && stopped;
+        let apply_label = if self.metadata_action_in_flight && !self.metadata_running {
+            "处理中…"
+        } else {
+            "确认写入"
+        };
+        let apply_button = button(
+            text(apply_label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, text_color, 6.0));
+        let apply_button = if can_apply {
+            apply_button.on_press(Message::MetadataApply)
+        } else {
+            apply_button
+        };
+
+        let mut actions = row![inventory_button, preview_button, apply_button]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if status.rollback_journal.is_some() || self.metadata_rollback_armed {
+            let rollback_label = if self.metadata_rollback_armed {
+                "再次点击确认回滚"
+            } else {
+                "回滚上次写入"
+            };
+            let can_rollback = status.rollback_journal.is_some() && !busy && stopped;
+            let rollback_button = button(
+                text(rollback_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .padding([6, 14])
+            .style(crate::glass::glass_selected(
+                accent,
+                text_color,
+                6.0,
+                self.metadata_rollback_armed,
+            ));
+            actions = actions.push(if can_rollback {
+                rollback_button.on_press(Message::MetadataRollback)
+            } else {
+                rollback_button
+            });
+        }
+        let refresh_button = button(
+            text("刷新状态")
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(crate::glass::glass(accent, muted, 6.0));
+        let refresh_button = if self.metadata_status_in_flight || self.metadata_running {
+            refresh_button
+        } else {
+            refresh_button.on_press(Message::MetadataRefresh)
+        };
+        actions = actions.push(refresh_button);
+        card.push(actions.into());
+
+        if let Some(inventory) = &self.metadata_inventory {
+            card.push(
+                text(format!(
+                    "盘点：{} 个文件 / {} 个目录 · 缺标题 {} · 缺艺术家 {} · 缺专辑 {} · 缺封面 {} · 跳过/不支持 {}",
+                    inventory.files,
+                    inventory.folders,
+                    inventory.missing.title,
+                    inventory.missing.artist,
+                    inventory.missing.album,
+                    inventory.missing.cover,
+                    inventory.skipped.len(),
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY))
+                .color(text_color)
+                .into(),
+            );
+        }
+
+        if let Some(plan) = plan {
+            card.push(
+                text(format!(
+                    "计划：可补全 {} 个专辑（{} 个文件，{} 项字段，{} 张封面）· 跳过 {} · 歧义 {} · 不支持 {} · 计划令牌 {}",
+                    plan.summary.proposed_albums,
+                    plan.summary.changed_files,
+                    plan.summary.field_changes,
+                    plan.summary.covers,
+                    plan.summary.skipped,
+                    plan.summary.ambiguous,
+                    plan.summary.unsupported,
+                    plan.token,
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY))
+                .color(text_color)
+                .into(),
+            );
+            for entry in plan.entries.iter().take(8) {
+                let line = match entry.action {
+                    MetadataAction::Apply => {
+                        let source = match entry.source {
+                            Some(MetadataSource::Local) => "本地",
+                            Some(MetadataSource::Deezer) => "Deezer",
+                            Some(MetadataSource::Itunes) => "iTunes",
+                            Some(MetadataSource::Qq) => "QQ",
+                            Some(MetadataSource::Acoustid) => "AcoustID",
+                            None => "未知",
+                        };
+                        let changes: usize =
+                            entry.files.iter().map(|file| file.changes.len()).sum();
+                        let score = entry
+                            .score
+                            .map(|score| format!(" {score:.2}"))
+                            .unwrap_or_default();
+                        format!(
+                            "补全：{} ← {source}{score} · {changes} 项字段",
+                            entry.folder
+                        )
+                    }
+                    MetadataAction::Skip => format!(
+                        "跳过：{} · {}",
+                        entry.folder,
+                        entry.reason.as_deref().unwrap_or("未匹配")
+                    ),
+                };
+                card.push(
+                    text(line)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(if entry.action == MetadataAction::Skip {
+                            muted
+                        } else {
+                            text_color
+                        })
+                        .into(),
+                );
+            }
+            if plan.entries.len() > 8 {
+                card.push(
+                    text(format!(
+                        "…共 {} 个目录；完整预览请用 `v1vid ctl metadata plan`。",
+                        plan.entries.len()
+                    ))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+                );
+            }
+        } else {
+            card.push(
+                text("先「盘点缺口」或直接「生成补全计划」；预览不会改动任何文件。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        let show_progress = self.metadata_running
+            || self.metadata_action_in_flight
+            || status.done > 0
+            || status.last_error.is_some();
+        if show_progress {
+            let ratio = if status.total > 0 {
+                (status.done as f32 / status.total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            card.push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(Length::Fixed(8.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+            let state_label = if self.metadata_running {
+                match status.operation.as_deref() {
+                    Some("rollback") => "正在回滚元数据…",
+                    Some("recovery") => "正在恢复元数据日志…",
+                    _ => "正在写入元数据…",
+                }
+            } else if self.metadata_action_in_flight {
+                "启动中…"
+            } else if status.last_error.is_some() {
+                "上次任务失败"
+            } else {
+                "上次任务"
+            };
+            let current = status.current.as_deref().unwrap_or("—");
+            card.push(
+                text(format!("{state_label} · 当前：{current}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(text_color)
+                    .into(),
+            );
+            card.push(
+                text(format!(
+                    "已处理 {}/{} · 已写入 {} 个文件 · 错误 {}",
+                    status.done, status.total, status.changed, status.errors
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .into(),
+            );
+            if let Some(error) = &status.last_error {
+                card.push(
+                    text(format!("最近错误：{error}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
+        }
+
+        if let Some(journal) = &status.last_journal {
+            card.push(
+                text(format!(
+                    "最近日志：{} · {} 个文件 · {} 项字段 · {}",
+                    journal.id,
+                    journal.files,
+                    journal.fields,
+                    metadata_journal_state_label(journal),
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+            );
+        }
+        card.push(
+            text(format!(
+                "标签写入后会重扫受影响文件；已有分类结果可能变为过期。日志：{}",
+                self.data_dir.join("metadata").display()
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::CAPTION))
+            .color(muted)
+            .into(),
+        );
+
+        let (base, alpha) = self.panel_fill();
+        container(column(card).spacing(10))
+            .width(Length::Fill)
+            .padding(16)
+            .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+            .into()
+    }
+
     fn organize_tool_card(&self, accent: Color, muted: Color) -> Element<'static, Message> {
         let text_color = self.text_color();
         let status = &self.organize_status;
@@ -827,6 +1266,16 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn metadata_journal_state_label(journal: &MetadataJournalSummary) -> &'static str {
+    match journal.state.as_str() {
+        "applied" => "已写入",
+        "rolled_back" => "已回滚",
+        "applying" => "未完成",
+        "rolling_back" => "回滚中",
+        _ => "未知",
+    }
+}
+
 fn journal_state_label(journal: &OrganizeJournalSummary) -> &'static str {
     match journal.state.as_str() {
         "applied" => "已移动",
@@ -916,5 +1365,99 @@ mod tests {
             &app.tracks,
         );
         let _ = app.tools_page_owned();
+
+        // Metadata completion is its own child tab, not a card in Overview.
+        app.tools_tab = ToolsTab::Metadata;
+        app.metadata_supported = None;
+        let _ = app.tools_page_owned();
+        app.metadata_supported = Some(false);
+        let _ = app.tools_page_owned();
+        app.metadata_supported = Some(true);
+        app.metadata_inventory = Some(v1vid_core::api::MetadataInventory {
+            files: 3,
+            folders: 1,
+            missing: v1vid_core::api::MetadataInventoryFieldCounts {
+                title: 1,
+                cover: 2,
+                ..Default::default()
+            },
+            folders_detail: Vec::new(),
+            skipped: vec!["x: unreadable".into()],
+        });
+        app.metadata_plan = Some(v1vid_core::api::MetadataPlan {
+            token: "tok".into(),
+            options: Default::default(),
+            summary: v1vid_core::api::MetadataSummary {
+                albums: 2,
+                proposed_albums: 1,
+                files: 3,
+                changed_files: 2,
+                field_changes: 4,
+                covers: 1,
+                skipped: 1,
+                ambiguous: 0,
+                unsupported: 0,
+            },
+            entries: vec![
+                v1vid_core::api::MetadataPlanEntry {
+                    folder: "/music/Album".into(),
+                    action: MetadataAction::Apply,
+                    source: Some(MetadataSource::Local),
+                    score: Some(1.0),
+                    candidate: None,
+                    files: Vec::new(),
+                    reason: None,
+                    reason_code: None,
+                    warnings: Vec::new(),
+                },
+                v1vid_core::api::MetadataPlanEntry {
+                    folder: "/music/Skip".into(),
+                    action: MetadataAction::Skip,
+                    source: None,
+                    score: None,
+                    candidate: None,
+                    files: Vec::new(),
+                    reason: Some("分数不足".into()),
+                    reason_code: Some("score_too_low".into()),
+                    warnings: Vec::new(),
+                },
+            ],
+        });
+        app.metadata_status = v1vid_core::api::MetadataStatus {
+            running: true,
+            operation: Some("apply".into()),
+            total: 2,
+            done: 1,
+            changed: 1,
+            current: Some("/music/Album/01.flac".into()),
+            last_error: Some("warn".into()),
+            last_journal: Some(MetadataJournalSummary {
+                id: "mj1".into(),
+                created_at: 1,
+                updated_at: 1,
+                state: "applying".into(),
+                files: 1,
+                fields: 1,
+                covers: 0,
+                error: None,
+            }),
+            rollback_journal: Some(MetadataJournalSummary {
+                id: "mj0".into(),
+                created_at: 1,
+                updated_at: 1,
+                state: "applied".into(),
+                files: 1,
+                fields: 1,
+                covers: 1,
+                error: None,
+            }),
+            ..Default::default()
+        };
+        app.metadata_running = true;
+        let _ = app.tools_page_owned();
+        app.metadata_running = false;
+        app.metadata_rollback_armed = true;
+        let _ = app.tools_page_owned();
+        assert_eq!(ToolsTab::Metadata.label(), "元数据补全");
     }
 }

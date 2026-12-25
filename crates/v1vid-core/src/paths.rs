@@ -72,6 +72,16 @@ pub fn organize_journal_dir() -> PathBuf {
     data_dir().join("organize")
 }
 
+/// Persistent tag-write journals and rollback metadata for `library.metadata.*`.
+pub fn metadata_journal_dir() -> PathBuf {
+    data_dir().join("metadata")
+}
+
+/// Cached provider responses and cover bytes for metadata completion.
+pub fn metadata_cache_dir() -> PathBuf {
+    cache_dir().join("metadata")
+}
+
 pub fn ensure_dirs() -> Result<()> {
     for dir in [
         data_dir(),
@@ -81,6 +91,8 @@ pub fn ensure_dirs() -> Result<()> {
         cover_cache_dir(),
         data_dir().join("themes"),
         organize_journal_dir(),
+        metadata_journal_dir(),
+        metadata_cache_dir(),
     ] {
         std::fs::create_dir_all(&dir)?;
     }

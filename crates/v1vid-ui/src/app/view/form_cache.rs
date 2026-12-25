@@ -146,6 +146,58 @@ impl App {
             fingerprint.raw(plan.space_ok);
             fingerprint.raw(plan.space_error.as_deref());
         }
+        fingerprint.raw(self.metadata_online);
+        fingerprint.raw(self.metadata_sidecar);
+        fingerprint.raw(self.metadata_supported);
+        fingerprint.raw(self.metadata_error.as_deref());
+        fingerprint.raw(self.metadata_inventory_in_flight);
+        fingerprint.raw(self.metadata_planning);
+        fingerprint.raw(self.metadata_action_in_flight);
+        fingerprint.raw(self.metadata_running);
+        fingerprint.raw(self.metadata_rollback_armed);
+        fingerprint.raw(self.metadata_status.running);
+        fingerprint.raw(self.metadata_status.operation.as_deref());
+        fingerprint.raw(self.metadata_status.total);
+        fingerprint.raw(self.metadata_status.done);
+        fingerprint.raw(self.metadata_status.changed);
+        fingerprint.raw(self.metadata_status.errors);
+        fingerprint.raw(self.metadata_status.current.as_deref());
+        fingerprint.raw(self.metadata_status.last_error.as_deref());
+        fingerprint.raw(self.metadata_status.journal_id.as_deref());
+        if let Some(summary) = &self.metadata_status.last_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+            fingerprint.raw(summary.files);
+            fingerprint.raw(summary.fields);
+            fingerprint.raw(summary.covers);
+        }
+        if let Some(summary) = &self.metadata_status.rollback_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+        }
+        if let Some(inventory) = &self.metadata_inventory {
+            fingerprint.raw(inventory.files);
+            fingerprint.raw(inventory.folders);
+            fingerprint.raw(inventory.missing.total());
+            fingerprint.raw(inventory.missing.title);
+            fingerprint.raw(inventory.missing.artist);
+            fingerprint.raw(inventory.missing.album);
+            fingerprint.raw(inventory.missing.cover);
+            fingerprint.raw(inventory.skipped.len());
+        }
+        if let Some(plan) = &self.metadata_plan {
+            fingerprint.raw(plan.token.as_str());
+            fingerprint.raw(plan.entries.len());
+            fingerprint.raw(plan.summary.albums);
+            fingerprint.raw(plan.summary.proposed_albums);
+            fingerprint.raw(plan.summary.files);
+            fingerprint.raw(plan.summary.changed_files);
+            fingerprint.raw(plan.summary.field_changes);
+            fingerprint.raw(plan.summary.covers);
+            fingerprint.raw(plan.summary.skipped);
+            fingerprint.raw(plan.summary.ambiguous);
+            fingerprint.raw(plan.summary.unsupported);
+        }
     }
 
     fn fingerprint_settings(&self, fingerprint: &mut Fingerprint) {

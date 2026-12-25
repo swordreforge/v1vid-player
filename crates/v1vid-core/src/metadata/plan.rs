@@ -1,0 +1,1451 @@
+//! Inventory and dry-run planning for metadata completion.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::album::album_dir_for_media;
+use crate::api::dto::{
+    MetadataAction, MetadataCandidate, MetadataCoverPlan, MetadataField, MetadataFieldChange,
+    MetadataFilePlan, MetadataInventory, MetadataInventoryFieldCounts, MetadataInventoryFolder,
+    MetadataPlan, MetadataPlanEntry, MetadataPlanOptions, MetadataSource, MetadataSummary,
+};
+use crate::db::Db;
+use crate::error::Result;
+use crate::metadata::matching::{LocalAlignFile, align, discography_match, score_candidate};
+use crate::metadata::normalize::{
+    ContextFile, album_context, base_title, build_queries, clean_title, is_cjk, is_compilation_dir,
+    parse_and_clean, sim,
+};
+use crate::metadata::probe::{ProbedFile, probe_file};
+use crate::metadata::providers::{AlbumCandidate, CandidateTrack, OnlineClient, acoustid_lookup};
+use crate::metadata::util::{hash_bytes, hash_file, hash_str};
+use crate::model::Track;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedCover {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    pub source: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedFile {
+    pub path: String,
+    pub format: String,
+    pub before_size: u64,
+    pub before_mtime: i64,
+    pub before_hash: String,
+    pub changes: Vec<MetadataFieldChange>,
+    pub cover: Option<PlannedCover>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedSidecar {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    pub source: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedFolder {
+    pub folder: String,
+    pub files: Vec<PlannedFile>,
+    pub sidecar: Option<PlannedSidecar>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BuiltMetadataPlan {
+    pub public: MetadataPlan,
+    pub folders: Vec<PlannedFolder>,
+}
+
+#[derive(Debug, Clone)]
+struct Group {
+    key: String,
+    dir: PathBuf,
+    media: Vec<String>,
+    tracks: Vec<Track>,
+    cue: bool,
+}
+
+fn collect_groups(db: &Db, only: Option<&str>) -> Result<Vec<Group>> {
+    let tracks = db.list_tracks()?;
+    let mut map: BTreeMap<String, Group> = BTreeMap::new();
+    for track in tracks {
+        let media = track.media().to_string();
+        if media.trim().is_empty() {
+            continue;
+        }
+        let media_path = Path::new(&media);
+        let dir = album_dir_for_media(media_path);
+        let key = dir.to_string_lossy().into_owned();
+        if let Some(only) = only
+            && !only.trim().is_empty()
+            && !key.contains(only)
+            && !media.contains(only)
+        {
+            continue;
+        }
+        let group = map.entry(key.clone()).or_insert_with(|| Group {
+            key,
+            dir: dir.clone(),
+            media: Vec::new(),
+            tracks: Vec::new(),
+            cue: false,
+        });
+        let is_cue =
+            track.cue_span().is_some() || track.media_path.is_some() || track.path.contains("#cue");
+        group.cue |= is_cue;
+        if !group.media.contains(&media) {
+            group.media.push(media);
+        }
+        group.tracks.push(track);
+    }
+    Ok(map.into_values().collect())
+}
+
+fn root_for(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .cloned()
+}
+
+fn probe_group(group: &Group, roots: &[PathBuf]) -> (Vec<ProbedFile>, Vec<String>) {
+    let mut probed = Vec::new();
+    let mut skipped = Vec::new();
+    for media in &group.media {
+        match probe_file(Path::new(media)) {
+            Ok(file) => {
+                if !file.readable {
+                    skipped.push(format!("{media}: unreadable"));
+                } else {
+                    probed.push(file);
+                }
+            }
+            Err(error) => skipped.push(format!("{media}: {error}")),
+        }
+    }
+    let _ = roots;
+    (probed, skipped)
+}
+
+/// Read-only local audit of tag/cover gaps.
+pub fn inventory(db: &Db, roots: &[PathBuf], only: Option<&str>) -> Result<MetadataInventory> {
+    let groups = collect_groups(db, only)?;
+    let mut result = MetadataInventory::default();
+    let mut skipped = Vec::new();
+    for group in &groups {
+        if group.cue {
+            skipped.push(format!("{}: cue_span_unsupported", group.key));
+            continue;
+        }
+        let (probed, group_skipped) = probe_group(group, roots);
+        skipped.extend(group_skipped);
+        if probed.is_empty() {
+            if !skipped
+                .iter()
+                .any(|item| item.starts_with(&format!("{}:", group.key)))
+            {
+                skipped.push(format!("{}: no_readable_audio", group.key));
+            }
+            continue;
+        }
+        let mut missing = MetadataInventoryFieldCounts::default();
+        let mut writable = false;
+        for file in &probed {
+            writable |= file.writable;
+            if file.missing(MetadataField::Title) {
+                missing.title += 1;
+            }
+            if file.missing(MetadataField::Artist) {
+                missing.artist += 1;
+            }
+            if file.missing(MetadataField::Album) {
+                missing.album += 1;
+            }
+            if file.missing(MetadataField::AlbumArtist) {
+                missing.album_artist += 1;
+            }
+            if file.missing(MetadataField::TrackNo) {
+                missing.track_no += 1;
+            }
+            if file.missing(MetadataField::DiscNo) {
+                missing.disc_no += 1;
+            }
+            if file.missing(MetadataField::Year) {
+                missing.year += 1;
+            }
+            if file.missing(MetadataField::Genre) {
+                missing.genre += 1;
+            }
+            if file.missing(MetadataField::Cover) {
+                missing.cover += 1;
+            }
+        }
+        result.missing.add(&missing);
+        result.files += probed.len();
+        result.folders_detail.push(MetadataInventoryFolder {
+            folder: group.key.clone(),
+            files: probed.len(),
+            missing,
+            writable,
+            skip_reason_code: None,
+            skip_reason: None,
+        });
+    }
+    result.folders = result.folders_detail.len();
+    result.skipped = skipped;
+    Ok(result)
+}
+
+fn read_local_cover(dir: &Path) -> Option<(Vec<u8>, String, String)> {
+    for name in [
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "folder.jpg",
+        "folder.png",
+        "front.jpg",
+    ] {
+        let path = dir.join(name);
+        if let Ok(bytes) = std::fs::read(&path)
+            && !bytes.is_empty()
+        {
+            let mime = image_mime(&bytes).map(str::to_string)?;
+            return Some((bytes, mime, path.to_string_lossy().into_owned()));
+        }
+    }
+    None
+}
+
+pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else {
+        None
+    }
+}
+
+fn local_changes(
+    file: &ProbedFile,
+    parsed: &(Option<u32>, Option<u32>, String),
+    context_album: &str,
+    context_artist: &str,
+    year_hint: Option<String>,
+    options: &MetadataPlanOptions,
+) -> Vec<MetadataFieldChange> {
+    let mut changes = Vec::new();
+    let overwrite = |field: MetadataField| options.overwrite.contains(&field);
+    let mut propose = |field: MetadataField, new: String, force_fill: bool| {
+        let value = new.trim();
+        if value.is_empty() {
+            return;
+        }
+        let old = file
+            .tags
+            .field(field)
+            .map(str::to_string)
+            .filter(|v| !v.trim().is_empty());
+        if old.is_some() && !overwrite(field) {
+            return;
+        }
+        if old.as_deref() == Some(value) {
+            return;
+        }
+        if old.is_none() || force_fill || overwrite(field) {
+            changes.push(MetadataFieldChange {
+                field,
+                old: old.clone(),
+                new: value.to_string(),
+                overwrite: old.is_some(),
+            });
+        }
+    };
+    let stem = Path::new(&file.path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if file.missing(MetadataField::Title) || overwrite(MetadataField::Title) {
+        let (_, _, parsed_title) = parse_and_clean(stem);
+        let title = if parsed_title.is_empty() {
+            clean_title(stem)
+        } else {
+            parsed_title
+        };
+        propose(MetadataField::Title, title, true);
+    }
+    if file.missing(MetadataField::Artist) || overwrite(MetadataField::Artist) {
+        propose(MetadataField::Artist, context_artist.to_string(), true);
+    }
+    if (file.missing(MetadataField::TrackNo) || overwrite(MetadataField::TrackNo))
+        && let Some(track) = parsed.1
+    {
+        propose(MetadataField::TrackNo, track.to_string(), true);
+    }
+    if (file.missing(MetadataField::DiscNo) || overwrite(MetadataField::DiscNo))
+        && let Some(disc) = parsed.0
+    {
+        propose(MetadataField::DiscNo, disc.to_string(), true);
+    }
+    if file.missing(MetadataField::Album) || overwrite(MetadataField::Album) {
+        propose(MetadataField::Album, context_album.to_string(), true);
+    }
+    if (file.missing(MetadataField::Year) || overwrite(MetadataField::Year))
+        && let Some(year) = year_hint.as_ref()
+    {
+        propose(MetadataField::Year, year.clone(), true);
+    }
+    if file.missing(MetadataField::AlbumArtist)
+        && !context_artist.trim().is_empty()
+        && file
+            .tags
+            .artist
+            .as_deref()
+            .map(|artist| sim(artist, context_artist) > 0.6)
+            .unwrap_or(true)
+    {
+        propose(
+            MetadataField::AlbumArtist,
+            context_artist.to_string(),
+            false,
+        );
+    }
+    changes
+}
+
+fn year_hint(dir: &Path, roots: &[PathBuf]) -> Option<String> {
+    let root = root_for(dir, roots);
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        if root.as_ref().is_some_and(|root| path == root.as_path()) {
+            break;
+        }
+        if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
+            let trimmed = name.trim_start();
+            if trimmed.len() >= 4
+                && trimmed.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                && trimmed.as_bytes()[4..].starts_with(b"-")
+            {
+                return Some(trimmed[..4].to_string());
+            }
+        }
+        current = path.parent();
+    }
+    None
+}
+
+fn local_context(probed: &[ProbedFile], roots: &[PathBuf]) -> (String, String) {
+    let root = probed
+        .first()
+        .and_then(|file| root_for(Path::new(&file.path), roots));
+    let inputs: Vec<ContextFile<'_>> = probed
+        .iter()
+        .map(|file| ContextFile {
+            path: Path::new(&file.path),
+            title: file.tags.title.as_deref(),
+            artist: file.tags.artist.as_deref(),
+            album: file.tags.album.as_deref(),
+            album_artist: file.tags.album_artist.as_deref(),
+        })
+        .collect();
+    album_context(&inputs, root.as_deref())
+}
+
+fn search_candidates(
+    client: &OnlineClient,
+    sources: &[MetadataSource],
+    queries: &[String],
+    warnings: &mut Vec<String>,
+) -> Vec<AlbumCandidate> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for query in queries {
+        for source in sources {
+            if !matches!(
+                source,
+                MetadataSource::Deezer | MetadataSource::Itunes | MetadataSource::Qq
+            ) {
+                continue;
+            }
+            match client.search_albums(*source, query) {
+                Ok(items) => {
+                    for item in items {
+                        let key = (item.source, item.id.clone());
+                        if seen.insert(key) {
+                            found.push(item);
+                        }
+                    }
+                }
+                Err(error) => warnings.push(format!("{}: {error}", source.as_str())),
+            }
+        }
+    }
+    found
+}
+
+fn choose_best(
+    client: &OnlineClient,
+    candidates: Vec<AlbumCandidate>,
+    artist: &str,
+    album: &str,
+    durs: &[f64],
+    min_score: f32,
+    warnings: &mut Vec<String>,
+) -> (
+    Option<AlbumCandidate>,
+    f32,
+    Option<Vec<CandidateTrack>>,
+    bool,
+) {
+    let n_files = durs.len();
+    let single_long = n_files == 1 && durs.first().is_some_and(|dur| *dur > 600.0);
+    let mut candidates = candidates;
+    if single_long {
+        candidates.sort_by(|a, b| {
+            sim(&base_title(&b.album), &base_title(album))
+                .total_cmp(&sim(&base_title(&a.album), &base_title(album)))
+        });
+    } else {
+        candidates.sort_by(|a, b| {
+            let key = |c: &AlbumCandidate| {
+                let name = sim(&base_title(&c.album), &base_title(album));
+                let count = if c.track_count == n_files { 1.0 } else { 0.0 };
+                0.6 * name + 0.4 * count
+            };
+            key(b).total_cmp(&key(a))
+        });
+    }
+    let mut best: Option<(AlbumCandidate, f32, Vec<CandidateTrack>)> = None;
+    let mut scored: Vec<(f32, String)> = Vec::new();
+    for mut candidate in candidates.into_iter().take(5) {
+        let tracks = match client.album_tracks(&mut candidate) {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                warnings.push(format!(
+                    "{} {}: {error}",
+                    candidate.source.as_str(),
+                    candidate.album
+                ));
+                continue;
+            }
+        };
+        let score = score_candidate(&candidate, artist, album, durs, Some(&tracks)) as f32;
+        scored.push((score, base_title(&candidate.album)));
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_score, _)| score > *best_score)
+        {
+            best = Some((candidate, score, tracks));
+        }
+    }
+    let ambiguous = if let Some((_, best_score, _)) = best.as_ref() {
+        scored.iter().any(|(score, name)| {
+            *score > 0.0
+                && (best_score - *score).abs() < 0.02
+                && sim(
+                    name,
+                    scored
+                        .iter()
+                        .max_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, n)| n.as_str())
+                        .unwrap_or(""),
+                ) < 0.95
+        })
+    } else {
+        false
+    };
+    let _ = min_score;
+    match best {
+        Some((candidate, score, tracks)) => (Some(candidate), score, Some(tracks), ambiguous),
+        None => (None, 0.0, None, ambiguous),
+    }
+}
+
+fn propose_online_changes(
+    file: &ProbedFile,
+    track: Option<&CandidateTrack>,
+    candidate: &AlbumCandidate,
+    local: Vec<MetadataFieldChange>,
+    options: &MetadataPlanOptions,
+) -> Vec<MetadataFieldChange> {
+    let mut changes = local;
+    let mut put = |field: MetadataField, new: Option<&str>, overwrite_force: bool| {
+        let Some(new) = new.map(str::trim).filter(|value| !value.is_empty()) else {
+            return;
+        };
+        let old = file
+            .tags
+            .field(field)
+            .map(str::to_string)
+            .filter(|value| !value.trim().is_empty());
+        let allowed = old.is_none()
+            || options.overwrite.contains(&field)
+            || (overwrite_force && options.overwrite.contains(&field));
+        if !allowed {
+            return;
+        }
+        let change = MetadataFieldChange {
+            field,
+            old: old.clone(),
+            new: new.to_string(),
+            overwrite: old.is_some(),
+        };
+        if let Some(existing) = changes.iter_mut().find(|item| item.field == field) {
+            if old.is_none() || options.overwrite.contains(&field) {
+                *existing = change;
+            }
+        } else {
+            changes.push(change);
+        }
+    };
+    if let Some(track) = track {
+        put(MetadataField::Title, Some(&track.title), false);
+        put(MetadataField::Artist, Some(&track.artist), false);
+        if track.track > 0 {
+            put(
+                MetadataField::TrackNo,
+                Some(&track.track.to_string()),
+                false,
+            );
+        }
+        if track.disc > 0 {
+            put(MetadataField::DiscNo, Some(&track.disc.to_string()), false);
+        }
+    }
+    put(MetadataField::Album, Some(&candidate.album), false);
+    put(MetadataField::Artist, Some(&candidate.artist), false);
+    put(MetadataField::Year, Some(&candidate.date), false);
+    let artist_now = file
+        .tags
+        .artist
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| track.map(|track| track.artist.as_str()))
+        .filter(|value| !value.trim().is_empty())
+        .or(Some(candidate.artist.as_str()));
+    if file.tags.album_artist.is_none() || options.overwrite.contains(&MetadataField::AlbumArtist) {
+        put(MetadataField::AlbumArtist, artist_now, false);
+    }
+    changes
+}
+
+fn finalize_entry(
+    folder: &Group,
+    probed: Vec<ProbedFile>,
+    options: &MetadataPlanOptions,
+    roots: &[PathBuf],
+    client: Option<&OnlineClient>,
+    online_sources: &[MetadataSource],
+) -> Result<(MetadataPlanEntry, Option<PlannedFolder>)> {
+    let mut warnings = Vec::new();
+    let (context_artist, context_album) = local_context(&probed, roots);
+    let compilation = is_compilation_dir(
+        folder
+            .dir
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(""),
+    ) && probed.len() > 3;
+    if compilation {
+        return Ok((
+            MetadataPlanEntry {
+                folder: folder.key.clone(),
+                action: MetadataAction::Skip,
+                source: None,
+                score: None,
+                candidate: None,
+                files: Vec::new(),
+                reason: Some("自选合集，跳过专辑级匹配".into()),
+                reason_code: Some("compilation_skip".into()),
+                warnings,
+            },
+            None,
+        ));
+    }
+    if probed.is_empty() {
+        return Ok((
+            MetadataPlanEntry {
+                folder: folder.key.clone(),
+                action: MetadataAction::Skip,
+                source: None,
+                score: None,
+                candidate: None,
+                files: Vec::new(),
+                reason: Some("没有可读取的音频文件".into()),
+                reason_code: Some("no_readable_audio".into()),
+                warnings,
+            },
+            None,
+        ));
+    }
+    let durs: Vec<f64> = probed
+        .iter()
+        .map(|file| file.duration_ms.unwrap_or(0) as f64 / 1000.0)
+        .collect();
+    let artists: Vec<String> = probed
+        .iter()
+        .filter_map(|file| {
+            file.tags
+                .artist
+                .clone()
+                .or_else(|| file.tags.album_artist.clone())
+        })
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    let mut artists_unique = Vec::new();
+    for artist in artists {
+        if !artists_unique.contains(&artist) {
+            artists_unique.push(artist);
+        }
+    }
+    let mut queries = build_queries(&context_artist, &context_album, &artists_unique);
+    if probed.len() <= 2 {
+        queries.truncate(2);
+    }
+
+    let mut best: Option<AlbumCandidate> = None;
+    let mut best_score = 0.0f32;
+    let mut best_tracks: Option<Vec<CandidateTrack>> = None;
+    let mut source = MetadataSource::Local;
+    let mut ambiguous = false;
+    let mut acoustid_per_file: HashMap<String, crate::metadata::providers::AcoustidMatch> =
+        HashMap::new();
+    let online_requested = !online_sources.is_empty();
+    if online_requested && let Some(client) = client {
+        let candidates = search_candidates(client, online_sources, &queries, &mut warnings);
+        let (candidate, score, tracks, is_ambiguous) = choose_best(
+            client,
+            candidates,
+            &context_artist,
+            &context_album,
+            &durs,
+            options.min_score,
+            &mut warnings,
+        );
+        best = candidate;
+        best_score = score;
+        best_tracks = tracks;
+        ambiguous = is_ambiguous;
+        if let Some(candidate) = best.as_ref() {
+            source = candidate.source;
+        }
+        if (best.is_none() || best_score < options.min_score || best_score < 0.88)
+            && is_cjk(&context_artist)
+            && let Ok(Some((candidate, score, tracks))) =
+                discography_match(client, &context_artist, &durs)
+            && score > f64::from(best_score)
+        {
+            best = Some(candidate.clone());
+            best_score = score as f32;
+            best_tracks = Some(tracks);
+            source = candidate.source;
+            ambiguous = false;
+        }
+        // Optional AcoustID per-file fallback.
+        if online_sources.contains(&MetadataSource::Acoustid)
+            && let Some(key) = crate::metadata::providers::key_from_environment()
+            && (best.is_none() || best_score < options.min_score || probed.len() <= 2)
+        {
+            for file in &probed {
+                if let Ok(Some(hit)) = acoustid_lookup(Path::new(&file.path), &key) {
+                    acoustid_per_file.insert(file.path.clone(), hit);
+                }
+            }
+            let hits = acoustid_per_file.len();
+            if hits > 0 && hits * 2 >= probed.len() {
+                let mut votes: HashMap<(String, String), usize> = HashMap::new();
+                for hit in acoustid_per_file.values() {
+                    *votes
+                        .entry((hit.artist.clone(), hit.album.clone()))
+                        .or_insert(0) += 1;
+                }
+                if let Some(((artist, album), count)) =
+                    votes.into_iter().max_by_key(|(_, count)| *count)
+                    && !album.trim().is_empty()
+                {
+                    let candidate = AlbumCandidate {
+                        source: MetadataSource::Acoustid,
+                        id: String::new(),
+                        album,
+                        artist,
+                        track_count: 0,
+                        cover: None,
+                        date: String::new(),
+                    };
+                    best = Some(candidate);
+                    best_score = (count as f32 / probed.len() as f32 * 100.0).round() / 100.0;
+                    best_tracks = None;
+                    source = MetadataSource::Acoustid;
+                    ambiguous = false;
+                }
+            }
+        }
+    }
+
+    let album_level = best.is_some()
+        && (source == MetadataSource::Acoustid || best_score >= options.min_score)
+        && !ambiguous;
+    if online_requested && !album_level && ambiguous {
+        return Ok((
+            MetadataPlanEntry {
+                folder: folder.key.clone(),
+                action: MetadataAction::Skip,
+                source: best.as_ref().map(|candidate| candidate.source),
+                score: best.is_some().then_some(best_score),
+                candidate: best.as_ref().map(candidate_dto),
+                files: Vec::new(),
+                reason: Some("候选证据接近，无法确定匹配".into()),
+                reason_code: Some("ambiguous".into()),
+                warnings,
+            },
+            None,
+        ));
+    }
+    if !album_level {
+        // Keep deterministic local proposals even when online matching fails
+        // or was not requested; the source stays clearly labelled as Local.
+        best = None;
+        best_score = 0.0;
+        best_tracks = None;
+        source = MetadataSource::Local;
+    }
+
+    let local_cover = read_local_cover(&folder.dir);
+    let cover_for_entry: Option<PlannedCover> = if (options.embed_cover || options.sidecar)
+        && probed.iter().any(|file| file.missing(MetadataField::Cover))
+        && !probed.iter().all(|file| !file.writable)
+    {
+        let source_cover = if let Some(candidate) = best.as_ref()
+            && album_level
+            && let Some(url) = candidate.cover.clone()
+            && let Some(client) = client
+        {
+            client.fetch_cover(&url).ok().and_then(|bytes| {
+                image_mime(&bytes).map(|mime| PlannedCover {
+                    hash: hash_bytes(&bytes),
+                    bytes,
+                    mime: mime.to_string(),
+                    source: url,
+                })
+            })
+        } else {
+            None
+        };
+        source_cover.or_else(|| {
+            local_cover
+                .as_ref()
+                .map(|(bytes, mime, source)| PlannedCover {
+                    bytes: bytes.clone(),
+                    mime: mime.clone(),
+                    source: source.clone(),
+                    hash: hash_bytes(bytes),
+                })
+        })
+    } else {
+        None
+    };
+
+    let align_files: Vec<LocalAlignFile> = probed
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let stem = Path::new(&file.path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            let (fallback_disc, fallback_track, _) = parse_and_clean(stem);
+            let tag_track = file
+                .tags
+                .track_no
+                .as_deref()
+                .map(crate::metadata::matching::parse_leading_u32)
+                .filter(|value| *value > 0);
+            let tag_disc = file
+                .tags
+                .disc_no
+                .as_deref()
+                .map(crate::metadata::matching::parse_leading_u32)
+                .filter(|value| *value > 0);
+            LocalAlignFile {
+                index,
+                duration_s: file.duration_ms.unwrap_or(0) as f64 / 1000.0,
+                disc: tag_disc.or(fallback_disc).unwrap_or(1),
+                track: tag_track.or(fallback_track).unwrap_or(0),
+            }
+        })
+        .collect();
+    let pairs: HashMap<usize, usize> = if album_level {
+        if let Some(tracks) = best_tracks.as_ref() {
+            align(&align_files, tracks).into_iter().collect()
+        } else {
+            HashMap::new()
+        }
+    } else {
+        HashMap::new()
+    };
+    let single_long = probed.len() == 1 && durs.first().is_some_and(|dur| *dur > 600.0);
+
+    let year = year_hint(&folder.dir, roots);
+    let mut public_files = Vec::new();
+    let mut planned_files = Vec::new();
+    let mut file_changes = 0usize;
+    let mut unsupported_seen = false;
+    for (index, file) in probed.iter().enumerate() {
+        let stem = Path::new(&file.path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let parsed = parse_and_clean(stem);
+        let local = local_changes(
+            file,
+            &parsed,
+            &context_album,
+            &context_artist,
+            year.clone(),
+            options,
+        );
+        let changes = if album_level {
+            let tracks = best_tracks.as_ref();
+            let track = if single_long {
+                None
+            } else {
+                pairs
+                    .get(&index)
+                    .and_then(|track_index| tracks.and_then(|tracks| tracks.get(*track_index)))
+            };
+            let candidate = best.as_ref().expect("album_level implies candidate");
+            if source == MetadataSource::Acoustid {
+                let mut changes = local;
+                let push = |changes: &mut Vec<MetadataFieldChange>,
+                            field: MetadataField,
+                            value: &str| {
+                    let value = value.trim();
+                    if value.is_empty() {
+                        return;
+                    }
+                    let old = file
+                        .tags
+                        .field(field)
+                        .map(str::to_string)
+                        .filter(|value| !value.trim().is_empty());
+                    if old.is_some() && !options.overwrite.contains(&field) {
+                        return;
+                    }
+                    if old.as_deref() == Some(value) {
+                        return;
+                    }
+                    let change = MetadataFieldChange {
+                        field,
+                        old,
+                        new: value.to_string(),
+                        overwrite: file.tags.field(field).is_some(),
+                    };
+                    if let Some(existing) = changes.iter_mut().find(|item| item.field == field) {
+                        *existing = change;
+                    } else {
+                        changes.push(change);
+                    }
+                };
+                if let Some(hit) = acoustid_per_file.get(&file.path) {
+                    push(&mut changes, MetadataField::Title, &hit.title);
+                    push(&mut changes, MetadataField::Artist, &hit.artist);
+                }
+                if let Some(candidate) = best.as_ref() {
+                    let album_ok = probed.len() > 2
+                        || sim(&base_title(&candidate.album), &base_title(&context_album)) >= 0.5;
+                    if album_ok {
+                        push(&mut changes, MetadataField::Album, &candidate.album);
+                    }
+                }
+                changes
+            } else {
+                propose_online_changes(file, track, candidate, local, options)
+            }
+        } else {
+            local
+        };
+        let mut file_cover = None;
+        if let Some(cover) = cover_for_entry.as_ref()
+            && file.missing(MetadataField::Cover)
+            && options.embed_cover
+            && file.writable
+        {
+            file_cover = Some(cover.clone());
+        }
+        let writable = file.writable;
+        if !writable && (!changes.is_empty() || file.missing(MetadataField::Cover)) {
+            unsupported_seen = true;
+        }
+        let has_work = writable && (!changes.is_empty() || file_cover.is_some());
+        if writable && !changes.is_empty() {
+            file_changes += changes.len();
+        }
+        let before_hash = if has_work {
+            hash_file(Path::new(&file.path)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let public_cover = file_cover.as_ref().map(|cover| MetadataCoverPlan {
+            action: "embed".into(),
+            reason: if file.missing(MetadataField::Cover) {
+                None
+            } else {
+                Some("已有封面，保留".into())
+            },
+            source: Some(cover.source.clone()),
+        });
+        if !writable && (!changes.is_empty() || file.missing(MetadataField::Cover)) {
+            warnings.push(format!("{}: 格式不支持写入", file.path));
+        }
+        public_files.push(MetadataFilePlan {
+            path: file.path.clone(),
+            format: file.format.clone(),
+            writable,
+            changes: if writable {
+                changes.clone()
+            } else {
+                Vec::new()
+            },
+            cover: public_cover,
+            warnings: if !writable {
+                vec!["格式不支持写入".into()]
+            } else {
+                Vec::new()
+            },
+        });
+        if has_work {
+            planned_files.push(PlannedFile {
+                path: file.path.clone(),
+                format: file.format.clone(),
+                before_size: file.size,
+                before_mtime: file.mtime,
+                before_hash,
+                changes,
+                cover: file_cover,
+            });
+        }
+    }
+
+    let sidecar = if options.sidecar
+        && cover_for_entry.is_some()
+        && !folder.dir.join("cover.jpg").exists()
+        && (album_level || local_cover.is_some())
+    {
+        cover_for_entry.as_ref().map(|cover| PlannedSidecar {
+            path: folder.dir.join("cover.jpg").to_string_lossy().into_owned(),
+            bytes: cover.bytes.clone(),
+            source: cover.source.clone(),
+            hash: cover.hash.clone(),
+        })
+    } else {
+        None
+    };
+    if sidecar.is_some()
+        && options.embed_cover
+        && let Some(entry_file) = public_files.iter_mut().find(|file| {
+            file.cover
+                .as_ref()
+                .is_some_and(|cover| cover.action == "embed")
+        })
+    {
+        entry_file.cover = Some(MetadataCoverPlan {
+            action: "sidecar".into(),
+            reason: None,
+            source: sidecar.as_ref().map(|sidecar| sidecar.source.clone()),
+        });
+    }
+
+    let has_any_change = sidecar.is_some()
+        || file_changes > 0
+        || planned_files
+            .iter()
+            .any(|file| !file.changes.is_empty() || file.cover.is_some());
+    if !has_any_change {
+        return Ok((
+            MetadataPlanEntry {
+                folder: folder.key.clone(),
+                action: MetadataAction::Skip,
+                source: if best.is_some() { Some(source) } else { None },
+                score: best.is_some().then_some(best_score),
+                candidate: best.as_ref().map(candidate_dto),
+                files: public_files,
+                reason: Some(if unsupported_seen && planned_files.is_empty() {
+                    "格式不支持写入".into()
+                } else if best.is_none() && online_requested {
+                    "分数不足或无法匹配".into()
+                } else {
+                    "没有需要补全的字段".into()
+                }),
+                reason_code: Some(if unsupported_seen && planned_files.is_empty() {
+                    "unsupported_format".into()
+                } else if best.is_none() && online_requested {
+                    "score_too_low".into()
+                } else {
+                    "no_changes".into()
+                }),
+                warnings,
+            },
+            None,
+        ));
+    }
+
+    let planned_folder = PlannedFolder {
+        folder: folder.key.clone(),
+        files: planned_files,
+        sidecar,
+    };
+    Ok((
+        MetadataPlanEntry {
+            folder: folder.key.clone(),
+            action: MetadataAction::Apply,
+            source: Some(source),
+            score: best.as_ref().map(|_| best_score),
+            candidate: best.as_ref().map(candidate_dto),
+            files: public_files,
+            reason: None,
+            reason_code: None,
+            warnings,
+        },
+        Some(planned_folder),
+    ))
+}
+
+fn candidate_dto(candidate: &AlbumCandidate) -> MetadataCandidate {
+    MetadataCandidate {
+        artist: candidate.artist.clone(),
+        album: candidate.album.clone(),
+        date: candidate.date.clone(),
+        cover_source: candidate.cover.clone(),
+        track_count: candidate.track_count,
+    }
+}
+
+fn compute_token(
+    options: &MetadataPlanOptions,
+    entries: &[MetadataPlanEntry],
+    folders: &[PlannedFolder],
+) -> String {
+    let mut text = serde_json::to_string(options).unwrap_or_default();
+    text.push('\n');
+    text.push_str(&serde_json::to_string(entries).unwrap_or_default());
+    for folder in folders {
+        text.push_str(&format!("\nfolder:{}", folder.folder));
+        for file in &folder.files {
+            text.push_str(&format!(
+                "|file:{}:{}:{}:{}:{}",
+                file.path, file.format, file.before_size, file.before_mtime, file.before_hash
+            ));
+            if let Some(cover) = &file.cover {
+                text.push_str(&format!("|cover:{}", cover.hash));
+            }
+        }
+        if let Some(sidecar) = &folder.sidecar {
+            text.push_str(&format!("|sidecar:{}:{}", sidecar.path, sidecar.hash));
+        }
+    }
+    hash_str(&text)
+}
+
+pub(crate) fn build_plan(
+    db: &Db,
+    roots: &[PathBuf],
+    options: &MetadataPlanOptions,
+    client: Option<&OnlineClient>,
+) -> Result<BuiltMetadataPlan> {
+    let groups = collect_groups(db, options.only.as_deref())?;
+    let sources = options.effective_sources();
+    let online_sources: Vec<MetadataSource> = sources
+        .into_iter()
+        .filter(|source| *source != MetadataSource::Local)
+        .collect();
+    let mut entries = Vec::new();
+    let mut folders = Vec::new();
+    for group in &groups {
+        if group.cue {
+            entries.push(MetadataPlanEntry {
+                folder: group.key.clone(),
+                action: MetadataAction::Skip,
+                source: None,
+                score: None,
+                candidate: None,
+                files: Vec::new(),
+                reason: Some("CUE 虚拟曲目暂不支持标签写入".into()),
+                reason_code: Some("cue_span_unsupported".into()),
+                warnings: Vec::new(),
+            });
+            continue;
+        }
+        let (probed, skipped) = probe_group(group, roots);
+        if probed.is_empty() {
+            entries.push(MetadataPlanEntry {
+                folder: group.key.clone(),
+                action: MetadataAction::Skip,
+                source: None,
+                score: None,
+                candidate: None,
+                files: Vec::new(),
+                reason: Some(if skipped.is_empty() {
+                    "没有可读取的音频文件".into()
+                } else {
+                    skipped.join("; ")
+                }),
+                reason_code: Some("no_readable_audio".into()),
+                warnings: Vec::new(),
+            });
+            continue;
+        }
+        let (entry, planned) =
+            finalize_entry(group, probed, options, roots, client, &online_sources)?;
+        entries.push(entry);
+        if let Some(folder) = planned {
+            folders.push(folder);
+        }
+    }
+    let mut summary = MetadataSummary {
+        albums: entries.len(),
+        ..MetadataSummary::default()
+    };
+    for entry in &entries {
+        if entry.action == MetadataAction::Apply {
+            summary.proposed_albums += 1;
+        } else {
+            summary.skipped += 1;
+        }
+        if entry.reason_code.as_deref() == Some("ambiguous") {
+            summary.ambiguous += 1;
+        }
+        if entry.reason_code.as_deref() == Some("unsupported_format") {
+            summary.unsupported += 1;
+        }
+        for file in &entry.files {
+            summary.files += 1;
+            if file.changes.iter().any(|change| change.overwrite) {
+                // counted below
+            }
+            if !file.writable {
+                summary.unsupported += 1;
+            }
+            if file
+                .cover
+                .as_ref()
+                .is_some_and(|cover| cover.action == "embed")
+            {
+                summary.covers += 1;
+            }
+        }
+    }
+    for folder in &folders {
+        for file in &folder.files {
+            if !file.changes.is_empty() || file.cover.is_some() {
+                summary.changed_files += 1;
+            }
+            summary.field_changes += file.changes.len();
+        }
+        if folder.sidecar.is_some() {
+            summary.covers += 1;
+        }
+    }
+    let token = compute_token(options, &entries, &folders);
+    Ok(BuiltMetadataPlan {
+        public: MetadataPlan {
+            token,
+            options: options.clone(),
+            summary,
+            entries,
+        },
+        folders,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Track;
+    use std::fs;
+
+    fn temp_base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "v1vid-metadata-plan-{}-{}-{}",
+            std::process::id(),
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn write_wav(path: &Path) {
+        // Minimal valid PCM WAV with one second of silence. Enough for lofty
+        // to parse a WAV container and for scanner/rescan tests.
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let sample_rate = 8000u32;
+        let channels = 1u16;
+        let bits = 16u16;
+        let samples = sample_rate;
+        let data_len = samples * u32::from(channels) * u32::from(bits) / 8;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(
+            &(sample_rate * u32::from(channels) * u32::from(bits) / 8).to_le_bytes(),
+        );
+        bytes.extend_from_slice(&(channels * bits / 8).to_le_bytes());
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn inventory_reports_raw_missing_fields_and_local_plan_fills_blanks() {
+        let base = temp_base("local");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let first = album.join("01 - First Song.wav");
+        let second = album.join("02 - Second Song.wav");
+        write_wav(&first);
+        write_wav(&second);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        for song in [&first, &second] {
+            let track = crate::scan::read_track(song, Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        let inventory = inventory(&db, std::slice::from_ref(&root), None).unwrap();
+        assert_eq!(inventory.files, 2);
+        assert_eq!(inventory.missing.title, 2);
+        assert_eq!(inventory.missing.album, 2);
+        assert_eq!(inventory.missing.track_no, 2);
+
+        let plan = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.public.entries.len(), 1);
+        assert_eq!(plan.public.entries[0].action, MetadataAction::Apply);
+        let changes = &plan.folders[0].files[0].changes;
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.field == MetadataField::Title && c.new == "First Song")
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.field == MetadataField::Album && c.new == "Album")
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.field == MetadataField::TrackNo && c.new == "1")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cue_album_is_skipped_not_planned() {
+        let base = temp_base("cue");
+        let root = base.join("music");
+        let album = root.join("Album");
+        let media = album.join("album.wav");
+        write_wav(&media);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        db.upsert_track(&Track {
+            path: format!("{}#cue1", media.to_string_lossy()),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            title: "Span".into(),
+            album: "Album".into(),
+            cue_start_ms: Some(0),
+            cue_end_ms: Some(1000),
+            ..Track::default()
+        })
+        .unwrap();
+        let plan = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.public.entries[0].reason_code.as_deref(),
+            Some("cue_span_unsupported")
+        );
+        assert!(plan.folders.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn online_field_changes_only_overwrite_when_whitelisted() {
+        let file = ProbedFile {
+            path: "/music/Artist/Album/01 - Track.wav".into(),
+            format: "wav".into(),
+            writable: true,
+            readable: true,
+            size: 1,
+            mtime: 1,
+            duration_ms: Some(1000),
+            tags: crate::metadata::probe::RawTags {
+                title: Some("Original".into()),
+                ..Default::default()
+            },
+            has_cover: false,
+        };
+        let candidate = AlbumCandidate {
+            source: MetadataSource::Deezer,
+            id: "1".into(),
+            album: "Album".into(),
+            artist: "Artist".into(),
+            track_count: 1,
+            cover: None,
+            date: "2020".into(),
+        };
+        let track = CandidateTrack {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            duration_s: 1.0,
+            track: 1,
+            disc: 1,
+        };
+        let keep = propose_online_changes(
+            &file,
+            Some(&track),
+            &candidate,
+            Vec::new(),
+            &MetadataPlanOptions::default(),
+        );
+        assert!(
+            !keep
+                .iter()
+                .any(|change| change.field == MetadataField::Title)
+        );
+        assert!(
+            keep.iter()
+                .any(|change| change.field == MetadataField::Album)
+        );
+
+        let overwrite = MetadataPlanOptions {
+            overwrite: vec![MetadataField::Title],
+            ..MetadataPlanOptions::default()
+        };
+        let replaced =
+            propose_online_changes(&file, Some(&track), &candidate, Vec::new(), &overwrite);
+        let title = replaced
+            .iter()
+            .find(|change| change.field == MetadataField::Title)
+            .unwrap();
+        assert_eq!(title.old.as_deref(), Some("Original"));
+        assert_eq!(title.new, "Track");
+        assert!(title.overwrite);
+    }
+
+    #[test]
+    fn plan_token_changes_when_planned_file_changes() {
+        let base = temp_base("token");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let song = album.join("01 - Song.wav");
+        write_wav(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let first = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        // Rewrite bytes while keeping the file a valid WAV and making the
+        // planned hash/size observably different.
+        let file = fs::OpenOptions::new().write(true).open(&song).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        drop(file);
+        let second = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_ne!(first.public.token, second.public.token);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "manual smoke test; set V1VID_SMOKE_ALBUM_DIR to a read-only album folder"]
+    fn live_online_plan_smoke() {
+        let dir = std::env::var("V1VID_SMOKE_ALBUM_DIR").expect("V1VID_SMOKE_ALBUM_DIR");
+        let dir = PathBuf::from(dir);
+        let root = std::env::var("V1VID_SMOKE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| dir.parent().unwrap_or(&dir).to_path_buf());
+        let base = temp_base("live-smoke");
+        let db = Db::open(&base.join("library.db")).unwrap();
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && crate::scan::is_audio(&path)
+                && let Some(track) = crate::scan::read_track(&path, Default::default())
+            {
+                db.upsert_track(&track).unwrap();
+            }
+        }
+        let cache = base.join("cache");
+        let client = OnlineClient::new(cache);
+        let options = MetadataPlanOptions {
+            sources: vec![
+                MetadataSource::Deezer,
+                MetadataSource::Itunes,
+                MetadataSource::Qq,
+            ],
+            ..MetadataPlanOptions::default()
+        };
+        let plan = build_plan(&db, &[root], &options, Some(&client)).unwrap();
+        println!("{}", serde_json::to_string_pretty(&plan.public).unwrap());
+        assert_eq!(plan.public.entries.len(), 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inventory_skips_unreadable_and_does_not_write_files() {
+        let base = temp_base("readonly");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let bad = album.join("01 - bad.wav");
+        fs::write(&bad, b"broken").unwrap();
+        let before = fs::read(&bad).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        db.upsert_track(&Track {
+            path: bad.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+        let inv = inventory(&db, std::slice::from_ref(&root), None).unwrap();
+        assert_eq!(inv.files, 0);
+        assert!(inv.skipped.iter().any(|item| item.contains("unreadable")));
+        assert_eq!(fs::read(&bad).unwrap(), before);
+        let _ = fs::remove_dir_all(&base);
+    }
+}

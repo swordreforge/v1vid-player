@@ -41,6 +41,7 @@ The workspace has five crates:
   - @docs/wall-effects.md, @docs/refactor-plan.md,
     @docs/testing.md, @docs/code-audit-2026-12.md, @docs/headless-capture.md,
     @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
+    @docs/metadata-completion-impl-plan.md,
     @docs/organize-path-audit-2026-12.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
@@ -152,6 +153,16 @@ must-follow rules and pointers.
   track_vocal/playlist/tombstone updates, journal file-move + cover-copy ops for
   rollback; `mode: "file"` remains per-file fallback. Details:
   @docs/vocal-classification-plan.md.
+- **Metadata completion**: optional user-initiated tool in `core/src/metadata/`
+  (`library.metadata.inventory|plan|apply|status|rollback`, `ctl metadata`, Tools child tab
+  `元数据补全`). Inventory is read-only; plan defaults to local facts and requires explicit
+  provider sources for Deezer/iTunes/QQ (AcoustID optional via `fpcalc` + key). Apply fills
+  empty fields/embedded covers only unless `overwrite` whitelist is set, requires stopped
+  playback and the operation gate, writes via temp copy + atomic replace with checksummed
+  `data_dir/metadata` journals, CAS rollback/startup recovery, then `scan::rescan_paths`.
+  Supported writes: FLAC/Opus/MP3/MP4/WAV; APEv2/DSF/DFF and CUE spans skip explicitly;
+  `(Instrumental)` tag write remains separate from organizer. Details:
+  @docs/metadata-completion-plan.md, @docs/metadata-completion-impl-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual

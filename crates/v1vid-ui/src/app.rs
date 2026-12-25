@@ -8,7 +8,8 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
-    LibrarySnapshot, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo, VocalSnapshot,
+    LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
+    PlaylistSnapshot, SinkInfo, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -512,6 +513,20 @@ impl Default for App {
             organize_status_polled_at: None,
             organize_running: false,
             organize_rollback_armed: false,
+            metadata_online: false,
+            metadata_sidecar: false,
+            metadata_inventory: None,
+            metadata_inventory_in_flight: false,
+            metadata_plan: None,
+            metadata_status: MetadataStatus::default(),
+            metadata_supported: None,
+            metadata_error: None,
+            metadata_planning: false,
+            metadata_action_in_flight: false,
+            metadata_status_in_flight: false,
+            metadata_status_polled_at: None,
+            metadata_running: false,
+            metadata_rollback_armed: false,
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -872,6 +887,22 @@ pub struct App {
     organize_running: bool,
     /// First click arms rollback; the second click actually starts it.
     organize_rollback_armed: bool,
+    /// Session-only metadata-completion panel options; network stays off
+    /// until the user explicitly enables it for a preview.
+    metadata_online: bool,
+    metadata_sidecar: bool,
+    metadata_inventory: Option<MetadataInventory>,
+    metadata_inventory_in_flight: bool,
+    metadata_plan: Option<MetadataPlan>,
+    metadata_status: MetadataStatus,
+    metadata_supported: Option<bool>,
+    metadata_error: Option<String>,
+    metadata_planning: bool,
+    metadata_action_in_flight: bool,
+    metadata_status_in_flight: bool,
+    metadata_status_polled_at: Option<Instant>,
+    metadata_running: bool,
+    metadata_rollback_armed: bool,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

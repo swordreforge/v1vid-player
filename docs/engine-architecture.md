@@ -238,6 +238,24 @@ album names without rewriting audio tags. Journals record file moves, shared
 cover copies (`copy=true`), path/album/cover changes and rollback cleanup dirs.
 `mode: "file"` remains the legacy per-file plan.
 
+## Metadata completion
+
+`core/src/metadata/` implements user-initiated, optional tag/cover completion
+(`probe` raw-tag read, `normalize` local inference, `providers/` Deezer/iTunes/QQ
+search with disk cache and optional AcoustID `fpcalc`, `matching` scoring and
+duration DP, `plan` local/online dry-run token + cover plan, `write` temp-copy
+rewrite for FLAC/Opus/MP3/MP4/WAV, `journal` checksummed persistent state,
+`job` background apply/rollback/recovery). `library.metadata.inventory` is
+read-only local; `plan` defaults to local facts and only queries providers when
+explicitly requested. Default apply fills empty fields/embedded covers only,
+requires stopped playback and the operation gate, writes through a sibling temp
+file + atomic replace, journals old values/hashes for CAS rollback, then
+rescans only affected files (`scan::rescan_paths`) keeping loudness columns and
+leaving `track_vocal` rows stale. Unsupported containers (APEv2/DSF/DFF) and CUE
+virtual tracks are explicitly skipped. `data_dir/metadata/*.json` journals and
+`cache_dir/metadata/` provider cache; details: @docs/metadata-completion-plan.md
+and @docs/metadata-completion-impl-plan.md.
+
 ## Loudness compensation
 
 `core/src/equal_loudness.rs` is volume-dependent, not

@@ -80,3 +80,14 @@
 - 上述 15 首均能成功 `ctl vocal analyze`（或 UI 重新分析）并生成 `track_vocal` 行。
 - `已处理 2205/2205` 时 `analyzed = 2205`、`errors = 0`、`未分类 = 0`。
 - 4 声道 Opus 的播放与 16 kHz 单声道分类窗口都可工作，且不引入 2 声道回归。
+
+## 2. 按分类整理仍不写 `(Instrumental)` 音频标签
+
+- 记录日期：2026-12-25
+- 状态：待办。`organize` 目前仍只移动目录/文件并更新 `tracks.album`、
+  `cover_path` 等 DB 字段；扫描器通过 `(Instrumental)` 目录约定在重扫时
+  保持专辑名，但音频文件自身标签未写入该后缀。
+- 关联：元数据补全工具（`docs/metadata-completion-plan.md`）已提供
+  `metadata/write.rs` 标签写入与 journal/CAS 回滚能力，但本项未接入 organizer。
+- 验收：拆分后的器乐文件音频标签专辑名带 `(Instrumental)`；可由 organizer
+  journal 回滚；写入后重扫/播放一致；不破坏现有 `track_vocal` stale 规则。

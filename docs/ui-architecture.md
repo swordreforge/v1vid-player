@@ -34,9 +34,16 @@ dependency was added. `stage` is a leaf below `App`, shared with the
 
 ## UI — tools and vocal classification
 
-`View::Tools` is a form page (`app/view/tools.rs`, cached via `form_cache`) with two sub-tabs:
-`分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`) and `人工分类`. The overview
-hides the verbose skip list and long explanatory paragraphs. `app/services/vocal.rs` fetches
+`View::Tools` is a form page (`app/view/tools.rs`, cached via `form_cache`) with three
+sub-tabs: `分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`),
+`人工分类`, and `元数据补全` (`ToolsTab::Metadata`, session-only; the page still opens on
+`分类与整理`). The metadata tab requests status on entry/refresh, runs inventory and a
+read-only `library.metadata.plan` on click (online providers off by default; sidecar optional),
+shows proposed/skip entries and counts, starts a stopped-playback confirmed
+`library.metadata.apply`, polls status while running, and rolls back the latest journal with a
+two-click arm. It never runs on page entry and refreshes library/vocal after apply/rollback
+(tag rewrites may make vocal results stale). The overview hides the verbose skip list and long
+explanatory paragraphs. `app/services/vocal.rs` fetches
 `library.vocal.snapshot` on the background pool, derives the per-path lookup, pending-song count
 and counters there (`VocalDerived`), and stores the snapshot as `Arc<VocalSnapshot>`. The vocal
 card shows classified/total, vocal/instrumental/unknown/unclassified/stale/manual counts, one start

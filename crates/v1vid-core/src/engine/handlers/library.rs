@@ -28,6 +28,17 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
     ("library.vocal.status", Engine::library_vocal_status),
     ("library.vocal.cancel", Engine::library_vocal_cancel),
     ("library.vocal.set", Engine::library_vocal_set),
+    (
+        "library.metadata.inventory",
+        Engine::library_metadata_inventory,
+    ),
+    ("library.metadata.plan", Engine::library_metadata_plan),
+    ("library.metadata.apply", Engine::library_metadata_apply),
+    ("library.metadata.status", Engine::library_metadata_status),
+    (
+        "library.metadata.rollback",
+        Engine::library_metadata_rollback,
+    ),
     ("library.organize.plan", Engine::library_organize_plan),
     ("library.organize.apply", Engine::library_organize_apply),
     ("library.organize.status", Engine::library_organize_status),

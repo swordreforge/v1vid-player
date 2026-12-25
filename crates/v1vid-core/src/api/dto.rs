@@ -809,6 +809,335 @@ pub struct OrganizeStatus {
     pub rollback_journal: Option<OrganizeJournalSummary>,
 }
 
+/// Text/cover fields that metadata completion may fill in an audio file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataField {
+    Title,
+    Artist,
+    Album,
+    AlbumArtist,
+    TrackNo,
+    DiscNo,
+    Year,
+    Genre,
+    Cover,
+}
+
+impl MetadataField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::AlbumArtist => "album_artist",
+            Self::TrackNo => "track_no",
+            Self::DiscNo => "disc_no",
+            Self::Year => "year",
+            Self::Genre => "genre",
+            Self::Cover => "cover",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "title" => Some(Self::Title),
+            "artist" => Some(Self::Artist),
+            "album" => Some(Self::Album),
+            "album_artist" | "albumartist" | "album-artist" => Some(Self::AlbumArtist),
+            "track_no" | "track" | "tracknumber" | "track_number" => Some(Self::TrackNo),
+            "disc_no" | "disc" | "discnumber" | "disc_number" => Some(Self::DiscNo),
+            "year" | "date" => Some(Self::Year),
+            "genre" => Some(Self::Genre),
+            "cover" => Some(Self::Cover),
+            _ => None,
+        }
+    }
+}
+
+/// Where a metadata proposal came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetadataSource {
+    Local,
+    Deezer,
+    Itunes,
+    Qq,
+    Acoustid,
+}
+
+impl MetadataSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Deezer => "deezer",
+            Self::Itunes => "itunes",
+            Self::Qq => "qq",
+            Self::Acoustid => "acoustid",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "local" => Some(Self::Local),
+            "deezer" => Some(Self::Deezer),
+            "itunes" => Some(Self::Itunes),
+            "qq" => Some(Self::Qq),
+            "acoustid" => Some(Self::Acoustid),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetadataAction {
+    Apply,
+    Skip,
+}
+
+fn metadata_default_embed_cover() -> bool {
+    true
+}
+
+fn metadata_default_min_score() -> f32 {
+    0.72
+}
+
+/// Options for `library.metadata.plan`. Network providers are only queried
+/// when explicitly listed in `sources`; `local` never touches the network.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetadataPlanOptions {
+    #[serde(default)]
+    pub sources: Vec<MetadataSource>,
+    #[serde(default = "metadata_default_min_score")]
+    pub min_score: f32,
+    #[serde(default)]
+    pub overwrite: Vec<MetadataField>,
+    #[serde(default = "metadata_default_embed_cover")]
+    pub embed_cover: bool,
+    #[serde(default)]
+    pub sidecar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+}
+
+impl Default for MetadataPlanOptions {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            min_score: metadata_default_min_score(),
+            overwrite: Vec::new(),
+            embed_cover: true,
+            sidecar: false,
+            only: None,
+        }
+    }
+}
+
+impl MetadataPlanOptions {
+    pub fn effective_sources(&self) -> Vec<MetadataSource> {
+        if self.sources.is_empty() {
+            vec![MetadataSource::Local]
+        } else {
+            self.sources.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataInventoryFieldCounts {
+    #[serde(default)]
+    pub title: usize,
+    #[serde(default)]
+    pub artist: usize,
+    #[serde(default)]
+    pub album: usize,
+    #[serde(default)]
+    pub album_artist: usize,
+    #[serde(default)]
+    pub track_no: usize,
+    #[serde(default)]
+    pub disc_no: usize,
+    #[serde(default)]
+    pub year: usize,
+    #[serde(default)]
+    pub genre: usize,
+    #[serde(default)]
+    pub cover: usize,
+}
+
+impl MetadataInventoryFieldCounts {
+    pub fn add(&mut self, other: &Self) {
+        self.title += other.title;
+        self.artist += other.artist;
+        self.album += other.album;
+        self.album_artist += other.album_artist;
+        self.track_no += other.track_no;
+        self.disc_no += other.disc_no;
+        self.year += other.year;
+        self.genre += other.genre;
+        self.cover += other.cover;
+    }
+
+    pub fn total(&self) -> usize {
+        self.title
+            + self.artist
+            + self.album
+            + self.album_artist
+            + self.track_no
+            + self.disc_no
+            + self.year
+            + self.genre
+            + self.cover
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataInventoryFolder {
+    pub folder: String,
+    pub files: usize,
+    pub missing: MetadataInventoryFieldCounts,
+    pub writable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+}
+
+/// Read-only local audit of tag/cover gaps. Never touches the network or files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetadataInventory {
+    pub files: usize,
+    pub folders: usize,
+    pub missing: MetadataInventoryFieldCounts,
+    #[serde(default)]
+    pub folders_detail: Vec<MetadataInventoryFolder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataCandidate {
+    pub artist: String,
+    pub album: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_source: Option<String>,
+    #[serde(default)]
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataFieldChange {
+    pub field: MetadataField,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    pub new: String,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataCoverPlan {
+    /// `embed` or `sidecar`.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataFilePlan {
+    pub path: String,
+    pub format: String,
+    pub writable: bool,
+    #[serde(default)]
+    pub changes: Vec<MetadataFieldChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<MetadataCoverPlan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataPlanEntry {
+    pub folder: String,
+    pub action: MetadataAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<MetadataSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<MetadataCandidate>,
+    #[serde(default)]
+    pub files: Vec<MetadataFilePlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetadataSummary {
+    pub albums: usize,
+    pub proposed_albums: usize,
+    pub files: usize,
+    pub changed_files: usize,
+    pub field_changes: usize,
+    pub covers: usize,
+    pub skipped: usize,
+    pub ambiguous: usize,
+    pub unsupported: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataPlan {
+    pub token: String,
+    pub options: MetadataPlanOptions,
+    pub summary: MetadataSummary,
+    pub entries: Vec<MetadataPlanEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataJournalSummary {
+    pub id: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// `applying`, `applied`, `rolling_back` or `rolled_back`.
+    pub state: String,
+    pub files: usize,
+    pub fields: usize,
+    pub covers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetadataStatus {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    pub total: usize,
+    pub done: usize,
+    pub changed: usize,
+    pub errors: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_journal: Option<MetadataJournalSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_journal: Option<MetadataJournalSummary>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

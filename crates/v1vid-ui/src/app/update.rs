@@ -62,6 +62,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 } else {
                     Task::none()
                 };
+                let metadata_status = if state.view == View::Tools {
+                    state.request_metadata_status()
+                } else {
+                    Task::none()
+                };
                 return Task::batch([
                     iced::window::latest()
                         .and_then(iced::window::size)
@@ -73,6 +78,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     vocal,
                     vocal_status,
                     organize_status,
+                    metadata_status,
                 ]);
             }
             let device = if state.view == View::Device && state.dac.is_none() {
@@ -134,6 +140,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             };
             let vocal = state.poll_vocal();
             let organize = state.poll_organize();
+            let metadata = state.poll_metadata();
             return Task::batch([
                 device,
                 poll,
@@ -146,6 +153,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                 spectrum,
                 vocal,
                 organize,
+                metadata,
             ]);
         }
         Message::Refresh => return state.refresh_library(),
@@ -306,6 +314,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let metadata = if view == View::Tools {
+                state.request_metadata_status()
+            } else {
+                Task::none()
+            };
             if view == View::Wallpaper {
                 state.bar_hover = None;
             }
@@ -325,10 +338,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
                     eq,
                     vocal,
                     organize,
+                    metadata,
                     state.request_thumbs(),
                 ]);
             }
-            return Task::batch([input, fonts, device, eq, vocal, organize]);
+            return Task::batch([input, fonts, device, eq, vocal, organize, metadata]);
         }
         Message::OpenAlbum(key) => {
             // The query stays active, so the album can mark the tracks it was
@@ -376,11 +390,39 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
             return state.apply_organize_status(result, false);
         }
         Message::OrganizePolled(result) => return state.apply_organize_status(result, true),
+        Message::MetadataToggleOnline => {
+            state.metadata_online = !state.metadata_online;
+            state.metadata_plan = None;
+        }
+        Message::MetadataToggleSidecar => {
+            state.metadata_sidecar = !state.metadata_sidecar;
+            state.metadata_plan = None;
+        }
+        Message::MetadataInventoryRequested => return state.request_metadata_inventory(),
+        Message::MetadataInventoryLoaded(result) => {
+            return state.apply_metadata_inventory(result);
+        }
+        Message::MetadataPreview => return state.request_metadata_plan(),
+        Message::MetadataRefresh => return state.request_metadata_status(),
+        Message::MetadataApply => return state.start_metadata_apply(),
+        Message::MetadataRollback => return state.request_metadata_rollback(),
+        Message::MetadataPlanned(result) => return state.apply_metadata_plan(result),
+        Message::MetadataStarted(result) => return state.apply_metadata_started(result),
+        Message::MetadataRollbackStarted(result) => {
+            return state.apply_metadata_rollback_started(result);
+        }
+        Message::MetadataStatusLoaded(result) => {
+            return state.apply_metadata_status(result, false);
+        }
+        Message::MetadataPolled(result) => return state.apply_metadata_status(result, true),
         Message::CycleVocalMark(path) => return state.cycle_vocal_mark(path),
         Message::ToolsTabSelected(tab) => {
             state.tools_tab = tab;
             if tab == crate::app::ToolsTab::Manual {
                 return state.refresh_vocal();
+            }
+            if tab == crate::app::ToolsTab::Metadata {
+                return state.request_metadata_status();
             }
         }
         Message::AuditionTrack(path) => return state.audition_track(path),

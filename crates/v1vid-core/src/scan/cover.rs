@@ -220,6 +220,24 @@ pub(super) fn ape_cover(audio_path: &Path) -> Option<String> {
     None
 }
 
+/// Whether the file has an APEv2 picture item, without extracting it into
+/// the cover cache. Used by metadata inventory on WavPack/APE (and some MP3s).
+pub(crate) fn ape_cover_present(audio_path: &Path) -> bool {
+    if !uses_apev2(audio_path) {
+        return false;
+    }
+    let Ok(mut file) = File::open(audio_path) else {
+        return false;
+    };
+    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
+        return false;
+    };
+    let Some(footer) = ape_footer(&mut file, length) else {
+        return false;
+    };
+    ape_picture(&mut file, &footer).is_some()
+}
+
 fn uses_apev2(path: &Path) -> bool {
     extension_is(path, APEV2_EXTENSIONS)
 }

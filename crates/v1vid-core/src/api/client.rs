@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
-    CreatedPlaylist, LibrarySnapshot, LibrarySync, OrganizePlan, OrganizeStatus,
-    OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot, PlaylistSummary, VocalClass,
-    VocalSnapshot,
+    CreatedPlaylist, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
+    MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
+    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -598,6 +598,49 @@ pub fn library_vocal_set(path: &str, class: VocalClass) -> Result<()> {
         "library.vocal.set",
         json!({ "path": path, "class": class.as_str() }),
     )
+}
+
+// Metadata-assisted tag/cover completion (dry-run inventory/plan, confirmed
+// apply, rollback). Network providers are only used when options request them.
+
+pub fn library_metadata_inventory() -> Result<MetadataInventory> {
+    get("library.metadata.inventory", json!({}))
+}
+
+pub fn library_metadata_plan(options: &MetadataPlanOptions) -> Result<MetadataPlan> {
+    request(
+        "library.metadata.plan",
+        serde_json::to_value(options).map_err(Error::from)?,
+    )
+}
+
+pub fn library_metadata_apply(token: &str, confirm: bool) -> Result<MetadataStatus> {
+    let value = call(
+        "library.metadata.apply",
+        json!({ "token": token, "confirm": confirm }),
+    )?;
+    metadata_status_from(value)
+}
+
+pub fn library_metadata_status() -> Result<MetadataStatus> {
+    get("library.metadata.status", json!({}))
+}
+
+pub fn library_metadata_rollback(id: Option<&str>) -> Result<MetadataStatus> {
+    let params = match id {
+        Some(id) => json!({ "id": id }),
+        None => json!({}),
+    };
+    let value = call("library.metadata.rollback", params)?;
+    metadata_status_from(value)
+}
+
+fn metadata_status_from(value: Value) -> Result<MetadataStatus> {
+    let status = value
+        .get("status")
+        .cloned()
+        .ok_or_else(|| Error::Other("metadata response is missing status".into()))?;
+    serde_json::from_value(status).map_err(Error::from)
 }
 
 // Classification-based file relocation (dry-run plan, confirmed apply, rollback).

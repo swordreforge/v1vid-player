@@ -10,8 +10,11 @@ pub use crate::sink::{OutputPreference, SinkInfo};
 pub use client::*;
 pub use dto::{
     AlbumVocalEntry, AlbumVocalSnapshot, CreatedPlaylist, LibraryRow, LibrarySnapshot, LibrarySync,
-    LibraryTrack, OrganizeAction, OrganizeJournalSummary, OrganizeMode, OrganizePlan,
-    OrganizePlanEntry, OrganizePlanFile, OrganizeStatus, OrganizeSummary, OutputPreferenceStatus,
-    PlaylistEntry, PlaylistRow, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalEntry,
-    VocalSnapshot, VocalSource,
+    LibraryTrack, MetadataAction, MetadataCandidate, MetadataCoverPlan, MetadataField,
+    MetadataFieldChange, MetadataFilePlan, MetadataInventory, MetadataInventoryFieldCounts,
+    MetadataInventoryFolder, MetadataJournalSummary, MetadataPlan, MetadataPlanEntry,
+    MetadataPlanOptions, MetadataSource, MetadataStatus, MetadataSummary, OrganizeAction,
+    OrganizeJournalSummary, OrganizeMode, OrganizePlan, OrganizePlanEntry, OrganizePlanFile,
+    OrganizeStatus, OrganizeSummary, OutputPreferenceStatus, PlaylistEntry, PlaylistRow,
+    PlaylistSnapshot, PlaylistSummary, VocalClass, VocalEntry, VocalSnapshot, VocalSource,
 };

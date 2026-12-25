@@ -10,7 +10,7 @@ use crate::db::Db;
 use crate::error::Result;
 use crate::model::Track;
 
-mod cover;
+pub(crate) mod cover;
 mod track;
 
 use cover::SidecarCache;
@@ -287,6 +287,29 @@ pub fn scan_roots(
         progress(&report);
     }
 
+    Ok(report)
+}
+
+/// Re-reads only the affected media paths after an external metadata write.
+/// Unlike `scan_roots` this never prunes or walks unrelated directories.
+pub fn rescan_paths(db: &Db, paths: &[PathBuf], options: ScanOptions) -> Result<ScanReport> {
+    let mut report = ScanReport::default();
+    let mut sidecars = SidecarCache::default();
+    let mut batch: Vec<Track> = Vec::new();
+    for path in paths {
+        if !is_audio(path) || !path.is_file() {
+            continue;
+        }
+        report.scanned += 1;
+        match track::read_track_cached(path, options, &mut sidecars) {
+            Some(track) => batch.push(track),
+            None => report.errors += 1,
+        }
+        if batch.len() >= SCAN_BATCH {
+            flush_batch(db, &mut batch, &mut report);
+        }
+    }
+    flush_batch(db, &mut batch, &mut report);
     Ok(report)
 }
 
