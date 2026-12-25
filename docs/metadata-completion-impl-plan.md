@@ -626,8 +626,88 @@ struct MetadataJournalFile {
   `cargo test --workspace`；核心 metadata 测试覆盖本地/在线字段白名单、
   过期 token、journal checksum/裁剪/重叠、崩溃恢复、CAS 回滚、sidecar、五种格式解码回归、
   `lufs`/`track_vocal` stale 保留；UI 工具页覆盖子页签与旧 daemon 状态。
+- 进度反馈：`MetadataStatus` 以真实计数上报总进度（目录 `done/total`）与当前阶段
+  （`stage_done/stage_total` + 标签：磁盘探测/联网检索 n/m/候选专辑 n/m/封面等），
+  不再使用 0–1000 刻度；UI 在 `metadata_planning`/`metadata_inventory_in_flight` 时
+  以 250 ms 轮询状态并显示两条进度条（总进度 + 当前阶段）。计划为异步后台任务，
+  使用加长 IPC 超时（盘点 30 s、计划启动/结果 120 s 下限），apply/rollback 保留逐文件进度条。
 - 真实网络只读冒烟：`V1VID_SMOKE_ALBUM_DIR=<Carpenters - A Song For You 目录>` 运行
   `metadata::plan::tests::live_online_plan_smoke`（`#[ignore]`，默认不运行），
   iTunes 命中 0.866（12/13 曲目），没有修改曲库。
 - 阶段 4 未做/保留边界：CUE sheet 本地只读推断未实现；APEv2/DSF/DFF 写入未实现；
   CLI 未增加 TSV 报告文件；apply 前未做剩余空间预检；未做单曲级 OST/合辑匹配。
+
+## 11. 修订（2026-12-25，异步计划/进度与状态修复）
+
+- `library.metadata.plan` 改为后台异步启动（返回 `{started,status}`），新增
+  `library.metadata.plan_result` 取结果；`MetadataStatus` 增加 `planning`、
+  `stage_done`、`stage_total`。CLI `ctl metadata plan`/UI 后台 worker 轮询完成后取结果。
+- 计划进度拆成两条：总进度（0–100%）与当前阶段进度（阶段 n/m + 标签
+  “读取标签/联网检索/候选专辑/声纹/下载封面/整理变更”）；UI 在 planning/inventory
+  期间 250 ms 轮询并同时渲染两条进度条。
+- 修复状态不同步：状态轮询错误独立为 `metadata_status_error`，成功轮询不再清除
+  `metadata_error`；延迟到达的 planning 状态不会复活已结束的计划；计划成功/失败均
+  写入状态栏提示。
+- 修复“确认写入”灰而无解释：面板新增就绪/禁用原因行（无计划、无可写项、播放中、
+  进行中、计划已就绪）；计划生成后明确显示可写入文件/字段/封面数量并高亮按钮。
+- 减少无效联网：只对存在可写缺失字段或缺少封面且无本地封面的目录请求 provider；
+  多数完整目录直接本地跳过；在线查询结果仍按目录缓存。
+- 质量修复：字段值相同不再生成覆盖变更（即使该字段在 overwrite 白名单）；
+  曲目时长对齐改为保序 DP，缺失中间曲目不再把后续曲目整体错配。
+- 端到端验证：临时库（2 个 WAV + 本地封面）通过真实临时 daemon + CLI：
+  `ctl metadata plan` → `ctl metadata apply <token>` → `ctl metadata inventory`（缺标题/
+  艺术家/专辑/封面从 2 降为 0，缺少 `album_artist` 等也已写入）→ `ctl metadata rollback`
+  → 盘点恢复缺失 2。另有单元测试 `async_plan_apply_and_rollback_complete_metadata_on_disk`
+  覆盖异步计划、写盘、重扫、回滚；不触碰真实曲库。
+
+## 12. 修订（2026-12-25，track_no 写入校验修复）
+
+- 实机试写入暴露：缺失 track_no 但已有 TRACKTOTAL 的文件，写入数字编号后读回为
+  `编号/总数`，旧校验要求完全等于计划值而报 `tag: 写入校验失败: track_no`，随后
+  journal 自动回滚整批。
+- 修复：校验编号/总数对字段时，计划值无 `/总数` 时只校验编号；编号/总数写入按
+  一个字段单元处理，写编号时清理旧 total，回滚缺失值同时清理编号与 total，避免
+  lofty 暴露 `0/旧总数`。
+- 回归测试覆盖：FLAC 仅存在 TRACKTOTAL、缺失 TRACKNUMBER 时写入 `1` 并回滚清空；
+  五种容器夹具同时写入 track_no=3 并回滚。
+
+## 13. 鲁棒性测试补充（2026-12-25）
+
+新增回归/边界覆盖（均在临时目录，不触碰真实曲库）：
+
+- 写入层：保留未修改的 Comment/已有封面；track_no 覆盖与回滚恢复 `编号/总数` 对；
+  FLAC 仅存在 TRACKTOTAL、缺失 TRACKNUMBER；符号链接拒绝；中文/emoji 路径临时文件与回滚；
+  空文件/截断 FLAC/Opus/MP3/M4A/DSF/DFF 探针不 panic。
+- 计划层：完整目录即使开启在线源也不发请求（<2s 返回 no_changes）；坏文件与正常文件同目录
+  时跳过坏文件并把 unreadable 写入 warning；中文/emoji 目录与文件名；Unicode 括号清理。
+- journal/job：损坏/空/截断/错误 format journal 被报告且不被 prune 删除；损坏 journal 阻塞
+  apply/rollback 并返回错误；启动恢复清理遗留确定性 temp 并恢复未写文件；sidecar 在 apply
+  前已存在时保留用户文件并回滚已写音频（本次测试发现并修复了未写 sidecar 被误判为冲突的 bug）；
+  FLAC 仅 TRACKTOTAL 经异步计划→apply→rollback 全流程成功。
+- provider：缺失/null/错误类型 JSON 字段容错；Unicode/保留字符 query 编码。
+- UI：计划失败后迟到的成功状态轮询不会清除操作错误；空计划报告无可写项及跳过原因；
+  双进度条/禁用原因/状态读取错误与操作错误分离的状态构建覆盖。
+
+## 14. 鲁棒性测试扩展（2026-12-25）
+
+- 新增 libFuzzer 目标 `fuzz/fuzz_targets/metadata_text.rs`（`metadata_text`，已接入
+  `scripts/fuzz.sh` 与 `fuzz/README.md`）：任意 UTF-8 文本进入 normalization、括号/规格
+  清理、曲目名解析、上下文推断、查询构造、相似度、时长评分和曲目对齐，断言分数有限且在
+  0..1、对齐索引不越界。
+- 写入回归：RIFF INFO/非主标签容器写新主标签时复制旧字段（避免写 ID3v2 后读回丢失
+  标题/艺术家）；保留已有 Comment/内嵌封面；只读文件失败自动回滚此前已写文件；
+  Unicode 路径临时文件/回滚；不存在/目录/符号链接目标拒绝。
+- 计划回归：`only` 过滤、合集目录跳过、本地 overwrite 白名单、索引文件缺失时其余专辑
+  继续、完整目录跳过在线请求、坏文件与正常文件共存、中文/emoji 目录。
+- Job 回归：5 种支持格式（FLAC/MP3/M4A/Opus/WAV）经临时库异步计划 → apply → rollback
+  全流程；FLAC 仅 TRACKTOTAL 全流程；apply 前已存在 sidecar 保留并回滚音频；损坏
+  journal 阻塞；恢复清理遗留 temp。
+- Provider 回归：本地 HTTP 服务验证缓存命中不发第二次请求、过期缓存离线回退、无效 JSON
+  不写入缓存；缺失/null/错误类型字段解析；Unicode/保留字符 URL 编码。
+- Probe 回归：4 种真实夹具格式可读/可写/时长/无标签识别；空/乱码/截断文件不 panic。
+
+### fuzz 实测
+
+- `cargo fuzz run metadata_text fuzz/corpus/metadata_text -- -max_total_time=15 -max_len=4096 -rss_limit_mb=1024`：
+  完成 **23,261** 次执行无 crash；随后 10 秒复测 **17,285** 次执行无 crash。目标同时断言
+  评分有限且在 `0..=1`、对齐索引不越界、query 非空且不超过 6 条。

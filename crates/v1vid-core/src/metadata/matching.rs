@@ -128,7 +128,9 @@ pub(crate) fn parse_leading_u32(value: &str) -> u32 {
 }
 
 /// Align local files to candidate tracks. Equal track counts use disc/track
-/// order; otherwise greedy nearest duration within 6 seconds.
+/// order; otherwise an order-preserving duration DP aligns when a local file
+/// or provider track is missing (a middle skip used to shift every later
+/// match with the old greedy nearest-duration pairing).
 pub fn align(files: &[LocalAlignFile], tracks: &[CandidateTrack]) -> Vec<(usize, usize)> {
     let mut ordered: Vec<&LocalAlignFile> = files.iter().collect();
     ordered.sort_by_key(|file| (file.disc.max(1), file.track));
@@ -139,28 +141,55 @@ pub fn align(files: &[LocalAlignFile], tracks: &[CandidateTrack]) -> Vec<(usize,
             .map(|(pos, file)| (file.index, pos))
             .collect();
     }
-    let mut pairs = Vec::new();
-    let mut used = vec![false; tracks.len()];
-    for file in ordered {
-        let mut best = None;
-        let mut best_diff = f64::INFINITY;
-        for (index, track) in tracks.iter().enumerate() {
-            if used[index] {
-                continue;
+    const SKIP_COST: f64 = 6.0;
+    let n = ordered.len();
+    let m = tracks.len();
+    let mut dp = vec![vec![f64::INFINITY; m + 1]; n + 1];
+    let mut choice = vec![vec![0u8; m + 1]; n + 1]; // 1 match, 2 skip file, 3 skip track
+    dp[0][0] = 0.0;
+    for i in 1..=n {
+        dp[i][0] = i as f64 * SKIP_COST;
+        choice[i][0] = 2;
+    }
+    for j in 1..=m {
+        dp[0][j] = j as f64 * SKIP_COST;
+        choice[0][j] = 3;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let diff = (tracks[j - 1].duration_s - ordered[i - 1].duration_s).abs();
+            let mut best = dp[i - 1][j] + SKIP_COST;
+            let mut picked = 2u8;
+            let skip_track = dp[i][j - 1] + SKIP_COST;
+            if skip_track < best {
+                best = skip_track;
+                picked = 3;
             }
-            let diff = (track.duration_s - file.duration_s).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best = Some(index);
+            if diff <= 6.0 {
+                let matched = dp[i - 1][j - 1] + diff;
+                if matched <= best {
+                    best = matched;
+                    picked = 1;
+                }
             }
-        }
-        if let Some(index) = best
-            && best_diff <= 6.0
-        {
-            used[index] = true;
-            pairs.push((file.index, index));
+            dp[i][j] = best;
+            choice[i][j] = picked;
         }
     }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (n, m);
+    while i > 0 || j > 0 {
+        match choice[i][j] {
+            1 => {
+                pairs.push((ordered[i - 1].index, j - 1));
+                i -= 1;
+                j -= 1;
+            }
+            2 => i -= 1,
+            _ => j -= 1,
+        }
+    }
+    pairs.reverse();
     pairs
 }
 
@@ -291,6 +320,37 @@ mod tests {
         let pairs = align(&files, &tracks_extra);
         assert_eq!(pairs.len(), 2);
         assert!(pairs.iter().all(|(_, track_index)| *track_index < 2));
+    }
+
+    #[test]
+    fn align_skips_a_missing_middle_track_without_shifting_later_matches() {
+        let files = vec![
+            LocalAlignFile {
+                index: 0,
+                duration_s: 100.0,
+                disc: 1,
+                track: 1,
+            },
+            LocalAlignFile {
+                index: 1,
+                duration_s: 100.5,
+                disc: 1,
+                track: 2,
+            },
+            LocalAlignFile {
+                index: 2,
+                duration_s: 300.0,
+                disc: 1,
+                track: 4,
+            },
+        ];
+        let tracks = vec![
+            track(100.0, 1),
+            track(100.4, 2),
+            track(250.0, 3),
+            track(300.0, 4),
+        ];
+        assert_eq!(align(&files, &tracks), vec![(0, 0), (1, 1), (2, 3)]);
     }
 
     #[test]

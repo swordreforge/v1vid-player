@@ -684,4 +684,55 @@ mod tests {
         assert!(is_compilation_dir("单曲及未收录发行"));
         assert!(!is_compilation_dir("Album"));
     }
+
+    #[test]
+    fn bracket_and_similarity_helpers_survive_malformed_unicode() {
+        for text in [
+            "专辑（未闭合",
+            "a (b [c]",
+            "名前】",
+            "（（（",
+            "😀（测试）",
+            "Album ((( [",
+        ] {
+            let _ = base_title(text);
+            let _ = clean_album(text);
+            let _ = clean_title(text);
+            let _ = sim(text, "other");
+            let _ = album_variants(text);
+            let _ = build_queries(text, text, &[text.to_string()]);
+        }
+        assert_eq!(clean_album("专辑（Hi-Res）"), "专辑");
+        assert_eq!(base_title("专辑【豪华版】"), "专辑");
+    }
+
+    #[test]
+    fn track_name_parser_rejects_overflow_and_empty_titles() {
+        assert!(parse_track_name("999999999 Track").is_none());
+        assert!(parse_track_name("01 - ").is_none());
+        assert!(parse_track_name("").is_none());
+        let parsed = parse_track_name("A01 - 晴天 🌧").unwrap();
+        assert_eq!(parsed.disc, Some(1));
+        assert_eq!(parsed.track, Some(1));
+        assert_eq!(parsed.title, "晴天 🌧");
+        let parsed = parse_track_name("123. Title").unwrap();
+        assert_eq!(parsed.track, Some(123));
+        assert_eq!(parsed.disc, None);
+    }
+
+    #[test]
+    fn query_builder_handles_empty_context_and_duplicates() {
+        let queries = build_queries("", "", &["".into(), "  ".into()]);
+        assert!(queries.is_empty(), "{queries:?}");
+        let queries = build_queries("Artist", "Album", &["Artist".into(), "Artist".into()]);
+        assert!(!queries.is_empty());
+        assert!(queries.iter().all(|query| !query.trim().is_empty()));
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|query| query.as_str() == "Artist Album")
+                .count(),
+            1
+        );
+    }
 }

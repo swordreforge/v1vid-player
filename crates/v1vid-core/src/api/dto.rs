@@ -1120,10 +1120,20 @@ pub struct MetadataJournalSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetadataStatus {
     pub running: bool,
+    /// Async metadata plan job owns the planning/result slot.
+    #[serde(default)]
+    pub planning: bool,
+    /// `inventory`, `plan`, `apply`, `rollback`, or `recovery`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// Overall progress units (plan/inventory use 1000; file jobs use counts).
     pub total: usize,
     pub done: usize,
+    /// Current stage/step progress within `operation`.
+    #[serde(default)]
+    pub stage_done: usize,
+    #[serde(default)]
+    pub stage_total: usize,
     pub changed: usize,
     pub errors: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]

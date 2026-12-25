@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::api::dto::{MetadataStatus, MetadataSummary};
+use crate::api::dto::{MetadataPlan, MetadataPlanOptions, MetadataStatus, MetadataSummary};
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::metadata::journal::{
     JournalFieldChange, MetadataJournal, MetadataJournalFile, is_recoverable, journal_path,
     load_journal, new_journal_id, prune_journals, temp_file_for, valid_journals, write_journal,
 };
-use crate::metadata::plan::{BuiltMetadataPlan, PlannedFile, PlannedSidecar};
+use crate::metadata::plan::{
+    BuiltMetadataPlan, PlannedFile, PlannedSidecar, ProgressUpdate, build_plan_with_progress,
+};
+use crate::metadata::providers::OnlineClient;
 use crate::metadata::util::{fsync_dir, hash_file, now_secs, replace_file, temp_sibling};
 use crate::metadata::write::{prepare_planned_rewrite, prepare_rollback_rewrite};
 use crate::paths;
@@ -22,8 +25,10 @@ use crate::scan::{self, ScanOptions};
 
 pub struct MetadataJob {
     running: AtomicBool,
+    planning: AtomicBool,
     status: Mutex<MetadataStatus>,
     plan: Mutex<Option<BuiltMetadataPlan>>,
+    plan_result: Mutex<Option<MetadataPlan>>,
     journal_dir: PathBuf,
 }
 
@@ -42,8 +47,10 @@ impl MetadataJob {
     pub fn with_journal_dir(journal_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
             status: Mutex::new(MetadataStatus::default()),
             plan: Mutex::new(None),
+            plan_result: Mutex::new(None),
             journal_dir,
         })
     }
@@ -54,6 +61,15 @@ impl MetadataJob {
 
     pub fn running(&self) -> bool {
         self.running.load(Ordering::Acquire)
+    }
+
+    pub fn planning(&self) -> bool {
+        self.planning.load(Ordering::Acquire)
+    }
+
+    /// True while any apply/rollback/recovery or async plan job is active.
+    pub fn busy(&self) -> bool {
+        self.running() || self.planning()
     }
 
     pub fn status(&self) -> MetadataStatus {
@@ -83,6 +99,52 @@ impl MetadataJob {
         }
     }
 
+    /// Inventory is synchronous; plan uses the same status fields from its
+    /// background thread. They stay `running=false` so they are never
+    /// confused with the file-write job.
+    pub(crate) fn begin_progress(&self, operation: &str) {
+        let planning = operation == "plan";
+        self.update_status(|status| {
+            status.planning = planning;
+            status.running = false;
+            status.operation = Some(operation.to_string());
+            status.total = 0;
+            status.done = 0;
+            status.stage_done = 0;
+            status.stage_total = 1;
+            status.errors = 0;
+            status.changed = 0;
+            status.current = Some("准备中…".into());
+            status.last_error = None;
+        });
+    }
+
+    pub(crate) fn update_progress(&self, operation: &str, update: ProgressUpdate) {
+        self.update_status(|status| {
+            if status.operation.as_deref() != Some(operation) {
+                return;
+            }
+            status.total = update.total;
+            status.done = update.done;
+            status.stage_done = update.stage_done;
+            status.stage_total = update.stage_total;
+            status.current = Some(update.current);
+        });
+    }
+
+    pub(crate) fn end_progress(&self, operation: &str) {
+        self.update_status(|status| {
+            if status.operation.as_deref() == Some(operation) && !status.planning {
+                status.operation = None;
+                status.total = 0;
+                status.done = 0;
+                status.stage_done = 0;
+                status.stage_total = 0;
+                status.current = None;
+            }
+        });
+    }
+
     pub(crate) fn store_plan(&self, plan: BuiltMetadataPlan) {
         if let Ok(mut slot) = self.plan.lock() {
             *slot = Some(plan);
@@ -101,6 +163,88 @@ impl MetadataJob {
         if let Ok(mut slot) = self.plan.lock() {
             *slot = None;
         }
+        if let Ok(mut slot) = self.plan_result.lock() {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn take_plan_result(&self) -> Option<MetadataPlan> {
+        self.plan_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
+    /// Starts a read-only plan on its own worker. Progress is visible through
+    /// `status()` immediately; the final plan (or error in `last_error`) is
+    /// collected via `take_plan_result()` after `planning` turns false.
+    pub(crate) fn start_plan(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        roots: Vec<PathBuf>,
+        options: MetadataPlanOptions,
+        client: OnlineClient,
+    ) -> bool {
+        if self
+            .planning
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.running() {
+            self.planning.store(false, Ordering::Release);
+            self.update_status(|status| status.last_error = Some("其他元数据任务正在运行".into()));
+            return false;
+        }
+        self.clear_plan();
+        self.begin_progress("plan");
+        let job = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-metadata-plan".into())
+            .spawn(move || {
+                let result =
+                    build_plan_with_progress(&db, &roots, &options, Some(&client), &mut |update| {
+                        job.update_progress("plan", update)
+                    });
+                match result {
+                    Ok(built) => {
+                        let public = built.public.clone();
+                        job.store_plan(built);
+                        if let Ok(mut slot) = job.plan_result.lock() {
+                            *slot = Some(public);
+                        }
+                        job.update_status(|status| {
+                            status.planning = false;
+                            status.operation = None;
+                            status.done = status.total;
+                            status.current = Some("补全计划已生成".into());
+                            status.last_error = None;
+                        });
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        job.update_status(|status| {
+                            status.planning = false;
+                            status.operation = None;
+                            status.current = None;
+                            status.errors += 1;
+                            status.last_error = Some(message);
+                        });
+                    }
+                }
+                job.planning.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.planning.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.planning = false;
+                status.operation = None;
+                status.last_error = Some("无法启动元数据计划线程".into());
+            });
+            return false;
+        }
+        true
     }
 
     fn has_corrupt_journal(&self) -> Option<String> {
@@ -207,7 +351,9 @@ impl MetadataJob {
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
+            || self.planning()
         {
+            self.running.store(false, Ordering::Release);
             return false;
         }
         if let Some(error) = self
@@ -229,9 +375,12 @@ impl MetadataJob {
         self.update_status(|status| {
             *status = MetadataStatus {
                 running: true,
+                planning: false,
                 operation: Some("apply".into()),
                 total,
                 done: 0,
+                stage_done: 0,
+                stage_total: total,
                 changed: 0,
                 errors: 0,
                 current: None,
@@ -262,6 +411,8 @@ impl MetadataJob {
                             status.operation = None;
                             status.current = None;
                             status.done = status.total;
+                            status.stage_done = status.total;
+                            status.stage_total = status.total;
                             status.changed = summary.changed_files;
                         });
                     }
@@ -299,7 +450,9 @@ impl MetadataJob {
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
+            || self.planning()
         {
+            self.running.store(false, Ordering::Release);
             return Ok(false);
         }
         if let Some(error) = self.has_corrupt_journal() {
@@ -344,11 +497,15 @@ impl MetadataJob {
         journal.error = None;
         write_journal(&self.journal_dir, &mut journal)?;
         self.update_status(|status| {
+            let total_files = journal.files.len();
             *status = MetadataStatus {
                 running: true,
+                planning: false,
                 operation: Some("rollback".into()),
-                total: journal.files.len(),
+                total: total_files,
                 done: 0,
+                stage_done: 0,
+                stage_total: total_files,
                 changed: 0,
                 errors: 0,
                 current: None,
@@ -374,6 +531,8 @@ impl MetadataJob {
                             status.operation = None;
                             status.current = None;
                             status.done = status.total;
+                            status.stage_done = status.total;
+                            status.stage_total = status.total;
                             status.changed = outcome.restored;
                         });
                     }
@@ -503,6 +662,8 @@ fn status_progress(
         job.update_status(|status| {
             status.done = done;
             status.total = total;
+            status.stage_done = done;
+            status.stage_total = total;
             status.current = Some(current.to_string());
             if changed {
                 status.changed += 1;
@@ -733,6 +894,17 @@ fn rollback_journal(
         status_progress(job, index, total, &file_path, false);
         if kind == "sidecar" {
             let path = PathBuf::from(&file_path);
+            if journal.files[index].state != "written" {
+                // Never renamed into place (for example the target already
+                // existed before apply): leave any existing file untouched.
+                journal.files[index].state = if path.exists() {
+                    "skipped".into()
+                } else {
+                    "restored".into()
+                };
+                write_journal(journal_dir, journal)?;
+                continue;
+            }
             if !path.exists() {
                 journal.files[index].state = "restored".into();
             } else {
@@ -1327,6 +1499,138 @@ mod tests {
     }
 
     #[test]
+    fn progress_state_is_visible_and_cleared_after_inventory() {
+        let base = temp_base("progress-state");
+        let job = MetadataJob::with_journal_dir(base.join("metadata"));
+        job.begin_progress("inventory");
+        let status = job.status();
+        assert_eq!(status.operation.as_deref(), Some("inventory"));
+        assert!(!status.running);
+        assert_eq!(status.total, 0);
+        assert_eq!(status.done, 0);
+        job.update_progress(
+            "inventory",
+            crate::metadata::plan::ProgressUpdate {
+                done: 85,
+                total: 200,
+                stage_done: 2,
+                stage_total: 8,
+                current: "盘点标签 2/8".into(),
+            },
+        );
+        let status = job.status();
+        assert_eq!(status.operation.as_deref(), Some("inventory"));
+        assert_eq!(status.done, 85);
+        assert_eq!(status.total, 200);
+        assert_eq!(status.stage_done, 2);
+        assert_eq!(status.stage_total, 8);
+        assert_eq!(status.current.as_deref(), Some("盘点标签 2/8"));
+        job.update_progress(
+            "other",
+            crate::metadata::plan::ProgressUpdate {
+                done: 200,
+                total: 200,
+                stage_done: 1,
+                stage_total: 1,
+                current: "ignored".into(),
+            },
+        );
+        assert_eq!(job.status().done, 85);
+        job.end_progress("inventory");
+        let status = job.status();
+        assert!(status.operation.is_none());
+        assert_eq!(status.total, 0);
+        assert_eq!(status.done, 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn wait_plan(job: &MetadataJob) {
+        for _ in 0..500 {
+            if !job.planning() && !job.status().planning {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("plan job did not finish");
+    }
+
+    fn wait_running(job: &MetadataJob) {
+        for _ in 0..500 {
+            if !job.running() && !job.status().running {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("metadata job did not finish");
+    }
+
+    #[test]
+    fn async_plan_apply_and_rollback_complete_metadata_on_disk() {
+        let base = temp_base("e2e");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let first = album.join("01 - First Song.wav");
+        let second = album.join("02 - Second Song.wav");
+        write_wav(&first);
+        write_wav(&second);
+        let png = include_bytes!("../../../../assets/icon/v1vid-16.png");
+        fs::write(album.join("cover.png"), png).unwrap();
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        for song in [&first, &second] {
+            let track = crate::scan::read_track(song, Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        let journal_dir = base.join("metadata");
+        let job = MetadataJob::with_journal_dir(journal_dir.clone());
+        let client = OnlineClient::new(base.join("cache"));
+        assert!(job.start_plan(
+            db.clone(),
+            vec![root.clone()],
+            crate::api::dto::MetadataPlanOptions::default(),
+            client,
+        ));
+        wait_plan(&job);
+        let plan = job.take_plan_result().expect("plan result");
+        assert_eq!(plan.summary.changed_files, 2, "{plan:?}");
+        assert_eq!(plan.summary.covers, 2, "{plan:?}");
+        let token = plan.token.clone();
+
+        let built = job
+            .plan_for_token(&token)
+            .expect("built plan kept for token");
+        assert!(job.start_apply(db.clone(), built, Default::default()));
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        assert_eq!(status.changed, 2);
+        for song in [&first, &second] {
+            let proof = crate::metadata::probe::probe_file(song).unwrap();
+            assert!(proof.tags.title.is_some(), "{proof:?}");
+            assert_eq!(proof.tags.album.as_deref(), Some("Album"));
+            assert_eq!(proof.tags.artist.as_deref(), Some("Artist"));
+            assert!(proof.has_cover, "cover not embedded in {}", song.display());
+            let path = song.to_string_lossy();
+            let stored = db.get_track_by_path(&path).unwrap().unwrap();
+            assert!(stored.title.contains("Song"), "{stored:?}");
+        }
+
+        assert!(
+            job.start_rollback(db.clone(), None, Default::default())
+                .unwrap()
+        );
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        for song in [&first, &second] {
+            let proof = crate::metadata::probe::probe_file(song).unwrap();
+            assert!(proof.tags.title.is_none(), "{proof:?}");
+            assert!(proof.tags.album.is_none(), "{proof:?}");
+            assert!(!proof.has_cover, "cover survived rollback");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn pending_journal_blocks_new_apply() {
         let base = temp_base("pending");
         let song = base.join("Album").join("01.wav");
@@ -1343,6 +1647,288 @@ mod tests {
         assert!(!started);
         let status = job.status();
         assert!(status.last_error.unwrap_or_default().contains("未完成"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn corrupt_journal_blocks_apply_and_rollback_with_error() {
+        let base = temp_base("corrupt-block");
+        let song = base.join("Album").join("01.wav");
+        write_wav(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let plan = sample_plan(&song);
+        let journal_dir = base.join("metadata");
+        fs::create_dir_all(&journal_dir).unwrap();
+        fs::write(journal_dir.join("broken.json"), b"{not json").unwrap();
+        let job = MetadataJob::with_journal_dir(journal_dir);
+        assert!(!job.start_apply(Arc::new(db), plan, Default::default()));
+        let error = job.status().last_error.unwrap_or_default();
+        assert!(error.contains("损坏"), "{error}");
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let error = job
+            .start_rollback(Arc::new(db), None, Default::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("损坏"), "{error}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recovery_cleans_leftover_temp_and_restores_untouched_file() {
+        let base = temp_base("recovery-temp");
+        let song = base.join("Album").join("01.wav");
+        write_wav(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let plan = sample_plan(&song);
+        let journal_dir = base.join("metadata");
+        let id = new_journal_id(&journal_dir);
+        let mut journal = journal_from_plan(&id, &plan);
+        write_journal(&journal_dir, &mut journal).unwrap();
+        let temp = temp_file_for(&song, &id, 0);
+        fs::write(&temp, b"leftover temp").unwrap();
+        let job = MetadataJob::with_journal_dir(journal_dir.clone());
+        job.recover_blocking(&db, Default::default()).unwrap();
+        assert!(!temp.exists(), "leftover temp file was not cleaned");
+        let proof = crate::metadata::probe::probe_file(&song).unwrap();
+        assert!(proof.tags.title.is_none());
+        let loaded = load_journal(&journal_path(&journal_dir, &id).unwrap()).unwrap();
+        assert_eq!(loaded.state, "rolled_back");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn existing_sidecar_before_apply_is_preserved_and_audio_rolled_back() {
+        let base = temp_base("sidecar-existing");
+        let song = base.join("Album").join("01.wav");
+        let cover = base.join("Album").join("cover.jpg");
+        write_wav(&song);
+        fs::write(&cover, b"user-cover").unwrap();
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let mut plan = sample_plan(&song);
+        plan.folders[0].sidecar = Some(PlannedSidecar {
+            path: cover.to_string_lossy().into_owned(),
+            bytes: b"new-cover".to_vec(),
+            source: "test".into(),
+            hash: crate::metadata::util::hash_bytes(b"new-cover"),
+        });
+        let journal_dir = base.join("metadata");
+        let job = MetadataJob::with_journal_dir(journal_dir);
+        assert!(job.start_apply(db.clone(), plan, Default::default()));
+        wait_running(&job);
+        let status = job.status();
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("封面文件已存在")),
+            "{status:?}"
+        );
+        assert_eq!(fs::read(&cover).unwrap(), b"user-cover");
+        let proof = crate::metadata::probe::probe_file(&song).unwrap();
+        assert!(proof.tags.title.is_none(), "audio was not rolled back");
+        assert_eq!(
+            status
+                .last_journal
+                .as_ref()
+                .map(|journal| journal.state.as_str()),
+            Some("rolled_back")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn flac_with_only_track_total_applies_track_number_and_rolls_back() {
+        use lofty::config::WriteOptions;
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::{ItemKey, Tag, TagExt};
+
+        let base = temp_base("flac-total-e2e");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let song = album.join("01 - Track.flac");
+        fs::write(&song, include_bytes!("../../tests/fixtures/tag_test.flac")).unwrap();
+        {
+            let tagged = lofty::read_from_path(&song).unwrap();
+            let tag_type = tagged.primary_tag_type();
+            let mut tag = tagged
+                .primary_tag()
+                .cloned()
+                .unwrap_or_else(|| Tag::new(tag_type));
+            tag.remove_key(ItemKey::TrackNumber);
+            tag.insert_text(ItemKey::TrackTotal, "12".into());
+            tag.save_to_path(&song, WriteOptions::default()).unwrap();
+        }
+        let before = crate::metadata::probe::probe_file(&song).unwrap();
+        assert!(before.tags.track_no.is_none(), "{:?}", before.tags);
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let job = MetadataJob::with_journal_dir(base.join("metadata"));
+        let client = OnlineClient::new(base.join("cache"));
+        assert!(job.start_plan(
+            db.clone(),
+            vec![root.clone()],
+            crate::api::dto::MetadataPlanOptions::default(),
+            client,
+        ));
+        wait_plan(&job);
+        let plan = job.take_plan_result().unwrap();
+        let token = plan.token.clone();
+        let built = job.plan_for_token(&token).unwrap();
+        assert!(job.start_apply(db.clone(), built, Default::default()));
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        assert_eq!(status.changed, 1);
+        let proof = crate::metadata::probe::probe_file(&song).unwrap();
+        assert_eq!(
+            proof.tags.track_no.as_deref(),
+            Some("1"),
+            "{:?}",
+            proof.tags
+        );
+        assert!(job.start_rollback(db, None, Default::default()).unwrap());
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        let proof = crate::metadata::probe::probe_file(&song).unwrap();
+        assert!(proof.tags.track_no.is_none(), "{:?}", proof.tags);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_file_failure_rolls_back_already_written_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let base = temp_base("readonly");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let first = album.join("01 - First.wav");
+        let second = album.join("02 - Second.wav");
+        write_wav(&first);
+        write_wav(&second);
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        for song in [&first, &second] {
+            let track = crate::scan::read_track(song, Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o444)).unwrap();
+        let second_bytes = fs::read(&second).unwrap();
+        let job = MetadataJob::with_journal_dir(base.join("metadata"));
+        let client = OnlineClient::new(base.join("cache"));
+        assert!(job.start_plan(
+            db.clone(),
+            vec![root],
+            crate::api::dto::MetadataPlanOptions::default(),
+            client,
+        ));
+        wait_plan(&job);
+        let plan = job.take_plan_result().unwrap();
+        let token = plan.token.clone();
+        let built = job.plan_for_token(&token).unwrap();
+        assert!(job.start_apply(db.clone(), built, Default::default()));
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.errors > 0, "{status:?}");
+        assert!(status.last_error.is_some(), "{status:?}");
+        assert_eq!(
+            status
+                .last_journal
+                .as_ref()
+                .map(|journal| journal.state.as_str()),
+            Some("rolled_back"),
+            "{status:?}"
+        );
+        assert!(
+            cancel_none_title(&first),
+            "first file was not restored after second file failure"
+        );
+        assert!(cancel_none_title(&second));
+        assert_eq!(fs::read(&second).unwrap(), second_bytes);
+        let _ = fs::set_permissions(&second, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn cancel_none_title(path: &Path) -> bool {
+        crate::metadata::probe::probe_file(path)
+            .ok()
+            .is_some_and(|proof| proof.tags.title.is_none())
+    }
+
+    #[test]
+    fn all_supported_fixture_formats_complete_and_roll_back_through_job() {
+        let base = temp_base("all-formats");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(
+            album.join("cover.png"),
+            include_bytes!("../../../../assets/icon/v1vid-16.png"),
+        )
+        .unwrap();
+        let formats: &[(&str, &[u8])] = &[
+            ("flac", include_bytes!("../../tests/fixtures/tag_test.flac")),
+            ("mp3", include_bytes!("../../tests/fixtures/tag_test.mp3")),
+            ("m4a", include_bytes!("../../tests/fixtures/tag_test.m4a")),
+            (
+                "opus",
+                include_bytes!("../../tests/fixtures/opus_quad.opus"),
+            ),
+        ];
+        let mut paths = Vec::new();
+        for (index, (format, bytes)) in formats.iter().enumerate() {
+            let path = album.join(format!("{:02} - Fixture {format}.{format}", index + 1));
+            fs::write(&path, bytes).unwrap();
+            paths.push(path);
+        }
+        let wav = album.join("05 - Fixture wav.wav");
+        write_wav(&wav);
+        paths.push(wav);
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        for path in &paths {
+            let track = crate::scan::read_track(path, Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        let job = MetadataJob::with_journal_dir(base.join("metadata"));
+        let client = OnlineClient::new(base.join("cache"));
+        assert!(job.start_plan(
+            db.clone(),
+            vec![root],
+            crate::api::dto::MetadataPlanOptions::default(),
+            client,
+        ));
+        wait_plan(&job);
+        let plan = job.take_plan_result().unwrap();
+        assert_eq!(plan.summary.changed_files, 5, "{plan:?}");
+        let token = plan.token.clone();
+        let built = job.plan_for_token(&token).unwrap();
+        assert!(job.start_apply(db.clone(), built, Default::default()));
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        assert_eq!(status.changed, 5);
+        for path in &paths {
+            let proof = crate::metadata::probe::probe_file(path).unwrap();
+            assert!(proof.tags.title.is_some(), "{}", path.display());
+            assert!(proof.tags.album.is_some(), "{}", path.display());
+            assert!(proof.has_cover, "{}", path.display());
+        }
+        assert!(job.start_rollback(db, None, Default::default()).unwrap());
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        for path in &paths {
+            let proof = crate::metadata::probe::probe_file(path).unwrap();
+            assert!(proof.tags.title.is_none(), "{}", path.display());
+            assert!(proof.tags.album.is_none(), "{}", path.display());
+            assert!(!proof.has_cover, "{}", path.display());
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

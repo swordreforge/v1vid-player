@@ -245,9 +245,13 @@ cover copies (`copy=true`), path/album/cover changes and rollback cleanup dirs.
 search with disk cache and optional AcoustID `fpcalc`, `matching` scoring and
 duration DP, `plan` local/online dry-run token + cover plan, `write` temp-copy
 rewrite for FLAC/Opus/MP3/MP4/WAV, `journal` checksummed persistent state,
-`job` background apply/rollback/recovery). `library.metadata.inventory` is
-read-only local; `plan` defaults to local facts and only queries providers when
-explicitly requested. Default apply fills empty fields/embedded covers only,
+`job` background async plan/apply/rollback/recovery). `library.metadata.inventory`
+is read-only local; `library.metadata.plan` starts an async plan and
+`library.metadata.plan_result` returns the result while status polls expose
+overall and per-stage progress. Planning defaults to local facts, only queries
+providers when explicitly requested, skips online lookup for directories whose
+fields/covers need no changes or have a local cover, and reports a clear error
+instead of timing out. Default apply fills empty fields/embedded covers only,
 requires stopped playback and the operation gate, writes through a sibling temp
 file + atomic replace, journals old values/hashes for CAS rollback, then
 rescans only affected files (`scan::rescan_paths`) keeping loudness columns and

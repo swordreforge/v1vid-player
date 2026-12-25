@@ -33,6 +33,10 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
         Engine::library_metadata_inventory,
     ),
     ("library.metadata.plan", Engine::library_metadata_plan),
+    (
+        "library.metadata.plan_result",
+        Engine::library_metadata_plan_result,
+    ),
     ("library.metadata.apply", Engine::library_metadata_apply),
     ("library.metadata.status", Engine::library_metadata_status),
     (

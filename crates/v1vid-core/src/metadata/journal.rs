@@ -353,4 +353,41 @@ mod tests {
         assert!(journal_path(Path::new("/tmp"), "a/b").is_err());
         assert!(journal_path(Path::new("/tmp"), "ok-id_1").is_ok());
     }
+
+    #[test]
+    fn corrupt_and_nonconforming_journals_are_reported_without_panicking() {
+        let dir = temp_dir("corrupt-scan");
+        let mut valid = sample_journal("valid");
+        write_journal(&dir, &mut valid).unwrap();
+        for (name, bytes) in [
+            ("empty.json", b"".as_slice()),
+            ("garbage.json", b"not json at all".as_slice()),
+            ("wrong-format.json", br#"{"format":"other","version":1,"checksum":"x","id":"x","created_at":1,"updated_at":1,"state":"applied","files":[]}"#.as_slice()),
+            ("truncated.json", br#"{"format":"v1vid-metadata-journal","version":1"#.as_slice()),
+        ] {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        let (valid_journals, errors) = valid_journals(&dir);
+        assert_eq!(valid_journals.len(), 1);
+        assert_eq!(valid_journals[0].1.id, "valid");
+        assert_eq!(errors.len(), 4);
+        // Pruning must not delete corrupt evidence silently.
+        prune_journals(&dir);
+        for name in [
+            "empty.json",
+            "garbage.json",
+            "wrong-format.json",
+            "truncated.json",
+        ] {
+            assert!(dir.join(name).exists(), "{name} removed by prune");
+        }
+        // No hidden temp file is left after a journal write.
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().contains("tmp"))
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
 }

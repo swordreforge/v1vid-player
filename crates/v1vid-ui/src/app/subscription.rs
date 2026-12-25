@@ -38,7 +38,10 @@ pub(super) fn subscription(state: &App) -> Subscription<Message> {
     // still notices a `ctl play` or another client starting playback, without
     // rebuilding the whole window twice a second. Playback keeps the half-second
     // cadence the progress labels need.
-    let tick_interval = if state.player.status == PlaybackStatus::Playing {
+    let metadata_progress = state.metadata_planning || state.metadata_inventory_in_flight;
+    let tick_interval = if metadata_progress {
+        Duration::from_millis(250)
+    } else if state.player.status == PlaybackStatus::Playing {
         Duration::from_millis(500)
     } else {
         Duration::from_secs(1)

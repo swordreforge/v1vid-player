@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::engine::handlers::{bool_param, str_param};
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
-use crate::metadata::plan::{build_plan, inventory};
+use crate::metadata::plan::inventory_with_progress;
 use crate::metadata::providers::OnlineClient;
 use crate::model::PlaybackStatus;
 use crate::paths;
@@ -24,13 +24,23 @@ impl Engine {
 
     pub(crate) fn library_metadata_inventory(&self, _params: Value) -> Result<Reply> {
         let roots = self.metadata_roots()?;
-        Reply::typed(&inventory(&self.db, &roots, None)?)
+        self.metadata.begin_progress("inventory");
+        let result = inventory_with_progress(&self.db, &roots, None, &mut |update| {
+            self.metadata.update_progress("inventory", update);
+        });
+        self.metadata.end_progress("inventory");
+        Reply::typed(&result?)
     }
 
+    /// Starts the read-only plan on a background worker and returns promptly;
+    /// clients follow progress through `library.metadata.status` and collect
+    /// the result with `library.metadata.plan_result`.
     pub(crate) fn library_metadata_plan(&self, params: Value) -> Result<Reply> {
-        if self.metadata.running() {
+        let _operation = self.lock_operations()?;
+        if self.metadata.busy() {
             return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
         }
+        self.reject_while_organize_running()?;
         self.reject_background_before_metadata()?;
         let options: MetadataPlanOptions =
             if params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -42,10 +52,37 @@ impl Engine {
             };
         let roots = self.metadata_roots()?;
         let client = OnlineClient::new(paths::metadata_cache_dir());
-        let built = build_plan(&self.db, &roots, &options, Some(&client))?;
-        let public = built.public.clone();
-        self.metadata.store_plan(built);
-        Reply::typed(&public)
+        if !self
+            .metadata
+            .start_plan(self.db.clone(), roots, options, client)
+        {
+            let detail = self
+                .metadata
+                .status()
+                .last_error
+                .unwrap_or_else(|| "未知错误".into());
+            return Err(Error::Other(format!("元数据补全计划启动失败：{detail}")));
+        }
+        Ok(Reply::from(json!({
+            "started": true,
+            "status": self.metadata.status(),
+        })))
+    }
+
+    pub(crate) fn library_metadata_plan_result(&self, _params: Value) -> Result<Reply> {
+        let status = self.metadata.status();
+        if status.planning {
+            return Err(Error::Other("元数据补全计划仍在生成中".into()));
+        }
+        if let Some(plan) = self.metadata.take_plan_result() {
+            return Reply::typed(&plan);
+        }
+        if let Some(error) = status.last_error {
+            return Err(Error::Other(error));
+        }
+        Err(Error::Other(
+            "没有可用的元数据补全计划，请先生成计划".into(),
+        ))
     }
 
     pub(crate) fn library_metadata_apply(&self, params: Value) -> Result<Reply> {

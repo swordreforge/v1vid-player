@@ -41,7 +41,15 @@ sub-tabs: `分类与整理` (overview cards: `人声 / 纯音乐分类` and `按
 read-only `library.metadata.plan` on click (online providers off by default; sidecar optional),
 shows proposed/skip entries and counts, starts a stopped-playback confirmed
 `library.metadata.apply`, polls status while running, and rolls back the latest journal with a
-two-click arm. It never runs on page entry and refreshes library/vocal after apply/rollback
+two-click arm. Plan generation is an async daemon job (`library.metadata.plan` starts it,
+`library.metadata.plan_result` collects the finished plan/error; status polls show `planning`);
+inventory remains a bounded local call (30 s floor, plan start/result 120 s floor). While
+inventory or async planning is active the tools page ticks/polls every 250 ms and renders two
+progress bars: overall progress (0–100%) and current-stage progress (`stage_done/stage_total`
+with labels such as tag probe, provider query n/m, candidate album n/m, cover download). A
+status-poll error is tracked separately from operation errors and never clears a failed plan
+message; successful plan generation toast-reports counts and a readiness line explains why
+"确认写入" is enabled or disabled (no plan / no changes / playing / ready). It never runs on page entry and refreshes library/vocal after apply/rollback
 (tag rewrites may make vocal results stale). The overview hides the verbose skip list and long
 explanatory paragraphs. `app/services/vocal.rs` fetches
 `library.vocal.snapshot` on the background pool, derives the per-path lookup, pending-song count

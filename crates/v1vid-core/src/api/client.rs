@@ -42,16 +42,30 @@ fn request_timeout() -> Duration {
     Duration::from_millis(REQUEST_TIMEOUT_MS.load(Ordering::Relaxed))
 }
 
+/// Metadata inventory/plan run file probes and optional provider queries in
+/// the daemon handler. They are user-initiated background workers in the UI,
+/// so they must not inherit the UI's short normal request timeout.
+const METADATA_INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
+const METADATA_PLAN_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn metadata_inventory_timeout() -> Duration {
+    request_timeout().max(METADATA_INVENTORY_TIMEOUT)
+}
+
+fn metadata_plan_timeout() -> Duration {
+    request_timeout().max(METADATA_PLAN_TIMEOUT)
+}
+
 /// Map transport errors once so every request path reports a timeout or an
 /// oversized frame consistently.
-fn map_request_error(error: Error) -> Error {
+fn map_request_error(error: Error, timeout: Duration) -> Error {
     match error {
         Error::Io(source)
             if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
         {
             Error::Ipc(format!(
                 "daemon 无响应（{} 秒内未返回）",
-                request_timeout().as_secs_f32()
+                timeout.as_secs_f32()
             ))
         }
         Error::MessageTooLarge => Error::Ipc(format!(
@@ -65,12 +79,23 @@ fn map_request_error(error: Error) -> Error {
 /// One request with the process timeout. A socket read timeout arrives as
 /// `WouldBlock` on Linux, so it is reported as "no answer" rather than as a
 /// raw I/O error the status bar would show verbatim.
+fn request_with_timeout<T: DeserializeOwned>(
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<T> {
+    ipc::request_with_timeout(method, params, timeout)
+        .map_err(|error| map_request_error(error, timeout))
+}
+
 fn request<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
-    ipc::request_with_timeout(method, params, request_timeout()).map_err(map_request_error)
+    request_with_timeout(method, params, request_timeout())
 }
 
 fn request_raw(method: &str, params: Value) -> Result<RawResponse> {
-    ipc::request_raw_with_timeout(method, params, request_timeout()).map_err(map_request_error)
+    let timeout = request_timeout();
+    ipc::request_raw_with_timeout(method, params, timeout)
+        .map_err(|error| map_request_error(error, timeout))
 }
 
 fn call(method: &str, params: Value) -> Result<Value> {
@@ -604,13 +629,32 @@ pub fn library_vocal_set(path: &str, class: VocalClass) -> Result<()> {
 // apply, rollback). Network providers are only used when options request them.
 
 pub fn library_metadata_inventory() -> Result<MetadataInventory> {
-    get("library.metadata.inventory", json!({}))
+    request_with_timeout(
+        "library.metadata.inventory",
+        json!({}),
+        metadata_inventory_timeout(),
+    )
 }
 
-pub fn library_metadata_plan(options: &MetadataPlanOptions) -> Result<MetadataPlan> {
-    request(
+/// Starts the background plan job and returns its initial status promptly.
+/// Follow `library_metadata_status` and collect the plan with
+/// [`library_metadata_plan_result`] once `planning` turns false.
+pub fn library_metadata_plan_start(options: &MetadataPlanOptions) -> Result<MetadataStatus> {
+    let value = request_with_timeout(
         "library.metadata.plan",
         serde_json::to_value(options).map_err(Error::from)?,
+        metadata_plan_timeout(),
+    )?;
+    metadata_status_from(value)
+}
+
+/// Fetches the completed background plan once `planning` is false. Returns
+/// the plan generation error when the job failed.
+pub fn library_metadata_plan_result() -> Result<MetadataPlan> {
+    request_with_timeout(
+        "library.metadata.plan_result",
+        json!({}),
+        metadata_plan_timeout(),
     )
 }
 
@@ -1033,5 +1077,25 @@ mod tests {
         })
         .unwrap_err();
         assert!(mismatch.to_string().contains("不支持的歌单快照格式"));
+    }
+
+    #[test]
+    fn metadata_requests_do_not_inherit_the_two_second_ui_timeout() {
+        let previous = REQUEST_TIMEOUT_MS.swap(2_000, Ordering::Relaxed);
+        assert_eq!(metadata_inventory_timeout(), METADATA_INVENTORY_TIMEOUT);
+        assert_eq!(metadata_plan_timeout(), METADATA_PLAN_TIMEOUT);
+        assert!(metadata_plan_timeout() >= Duration::from_secs(120));
+        REQUEST_TIMEOUT_MS.store(previous, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn timeout_error_reports_the_timeout_that_was_used() {
+        let error = Error::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "timed out",
+        ));
+        let mapped = map_request_error(error, Duration::from_secs(120));
+        assert!(mapped.to_string().contains("120"));
+        assert!(mapped.to_string().contains("秒内未返回"));
     }
 }

@@ -114,10 +114,45 @@ fn root_for(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
-fn probe_group(group: &Group, roots: &[PathBuf]) -> (Vec<ProbedFile>, Vec<String>) {
+/// Progress event for long inventory/plan jobs. `fraction` is overall work in
+/// `0..=1`; `stage_done/stage_total` describe the current visible stage.
+#[derive(Debug, Clone)]
+pub(crate) struct ProgressUpdate {
+    pub done: usize,
+    pub total: usize,
+    pub stage_done: usize,
+    pub stage_total: usize,
+    pub current: String,
+}
+
+impl ProgressUpdate {
+    fn new(
+        done: usize,
+        total: usize,
+        stage_done: usize,
+        stage_total: usize,
+        current: String,
+    ) -> Self {
+        Self {
+            done,
+            total,
+            stage_done,
+            stage_total,
+            current,
+        }
+    }
+}
+
+fn probe_group(
+    group: &Group,
+    roots: &[PathBuf],
+    progress: &mut dyn FnMut(usize, usize),
+) -> (Vec<ProbedFile>, Vec<String>) {
     let mut probed = Vec::new();
     let mut skipped = Vec::new();
-    for media in &group.media {
+    let total = group.media.len().max(1);
+    progress(0, total);
+    for (index, media) in group.media.iter().enumerate() {
         match probe_file(Path::new(media)) {
             Ok(file) => {
                 if !file.readable {
@@ -128,6 +163,7 @@ fn probe_group(group: &Group, roots: &[PathBuf]) -> (Vec<ProbedFile>, Vec<String
             }
             Err(error) => skipped.push(format!("{media}: {error}")),
         }
+        progress(index + 1, total);
     }
     let _ = roots;
     (probed, skipped)
@@ -135,15 +171,49 @@ fn probe_group(group: &Group, roots: &[PathBuf]) -> (Vec<ProbedFile>, Vec<String
 
 /// Read-only local audit of tag/cover gaps.
 pub fn inventory(db: &Db, roots: &[PathBuf], only: Option<&str>) -> Result<MetadataInventory> {
+    inventory_with_progress(db, roots, only, &mut |_| {})
+}
+
+pub(crate) fn inventory_with_progress(
+    db: &Db,
+    roots: &[PathBuf],
+    only: Option<&str>,
+    progress: &mut dyn FnMut(ProgressUpdate),
+) -> Result<MetadataInventory> {
+    progress(ProgressUpdate::new(0, 0, 0, 1, "读取曲库…".into()));
     let groups = collect_groups(db, only)?;
     let mut result = MetadataInventory::default();
     let mut skipped = Vec::new();
-    for group in &groups {
+    let total = groups.len();
+    progress(ProgressUpdate::new(
+        0,
+        total,
+        0,
+        1,
+        format!("准备盘点 {total} 个目录"),
+    ));
+    for (index, group) in groups.iter().enumerate() {
+        let folder_name = group_label(group);
+        progress(ProgressUpdate::new(
+            index,
+            total,
+            0,
+            1,
+            format!("盘点 {}/{}：{folder_name}", index + 1, total),
+        ));
         if group.cue {
             skipped.push(format!("{}: cue_span_unsupported", group.key));
             continue;
         }
-        let (probed, group_skipped) = probe_group(group, roots);
+        let (probed, group_skipped) = probe_group(group, roots, &mut |done, files| {
+            progress(ProgressUpdate::new(
+                index,
+                total,
+                done,
+                files,
+                format!("盘点标签与封面 {}/{}：{folder_name}", index + 1, total),
+            ));
+        });
         skipped.extend(group_skipped);
         if probed.is_empty() {
             if !skipped
@@ -197,9 +267,19 @@ pub fn inventory(db: &Db, roots: &[PathBuf], only: Option<&str>) -> Result<Metad
             skip_reason: None,
         });
     }
+    progress(ProgressUpdate::new(total, total, 1, 1, "盘点完成".into()));
     result.folders = result.folders_detail.len();
     result.skipped = skipped;
     Ok(result)
+}
+
+fn group_label(group: &Group) -> String {
+    group
+        .dir
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| group.key.clone())
 }
 
 fn read_local_cover(dir: &Path) -> Option<(Vec<u8>, String, String)> {
@@ -362,17 +442,37 @@ fn search_candidates(
     sources: &[MetadataSource],
     queries: &[String],
     warnings: &mut Vec<String>,
+    progress: &mut dyn FnMut(ProgressUpdate),
 ) -> Vec<AlbumCandidate> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    for query in queries {
-        for source in sources {
-            if !matches!(
+    let online_sources: Vec<MetadataSource> = sources
+        .iter()
+        .copied()
+        .filter(|source| {
+            matches!(
                 source,
                 MetadataSource::Deezer | MetadataSource::Itunes | MetadataSource::Qq
-            ) {
-                continue;
-            }
+            )
+        })
+        .collect();
+    let total_steps = (queries.len() * online_sources.len()).max(1);
+    let mut step = 0usize;
+    for query in queries {
+        for source in &online_sources {
+            step += 1;
+            let label = format!(
+                "联网检索 {step}/{total_steps}：{} · {}",
+                source.as_str(),
+                query
+            );
+            progress(ProgressUpdate::new(
+                0,
+                0,
+                step - 1,
+                total_steps,
+                label.clone(),
+            ));
             match client.search_albums(*source, query) {
                 Ok(items) => {
                     for item in items {
@@ -384,11 +484,13 @@ fn search_candidates(
                 }
                 Err(error) => warnings.push(format!("{}: {error}", source.as_str())),
             }
+            progress(ProgressUpdate::new(0, 0, step, total_steps, label));
         }
     }
     found
 }
 
+#[allow(clippy::too_many_arguments)]
 fn choose_best(
     client: &OnlineClient,
     candidates: Vec<AlbumCandidate>,
@@ -397,6 +499,7 @@ fn choose_best(
     durs: &[f64],
     min_score: f32,
     warnings: &mut Vec<String>,
+    progress: &mut dyn FnMut(ProgressUpdate),
 ) -> (
     Option<AlbumCandidate>,
     f32,
@@ -423,7 +526,21 @@ fn choose_best(
     }
     let mut best: Option<(AlbumCandidate, f32, Vec<CandidateTrack>)> = None;
     let mut scored: Vec<(f32, String)> = Vec::new();
-    for mut candidate in candidates.into_iter().take(5) {
+    let picks: Vec<AlbumCandidate> = candidates.into_iter().take(5).collect();
+    let pick_total = picks.len().max(1);
+    for (pick_index, mut candidate) in picks.into_iter().enumerate() {
+        progress(ProgressUpdate::new(
+            0,
+            0,
+            pick_index,
+            pick_total,
+            format!(
+                "读取候选专辑 {}/{}：{}",
+                pick_index + 1,
+                pick_total,
+                candidate.album
+            ),
+        ));
         let tracks = match client.album_tracks(&mut candidate) {
             Ok(tracks) => tracks,
             Err(error) => {
@@ -444,6 +561,13 @@ fn choose_best(
             best = Some((candidate, score, tracks));
         }
     }
+    progress(ProgressUpdate::new(
+        0,
+        0,
+        pick_total,
+        pick_total,
+        "候选专辑评分".into(),
+    ));
     let ambiguous = if let Some((_, best_score, _)) = best.as_ref() {
         scored.iter().any(|(score, name)| {
             *score > 0.0
@@ -484,6 +608,9 @@ fn propose_online_changes(
             .field(field)
             .map(str::to_string)
             .filter(|value| !value.trim().is_empty());
+        if old.as_deref() == Some(new) {
+            return;
+        }
         let allowed = old.is_none()
             || options.overwrite.contains(&field)
             || (overwrite_force && options.overwrite.contains(&field));
@@ -542,8 +669,10 @@ fn finalize_entry(
     roots: &[PathBuf],
     client: Option<&OnlineClient>,
     online_sources: &[MetadataSource],
+    progress: &mut dyn FnMut(ProgressUpdate),
 ) -> Result<(MetadataPlanEntry, Option<PlannedFolder>)> {
     let mut warnings = Vec::new();
+    progress(ProgressUpdate::new(0, 0, 0, 1, "推断本地上下文".into()));
     let (context_artist, context_album) = local_context(&probed, roots);
     let compilation = is_compilation_dir(
         folder
@@ -616,9 +745,33 @@ fn finalize_entry(
     let mut ambiguous = false;
     let mut acoustid_per_file: HashMap<String, crate::metadata::providers::AcoustidMatch> =
         HashMap::new();
-    let online_requested = !online_sources.is_empty();
+    let local_cover = read_local_cover(&folder.dir);
+    let text_needed = probed.iter().any(|file| {
+        let fields = [
+            MetadataField::Title,
+            MetadataField::Artist,
+            MetadataField::Album,
+            MetadataField::AlbumArtist,
+            MetadataField::TrackNo,
+            MetadataField::DiscNo,
+            MetadataField::Year,
+        ];
+        file.writable
+            && fields
+                .iter()
+                .any(|field| file.missing(*field) || options.overwrite.contains(field))
+    });
+    let cover_needed = probed
+        .iter()
+        .any(|file| file.writable && file.missing(MetadataField::Cover))
+        && (options.embed_cover || options.sidecar)
+        && local_cover.is_none();
+    let needs_online = text_needed || cover_needed;
+    let online_requested = !online_sources.is_empty() && needs_online;
     if online_requested && let Some(client) = client {
-        let candidates = search_candidates(client, online_sources, &queries, &mut warnings);
+        progress(ProgressUpdate::new(0, 0, 0, 1, "准备联网检索".into()));
+        let candidates =
+            search_candidates(client, online_sources, &queries, &mut warnings, progress);
         let (candidate, score, tracks, is_ambiguous) = choose_best(
             client,
             candidates,
@@ -627,6 +780,7 @@ fn finalize_entry(
             &durs,
             options.min_score,
             &mut warnings,
+            progress,
         );
         best = candidate;
         best_score = score;
@@ -634,6 +788,17 @@ fn finalize_entry(
         ambiguous = is_ambiguous;
         if let Some(candidate) = best.as_ref() {
             source = candidate.source;
+        }
+        if (best.is_none() || best_score < options.min_score || best_score < 0.88)
+            && is_cjk(&context_artist)
+        {
+            progress(ProgressUpdate::new(
+                0,
+                0,
+                0,
+                1,
+                "按艺人作品集时长兜底".into(),
+            ));
         }
         if (best.is_none() || best_score < options.min_score || best_score < 0.88)
             && is_cjk(&context_artist)
@@ -652,7 +817,15 @@ fn finalize_entry(
             && let Some(key) = crate::metadata::providers::key_from_environment()
             && (best.is_none() || best_score < options.min_score || probed.len() <= 2)
         {
-            for file in &probed {
+            let fp_total = probed.len().max(1);
+            for (fp_index, file) in probed.iter().enumerate() {
+                progress(ProgressUpdate::new(
+                    0,
+                    0,
+                    fp_index,
+                    fp_total,
+                    format!("声纹匹配 {}/{}", fp_index + 1, fp_total),
+                ));
                 if let Ok(Some(hit)) = acoustid_lookup(Path::new(&file.path), &key) {
                     acoustid_per_file.insert(file.path.clone(), hit);
                 }
@@ -716,7 +889,6 @@ fn finalize_entry(
         source = MetadataSource::Local;
     }
 
-    let local_cover = read_local_cover(&folder.dir);
     let cover_for_entry: Option<PlannedCover> = if (options.embed_cover || options.sidecar)
         && probed.iter().any(|file| file.missing(MetadataField::Cover))
         && !probed.iter().all(|file| !file.writable)
@@ -726,6 +898,7 @@ fn finalize_entry(
             && let Some(url) = candidate.cover.clone()
             && let Some(client) = client
         {
+            progress(ProgressUpdate::new(0, 0, 0, 1, "下载封面".into()));
             client.fetch_cover(&url).ok().and_then(|bytes| {
                 image_mime(&bytes).map(|mime| PlannedCover {
                     hash: hash_bytes(&bytes),
@@ -791,6 +964,7 @@ fn finalize_entry(
     };
     let single_long = probed.len() == 1 && durs.first().is_some_and(|dur| *dur > 600.0);
 
+    progress(ProgressUpdate::new(0, 0, 0, 1, "整理补全变更".into()));
     let year = year_hint(&folder.dir, roots);
     let mut public_files = Vec::new();
     let mut planned_files = Vec::new();
@@ -1052,13 +1226,33 @@ fn compute_token(
     hash_str(&text)
 }
 
+#[cfg(test)]
 pub(crate) fn build_plan(
     db: &Db,
     roots: &[PathBuf],
     options: &MetadataPlanOptions,
     client: Option<&OnlineClient>,
 ) -> Result<BuiltMetadataPlan> {
+    build_plan_with_progress(db, roots, options, client, &mut |_| {})
+}
+
+pub(crate) fn build_plan_with_progress(
+    db: &Db,
+    roots: &[PathBuf],
+    options: &MetadataPlanOptions,
+    client: Option<&OnlineClient>,
+    progress: &mut dyn FnMut(ProgressUpdate),
+) -> Result<BuiltMetadataPlan> {
+    progress(ProgressUpdate::new(0, 0, 0, 1, "读取曲库…".into()));
     let groups = collect_groups(db, options.only.as_deref())?;
+    let total = groups.len();
+    progress(ProgressUpdate::new(
+        0,
+        total,
+        0,
+        1,
+        format!("准备处理 {total} 个目录"),
+    ));
     let sources = options.effective_sources();
     let online_sources: Vec<MetadataSource> = sources
         .into_iter()
@@ -1066,7 +1260,15 @@ pub(crate) fn build_plan(
         .collect();
     let mut entries = Vec::new();
     let mut folders = Vec::new();
-    for group in &groups {
+    for (index, group) in groups.iter().enumerate() {
+        let folder_name = group_label(group);
+        progress(ProgressUpdate::new(
+            index,
+            total,
+            0,
+            1,
+            format!("读取标签 {}/{}：{}", index + 1, total, folder_name),
+        ));
         if group.cue {
             entries.push(MetadataPlanEntry {
                 folder: group.key.clone(),
@@ -1079,9 +1281,24 @@ pub(crate) fn build_plan(
                 reason_code: Some("cue_span_unsupported".into()),
                 warnings: Vec::new(),
             });
+            progress(ProgressUpdate::new(
+                index + 1,
+                total,
+                1,
+                1,
+                format!("完成 {}/{}：{}", index + 1, total, folder_name),
+            ));
             continue;
         }
-        let (probed, skipped) = probe_group(group, roots);
+        let (probed, skipped) = probe_group(group, roots, &mut |done, files| {
+            progress(ProgressUpdate::new(
+                index,
+                total,
+                done,
+                files,
+                format!("读取标签 {}/{}：{folder_name}", index + 1, total),
+            ));
+        });
         if probed.is_empty() {
             entries.push(MetadataPlanEntry {
                 folder: group.key.clone(),
@@ -1098,15 +1315,57 @@ pub(crate) fn build_plan(
                 reason_code: Some("no_readable_audio".into()),
                 warnings: Vec::new(),
             });
+            progress(ProgressUpdate::new(
+                index + 1,
+                total,
+                1,
+                1,
+                format!("完成 {}/{}：{}", index + 1, total, folder_name),
+            ));
             continue;
         }
-        let (entry, planned) =
-            finalize_entry(group, probed, options, roots, client, &online_sources)?;
+        let (mut entry, planned) = {
+            let mut sub = |update: ProgressUpdate| {
+                progress(ProgressUpdate::new(
+                    index,
+                    total,
+                    update.stage_done,
+                    update.stage_total,
+                    format!("[{}] {} · {folder_name}", index + 1, update.current),
+                ));
+            };
+            finalize_entry(
+                group,
+                probed,
+                options,
+                roots,
+                client,
+                &online_sources,
+                &mut sub,
+            )?
+        };
+        if !skipped.is_empty() {
+            entry.warnings.extend(skipped);
+        }
         entries.push(entry);
         if let Some(folder) = planned {
             folders.push(folder);
         }
+        progress(ProgressUpdate::new(
+            index + 1,
+            total,
+            total.max(1),
+            total.max(1),
+            format!("完成 {}/{}：{}", index + 1, total, folder_name),
+        ));
     }
+    progress(ProgressUpdate::new(
+        total,
+        total,
+        total.max(1),
+        total.max(1),
+        "整理补全计划".into(),
+    ));
     let mut summary = MetadataSummary {
         albums: entries.len(),
         ..MetadataSummary::default()
@@ -1152,6 +1411,13 @@ pub(crate) fn build_plan(
         }
     }
     let token = compute_token(options, &entries, &folders);
+    progress(ProgressUpdate::new(
+        total,
+        total,
+        total.max(1),
+        total.max(1),
+        "补全计划已生成".into(),
+    ));
     Ok(BuiltMetadataPlan {
         public: MetadataPlan {
             token,
@@ -1393,6 +1659,415 @@ mod tests {
     }
 
     #[test]
+    fn inventory_and_plan_report_progress_until_completion() {
+        let base = temp_base("progress");
+        let root = base.join("music");
+        let song = root.join("Artist").join("Album").join("01 - Song.wav");
+        write_wav(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+
+        let mut inventory_updates = Vec::new();
+        inventory_with_progress(&db, std::slice::from_ref(&root), None, &mut |update| {
+            inventory_updates.push((update.done, update.total, update.current));
+        })
+        .unwrap();
+        assert!(!inventory_updates.is_empty());
+        assert!(
+            inventory_updates
+                .windows(2)
+                .all(|pair| pair[0].0 <= pair[1].0)
+        );
+        let last = inventory_updates.last().unwrap();
+        assert_eq!(last.0, last.1);
+        assert_eq!(last.1, 1);
+        assert!(last.2.contains("盘点完成"));
+
+        let mut plan_updates = Vec::new();
+        build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |update| {
+                plan_updates.push((update.done, update.total, update.current));
+            },
+        )
+        .unwrap();
+        assert!(!plan_updates.is_empty());
+        assert!(plan_updates.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        let last = plan_updates.last().unwrap();
+        assert_eq!(last.0, last.1);
+        assert_eq!(last.1, 1);
+        assert!(
+            plan_updates
+                .iter()
+                .any(|(_, _, label)| label.contains("读取标签"))
+        );
+        assert!(
+            plan_updates
+                .iter()
+                .any(|(_, _, label)| label.contains("整理补全变更"))
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn tag_file_complete(path: &Path) {
+        use lofty::config::WriteOptions;
+        use lofty::file::TaggedFileExt;
+        use lofty::picture::{MimeType, Picture, PictureType};
+        use lofty::tag::{ItemKey, Tag, TagExt};
+        let tagged = lofty::read_from_path(path).unwrap();
+        let tag_type = tagged.primary_tag_type();
+        let mut tag = tagged
+            .primary_tag()
+            .cloned()
+            .unwrap_or_else(|| Tag::new(tag_type));
+        for (key, value) in [
+            (ItemKey::TrackTitle, "Complete Song"),
+            (ItemKey::TrackArtist, "Complete Artist"),
+            (ItemKey::AlbumTitle, "Complete Album"),
+            (ItemKey::AlbumArtist, "Complete Artist"),
+            (ItemKey::TrackNumber, "1"),
+            (ItemKey::TrackTotal, "1"),
+            (ItemKey::DiscNumber, "1"),
+            (ItemKey::DiscTotal, "1"),
+            (ItemKey::RecordingDate, "2020-01-02"),
+            (ItemKey::Genre, "Test"),
+        ] {
+            tag.insert_text(key, value.to_string());
+        }
+        let png = include_bytes!("../../../../assets/icon/v1vid-16.png");
+        tag.push_picture(
+            Picture::unchecked(png.to_vec())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .description("Front Cover")
+                .build(),
+        );
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    #[test]
+    fn complete_directory_skips_online_queries_even_when_online_enabled() {
+        let base = temp_base("skip-online");
+        let root = base.join("music");
+        let album = root.join("Complete Artist").join("Complete Album");
+        let song = album.join("01 - Complete Song.wav");
+        write_wav(&song);
+        tag_file_complete(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let client = OnlineClient::new(base.join("cache"));
+        let options = MetadataPlanOptions {
+            sources: vec![
+                MetadataSource::Deezer,
+                MetadataSource::Itunes,
+                MetadataSource::Qq,
+            ],
+            ..MetadataPlanOptions::default()
+        };
+        let started = std::time::Instant::now();
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &options,
+            Some(&client),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "complete directory should not wait on providers"
+        );
+        let entry = &plan.public.entries[0];
+        assert_eq!(entry.action, MetadataAction::Skip);
+        assert_eq!(entry.reason_code.as_deref(), Some("no_changes"));
+        assert!(entry.source.is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn malformed_sibling_is_skipped_with_warning_without_blocking_valid_file() {
+        let base = temp_base("bad-sibling");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let good = album.join("01 - Good Song.wav");
+        let bad = album.join("02 - Broken.flac");
+        write_wav(&good);
+        fs::write(&bad, b"not a flac file").unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&good, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        db.upsert_track(&Track {
+            path: bad.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+        let inventory = inventory(&db, std::slice::from_ref(&root), None).unwrap();
+        assert_eq!(inventory.files, 1);
+        assert!(
+            inventory
+                .skipped
+                .iter()
+                .any(|item| item.contains("unreadable"))
+        );
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let entry = &plan.public.entries[0];
+        assert_eq!(entry.action, MetadataAction::Apply);
+        assert!(
+            entry
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("unreadable")),
+            "{:?}",
+            entry.warnings
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unicode_and_emoji_names_plan_without_panicking() {
+        let base = temp_base("unicode");
+        let root = base.join("music");
+        let album = root.join("音乐人🎵").join("专辑（测试）");
+        let song = album.join("01 - 晴天 🌧.wav");
+        write_wav(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let entry = &plan.public.entries[0];
+        assert_eq!(entry.action, MetadataAction::Apply);
+        let file = &entry.files[0];
+        assert!(file.changes.iter().any(|change| {
+            change.field == MetadataField::Title && change.new.contains("晴天")
+        }));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_filter_and_compilation_directory_skip_work() {
+        let base = temp_base("only-compilation");
+        let root = base.join("music");
+        let keep = root.join("Artist").join("Keep Album");
+        let skip = root.join("Artist").join("单曲及未收录发行");
+        let keep_song = keep.join("01 - Keep.wav");
+        write_wav(&keep_song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&keep_song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let options = MetadataPlanOptions {
+            only: Some("Keep Album".into()),
+            ..MetadataPlanOptions::default()
+        };
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &options,
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(plan.public.entries.len(), 1);
+        assert!(plan.public.entries[0].folder.contains("Keep Album"));
+
+        for index in 1..=4 {
+            write_wav(&skip.join(format!("{index:02} - Track.wav")));
+        }
+        for entry in std::fs::read_dir(&skip).unwrap().flatten() {
+            let track = crate::scan::read_track(&entry.path(), Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let compilation = plan
+            .public
+            .entries
+            .iter()
+            .find(|entry| entry.folder.contains("单曲"))
+            .unwrap();
+        assert_eq!(compilation.action, MetadataAction::Skip);
+        assert_eq!(compilation.reason_code.as_deref(), Some("compilation_skip"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_overwrite_whitelist_only_replaces_existing_title_when_requested() {
+        use lofty::config::WriteOptions;
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::{ItemKey, Tag, TagExt};
+
+        let base = temp_base("local-overwrite");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let song = album.join("01 - Filename Title.wav");
+        write_wav(&song);
+        {
+            let tagged = lofty::read_from_path(&song).unwrap();
+            let tag_type = tagged.primary_tag_type();
+            let mut tag = tagged
+                .primary_tag()
+                .cloned()
+                .unwrap_or_else(|| Tag::new(tag_type));
+            tag.insert_text(ItemKey::TrackTitle, "Existing Title".into());
+            tag.save_to_path(&song, WriteOptions::default()).unwrap();
+        }
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let default = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let file = &default.public.entries[0].files[0];
+        assert!(
+            !file
+                .changes
+                .iter()
+                .any(|change| change.field == MetadataField::Title),
+            "{:?}",
+            file.changes
+        );
+        let overwrite = MetadataPlanOptions {
+            overwrite: vec![MetadataField::Title],
+            ..MetadataPlanOptions::default()
+        };
+        let replaced = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &overwrite,
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let title = replaced.public.entries[0].files[0]
+            .changes
+            .iter()
+            .find(|change| change.field == MetadataField::Title)
+            .unwrap();
+        assert_eq!(title.old.as_deref(), Some("Existing Title"));
+        assert_eq!(title.new, "Filename Title");
+        assert!(title.overwrite);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_indexed_file_is_reported_without_blocking_other_albums() {
+        let base = temp_base("missing-indexed");
+        let root = base.join("music");
+        let good_album = root.join("Artist").join("Good");
+        let good = good_album.join("01 - Good.wav");
+        write_wav(&good);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&good, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let missing = root.join("Artist").join("Gone").join("01 - Gone.wav");
+        db.upsert_track(&Track {
+            path: missing.to_string_lossy().into_owned(),
+            ..Track::default()
+        })
+        .unwrap();
+        let inventory = inventory(&db, std::slice::from_ref(&root), None).unwrap();
+        assert_eq!(inventory.files, 1);
+        assert!(inventory.skipped.iter().any(|item| item.contains("Gone")));
+        let plan = build_plan_with_progress(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        let gone = plan
+            .public
+            .entries
+            .iter()
+            .find(|entry| entry.folder.contains("Gone"))
+            .unwrap();
+        assert_eq!(gone.action, MetadataAction::Skip);
+        assert_eq!(gone.reason_code.as_deref(), Some("no_readable_audio"));
+        assert!(
+            plan.public
+                .entries
+                .iter()
+                .any(|entry| entry.folder.contains("Good") && entry.action == MetadataAction::Apply)
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "manual local-plan smoke test on a copied library DB"]
+    fn live_local_plan_from_database_smoke() {
+        let db_path = std::env::var("V1VID_SMOKE_DB").expect("V1VID_SMOKE_DB");
+        let root =
+            std::path::PathBuf::from(std::env::var("V1VID_SMOKE_ROOT").expect("V1VID_SMOKE_ROOT"));
+        let db = Db::open(std::path::Path::new(&db_path)).unwrap();
+        let started = std::time::Instant::now();
+        let mut updates = 0usize;
+        let mut last_bucket = 0usize;
+        let plan = build_plan_with_progress(
+            &db,
+            &[root],
+            &MetadataPlanOptions::default(),
+            None,
+            &mut |update| {
+                updates += 1;
+                let bucket = (update.done * 10).checked_div(update.total).unwrap_or(0);
+                if bucket > last_bucket || updates == 1 {
+                    last_bucket = bucket;
+                    println!(
+                        "目录 {}/{} · 阶段 {}/{} · {}",
+                        update.done,
+                        update.total,
+                        update.stage_done,
+                        update.stage_total,
+                        update.current
+                    );
+                }
+            },
+        )
+        .unwrap();
+        println!(
+            "local plan: {} entries, changed files {}, changes {}, covers {}, skipped {}, elapsed {:?}, updates {}",
+            plan.public.entries.len(),
+            plan.public.summary.changed_files,
+            plan.public.summary.field_changes,
+            plan.public.summary.covers,
+            plan.public.summary.skipped,
+            started.elapsed(),
+            updates
+        );
+        assert!(!plan.public.entries.is_empty());
+    }
+
+    #[test]
     #[ignore = "manual smoke test; set V1VID_SMOKE_ALBUM_DIR to a read-only album folder"]
     fn live_online_plan_smoke() {
         let dir = std::env::var("V1VID_SMOKE_ALBUM_DIR").expect("V1VID_SMOKE_ALBUM_DIR");
@@ -1419,11 +2094,13 @@ mod tests {
                 MetadataSource::Itunes,
                 MetadataSource::Qq,
             ],
+            overwrite: vec![MetadataField::Title],
             ..MetadataPlanOptions::default()
         };
         let plan = build_plan(&db, &[root], &options, Some(&client)).unwrap();
         println!("{}", serde_json::to_string_pretty(&plan.public).unwrap());
         assert_eq!(plan.public.entries.len(), 1);
+        assert_ne!(plan.public.entries[0].source, Some(MetadataSource::Local));
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -111,3 +111,10 @@ path = "fuzz_targets/spatial_hrtf.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "metadata_text"
+path = "fuzz_targets/metadata_text.rs"
+test = false
+doc = false
+bench = false

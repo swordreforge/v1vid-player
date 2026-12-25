@@ -371,6 +371,7 @@ pub(crate) fn itunes_artwork(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn parses_fixture_responses_without_network() {
@@ -399,5 +400,139 @@ mod tests {
         let parsed = qq::parse_search(&qq);
         assert_eq!(parsed[0].album, "专辑");
         assert_eq!(parsed[0].source, MetadataSource::Qq);
+    }
+
+    #[test]
+    fn provider_parsers_tolerate_missing_and_wrongly_typed_fields() {
+        for value in [
+            Value::Null,
+            serde_json::json!({}),
+            serde_json::json!({"data": null, "results": null}),
+            serde_json::json!({"data": [null, {"id": null, "title": 5}], "results": [null, {"wrapperType": "track"}]}),
+            serde_json::json!({"data": {"album": {"list": [null, {"albumMID": 3}]}}}),
+            serde_json::json!({"results": [{"wrapperType": "track", "trackTimeMillis": "bad"}]}),
+        ] {
+            let _ = deezer::parse_search(&value);
+            let _ = deezer::parse_album(&value);
+            let _ = itunes::parse_search(&value);
+            let _ = itunes::parse_album(&value);
+            let _ = qq::parse_search(&value);
+            let _ = qq::parse_album(&value);
+        }
+        assert!(deezer::parse_search(&serde_json::json!({"data": []})).is_empty());
+        assert!(qq::parse_album(&serde_json::json!({"data": {"list": []}})).is_empty());
+    }
+
+    #[test]
+    fn query_encoding_handles_unicode_and_reserved_characters() {
+        let encoded = encode("周杰伦 & A/B?");
+        assert!(encoded.contains("%E5%91%A8"), "{encoded}");
+        assert!(encoded.contains("%20"), "{encoded}");
+        assert!(encoded.contains("%26"), "{encoded}");
+        assert!(encoded.contains("%2F"), "{encoded}");
+        assert!(encoded.contains("%3F"), "{encoded}");
+    }
+
+    fn spawn_http_server(body: &'static str, hits: Arc<std::sync::atomic::AtomicUsize>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn provider_cache_hits_avoids_network_and_stale_cache_falls_back_offline() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let base = std::env::temp_dir().join(format!(
+            "v1vid-provider-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = base.join("cache");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base_url = spawn_http_server(r#"{"data":[]}"#, hits.clone());
+        let client = OnlineClient::new(cache.clone());
+        let first = client
+            .fetch_json(
+                MetadataSource::Deezer,
+                &format!("{base_url}/test"),
+                &[("q", "x")],
+            )
+            .unwrap();
+        assert_eq!(first["data"].as_array().unwrap().len(), 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        // Fresh cache: no second network request.
+        let second = client
+            .fetch_json(
+                MetadataSource::Deezer,
+                &format!("{base_url}/test"),
+                &[("q", "x")],
+            )
+            .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Expire the cache entry; the server thread has exited, so the next
+        // request fails to connect and must fall back to the stale cache.
+        let cache_file = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|v| v.to_str()) == Some("json"))
+            .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache_file)
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+        let stale = client
+            .fetch_json(
+                MetadataSource::Deezer,
+                &format!("{base_url}/test"),
+                &[("q", "x")],
+            )
+            .unwrap();
+        assert_eq!(stale, first);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Invalid JSON is rejected and not cached for a new query.
+        let hits_bad = Arc::new(AtomicUsize::new(0));
+        let bad_url = spawn_http_server("not json", hits_bad);
+        assert!(
+            client
+                .fetch_json(
+                    MetadataSource::Deezer,
+                    &format!("{bad_url}/test"),
+                    &[("q", "y")]
+                )
+                .is_err()
+        );
+        let json_files = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().and_then(|v| v.to_str()) == Some("json"))
+            .count();
+        assert_eq!(json_files, 1, "bad response must not create a cache entry");
+        let _ = std::fs::remove_dir_all(base);
     }
 }

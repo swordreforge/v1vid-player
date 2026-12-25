@@ -536,15 +536,25 @@ impl App {
         }
         if let Some(error) = &self.metadata_error {
             card.push(
-                text(format!("元数据状态错误：{error}"))
+                text(format!("元数据操作错误：{error}"))
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(ERROR_TEXT)
                     .into(),
             );
         }
+        if let Some(error) = &self.metadata_status_error {
+            card.push(
+                text(format!("状态读取失败（将重试）：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
+                    .into(),
+            );
+        }
         if self.metadata_supported.is_none()
             && self.metadata_error.is_none()
+            && self.metadata_status_error.is_none()
             && !self.metadata_status_in_flight
         {
             card.push(
@@ -568,7 +578,8 @@ impl App {
         let busy = self.metadata_running
             || self.metadata_planning
             || self.metadata_inventory_in_flight
-            || self.metadata_action_in_flight;
+            || self.metadata_action_in_flight
+            || status.planning;
         let option_button = |label: String,
                              selected: bool,
                              on: bool,
@@ -685,7 +696,11 @@ impl App {
                 .size(self.px(typography::SUBTITLE)),
         )
         .padding([6, 14])
-        .style(crate::glass::glass(accent, text_color, 6.0));
+        .style(if can_apply {
+            crate::glass::glass(accent, text_color, 6.0)
+        } else {
+            crate::glass::glass(accent, muted, 6.0)
+        });
         let apply_button = if can_apply {
             apply_button.on_press(Message::MetadataApply)
         } else {
@@ -734,6 +749,58 @@ impl App {
         };
         actions = actions.push(refresh_button);
         card.push(actions.into());
+
+        let scanning =
+            self.metadata_planning || self.metadata_inventory_in_flight || status.planning;
+        let (readiness, readiness_color) = if scanning {
+            (
+                "正在处理：请查看下方总进度与当前阶段进度。".to_string(),
+                muted,
+            )
+        } else if self.metadata_running || self.metadata_action_in_flight {
+            ("元数据写入/回滚进行中：请查看下方进度。".to_string(), muted)
+        } else if let Some(plan) = plan {
+            if plan.summary.changed_files == 0 && plan.summary.covers == 0 {
+                (
+                    format!(
+                        "计划已生成，但没有可写入项；确认写入保持禁用。跳过 {}（低分/歧义/无缺失/不支持），歧义 {}，不支持 {}。",
+                        plan.summary.skipped, plan.summary.ambiguous, plan.summary.unsupported
+                    ),
+                    WARNING,
+                )
+            } else if !stopped {
+                (
+                    "计划已就绪，但正在播放：停止播放后才能点击「确认写入」。".to_string(),
+                    WARNING,
+                )
+            } else {
+                (
+                    format!(
+                        "计划已就绪：可写入 {} 个文件（{} 项字段，{} 张封面）；点击「确认写入」执行。",
+                        plan.summary.changed_files, plan.summary.field_changes, plan.summary.covers
+                    ),
+                    accent,
+                )
+            }
+        } else if self.metadata_error.is_some() {
+            (
+                "上次操作失败：查看上方错误后重试；如涉及计划内容请重新生成计划。".to_string(),
+                ERROR_TEXT,
+            )
+        } else {
+            (
+                "确认写入不可用：还没有生成补全计划；点击「生成补全计划」预览可写入内容。"
+                    .to_string(),
+                WARNING,
+            )
+        };
+        card.push(
+            text(readiness)
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(readiness_color)
+                .into(),
+        );
 
         if let Some(inventory) = &self.metadata_inventory {
             card.push(
@@ -834,9 +901,13 @@ impl App {
             );
         }
 
+        let scan_progress =
+            self.metadata_planning || self.metadata_inventory_in_flight || status.planning;
         let show_progress = self.metadata_running
             || self.metadata_action_in_flight
-            || status.done > 0
+            || scan_progress
+            || (status.done > 0
+                && !matches!(status.operation.as_deref(), Some("inventory" | "plan")))
             || status.last_error.is_some();
         if show_progress {
             let ratio = if status.total > 0 {
@@ -844,13 +915,21 @@ impl App {
             } else {
                 0.0
             };
-            card.push(
-                progress_bar(0.0..=1.0, ratio)
-                    .girth(Length::Fixed(8.0))
-                    .length(Length::Fill)
-                    .into(),
-            );
-            let state_label = if self.metadata_running {
+            let stage_ratio = if status.stage_total > 0 {
+                (status.stage_done as f32 / status.stage_total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let state_label = if self.metadata_inventory_in_flight
+                || status.operation.as_deref() == Some("inventory")
+            {
+                "正在盘点缺口…"
+            } else if self.metadata_planning
+                || status.planning
+                || status.operation.as_deref() == Some("plan")
+            {
+                "正在生成补全计划…"
+            } else if self.metadata_running {
                 match status.operation.as_deref() {
                     Some("rollback") => "正在回滚元数据…",
                     Some("recovery") => "正在恢复元数据日志…",
@@ -863,24 +942,63 @@ impl App {
             } else {
                 "上次任务"
             };
-            let current = status.current.as_deref().unwrap_or("—");
+            let current = status.current.as_deref().unwrap_or("准备中…");
+            let progress_label = if status.total > 0 {
+                let unit = if scan_progress {
+                    "个目录"
+                } else {
+                    "个文件"
+                };
+                format!(
+                    "{state_label} · 总进度 {}/{} {unit}（{:.0}%）",
+                    status.done,
+                    status.total,
+                    ratio * 100.0
+                )
+            } else {
+                format!("{state_label} · 准备中…")
+            };
             card.push(
-                text(format!("{state_label} · 当前：{current}"))
+                text(progress_label)
                     .font(typography::ui_font())
                     .size(self.px(typography::BODY))
                     .color(text_color)
                     .into(),
             );
             card.push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(Length::Fixed(8.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+            card.push(
                 text(format!(
-                    "已处理 {}/{} · 已写入 {} 个文件 · 错误 {}",
-                    status.done, status.total, status.changed, status.errors
+                    "当前阶段：{current} · 阶段进度 {}/{}",
+                    status.stage_done, status.stage_total
                 ))
                 .font(typography::ui_font())
                 .size(self.px(typography::LABEL))
-                .color(muted)
+                .color(text_color)
                 .into(),
             );
+            card.push(
+                progress_bar(0.0..=1.0, stage_ratio)
+                    .girth(Length::Fixed(6.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+            if !scan_progress {
+                card.push(
+                    text(format!(
+                        "已写入 {} 个文件 · 错误 {}",
+                        status.changed, status.errors
+                    ))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted)
+                    .into(),
+                );
+            }
             if let Some(error) = &status.last_error {
                 card.push(
                     text(format!("最近错误：{error}"))
@@ -1457,6 +1575,39 @@ mod tests {
         let _ = app.tools_page_owned();
         app.metadata_running = false;
         app.metadata_rollback_armed = true;
+        let _ = app.tools_page_owned();
+
+        // Async plan with overall + stage progress, then a status-read error
+        // that must not hide the operation error, then plan ready/disabled
+        // explanations.
+        app.metadata_rollback_armed = false;
+        app.metadata_planning = true;
+        app.metadata_status.planning = true;
+        app.metadata_status.operation = Some("plan".into());
+        app.metadata_status.total = 419;
+        app.metadata_status.done = 120;
+        app.metadata_status.stage_done = 3;
+        app.metadata_status.stage_total = 18;
+        app.metadata_status.current = Some("联网检索 3/18：iTunes".into());
+        let _ = app.tools_page_owned();
+        app.metadata_planning = false;
+        app.metadata_status.planning = false;
+        app.metadata_status_error = Some("状态读取超时".into());
+        app.metadata_error = Some("provider timeout".into());
+        let _ = app.tools_page_owned();
+        app.metadata_status_error = None;
+        app.metadata_error = None;
+        app.metadata_plan = Some(v1vid_core::api::MetadataPlan {
+            token: "tok2".into(),
+            options: Default::default(),
+            summary: v1vid_core::api::MetadataSummary {
+                changed_files: 0,
+                covers: 0,
+                skipped: 4,
+                ..Default::default()
+            },
+            entries: Vec::new(),
+        });
         let _ = app.tools_page_owned();
         assert_eq!(ToolsTab::Metadata.label(), "元数据补全");
     }

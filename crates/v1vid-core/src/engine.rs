@@ -160,7 +160,7 @@ impl Engine {
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行，请先等待完成".into()));
         }
-        if self.metadata.running() {
+        if self.metadata.busy() {
             return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
         }
         Ok(())
@@ -188,7 +188,7 @@ impl Engine {
             ("扫描", self.scan_job.status().running),
             ("响度分析", self.analysis.status().running),
             ("人声分类", self.vocal.status().running),
-            ("元数据补全", self.metadata.running()),
+            ("元数据补全", self.metadata.busy()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));

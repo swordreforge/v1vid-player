@@ -195,7 +195,11 @@ IPC、`ctl metadata`、工具页 `元数据补全` 同级子页签、五种格�
 - IPC/CLI：`library.metadata.inventory|plan|apply|status|rollback`，`ctl metadata
   inventory|plan|apply|status|rollback`。
 - UI：工具页同级子页签 `元数据补全`（`ToolsTab::Metadata`），默认停在 `分类与整理`，
-  子页签内提供盘点/本地或联网预览/sidecar 开关/确认写入/回滚/状态。
+  子页签内提供盘点/本地或联网预览/sidecar 开关/确认写入/回滚/状态；
+  盘点与预览显示阶段进度条（250 ms 轮询），写入/回滚显示逐文件进度。
+- 异步计划：`library.metadata.plan` 后台启动、`library.metadata.plan_result` 取结果；
+  状态含 `planning`、总进度与当前阶段进度；不再以同步长请求阻塞/超时。无需补全且本地有封面
+  的目录不再联网；UI 对“无计划/无可写项/播放中/计划已就绪”分别给出明确提示。
 - 写入格式：FLAC / Opus / MP3 / MP4(M4A) / WAV（写后强制读回校验并用解码器回归）；
   实机/夹具覆盖音频流写入后仍可解析。APEv2（`.ape`/`.wv`）、DSF/DFF、CUE 虚拟曲目
   仍显式跳过或只读盘点。

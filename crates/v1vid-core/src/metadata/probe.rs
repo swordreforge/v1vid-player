@@ -272,24 +272,30 @@ pub fn probe_file(path: &Path) -> Result<ProbedFile> {
     let properties = tagged.properties();
     let duration_ms =
         (!properties.duration().is_zero()).then(|| properties.duration().as_millis() as u64);
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
-    let (tags, lofty_cover) = tag
-        .map(raw_from_lofty)
-        .unwrap_or_else(|| (RawTags::default(), false));
-    // Raw ID3 may exist when lofty only sees another tag; match scanner
-    // fallback semantics for missing text fields.
-    let id3 = if tag.is_none() {
-        id3::Tag::read_from_path(path).ok()
-    } else {
-        None
-    };
-    let (tags, has_cover) = if let Some(id3) = id3.as_ref() {
-        let (mut id3_tags, id3_cover) = raw_from_id3(id3);
-        merge_missing(&mut id3_tags, tags);
-        (id3_tags, id3_cover)
-    } else {
-        (tags, lofty_cover)
-    };
+    // Merge fields across all tags, primary first, so a file that carries
+    // both e.g. RIFF INFO/ID3v1 and ID3v2 does not look like it lost fields
+    // merely because a secondary tag is the only place holding them.
+    let mut tags = RawTags::default();
+    let mut has_cover = false;
+    let mut saw_tag = false;
+    if let Some(primary) = tagged.primary_tag() {
+        saw_tag = true;
+        let (primary_tags, primary_cover) = raw_from_lofty(primary);
+        merge_missing(&mut tags, primary_tags);
+        has_cover |= primary_cover;
+    }
+    for tag in tagged.tags() {
+        saw_tag = true;
+        let (other_tags, other_cover) = raw_from_lofty(tag);
+        merge_missing(&mut tags, other_tags);
+        has_cover |= other_cover;
+    }
+    // Raw ID3 may exist when lofty sees no tag of its own.
+    if !saw_tag && let Some(id3) = id3::Tag::read_from_path(path).ok().as_ref() {
+        let (id3_tags, id3_cover) = raw_from_id3(id3);
+        merge_missing(&mut tags, id3_tags);
+        has_cover |= id3_cover;
+    }
     let has_cover = has_cover || (!writable && ape_cover_present(path));
     // APEv2 covers can coexist with a lofty-readable tag (notably MP3 and
     // WavPack); check the binary item when lofty's picture list is empty.
@@ -365,6 +371,33 @@ mod tests {
         let probed = probe_file(&path).unwrap();
         assert!(!probed.readable);
         assert!(probed.missing(crate::api::dto::MetadataField::Title));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn probes_supported_fixture_formats_as_readable_and_writable() {
+        let dir = temp_dir("fixtures");
+        let cases: &[(&str, &[u8])] = &[
+            ("flac", include_bytes!("../../tests/fixtures/tag_test.flac")),
+            ("mp3", include_bytes!("../../tests/fixtures/tag_test.mp3")),
+            ("m4a", include_bytes!("../../tests/fixtures/tag_test.m4a")),
+            (
+                "opus",
+                include_bytes!("../../tests/fixtures/opus_quad.opus"),
+            ),
+        ];
+        for (format, bytes) in cases {
+            let path = dir.join(format!("fixture.{format}"));
+            std::fs::write(&path, bytes).unwrap();
+            let probed = probe_file(&path).unwrap();
+            assert!(probed.readable, "{format}");
+            assert!(probed.writable, "{format}");
+            assert_eq!(probed.format, *format);
+            assert_eq!(probed.size, bytes.len() as u64);
+            assert!(probed.duration_ms.is_some(), "{format}");
+            assert!(probed.missing(crate::api::dto::MetadataField::Title));
+            assert!(!probed.has_cover, "{format}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
