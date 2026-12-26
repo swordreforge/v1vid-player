@@ -30,6 +30,7 @@ pub mod meting;
 pub mod model;
 pub mod online_lyrics;
 pub mod organize;
+mod parallel;
 pub mod paths;
 #[cfg(any(windows, test))]
 pub mod platform;

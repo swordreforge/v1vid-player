@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,6 +27,7 @@ use crate::db::{
 };
 use crate::error::{Error, Result};
 use crate::model::{PlaybackStatus, Track};
+use crate::parallel::{parallel_map, parallel_map_with};
 use crate::paths;
 use crate::player::Player;
 
@@ -878,65 +879,6 @@ fn token_mix_tag_write(hash: &mut u64, tag: &PlannedTagWrite) {
     let (size, mtime) = path_stamp(Path::new(&tag.source_path));
     token_mix(hash, &size.unwrap_or(u64::MAX).to_le_bytes());
     token_mix(hash, &mtime.unwrap_or(i64::MIN).to_le_bytes());
-}
-
-/// Runs independent per-file work on a bounded worker pool and returns the
-/// results in input order, like ripgrep's parallel walker. File metadata
-/// probes and full-content hashes are CPU/IO independent, so keeping them off
-/// a single sequential loop is what makes large-library plans responsive.
-fn parallel_map<T, R>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-{
-    parallel_map_with(items, 16, work)
-}
-
-fn parallel_map_with<T, R>(items: &[T], max_workers: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-{
-    if items.len() <= 1 {
-        return items.iter().map(work).collect();
-    }
-    let workers = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(4)
-        .clamp(1, max_workers.max(1))
-        .min(items.len());
-    if workers <= 1 {
-        return items.iter().map(work).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let sender = sender.clone();
-            let next = &next;
-            let work = &work;
-            scope.spawn(move || {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else {
-                        break;
-                    };
-                    if sender.send((index, work(item))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(sender);
-        let mut results: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
-        for (index, result) in receiver {
-            results[index] = Some(result);
-        }
-        results
-            .into_iter()
-            .map(|result| result.expect("parallel worker missing result"))
-            .collect()
-    })
 }
 
 fn plan_token(

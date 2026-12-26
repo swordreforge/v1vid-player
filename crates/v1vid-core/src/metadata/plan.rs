@@ -20,6 +20,10 @@ use crate::metadata::probe::{ProbedFile, probe_file};
 use crate::metadata::providers::{AlbumCandidate, CandidateTrack, OnlineClient, acoustid_lookup};
 use crate::metadata::util::{hash_bytes, hash_file, hash_str};
 use crate::model::Track;
+use crate::parallel::parallel_map_progress;
+
+const METADATA_PROBE_WORKERS: usize = 8;
+const METADATA_HASH_WORKERS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PlannedCover {
@@ -143,30 +147,67 @@ impl ProgressUpdate {
     }
 }
 
-fn probe_group(
-    group: &Group,
-    roots: &[PathBuf],
-    progress: &mut dyn FnMut(usize, usize),
-) -> (Vec<ProbedFile>, Vec<String>) {
-    let mut probed = Vec::new();
-    let mut skipped = Vec::new();
-    let total = group.media.len().max(1);
-    progress(0, total);
-    for (index, media) in group.media.iter().enumerate() {
-        match probe_file(Path::new(media)) {
-            Ok(file) => {
-                if !file.readable {
-                    skipped.push(format!("{media}: unreadable"));
-                } else {
-                    probed.push(file);
-                }
-            }
-            Err(error) => skipped.push(format!("{media}: {error}")),
+#[derive(Default)]
+struct GroupProbe {
+    probed: Vec<ProbedFile>,
+    skipped: Vec<String>,
+}
+
+enum ProbeOutcome {
+    Probed(Box<ProbedFile>),
+    Skipped(String),
+}
+
+/// Probes every group's media in parallel, then redistributes results in group
+/// and media order so callers keep deterministic planning. The callback runs
+/// on the coordinator thread as `(done_groups, total_groups, done_files,
+/// total_files)`.
+fn probe_all_groups(
+    groups: &[Group],
+    progress: &mut dyn FnMut(usize, usize, usize, usize),
+) -> Vec<GroupProbe> {
+    let mut results: Vec<GroupProbe> = groups.iter().map(|_| GroupProbe::default()).collect();
+    let mut tasks: Vec<(usize, String)> = Vec::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        for media in &group.media {
+            tasks.push((group_index, media.clone()));
         }
-        progress(index + 1, total);
     }
-    let _ = roots;
-    (probed, skipped)
+    let total_files = tasks.len();
+    if total_files == 0 {
+        progress(0, groups.len(), 0, 0);
+        return results;
+    }
+    let mut remaining: Vec<usize> = groups.iter().map(|group| group.media.len()).collect();
+    let mut done_groups = 0usize;
+    let mut done_files = 0usize;
+    progress(0, groups.len(), 0, total_files);
+    let outcomes = parallel_map_progress(
+        &tasks,
+        METADATA_PROBE_WORKERS,
+        |(_, media)| match probe_file(Path::new(media)) {
+            Ok(file) => ProbeOutcome::Probed(Box::new(file)),
+            Err(error) => ProbeOutcome::Skipped(format!("{media}: {error}")),
+        },
+        |index| {
+            done_files += 1;
+            let group_index = tasks[index].0;
+            remaining[group_index] = remaining[group_index].saturating_sub(1);
+            if remaining[group_index] == 0 {
+                done_groups += 1;
+            }
+            progress(done_groups, groups.len(), done_files, total_files);
+        },
+    );
+    for ((group_index, media), outcome) in tasks.into_iter().zip(outcomes) {
+        let group_result = &mut results[group_index];
+        match outcome {
+            ProbeOutcome::Probed(file) if file.readable => group_result.probed.push(*file),
+            ProbeOutcome::Probed(_) => group_result.skipped.push(format!("{media}: unreadable")),
+            ProbeOutcome::Skipped(message) => group_result.skipped.push(message),
+        }
+    }
+    results
 }
 
 /// Read-only local audit of tag/cover gaps.
@@ -184,6 +225,7 @@ pub(crate) fn inventory_with_progress(
     let groups = collect_groups(db, only)?;
     let mut result = MetadataInventory::default();
     let mut skipped = Vec::new();
+    let _ = roots;
     let total = groups.len();
     progress(ProgressUpdate::new(
         0,
@@ -192,6 +234,20 @@ pub(crate) fn inventory_with_progress(
         1,
         format!("准备盘点 {total} 个目录"),
     ));
+    let probe_results = probe_all_groups(
+        &groups,
+        &mut |done_groups, total_groups, done_files, total_files| {
+            progress(ProgressUpdate::new(
+                0,
+                total_groups,
+                done_files,
+                total_files.max(1),
+                format!(
+                    "并行盘点标签与封面 {done_files}/{total_files}（{done_groups}/{total_groups} 个目录）"
+                ),
+            ));
+        },
+    );
     for (index, group) in groups.iter().enumerate() {
         let folder_name = group_label(group);
         progress(ProgressUpdate::new(
@@ -199,21 +255,14 @@ pub(crate) fn inventory_with_progress(
             total,
             0,
             1,
-            format!("盘点 {}/{}：{folder_name}", index + 1, total),
+            format!("统计盘点 {}/{}：{folder_name}", index + 1, total),
         ));
         if group.cue {
             skipped.push(format!("{}: cue_span_unsupported", group.key));
         }
-        let (probed, group_skipped) = probe_group(group, roots, &mut |done, files| {
-            progress(ProgressUpdate::new(
-                index,
-                total,
-                done,
-                files,
-                format!("盘点标签与封面 {}/{}：{folder_name}", index + 1, total),
-            ));
-        });
-        skipped.extend(group_skipped);
+        let probe = &probe_results[index];
+        skipped.extend(probe.skipped.iter().cloned());
+        let probed = &probe.probed;
         if probed.is_empty() {
             if !skipped
                 .iter()
@@ -225,7 +274,7 @@ pub(crate) fn inventory_with_progress(
         }
         let mut missing = MetadataInventoryFieldCounts::default();
         let mut writable = false;
-        for file in &probed {
+        for file in probed {
             writable |= file.writable && !group.cue;
             if file.missing(MetadataField::Title) {
                 missing.title += 1;
@@ -756,7 +805,7 @@ fn propose_online_changes(
 #[allow(clippy::too_many_arguments)]
 fn finalize_entry(
     folder: &Group,
-    probed: Vec<ProbedFile>,
+    probed: &[ProbedFile],
     options: &MetadataPlanOptions,
     roots: &[PathBuf],
     client: Option<&OnlineClient>,
@@ -766,7 +815,7 @@ fn finalize_entry(
 ) -> Result<(MetadataPlanEntry, Option<PlannedFolder>)> {
     let mut warnings = Vec::new();
     progress(ProgressUpdate::new(0, 0, 0, 1, "推断本地上下文".into()));
-    let (context_artist, context_album) = local_context(&probed, roots);
+    let (context_artist, context_album) = local_context(probed, roots);
     let compilation = is_compilation_dir(
         folder
             .dir
@@ -1178,11 +1227,7 @@ fn finalize_entry(
         if writable && !changes.is_empty() {
             file_changes += changes.len();
         }
-        let before_hash = if has_work {
-            hash_file(Path::new(&file.path)).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let before_hash = String::new();
         let public_cover = if let Some(cover) = file_cover.as_ref() {
             Some(MetadataCoverPlan {
                 action: "embed".into(),
@@ -1399,6 +1444,20 @@ pub(crate) fn build_plan_with_progress(
         .collect();
     let mut entries = Vec::new();
     let mut folders = Vec::new();
+    let probe_results = probe_all_groups(
+        &groups,
+        &mut |done_groups, total_groups, done_files, total_files| {
+            progress(ProgressUpdate::new(
+                0,
+                total_groups,
+                done_files,
+                total_files.max(1),
+                format!(
+                    "并行读取标签 {done_files}/{total_files}（{done_groups}/{total_groups} 个目录）"
+                ),
+            ));
+        },
+    );
     for (index, group) in groups.iter().enumerate() {
         let folder_name = group_label(group);
         progress(ProgressUpdate::new(
@@ -1406,18 +1465,10 @@ pub(crate) fn build_plan_with_progress(
             total,
             0,
             1,
-            format!("读取标签 {}/{}：{}", index + 1, total, folder_name),
+            format!("处理目录 {}/{}：{}", index + 1, total, folder_name),
         ));
-        let (probed, skipped) = probe_group(group, roots, &mut |done, files| {
-            progress(ProgressUpdate::new(
-                index,
-                total,
-                done,
-                files,
-                format!("读取标签 {}/{}：{folder_name}", index + 1, total),
-            ));
-        });
-        if probed.is_empty() {
+        let probe = &probe_results[index];
+        if probe.probed.is_empty() {
             entries.push(MetadataPlanEntry {
                 folder: group.key.clone(),
                 action: MetadataAction::Skip,
@@ -1425,10 +1476,10 @@ pub(crate) fn build_plan_with_progress(
                 score: None,
                 candidate: None,
                 files: Vec::new(),
-                reason: Some(if skipped.is_empty() {
+                reason: Some(if probe.skipped.is_empty() {
                     "没有可读取的音频文件".into()
                 } else {
-                    skipped.join("; ")
+                    probe.skipped.join("; ")
                 }),
                 reason_code: Some("no_readable_audio".into()),
                 warnings: Vec::new(),
@@ -1454,7 +1505,7 @@ pub(crate) fn build_plan_with_progress(
             };
             finalize_entry(
                 group,
-                probed,
+                &probe.probed,
                 options,
                 roots,
                 client,
@@ -1463,8 +1514,8 @@ pub(crate) fn build_plan_with_progress(
                 &mut sub,
             )?
         };
-        if !skipped.is_empty() {
-            entry.warnings.extend(skipped);
+        if !probe.skipped.is_empty() {
+            entry.warnings.extend(probe.skipped.iter().cloned());
         }
         entries.push(entry);
         if let Some(folder) = planned {
@@ -1477,6 +1528,50 @@ pub(crate) fn build_plan_with_progress(
             total.max(1),
             format!("完成 {}/{}：{}", index + 1, total, folder_name),
         ));
+    }
+    let hash_targets: Vec<(usize, usize, String)> = folders
+        .iter()
+        .enumerate()
+        .flat_map(|(folder_index, folder)| {
+            folder
+                .files
+                .iter()
+                .enumerate()
+                .map(move |(file_index, file)| (folder_index, file_index, file.path.clone()))
+        })
+        .collect();
+    if !hash_targets.is_empty() {
+        let hash_total = hash_targets.len();
+        let overall_done = total;
+        progress(ProgressUpdate::new(
+            overall_done,
+            total.max(1),
+            0,
+            hash_total,
+            format!("并行计算写入前哈希 0/{hash_total}"),
+        ));
+        let mut completed_hashes = 0usize;
+        let hashes = parallel_map_progress(
+            &hash_targets,
+            METADATA_HASH_WORKERS,
+            |(_, _, path)| hash_file(Path::new(path)).unwrap_or_default(),
+            |index| {
+                completed_hashes += 1;
+                progress(ProgressUpdate::new(
+                    overall_done,
+                    total.max(1),
+                    completed_hashes,
+                    hash_total,
+                    format!(
+                        "并行计算写入前哈希 {completed_hashes}/{hash_total}：{}",
+                        hash_targets[index].2
+                    ),
+                ));
+            },
+        );
+        for (target, hash) in hash_targets.into_iter().zip(hashes) {
+            folders[target.0].files[target.1].before_hash = hash;
+        }
     }
     progress(ProgressUpdate::new(
         total,
@@ -1777,6 +1872,37 @@ mod tests {
         )
         .unwrap();
         assert_ne!(first.public.token, second.public.token);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parallel_plan_prerequisites_hash_all_planned_files_deterministically() {
+        let base = temp_base("parallel-hash");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let first = album.join("01 - First.wav");
+        let second = album.join("02 - Second.wav");
+        write_wav(&first);
+        write_wav(&second);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        for song in [&first, &second] {
+            let track = crate::scan::read_track(song, Default::default()).unwrap();
+            db.upsert_track(&track).unwrap();
+        }
+        let options = MetadataPlanOptions::default();
+        let first_plan = build_plan(&db, std::slice::from_ref(&root), &options, None).unwrap();
+        let planned: Vec<_> = first_plan
+            .folders
+            .iter()
+            .flat_map(|folder| folder.files.iter())
+            .collect();
+        assert_eq!(planned.len(), 2);
+        for file in &planned {
+            assert_eq!(file.before_hash, hash_file(Path::new(&file.path)).unwrap());
+            assert!(!file.before_hash.is_empty());
+        }
+        let second_plan = build_plan(&db, std::slice::from_ref(&root), &options, None).unwrap();
+        assert_eq!(first_plan.public.token, second_plan.public.token);
         let _ = fs::remove_dir_all(&base);
     }
 
