@@ -163,6 +163,8 @@ Key data paths (Windows uses `%APPDATA%\v1vid\` and `%LOCALAPPDATA%\v1vid\`):
   `docs/windows-tray.md` — platform references
 - `docs/testing.md`, `docs/headless-capture.md`, `docs/refactor-plan.md`,
   `docs/packaging.md`, `docs/cli.md` — workflows and tooling
+- `docs/code-quality-audit-2026-12-26.md` — overall code quality and large-file
+  module split audit
 
 ## License
 
