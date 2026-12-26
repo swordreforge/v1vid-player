@@ -39,12 +39,22 @@ fn request_timeout() -> Duration {
 const METADATA_INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_PLAN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Organizer planning probes audio tags and hashes files that need an
+/// `(Instrumental)` tag rewrite; on a large library that can exceed the
+/// ordinary request timeout, and apply rebuilds the same plan to verify its
+/// token before starting the background move job.
+const ORGANIZE_PLAN_TIMEOUT: Duration = Duration::from_secs(180);
+
 fn metadata_inventory_timeout() -> Duration {
     request_timeout().max(METADATA_INVENTORY_TIMEOUT)
 }
 
 fn metadata_plan_timeout() -> Duration {
     request_timeout().max(METADATA_PLAN_TIMEOUT)
+}
+
+fn organize_plan_timeout() -> Duration {
+    request_timeout().max(ORGANIZE_PLAN_TIMEOUT)
 }
 
 /// Map transport errors once so every request path reports a timeout or an
@@ -688,16 +698,21 @@ pub fn library_organize_plan() -> Result<OrganizePlan> {
 /// Explicit plan mode: `album` moves whole album directories; `file` is the
 /// legacy per-media plan.
 pub fn library_organize_plan_mode(mode: &str) -> Result<OrganizePlan> {
-    get("library.organize.plan", json!({ "mode": mode }))
+    request_with_timeout(
+        "library.organize.plan",
+        json!({ "mode": mode }),
+        organize_plan_timeout(),
+    )
 }
 
 /// Starts moving files from a previously previewed plan token. Requires
 /// `confirm = true`; stale tokens and active playback are rejected by the
 /// daemon. Follow progress with [`library_organize_status`].
 pub fn library_organize_apply(token: &str, confirm: bool) -> Result<OrganizeStatus> {
-    let value = call(
+    let value = request_with_timeout(
         "library.organize.apply",
         json!({ "token": token, "confirm": confirm }),
+        organize_plan_timeout(),
     )?;
     organize_status_from(value)
 }
@@ -705,7 +720,11 @@ pub fn library_organize_apply(token: &str, confirm: bool) -> Result<OrganizeStat
 /// Immediately moves the album side of one manually classified track into the
 /// category directory, merging into an existing target album folder.
 pub fn library_organize_move_path(path: &str) -> Result<OrganizeStatus> {
-    let value = call("library.organize.move", json!({ "path": path }))?;
+    let value = request_with_timeout(
+        "library.organize.move",
+        json!({ "path": path }),
+        organize_plan_timeout(),
+    )?;
     organize_status_from(value)
 }
 
@@ -1075,6 +1094,11 @@ mod tests {
         })
         .unwrap_err();
         assert!(mismatch.to_string().contains("不支持的歌单快照格式"));
+    }
+
+    #[test]
+    fn organize_plan_timeout_exceeds_the_normal_request_timeout() {
+        assert!(organize_plan_timeout() >= Duration::from_secs(180));
     }
 
     #[test]

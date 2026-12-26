@@ -193,6 +193,10 @@ must-follow rules and pointers.
 
 ## Common Workflows
 
+Never run `cargo build --release`, release-target builds or release benchmarks unless the user
+explicitly asks for a release build: leave release builds to the user and use debug/test commands
+only.
+
 ```bash
 cargo build                      # debug
 cargo build --release            # nightly: profile.release uses panic-immediate-abort
