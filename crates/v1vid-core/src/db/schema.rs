@@ -125,6 +125,15 @@ CREATE TABLE IF NOT EXISTS album_vocal_state (
     revision INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO album_vocal_state (id, revision) VALUES (1, 1);
+
+CREATE TABLE IF NOT EXISTS organize_probe_cache (
+    path     TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL,
+    mtime    INTEGER NOT NULL,
+    format   TEXT NOT NULL,
+    readable INTEGER NOT NULL,
+    album    TEXT
+);
 "#;
 
 impl Db {

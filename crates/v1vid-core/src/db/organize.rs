@@ -1,5 +1,6 @@
 //! Atomic path relocation across every table keyed by track or media path.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -10,6 +11,17 @@ use crate::db::vocal::{
     StoredAlbumVocal, allocate_album_revision, delete_album_row, read_album_row, write_album_row,
 };
 use crate::error::{Error, Result};
+
+/// Cached header-only audio tag probe used by organizer planning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrganizeProbeRow {
+    pub path: String,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub format: String,
+    pub readable: bool,
+    pub album: Option<String>,
+}
 
 /// One indexed track row whose identity path (and optional CUE media path)
 /// changes when its media file moves.
@@ -219,6 +231,10 @@ fn relocate_track_rows(
                 [path_move.new_path.as_str()],
             )?;
         }
+        tx.execute(
+            "DELETE FROM organize_probe_cache WHERE path IN (?1, ?2)",
+            params![path_move.old_path, path_move.new_path],
+        )?;
         vocal_changed += tx.execute(
             "UPDATE track_vocal SET path = ?1 WHERE path = ?2",
             params![path_move.new_path, path_move.old_path],
@@ -269,6 +285,82 @@ fn apply_album_deletes(
 }
 
 impl Db {
+    /// Loads the persistent organizer tag-probe cache. This is only a
+    /// performance cache keyed by path + size + nanosecond mtime; callers
+    /// still verify tag values before writing.
+    pub(crate) fn organize_probe_cache(&self) -> Result<HashMap<String, OrganizeProbeRow>> {
+        let conn = self.lock()?;
+        let mut statement = conn.prepare(
+            "SELECT path, size, mtime, format, readable, album FROM organize_probe_cache",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(OrganizeProbeRow {
+                path: row.get(0)?,
+                size: row.get::<_, i64>(1)?.max(0) as u64,
+                mtime_ns: row.get(2)?,
+                format: row.get(3)?,
+                readable: row.get::<_, i64>(4)? != 0,
+                album: row.get(5)?,
+            })
+        })?;
+        let mut cache = HashMap::new();
+        for row in rows {
+            let row = row?;
+            cache.insert(row.path.clone(), row);
+        }
+        Ok(cache)
+    }
+
+    /// Upserts fresh header-probe rows after planning. Failures here must not
+    /// fail the plan because this cache is an optimization only.
+    pub(crate) fn store_organize_probe_cache(&self, rows: &[OrganizeProbeRow]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        {
+            let mut statement = tx.prepare(
+                "INSERT INTO organize_probe_cache (path, size, mtime, format, readable, album)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(path) DO UPDATE SET
+                     size = excluded.size,
+                     mtime = excluded.mtime,
+                     format = excluded.format,
+                     readable = excluded.readable,
+                     album = excluded.album",
+            )?;
+            for row in rows {
+                statement.execute(params![
+                    row.path,
+                    row.size as i64,
+                    row.mtime_ns,
+                    row.format,
+                    i64::from(row.readable),
+                    row.album,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_organize_probe_cache_paths(&self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        {
+            let mut statement = tx.prepare("DELETE FROM organize_probe_cache WHERE path = ?1")?;
+            for path in paths {
+                statement.execute([path])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Moves every path reference in one transaction: tracks, track_vocal,
     /// playlist items, library tombstones and revisions. On any failure the
     /// transaction rolls back and leaves the old paths untouched.

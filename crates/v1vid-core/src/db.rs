@@ -13,7 +13,7 @@ mod settings;
 mod tracks;
 mod vocal;
 
-pub(crate) use organize::{AlbumKeyDelete, AlbumKeyMove, TrackPathMove};
+pub(crate) use organize::{AlbumKeyDelete, AlbumKeyMove, OrganizeProbeRow, TrackPathMove};
 pub(crate) use tracks::LibrarySyncData;
 pub(crate) use vocal::StoredAlbumVocal;
 
@@ -235,6 +235,29 @@ mod tests {
             assert_eq!(paths, expected);
         }
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn organize_probe_cache_round_trips_without_changing_library_revision() {
+        let (db, path) = open_temp("organize-probe-cache");
+        let before = db.library_revision();
+        let row = OrganizeProbeRow {
+            path: "/music/a.flac".into(),
+            size: 123,
+            mtime_ns: 456,
+            format: "flac".into(),
+            readable: true,
+            album: Some("Album".into()),
+        };
+        db.store_organize_probe_cache(std::slice::from_ref(&row))
+            .unwrap();
+        let loaded = db.organize_probe_cache().unwrap();
+        assert_eq!(loaded.get("/music/a.flac"), Some(&row));
+        assert_eq!(db.library_revision(), before);
+        db.delete_organize_probe_cache_paths(&["/music/a.flac".into()])
+            .unwrap();
+        assert!(db.organize_probe_cache().unwrap().is_empty());
         let _ = std::fs::remove_file(&path);
     }
 

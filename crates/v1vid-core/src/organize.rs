@@ -22,7 +22,9 @@ use crate::api::dto::{
     OrganizePlanFile, OrganizeStatus, OrganizeSummary, VocalClass, VocalEntry, VocalSource,
 };
 use crate::cue;
-use crate::db::{AlbumKeyDelete, AlbumKeyMove, Db, StoredAlbumVocal, TrackPathMove};
+use crate::db::{
+    AlbumKeyDelete, AlbumKeyMove, Db, OrganizeProbeRow, StoredAlbumVocal, TrackPathMove,
+};
 use crate::error::{Error, Result};
 use crate::model::{PlaybackStatus, Track};
 use crate::paths;
@@ -322,6 +324,145 @@ fn directory_stats(directory: &Path) -> (u64, usize) {
     (bytes, files)
 }
 
+/// One metadata pass per music root, like a parallel-capable walker: directory
+/// subtree stats and image candidates are collected together so planning
+/// never rescans the same deep tree once per album.
+struct DirectoryIndex {
+    stats: HashMap<PathBuf, (u64, usize)>,
+    children: HashMap<PathBuf, Vec<PathBuf>>,
+    images: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
+}
+
+impl DirectoryIndex {
+    fn build(roots: &[PathBuf]) -> Self {
+        let mut index = Self {
+            stats: HashMap::new(),
+            children: HashMap::new(),
+            images: HashMap::new(),
+        };
+        let mut ordered: Vec<&PathBuf> = roots.iter().collect();
+        ordered.sort_by_key(|root| root.components().count());
+        let mut top_roots: Vec<&PathBuf> = Vec::new();
+        for root in ordered {
+            if top_roots.iter().any(|kept| root.starts_with(kept)) {
+                continue;
+            }
+            top_roots.push(root);
+        }
+        for root in top_roots {
+            let mut stack = vec![root.clone()];
+            let mut visited: Vec<PathBuf> = Vec::new();
+            while let Some(directory) = stack.pop() {
+                if index.stats.contains_key(&directory) {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&directory) else {
+                    continue;
+                };
+                let mut bytes = 0u64;
+                let mut files = 0usize;
+                let mut child_dirs: Vec<PathBuf> = Vec::new();
+                let mut dir_images: Vec<(PathBuf, bool)> = Vec::new();
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if meta.is_dir() {
+                        child_dirs.push(path.clone());
+                        stack.push(path);
+                    } else if meta.is_file() {
+                        bytes = bytes.saturating_add(meta.len());
+                        files += 1;
+                        if is_image_file(&path) {
+                            let named_cover = is_cover_image_name(&path);
+                            dir_images.push((path, named_cover));
+                        }
+                    }
+                }
+                if !dir_images.is_empty() {
+                    index.images.insert(directory.clone(), dir_images);
+                }
+                if !child_dirs.is_empty() {
+                    index.children.insert(directory.clone(), child_dirs);
+                }
+                index.stats.insert(directory.clone(), (bytes, files));
+                visited.push(directory);
+            }
+            visited.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+            for directory in visited {
+                let (bytes, files) = *index.stats.get(&directory).unwrap_or(&(0, 0));
+                if let Some(parent) = directory.parent()
+                    && let Some(entry) = index.stats.get_mut(parent)
+                {
+                    entry.0 = entry.0.saturating_add(bytes);
+                    entry.1 += files;
+                }
+            }
+        }
+        index
+    }
+
+    fn stats(&self, directory: &Path) -> Option<(u64, usize)> {
+        self.stats.get(directory).copied()
+    }
+
+    fn cover_files(
+        &self,
+        tracks: &[&Track],
+        source_dir: &Path,
+        album_dirs: &HashSet<PathBuf>,
+    ) -> Option<Vec<PathBuf>> {
+        if !self.stats.contains_key(source_dir) {
+            return None;
+        }
+        let mut named: HashSet<PathBuf> = HashSet::new();
+        let mut root_generic: Vec<PathBuf> = Vec::new();
+        let mut stack = vec![source_dir.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            if let Some(images) = self.images.get(&directory) {
+                for (path, is_named_cover) in images {
+                    if *is_named_cover {
+                        named.insert(path.clone());
+                    } else if directory == source_dir {
+                        root_generic.push(path.clone());
+                    }
+                }
+            }
+            if let Some(children) = self.children.get(&directory) {
+                for child in children {
+                    if child != source_dir && album_dirs.contains(child) {
+                        continue;
+                    }
+                    stack.push(child.clone());
+                }
+            }
+        }
+        for track in tracks {
+            if let Some(cover) = &track.cover_path {
+                let cover_path = Path::new(cover);
+                if cover_path.starts_with(source_dir) && cover_path.is_file() {
+                    named.insert(cover_path.to_path_buf());
+                }
+            }
+        }
+        if named.is_empty() {
+            named.extend(root_generic);
+        }
+        let mut covers: Vec<PathBuf> = named.into_iter().collect();
+        covers.sort();
+        Some(covers)
+    }
+}
+
+fn file_mtime_ns(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
 fn extension_is(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
@@ -434,51 +575,52 @@ fn file_content_hash(path: &Path) -> Result<String> {
     Ok(format!("{hash:016x}"))
 }
 
-fn plan_album_tag_write(
+#[derive(Clone)]
+struct TagProbeInfo {
+    format: String,
+    readable: bool,
+    album: Option<String>,
+    error: Option<String>,
+}
+
+fn plan_album_tag_write_from_probe(
     source: &Path,
     final_path: &Path,
     desired_album: &str,
+    probe: &TagProbeInfo,
 ) -> std::result::Result<Option<PlannedTagWrite>, String> {
     let desired = desired_album.trim();
     if desired.is_empty() {
         return Ok(None);
     }
-    let proof = crate::metadata::probe::probe_file(source).map_err(|error| {
-        format!(
-            "读取音频标签失败，无法写入专辑标签（{}）：{error}",
-            source.display()
-        )
-    })?;
-    if !proof.readable {
+    if let Some(error) = probe.error.as_deref() {
+        return Err(error.to_string());
+    }
+    if !probe.readable {
         return Err(format!(
             "无法读取音频标签，不能写入专辑标签“{desired}”（{}）",
             source.display()
         ));
     }
-    let old_album = proof.tags.album.clone();
+    let old_album = probe.album.clone();
     if old_album.as_deref() == Some(desired) {
         return Ok(None);
     }
-    if !crate::metadata::probe::is_writable_format(&proof.format) {
-        let format = if proof.format.is_empty() {
+    if !crate::metadata::probe::is_writable_format(&probe.format) {
+        let format = if probe.format.is_empty() {
             "未知"
         } else {
-            proof.format.as_str()
+            probe.format.as_str()
         };
         return Err(format!(
             "需要写入专辑标签“{desired}”，但格式 {format} 不支持写入：{}",
             source.display()
         ));
     }
-    // The full-content CAS hash is deliberately deferred to the background
-    // apply job: dry-run planning must stay header-only instead of reading
-    // every audio file end to end. The config in `token_mix_tag_write` still
-    // includes the source file stamp so edits between preview and apply change
-    // the plan token.
     Ok(Some(PlannedTagWrite {
         path: final_path.to_string_lossy().into_owned(),
         source_path: source.to_string_lossy().into_owned(),
-        format: proof.format,
+        format: probe.format.clone(),
         old_album,
         new_album: desired.to_string(),
         before_hash: String::new(),
@@ -486,6 +628,30 @@ fn plan_album_tag_write(
         state: "planned".into(),
         error: None,
     }))
+}
+
+fn plan_album_tag_write(
+    source: &Path,
+    final_path: &Path,
+    desired_album: &str,
+) -> std::result::Result<Option<PlannedTagWrite>, String> {
+    let probe = crate::metadata::probe::probe_file(source)
+        .map(|proof| TagProbeInfo {
+            format: proof.format,
+            readable: proof.readable,
+            album: proof.tags.album,
+            error: None,
+        })
+        .unwrap_or_else(|error| TagProbeInfo {
+            format: String::new(),
+            readable: false,
+            album: None,
+            error: Some(format!(
+                "读取音频标签失败，无法写入专辑标签（{}）：{error}",
+                source.display()
+            )),
+        });
+    plan_album_tag_write_from_probe(source, final_path, desired_album, &probe)
 }
 
 fn tag_temp_path(path: &Path, journal_id: &str, index: usize) -> PathBuf {
@@ -1342,6 +1508,7 @@ fn build_album_plan_filtered(
         .collect();
     let existing_paths: HashSet<String> = tracks.iter().map(|track| track.path.clone()).collect();
     let groups = album::album_groups(&tracks);
+    let directory_index = (scope_path.is_none()).then(|| DirectoryIndex::build(roots));
 
     let active = playback_status != PlaybackStatus::Stopped;
     let latest_tracks: HashMap<&str, &Track> = tracks
@@ -1423,19 +1590,90 @@ fn build_album_plan_filtered(
             tag_tasks.push((key, media_old_path, new_media_path, desired));
         }
     }
-    let tag_results = parallel_map(&tag_tasks, |(_, source, target, desired)| {
-        plan_album_tag_write(source, target, desired)
-    });
-    let mut precomputed_tags: HashMap<
-        (PathBuf, String),
-        std::result::Result<Option<PlannedTagWrite>, String>,
-    > = HashMap::with_capacity(tag_tasks.len());
-    for ((key, _, _, _), result) in tag_tasks.iter().zip(tag_results) {
-        precomputed_tags.insert(key.clone(), result);
+    let cached_probes = if tag_tasks.is_empty() {
+        HashMap::new()
+    } else {
+        db.organize_probe_cache().unwrap_or_default()
+    };
+    let mut probe_map: HashMap<PathBuf, TagProbeInfo> = HashMap::new();
+    let mut probe_misses: Vec<PathBuf> = Vec::new();
+    let mut seen_probe_paths: HashSet<PathBuf> = HashSet::new();
+    for (_, source, _, _) in &tag_tasks {
+        if !seen_probe_paths.insert(source.clone()) {
+            continue;
+        }
+        let stat = fs::metadata(source)
+            .ok()
+            .map(|meta| (meta.len(), file_mtime_ns(&meta)));
+        let cache_hit = stat.and_then(|(size, mtime_ns)| {
+            cached_probes
+                .get(source.to_string_lossy().as_ref())
+                .filter(|row| row.size == size && row.mtime_ns == mtime_ns)
+                .map(|row| TagProbeInfo {
+                    format: row.format.clone(),
+                    readable: row.readable,
+                    album: row.album.clone(),
+                    error: None,
+                })
+        });
+        if let Some(info) = cache_hit {
+            probe_map.insert(source.clone(), info);
+        } else {
+            probe_misses.push(source.clone());
+        }
+    }
+    let fresh_probes: Vec<(PathBuf, TagProbeInfo, Option<OrganizeProbeRow>)> = parallel_map(
+        &probe_misses,
+        |path| match crate::metadata::probe::probe_file(path) {
+            Ok(proof) => {
+                let (size, mtime_ns) = fs::metadata(path)
+                    .ok()
+                    .map(|meta| (meta.len(), file_mtime_ns(&meta)))
+                    .unwrap_or((proof.size, 0));
+                let info = TagProbeInfo {
+                    format: proof.format.clone(),
+                    readable: proof.readable,
+                    album: proof.tags.album.clone(),
+                    error: None,
+                };
+                let row = OrganizeProbeRow {
+                    path: path.to_string_lossy().into_owned(),
+                    size,
+                    mtime_ns,
+                    format: proof.format,
+                    readable: proof.readable,
+                    album: info.album.clone(),
+                };
+                (path.clone(), info, Some(row))
+            }
+            Err(error) => (
+                path.clone(),
+                TagProbeInfo {
+                    format: String::new(),
+                    readable: false,
+                    album: None,
+                    error: Some(format!(
+                        "读取音频标签失败，无法写入专辑标签（{}）：{error}",
+                        path.display()
+                    )),
+                },
+                None,
+            ),
+        },
+    );
+    let mut cache_rows: Vec<OrganizeProbeRow> = Vec::with_capacity(fresh_probes.len());
+    for (path, info, row) in fresh_probes {
+        if let Some(row) = row {
+            cache_rows.push(row);
+        }
+        probe_map.insert(path, info);
+    }
+    if !cache_rows.is_empty() {
+        let _ = db.store_organize_probe_cache(&cache_rows);
     }
     let tag_plan = |source: &Path, target: &Path, desired: &str| {
-        if let Some(cached) = precomputed_tags.get(&(source.to_path_buf(), desired.to_string())) {
-            cached.clone()
+        if let Some(probe) = probe_map.get(source) {
+            plan_album_tag_write_from_probe(source, target, desired, probe)
         } else {
             plan_album_tag_write(source, target, desired)
         }
@@ -1464,11 +1702,16 @@ fn build_album_plan_filtered(
         let album_class = aggregate.class;
         let source_dir = group.dir.clone();
         let source_text = group.key.clone();
-        let (bytes, file_count) = if source_dir.is_dir() {
-            directory_stats(&source_dir)
-        } else {
-            (0, 0)
-        };
+        let (bytes, file_count) = directory_index
+            .as_ref()
+            .and_then(|index| index.stats(&source_dir))
+            .unwrap_or_else(|| {
+                if source_dir.is_dir() {
+                    directory_stats(&source_dir)
+                } else {
+                    (0, 0)
+                }
+            });
 
         let mut vocal_tracks: Vec<&Track> = Vec::new();
         let mut instrumental_tracks: Vec<&Track> = Vec::new();
@@ -2068,7 +2311,10 @@ fn build_album_plan_filtered(
 
         let source_stays =
             !unknown_tracks.is_empty() || sides.iter().any(|side| side.target_dir == source_dir);
-        let cover_files = collect_album_cover_files(&group.tracks, &source_dir, &album_dirs);
+        let cover_files = directory_index
+            .as_ref()
+            .and_then(|index| index.cover_files(&group.tracks, &source_dir, &album_dirs))
+            .unwrap_or_else(|| collect_album_cover_files(&group.tracks, &source_dir, &album_dirs));
         let merging_cover_targets = merge_existing
             && sides
                 .iter()
@@ -4221,6 +4467,8 @@ fn run_apply(
             ))),
         };
     }
+    let tag_paths: Vec<String> = saved.tags.iter().map(|tag| tag.path.clone()).collect();
+    let _ = db.delete_organize_probe_cache_paths(&tag_paths);
     saved.phase = Some("tags_written".into());
     saved.updated_at = now_secs();
     if let Err(error) = write_journal(journal_dir, &saved) {
@@ -4343,6 +4591,8 @@ fn run_rollback(
         // target paths, move files back, then revert DB references and the
         // stopped queue. Every step is idempotent for interrupted rollbacks.
         let (_, mut warnings) = restore_tags(&mut saved, job)?;
+        let tag_paths: Vec<String> = saved.tags.iter().map(|tag| tag.path.clone()).collect();
+        let _ = db.delete_organize_probe_cache_paths(&tag_paths);
         let (_, file_warnings) = restore_files(&saved, job)?;
         warnings.extend(file_warnings);
         warnings.extend(db_restore_journal(db, &saved)?);
@@ -4891,6 +5141,99 @@ mod tests {
             OrganizeMode::Album,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn directory_index_matches_recursive_stats_and_cover_collection() {
+        let base = temp_root("dir-index");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        let nested_album = album.join("Disc1");
+        let mut deep = album.join("assets");
+        for depth in 0..64 {
+            deep = deep.join(format!("d{depth}"));
+        }
+        fs::create_dir_all(&nested_album).unwrap();
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(album.join("01.flac"), b"a").unwrap();
+        fs::write(album.join("02.flac"), b"bb").unwrap();
+        fs::write(album.join("cover.jpg"), b"cover").unwrap();
+        fs::write(album.join("page-01.png"), b"generic-root").unwrap();
+        fs::write(deep.join("09.flac"), b"deep-audio").unwrap();
+        fs::write(deep.join("back.jpg"), b"deep-cover").unwrap();
+        fs::write(nested_album.join("nested-cover.jpg"), b"nested").unwrap();
+        let tracks = [
+            Track {
+                path: album.join("01.flac").to_string_lossy().into_owned(),
+                cover_path: Some(album.join("cover.jpg").to_string_lossy().into_owned()),
+                ..Track::default()
+            },
+            Track {
+                path: deep.join("09.flac").to_string_lossy().into_owned(),
+                ..Track::default()
+            },
+        ];
+        let track_refs: Vec<&Track> = tracks.iter().collect();
+        let album_dirs: HashSet<PathBuf> =
+            [album.clone(), nested_album.clone()].into_iter().collect();
+        let index = DirectoryIndex::build(std::slice::from_ref(&root));
+        assert_eq!(index.stats(&album), Some(directory_stats(&album)));
+        assert_eq!(
+            index.cover_files(&track_refs, &album, &album_dirs),
+            Some(collect_album_cover_files(&track_refs, &album, &album_dirs))
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn organize_probe_cache_validates_stamp_and_is_reused() {
+        let base = temp_root("probe-cache");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let song = album.join("01.flac");
+        write_test_flac(&song);
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Instrumental);
+        let meta = fs::metadata(&song).unwrap();
+        let size = meta.len();
+        let mtime_ns = file_mtime_ns(&meta);
+        let song_text = song.to_string_lossy().into_owned();
+
+        db.store_organize_probe_cache(&[OrganizeProbeRow {
+            path: song_text.clone(),
+            size,
+            mtime_ns,
+            format: "flac".into(),
+            readable: true,
+            album: Some("Cached Album".into()),
+        }])
+        .unwrap();
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.album_moves[0].tags[0].old_album.as_deref(),
+            Some("Cached Album")
+        );
+
+        // Stale stamp must miss the cache and probe the real file (no Album).
+        db.store_organize_probe_cache(&[OrganizeProbeRow {
+            path: song_text.clone(),
+            size,
+            mtime_ns: mtime_ns + 1,
+            format: "flac".into(),
+            readable: true,
+            album: Some("Stale Album".into()),
+        }])
+        .unwrap();
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(built.album_moves[0].tags[0].old_album, None);
+        let refreshed = db.organize_probe_cache().unwrap();
+        assert_eq!(
+            refreshed.get(&song_text).map(|row| row.album.as_deref()),
+            Some(None)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
