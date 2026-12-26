@@ -244,9 +244,9 @@ impl Engine {
             return Err(Error::Other("请先停止播放再回滚文件移动".into()));
         }
         let id = str_param(&params, "id").map(str::to_string);
-        let started = self
-            .organize
-            .start_rollback(self.db.clone(), self.player.clone(), id)?;
+        let started =
+            self.organize
+                .start_rollback(self.db.clone(), Some(self.player.clone()), id)?;
         Ok(Reply::from(json!({
             "started": started,
             "status": self.organize.status(),

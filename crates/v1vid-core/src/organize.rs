@@ -35,8 +35,9 @@ pub const CATEGORY_INSTRUMENTAL: &str = "纯音乐";
 pub const CATEGORY_UNKNOWN: &str = "未判定";
 
 const JOURNAL_KEEP: usize = 50;
+const APPLY_BATCH_MAX_UNITS: usize = 2048;
 const JOURNAL_FORMAT: &str = "v1vid-organize-journal";
-const JOURNAL_VERSION: u32 = 3;
+const JOURNAL_VERSION: u32 = 4;
 const LEGACY_INTEGRITY_JOURNAL_VERSION: u32 = 2;
 
 fn legacy_journal_version() -> u32 {
@@ -104,6 +105,13 @@ struct OrganizeJournal {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub checksum: String,
     pub id: String,
+    /// Shared by every batch of one multi-batch apply/rollback operation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_total: Option<usize>,
     pub created_at: u64,
     pub updated_at: u64,
     /// `applying`, `applied`, `rolling_back` or `rolled_back`.
@@ -192,6 +200,7 @@ pub(crate) struct PlannedAlbumMove {
 /// A plan plus the executable details hidden from the wire DTO.
 #[derive(Debug, Clone)]
 pub(crate) struct BuiltPlan {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub mode: OrganizeMode,
     pub public: OrganizePlan,
     pub moves: Vec<PlannedMove>,
@@ -498,6 +507,18 @@ fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+fn path_within_os_limit(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().count() < 259
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str().as_encoded_bytes().len() < 4096
+    }
+}
+
 fn find_cue_sheets(source: &Path) -> Vec<PathBuf> {
     let Some(parent) = source.parent() else {
         return Vec::new();
@@ -674,25 +695,37 @@ fn journal_file(source: &Path, target: &Path, kind: &str, copy: bool) -> Journal
 }
 
 fn remove_empty_dir_tree(directory: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return false;
-    };
-    let mut empty = true;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            empty = false;
+    let mut stack = vec![(directory.to_path_buf(), false)];
+    let mut root_removed = false;
+    while let Some((current, expanded)) = stack.pop() {
+        if expanded {
+            let removed = fs::remove_dir(&current).is_ok();
+            if current == directory {
+                root_removed = removed;
+            }
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&current) else {
+            if current == directory {
+                return false;
+            }
             continue;
         };
-        if meta.is_dir() {
-            if !remove_empty_dir_tree(&path) {
-                empty = false;
+        let mut children = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && meta.is_dir()
+            {
+                children.push(path);
             }
-        } else {
-            empty = false;
+        }
+        stack.push((current, true));
+        for child in children {
+            stack.push((child, false));
         }
     }
-    empty && fs::remove_dir(directory).is_ok()
+    root_removed
 }
 
 fn is_image_file(path: &Path) -> bool {
@@ -1260,7 +1293,9 @@ fn build_file_plan(
         }
 
         // Target conflicts and destination validity.
-        if path_exists(&target_path) {
+        if !path_within_os_limit(&target_path) {
+            conflict = Some(format!("目标路径超过系统长度上限：{target_text}"));
+        } else if path_exists(&target_path) {
             conflict = Some(format!("目标已存在：{target_text}"));
         } else if let Some(parent) = target_path.parent()
             && let Some(ancestor) = nearest_existing_ancestor(parent)
@@ -1272,7 +1307,13 @@ fn build_file_plan(
             if conflict.is_some() {
                 break;
             }
-            if path_exists(companion_target) {
+            if !path_within_os_limit(companion_target) {
+                conflict = Some(format!(
+                    "目标附属{}路径超过系统长度上限：{}",
+                    if kind == "cue" { "CUE " } else { "歌词" },
+                    companion_target.display()
+                ));
+            } else if path_exists(companion_target) {
                 conflict = Some(format!(
                     "目标附属{}已存在：{}",
                     if kind == "cue" { "CUE " } else { "歌词" },
@@ -1889,6 +1930,13 @@ fn build_album_plan_filtered(
                     };
                     target_dir.join(relative_media)
                 };
+                if !path_within_os_limit(&new_media_path) {
+                    track_error = Some(format!(
+                        "目标路径超过系统长度上限：{}",
+                        new_media_path.display()
+                    ));
+                    break;
+                }
                 let new_media = new_media_path.to_string_lossy().into_owned();
                 if uniform_instrumental {
                     let desired = instrumental_album_title(&track.album, &source_dir);
@@ -2026,7 +2074,9 @@ fn build_album_plan_filtered(
             }
 
             let mut conflict: Option<String> = None;
-            if path_exists(&target_dir) {
+            if !path_within_os_limit(&target_dir) {
+                conflict = Some(format!("目标路径超过系统长度上限：{target_text}"));
+            } else if path_exists(&target_dir) {
                 conflict = Some(format!("目标专辑目录已存在：{target_text}"));
             } else if let Some(parent) = target_dir.parent()
                 && let Some(ancestor) = nearest_existing_ancestor(parent)
@@ -2160,6 +2210,13 @@ fn build_album_plan_filtered(
                 } else {
                     media_old_path.to_path_buf()
                 };
+                if !path_within_os_limit(&new_media_path) {
+                    side_error = Some(format!(
+                        "目标路径超过系统长度上限：{}",
+                        new_media_path.display()
+                    ));
+                    break;
+                }
                 let new_media = new_media_path.to_string_lossy().into_owned();
                 if side.class == VocalClass::Instrumental {
                     let desired = instrumental_album_title(&track.album, &source_dir);
@@ -2425,6 +2482,11 @@ fn build_album_plan_filtered(
         let mut conflict_reason: Option<String> = None;
         for side in &sides {
             if side.target_dir != source_dir {
+                if !path_within_os_limit(&side.target_dir) {
+                    conflict_reason =
+                        Some(format!("目标路径超过系统长度上限：{}", side.target_text));
+                    break;
+                }
                 if path_exists(&side.target_dir) && !(merge_existing && side.target_dir.is_dir()) {
                     conflict_reason = Some(format!("目标专辑目录已存在：{}", side.target_text));
                     break;
@@ -2448,6 +2510,10 @@ fn build_album_plan_filtered(
             }
             for file in &side.files {
                 let target_text = file.target.to_string_lossy().into_owned();
+                if !path_within_os_limit(&file.target) {
+                    conflict_reason = Some(format!("目标路径超过系统长度上限：{target_text}"));
+                    break;
+                }
                 if path_exists(&file.target) {
                     conflict_reason = Some(format!("目标已存在：{target_text}"));
                     break;
@@ -2763,27 +2829,35 @@ fn copy_file(source: &Path, target: &Path) -> Result<()> {
 fn copy_dir_tree(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir_all(target)
         .map_err(|error| Error::Other(format!("创建目录失败 {}: {error}", target.display())))?;
-    let entries = fs::read_dir(source)
-        .map_err(|error| Error::Other(format!("读取目录失败 {}: {error}", source.display())))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            Error::Other(format!("读取目录项失败 {}: {error}", source.display()))
+    let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
+    while let Some((from_dir, to_dir)) = stack.pop() {
+        let entries = fs::read_dir(&from_dir).map_err(|error| {
+            Error::Other(format!("读取目录失败 {}: {error}", from_dir.display()))
         })?;
-        let from = entry.path();
-        let to = target.join(entry.file_name());
-        let meta = fs::symlink_metadata(&from)
-            .map_err(|error| Error::Other(format!("读取元数据失败 {}: {error}", from.display())))?;
-        if meta.file_type().is_symlink() {
-            copy_symlink(&from, &to)?;
-        } else if meta.is_dir() {
-            copy_dir_tree(&from, &to)?;
-        } else if meta.is_file() {
-            copy_to_new_file(&from, &to)?;
-        } else {
-            return Err(Error::Other(format!(
-                "不支持的特殊文件，无法跨设备复制：{}",
-                from.display()
-            )));
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                Error::Other(format!("读取目录项失败 {}: {error}", from_dir.display()))
+            })?;
+            let from = entry.path();
+            let to = to_dir.join(entry.file_name());
+            let meta = fs::symlink_metadata(&from).map_err(|error| {
+                Error::Other(format!("读取元数据失败 {}: {error}", from.display()))
+            })?;
+            if meta.file_type().is_symlink() {
+                copy_symlink(&from, &to)?;
+            } else if meta.is_dir() {
+                fs::create_dir_all(&to).map_err(|error| {
+                    Error::Other(format!("创建目录失败 {}: {error}", to.display()))
+                })?;
+                stack.push((from, to));
+            } else if meta.is_file() {
+                copy_to_new_file(&from, &to)?;
+            } else {
+                return Err(Error::Other(format!(
+                    "不支持的特殊文件，无法跨设备复制：{}",
+                    from.display()
+                )));
+            }
         }
     }
     Ok(())
@@ -3125,20 +3199,40 @@ fn journal_summaries(
 
 fn prune_journals(directory: &Path) {
     let journals = scan_journals(directory);
-    if journals.len() <= JOURNAL_KEEP {
+    let mut units: Vec<Vec<(PathBuf, OrganizeJournal)>> = Vec::new();
+    let mut operation_positions: HashMap<String, usize> = HashMap::new();
+    for (path, journal) in journals {
+        if journal.operation_id.is_empty() {
+            units.push(vec![(path, journal)]);
+            continue;
+        }
+        if let Some(&position) = operation_positions.get(&journal.operation_id) {
+            units[position].push((path, journal));
+            continue;
+        }
+        let position = units.len();
+        operation_positions.insert(journal.operation_id.clone(), position);
+        units.push(vec![(path, journal)]);
+    }
+    if units.len() <= JOURNAL_KEEP {
         return;
     }
-    let mut remove = journals.len() - JOURNAL_KEEP;
-    for (path, journal) in journals {
+    let mut remove = units.len() - JOURNAL_KEEP;
+    for unit in units {
         if remove == 0 {
             break;
         }
         // Never prune an operation that is still mid-flight or awaiting
-        // recovery; only settled history is eligible.
-        if matches!(journal.state.as_str(), "applying" | "rolling_back") {
+        // recovery; only settled operation groups are eligible.
+        if unit
+            .iter()
+            .any(|(_, journal)| matches!(journal.state.as_str(), "applying" | "rolling_back"))
+        {
             continue;
         }
-        let _ = fs::remove_file(path);
+        for (path, _) in unit {
+            let _ = fs::remove_file(path);
+        }
         remove -= 1;
     }
 }
@@ -3232,7 +3326,11 @@ fn newer_overlapping_journal(
     scan_journals(directory)
         .into_iter()
         .filter_map(|(_, journal)| {
-            if journal.id == selected.id || journal.state == "rolled_back" {
+            if journal.id == selected.id
+                || journal.state == "rolled_back"
+                || (!selected.operation_id.is_empty()
+                    && journal.operation_id == selected.operation_id)
+            {
                 return None;
             }
             let key = (journal.created_at, journal.id.as_str());
@@ -3249,6 +3347,43 @@ fn is_recoverable_journal(journal: &OrganizeJournal) -> bool {
         && matches!(journal.state.as_str(), "applying" | "rolling_back")
 }
 
+fn cleanup_journal_temps(journal: &OrganizeJournal) {
+    for file in &journal.files {
+        let temp = temp_sibling(Path::new(&file.target));
+        let _ = clear_temp(&temp);
+    }
+    for (index, tag) in journal.tags.iter().enumerate() {
+        let temp = tag_temp_path(Path::new(&tag.path), &journal.id, index);
+        let _ = fs::remove_file(temp);
+    }
+}
+
+fn recover_journal_entry(
+    path: &Path,
+    mut journal: OrganizeJournal,
+    db: &Db,
+    player: Option<&Player>,
+    journal_dir: &Path,
+    job: Option<&OrganizeJob>,
+    errors: &mut Vec<(String, String)>,
+) {
+    cleanup_journal_temps(&journal);
+    journal.state = "rolling_back".into();
+    journal.updated_at = now_secs();
+    journal.error = None;
+    if let Err(error) = write_journal(journal_dir, &journal) {
+        errors.push((journal.id.clone(), error.to_string()));
+        return;
+    }
+    match run_rollback(db, player, path, &journal, job) {
+        Ok(()) => tracing::info!("organize recovered interrupted journal {}", journal.id),
+        Err(error) => {
+            tracing::warn!("organize recover {}: {error}", journal.id);
+            errors.push((journal.id.clone(), error.to_string()));
+        }
+    }
+}
+
 fn recover_interrupted_journals(
     db: &Db,
     player: Option<&Player>,
@@ -3257,38 +3392,65 @@ fn recover_interrupted_journals(
 ) -> Vec<(String, String)> {
     let journals = scan_journals(journal_dir);
     let mut errors = Vec::new();
-    for (path, mut journal) in journals.into_iter().rev() {
-        if !is_recoverable_journal(&journal) {
-            continue;
-        }
-        // Clean any deterministic copy temp left by a crash before rolling
-        // the journal back.
-        for file in &journal.files {
-            let temp = temp_sibling(Path::new(&file.target));
-            let _ = clear_temp(&temp);
-        }
-        for (index, tag) in journal.tags.iter().enumerate() {
-            let temp = tag_temp_path(Path::new(&tag.path), &journal.id, index);
-            let _ = fs::remove_file(temp);
-        }
-        journal.state = "rolling_back".into();
-        journal.updated_at = now_secs();
-        journal.error = None;
-        if let Err(error) = write_journal(journal_dir, &journal) {
-            errors.push((journal.id.clone(), error.to_string()));
-            continue;
-        }
-        match run_rollback(db, player, &path, &journal, job) {
-            Ok(()) => tracing::info!("organize recovered interrupted journal {}", journal.id),
-            Err(error) => {
-                tracing::warn!("organize recover {}: {error}", journal.id);
-                errors.push((journal.id.clone(), error.to_string()));
+    let mut handled_ops: HashSet<String> = HashSet::new();
+    for (path, journal) in journals.iter().rev() {
+        if !journal.operation_id.is_empty() {
+            if !handled_ops.insert(journal.operation_id.clone()) {
+                continue;
             }
+            let mut members: Vec<(PathBuf, OrganizeJournal)> = journals
+                .iter()
+                .filter(|(_, member)| {
+                    member.operation_id == journal.operation_id && member.state != "rolled_back"
+                })
+                .cloned()
+                .collect();
+            if !members
+                .iter()
+                .any(|(_, member)| is_recoverable_journal(member))
+            {
+                continue;
+            }
+            members.sort_by(|(_, left), (_, right)| {
+                let left_key = (
+                    left.batch_index.unwrap_or(usize::MAX),
+                    left.created_at,
+                    left.id.as_str(),
+                );
+                let right_key = (
+                    right.batch_index.unwrap_or(usize::MAX),
+                    right.created_at,
+                    right.id.as_str(),
+                );
+                right_key.cmp(&left_key)
+            });
+            for (member_path, member) in members {
+                recover_journal_entry(
+                    &member_path,
+                    member,
+                    db,
+                    player,
+                    journal_dir,
+                    job,
+                    &mut errors,
+                );
+            }
+        } else if is_recoverable_journal(journal) {
+            recover_journal_entry(
+                path,
+                journal.clone(),
+                db,
+                player,
+                journal_dir,
+                job,
+                &mut errors,
+            );
         }
     }
     errors
 }
 
+#[cfg(test)]
 struct JournalParts {
     files: Vec<JournalFile>,
     tracks: Vec<TrackPathMove>,
@@ -3300,6 +3462,55 @@ struct JournalParts {
     rollback_cleanup_dirs: Vec<String>,
 }
 
+#[derive(Default)]
+struct JournalBatchBuilder {
+    files: Vec<JournalFile>,
+    tracks: Vec<TrackPathMove>,
+    albums: Vec<AlbumKeyMove>,
+    tags: Vec<PlannedTagWrite>,
+    bytes: u64,
+    units: usize,
+}
+
+impl JournalBatchBuilder {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty()
+            && self.tracks.is_empty()
+            && self.albums.is_empty()
+            && self.tags.is_empty()
+    }
+
+    fn push_move(&mut self, planned: PlannedMove) {
+        self.units += planned.files.len() + planned.tracks.len() + planned.tags.len();
+        for file in &planned.files {
+            self.bytes = self.bytes.saturating_add(file_size(&file.source));
+            self.files.push(journal_file(
+                &file.source,
+                &file.target,
+                file.kind,
+                file.copy,
+            ));
+        }
+        self.tracks.extend(planned.tracks);
+        self.tags.extend(planned.tags);
+    }
+
+    fn push_album_move(&mut self, planned: PlannedAlbumMove) {
+        self.units += 1 + planned.tracks.len() + planned.tags.len();
+        self.bytes = self.bytes.saturating_add(planned.bytes);
+        self.files.push(journal_file(
+            &planned.source_dir,
+            &planned.target_dir,
+            "album",
+            false,
+        ));
+        self.tracks.extend(planned.tracks);
+        self.tags.extend(planned.tags);
+        self.albums.push(planned.album);
+    }
+}
+
+#[cfg(test)]
 fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
     if built.mode == OrganizeMode::File {
         debug_assert!(built.album_moves.is_empty());
@@ -3504,7 +3715,21 @@ impl OrganizeJob {
         });
     }
 
-    fn prepare_apply_journal(&self, built: &BuiltPlan) -> Result<OrganizeJournal> {
+    fn prepare_apply_journals(
+        &self,
+        built: BuiltPlan,
+        operation_id: &str,
+    ) -> Result<Vec<OrganizeJournal>> {
+        self.prepare_apply_journals_with_limit(built, operation_id, APPLY_BATCH_MAX_UNITS)
+    }
+
+    fn prepare_apply_journals_with_limit(
+        &self,
+        built: BuiltPlan,
+        operation_id: &str,
+        max_units: usize,
+    ) -> Result<Vec<OrganizeJournal>> {
+        let max_units = max_units.max(1);
         if let Some((_, pending)) = scan_journals(&self.journal_dir)
             .into_iter()
             .rev()
@@ -3515,35 +3740,91 @@ impl OrganizeJob {
                 pending.id, pending.state
             )));
         }
-        let id = new_journal_id(&self.journal_dir);
-        let created_at = now_secs();
-        let parts = built_journal_parts(built);
-        let journal = OrganizeJournal {
-            format: JOURNAL_FORMAT.into(),
-            version: JOURNAL_VERSION,
-            checksum: String::new(),
-            id: id.clone(),
-            created_at,
-            updated_at: created_at,
-            state: "applying".into(),
-            phase: Some("prepared".into()),
-            files: parts.files,
-            tracks: parts.tracks,
-            albums: parts.albums,
-            album_deletes: parts.album_deletes,
-            tags: parts.tags,
-            bytes: parts.bytes,
-            error: None,
-            warnings: Vec::new(),
-            cleanup_dirs: parts.cleanup_dirs,
-            rollback_cleanup_dirs: parts.rollback_cleanup_dirs,
-        };
-        write_journal(&self.journal_dir, &journal)?;
-        Ok(journal)
+        let BuiltPlan {
+            moves,
+            album_moves,
+            album_deletes,
+            cleanup_dirs,
+            rollback_cleanup_dirs,
+            ..
+        } = built;
+        let mut batches: Vec<JournalBatchBuilder> = Vec::new();
+        let mut current = JournalBatchBuilder::default();
+        for planned in moves {
+            let weight = planned.files.len() + planned.tracks.len() + planned.tags.len();
+            if !current.is_empty() && current.units + weight > max_units {
+                batches.push(std::mem::take(&mut current));
+            }
+            current.push_move(planned);
+        }
+        for planned in album_moves {
+            let weight = 1 + planned.tracks.len() + planned.tags.len();
+            if !current.is_empty() && current.units + weight > max_units {
+                batches.push(std::mem::take(&mut current));
+            }
+            current.push_album_move(planned);
+        }
+        if !current.is_empty() || batches.is_empty() {
+            batches.push(current);
+        }
+        let batch_total = batches.len();
+        let now = now_secs();
+        let mut journals = Vec::with_capacity(batch_total);
+        let mut created: Vec<String> = Vec::with_capacity(batch_total);
+        for (index, batch) in batches.into_iter().enumerate() {
+            let first = index == 0;
+            let last = index + 1 == batch_total;
+            let id = new_journal_id(&self.journal_dir);
+            let journal = OrganizeJournal {
+                format: JOURNAL_FORMAT.into(),
+                version: JOURNAL_VERSION,
+                checksum: String::new(),
+                id: id.clone(),
+                operation_id: operation_id.to_string(),
+                batch_index: Some(index),
+                batch_total: Some(batch_total),
+                created_at: now,
+                updated_at: now,
+                state: "applying".into(),
+                phase: Some("prepared".into()),
+                files: batch.files,
+                tracks: batch.tracks,
+                albums: batch.albums,
+                album_deletes: if first {
+                    album_deletes.clone()
+                } else {
+                    Vec::new()
+                },
+                tags: batch.tags,
+                bytes: batch.bytes,
+                error: None,
+                warnings: Vec::new(),
+                cleanup_dirs: if last {
+                    cleanup_dirs.clone()
+                } else {
+                    Vec::new()
+                },
+                rollback_cleanup_dirs: if first {
+                    rollback_cleanup_dirs.clone()
+                } else {
+                    Vec::new()
+                },
+            };
+            if let Err(error) = write_journal(&self.journal_dir, &journal) {
+                for created_id in &created {
+                    let _ = fs::remove_file(journal_path(&self.journal_dir, created_id));
+                }
+                return Err(error);
+            }
+            created.push(id);
+            journals.push(journal);
+        }
+        Ok(journals)
     }
 
-    fn install_apply_status(&self, journal: &OrganizeJournal) {
-        let total = journal.files.len();
+    fn install_apply_status(&self, journals: &[OrganizeJournal]) {
+        let total: usize = journals.iter().map(|journal| journal.files.len()).sum();
+        let journal_id = journals.first().map(|journal| journal.id.clone());
         self.update_status(|status| {
             *status = OrganizeStatus {
                 running: true,
@@ -3555,7 +3836,7 @@ impl OrganizeJob {
                 errors: 0,
                 current: None,
                 last_error: None,
-                journal_id: Some(journal.id.clone()),
+                journal_id,
                 last_journal: status.last_journal.clone(),
                 rollback_journal: status.rollback_journal.clone(),
             };
@@ -3602,28 +3883,31 @@ impl OrganizeJob {
             self.running.store(false, Ordering::Release);
             return false;
         }
-        let journal = match self.prepare_apply_journal(&built) {
-            Ok(journal) => journal,
+        let operation_id = format!("op-{}", new_journal_id(&self.journal_dir));
+        let journals = match self.prepare_apply_journals(built, &operation_id) {
+            Ok(journals) => journals,
             Err(error) => {
                 self.running.store(false, Ordering::Release);
                 self.update_status(|status| status.last_error = Some(error.to_string()));
                 return false;
             }
         };
-        self.install_apply_status(&journal);
+        self.install_apply_status(&journals);
+        let journal_ids: Vec<String> = journals.iter().map(|journal| journal.id.clone()).collect();
 
-        let journal_id = journal.id.clone();
         let job = self.clone();
         let journal_dir = self.journal_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("v1vid-organize".into())
             .spawn(move || {
-                let result = run_apply(&db, Some(&player), &journal_dir, &journal);
+                let result = run_apply_batches(&job, &db, Some(&player), &journal_dir, &journals);
                 job.finish_apply_job(result);
             });
 
         if let Err(error) = spawned {
-            let _ = fs::remove_file(journal_path(&self.journal_dir, &journal_id));
+            for id in &journal_ids {
+                let _ = fs::remove_file(journal_path(&self.journal_dir, id));
+            }
             self.running.store(false, Ordering::Release);
             self.update_status(|status| {
                 status.running = false;
@@ -3680,7 +3964,7 @@ impl OrganizeJob {
         let spawned = std::thread::Builder::new()
             .name("v1vid-organize-verify".into())
             .spawn(move || {
-                let verified = (|| -> Result<OrganizeJournal> {
+                let verified = (|| -> Result<Vec<OrganizeJournal>> {
                     let mut matched = None;
                     for mode in modes {
                         let built = build_plan_mode(
@@ -3723,12 +4007,19 @@ impl OrganizeJob {
                     if built.moves.is_empty() && built.album_moves.is_empty() {
                         return Err(Error::Other("计划中没有可移动的文件".into()));
                     }
-                    job.prepare_apply_journal(&built)
+                    let operation_id = format!("op-{}", new_journal_id(&job.journal_dir));
+                    job.prepare_apply_journals(built, &operation_id)
                 })();
                 match verified {
-                    Ok(journal) => {
-                        job.install_apply_status(&journal);
-                        let result = run_apply(&db, player.as_deref(), &journal_dir, &journal);
+                    Ok(journals) => {
+                        job.install_apply_status(&journals);
+                        let result = run_apply_batches(
+                            &job,
+                            &db,
+                            player.as_deref(),
+                            &journal_dir,
+                            &journals,
+                        );
                         job.finish_apply_job(result);
                     }
                     Err(error) => job.finish_apply_job(Err(error)),
@@ -3809,7 +4100,7 @@ impl OrganizeJob {
     pub(crate) fn start_rollback(
         self: &Arc<Self>,
         db: Arc<Db>,
-        player: Arc<Player>,
+        player: Option<Arc<Player>>,
         requested_id: Option<String>,
     ) -> Result<bool> {
         if self
@@ -3826,15 +4117,22 @@ impl OrganizeJob {
 
         let journals = scan_journals(&self.journal_dir);
         let selected = match requested_id {
-            Some(id) => journals.into_iter().find(|(_, journal)| journal.id == id),
-            None => journals.into_iter().rev().find(|(_, journal)| {
-                matches!(
-                    journal.state.as_str(),
-                    "applied" | "applying" | "rolling_back"
-                )
-            }),
+            Some(id) => journals
+                .iter()
+                .find(|(_, journal)| journal.id == id)
+                .cloned(),
+            None => journals
+                .iter()
+                .rev()
+                .find(|(_, journal)| {
+                    matches!(
+                        journal.state.as_str(),
+                        "applied" | "applying" | "rolling_back"
+                    )
+                })
+                .cloned(),
         };
-        let Some((path, mut journal)) = selected else {
+        let Some((path, journal)) = selected else {
             self.running.store(false, Ordering::Release);
             return Err(Error::Other("没有可回滚的文件移动日志".into()));
         };
@@ -3844,18 +4142,53 @@ impl OrganizeJob {
                 "存在后续未回滚的文件移动日志 {blocker}（{state}），请先回滚较新的操作"
             )));
         }
-        let previous_journal = journal.clone();
 
-        journal.state = "rolling_back".into();
-        journal.updated_at = now_secs();
-        journal.error = None;
-        if let Err(error) = write_journal(&self.journal_dir, &journal) {
-            self.running.store(false, Ordering::Release);
-            return Err(error);
+        let mut group: Vec<(PathBuf, OrganizeJournal)> = if journal.operation_id.is_empty() {
+            vec![(path.clone(), journal.clone())]
+        } else {
+            journals
+                .iter()
+                .filter(|(_, member)| {
+                    member.operation_id == journal.operation_id && member.state != "rolled_back"
+                })
+                .cloned()
+                .collect()
+        };
+        if group.is_empty() {
+            group.push((path, journal.clone()));
+        }
+        group.sort_by(|(_, left), (_, right)| {
+            let left_key = (
+                left.batch_index.unwrap_or(usize::MAX),
+                left.created_at,
+                left.id.as_str(),
+            );
+            let right_key = (
+                right.batch_index.unwrap_or(usize::MAX),
+                right.created_at,
+                right.id.as_str(),
+            );
+            right_key.cmp(&left_key)
+        });
+
+        let mut previous: Vec<OrganizeJournal> = Vec::with_capacity(group.len());
+        for (_, member) in &mut group {
+            let before = member.clone();
+            member.state = "rolling_back".into();
+            member.updated_at = now_secs();
+            member.error = None;
+            if let Err(error) = write_journal(&self.journal_dir, member) {
+                for saved in &previous {
+                    let _ = write_journal(&self.journal_dir, saved);
+                }
+                self.running.store(false, Ordering::Release);
+                return Err(error);
+            }
+            previous.push(before);
         }
 
-        let id = journal.id.clone();
-        let total = journal.files.len();
+        let total: usize = group.iter().map(|(_, member)| member.files.len()).sum();
+        let journal_id = journal.id.clone();
         self.update_status(|status| {
             *status = OrganizeStatus {
                 running: true,
@@ -3867,7 +4200,7 @@ impl OrganizeJob {
                 errors: 0,
                 current: None,
                 last_error: None,
-                journal_id: Some(id.clone()),
+                journal_id: Some(journal_id.clone()),
                 last_journal: status.last_journal.clone(),
                 rollback_journal: status.rollback_journal.clone(),
             };
@@ -3877,7 +4210,15 @@ impl OrganizeJob {
         let spawned = std::thread::Builder::new()
             .name("v1vid-organize".into())
             .spawn(move || {
-                let result = run_rollback(&db, Some(&player), &path, &journal, Some(&job));
+                let mut result = Ok(());
+                for (member_path, member) in group {
+                    if let Err(error) =
+                        run_rollback(&db, player.as_deref(), &member_path, &member, Some(&job))
+                    {
+                        result = Err(error);
+                        break;
+                    }
+                }
                 job.running.store(false, Ordering::Release);
                 match result {
                     Ok(()) => job.update_status(|status| {
@@ -3900,7 +4241,9 @@ impl OrganizeJob {
             });
 
         if let Err(error) = spawned {
-            let _ = write_journal(&self.journal_dir, &previous_journal);
+            for saved in &previous {
+                let _ = write_journal(&self.journal_dir, saved);
+            }
             self.running.store(false, Ordering::Release);
             self.update_status(|status| {
                 status.running = false;
@@ -4697,6 +5040,42 @@ fn run_apply(
     Ok(())
 }
 
+fn run_apply_batches(
+    job: &Arc<OrganizeJob>,
+    db: &Db,
+    player: Option<&Player>,
+    journal_dir: &Path,
+    journals: &[OrganizeJournal],
+) -> Result<()> {
+    for journal in journals {
+        if let Err(error) = run_apply(db, player, journal_dir, journal) {
+            let mut rollback_errors = Vec::new();
+            for candidate in journals.iter().rev() {
+                let path = journal_path(journal_dir, &candidate.id);
+                let Ok(current) = load_journal(&path) else {
+                    continue;
+                };
+                if matches!(
+                    current.state.as_str(),
+                    "applied" | "applying" | "rolling_back"
+                ) && let Err(rollback_error) =
+                    run_rollback(db, player, &path, &current, Some(job))
+                {
+                    rollback_errors.push(format!("{}: {rollback_error}", candidate.id));
+                }
+            }
+            if rollback_errors.is_empty() {
+                return Err(error);
+            }
+            return Err(Error::Other(format!(
+                "{error}；回滚批次失败：{}",
+                rollback_errors.join("；")
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn run_rollback(
     db: &Db,
     player: Option<&Player>,
@@ -4858,6 +5237,9 @@ mod tests {
             version: JOURNAL_VERSION,
             checksum: String::new(),
             id: id.into(),
+            operation_id: String::new(),
+            batch_index: None,
+            batch_total: None,
             created_at: 1,
             updated_at: 1,
             state: "applying".into(),
@@ -4885,6 +5267,9 @@ mod tests {
             version: JOURNAL_VERSION,
             checksum: String::new(),
             id: id.into(),
+            operation_id: String::new(),
+            batch_index: None,
+            batch_total: None,
             created_at: 1,
             updated_at: 1,
             state: "applied".into(),
@@ -5344,6 +5729,216 @@ mod tests {
         let journals = scan_journals(&journal_dir);
         assert_eq!(journals.len(), 1);
         assert_eq!(journals[0].1.state, "applied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn batched_apply_and_group_rollback_move_and_restore_every_batch() {
+        let base = temp_root("batched-apply");
+        let root = base.join("music");
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let mut originals = Vec::new();
+        for index in 0..4 {
+            let album = root.join("Artist").join(format!("Album {index}"));
+            fs::create_dir_all(&album).unwrap();
+            let song = album.join("01.flac");
+            write_test_flac(&song);
+            let track = add_track(&db, &song, "Song", None);
+            set_model_class(&db, &track, VocalClass::Vocal);
+            originals.push((song, track));
+        }
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let job = Arc::new(OrganizeJob {
+            running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
+            status: Mutex::new(OrganizeStatus::default()),
+            plan_result: Mutex::new(None),
+            journal_dir: journal_dir.clone(),
+        });
+        let journals = job
+            .prepare_apply_journals_with_limit(built, "op-batch-test", 1)
+            .unwrap();
+        assert_eq!(journals.len(), 4);
+        for (index, journal) in journals.iter().enumerate() {
+            assert_eq!(journal.operation_id, "op-batch-test");
+            assert_eq!(journal.batch_index, Some(index));
+            assert_eq!(journal.batch_total, Some(4));
+            assert!(journal.cleanup_dirs.is_empty() || index == 3);
+            assert!(journal.rollback_cleanup_dirs.is_empty() || index == 0);
+        }
+        run_apply_batches(&job, &db, None, &journal_dir, &journals).unwrap();
+        let targets: Vec<PathBuf> = originals
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                root.join("人声")
+                    .join("Artist")
+                    .join(format!("Album {index}"))
+                    .join("01.flac")
+            })
+            .collect();
+        for target in &targets {
+            assert!(target.is_file());
+        }
+        assert!(
+            scan_journals(&journal_dir)
+                .iter()
+                .all(|(_, journal)| journal.state == "applied")
+        );
+
+        assert!(
+            job.start_rollback(db.clone(), None, None)
+                .expect("start rollback")
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while job.running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!job.running());
+        assert!(
+            job.status().last_error.is_none(),
+            "{:?}",
+            job.status().last_error
+        );
+        for ((song, _), target) in originals.iter().zip(&targets) {
+            assert!(song.is_file());
+            assert!(!target.exists());
+        }
+        assert!(
+            scan_journals(&journal_dir)
+                .iter()
+                .all(|(_, journal)| journal.state == "rolled_back")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn batched_apply_failure_rolls_back_earlier_batches_and_marks_all_journals() {
+        let base = temp_root("batched-fail");
+        let root = base.join("music");
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let mut songs = Vec::new();
+        for (index, class) in [(0, VocalClass::Vocal), (1, VocalClass::Instrumental)] {
+            let album = root.join("Artist").join(format!("Album {index}"));
+            fs::create_dir_all(&album).unwrap();
+            let song = album.join("01.flac");
+            write_test_flac(&song);
+            let track = add_track(&db, &song, "Song", None);
+            set_model_class(&db, &track, class);
+            songs.push((song, track));
+        }
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let job = Arc::new(OrganizeJob {
+            running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
+            status: Mutex::new(OrganizeStatus::default()),
+            plan_result: Mutex::new(None),
+            journal_dir: journal_dir.clone(),
+        });
+        let journals = job
+            .prepare_apply_journals_with_limit(built, "op-fail-test", 1)
+            .unwrap();
+        assert_eq!(journals.len(), 2);
+        // Block only the second batch's target parent after the journals were
+        // prepared; the first batch must be rolled back when batch 2 fails.
+        fs::write(root.join("纯音乐"), b"not a directory").unwrap();
+        let error = run_apply_batches(&job, &db, None, &journal_dir, &journals).unwrap_err();
+        assert!(
+            error.to_string().contains("创建目录失败") || error.to_string().contains("移动失败"),
+            "{error}"
+        );
+        assert!(songs[0].0.is_file());
+        assert!(songs[1].0.is_file());
+        assert!(db.get_track_by_path(&songs[0].1.path).unwrap().is_some());
+        assert!(
+            scan_journals(&journal_dir)
+                .iter()
+                .all(|(_, journal)| journal.state == "rolled_back")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn path_limit_check_rejects_overlong_targets() {
+        let short = Path::new("/music/人声/Artist/Album/01.flac");
+        assert!(path_within_os_limit(short));
+        let long = format!("/music/{}", "深/".repeat(3000));
+        assert!(!path_within_os_limit(Path::new(&long)));
+    }
+
+    #[test]
+    fn deep_directory_copy_and_empty_cleanup_use_iterative_walks() {
+        let base = temp_root("deep-dir");
+        let source = base.join("source");
+        let mut deep = source.clone();
+        for depth in 0..96 {
+            deep = deep.join(format!("d{depth}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("file.txt"), b"deep").unwrap();
+        let target = base.join("target");
+        copy_dir_tree(&source, &target).unwrap();
+        let copied = target.join(
+            (0..96)
+                .map(|depth| format!("d{depth}"))
+                .collect::<PathBuf>(),
+        );
+        assert_eq!(fs::read(copied.join("file.txt")).unwrap(), b"deep");
+        assert!(!remove_empty_dir_tree(&target));
+        assert!(target.exists());
+        fs::remove_file(copied.join("file.txt")).unwrap();
+        assert!(remove_empty_dir_tree(&target));
+        assert!(!target.exists());
+        fs::remove_file(deep.join("file.txt")).unwrap();
+        assert!(remove_empty_dir_tree(&source));
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn interrupted_multi_batch_operation_recovers_all_batches() {
+        let base = temp_root("batched-recover");
+        let root = base.join("music");
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let mut songs = Vec::new();
+        for (index, class) in [(0, VocalClass::Vocal), (1, VocalClass::Instrumental)] {
+            let album = root.join("Artist").join(format!("Album {index}"));
+            fs::create_dir_all(&album).unwrap();
+            let song = album.join("01.flac");
+            write_test_flac(&song);
+            let track = add_track(&db, &song, "Song", None);
+            set_model_class(&db, &track, class);
+            songs.push(song);
+        }
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let job = Arc::new(OrganizeJob {
+            running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
+            status: Mutex::new(OrganizeStatus::default()),
+            plan_result: Mutex::new(None),
+            journal_dir: journal_dir.clone(),
+        });
+        let journals = job
+            .prepare_apply_journals_with_limit(built, "op-recover-test", 1)
+            .unwrap();
+        assert_eq!(journals.len(), 2);
+        // Simulate a crash after batch 1 was applied and before batch 2 ran:
+        // both journals still share the operation and batch 2 is applying.
+        run_apply(&db, None, &journal_dir, &journals[0]).unwrap();
+        assert!(!songs[0].is_file());
+        let errors = recover_interrupted_journals(&db, None, &journal_dir, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        for song in &songs {
+            assert!(song.is_file());
+        }
+        assert!(
+            scan_journals(&journal_dir)
+                .iter()
+                .all(|(_, journal)| journal.state == "rolled_back")
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
