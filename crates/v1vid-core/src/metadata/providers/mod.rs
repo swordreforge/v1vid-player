@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -25,6 +25,8 @@ pub use acoustid::{AcoustidMatch, acoustid_lookup, key_from_environment};
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SOURCE_FAILURE_LIMIT: usize = 2;
 const CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
+const CACHE_RETENTION_SECS: u64 = 30 * 24 * 3600;
+const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,8 +55,69 @@ pub struct OnlineClient {
     network_failures: Mutex<HashMap<MetadataSource, usize>>,
 }
 
+fn collect_cache_files(directory: &Path, files: &mut Vec<(PathBuf, u64, u64)>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            collect_cache_files(&path, files);
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        files.push((path, metadata.len(), age));
+    }
+}
+
+fn prune_cache_with_limits(cache_dir: &Path, retention_secs: u64, max_bytes: u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let mut files = Vec::new();
+    collect_cache_files(cache_dir, &mut files);
+    let mut kept = Vec::with_capacity(files.len());
+    for (path, len, modified) in files {
+        if now.saturating_sub(modified) > retention_secs {
+            let _ = fs::remove_file(path);
+        } else {
+            kept.push((path, len, modified));
+        }
+    }
+    let mut total: u64 = kept.iter().map(|(_, len, _)| *len).sum();
+    if total <= max_bytes {
+        return;
+    }
+    kept.sort_by_key(|(_, _, modified)| *modified);
+    for (path, len, _) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+fn prune_cache(cache_dir: &Path) {
+    prune_cache_with_limits(cache_dir, CACHE_RETENTION_SECS, MAX_CACHE_BYTES);
+}
+
 impl OnlineClient {
     pub fn new(cache_dir: PathBuf) -> Self {
+        prune_cache(&cache_dir);
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
             .user_agent(concat!("v1vid/", env!("CARGO_PKG_VERSION")))
@@ -482,6 +545,50 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn provider_cache_prunes_expired_and_oversized_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "v1vid-provider-prune-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let covers = base.join("covers");
+        let fp = base.join("fp");
+        fs::create_dir_all(&covers).unwrap();
+        fs::create_dir_all(&fp).unwrap();
+        let old = base.join("old.json");
+        let oldest = covers.join("oldest.jpg");
+        let newer = fp.join("newer.json");
+        fs::write(&old, vec![b'o'; 100]).unwrap();
+        fs::write(&oldest, vec![b'x'; 100]).unwrap();
+        fs::write(&newer, vec![b'n'; 100]).unwrap();
+        let far_past = UNIX_EPOCH + Duration::from_secs(1_000);
+        for path in [&old, &oldest] {
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(far_past).unwrap();
+        }
+        prune_cache_with_limits(&base, CACHE_RETENTION_SECS, 150);
+        assert!(
+            !old.exists(),
+            "expired top-level cache file must be removed"
+        );
+        assert!(
+            !oldest.exists(),
+            "expired nested cache file must be removed"
+        );
+        assert!(newer.exists(), "fresh cache file under size cap stays");
+        // Still over the 100-byte cap: newer has to be evicted last.
+        prune_cache_with_limits(&base, CACHE_RETENTION_SECS, 50);
+        assert!(
+            !newer.exists(),
+            "oldest fresh entry must be evicted over cap"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

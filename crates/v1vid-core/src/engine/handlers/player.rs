@@ -96,6 +96,7 @@ impl Engine {
     }
 
     fn player_play(&self, params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         let track = self.resolve_track(&params)?;
         let path = track.path.clone();
 
@@ -115,6 +116,7 @@ impl Engine {
     }
 
     fn player_play_queue(&self, params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         let paths: Vec<String> = params
             .get("paths")
             .and_then(Value::as_array)
@@ -152,6 +154,7 @@ impl Engine {
     }
 
     fn player_jump(&self, params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         let index = u64_param(&params, "index")
             .ok_or_else(|| Error::Other("missing queue index".into()))?
             as usize;
@@ -160,11 +163,13 @@ impl Engine {
     }
 
     fn player_next(&self, _params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         self.player.next()?;
         Ok(json!({ "ok": true }))
     }
 
     fn player_previous(&self, _params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         self.player.previous()?;
         Ok(json!({ "ok": true }))
     }
@@ -181,6 +186,7 @@ impl Engine {
     }
 
     fn player_resume(&self, _params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         self.player.resume()?;
         Ok(json!({ "ok": true }))
     }

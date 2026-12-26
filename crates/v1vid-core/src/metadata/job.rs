@@ -613,6 +613,7 @@ fn journal_from_plan(id: &str, plan: &BuiltMetadataPlan) -> MetadataJournal {
                     .map(|change| JournalFieldChange {
                         field: change.field,
                         old: change.old.clone(),
+                        old_total: change.old_total.clone(),
                         new: change.new.clone(),
                         overwrite: change.overwrite,
                     })
@@ -1196,10 +1197,26 @@ fn rollback_journal(
             .changes
             .iter()
             .map(|change| {
-                (
-                    change.field,
-                    change.old.clone().filter(|value| !value.trim().is_empty()),
-                )
+                let old = change
+                    .old
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .or_else(|| {
+                        if matches!(
+                            change.field,
+                            crate::api::dto::MetadataField::TrackNo
+                                | crate::api::dto::MetadataField::DiscNo
+                        ) {
+                            change
+                                .old_total
+                                .clone()
+                                .filter(|value| !value.trim().is_empty())
+                                .map(|total| format!("/{total}"))
+                        } else {
+                            None
+                        }
+                    });
+                (change.field, old)
             })
             .collect();
         let temp = temp_file_for(&path, &journal.id, index);
@@ -1417,6 +1434,7 @@ mod tests {
                     changes: vec![crate::api::dto::MetadataFieldChange {
                         field: crate::api::dto::MetadataField::Title,
                         old: None,
+                        old_total: None,
                         new: "Title".into(),
                         overwrite: false,
                     }],
@@ -2240,7 +2258,7 @@ mod tests {
         let proof = crate::metadata::probe::probe_file(&song).unwrap();
         assert_eq!(
             proof.tags.track_no.as_deref(),
-            Some("1"),
+            Some("1/12"),
             "{:?}",
             proof.tags
         );
@@ -2250,6 +2268,7 @@ mod tests {
         assert!(status.last_error.is_none(), "{status:?}");
         let proof = crate::metadata::probe::probe_file(&song).unwrap();
         assert!(proof.tags.track_no.is_none(), "{:?}", proof.tags);
+        assert_eq!(proof.tags.track_total.as_deref(), Some("12"));
         let _ = fs::remove_dir_all(&base);
     }
 

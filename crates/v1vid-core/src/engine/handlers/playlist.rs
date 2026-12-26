@@ -131,6 +131,7 @@ impl Engine {
     }
 
     fn playlist_play(&self, params: Value) -> Result<Value> {
+        self.reject_playback_while_files_busy()?;
         let id = playlist_id(&params)?;
         let index = u64_param(&params, "index").unwrap_or(0) as usize;
         // `index` is a stored position, as the UI shows it. Missing files are

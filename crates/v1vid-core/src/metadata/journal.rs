@@ -22,6 +22,8 @@ pub(crate) struct JournalFieldChange {
     pub field: MetadataField,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_total: Option<String>,
     pub new: String,
     #[serde(default)]
     pub overwrite: bool,
@@ -333,6 +335,7 @@ mod tests {
                 changes: vec![JournalFieldChange {
                     field: MetadataField::Title,
                     old: None,
+                    old_total: None,
                     new: "Title".into(),
                     overwrite: false,
                 }],

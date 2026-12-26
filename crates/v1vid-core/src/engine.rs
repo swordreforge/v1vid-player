@@ -166,6 +166,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Background metadata/organizer writes rewrite and rescan library files;
+    /// do not start playback until those file passes finish.
+    pub(crate) fn reject_playback_while_files_busy(&self) -> Result<()> {
+        if self.metadata.running() {
+            return Err(Error::Other(
+                "元数据补全正在写入或回滚，请等待完成再播放".into(),
+            ));
+        }
+        if self.organize.running() {
+            return Err(Error::Other("文件整理正在运行，请等待完成再播放".into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn reject_background_before_metadata(&self) -> Result<()> {
         let running = [
             ("扫描", self.scan_job.status().running),

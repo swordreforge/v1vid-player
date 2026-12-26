@@ -1088,6 +1088,10 @@ pub struct MetadataFieldChange {
     pub field: MetadataField,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old: Option<String>,
+    /// Existing pair total (for TrackNo/DiscNo) when the number itself is
+    /// missing, so rollback can restore `TRACKTOTAL`/`DISCTOTAL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_total: Option<String>,
     pub new: String,
     #[serde(default)]
     pub overwrite: bool,

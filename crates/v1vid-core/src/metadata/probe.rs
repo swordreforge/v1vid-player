@@ -28,7 +28,9 @@ pub struct RawTags {
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub track_no: Option<String>,
+    pub track_total: Option<String>,
     pub disc_no: Option<String>,
+    pub disc_total: Option<String>,
     pub year: Option<String>,
     pub genre: Option<String>,
 }
@@ -46,6 +48,15 @@ impl RawTags {
             MetadataField::Year => self.year.as_deref(),
             MetadataField::Genre => self.genre.as_deref(),
             MetadataField::Cover => None,
+        }
+    }
+
+    pub fn field_total(&self, field: crate::api::dto::MetadataField) -> Option<&str> {
+        use crate::api::dto::MetadataField;
+        match field {
+            MetadataField::TrackNo => self.track_total.as_deref(),
+            MetadataField::DiscNo => self.disc_total.as_deref(),
+            _ => None,
         }
     }
 
@@ -135,7 +146,9 @@ fn raw_from_lofty(tag: &Tag) -> (RawTags, bool) {
         album: tag_string(tag, ItemKey::AlbumTitle),
         album_artist: tag_string(tag, ItemKey::AlbumArtist),
         track_no: number_with_total(ItemKey::TrackNumber, ItemKey::TrackTotal, tag.track()),
+        track_total: tag_string(tag, ItemKey::TrackTotal),
         disc_no: number_with_total(ItemKey::DiscNumber, ItemKey::DiscTotal, tag.disk()),
+        disc_total: tag_string(tag, ItemKey::DiscTotal),
         year,
         genre: tag_string(tag, ItemKey::Genre),
     };
@@ -178,15 +191,24 @@ fn id3_frame_text(tag: &id3::Tag, id: &str) -> Option<String> {
     None
 }
 
+fn pair_total(value: Option<&str>) -> Option<String> {
+    let (_, total) = value?.split_once('/')?;
+    non_empty(Some(total))
+}
+
 fn raw_from_id3(tag: &id3::Tag) -> (RawTags, bool) {
+    let track_no =
+        id3_frame_text(tag, "TRCK").or_else(|| tag.track().map(|value| value.to_string()));
+    let disc_no = id3_frame_text(tag, "TPOS").or_else(|| tag.disc().map(|value| value.to_string()));
     let tags = RawTags {
         title: non_empty(tag.title()),
         artist: non_empty(tag.artist()),
         album: non_empty(tag.album()),
         album_artist: non_empty(tag.album_artist()),
-        track_no: id3_frame_text(tag, "TRCK")
-            .or_else(|| tag.track().map(|value| value.to_string())),
-        disc_no: id3_frame_text(tag, "TPOS").or_else(|| tag.disc().map(|value| value.to_string())),
+        track_total: pair_total(track_no.as_deref()),
+        track_no,
+        disc_total: pair_total(disc_no.as_deref()),
+        disc_no,
         year: tag
             .year()
             .map(|value| value.to_string())
@@ -317,6 +339,22 @@ pub fn probe_file(path: &Path) -> Result<ProbedFile> {
 
 fn merge_missing(primary: &mut RawTags, fallback: RawTags) {
     use crate::api::dto::MetadataField;
+    if primary.track_total.is_none() {
+        primary.track_total = fallback.track_total.clone();
+    }
+    if primary.disc_total.is_none() {
+        primary.disc_total = fallback.disc_total.clone();
+    }
+    if let (Some(number), Some(total)) = (primary.track_no.as_mut(), primary.track_total.as_deref())
+        && !number.contains('/')
+    {
+        *number = format!("{number}/{total}");
+    }
+    if let (Some(number), Some(total)) = (primary.disc_no.as_mut(), primary.disc_total.as_deref())
+        && !number.contains('/')
+    {
+        *number = format!("{number}/{total}");
+    }
     for field in [
         MetadataField::Title,
         MetadataField::Artist,

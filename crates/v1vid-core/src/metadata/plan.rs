@@ -364,6 +364,7 @@ fn local_changes(
             changes.push(MetadataFieldChange {
                 field,
                 old: old.clone(),
+                old_total: file.tags.field_total(field).map(str::to_string),
                 new: value.to_string(),
                 overwrite: old.is_some(),
             });
@@ -709,6 +710,7 @@ fn propose_online_changes(
         let change = MetadataFieldChange {
             field,
             old: old.clone(),
+            old_total: file.tags.field_total(field).map(str::to_string),
             new: new.to_string(),
             overwrite: old.is_some(),
         };
@@ -1127,6 +1129,7 @@ fn finalize_entry(
                     let change = MetadataFieldChange {
                         field,
                         old,
+                        old_total: file.tags.field_total(field).map(str::to_string),
                         new: value.to_string(),
                         overwrite: file.tags.field(field).is_some(),
                     };

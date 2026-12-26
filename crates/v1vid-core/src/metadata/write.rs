@@ -46,21 +46,17 @@ fn key_for(field: MetadataField) -> Option<ItemKey> {
 }
 
 fn set_pair(tag: &mut Tag, number_key: ItemKey, total_key: ItemKey, value: &str) {
-    let mut parts = value.split('/');
-    let number = parts.next().unwrap_or("").trim();
-    let total = parts.next().map(str::trim).filter(|part| !part.is_empty());
+    let (number, total) = pair_parts(value);
     if number.is_empty() {
         tag.remove_key(number_key);
     } else {
         tag.insert_text(number_key, number.to_string());
     }
-    match total {
-        Some(total) if !total.is_empty() => {
-            tag.insert_text(total_key, total.to_string());
-        }
-        // Pair fields are written as a unit: a new "3" must not leave an old
-        // total behind (which lofty then exposes as "0/old_total").
-        _ => tag.remove_key(total_key),
+    // Writing only a number keeps an existing total (e.g. filling a missing
+    // TRACKNUMBER must not drop TRACKTOTAL=12). An explicit `n/total` still
+    // replaces the total, and a leading `/<total>` only restores the total.
+    if let Some(total) = total {
+        tag.insert_text(total_key, total.to_string());
     }
 }
 
@@ -141,8 +137,9 @@ fn pair_parts(value: &str) -> (&str, Option<&str>) {
     (number, total)
 }
 
-fn matches_pair(current: &str, expected: &str) -> bool {
-    let (actual_number, actual_total) = pair_parts(current);
+fn matches_pair(tags: &RawTags, field: MetadataField, current: &str, expected: &str) -> bool {
+    let (actual_number, current_total) = pair_parts(current);
+    let actual_total = current_total.or_else(|| tags.field_total(field));
     let (expected_number, expected_total) = pair_parts(expected);
     // A write without an explicit total preserves an existing total tag, so
     // only the number participates in verification in that case.
@@ -164,7 +161,7 @@ fn verify_edit(tags: &RawTags, edit: &TagEdit) -> bool {
         .filter(|v| !v.is_empty())
     {
         Some(value) if matches!(edit.field, MetadataField::TrackNo | MetadataField::DiscNo) => {
-            matches_pair(current, value)
+            matches_pair(tags, edit.field, current, value)
         }
         Some(value) => current == value,
         None => current.is_empty(),
@@ -520,6 +517,7 @@ mod tests {
             changes: vec![MetadataFieldChange {
                 field: MetadataField::TrackNo,
                 old: None,
+                old_total: None,
                 new: "1".into(),
                 overwrite: false,
             }],
@@ -531,7 +529,7 @@ mod tests {
         let proof = probe_file(&path).unwrap();
         assert_eq!(
             proof.tags.track_no.as_deref(),
-            Some("1"),
+            Some("1/12"),
             "{:?}",
             proof.tags
         );
@@ -541,13 +539,14 @@ mod tests {
             &path,
             &restore,
             "flac",
-            &[(MetadataField::TrackNo, None)],
+            &[(MetadataField::TrackNo, Some("/12".into()))],
             false,
         )
         .unwrap();
         crate::metadata::util::replace_file(&restore, &path).unwrap();
         let proof = probe_file(&path).unwrap();
         assert!(proof.tags.track_no.is_none(), "{:?}", proof.tags);
+        assert_eq!(proof.tags.track_total.as_deref(), Some("12"));
         let _ = fs::remove_dir_all(base);
     }
 
@@ -579,18 +578,21 @@ mod tests {
             let change = MetadataFieldChange {
                 field: MetadataField::Title,
                 old: None,
+                old_total: None,
                 new: format!("Title {format}"),
                 overwrite: false,
             };
             let track_change = MetadataFieldChange {
                 field: MetadataField::TrackNo,
                 old: None,
+                old_total: None,
                 new: "3".into(),
                 overwrite: false,
             };
             let album_artist_change = MetadataFieldChange {
                 field: MetadataField::AlbumArtist,
                 old: None,
+                old_total: None,
                 new: "Album Artist".into(),
                 overwrite: false,
             };
@@ -678,12 +680,14 @@ mod tests {
             MetadataFieldChange {
                 field: MetadataField::Title,
                 old: None,
+                old_total: None,
                 new: "Title".into(),
                 overwrite: false,
             },
             MetadataFieldChange {
                 field: MetadataField::TrackNo,
                 old: None,
+                old_total: None,
                 new: "3/12".into(),
                 overwrite: false,
             },
@@ -770,6 +774,7 @@ mod tests {
             changes: vec![MetadataFieldChange {
                 field: MetadataField::Title,
                 old: None,
+                old_total: None,
                 new: "New Title".into(),
                 overwrite: false,
             }],
@@ -837,6 +842,7 @@ mod tests {
             changes: vec![MetadataFieldChange {
                 field: MetadataField::TrackNo,
                 old: Some("3/12".into()),
+                old_total: Some("12".into()),
                 new: "5".into(),
                 overwrite: true,
             }],
@@ -847,7 +853,7 @@ mod tests {
         crate::metadata::util::replace_file(&temp, &path).unwrap();
         assert_eq!(
             probe_file(&path).unwrap().tags.track_no.as_deref(),
-            Some("5")
+            Some("5/12")
         );
 
         let restore = crate::metadata::util::temp_sibling(&path, "track-rollback");
@@ -911,6 +917,7 @@ mod tests {
             changes: vec![MetadataFieldChange {
                 field: MetadataField::Title,
                 old: None,
+                old_total: None,
                 new: "晴天 🌧".into(),
                 overwrite: false,
             }],
@@ -967,6 +974,7 @@ mod tests {
             changes: vec![MetadataFieldChange {
                 field: MetadataField::AlbumArtist,
                 old: None,
+                old_total: None,
                 new: "Mili".into(),
                 overwrite: false,
             }],

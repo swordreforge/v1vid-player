@@ -1854,6 +1854,7 @@ mod tests {
                     changes: vec![v1vid_core::api::MetadataFieldChange {
                         field: v1vid_core::api::MetadataField::Title,
                         old: None,
+                        old_total: None,
                         new: "Album".into(),
                         overwrite: false,
                     }],
