@@ -178,19 +178,105 @@ fn prepare_spatial_hrtf(
     Ok(())
 }
 
+/// Repairs shared graph/card state a previous daemon may have left behind.
+fn recover_startup_devices() {
+    // A previous daemon killed mid-switch can leave the graph forced to a
+    // rate, and this process would not know to clear it. Nothing else
+    // sets `clock.force-rate`, so every start begins from the default.
+    crate::sink::force_clock_rate(None);
+
+    // The same is true of the card profile and the sink's `PortConfig`:
+    // native DSD switches both and they are shared with every other
+    // application, so a daemon that died before undoing them leaves the
+    // whole card silent until it is re-plugged.
+    #[cfg(target_os = "linux")]
+    native_dsd::recover_leftover();
+}
+
+/// Keeps the main loop's spatial IR/HRTF runtime ready in the background.
+fn spawn_spatial_worker(
+    worker_spatial: Arc<SpatialControl>,
+    worker_rate: Arc<AtomicU32>,
+    worker_shutdown: Arc<AtomicBool>,
+    worker_lock: Arc<Mutex<()>>,
+) -> Result<()> {
+    std::thread::Builder::new()
+        .name("v1vid-spatial-ir".into())
+        .spawn(move || {
+            let mut last_attempt: Option<(String, u32, std::time::Instant)> = None;
+            let mut last_hrtf_attempt: Option<(String, u32, std::time::Instant)> = None;
+            while !worker_shutdown.load(Ordering::Relaxed) {
+                let rate = worker_rate.load(Ordering::Relaxed).max(1);
+                let (_, preset) = worker_spatial.version_and_snapshot();
+                let requested = preset.convolution.as_ref().and_then(|convolution| {
+                    (convolution.enabled && !convolution.ir_path.trim().is_empty())
+                        .then(|| convolution.ir_path.clone())
+                });
+                if let Some(path) = requested {
+                    if worker_spatial.has_ready_ir(&path, rate) {
+                        last_attempt = None;
+                    } else {
+                        let now = std::time::Instant::now();
+                        let retry = last_attempt
+                            .as_ref()
+                            .is_none_or(|(old_path, old_rate, at)| {
+                                old_path != &path
+                                    || *old_rate != rate
+                                    || now.duration_since(*at) >= std::time::Duration::from_secs(2)
+                            });
+                        if retry {
+                            last_attempt = Some((path.clone(), rate, now));
+                            if let Ok(_guard) = worker_lock.lock()
+                                && let Err(error) = prepare_spatial_ir(&worker_spatial, rate)
+                            {
+                                worker_spatial.set_ir_error(&path, error);
+                            }
+                        }
+                    }
+                } else {
+                    last_attempt = None;
+                }
+
+                let requested_hrtf = preset
+                    .hrtf
+                    .as_ref()
+                    .filter(|hrtf| hrtf.enabled)
+                    .map(hrtf_key);
+                if let Some(key) = requested_hrtf {
+                    if worker_spatial.has_ready_hrtf(&key, rate) {
+                        last_hrtf_attempt = None;
+                    } else {
+                        let now = std::time::Instant::now();
+                        let retry =
+                            last_hrtf_attempt
+                                .as_ref()
+                                .is_none_or(|(old_key, old_rate, at)| {
+                                    old_key != &key
+                                        || *old_rate != rate
+                                        || now.duration_since(*at)
+                                            >= std::time::Duration::from_secs(2)
+                                });
+                        if retry {
+                            last_hrtf_attempt = Some((key.clone(), rate, now));
+                            if let Ok(_guard) = worker_lock.lock()
+                                && let Err(error) = prepare_spatial_hrtf(&worker_spatial, rate)
+                            {
+                                worker_spatial.set_hrtf_error(&key, error);
+                            }
+                        }
+                    }
+                } else {
+                    last_hrtf_attempt = None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        })?;
+    Ok(())
+}
+
 impl Player {
     pub fn new() -> Result<Self> {
-        // A previous daemon killed mid-switch can leave the graph forced to a
-        // rate, and this process would not know to clear it. Nothing else
-        // sets `clock.force-rate`, so every start begins from the default.
-        crate::sink::force_clock_rate(None);
-
-        // The same is true of the card profile and the sink's `PortConfig`:
-        // native DSD switches both and they are shared with every other
-        // application, so a daemon that died before undoing them leaves the
-        // whole card silent until it is re-plugged.
-        #[cfg(target_os = "linux")]
-        native_dsd::recover_leftover();
+        recover_startup_devices();
 
         let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let (tx, rx) = unbounded();
@@ -369,83 +455,12 @@ impl Player {
             .spawn(move || run_decoder(rx, producer, shared))?;
 
         let spatial_ir_lock = Arc::new(Mutex::new(()));
-        let worker_spatial = spatial.clone();
-        let worker_rate = stream_rate.clone();
-        let worker_shutdown = monitor_shutdown.clone();
-        let worker_lock = spatial_ir_lock.clone();
-        std::thread::Builder::new()
-            .name("v1vid-spatial-ir".into())
-            .spawn(move || {
-                let mut last_attempt: Option<(String, u32, std::time::Instant)> = None;
-                let mut last_hrtf_attempt: Option<(String, u32, std::time::Instant)> = None;
-                while !worker_shutdown.load(Ordering::Relaxed) {
-                    let rate = worker_rate.load(Ordering::Relaxed).max(1);
-                    let (_, preset) = worker_spatial.version_and_snapshot();
-                    let requested = preset.convolution.as_ref().and_then(|convolution| {
-                        (convolution.enabled && !convolution.ir_path.trim().is_empty())
-                            .then(|| convolution.ir_path.clone())
-                    });
-                    if let Some(path) = requested {
-                        if worker_spatial.has_ready_ir(&path, rate) {
-                            last_attempt = None;
-                        } else {
-                            let now = std::time::Instant::now();
-                            let retry =
-                                last_attempt
-                                    .as_ref()
-                                    .is_none_or(|(old_path, old_rate, at)| {
-                                        old_path != &path
-                                            || *old_rate != rate
-                                            || now.duration_since(*at)
-                                                >= std::time::Duration::from_secs(2)
-                                    });
-                            if retry {
-                                last_attempt = Some((path.clone(), rate, now));
-                                if let Ok(_guard) = worker_lock.lock()
-                                    && let Err(error) = prepare_spatial_ir(&worker_spatial, rate)
-                                {
-                                    worker_spatial.set_ir_error(&path, error);
-                                }
-                            }
-                        }
-                    } else {
-                        last_attempt = None;
-                    }
-
-                    let requested_hrtf = preset
-                        .hrtf
-                        .as_ref()
-                        .filter(|hrtf| hrtf.enabled)
-                        .map(hrtf_key);
-                    if let Some(key) = requested_hrtf {
-                        if worker_spatial.has_ready_hrtf(&key, rate) {
-                            last_hrtf_attempt = None;
-                        } else {
-                            let now = std::time::Instant::now();
-                            let retry =
-                                last_hrtf_attempt
-                                    .as_ref()
-                                    .is_none_or(|(old_key, old_rate, at)| {
-                                        old_key != &key
-                                            || *old_rate != rate
-                                            || now.duration_since(*at)
-                                                >= std::time::Duration::from_secs(2)
-                                    });
-                            if retry {
-                                last_hrtf_attempt = Some((key.clone(), rate, now));
-                                if let Ok(_guard) = worker_lock.lock()
-                                    && let Err(error) = prepare_spatial_hrtf(&worker_spatial, rate)
-                                {
-                                    worker_spatial.set_hrtf_error(&key, error);
-                                }
-                            }
-                        }
-                    } else {
-                        last_hrtf_attempt = None;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-            })?;
+        spawn_spatial_worker(
+            spatial.clone(),
+            stream_rate.clone(),
+            monitor_shutdown.clone(),
+            spatial_ir_lock.clone(),
+        )?;
 
         let player = Self {
             tx,
