@@ -702,6 +702,13 @@ pub fn library_organize_apply(token: &str, confirm: bool) -> Result<OrganizeStat
     organize_status_from(value)
 }
 
+/// Immediately moves the album side of one manually classified track into the
+/// category directory, merging into an existing target album folder.
+pub fn library_organize_move_path(path: &str) -> Result<OrganizeStatus> {
+    let value = call("library.organize.move", json!({ "path": path }))?;
+    organize_status_from(value)
+}
+
 pub fn library_organize_status() -> Result<OrganizeStatus> {
     get("library.organize.status", json!({}))
 }

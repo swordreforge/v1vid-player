@@ -138,6 +138,76 @@ impl Engine {
         })))
     }
 
+    /// Moves the album side of one manually classified track into the
+    /// category layout. Used right after a manual verdict in the review list;
+    /// existing target album directories may be merged into, but existing
+    /// files still conflict and playback must be stopped.
+    pub(crate) fn library_organize_move_path(&self, params: Value) -> Result<Reply> {
+        let path = str_param(&params, "path")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| Error::Ipc("library.organize.move: missing path".into()))?;
+        let _operation = self.lock_operations()?;
+        if self.organize.running() {
+            return Err(Error::Other("文件移动任务正在运行".into()));
+        }
+        self.reject_background_before_organize()?;
+        let state = self.player.state();
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再移动文件".into()));
+        }
+        let roots = self.config_lock()?.music_roots.clone();
+        let built = organize::build_album_plan_for_path(
+            &self.db,
+            &roots,
+            state.status,
+            state.track.as_deref(),
+            path,
+        )?;
+        if built.public.summary.conflicts > 0 {
+            let detail = built
+                .public
+                .entries
+                .iter()
+                .find(|entry| entry.action == OrganizeAction::Conflict)
+                .and_then(|entry| entry.reason.as_deref())
+                .unwrap_or("存在冲突");
+            return Err(Error::Other(format!(
+                "计划存在 {} 个冲突，不能移动：{detail}",
+                built.public.summary.conflicts
+            )));
+        }
+        if !built.public.space_ok {
+            return Err(Error::Other(
+                built
+                    .public
+                    .space_error
+                    .clone()
+                    .unwrap_or_else(|| "目标空间不足".into()),
+            ));
+        }
+        if !plan_has_moves(&built) {
+            return Ok(Reply::from(json!({
+                "started": false,
+                "status": self.organize.status(),
+            })));
+        }
+        let started = self
+            .organize
+            .start_apply(self.db.clone(), self.player.clone(), built);
+        if !started {
+            let detail = self
+                .organize
+                .status()
+                .last_error
+                .unwrap_or_else(|| "未知错误".into());
+            return Err(Error::Other(format!("文件移动任务启动失败：{detail}")));
+        }
+        Ok(Reply::from(json!({
+            "started": true,
+            "status": self.organize.status(),
+        })))
+    }
+
     pub(crate) fn library_organize_status(&self, _params: Value) -> Result<Reply> {
         Reply::typed(&self.organize.status())
     }

@@ -174,7 +174,7 @@ impl App {
         let derived = &self.vocal_derived;
         rows.push(
             text(format!(
-                "待人工分类歌曲 {} 首 · 判决后从列表移除；试听按列表顺序播放，移动在「分类与整理」预览确认。",
+                "待人工分类歌曲 {} 首 · 人声/纯音乐判决后立即移动到分类目录（需停止播放）；未判定仅记录分类。",
                 derived.pending
             ))
             .font(typography::ui_font())
@@ -240,7 +240,7 @@ impl App {
                 self.manual_action_button("下一首", Message::Next, accent, text_color),
                 self.manual_action_button(
                     "人声",
-                    Message::TrackVocalJudge {
+                    Message::TrackVocalJudgeAndMove {
                         path: path.clone(),
                         class: VocalClass::Vocal,
                     },
@@ -249,7 +249,7 @@ impl App {
                 ),
                 self.manual_action_button(
                     "纯音乐",
-                    Message::TrackVocalJudge {
+                    Message::TrackVocalJudgeAndMove {
                         path: path.clone(),
                         class: VocalClass::Instrumental,
                     },

@@ -360,7 +360,9 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
   - 同步更新 `track_vocal.path`、歌单、`tracks.album`/`cover_path`，支持整张日志回滚；
 - 存在 `unknown`/未分类歌曲 → unknown 歌曲及其封面暂不动；已知的人声/器乐歌曲仍按上面
   规则拆分/移动，`entries` 额外给出 `skip` + `reason_code=unknown`；除非用户把该曲分类或
-  通过工具手动迁移（legacy `mode: file` 仍是显式逐文件入口）；
+  通过工具手动迁移（legacy `mode: file` 仍是显式逐文件入口）；人工分类页的
+  `人声/纯音乐` 判决会立即触发仅针对该专辑的 `album` 规划，允许并入此前拆分留下的
+  目标分类专辑目录（已有同名目标文件为冲突），与手动整理共享日志/回滚；
 
 - 正在播放该专辑 → `skip` + `playing`；已在目标分类目录 → `already_organized`；
 - 含 CUE 媒体 → 每个 span 都必须有人工歌曲判决；全部同为人声/器乐才移动整张 CUE 目录
@@ -392,13 +394,18 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 - `人工分类` 是**歌曲列表**：只列未分类/模型 unknown 单曲（不按 mtime/size 判过期，
   不提供清理过期按钮）；每行提供 `试听`
   （按待分类列表顺序播放/暂停）、`下一首`、`人声`、`纯音乐`、`未判定` 一键歌曲判决，
-  写入 `library.vocal.set` 后从列表移除；
+  写入 `library.vocal.set` 后从列表移除；其中 `人声/纯音乐` 判决成功后 UI 立即调用
+  `library.organize.move {path}`：按 `album` 规则移动该专辑/侧（器乐侧仍写实际
+  `(Instrumental)` 专辑标签，允许并入已存在的目标分类专辑目录，但已有目标文件仍冲突），
+  须停止播放；移动失败保留分类并告警，启动后沿用 `library.organize.status` 轮询与
+  journal 回滚；`未判定` 只记录分类不移动；
 - 播放页头部只显示一行克制的当前歌曲分类（`人声/纯音乐/未判定/未分类`，不显示过期标记）
   和小号 `纠错`；点击打开歌曲详情浮层（标题/艺术家/专辑/音频信息/路径/分数）并仅提供
   单曲 `人声/纯音乐/未判定` 修正，不移动文件；
 - 工具页整理卡片只显示计划摘要、冲突、进度与日志，不再铺开长串 skip 明细；
 - CLI：`ctl vocal snapshot|analyze [force]|status|cancel|set <path> vocal|instrumental|unknown`；
   `ctl organize plan [album|file]|apply [album|file] [token]|status|rollback [id]`。
+  IPC `library.organize.move {path}` 为人工分类页面的判决后立即移动入口。
 
 #### 6.6 验证重点
 

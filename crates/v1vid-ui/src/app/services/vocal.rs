@@ -457,6 +457,77 @@ impl App {
         )
     }
 
+    /// Manual review verdict: writes the class and, for vocal/instrumental,
+    /// immediately moves its album side through the organizer (merging into
+    /// an existing target category album directory when needed).
+    pub(crate) fn judge_track_and_move(
+        &mut self,
+        path: String,
+        class: VocalClass,
+    ) -> Task<Message> {
+        background::task(
+            {
+                let path = path.clone();
+                move || {
+                    let set_result =
+                        api::library_vocal_set(&path, class).map_err(|error| error.to_string());
+                    let move_result = if set_result.is_ok() && class != VocalClass::Unknown {
+                        api::library_organize_move_path(&path)
+                            .map(Some)
+                            .map_err(|error| error.to_string())
+                    } else {
+                        Ok(None)
+                    };
+                    (path, class, set_result, move_result)
+                }
+            },
+            |(path, class, set_result, move_result)| Message::VocalJudgeMoveDone {
+                path,
+                class,
+                set_result,
+                move_result,
+            },
+        )
+    }
+
+    pub(crate) fn apply_vocal_judge_move_done(
+        &mut self,
+        path: String,
+        class: VocalClass,
+        set_result: Result<(), String>,
+        move_result: Result<Option<v1vid_core::api::OrganizeStatus>, String>,
+    ) -> Task<Message> {
+        if let Err(error) = set_result {
+            return self.apply_vocal_set_done(path, class, Err(error));
+        }
+        self.vocal_supported = Some(true);
+        self.vocal_error = None;
+        self.vocal_derived
+            .set_manual_local(&path, class, &self.tracks);
+        if self.view == View::Library {
+            self.refresh_wall_view();
+        }
+        let vocal = self.refresh_vocal();
+        match move_result {
+            Ok(Some(status)) => {
+                self.set_status(format!("分类标记：{}", class_label(class)));
+                let organize = self.apply_organize_started(Ok(status));
+                Task::batch([vocal, organize])
+            }
+            Ok(None) => {
+                self.set_status(format!("分类标记：{}", class_label(class)));
+                vocal
+            }
+            Err(error) => {
+                self.set_status_level(
+                    NoticeLevel::Warn,
+                    format!("分类已保存，但文件移动失败：{error}"),
+                );
+                vocal
+            }
+        }
+    }
+
     /// Plays pending songs in library order starting at `path`; clicking the
     /// same row toggles pause/resume. Used by the tools manual review list.
     pub(crate) fn audition_track(&mut self, path: String) -> Task<Message> {

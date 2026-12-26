@@ -78,7 +78,14 @@ model `unknown`; manual verdicts including manual `未判定` leave the list; me
 Each row shows title/artist/album and pending reason, with inline buttons: `试听` (plays the
 pending-song queue from this row; same row toggles pause/resume), `下一首`, `人声`, `纯音乐`, and
 `未判定`. Every verdict calls `library.vocal.set` for that one song path only and removes the row
-from the pending list. There is no album-level verdict or album classification anywhere in the UI.
+from the pending list. In this review list, `人声` and `纯音乐` immediately call
+`library.organize.move` for the same path: `album` layout moves that album/side into `人声/` or
+`纯音乐/` (including the `(Instrumental)` album/tag rewrite), merging into an existing target
+album directory while still refusing existing files. Playback must be stopped and the album must
+not be blocked by conflicts; if the move fails the verdict stays saved and the top bar shows a
+warning, while a started move polls `library.organize.status` and refreshes library/vocal. The
+`未判定` verdict records classification without moving. There is no album-level verdict or album
+classification anywhere in the UI.
 
 The library header adds a session-only `筛选: 全部 / 人声 / 纯音乐 / 未判定` cycle chip next to
 `分组` (not written to `ui.json`). The filter applies to the cover wall (albums without a

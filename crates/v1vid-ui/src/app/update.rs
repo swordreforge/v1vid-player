@@ -435,6 +435,17 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseCorrection => state.correction_open = false,
         Message::TrackVocalJudge { path, class } => return state.judge_track(path, class),
+        Message::TrackVocalJudgeAndMove { path, class } => {
+            return state.judge_track_and_move(path, class);
+        }
+        Message::VocalJudgeMoveDone {
+            path,
+            class,
+            set_result,
+            move_result,
+        } => {
+            return state.apply_vocal_judge_move_done(path, class, set_result, move_result);
+        }
         Message::VocalSetDone {
             path,
             class,

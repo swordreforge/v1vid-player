@@ -1198,6 +1198,30 @@ fn build_album_plan(
     playback_status: PlaybackStatus,
     current_track: Option<&Track>,
 ) -> Result<BuiltPlan> {
+    build_album_plan_filtered(db, roots, playback_status, current_track, None, false)
+}
+
+/// Builds the album move plan for the album containing `path` after a manual
+/// verdict. Target album directories that already exist may receive the
+/// newly classified side as a merge, while existing files are still conflicts.
+pub(crate) fn build_album_plan_for_path(
+    db: &Db,
+    roots: &[PathBuf],
+    playback_status: PlaybackStatus,
+    current_track: Option<&Track>,
+    path: &str,
+) -> Result<BuiltPlan> {
+    build_album_plan_filtered(db, roots, playback_status, current_track, Some(path), true)
+}
+
+fn build_album_plan_filtered(
+    db: &Db,
+    roots: &[PathBuf],
+    playback_status: PlaybackStatus,
+    current_track: Option<&Track>,
+    scope_path: Option<&str>,
+    merge_existing: bool,
+) -> Result<BuiltPlan> {
     let tracks = db.list_tracks()?;
     let vocal_snapshot = db.vocal_snapshot()?;
     let vocal_map: HashMap<&str, &VocalEntry> = vocal_snapshot
@@ -1243,7 +1267,18 @@ fn build_album_plan(
     let mut planned_targets: HashSet<String> = HashSet::new();
     let album_dirs: HashSet<PathBuf> = groups.iter().map(|group| group.dir.clone()).collect();
 
+    let mut scope_found = scope_path.is_none();
     for group in &groups {
+        if let Some(path) = scope_path {
+            let matches = group
+                .tracks
+                .iter()
+                .any(|track| track.path == path || track.media() == path);
+            if !matches {
+                continue;
+            }
+            scope_found = true;
+        }
         let is_cue = album::group_is_cue(group);
         let aggregate = album::aggregate_model(&group.tracks, &vocal_map, false);
         let all_cue_manual = !is_cue
@@ -1394,18 +1429,30 @@ fn build_album_plan(
         let uniform_instrumental =
             vocal_tracks.is_empty() && !instrumental_tracks.is_empty() && unknown_tracks.is_empty();
 
-        if uniform_vocal || uniform_instrumental {
+        let uniform_target_dir = if uniform_vocal {
+            Some(
+                root.join(CATEGORY_VOCAL)
+                    .join(vocal_relative(&base_relative)),
+            )
+        } else if uniform_instrumental {
+            Some(
+                root.join(CATEGORY_INSTRUMENTAL)
+                    .join(instrumental_relative(&base_relative)),
+            )
+        } else {
+            None
+        };
+        let merge_uniform_target = merge_existing
+            && uniform_target_dir
+                .as_ref()
+                .is_some_and(|target| *target != source_dir && path_exists(target));
+        if (uniform_vocal || uniform_instrumental) && !merge_uniform_target {
             let category = if uniform_instrumental {
                 CATEGORY_INSTRUMENTAL
             } else {
                 CATEGORY_VOCAL
             };
-            let target_relative = if uniform_instrumental {
-                instrumental_relative(&base_relative)
-            } else {
-                vocal_relative(&base_relative)
-            };
-            let target_dir = root.join(category).join(&target_relative);
+            let target_dir = uniform_target_dir.expect("uniform target");
             let target_text = target_dir.to_string_lossy().into_owned();
 
             let mut track_moves = Vec::with_capacity(group.tracks.len());
@@ -1848,7 +1895,43 @@ fn build_album_plan(
         let source_stays =
             !unknown_tracks.is_empty() || sides.iter().any(|side| side.target_dir == source_dir);
         let cover_files = collect_album_cover_files(&group.tracks, &source_dir, &album_dirs);
-        if !cover_files.is_empty() && !sides.is_empty() {
+        let merging_cover_targets = merge_existing
+            && sides
+                .iter()
+                .any(|side| side.target_dir != source_dir && path_exists(&side.target_dir));
+        if merging_cover_targets {
+            for side in &mut sides {
+                if side.target_dir == source_dir {
+                    continue;
+                }
+                let target_dir_exists = path_exists(&side.target_dir);
+                if target_dir_exists && !side.target_dir.is_dir() {
+                    continue;
+                }
+                for cover in &cover_files {
+                    let Ok(relative_cover) = cover.strip_prefix(&source_dir) else {
+                        continue;
+                    };
+                    let target = side.target_dir.join(relative_cover);
+                    if target_dir_exists && path_exists(&target) {
+                        continue;
+                    }
+                    let size = file_size(cover);
+                    side.bytes = side.bytes.saturating_add(size);
+                    side.companions.push(OrganizePlanFile {
+                        kind: "cover_copy".into(),
+                        source: cover.to_string_lossy().into_owned(),
+                        target: target.to_string_lossy().into_owned(),
+                    });
+                    side.files.push(PlannedFile {
+                        source: cover.clone(),
+                        target,
+                        kind: "cover",
+                        copy: true,
+                    });
+                }
+            }
+        } else if !cover_files.is_empty() && !sides.is_empty() {
             if source_stays {
                 for side in &mut sides {
                     if side.target_dir == source_dir {
@@ -1921,7 +2004,7 @@ fn build_album_plan(
         let mut conflict_reason: Option<String> = None;
         for side in &sides {
             if side.target_dir != source_dir {
-                if path_exists(&side.target_dir) {
+                if path_exists(&side.target_dir) && !(merge_existing && side.target_dir.is_dir()) {
                     conflict_reason = Some(format!("目标专辑目录已存在：{}", side.target_text));
                     break;
                 }
@@ -2056,6 +2139,12 @@ fn build_album_plan(
         if !source_stays {
             cleanup_dirs.push(source_text);
         }
+    }
+    if !scope_found {
+        return Err(Error::Other(format!(
+            "找不到要移动的曲目：{}",
+            scope_path.unwrap_or_default()
+        )));
     }
 
     let mut required_by_root: BTreeMap<PathBuf, u64> = BTreeMap::new();
@@ -5053,6 +5142,218 @@ mod tests {
             .unwrap()
             .expect("restored instrumental");
         assert_eq!(restored_inst.album, "Album");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn manual_vocal_merge_moves_leftover_into_existing_album_and_rolls_back() {
+        let base = temp_root("manual-merge-vocal");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+
+        let vocal_song = album.join("01 vocal.flac");
+        let inst_song = album.join("02 inst.flac");
+        let unknown_song = album.join("03 unknown.flac");
+        let cover = album.join("cover.jpg");
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
+        write_test_flac(&unknown_song);
+        fs::write(&cover, b"cover").unwrap();
+        let cover_text = cover.to_string_lossy().into_owned();
+        let mut vocal_track = add_track(&db, &vocal_song, "Vocal", None);
+        vocal_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&vocal_track).unwrap();
+        set_model_class(&db, &vocal_track, VocalClass::Vocal);
+        let mut inst_track = add_track(&db, &inst_song, "Inst", None);
+        inst_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&inst_track).unwrap();
+        set_model_class(&db, &inst_track, VocalClass::Instrumental);
+        let mut unknown_track = add_track(&db, &unknown_song, "Unknown", None);
+        unknown_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&unknown_track).unwrap();
+
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "manual-merge-initial");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        let vocal_target = root.join("人声").join("Artist").join("Album");
+        assert!(vocal_target.join("01 vocal.flac").is_file());
+        assert!(album.join("03 unknown.flac").is_file());
+
+        db.set_vocal_manual(&unknown_track.path, VocalClass::Vocal)
+            .unwrap();
+        let built = build_album_plan_for_path(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+            &unknown_track.path,
+        )
+        .unwrap();
+        assert_eq!(
+            built.public.summary.conflicts, 0,
+            "{:?}",
+            built.public.entries
+        );
+        assert_eq!(
+            built.public.summary.movable, 1,
+            "{:?}",
+            built.public.entries
+        );
+        assert!(built.album_moves.is_empty());
+        assert_eq!(built.moves.len(), 1);
+
+        let journal = journal_from_plan(&built, "manual-merge-vocal");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+
+        let moved = vocal_target.join("03 unknown.flac");
+        assert!(moved.is_file());
+        assert!(!unknown_song.exists());
+        assert!(vocal_target.join("cover.jpg").is_file());
+        let moved_track = db
+            .get_track_by_path(moved.to_string_lossy().as_ref())
+            .unwrap()
+            .expect("merged track");
+        assert_eq!(moved_track.album, "Album");
+        assert_eq!(
+            moved_track.cover_path.as_deref(),
+            Some(vocal_target.join("cover.jpg").to_string_lossy().as_ref())
+        );
+        let vocal = db.vocal_snapshot().unwrap();
+        assert!(vocal.entries.iter().any(|entry| {
+            entry.path == moved.to_string_lossy()
+                && entry.class == VocalClass::Vocal
+                && entry.source == VocalSource::Manual
+        }));
+
+        let journal_path = journal_path(&journal_dir, "manual-merge-vocal");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(unknown_song.is_file());
+        assert!(!album.join("01 vocal.flac").is_file());
+        assert!(!moved.exists());
+        let restored = db
+            .get_track_by_path(&unknown_track.path)
+            .unwrap()
+            .expect("restored leftover");
+        assert_eq!(restored.album, "Album");
+        assert_eq!(restored.cover_path.as_deref(), Some(cover_text.as_str()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn manual_instrumental_merge_writes_suffix_tag_and_rolls_back() {
+        let base = temp_root("manual-merge-inst");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+
+        let vocal_song = album.join("01 vocal.flac");
+        let inst_song = album.join("02 inst.flac");
+        let unknown_song = album.join("03 unknown.flac");
+        let cover = album.join("cover.jpg");
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
+        write_test_flac(&unknown_song);
+        fs::write(&cover, b"cover").unwrap();
+        let cover_text = cover.to_string_lossy().into_owned();
+        let mut vocal_track = add_track(&db, &vocal_song, "Vocal", None);
+        vocal_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&vocal_track).unwrap();
+        set_model_class(&db, &vocal_track, VocalClass::Vocal);
+        let mut inst_track = add_track(&db, &inst_song, "Inst", None);
+        inst_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&inst_track).unwrap();
+        set_model_class(&db, &inst_track, VocalClass::Instrumental);
+        let mut unknown_track = add_track(&db, &unknown_song, "Unknown", None);
+        unknown_track.cover_path = Some(cover_text.clone());
+        db.upsert_track(&unknown_track).unwrap();
+
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "manual-inst-initial");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        let inst_target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)");
+        assert!(inst_target.join("02 inst.flac").is_file());
+        assert!(album.join("03 unknown.flac").is_file());
+
+        db.set_vocal_manual(&unknown_track.path, VocalClass::Instrumental)
+            .unwrap();
+        let built = build_album_plan_for_path(
+            &db,
+            std::slice::from_ref(&root),
+            PlaybackStatus::Stopped,
+            None,
+            &unknown_track.path,
+        )
+        .unwrap();
+        assert_eq!(
+            built.public.summary.conflicts, 0,
+            "{:?}",
+            built.public.entries
+        );
+        assert_eq!(
+            built.public.summary.movable, 1,
+            "{:?}",
+            built.public.entries
+        );
+        assert!(built.album_moves.is_empty());
+        assert_eq!(built.moves.len(), 1);
+        assert_eq!(built.moves[0].tags.len(), 1);
+
+        let journal = journal_from_plan(&built, "manual-merge-inst");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+
+        let moved = inst_target.join("03 unknown.flac");
+        assert!(moved.is_file());
+        assert!(!unknown_song.exists());
+        assert_eq!(
+            crate::metadata::probe::probe_file(&moved)
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("Album (Instrumental)")
+        );
+        let moved_track = db
+            .get_track_by_path(moved.to_string_lossy().as_ref())
+            .unwrap()
+            .expect("merged instrumental track");
+        assert_eq!(moved_track.album, "Album (Instrumental)");
+        assert_eq!(
+            moved_track.cover_path.as_deref(),
+            Some(inst_target.join("cover.jpg").to_string_lossy().as_ref())
+        );
+
+        let journal_path = journal_path(&journal_dir, "manual-merge-inst");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(unknown_song.is_file());
+        assert!(!moved.exists());
+        assert_eq!(
+            crate::metadata::probe::probe_file(&unknown_song)
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            None
+        );
+        let restored = db
+            .get_track_by_path(&unknown_track.path)
+            .unwrap()
+            .expect("restored leftover");
+        assert_eq!(restored.album, "Album");
+        assert_eq!(restored.cover_path.as_deref(), Some(cover_text.as_str()));
         let _ = fs::remove_dir_all(&base);
     }
 

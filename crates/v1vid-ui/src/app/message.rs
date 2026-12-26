@@ -433,6 +433,18 @@ pub enum Message {
         path: String,
         class: VocalClass,
     },
+    /// Manual review verdict that also moves the album side immediately.
+    TrackVocalJudgeAndMove {
+        path: String,
+        class: VocalClass,
+    },
+    /// Result of writing a verdict and its optional immediate move.
+    VocalJudgeMoveDone {
+        path: String,
+        class: VocalClass,
+        set_result: Result<(), String>,
+        move_result: Result<Option<OrganizeStatus>, String>,
+    },
     /// Start or re-run the user-initiated vocal classification job.
     VocalAnalyze(bool),
     /// Ask the running vocal job to stop before the next track.
