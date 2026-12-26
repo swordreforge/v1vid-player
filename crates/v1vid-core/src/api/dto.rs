@@ -675,7 +675,19 @@ pub struct AlbumVocalSnapshot {
 
 /// How `library.organize.*` builds a plan: one media file at a time or one
 /// whole album directory at a time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum OrganizeMode {
     #[default]
@@ -701,7 +713,18 @@ impl OrganizeMode {
 }
 
 /// Result of one physical file considered by the organize planner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum OrganizeAction {
     Move,
@@ -710,7 +733,9 @@ pub enum OrganizeAction {
 }
 
 /// A companion file (CUE sheet or LRC sidecar) that travels with an audio file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
+)]
 pub struct OrganizePlanFile {
     pub source: String,
     pub target: String,
@@ -719,7 +744,7 @@ pub struct OrganizePlanFile {
 }
 
 /// One audio media file in a dry-run move plan, with all CUE spans grouped.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize)]
 pub struct OrganizePlanEntry {
     pub source: String,
     pub target: String,
@@ -741,7 +766,9 @@ pub struct OrganizePlanEntry {
     pub reason_code: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
+)]
 pub struct OrganizeSummary {
     pub movable: usize,
     pub skipped: usize,
@@ -754,7 +781,7 @@ pub struct OrganizeSummary {
 }
 
 /// Read-only dry-run of a classification-based file move.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize)]
 pub struct OrganizePlan {
     #[serde(default)]
     pub mode: OrganizeMode,
@@ -774,6 +801,28 @@ pub struct OrganizePlan {
     pub space_ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_error: Option<String>,
+}
+
+impl OrganizePlan {
+    /// Serialize to the binary rkyv format used by
+    /// `library.organize.plan_result` with `format = "rkyv"`.
+    pub fn to_rkyv(&self) -> Result<Vec<u8>> {
+        let mut buffer = Vec::new();
+        self.to_rkyv_into(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    pub fn to_rkyv_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
+        buffer.clear();
+        rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, &mut *buffer)
+            .map_err(|error| Error::Other(format!("rkyv encode organize plan: {error}")))?;
+        Ok(())
+    }
+
+    pub fn from_rkyv(bytes: &[u8]) -> Result<Self> {
+        rkyv::from_bytes::<Self, rkyv::rancor::Error>(bytes)
+            .map_err(|error| Error::Other(format!("rkyv decode organize plan: {error}")))
+    }
 }
 
 /// Persistent move journal summary exposed to clients and `ctl`.

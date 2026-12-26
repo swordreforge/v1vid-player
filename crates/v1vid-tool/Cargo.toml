@@ -10,5 +10,12 @@ name = "v1vid_tool"
 path = "src/lib.rs"
 
 [dependencies]
+rkyv = { version = "0.8", default-features = false, features = [
+    "std",
+    "bytecheck",
+    "little_endian",
+    "pointer_width_32",
+    "unaligned",
+] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

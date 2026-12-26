@@ -16,9 +16,10 @@ use crate::equal_loudness::EqualLoudnessConfig;
 use crate::error::{Error, Result};
 use crate::ipc;
 use crate::ipc::protocol::{
-    BINARY_FORMAT_PLAYLIST_RKYV, BINARY_FORMAT_QUEUE_RKYV, BINARY_FORMAT_SNAPSHOT_RKYV,
-    BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_PLAYLIST, BINARY_SCHEMA_QUEUE, BINARY_SCHEMA_SNAPSHOT,
-    BINARY_SCHEMA_SYNC, RawResponse,
+    BINARY_FORMAT_ORGANIZE_PLAN_RKYV, BINARY_FORMAT_PLAYLIST_RKYV, BINARY_FORMAT_QUEUE_RKYV,
+    BINARY_FORMAT_SNAPSHOT_RKYV, BINARY_FORMAT_SYNC_RKYV, BINARY_SCHEMA_ORGANIZE_PLAN,
+    BINARY_SCHEMA_PLAYLIST, BINARY_SCHEMA_QUEUE, BINARY_SCHEMA_SNAPSHOT, BINARY_SCHEMA_SYNC,
+    RawResponse,
 };
 use crate::lyrics::LyricDoc;
 use crate::model::{AudioMode, DsdMode, LoopMode, PlayerState, ReplayGainMode, Track};
@@ -94,7 +95,10 @@ fn request<T: DeserializeOwned>(method: &str, params: Value) -> Result<T> {
 }
 
 fn request_raw(method: &str, params: Value) -> Result<RawResponse> {
-    let timeout = request_timeout();
+    request_raw_with_timeout(method, params, request_timeout())
+}
+
+fn request_raw_with_timeout(method: &str, params: Value, timeout: Duration) -> Result<RawResponse> {
     ipc::request_raw_with_timeout(method, params, timeout)
         .map_err(|error| map_request_error(error, timeout))
 }
@@ -707,14 +711,35 @@ pub fn library_organize_plan_start(mode: &str) -> Result<OrganizeStatus> {
     organize_status_from(value)
 }
 
-/// Fetches the completed background plan once `planning` is false. Returns
-/// the plan generation error when the job failed.
+/// Fetches the completed background plan once `planning` is false. Prefers
+/// the rkyv binary frame and falls back to JSON from older daemons.
 pub fn library_organize_plan_result() -> Result<OrganizePlan> {
-    request_with_timeout(
+    decode_organize_plan_response(request_raw_with_timeout(
         "library.organize.plan_result",
-        json!({}),
+        json!({ "format": "rkyv" }),
         organize_plan_timeout(),
-    )
+    )?)
+}
+
+fn decode_organize_plan_response(response: RawResponse) -> Result<OrganizePlan> {
+    match response {
+        RawResponse::Binary {
+            format,
+            schema,
+            payload,
+        } => {
+            if format != BINARY_FORMAT_ORGANIZE_PLAN_RKYV {
+                return Err(Error::Ipc(format!("不支持的整理计划格式：{format}")));
+            }
+            if schema != BINARY_SCHEMA_ORGANIZE_PLAN {
+                return Err(Error::Ipc(format!(
+                    "整理计划版本不一致（收到 {schema}，当前支持 {BINARY_SCHEMA_ORGANIZE_PLAN}），请更新 v1vid 组件"
+                )));
+            }
+            OrganizePlan::from_rkyv(&payload)
+        }
+        RawResponse::Json(raw) => serde_json::from_str(&raw).map_err(Error::from),
+    }
 }
 
 /// Explicit plan mode: `album` moves whole album directories; `file` is the
@@ -1132,6 +1157,80 @@ mod tests {
         })
         .unwrap_err();
         assert!(mismatch.to_string().contains("不支持的歌单快照格式"));
+    }
+
+    fn sample_organize_plan() -> OrganizePlan {
+        OrganizePlan {
+            mode: crate::api::dto::OrganizeMode::Album,
+            token: "token-1".into(),
+            entries: vec![crate::api::dto::OrganizePlanEntry {
+                source: "/music/Artist/Album".into(),
+                target: "/music/人声/Artist/Album".into(),
+                action: crate::api::dto::OrganizeAction::Move,
+                class: Some(VocalClass::Vocal),
+                category: "人声".into(),
+                tracks: 2,
+                bytes: 100,
+                companions: Vec::new(),
+                reason: None,
+                reason_code: None,
+            }],
+            entries_total: 1,
+            entries_truncated: false,
+            summary: crate::api::dto::OrganizeSummary {
+                movable: 1,
+                files: 2,
+                tracks: 2,
+                bytes: 100,
+                ..Default::default()
+            },
+            required_bytes: 100,
+            available_bytes: Some(1000),
+            space_ok: true,
+            space_error: None,
+        }
+    }
+
+    #[test]
+    fn organize_plan_result_accepts_rkyv_and_json_fallback() {
+        let plan = sample_organize_plan();
+        let binary = RawResponse::Binary {
+            format: BINARY_FORMAT_ORGANIZE_PLAN_RKYV,
+            schema: BINARY_SCHEMA_ORGANIZE_PLAN,
+            payload: plan.to_rkyv().unwrap(),
+        };
+        let decoded = decode_organize_plan_response(binary).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::to_value(&plan).unwrap()
+        );
+        let json = RawResponse::Json(serde_json::to_string(&plan).unwrap());
+        let decoded = decode_organize_plan_response(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::to_value(&plan).unwrap()
+        );
+        let wrong_format = decode_organize_plan_response(RawResponse::Binary {
+            format: 99,
+            schema: BINARY_SCHEMA_ORGANIZE_PLAN,
+            payload: plan.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(wrong_format.to_string().contains("不支持的整理计划格式"));
+        let wrong_schema = decode_organize_plan_response(RawResponse::Binary {
+            format: BINARY_FORMAT_ORGANIZE_PLAN_RKYV,
+            schema: BINARY_SCHEMA_ORGANIZE_PLAN + 1,
+            payload: plan.to_rkyv().unwrap(),
+        })
+        .unwrap_err();
+        assert!(wrong_schema.to_string().contains("整理计划版本不一致"));
+        let bytes = plan.to_rkyv().unwrap();
+        let damaged = decode_organize_plan_response(RawResponse::Binary {
+            format: BINARY_FORMAT_ORGANIZE_PLAN_RKYV,
+            schema: BINARY_SCHEMA_ORGANIZE_PLAN,
+            payload: bytes[..bytes.len() / 2].to_vec(),
+        });
+        assert!(damaged.is_err());
     }
 
     #[test]

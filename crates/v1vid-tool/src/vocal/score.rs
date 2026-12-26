@@ -5,7 +5,18 @@ use serde::{Deserialize, Serialize};
 use crate::vocal::error::VocalError;
 
 /// Result of one track after aggregation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum VocalClass {
     Unknown,

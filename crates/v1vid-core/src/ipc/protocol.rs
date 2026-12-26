@@ -38,6 +38,9 @@ pub(crate) const BINARY_SCHEMA_PLAYLIST: u16 = 1;
 /// `format` byte for an rkyv-encoded `library.snapshot` LibrarySync.
 pub(crate) const BINARY_FORMAT_SYNC_RKYV: u8 = 4;
 pub(crate) const BINARY_SCHEMA_SYNC: u16 = 1;
+/// `format` byte for an rkyv-encoded `library.organize.plan_result`.
+pub(crate) const BINARY_FORMAT_ORGANIZE_PLAN_RKYV: u8 = 5;
+pub(crate) const BINARY_SCHEMA_ORGANIZE_PLAN: u16 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {

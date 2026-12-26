@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 
 use crate::api::dto::{OrganizeAction, OrganizeMode};
-use crate::engine::Engine;
 use crate::engine::handlers::{bool_param, str_param};
+use crate::engine::{Engine, wants_rkyv};
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
+use crate::ipc::protocol::{BINARY_FORMAT_ORGANIZE_PLAN_RKYV, BINARY_SCHEMA_ORGANIZE_PLAN};
 use crate::model::PlaybackStatus;
 use crate::organize;
 
@@ -78,12 +79,20 @@ impl Engine {
         })))
     }
 
-    pub(crate) fn library_organize_plan_result(&self, _params: Value) -> Result<Reply> {
+    pub(crate) fn library_organize_plan_result(&self, params: Value) -> Result<Reply> {
         let status = self.organize.status();
         if status.planning {
             return Err(Error::Other("整理计划仍在生成中".into()));
         }
         if let Some(plan) = self.organize.take_plan_result() {
+            if wants_rkyv(&params) {
+                let payload = plan.to_rkyv()?;
+                return Ok(Reply::binary(
+                    BINARY_FORMAT_ORGANIZE_PLAN_RKYV,
+                    BINARY_SCHEMA_ORGANIZE_PLAN,
+                    payload,
+                ));
+            }
             return Reply::typed(&plan);
         }
         if let Some(error) = status.last_error {
