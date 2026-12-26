@@ -1,5 +1,14 @@
 use super::*;
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use v1vid_core::api::{LibrarySnapshot, LibrarySync};
 use v1vid_core::model::Track;
+use v1vid_core::scan::ScanStatus;
+
+use crate::app::{App, View, WallArt};
+use crate::library::{VocalFilter, WallFacet};
+use crate::wall;
 
 fn status(running: bool, generation: u64) -> ScanStatus {
     ScanStatus {
