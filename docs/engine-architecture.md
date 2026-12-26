@@ -216,7 +216,7 @@ skips manual rows; `library.vocal.snapshot/status/cancel` return JSON.
 Removing tracks deletes their vocal rows and bumps the vocal revision; organizer
 moves update `track_vocal.path`. `ctl vocal ...` is the CLI; the UI tools cards,
 library filter and album-row per-track manual marking are wired.
-The separate classification-based file-moving layer lives in `organize.rs` +
+The separate classification-based file-moving layer lives in `organize/` +
 `db/organize.rs` (`library.organize.plan/apply/status/rollback`, `ctl organize`,
 tools-page card): dry-run token plans, stopped-playback requirement, conflict and
 space checks, `人声/纯音乐/未判定` destination buckets, `.lrc`/CUE companion moves,

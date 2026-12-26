@@ -148,7 +148,7 @@ must-follow rules and pointers.
   required; failure keeps the verdict and warns). The player page shows a restrained
   song-class line + `纠错` song-details overlay (song correction only, no file moves);
   album/wall pages have no manual badges. Separate classification-based file relocation
-  lives in `core/src/organize.rs` + `db/organize.rs` (`library.organize.plan/apply/move/
+  lives in `core/src/organize/` + `db/organize.rs` (`library.organize.plan/apply/move/
   status/rollback`, `ctl organize`, tools page card, `data_dir/organize` journals,
   rollback; requires stopped playback and token/conflict/space checks). `organize.plan` defaults
   to `mode: "album"` in UI/CLI: vocal songs keep the original album name in `人声/`,

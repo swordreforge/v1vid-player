@@ -120,39 +120,52 @@
 
 ## 3. 分级拆分方案
 
-### 3.1 P0：`core/src/organize.rs` → `organize/`
+### 3.1 P0：`core/src/organize.rs` → `organize/`（已完成，2026-12-26）
 
-`organize.rs` 当前加载、文件和专辑计划、标签探测缓存、封面规划、空间检查、journal IO、
+`organize.rs` 原先加载、文件和专辑计划、标签探测缓存、封面规划、空间检查、journal IO、
 apply、rollback、后台 job 和测试全部放在一个文件里，是唯一同时满足“超大文件 + 超长函数 +
 多职责”的模块。
 
-建议先在同文件内把 `build_album_plan_filtered` 的阶段提成私有函数，再纯移动为目录模块：
+实施结果：
+
+- `crates/v1vid-core/src/organize.rs`（7836 行）已拆为 `crates/v1vid-core/src/organize/`
+  下 15 个模块文件，原公共路径 `crate::organize::*` 保持兼容；
+- `build_album_plan_filtered` 从 1191 行降到约 535 行，拆出 tag probe、uniform 曲目映射、
+  split side 规划、共享封面、split 目标校验、最终空间/汇总/token 构造六组 helper；
+- 原 2731 行测试移动到 `organize/tests.rs`，`include_bytes!` 夹具路径同步调整；
+- organize 相关 40 个测试及 workspace 全量测试保持通过。
+
+实际模块结构：
 
 ```text
 core/src/organize/
-  mod.rs            # 公共入口、常量、re-export，保持 crate::organize::* 路径
-  types.rs          # JournalFile / OrganizeJournal / Planned* / BuiltPlan
-  categories.rs     # class_category / instrumental_* / 分类路径规则
-  index.rs          # DirectoryIndex、目录统计、封面文件收集
-  probe_cache.rs    # TagProbeInfo、organizer probe cache、tag plan
-  plan_file.rs      # build_file_plan、compact_plan
-  plan_album.rs     # build_album_plan_filtered 拆分后的专辑规划
-  journal_io.rs     # checksum/write/load/prune/recover/overlap
-  apply.rs          # OrganizeJob apply、批处理、标签写入
-  rollback.rs       # rollback、restore_files/tags、DB inverse
-  tests.rs          # 现有测试，后续再按 plan/apply/rollback 拆
+  mod.rs              # 公共入口、共享常量/类型与 re-export，保持 crate::organize::* 路径
+  categories.rs       # class_category / instrumental_* / 分类路径规则
+  index.rs            # DirectoryIndex、目录统计、封面文件收集
+  fs_ops.rs           # 路径/哈希/复制/移动/空间检查/文件对比
+  probe_cache.rs      # TagProbeInfo、probe cache、collect_tag_probe_tasks、resolve_tag_probes
+  plan.rs             # plan_token、build_plan、build_plan_mode、compact_plan
+  plan_file.rs        # build_file_plan
+  plan_album.rs       # album 入口、build_album_plan_filtered、plan_uniform_track_moves、finish_album_plan
+  plan_album_split.rs # SplitSidePlan、plan_split_side_moves、plan_shared_covers、validate_split_sides
+  journal.rs          # journal checksum/write/load/prune/recover/overlap、JournalBatchBuilder
+  job.rs              # OrganizeJob 状态机、plan/apply/rollback/recovery 线程
+  sync.rs             # DB/播放器路径同步、inverse moves
+  apply.rs            # apply_journal、标签写入、批处理 apply
+  rollback.rs         # restore_files/tags、run_rollback
+  tests.rs            # 原测试模块
 ```
 
-`build_album_plan_filtered` 建议拆成明确阶段：
+`build_album_plan_filtered` 已拆出的阶段：
 
-1. `collect_tag_probe_tasks`：从专辑/曲目和人工分类生成需要探测的媒体/目标标签集合。
-2. `load_cached_probes` + `probe_fresh_tags`：使用 organizer probe cache，未命中并行
-   `probe_file` 并回写缓存。
-3. `plan_uniform_album_move`：整张专辑统一归类时的目标目录、曲目移动、标签和冲突处理。
-4. `plan_split_sides`：人声/纯音乐/未判定混合专辑的 side 分组、路径映射、封面对应。
-5. `plan_shared_covers`：合并已有目标专辑时的共享封面复制/移动策略。
-6. `validate_album_targets`：目标目录、目标文件、已有文件、OS 路径长度、计划内重复冲突。
-7. `build_album_plan_result`：汇总 entries/summary/空间检查/token 并构造 `BuiltPlan`。
+1. `collect_tag_probe_tasks` + `resolve_tag_probes`：生成标签探测任务，使用 organizer
+   probe cache，未命中并行探测并回写缓存。
+2. `plan_uniform_track_moves`：整张专辑统一归类时的曲目路径/标签映射与冲突错误。
+3. `plan_split_side_moves`：人声/纯音乐/未判定混合专辑的 side 分组、路径映射、标签和
+   `.lrc` companion 规划。
+4. `plan_shared_covers`：合并已有目标专辑时的共享封面复制/移动策略。
+5. `validate_split_sides`：目标目录、目标文件、已有文件、OS 路径长度、计划内重复冲突。
+6. `finish_album_plan`：汇总 entries/summary/空间检查/token 并构造 `BuiltPlan`。
 
 额外的简化机会：
 
