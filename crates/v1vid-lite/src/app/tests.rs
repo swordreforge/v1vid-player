@@ -1,8 +1,11 @@
+use super::view::{format_ms, row_meta_for};
 use super::*;
 use std::sync::mpsc;
+use taut::Role;
 use taut::testing::Trial;
+use v1vid_core::api::LibrarySync;
 use v1vid_core::lyrics::LyricLine;
-use v1vid_core::model::Track;
+use v1vid_core::model::{LoopMode, PlaybackStatus, Track};
 
 fn track(path: &str, title: &str, artist: &str, album: &str, cover: Option<&str>) -> Track {
     Track {
