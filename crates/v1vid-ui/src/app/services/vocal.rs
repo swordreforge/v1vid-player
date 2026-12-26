@@ -11,9 +11,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api::{
-    self, LibrarySnapshot, VocalClass, VocalCleanup, VocalEntry, VocalSnapshot, VocalSource,
-};
+use v1vid_core::api::{self, LibrarySnapshot, VocalClass, VocalEntry, VocalSnapshot, VocalSource};
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 use v1vid_core::vocal::VocalStatus;
 
@@ -34,7 +32,6 @@ pub(crate) struct VocalDerived {
     pub(crate) instrumental: usize,
     pub(crate) unknown: usize,
     pub(crate) unclassified: usize,
-    pub(crate) stale: usize,
     pub(crate) manual: usize,
     pub(crate) pending: usize,
 }
@@ -56,14 +53,14 @@ impl VocalDerived {
         self.total.saturating_sub(self.unclassified)
     }
 
-    /// A track belongs in the manual review list if it has no row, is a model
-    /// unknown, or has a stale model result. Manual verdicts (including manual
-    /// unknown = 暂不) are cleared from the queue.
+    /// A track belongs in the manual review list if it has no row or is a
+    /// model unknown. Metadata changes never affect this; manual verdicts
+    /// (including manual unknown = 暂不) are cleared from the queue.
     pub(crate) fn is_pending(&self, path: &str) -> bool {
         match self.entries.get(path) {
             None => true,
             Some(entry) if entry.source == VocalSource::Manual => false,
-            Some(entry) => entry.class == VocalClass::Unknown || entry.stale,
+            Some(entry) => entry.class == VocalClass::Unknown,
         }
     }
 
@@ -73,7 +70,6 @@ impl VocalDerived {
         self.instrumental = 0;
         self.unknown = 0;
         self.unclassified = 0;
-        self.stale = 0;
         self.manual = 0;
         self.pending = 0;
         for track in tracks.rows() {
@@ -86,9 +82,6 @@ impl VocalDerived {
                         VocalClass::Vocal => self.vocal += 1,
                         VocalClass::Instrumental => self.instrumental += 1,
                         VocalClass::Unknown => self.unknown += 1,
-                    }
-                    if entry.stale {
-                        self.stale += 1;
                     }
                     if entry.source == VocalSource::Manual {
                         self.manual += 1;
@@ -108,7 +101,6 @@ impl VocalDerived {
                 score: None,
                 source: VocalSource::Manual,
                 model_id: None,
-                stale: false,
             },
         );
         self.recount(tracks);
@@ -389,58 +381,6 @@ impl App {
         }
     }
 
-    /// Removes stale model classification rows and related stale/orphan
-    /// legacy album rows. Manual verdicts and fresh model results survive.
-    pub(crate) fn cleanup_stale_vocal(&mut self) -> Task<Message> {
-        if self.vocal_cleanup_in_flight
-            || self.vocal_running
-            || self.vocal_starting
-            || self.vocal_status.running
-        {
-            return Task::none();
-        }
-        self.vocal_cleanup_in_flight = true;
-        background::task(
-            || api::library_vocal_cleanup().map_err(|error| error.to_string()),
-            Message::VocalCleanupDone,
-        )
-    }
-
-    pub(crate) fn apply_vocal_cleanup_done(
-        &mut self,
-        result: Result<VocalCleanup, String>,
-    ) -> Task<Message> {
-        self.vocal_cleanup_in_flight = false;
-        match result {
-            Ok(cleanup) => {
-                self.vocal_supported = Some(true);
-                self.vocal_error = None;
-                if cleanup.total() == 0 {
-                    self.set_status("没有需要清理的失效分类记录".into());
-                    return Task::none();
-                }
-                self.set_status(format!(
-                    "已清理失效分类记录：过期曲目 {}、孤儿曲目 {}、过期专辑 {}、孤儿专辑 {}；过期曲目已变为未分类，可重新分析",
-                    cleanup.stale_tracks,
-                    cleanup.orphan_tracks,
-                    cleanup.stale_albums,
-                    cleanup.orphan_albums,
-                ));
-                self.refresh_vocal()
-            }
-            Err(error) => {
-                if unsupported_method(&error) {
-                    self.vocal_supported = Some(false);
-                    self.vocal_error = None;
-                } else {
-                    self.vocal_error = Some(error.clone());
-                }
-                self.note_error("清理失效分类记录失败", error);
-                Task::none()
-            }
-        }
-    }
-
     /// Cycles the manual class for one track: unknown → vocal → instrumental →
     /// unknown. Manual rows always win over later model runs.
     pub(crate) fn cycle_vocal_mark(&mut self, path: String) -> Task<Message> {
@@ -579,14 +519,13 @@ mod tests {
         }
     }
 
-    fn entry(path: &str, class: VocalClass, source: VocalSource, stale: bool) -> VocalEntry {
+    fn entry(path: &str, class: VocalClass, source: VocalSource) -> VocalEntry {
         VocalEntry {
             path: path.into(),
             class,
             score: None,
             source,
             model_id: None,
-            stale,
         }
     }
 
@@ -606,9 +545,9 @@ mod tests {
     #[test]
     fn derives_counts_and_class_filter_buckets() {
         let snapshot = snapshot(vec![
-            entry("/a", VocalClass::Vocal, VocalSource::Model, false),
-            entry("/b", VocalClass::Instrumental, VocalSource::Manual, false),
-            entry("/c", VocalClass::Unknown, VocalSource::Model, true),
+            entry("/a", VocalClass::Vocal, VocalSource::Model),
+            entry("/b", VocalClass::Instrumental, VocalSource::Manual),
+            entry("/c", VocalClass::Unknown, VocalSource::Model),
         ]);
         let derived = derive_vocal(&snapshot, &tracks(&["/a", "/b", "/c", "/d"]));
         assert_eq!(derived.total, 4);
@@ -617,7 +556,6 @@ mod tests {
         assert_eq!(derived.instrumental, 1);
         assert_eq!(derived.unknown, 1);
         assert_eq!(derived.unclassified, 1);
-        assert_eq!(derived.stale, 1);
         assert_eq!(derived.manual, 1);
         assert_eq!(derived.pending, 2);
         assert!(derived.is_pending("/c"));
@@ -698,25 +636,5 @@ mod tests {
         drop(task);
         assert!(!app.vocal_running);
         assert!(app.status.contains("人声分类完成"));
-    }
-
-    #[test]
-    fn cleanup_done_reports_removed_invalid_records() {
-        let mut app = App {
-            vocal_cleanup_in_flight: true,
-            vocal_supported: Some(true),
-            ..App::default()
-        };
-        let _ = app.apply_vocal_cleanup_done(Ok(VocalCleanup {
-            stale_tracks: 661,
-            orphan_tracks: 2,
-            stale_albums: 5,
-            orphan_albums: 3,
-        }));
-        assert!(!app.vocal_cleanup_in_flight);
-        assert!(app.status.contains("已清理失效分类记录"), "{}", app.status);
-        assert!(app.status.contains("过期曲目 661"), "{}", app.status);
-        assert!(app.status.contains("过期专辑 5"), "{}", app.status);
-        assert!(app.status.contains("变为未分类"), "{}", app.status);
     }
 }

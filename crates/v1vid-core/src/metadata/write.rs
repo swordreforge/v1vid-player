@@ -385,6 +385,21 @@ pub(crate) fn check_unchanged(
     Ok(())
 }
 
+/// Rewrites only the Album tag on a temp copy, verifying the read-back value.
+/// Used by organizer split to actually embed the `(Instrumental)` suffix.
+pub(crate) fn rewrite_album_tag(
+    path: &Path,
+    temp: &Path,
+    format: &str,
+    album: Option<&str>,
+) -> Result<PreparedFile> {
+    let edits = [TagEdit {
+        field: MetadataField::Album,
+        value: album.map(str::to_string),
+    }];
+    prepare_rewrite(path, temp, format, &edits, None, false)
+}
+
 /// Applies plan edits on a temp file and verifies old values first.
 pub(crate) fn prepare_planned_rewrite(
     path: &Path,

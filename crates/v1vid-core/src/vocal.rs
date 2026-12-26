@@ -184,7 +184,7 @@ fn run_vocal(db: &Db, job: &VocalJob, force: bool) -> Result<()> {
                 job.finish_track(false, true, None);
                 continue;
             }
-            if !force && !entry.stale {
+            if !force {
                 job.finish_track(false, true, None);
                 continue;
             }
@@ -574,7 +574,6 @@ mod tests {
         let snapshot = db.vocal_snapshot().unwrap();
         assert_eq!(snapshot.entries.len(), 1);
         assert!(snapshot.entries[0].score.is_some());
-        assert!(!snapshot.entries[0].stale);
 
         let job = VocalJob::new();
         assert!(job.start(db.clone(), false));

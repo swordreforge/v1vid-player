@@ -83,16 +83,17 @@
 
 ## 2. 按分类整理仍不写 `(Instrumental)` 音频标签
 
-- 记录日期：2026-12-25；设计确认：2026-12-26（文档先落，代码随后改）
-- 状态：待实现。`organize` 目前仍只移动目录/文件并更新 `tracks.album`、
-  `cover_path` 等 DB 字段；扫描器通过 `(Instrumental)` 目录约定在重扫时
-  保持专辑名，但音频文件自身 Album 标签未写入该后缀。
-- 目标规则：`mode: album` 拆分保留原有规则；器乐侧 mover 之外必须把实际音频标签
-  Album 写成 `原专辑名 (Instrumental)`（复用 `metadata/write.rs` 临时副本+原子替换+
-  写后读回校验），并纳入 organizer journal 回滚；`tracks.album`、嵌入标签、目录名一致，
-  专辑墙按歌曲元数据分组自然显示两个专辑；扫描器目录约定降级为旧数据/重扫兜底。
-- 分类边界：删除 `track_vocal` 的 `mtime/size` stale 判定与清理补丁；元数据写入/
-  重扫/标签改写对歌曲分类无副作用（不删除、不改判、不标过期，不保存音频指纹）。
-- 验收：拆分后的器乐文件探针读回 Album 带 `(Instrumental)`；DB/目录/UI 分组一致；
-  重扫不合并；rollback 恢复原音频标签/目录/DB/封面；对已分类文件做元数据补全后
-  `track_vocal` class/source/score 完全不变。
+- 记录日期：2026-12-25；设计确认/实现：2026-12-26
+- 状态：已实现。`organize` 的 `mode: album` 保持原有拆分规则，并在器乐侧/整张器乐专辑
+  apply 时把实际音频标签 Album 写为 `原专辑名 (Instrumental)`（复用
+  `metadata/write.rs` 临时副本+原子替换+读回校验），记录在 organizer journal v3 的
+  `tags` 中，带写前 hash CAS、写后 hash 与外部修改冲突保护；失败/回滚按逆序恢复标签、
+  移动文件与 DB/封面。计划阶段会探测实际标签：已带后缀则跳过写入；不支持的格式/不可读
+  标签在计划阶段报 conflict（不能只改目录/DB 假装成功）。
+- 分类边界：`track_vocal` 已删除 `mtime/size` stale 判定、`library.vocal.cleanup` 与
+  UI 过期/清理；元数据写入/重扫/标签改写对歌曲分类零副作用（不删除、不改判、不标过期，
+  不保存音频指纹）。只有显式 `vocal analyze force` 或人工 `library.vocal.set` 改分类。
+- 验收（已测）：拆分后的器乐文件探针读回 Album 带 `(Instrumental)`，DB/目录/UI 分组一致；
+  CUE 全部人工判定为器乐时写整张媒体标签；重扫不合并；rollback 恢复原音频标签/目录/DB/
+  封面；标签写入失败自动回滚已写标签与移动/DB；apply 后外部改标签回滚报冲突并保留文件；
+  journal v2 仍可加载；元数据补全 apply/rollback 后 `track_vocal` class/source/score 不变。

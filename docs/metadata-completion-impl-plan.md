@@ -738,10 +738,12 @@ struct MetadataJournalFile {
 - 回归测试：部分写入（只读第二个文件失败时第一个仍写入并可回滚；已有 cover.jpg 只
   使 sidecar 失败、音频仍写入）、>64 KiB 封面 sidecar、错误包含文件路径/阶段/原因、
   provider 熔断后第三次立即跳过且不影响其他来源、UI 部分失败提示与失败明细渲染。
-- **后续修订（先落文档，代码待改）**：废弃 `mtime/size` stale 判定与
-  `library.vocal.cleanup`/清理按钮；元数据补全/重扫对 `track_vocal` 无副作用；
-  organizer split 必须实际写音频 Album 标签 `(Instrumental)` 并纳入 journal 回滚。
-  详见 @docs/vocal-classification-plan.md 第 7 节。
+- **已落地修订（2026-12-26）**：废弃 `mtime/size` stale 判定与
+  `library.vocal.cleanup`/清理按钮；`VocalEntry`/UI/组织器不再有 stale 分支；
+  元数据补全/重扫对 `track_vocal` 无副作用（保留 class/source/score，不清理）；
+  organizer split 实际写音频 Album 标签 `(Instrumental)`（metadata writer + organizer
+  journal v3 tags CAS/失败回滚，未支持格式计划期冲突）。详见
+  @docs/vocal-classification-plan.md 第 7 节。
 
 ## 16. 修订（2026-12-26，不支持格式/CUE 只读预览与封面 sidecar 特殊处理）
 

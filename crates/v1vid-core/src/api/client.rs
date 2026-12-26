@@ -617,12 +617,6 @@ pub fn library_vocal_cancel() -> Result<VocalStatus> {
     get("library.vocal.cancel", json!({}))
 }
 
-/// Removes stale/orphan vocal classification records (model rows invalidated
-/// by file changes and related stale legacy album rows). Manual rows survive.
-pub fn library_vocal_cleanup() -> Result<crate::api::VocalCleanup> {
-    get("library.vocal.cleanup", json!({}))
-}
-
 /// Sets a manual override (`vocal`, `instrumental` or `unknown`).
 pub fn library_vocal_set(path: &str, class: VocalClass) -> Result<()> {
     send(

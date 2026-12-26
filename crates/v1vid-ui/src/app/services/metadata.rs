@@ -154,10 +154,10 @@ impl App {
             }
         } else if rolled_back {
             self.metadata_error = None;
-            self.set_status("元数据写入已回滚".into());
+            self.set_status("元数据写入已回滚；歌曲分类结果保持不变".into());
         } else {
             self.metadata_error = None;
-            self.set_status("元数据补全完成；分类可能已过期".into());
+            self.set_status("元数据补全完成；歌曲分类结果保持不变".into());
         }
         Task::batch([self.refresh_library(), self.refresh_vocal()])
     }

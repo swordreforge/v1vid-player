@@ -150,9 +150,8 @@ pub(crate) struct AlbumAggregate {
 }
 
 /// Conservative aggregation: only a complete, uniform album is a high
-/// confidence pure class. Unknown/low evidence, disagreement or stale rows
-/// become `Unknown` + `needs_review`; CUE albums always stay in the manual
-/// gate even when the model is uniform.
+/// confidence pure class. Unknown/low evidence or disagreement becomes
+/// `Unknown` + `needs_review`; CUE albums stay in the manual gate.
 pub(crate) fn aggregate_model(
     members: &[&Track],
     vocal_map: &HashMap<&str, &VocalEntry>,
@@ -161,16 +160,12 @@ pub(crate) fn aggregate_model(
     let mut vocal_count = 0usize;
     let mut instrumental_count = 0usize;
     let mut unknown_count = 0usize;
-    let mut any_stale = false;
     let mut score_sum = 0f64;
     let mut score_count = 0usize;
 
     for track in members {
         match vocal_map.get(track.path.as_str()) {
             Some(entry) => {
-                if entry.stale {
-                    any_stale = true;
-                }
                 match entry.class {
                     VocalClass::Vocal => vocal_count += 1,
                     VocalClass::Instrumental => instrumental_count += 1,
@@ -197,8 +192,7 @@ pub(crate) fn aggregate_model(
         VocalClass::Unknown
     };
     let score = (score_count > 0).then_some((score_sum / score_count as f64) as f32);
-    let needs_review =
-        is_cue || any_stale || matches!(class, VocalClass::Unknown) || members.is_empty();
+    let needs_review = is_cue || matches!(class, VocalClass::Unknown) || members.is_empty();
 
     AlbumAggregate {
         class,

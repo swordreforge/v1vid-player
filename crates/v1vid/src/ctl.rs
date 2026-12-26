@@ -824,10 +824,6 @@ pub fn run() -> anyhow::Result<()> {
                 let status = api::library_vocal_cancel().map_err(ctl_err)?;
                 show!(status);
             }
-            Some("cleanup") | Some("clean-stale") => {
-                let cleanup = api::library_vocal_cleanup().map_err(ctl_err)?;
-                show!(cleanup);
-            }
             Some("set") => {
                 let path = args.get(2).ok_or_else(|| {
                     anyhow::anyhow!("usage: v1vid ctl vocal set <path> vocal|instrumental|unknown")

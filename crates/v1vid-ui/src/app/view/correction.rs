@@ -31,7 +31,6 @@ pub(crate) fn player_indicator(
         return row![].into();
     };
     let label = match state.vocal_derived.entry(&current.path) {
-        Some(entry) if entry.stale => format!("{} · 已过期", class_label(entry.class)),
         Some(entry) => class_label(entry.class).to_string(),
         None => "未分类".to_string(),
     };
@@ -149,15 +148,8 @@ pub(crate) fn overlay(state: &App) -> Element<'static, Message> {
     let track_class = track_entry.map(|entry| entry.class);
     let track_detail = match track_entry {
         Some(entry) => match entry.score {
-            Some(score) if !entry.stale => {
-                format!(
-                    "单曲分类：{}（分数 {:.2}）",
-                    class_label(entry.class),
-                    score
-                )
-            }
             Some(score) => format!(
-                "单曲分类：{}（已过期，原分数 {:.2}）",
+                "单曲分类：{}（分数 {:.2}）",
                 class_label(entry.class),
                 score
             ),

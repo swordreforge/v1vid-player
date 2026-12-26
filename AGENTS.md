@@ -128,8 +128,7 @@ must-follow rules and pointers.
   windows and stores results in the independent `track_vocal` table (`vocal_state`
   revision; manual overrides win; CUE spans via `open_span`; windows run
   decode+score in parallel, one `Reader` per worker, results ordered by window).
-  **Design rule (docs landed first, code migration follows): classification
-  validity is not tied to metadata; no `mtime/size` stale judgment, no audio
+  **Classification rule (implemented): validity is not tied to metadata; no `mtime/size` stale judgment, no audio
   fingerprint, no cleanup endpoint. Metadata completion/tag rewrites/rescans
   leave `track_vocal` untouched (class/source/score unchanged); only explicit
   `vocal analyze force` or `library.vocal.set` changes classifications.** IPC is
@@ -151,9 +150,9 @@ must-follow rules and pointers.
   requires stopped playback and token/conflict/space checks). `organize.plan` defaults
   to `mode: "album"` in UI/CLI: vocal songs keep the original album name in `人声/`,
   instrumentals move to `纯音乐/` with album/dir renamed `原专辑名 (Instrumental)`
-  and **must write the actual embedded Album tag `(Instrumental)`** via the
-  metadata writer with organizer journal rollback (design target; directory-only
-  rename is not enough); mixed albums split strictly into those two albums with
+  and **writes the actual embedded Album tag `(Instrumental)`** via the metadata
+  writer with organizer journal CAS/rollback (unsupported formats conflict at
+  plan time); mixed albums split strictly into those two albums with
   shared cover art and remapped `tracks.cover_path`; unknown songs stay in place
   with a skip entry until manually classified/migrated; mixed/unknown CUE skips
   (one media file cannot split). Album display groups by song metadata, so
@@ -170,8 +169,8 @@ must-follow rules and pointers.
   playback and the operation gate, writes via temp copy + atomic replace with checksummed
   `data_dir/metadata` journals, CAS rollback/startup recovery, then `scan::rescan_paths`.
   Supported writes: FLAC/Opus/MP3/MP4/WAV; APEv2/DSF/DFF and CUE spans skip explicitly;
-  `(Instrumental)` audio tag write is now part of the organizer split target design
-  (not separate); classification metadata side-effect-free rules are in
+  `(Instrumental)` audio tag write is part of organizer split apply (implemented,
+  not separate); classification metadata side-effect-free rules are in
   `docs/vocal-classification-plan.md` section 7. Details:
   @docs/metadata-completion-plan.md, @docs/metadata-completion-impl-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;

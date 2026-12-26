@@ -232,9 +232,9 @@ dormant and ignored by the planner and UI. `organize.plan`/`apply` with
 `mode: "album"` splits/moves album directories from live song verdicts. Vocal
 songs keep the original album name under `人声/`; instrumentals go to a separate
 `<album> (Instrumental)` album under `纯音乐/`, with both `tracks.album` and
-the actual embedded Album tag written as `<album> (Instrumental)` (design target:
-reuse metadata writer + organizer journal CAS rollback; directory-only rename is
-not enough). Mixed albums are split strictly into those two albums (audio +
+the actual embedded Album tag written as `<album> (Instrumental)` (implemented:
+metadata writer + organizer journal v3 tag CAS/rollback; unsupported formats
+conflict at plan time). Mixed albums are split strictly into those two albums (audio +
 `.lrc` moved, cover images shared and `cover_path` remapped). Unknown songs stay
 in place with the cover and an `unknown` skip plan entry unless the user manually
 classifies/migrates them; classification never becomes stale from metadata

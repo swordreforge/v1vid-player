@@ -744,22 +744,6 @@ fn rescan_for_files(db: &Db, journal: &MetadataJournal, scan_options: ScanOption
             report.errors
         )));
     }
-    // Metadata rewrites change mtime/size, which makes existing model
-    // classification rows stale. Those rows are invalid artefacts of the
-    // rewrite: clean them (and related stale album rows) so they do not linger
-    // in the manual-review queue as "过期".
-    let audio_paths: Vec<String> = journal
-        .files
-        .iter()
-        .filter(|file| file.kind == "audio")
-        .map(|file| file.path.clone())
-        .collect();
-    if !audio_paths.is_empty() {
-        db.cleanup_stale_vocal_for_paths(&audio_paths)
-            .map_err(|error| {
-                Error::Other(format!("清理元数据写入后失效的分类记录失败：{error}"))
-            })?;
-    }
     Ok(())
 }
 
@@ -1451,13 +1435,17 @@ mod tests {
             .unwrap();
         assert_eq!(stored.title, "Title");
         assert_eq!(stored.lufs, Some(-12.5));
-        // Metadata rewrite changes the file fingerprint; the invalidated
-        // model classification row is removed as part of the rescan cleanup.
+        // Metadata rewrite is side-effect-free for vocal classification:
+        // the existing model row keeps its class/source/score.
         let vocal = db.vocal_snapshot().unwrap();
-        assert!(
-            vocal.entries.iter().all(|entry| entry.path != path_string),
-            "stale vocal row should be cleaned after metadata rewrite: {vocal:?}"
-        );
+        let entry = vocal
+            .entries
+            .iter()
+            .find(|entry| entry.path == path_string)
+            .unwrap();
+        assert_eq!(entry.class, crate::api::dto::VocalClass::Vocal);
+        assert_eq!(entry.source, crate::api::dto::VocalSource::Model);
+        assert_eq!(entry.score, Some(0.9));
 
         let mut loaded = load_journal(&journal_path(&journal_dir, &journal.id).unwrap()).unwrap();
         let outcome =
@@ -1466,6 +1454,15 @@ mod tests {
         assert_eq!(loaded.state, "rolled_back");
         let proof = crate::metadata::probe::probe_file(&song).unwrap();
         assert!(proof.tags.title.is_none());
+        let vocal_after = db.vocal_snapshot().unwrap();
+        let entry_after = vocal_after
+            .entries
+            .iter()
+            .find(|entry| entry.path == path_string)
+            .unwrap();
+        assert_eq!(entry_after.class, crate::api::dto::VocalClass::Vocal);
+        assert_eq!(entry_after.source, crate::api::dto::VocalSource::Model);
+        assert_eq!(entry_after.score, Some(0.9));
         let stored = db
             .get_track_by_path(&song.to_string_lossy())
             .unwrap()

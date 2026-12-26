@@ -474,7 +474,13 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 
 ## 7. 修订（2026-12-26，废弃 mtime/size stale 与清理补丁，采用真正标签分裂）
 
-**结论：分类有效性不许依赖元数据，也不许靠清理/指纹补丁。**
+**结论：分类有效性不许依赖元数据，也不许靠清理/指纹补丁。状态：已实现并回归验证。**
+
+实现记录：删除 `VocalEntry/AlbumVocalEntry.stale`、`VocalDerived.stale`、过期/清理 UI 与
+`library.vocal.cleanup`/`ctl vocal cleanup`；元数据 rescan 不触碰 `track_vocal`；
+organizer journal v3 增加 `tags` 操作（pre/post hash、旧/新 Album、CAS 回滚），
+apply 先移动再写标签后 DB，任一阶段失败逆序恢复标签→文件→DB；不支持的标签格式在
+计划期 conflict。
 
 - **删除 `stale` 判定**：不再比较 `analyzed_mtime/size` 与 `tracks.mtime/size`；`VocalEntry`
   不暴露过期状态，`VocalDerived`/人工分类页/播放页纠错/整理计划全部移除过期分支与

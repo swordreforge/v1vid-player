@@ -625,9 +625,6 @@ pub struct VocalEntry {
     pub source: VocalSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
-    /// True when a model result was computed for an older `mtime`/`size`.
-    #[serde(default)]
-    pub stale: bool,
 }
 
 /// Full vocal-classification map plus its independent revision.
@@ -637,29 +634,6 @@ pub struct VocalSnapshot {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<VocalEntry>,
-}
-
-/// Counts of invalid classification records removed by `library.vocal.cleanup`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct VocalCleanup {
-    /// Stale model `track_vocal` rows whose file mtime/size no longer matches.
-    #[serde(default)]
-    pub stale_tracks: usize,
-    /// `track_vocal` rows whose path is no longer in `tracks`.
-    #[serde(default)]
-    pub orphan_tracks: usize,
-    /// Stale legacy `album_vocal` rows whose album fingerprint no longer matches.
-    #[serde(default)]
-    pub stale_albums: usize,
-    /// Legacy `album_vocal` rows whose album directory no longer exists.
-    #[serde(default)]
-    pub orphan_albums: usize,
-}
-
-impl VocalCleanup {
-    pub fn total(&self) -> usize {
-        self.stale_tracks + self.orphan_tracks + self.stale_albums + self.orphan_albums
-    }
 }
 
 /// One current album directory with its effective classification.
@@ -681,9 +655,8 @@ pub struct AlbumVocalEntry {
     /// Must be resolved by the user before the album can move automatically.
     pub needs_review: bool,
     pub reviewed: bool,
-    pub stale: bool,
     pub cue: bool,
-    /// Machine-readable gate: `cue_needs_manual`, `manual_conflict`, `stale`,
+    /// Machine-readable gate: `cue_needs_manual`, `manual_conflict`,
     /// `needs_review` or absent when clear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_reason: Option<String>,

@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::album::{self, AlbumGroup};
 use crate::api::dto::{
-    AlbumVocalEntry, AlbumVocalSnapshot, VocalClass, VocalCleanup, VocalEntry, VocalSnapshot,
-    VocalSource,
+    AlbumVocalEntry, AlbumVocalSnapshot, VocalClass, VocalEntry, VocalSnapshot, VocalSource,
 };
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -213,18 +212,12 @@ fn effective_album_entry(
     let (album, artist) = album_display(group);
     let track_count = group.tracks.len();
 
+    let _ = fingerprint;
     if let Some(row) = stored.filter(|row| row.source == VocalSource::Manual) {
-        let stale = row.fingerprint != fingerprint;
         let conflict =
-            !stale && album::group_manual_conflict(&group.tracks, vocal_map, row.class, row.source);
-        let needs_review = stale || conflict;
-        let review_reason = if stale {
-            Some("stale".into())
-        } else if conflict {
-            Some("manual_conflict".into())
-        } else {
-            None
-        };
+            album::group_manual_conflict(&group.tracks, vocal_map, row.class, row.source);
+        let needs_review = conflict;
+        let review_reason = conflict.then(|| "manual_conflict".into());
         return AlbumVocalEntry {
             album_key: group.key.clone(),
             album_dir: group.key.clone(),
@@ -239,19 +232,15 @@ fn effective_album_entry(
             track_count,
             needs_review,
             reviewed: row.reviewed && !needs_review,
-            stale,
             cue,
             review_reason,
             model_id: row.model_id.clone(),
         };
     }
 
-    let stale = stored.is_some_and(|row| row.fingerprint != fingerprint);
-    let needs_review = aggregate.needs_review || stale || cue;
+    let needs_review = aggregate.needs_review || cue;
     let review_reason = if cue {
         Some("cue_needs_manual".into())
-    } else if stale {
-        Some("stale".into())
     } else if aggregate.needs_review {
         Some("needs_review".into())
     } else {
@@ -271,7 +260,6 @@ fn effective_album_entry(
         track_count,
         needs_review,
         reviewed: false,
-        stale,
         cue,
         review_reason,
         model_id: stored.and_then(|row| row.model_id.clone()),
@@ -287,27 +275,19 @@ impl Db {
                 row.get(0)
             })?;
         let mut statement = conn.prepare(
-            "SELECT v.path, v.class, v.score, v.source, v.model_id,
-                    v.analyzed_mtime, v.analyzed_size, t.mtime, t.size
+            "SELECT v.path, v.class, v.score, v.source, v.model_id
              FROM track_vocal AS v
              JOIN tracks AS t ON t.path = v.path
              ORDER BY v.path",
         )?;
         let rows = statement.query_map([], |row| {
             let source = source_from_int(row.get::<_, i64>(3)?);
-            let analyzed_mtime: Option<i64> = row.get(5)?;
-            let analyzed_size: Option<i64> = row.get(6)?;
-            let track_mtime: i64 = row.get(7)?;
-            let track_size: i64 = row.get(8)?;
-            let stale = source == VocalSource::Model
-                && (analyzed_mtime != Some(track_mtime) || analyzed_size != Some(track_size));
             Ok(VocalEntry {
                 path: row.get(0)?,
                 class: class_from_int(row.get::<_, i64>(1)?),
                 score: row.get::<_, Option<f64>>(2)?.map(|value| value as f32),
                 source,
                 model_id: row.get(4)?,
-                stale,
             })
         })?;
         let mut entries = Vec::new();
@@ -424,110 +404,6 @@ impl Db {
             allocate_album_revision(conn)?;
         }
         Ok(())
-    }
-
-    /// Removes stale/orphan classification records across the whole library.
-    pub fn cleanup_stale_vocal(&self) -> Result<VocalCleanup> {
-        self.cleanup_stale_vocal_scoped(None)
-    }
-
-    /// Removes stale records caused by metadata rewrites for specific audio
-    /// paths, plus globally orphaned rows and stale `album_vocal` rows for the
-    /// affected album directories. Fresh rows and manual verdicts are kept.
-    pub fn cleanup_stale_vocal_for_paths(&self, paths: &[String]) -> Result<VocalCleanup> {
-        self.cleanup_stale_vocal_scoped(Some(paths))
-    }
-
-    fn cleanup_stale_vocal_scoped(&self, scope: Option<&[String]>) -> Result<VocalCleanup> {
-        let tracks = self.list_tracks()?;
-        let groups = album::album_groups(&tracks);
-        let fingerprints: HashMap<String, String> = groups
-            .iter()
-            .map(|group| (group.key.clone(), album::group_fingerprint(group)))
-            .collect();
-        let scoped_paths: Option<HashSet<&str>> =
-            scope.map(|paths| paths.iter().map(String::as_str).collect::<HashSet<&str>>());
-        let scoped_albums: Option<HashSet<String>> = scope.map(|paths| {
-            paths
-                .iter()
-                .map(|path| {
-                    album::album_key(&album::album_dir_for_media(std::path::Path::new(path)))
-                })
-                .collect()
-        });
-        let conn = self.lock()?;
-        let transaction = conn.unchecked_transaction()?;
-        let mut result = VocalCleanup::default();
-
-        // Orphan per-track rows (path no longer indexed) are always invalid.
-        let orphan_paths: Vec<String> = {
-            let mut statement = transaction.prepare(
-                "SELECT v.path FROM track_vocal AS v
-                 WHERE NOT EXISTS (SELECT 1 FROM tracks AS t WHERE t.path = v.path)",
-            )?;
-            let rows = statement.query_map([], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()?
-        };
-        {
-            let mut delete = transaction.prepare("DELETE FROM track_vocal WHERE path = ?1")?;
-            for path in &orphan_paths {
-                result.orphan_tracks += delete.execute([path])?;
-            }
-        }
-
-        // Stale model rows: source=model and file mtime/size changed since
-        // analysis (for example after metadata completion rewrote tags).
-        let stale_paths: Vec<String> = {
-            let mut statement = transaction.prepare(
-                "SELECT v.path FROM track_vocal AS v
-                 JOIN tracks AS t ON t.path = v.path
-                 WHERE v.source = ?1
-                   AND (v.analyzed_mtime IS NULL OR v.analyzed_mtime != t.mtime
-                        OR v.analyzed_size IS NULL OR v.analyzed_size != t.size)",
-            )?;
-            let rows = statement.query_map(params![SOURCE_MODEL], |row| row.get::<_, String>(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()?
-        };
-        {
-            let mut delete = transaction.prepare("DELETE FROM track_vocal WHERE path = ?1")?;
-            for path in &stale_paths {
-                if scoped_paths
-                    .as_ref()
-                    .is_some_and(|set| !set.contains(path.as_str()))
-                {
-                    continue;
-                }
-                result.stale_tracks += delete.execute([path])?;
-            }
-        }
-
-        let album_rows = load_album_rows(&transaction)?;
-        for row in album_rows.values() {
-            let is_orphan = !fingerprints.contains_key(&row.album_key);
-            let is_stale = !is_orphan
-                && (row.stale || fingerprints.get(&row.album_key) != Some(&row.fingerprint));
-            if is_orphan {
-                result.orphan_albums +=
-                    usize::from(delete_album_row(&transaction, &row.album_key)?);
-            } else if is_stale {
-                if scoped_albums
-                    .as_ref()
-                    .is_some_and(|set| !set.contains(&row.album_key))
-                {
-                    continue;
-                }
-                result.stale_albums += usize::from(delete_album_row(&transaction, &row.album_key)?);
-            }
-        }
-
-        if result.stale_tracks + result.orphan_tracks > 0 {
-            allocate_vocal_revision(&transaction)?;
-        }
-        if result.stale_albums + result.orphan_albums > 0 {
-            allocate_album_revision(&transaction)?;
-        }
-        transaction.commit()?;
-        Ok(result)
     }
 
     /// Current album classification view: stored rows combined with live
@@ -720,11 +596,15 @@ mod tests {
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.entries[0].class, VocalClass::Vocal);
         assert_eq!(snapshot.entries[0].source, VocalSource::Model);
-        assert!(!snapshot.entries[0].stale);
         assert_eq!(snapshot.entries[0].score, Some(0.91));
 
-        db.upsert_track(&track("/music/a.flac", 11, 100)).unwrap();
-        assert!(db.vocal_snapshot().unwrap().entries[0].stale);
+        // Metadata/tag rewrite changes file stamps; classification stays valid.
+        db.upsert_track(&track("/music/a.flac", 11, 150)).unwrap();
+        let after = db.vocal_snapshot().unwrap();
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(after.entries[0].class, VocalClass::Vocal);
+        assert_eq!(after.entries[0].source, VocalSource::Model);
+        assert_eq!(after.entries[0].score, Some(0.91));
 
         let _ = std::fs::remove_file(&file);
     }
@@ -748,7 +628,6 @@ mod tests {
         assert_eq!(entry.class, VocalClass::Instrumental);
         assert_eq!(entry.source, VocalSource::Manual);
         assert_eq!(entry.score, None);
-        assert!(!entry.stale);
 
         assert!(
             db.set_vocal_manual("/music/missing.flac", VocalClass::Vocal)
@@ -804,13 +683,12 @@ mod tests {
         let entry = &db.album_vocal_snapshot().unwrap().entries[0];
         assert!(!entry.needs_review);
 
-        // A file metadata change makes the manual album decision stale.
+        // A file metadata change does not invalidate the classification.
         db.upsert_track(&track("/music/Album/01.flac", 11, 100))
             .unwrap();
         let entry = &db.album_vocal_snapshot().unwrap().entries[0];
-        assert!(entry.stale);
-        assert!(entry.needs_review);
-        assert_eq!(entry.review_reason.as_deref(), Some("stale"));
+        assert!(!entry.needs_review);
+        assert_eq!(entry.class, VocalClass::Vocal);
 
         let _ = std::fs::remove_file(&file);
     }
@@ -834,61 +712,6 @@ mod tests {
         assert!(snapshot.entries.is_empty());
         assert_eq!(snapshot.revision, before + 1);
 
-        let _ = std::fs::remove_file(&file);
-    }
-
-    #[test]
-    fn cleanup_removes_stale_model_and_orphan_album_rows_but_keeps_manual() {
-        let (db, file) = open_temp("cleanup");
-        let a = track("/music/Album/01.flac", 10, 100);
-        let b = track("/music/Album/02.flac", 10, 100);
-        let c = track("/music/Other/01.flac", 10, 100);
-        db.upsert_track(&a).unwrap();
-        db.upsert_track(&b).unwrap();
-        db.upsert_track(&c).unwrap();
-        db.set_vocal_model(&a.path, VocalClass::Vocal, 0.9, "musicnn-mtt-v1", 10, 100)
-            .unwrap();
-        db.set_vocal_manual(&b.path, VocalClass::Instrumental)
-            .unwrap();
-        db.set_vocal_model(
-            &c.path,
-            VocalClass::Instrumental,
-            0.1,
-            "musicnn-mtt-v1",
-            10,
-            100,
-        )
-        .unwrap();
-        db.refresh_album_vocal_model().unwrap();
-        // Add an orphan legacy album row directly.
-        let conn = db.lock().unwrap();
-        conn.execute(
-            "INSERT INTO album_vocal (album_key, class, source, fingerprint, revision)
-             VALUES ('/music/Gone', 1, 0, 'old', 1)",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        // Metadata rewrite changed mtimes/sizes; manual row must survive.
-        db.upsert_track(&track(&a.path, 11, 101)).unwrap();
-        db.upsert_track(&track(&b.path, 11, 101)).unwrap();
-        db.upsert_track(&track(&c.path, 11, 101)).unwrap();
-        let before = db.vocal_snapshot().unwrap();
-        assert_eq!(before.entries.len(), 3);
-        assert!(before.entries.iter().any(|entry| entry.stale));
-
-        let cleanup = db.cleanup_stale_vocal().unwrap();
-        assert_eq!(cleanup.stale_tracks, 2, "{cleanup:?}");
-        assert_eq!(cleanup.orphan_tracks, 0);
-        assert_eq!(cleanup.orphan_albums, 1, "{cleanup:?}");
-        assert!(cleanup.stale_albums >= 1, "{cleanup:?}");
-        let after = db.vocal_snapshot().unwrap();
-        assert_eq!(after.revision, before.revision + 1);
-        assert_eq!(after.entries.len(), 1);
-        assert_eq!(after.entries[0].path, b.path);
-        assert_eq!(after.entries[0].source, VocalSource::Manual);
-        assert!(!after.entries[0].stale);
-        assert_eq!(db.album_vocal_row("/music/Gone").unwrap(), None);
         let _ = std::fs::remove_file(&file);
     }
 }

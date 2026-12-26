@@ -91,7 +91,6 @@ impl App {
         fingerprint.raw(self.vocal_derived.instrumental);
         fingerprint.raw(self.vocal_derived.unknown);
         fingerprint.raw(self.vocal_derived.unclassified);
-        fingerprint.raw(self.vocal_derived.stale);
         fingerprint.raw(self.vocal_derived.manual);
         fingerprint.raw(self.vocal_derived.pending);
         fingerprint.raw(self.vocal_derived.has_any_data());

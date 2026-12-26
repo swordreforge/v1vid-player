@@ -34,7 +34,8 @@ pub const CATEGORY_UNKNOWN: &str = "未判定";
 
 const JOURNAL_KEEP: usize = 50;
 const JOURNAL_FORMAT: &str = "v1vid-organize-journal";
-const JOURNAL_VERSION: u32 = 2;
+const JOURNAL_VERSION: u32 = 3;
+const LEGACY_INTEGRITY_JOURNAL_VERSION: u32 = 2;
 
 fn legacy_journal_version() -> u32 {
     1
@@ -63,6 +64,29 @@ struct JournalFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content_hash: Option<String>,
 }
+
+/// One embedded Album-tag rewrite bound to an organizer split/rename.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct JournalTagWrite {
+    /// Path where the tag is written (after the file/directory move).
+    path: String,
+    /// Path before the move; rollback falls back to this if files were already
+    /// moved back by an interrupted rollback.
+    source_path: String,
+    format: String,
+    #[serde(default)]
+    old_album: Option<String>,
+    new_album: String,
+    before_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_hash: Option<String>,
+    /// `planned`, `written` or `restored`.
+    state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+pub(crate) type PlannedTagWrite = JournalTagWrite;
 
 /// Persistent record of one apply operation, enough to restore files and DB
 /// paths in reverse.
@@ -93,6 +117,9 @@ struct OrganizeJournal {
     /// Legacy `album_vocal` rows retired by a mixed-album split.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub album_deletes: Vec<AlbumKeyDelete>,
+    /// Embedded `(Instrumental)` Album-tag writes with CAS hashes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<JournalTagWrite>,
     pub bytes: u64,
     #[serde(default)]
     pub error: Option<String>,
@@ -144,6 +171,7 @@ pub(crate) struct PlannedMove {
     root: PathBuf,
     files: Vec<PlannedFile>,
     tracks: Vec<TrackPathMove>,
+    tags: Vec<PlannedTagWrite>,
 }
 
 /// One complete album directory prepared for a move.
@@ -155,6 +183,7 @@ pub(crate) struct PlannedAlbumMove {
     bytes: u64,
     file_count: usize,
     tracks: Vec<TrackPathMove>,
+    tags: Vec<PlannedTagWrite>,
     album: AlbumKeyMove,
 }
 
@@ -405,6 +434,61 @@ fn file_content_hash(path: &Path) -> Result<String> {
     Ok(format!("{hash:016x}"))
 }
 
+fn plan_album_tag_write(
+    source: &Path,
+    final_path: &Path,
+    desired_album: &str,
+) -> std::result::Result<Option<PlannedTagWrite>, String> {
+    let desired = desired_album.trim();
+    if desired.is_empty() {
+        return Ok(None);
+    }
+    let proof = crate::metadata::probe::probe_file(source).map_err(|error| {
+        format!(
+            "读取音频标签失败，无法写入专辑标签（{}）：{error}",
+            source.display()
+        )
+    })?;
+    if !proof.readable {
+        return Err(format!(
+            "无法读取音频标签，不能写入专辑标签“{desired}”（{}）",
+            source.display()
+        ));
+    }
+    let old_album = proof.tags.album.clone();
+    if old_album.as_deref() == Some(desired) {
+        return Ok(None);
+    }
+    if !crate::metadata::probe::is_writable_format(&proof.format) {
+        let format = if proof.format.is_empty() {
+            "未知"
+        } else {
+            proof.format.as_str()
+        };
+        return Err(format!(
+            "需要写入专辑标签“{desired}”，但格式 {format} 不支持写入：{}",
+            source.display()
+        ));
+    }
+    let before_hash = crate::metadata::util::hash_file(source)
+        .map_err(|error| format!("计算标签写入前哈希失败（{}）：{error}", source.display()))?;
+    Ok(Some(PlannedTagWrite {
+        path: final_path.to_string_lossy().into_owned(),
+        source_path: source.to_string_lossy().into_owned(),
+        format: proof.format,
+        old_album,
+        new_album: desired.to_string(),
+        before_hash,
+        after_hash: None,
+        state: "planned".into(),
+        error: None,
+    }))
+}
+
+fn tag_temp_path(path: &Path, journal_id: &str, index: usize) -> PathBuf {
+    crate::metadata::util::temp_sibling(path, &format!("org-tag-{journal_id}-{index}"))
+}
+
 fn journal_file(source: &Path, target: &Path, kind: &str, copy: bool) -> JournalFile {
     let (source_size, source_mtime) = path_stamp(source);
     let content_hash = copy.then(|| file_content_hash(source).ok()).flatten();
@@ -568,6 +652,15 @@ fn token_mix_track_move(hash: &mut u64, track_move: &TrackPathMove) {
     token_mix(hash, &[u8::from(track_move.reset_album_aggregates)]);
 }
 
+fn token_mix_tag_write(hash: &mut u64, tag: &PlannedTagWrite) {
+    token_mix(hash, tag.path.as_bytes());
+    token_mix(hash, tag.source_path.as_bytes());
+    token_mix(hash, tag.format.as_bytes());
+    token_mix_option(hash, tag.old_album.as_deref());
+    token_mix(hash, tag.new_album.as_bytes());
+    token_mix(hash, tag.before_hash.as_bytes());
+}
+
 fn plan_token(
     mode: OrganizeMode,
     entries: &[OrganizePlanEntry],
@@ -616,6 +709,9 @@ fn plan_token(
         for track_move in &planned.tracks {
             token_mix_track_move(&mut hash, track_move);
         }
+        for tag in &planned.tags {
+            token_mix_tag_write(&mut hash, tag);
+        }
     }
     for planned in album_moves {
         token_mix(&mut hash, planned.root.to_string_lossy().as_bytes());
@@ -628,6 +724,9 @@ fn plan_token(
         token_mix(&mut hash, &mtime.unwrap_or(i64::MIN).to_le_bytes());
         for track_move in &planned.tracks {
             token_mix_track_move(&mut hash, track_move);
+        }
+        for tag in &planned.tags {
+            token_mix_tag_write(&mut hash, tag);
         }
     }
     for delete in album_deletes {
@@ -708,14 +807,9 @@ fn build_file_plan(
         let source_path = Path::new(&source_text).to_path_buf();
         let is_cue = group.len() > 1 || group.iter().any(|track| track.media_path.is_some());
 
-        let mut stale = false;
         let mut classes: Vec<VocalClass> = Vec::with_capacity(group.len());
         for track in &group {
             match vocal_map.get(track.path.as_str()) {
-                Some(entry) if entry.stale => {
-                    stale = true;
-                    classes.push(entry.class);
-                }
                 Some(entry) => classes.push(entry.class),
                 None => classes.push(VocalClass::Unknown),
             }
@@ -744,9 +838,7 @@ fn build_file_plan(
             reason_code: None,
         };
 
-        let skip_reason = if stale {
-            Some("分类结果已过期，请先重新分析".to_string())
-        } else if unique_classes.len() > 1 {
+        let skip_reason = if unique_classes.len() > 1 {
             let labels: Vec<&str> = unique_classes
                 .iter()
                 .map(|class| class_label(Some(*class)))
@@ -978,6 +1070,7 @@ fn build_file_plan(
             root,
             files,
             tracks: track_moves,
+            tags: Vec::new(),
         });
         entries.push(entry);
     }
@@ -1136,6 +1229,7 @@ fn build_album_plan(
         target_text: String,
         files: Vec<PlannedFile>,
         track_moves: Vec<TrackPathMove>,
+        tags: Vec<PlannedTagWrite>,
         companions: Vec<OrganizePlanFile>,
         bytes: u64,
     }
@@ -1152,16 +1246,11 @@ fn build_album_plan(
     for group in &groups {
         let is_cue = album::group_is_cue(group);
         let aggregate = album::aggregate_model(&group.tracks, &vocal_map, false);
-        let any_stale = group.tracks.iter().any(|track| {
-            vocal_map
-                .get(track.path.as_str())
-                .is_some_and(|entry| entry.stale)
-        });
         let all_cue_manual = !is_cue
             || group.tracks.iter().all(|track| {
                 vocal_map
                     .get(track.path.as_str())
-                    .is_some_and(|entry| entry.source == VocalSource::Manual && !entry.stale)
+                    .is_some_and(|entry| entry.source == VocalSource::Manual)
             });
         let album_class = aggregate.class;
         let source_dir = group.dir.clone();
@@ -1243,15 +1332,6 @@ fn build_album_plan(
             );
             continue;
         }
-        if any_stale {
-            skip_entry(
-                source_text.clone(),
-                class_category(Some(album_class)).to_string(),
-                "stale",
-                "存在过期的单曲分类，请重新分析后再整理",
-            );
-            continue;
-        }
         if playing_album {
             skip_entry(
                 source_text.clone(),
@@ -1329,6 +1409,8 @@ fn build_album_plan(
             let target_text = target_dir.to_string_lossy().into_owned();
 
             let mut track_moves = Vec::with_capacity(group.tracks.len());
+            let mut planned_tags: Vec<PlannedTagWrite> = Vec::new();
+            let mut tag_targets: HashMap<PathBuf, String> = HashMap::new();
             let mut track_error = None;
             for track in &group.tracks {
                 let media_old = track.media().to_string();
@@ -1343,6 +1425,28 @@ fn build_album_plan(
                     target_dir.join(relative_media)
                 };
                 let new_media = new_media_path.to_string_lossy().into_owned();
+                if uniform_instrumental {
+                    let desired = instrumental_album_title(&track.album, &source_dir);
+                    if let Some(existing) = tag_targets.get(media_old_path) {
+                        if existing != &desired {
+                            track_error = Some(format!(
+                                "同一媒体的专辑标签目标冲突：{}（{existing} / {desired}）",
+                                media_old
+                            ));
+                            break;
+                        }
+                    } else {
+                        match plan_album_tag_write(media_old_path, &new_media_path, &desired) {
+                            Ok(Some(tag)) => planned_tags.push(tag),
+                            Ok(None) => {}
+                            Err(error) => {
+                                track_error = Some(error);
+                                break;
+                            }
+                        }
+                        tag_targets.insert(media_old_path.to_path_buf(), desired);
+                    }
+                }
                 let new_path = if track.path == media_old {
                     new_media.clone()
                 } else if let Some(suffix) = track.path.strip_prefix(&media_old)
@@ -1426,7 +1530,7 @@ fn build_album_plan(
             }
 
             if target_dir == source_dir {
-                if track_moves.is_empty() {
+                if track_moves.is_empty() && planned_tags.is_empty() {
                     skip_entry(
                         target_text,
                         category.to_string(),
@@ -1451,6 +1555,7 @@ fn build_album_plan(
                     root: root.clone(),
                     files: Vec::new(),
                     tracks: track_moves,
+                    tags: planned_tags,
                 });
                 continue;
             }
@@ -1512,6 +1617,7 @@ fn build_album_plan(
                 bytes,
                 file_count,
                 tracks: track_moves,
+                tags: planned_tags,
                 album: AlbumKeyMove {
                     old_key: group.key.clone(),
                     new_key: target_text.clone(),
@@ -1550,6 +1656,7 @@ fn build_album_plan(
                 target_dir,
                 files: Vec::new(),
                 track_moves: Vec::new(),
+                tags: Vec::new(),
                 companions: Vec::new(),
                 bytes: 0,
             });
@@ -1566,6 +1673,7 @@ fn build_album_plan(
                 target_dir,
                 files: Vec::new(),
                 track_moves: Vec::new(),
+                tags: Vec::new(),
                 companions: Vec::new(),
                 bytes: 0,
             });
@@ -1574,6 +1682,7 @@ fn build_album_plan(
         let mut side_error: Option<String> = None;
         for side in &mut sides {
             let target_changed = side.target_dir != source_dir;
+            let mut tag_targets: HashMap<PathBuf, String> = HashMap::new();
             for track in &side.tracks {
                 let media_old = track.media().to_string();
                 let media_old_path = Path::new(&media_old);
@@ -1587,6 +1696,27 @@ fn build_album_plan(
                     media_old_path.to_path_buf()
                 };
                 let new_media = new_media_path.to_string_lossy().into_owned();
+                if side.class == VocalClass::Instrumental {
+                    let desired = instrumental_album_title(&track.album, &source_dir);
+                    if let Some(existing) = tag_targets.get(media_old_path) {
+                        if existing != &desired {
+                            side_error = Some(format!(
+                                "同一媒体的专辑标签目标冲突：{media_old}（{existing} / {desired}）"
+                            ));
+                            break;
+                        }
+                    } else {
+                        match plan_album_tag_write(media_old_path, &new_media_path, &desired) {
+                            Ok(Some(tag)) => side.tags.push(tag),
+                            Ok(None) => {}
+                            Err(error) => {
+                                side_error = Some(error);
+                                break;
+                            }
+                        }
+                        tag_targets.insert(media_old_path.to_path_buf(), desired);
+                    }
+                }
                 let new_path = if track.path == media_old {
                     new_media.clone()
                 } else if let Some(suffix) = track.path.strip_prefix(&media_old)
@@ -1868,7 +1998,8 @@ fn build_album_plan(
 
         let mut any_side_changes = false;
         for side in sides {
-            let has_changes = !side.files.is_empty() || !side.track_moves.is_empty();
+            let has_changes =
+                !side.files.is_empty() || !side.track_moves.is_empty() || !side.tags.is_empty();
             if !has_changes {
                 continue;
             }
@@ -1892,6 +2023,7 @@ fn build_album_plan(
                 root: root.clone(),
                 files: side.files,
                 tracks: side.track_moves,
+                tags: side.tags,
             });
         }
         if !unknown_tracks.is_empty() {
@@ -2353,8 +2485,12 @@ fn journal_path(directory: &Path, id: &str) -> PathBuf {
 
 fn journal_checksum(journal: &OrganizeJournal) -> Result<String> {
     let mut copy = journal.clone();
-    copy.format = JOURNAL_FORMAT.into();
-    copy.version = JOURNAL_VERSION;
+    if copy.format.is_empty() {
+        copy.format = JOURNAL_FORMAT.into();
+    }
+    if copy.version == 0 {
+        copy.version = JOURNAL_VERSION;
+    }
     copy.checksum.clear();
     let bytes = serde_json::to_vec(&copy)?;
     let mut hash = 0xcbf29ce484222325u64;
@@ -2409,7 +2545,7 @@ fn load_journal(path: &Path) -> Result<OrganizeJournal> {
             path.display()
         )));
     }
-    if journal.version != JOURNAL_VERSION {
+    if !(LEGACY_INTEGRITY_JOURNAL_VERSION..=JOURNAL_VERSION).contains(&journal.version) {
         return Err(Error::Other(format!(
             "organize journal {}: 不支持的版本 {}",
             path.display(),
@@ -2596,7 +2732,7 @@ fn newer_overlapping_journal(
 }
 
 fn is_recoverable_journal(journal: &OrganizeJournal) -> bool {
-    journal.version >= JOURNAL_VERSION
+    (LEGACY_INTEGRITY_JOURNAL_VERSION..=JOURNAL_VERSION).contains(&journal.version)
         && matches!(journal.state.as_str(), "applying" | "rolling_back")
 }
 
@@ -2617,6 +2753,10 @@ fn recover_interrupted_journals(
         for file in &journal.files {
             let temp = temp_sibling(Path::new(&file.target));
             let _ = clear_temp(&temp);
+        }
+        for (index, tag) in journal.tags.iter().enumerate() {
+            let temp = tag_temp_path(Path::new(&tag.path), &journal.id, index);
+            let _ = fs::remove_file(temp);
         }
         journal.state = "rolling_back".into();
         journal.updated_at = now_secs();
@@ -2641,6 +2781,7 @@ struct JournalParts {
     tracks: Vec<TrackPathMove>,
     albums: Vec<AlbumKeyMove>,
     album_deletes: Vec<AlbumKeyDelete>,
+    tags: Vec<PlannedTagWrite>,
     bytes: u64,
     cleanup_dirs: Vec<String>,
     rollback_cleanup_dirs: Vec<String>,
@@ -2653,6 +2794,7 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
     let mut files = Vec::new();
     let mut tracks = Vec::new();
     let mut albums = Vec::new();
+    let mut tags = Vec::new();
     let album_deletes = built.album_deletes.clone();
     for planned in &built.moves {
         for file in &planned.files {
@@ -2664,6 +2806,7 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
             ));
         }
         tracks.extend(planned.tracks.iter().cloned());
+        tags.extend(planned.tags.iter().cloned());
     }
     for planned in &built.album_moves {
         files.push(journal_file(
@@ -2673,6 +2816,7 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
             false,
         ));
         tracks.extend(planned.tracks.iter().cloned());
+        tags.extend(planned.tags.iter().cloned());
         albums.push(planned.album.clone());
     }
     let bytes = built
@@ -2687,6 +2831,7 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
         tracks,
         albums,
         album_deletes,
+        tags,
         bytes,
         cleanup_dirs: built.cleanup_dirs.clone(),
         rollback_cleanup_dirs: built.rollback_cleanup_dirs.clone(),
@@ -2784,6 +2929,7 @@ impl OrganizeJob {
             tracks: parts.tracks,
             albums: parts.albums,
             album_deletes: parts.album_deletes,
+            tags: parts.tags,
             bytes: parts.bytes,
             error: None,
             warnings: Vec::new(),
@@ -3342,6 +3488,218 @@ fn db_restore_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>>
     }
 }
 
+fn apply_tags(saved: &mut OrganizeJournal, journal_dir: &Path) -> Result<()> {
+    let journal_id = saved.id.clone();
+    for index in 0..saved.tags.len() {
+        if saved.tags[index].state != "planned" {
+            continue;
+        }
+        let path = PathBuf::from(&saved.tags[index].path);
+        let format = saved.tags[index].format.clone();
+        let old_album = saved.tags[index].old_album.clone();
+        let new_album = saved.tags[index].new_album.clone();
+        let before_hash = saved.tags[index].before_hash.clone();
+        if !path.is_file() {
+            return Err(Error::Other(format!(
+                "写入专辑标签失败（{}）：目标音频文件不存在",
+                path.display()
+            )));
+        }
+        let current_hash = crate::metadata::util::hash_file(&path).map_err(|error| {
+            Error::Other(format!(
+                "计算标签写入前哈希失败（{}）：{error}",
+                path.display()
+            ))
+        })?;
+        if current_hash != before_hash {
+            return Err(Error::Other(format!(
+                "写入专辑标签前校验失败（{}）：当前哈希 {current_hash} 与计划 {before_hash} 不一致",
+                path.display()
+            )));
+        }
+        let proof = crate::metadata::probe::probe_file(&path).map_err(|error| {
+            Error::Other(format!(
+                "读取待写专辑标签失败（{}）：{error}",
+                path.display()
+            ))
+        })?;
+        if proof.tags.album.as_deref() != old_album.as_deref() {
+            return Err(Error::Other(format!(
+                "写入专辑标签前检查失败（{}）：当前 Album {:?} 与计划旧值 {:?} 不一致",
+                path.display(),
+                proof.tags.album,
+                old_album
+            )));
+        }
+        let temp = tag_temp_path(&path, &journal_id, index);
+        let prepared = match crate::metadata::write::rewrite_album_tag(
+            &path,
+            &temp,
+            &format,
+            Some(&new_album),
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                return Err(Error::Other(format!(
+                    "写入专辑标签失败（{}，目标“{new_album}”）：{error}",
+                    path.display()
+                )));
+            }
+        };
+        if let Err(error) = crate::metadata::util::replace_file(&temp, &path) {
+            let _ = fs::remove_file(&temp);
+            return Err(Error::Other(format!(
+                "替换音频标签文件失败（{}）：{error}",
+                path.display()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            let _ = crate::metadata::util::fsync_dir(parent);
+        }
+        let after = crate::metadata::probe::probe_file(&path).map_err(|error| {
+            Error::Other(format!(
+                "写后读回专辑标签失败（{}）：{error}",
+                path.display()
+            ))
+        })?;
+        if after.tags.album.as_deref() != Some(new_album.as_str()) {
+            return Err(Error::Other(format!(
+                "写后读回专辑标签不一致（{}）：当前 {:?}，期望 {:?}",
+                path.display(),
+                after.tags.album,
+                Some(new_album)
+            )));
+        }
+        saved.tags[index].after_hash = Some(prepared.hash);
+        saved.tags[index].state = "written".into();
+        saved.tags[index].error = None;
+        saved.updated_at = now_secs();
+        write_journal(journal_dir, saved)?;
+    }
+    Ok(())
+}
+
+fn restore_tags(
+    journal: &mut OrganizeJournal,
+    _job: Option<&OrganizeJob>,
+) -> Result<(usize, Vec<String>)> {
+    let mut restored = 0usize;
+    let warnings = Vec::new();
+    let journal_id = journal.id.clone();
+    for index in (0..journal.tags.len()).rev() {
+        let tag = journal.tags[index].clone();
+        if tag.state == "restored" {
+            continue;
+        }
+        let target = PathBuf::from(&tag.path);
+        let source = PathBuf::from(&tag.source_path);
+        let path = if target.is_file() {
+            target
+        } else if source.is_file() {
+            source
+        } else {
+            return Err(Error::Other(format!(
+                "回滚专辑标签失败（{}）：目标与源文件都不存在",
+                tag.path
+            )));
+        };
+        let proof = crate::metadata::probe::probe_file(&path).map_err(|error| {
+            Error::Other(format!(
+                "回滚读取专辑标签失败（{}）：{error}",
+                path.display()
+            ))
+        })?;
+        let current_album = proof.tags.album.clone();
+        if current_album.as_deref() == tag.old_album.as_deref() {
+            journal.tags[index].state = "restored".into();
+            restored += 1;
+            continue;
+        }
+        let current_hash = crate::metadata::util::hash_file(&path).ok();
+        let safe_to_revert = if tag.state == "written" {
+            tag.after_hash
+                .as_deref()
+                .is_some_and(|after| current_hash.as_deref() == Some(after))
+        } else {
+            // Crashed after replacing the file but before the journal checkpoint:
+            // no after_hash was persisted, so require changed hash + new album.
+            current_hash.as_deref() != Some(tag.before_hash.as_str())
+                && current_album.as_deref() == Some(tag.new_album.as_str())
+        };
+        if !safe_to_revert {
+            return Err(Error::Other(format!(
+                "回滚专辑标签冲突（{}）：当前 Album {:?} / 哈希 {:?} 不是本次写入后的状态，保留当前文件",
+                path.display(),
+                current_album,
+                current_hash
+            )));
+        }
+        let temp = tag_temp_path(&path, &journal_id, index);
+        let prepared = match crate::metadata::write::rewrite_album_tag(
+            &path,
+            &temp,
+            &tag.format,
+            tag.old_album.as_deref(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                return Err(Error::Other(format!(
+                    "回滚重写专辑标签失败（{}，恢复为 {:?}）：{error}",
+                    path.display(),
+                    tag.old_album
+                )));
+            }
+        };
+        if let Err(error) = crate::metadata::util::replace_file(&temp, &path) {
+            let _ = fs::remove_file(&temp);
+            return Err(Error::Other(format!(
+                "回滚替换音频标签文件失败（{}）：{error}",
+                path.display()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            let _ = crate::metadata::util::fsync_dir(parent);
+        }
+        let after = crate::metadata::probe::probe_file(&path).map_err(|error| {
+            Error::Other(format!(
+                "回滚后读回专辑标签失败（{}）：{error}",
+                path.display()
+            ))
+        })?;
+        if after.tags.album.as_deref() != tag.old_album.as_deref() {
+            return Err(Error::Other(format!(
+                "回滚后专辑标签校验失败（{}）：当前 {:?}，期望 {:?}",
+                path.display(),
+                after.tags.album,
+                tag.old_album
+            )));
+        }
+        let _ = prepared;
+        journal.tags[index].state = "restored".into();
+        journal.tags[index].error = None;
+        restored += 1;
+    }
+    Ok((restored, warnings))
+}
+
+fn restore_files_and_tags(
+    journal: &mut OrganizeJournal,
+    job: Option<&OrganizeJob>,
+) -> Result<(usize, Vec<String>)> {
+    let (_, mut warnings) = restore_tags(journal, job)?;
+    let (restored, file_warnings) = restore_files(journal, job)?;
+    warnings.extend(file_warnings);
+    for directory in &journal.rollback_cleanup_dirs {
+        let path = Path::new(directory);
+        if path.is_dir() {
+            let _ = remove_empty_dir_tree(path);
+        }
+    }
+    Ok((restored, warnings))
+}
+
 fn run_apply(
     db: &Db,
     player: Option<&Player>,
@@ -3370,7 +3728,7 @@ fn run_apply(
             move_file(Path::new(&file.source), Path::new(&file.target))
         };
         if let Err(error) = file_result {
-            let restore = restore_files(journal, job);
+            let restore = restore_files_and_tags(&mut saved, job);
             saved.updated_at = now_secs();
             saved.error = Some(error.to_string());
             if let Ok((_, warnings)) = &restore {
@@ -3396,7 +3754,7 @@ fn run_apply(
     }
     saved.updated_at = now_secs();
     if let Err(error) = write_journal(journal_dir, &saved) {
-        let restore = restore_files(journal, job);
+        let restore = restore_files_and_tags(&mut saved, job);
         saved.error = Some(error.to_string());
         if let Ok((_, warnings)) = &restore {
             saved.warnings.extend(warnings.iter().cloned());
@@ -3407,6 +3765,44 @@ fn run_apply(
             Ok(_) => Err(error),
             Err(restore_error) => Err(Error::Other(format!(
                 "{error}; 恢复文件失败：{restore_error}"
+            ))),
+        };
+    }
+
+    // Stage 1b: write the real embedded Album tag `(Instrumental)` for
+    // instrumental splits/renames. Runs after the move so the target path is
+    // authoritative and before the DB transaction so tag failure can roll
+    // back both files and journal state cleanly.
+    if let Err(error) = apply_tags(&mut saved, journal_dir) {
+        let restore = restore_files_and_tags(&mut saved, job);
+        saved.updated_at = now_secs();
+        saved.error = Some(error.to_string());
+        if let Ok((_, warnings)) = &restore {
+            saved.warnings.extend(warnings.iter().cloned());
+            saved.state = "rolled_back".into();
+        }
+        let _ = write_journal(journal_dir, &saved);
+        return match restore {
+            Ok(_) => Err(error),
+            Err(restore_error) => Err(Error::Other(format!(
+                "{error}; 恢复文件/标签失败：{restore_error}"
+            ))),
+        };
+    }
+    saved.phase = Some("tags_written".into());
+    saved.updated_at = now_secs();
+    if let Err(error) = write_journal(journal_dir, &saved) {
+        let restore = restore_files_and_tags(&mut saved, job);
+        saved.error = Some(error.to_string());
+        if let Ok((_, warnings)) = &restore {
+            saved.warnings.extend(warnings.iter().cloned());
+            saved.state = "rolled_back".into();
+        }
+        let _ = write_journal(journal_dir, &saved);
+        return match restore {
+            Ok(_) => Err(error),
+            Err(restore_error) => Err(Error::Other(format!(
+                "{error}; 恢复文件/标签失败：{restore_error}"
             ))),
         };
     }
@@ -3423,7 +3819,7 @@ fn run_apply(
             write_journal(journal_dir, &saved)?;
         }
         Err(error) => {
-            let restore = restore_files(journal, job);
+            let restore = restore_files_and_tags(&mut saved, job);
             saved.updated_at = now_secs();
             saved.error = Some(error.to_string());
             if let Ok((_, warnings)) = &restore {
@@ -3447,19 +3843,25 @@ fn run_apply(
     };
     if let Err(error) = player_result {
         let db_restore = db_restore_journal(db, journal).map(|_| ());
-        let file_restore = restore_files(journal, job);
+        let tag_restore = restore_tags(&mut saved, job);
+        let file_restore = restore_files(&saved, job);
         saved.updated_at = now_secs();
         saved.error = Some(error.to_string());
         if let Ok((_, warnings)) = &file_restore {
             saved.warnings.extend(warnings.iter().cloned());
         }
-        if db_restore.is_ok() && file_restore.is_ok() {
+        if db_restore.is_ok() && tag_restore.is_ok() && file_restore.is_ok() {
             saved.state = "rolled_back".into();
         }
         let _ = write_journal(journal_dir, &saved);
         if let Err(restore_error) = db_restore {
             return Err(Error::Other(format!(
                 "{error}; 恢复数据库失败：{restore_error}"
+            )));
+        }
+        if let Err(restore_error) = tag_restore {
+            return Err(Error::Other(format!(
+                "{error}; 恢复标签失败：{restore_error}"
             )));
         }
         return match file_restore {
@@ -3505,11 +3907,13 @@ fn run_rollback(
             return Err(Error::Other("请先停止播放再回滚文件移动".into()));
         }
 
-        // Reverse order: move files back, then revert DB references, then the
-        // stopped queue. Every step checks current existence so a retry after
-        // an interrupted rollback resumes safely.
-        let (_, mut warnings) = restore_files(journal, job)?;
-        warnings.extend(db_restore_journal(db, journal)?);
+        // Reverse order: revert embedded album tags while files are at their
+        // target paths, move files back, then revert DB references and the
+        // stopped queue. Every step is idempotent for interrupted rollbacks.
+        let (_, mut warnings) = restore_tags(&mut saved, job)?;
+        let (_, file_warnings) = restore_files(&saved, job)?;
+        warnings.extend(file_warnings);
+        warnings.extend(db_restore_journal(db, &saved)?);
         saved.warnings = warnings;
         if let Some(player) = player {
             rewrite_player_paths(player, journal, true)?;
@@ -3571,6 +3975,37 @@ mod tests {
         base
     }
 
+    fn write_test_flac(path: &Path) {
+        fs::write(path, include_bytes!("../tests/fixtures/tag_test.flac")).unwrap();
+    }
+
+    fn write_test_flac_with_album(path: &Path, album: &str) {
+        write_test_flac(path);
+        let temp = crate::metadata::util::temp_sibling(path, "organize-test-tag");
+        crate::metadata::write::rewrite_album_tag(path, &temp, "flac", Some(album)).unwrap();
+        crate::metadata::util::replace_file(&temp, path).unwrap();
+    }
+
+    fn write_test_wav(path: &Path) {
+        let sample_rate = 8000u32;
+        let data_len = sample_rate * 2;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+        fs::write(path, bytes).unwrap();
+    }
+
     fn add_track(db: &Db, path: &Path, title: &str, media: Option<&Path>) -> Track {
         let meta = fs::metadata(path).unwrap();
         let track = Track {
@@ -3624,6 +4059,7 @@ mod tests {
             tracks: parts.tracks,
             albums: parts.albums,
             album_deletes: parts.album_deletes,
+            tags: parts.tags,
             bytes: parts.bytes,
             error: None,
             warnings: Vec::new(),
@@ -3650,6 +4086,7 @@ mod tests {
             tracks,
             albums: Vec::new(),
             album_deletes: Vec::new(),
+            tags: Vec::new(),
             bytes: 0,
             error: None,
             warnings: Vec::new(),
@@ -3890,7 +4327,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_mixed_cue_and_active_playback_are_not_moved() {
+    fn metadata_change_does_not_invalidate_classification_and_active_playback_skips() {
         let base = temp_root("skip");
         let root = base.join("music");
         fs::create_dir_all(&root).unwrap();
@@ -3899,10 +4336,11 @@ mod tests {
         fs::write(&file, b"audio").unwrap();
         let track = add_track(&db, &file, "Song", None);
         set_model_class(&db, &track, VocalClass::Vocal);
-        // Make the model result stale by changing the tracks mtime.
-        let mut stale_track = track.clone();
-        stale_track.mtime = track.mtime + 1;
-        db.upsert_track(&stale_track).unwrap();
+        // Metadata/tag rewrite changes file size/mtime, not the classification.
+        let mut rewritten = track.clone();
+        rewritten.mtime = track.mtime + 1;
+        rewritten.size = track.size + 128;
+        db.upsert_track(&rewritten).unwrap();
 
         let built = build_plan(
             &db,
@@ -3911,15 +4349,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(built.public.summary.movable, 0);
-        assert_eq!(built.public.entries[0].action, OrganizeAction::Skip);
-        assert!(
-            built.public.entries[0]
-                .reason
-                .as_deref()
-                .unwrap()
-                .contains("过期")
-        );
+        assert_eq!(built.public.summary.movable, 1);
+        assert_eq!(built.public.entries[0].action, OrganizeAction::Move);
+        assert_eq!(built.public.entries[0].class, Some(VocalClass::Vocal));
 
         let active = build_plan(
             &db,
@@ -3970,7 +4402,14 @@ mod tests {
             .unwrap();
         assert_eq!(cue_entry.action, OrganizeAction::Skip);
         assert!(cue_entry.reason.as_deref().unwrap().contains("不一致"));
-        assert!(built.moves.is_empty());
+        assert!(
+            built.moves.iter().all(|planned| planned
+                .files
+                .iter()
+                .all(|file| !file.source.to_string_lossy().contains("album.wv"))),
+            "mixed CUE media must not be moved: {:?}",
+            built.moves
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -4150,18 +4589,18 @@ mod tests {
 
         let vocal_song = mixed_album.join("vocal.flac");
         let inst_song = mixed_album.join("inst.flac");
-        fs::write(&vocal_song, b"vocal").unwrap();
-        fs::write(&inst_song, b"inst").unwrap();
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
         let vocal_track = add_track(&db, &vocal_song, "Vocal", None);
         let inst_track = add_track(&db, &inst_song, "Inst", None);
         set_model_class(&db, &vocal_track, VocalClass::Vocal);
         set_model_class(&db, &inst_track, VocalClass::Instrumental);
 
-        let media = cue_album.join("album.wv");
-        fs::write(&media, b"wavpack-data").unwrap();
+        let media = cue_album.join("album.wav");
+        write_test_wav(&media);
         fs::write(
             cue_album.join("album.cue"),
-            "FILE \"album.wv\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 01:00:00\n",
+            "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 01:00:00\n",
         )
         .unwrap();
         fs::write(cue_album.join("album.lrc"), b"[00:01.00]hi\n").unwrap();
@@ -4265,11 +4704,16 @@ mod tests {
         write_journal(&journal_dir, &journal).unwrap();
         run_apply(&db, None, &journal_dir, &journal).unwrap();
         let target = root.join("纯音乐").join("CueAlbum (Instrumental)");
-        assert!(target.join("album.wv").is_file());
+        assert!(target.join("album.wav").is_file());
         assert!(target.join("album.cue").is_file());
         assert!(target.join("album.lrc").is_file());
         assert!(!cue_album.exists());
-        let new_media = target.join("album.wv").to_string_lossy().into_owned();
+        let new_media = target.join("album.wav").to_string_lossy().into_owned();
+        let moved_probe = crate::metadata::probe::probe_file(&target.join("album.wav")).unwrap();
+        assert_eq!(
+            moved_probe.tags.album.as_deref(),
+            Some("Cue Album (Instrumental)")
+        );
         let new_span = db
             .get_track_by_path(&format!("{new_media}#cue1"))
             .unwrap()
@@ -4291,6 +4735,13 @@ mod tests {
         assert!(media.is_file());
         assert!(cue_album.join("album.cue").is_file());
         assert!(!target.exists());
+        assert!(
+            crate::metadata::probe::probe_file(&media)
+                .unwrap()
+                .tags
+                .album
+                .is_none()
+        );
         let restored = db.vocal_snapshot().unwrap();
         let restored_span = restored
             .entries
@@ -4316,8 +4767,8 @@ mod tests {
         let vocal_song = album.join("01 vocal.flac");
         let inst_song = album.join("02 inst.flac");
         let cover = album.join("cover.jpg");
-        fs::write(&vocal_song, b"vocal-audio").unwrap();
-        fs::write(&inst_song, b"inst-audio").unwrap();
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
         fs::write(&cover, b"shared-cover").unwrap();
         fs::write(album.join("01 vocal.lrc"), b"[00:01.00]la\n").unwrap();
         fs::write(album.join("02 inst.lrc"), b"[00:02.00]la\n").unwrap();
@@ -4437,6 +4888,34 @@ mod tests {
             ]
         );
 
+        assert_eq!(
+            crate::metadata::probe::probe_file(
+                &root
+                    .join("纯音乐")
+                    .join("Artist")
+                    .join("Album (Instrumental)")
+                    .join("02 inst.flac")
+            )
+            .unwrap()
+            .tags
+            .album
+            .as_deref(),
+            Some("Album (Instrumental)")
+        );
+        assert_eq!(
+            crate::metadata::probe::probe_file(
+                &root
+                    .join("人声")
+                    .join("Artist")
+                    .join("Album")
+                    .join("01 vocal.flac")
+            )
+            .unwrap()
+            .tags
+            .album
+            .as_deref(),
+            None
+        );
         let journal_path = journal_path(&journal_dir, "split-apply-1");
         let applied = load_journal(&journal_path).unwrap();
         assert_eq!(applied.state, "applied");
@@ -4466,6 +4945,13 @@ mod tests {
             restored_inst.cover_path.as_deref(),
             Some(cover_text.as_str())
         );
+        assert!(
+            crate::metadata::probe::probe_file(&inst_song)
+                .unwrap()
+                .tags
+                .album
+                .is_none()
+        );
         let items = db.playlist_items(playlist).unwrap();
         let paths: Vec<&str> = items.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(paths, [vocal_track.path.as_str(), inst_track.path.as_str()]);
@@ -4485,8 +4971,8 @@ mod tests {
         let inst_song = album.join("02 inst.flac");
         let unknown_song = album.join("03 unknown.flac");
         let cover = album.join("cover.jpg");
-        fs::write(&vocal_song, b"vocal").unwrap();
-        fs::write(&inst_song, b"inst").unwrap();
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
         fs::write(&unknown_song, b"unknown").unwrap();
         fs::write(&cover, b"cover").unwrap();
         let cover_text = cover.to_string_lossy().into_owned();
@@ -4545,6 +5031,14 @@ mod tests {
             .expect("moved instrumental");
         assert_eq!(inst.album, "Album (Instrumental)");
 
+        assert_eq!(
+            crate::metadata::probe::probe_file(&inst_target.join("02 inst.flac"))
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("Album (Instrumental)")
+        );
         let journal_path = journal_path(&journal_dir, "split-unknown-apply");
         let applied = load_journal(&journal_path).unwrap();
         run_rollback(&db, None, &journal_path, &applied, None).unwrap();
@@ -4573,8 +5067,8 @@ mod tests {
         let song1 = album.join("01.flac");
         let song2 = album.join("02.flac");
         let cover = album.join("cover.jpg");
-        fs::write(&song1, b"one").unwrap();
-        fs::write(&song2, b"two").unwrap();
+        write_test_flac(&song1);
+        write_test_flac(&song2);
         fs::write(&cover, b"cover").unwrap();
         let mut track1 = add_track(&db, &song1, "One", None);
         track1.cover_path = Some(cover.to_string_lossy().into_owned());
@@ -4620,6 +5114,14 @@ mod tests {
             Some(target.join("cover.jpg").to_string_lossy().as_ref())
         );
 
+        assert_eq!(
+            crate::metadata::probe::probe_file(&target.join("01.flac"))
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("Album (Instrumental)")
+        );
         let journal_path = journal_path(&journal_dir, "inst-rename-apply");
         let applied = load_journal(&journal_path).unwrap();
         run_rollback(&db, None, &journal_path, &applied, None).unwrap();
@@ -4631,6 +5133,13 @@ mod tests {
             .unwrap()
             .expect("restored instrumental");
         assert_eq!(restored.album, "Album");
+        assert!(
+            crate::metadata::probe::probe_file(&song1)
+                .unwrap()
+                .tags
+                .album
+                .is_none()
+        );
         assert_eq!(
             restored.cover_path.as_deref(),
             Some(cover.to_string_lossy().as_ref())
@@ -4643,7 +5152,7 @@ mod tests {
             .join("Settled (Instrumental)");
         fs::create_dir_all(&settled).unwrap();
         let settled_song = settled.join("01.flac");
-        fs::write(&settled_song, b"settled").unwrap();
+        write_test_flac_with_album(&settled_song, "Settled (Instrumental)");
         let mut settled_track = Track {
             album: "Settled (Instrumental)".into(),
             ..add_track(&db, &settled_song, "Settled", None)
@@ -4681,7 +5190,7 @@ mod tests {
         let nested_vocal = nested.join("01 nested vocal.flac");
         let nested_inst = nested.join("02 nested inst.flac");
         for song in [&root_vocal, &root_inst, &nested_vocal, &nested_inst] {
-            fs::write(song, b"audio").unwrap();
+            write_test_flac(song);
         }
         fs::write(release.join("cover.jpg"), b"root-cover").unwrap();
         fs::write(nested.join("Cover.jpg"), b"nested-cover").unwrap();
@@ -4837,8 +5346,8 @@ mod tests {
         let db = Db::open(&base.join("library.db")).unwrap();
         let vocal_song = album.join("01 vocal.flac");
         let inst_song = album.join("02 inst.flac");
-        fs::write(&vocal_song, b"vocal").unwrap();
-        fs::write(&inst_song, b"inst").unwrap();
+        write_test_flac(&vocal_song);
+        write_test_flac(&inst_song);
         let vocal_track = add_track(&db, &vocal_song, "Vocal", None);
         let inst_track = add_track(&db, &inst_song, "Inst", None);
         set_model_class(&db, &vocal_track, VocalClass::Vocal);
@@ -5123,6 +5632,207 @@ mod tests {
         assert_eq!(
             fs::read_link(target.join("link.flac")).unwrap(),
             PathBuf::from("song.flac")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unsupported_format_album_conflicts_before_moving() {
+        let base = temp_root("unsupported-tag");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let corpus =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        let song = album.join("01.wv");
+        fs::copy(&corpus, &song).unwrap();
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Instrumental);
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(built.public.summary.movable, 0);
+        assert_eq!(built.public.summary.conflicts, 1);
+        let entry = &built.public.entries[0];
+        assert_eq!(entry.action, OrganizeAction::Conflict);
+        let reason = entry.reason.as_deref().unwrap_or_default();
+        assert!(
+            reason.contains("不支持写入") || reason.contains("无法读取"),
+            "{reason}"
+        );
+        assert!(built.moves.is_empty() && built.album_moves.is_empty());
+        assert!(song.is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tag_write_failure_rolls_back_prior_tag_and_moved_files() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let base = temp_root("tag-fail");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let first = album.join("01.flac");
+        let second = album.join("02.flac");
+        write_test_flac(&first);
+        write_test_flac(&second);
+        let t1 = add_track(&db, &first, "One", None);
+        let t2 = add_track(&db, &second, "Two", None);
+        set_model_class(&db, &t1, VocalClass::Instrumental);
+        set_model_class(&db, &t2, VocalClass::Instrumental);
+        // Second file is readable for planning, but its temp copy keeps 0444
+        // permissions and fails the read/write tag save during apply.
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o444)).unwrap();
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.public.summary.movable, 1,
+            "{:?}",
+            built.public.entries
+        );
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "tag-fail");
+        write_journal(&journal_dir, &journal).unwrap();
+        let error = run_apply(&db, None, &journal_dir, &journal).unwrap_err();
+        assert!(error.to_string().contains("02.flac"), "{error}");
+        let loaded = load_journal(&journal_path(&journal_dir, "tag-fail")).unwrap();
+        assert_eq!(loaded.state, "rolled_back", "{:?}", loaded.error);
+        assert!(loaded.error.is_some());
+        assert!(first.is_file() && second.is_file());
+        assert!(
+            !root
+                .join("纯音乐")
+                .join("Artist")
+                .join("Album (Instrumental)")
+                .exists()
+        );
+        assert!(
+            crate::metadata::probe::probe_file(&first)
+                .unwrap()
+                .tags
+                .album
+                .is_none(),
+            "prior tag write must be rolled back"
+        );
+        let stored = db.get_track_by_path(&t1.path).unwrap().unwrap();
+        assert_eq!(stored.album, "Album");
+        let _ = fs::set_permissions(&second, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rollback_tag_conflict_preserves_external_edit() {
+        let base = temp_root("tag-conflict");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let song = album.join("01.flac");
+        write_test_flac(&song);
+        let track = add_track(&db, &song, "One", None);
+        set_model_class(&db, &track, VocalClass::Instrumental);
+        let built = build_album_plan_for(&db, &root);
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "tag-conflict");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        let target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)")
+            .join("01.flac");
+        let temp = target.with_file_name(".external-tag.flac");
+        crate::metadata::write::rewrite_album_tag(&target, &temp, "flac", Some("User Album"))
+            .unwrap();
+        crate::metadata::util::replace_file(&temp, &target).unwrap();
+        let journal_path = journal_path(&journal_dir, "tag-conflict");
+        let applied = load_journal(&journal_path).unwrap();
+        let error = run_rollback(&db, None, &journal_path, &applied, None).unwrap_err();
+        assert!(error.to_string().contains("冲突"), "{error}");
+        assert_eq!(
+            crate::metadata::probe::probe_file(&target)
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("User Album")
+        );
+        assert!(target.is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn journal_v2_remains_loadable_and_recoverable() {
+        let base = temp_root("journal-v2");
+        let mut journal = test_journal("v2", Vec::new(), Vec::new());
+        journal.version = 2;
+        journal.state = "applying".into();
+        journal.checksum = journal_checksum(&journal).unwrap();
+        fs::write(
+            journal_path(&base, "v2"),
+            serde_json::to_vec_pretty(&journal).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_journal(&journal_path(&base, "v2")).unwrap();
+        assert_eq!(loaded.version, 2);
+        assert!(is_recoverable_journal(&loaded));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn existing_instrumental_directory_repairs_missing_embedded_album_tag() {
+        let base = temp_root("repair-tag");
+        let root = base.join("music");
+        let settled = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Settled (Instrumental)");
+        fs::create_dir_all(&settled).unwrap();
+        // Directory and DB already carry the suffix, but the actual audio tag
+        // predates the organizer tag-write change.
+        let song = settled.join("01.flac");
+        write_test_flac(&song);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let mut track = add_track(&db, &song, "Song", None);
+        track.album = "Settled (Instrumental)".into();
+        db.upsert_track(&track).unwrap();
+        set_model_class(&db, &track, VocalClass::Instrumental);
+
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.public.summary.movable, 1,
+            "{:?}",
+            built.public.entries
+        );
+        assert!(built.moves.len() == 1);
+        assert!(built.moves[0].files.is_empty());
+        assert_eq!(built.moves[0].tags.len(), 1);
+        assert_eq!(built.moves[0].tags[0].path, song.to_string_lossy().as_ref());
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "repair-tag");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        assert_eq!(
+            crate::metadata::probe::probe_file(&song)
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("Settled (Instrumental)")
+        );
+        let journal_path = journal_path(&journal_dir, "repair-tag");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(
+            crate::metadata::probe::probe_file(&song)
+                .unwrap()
+                .tags
+                .album
+                .is_none(),
+            "rollback must restore the pre-repair missing album tag"
         );
         let _ = fs::remove_dir_all(&base);
     }

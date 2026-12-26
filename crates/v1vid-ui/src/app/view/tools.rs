@@ -172,40 +172,16 @@ impl App {
         }
 
         let derived = &self.vocal_derived;
-        let mut summary = row![
+        rows.push(
             text(format!(
-                "待人工分类歌曲 {} 首 · 过期 {} · 判决后从列表移除；试听按列表顺序播放，移动在「分类与整理」预览确认。",
-                derived.pending, derived.stale
+                "待人工分类歌曲 {} 首 · 判决后从列表移除；试听按列表顺序播放，移动在「分类与整理」预览确认。",
+                derived.pending
             ))
             .font(typography::ui_font())
             .size(self.px(typography::BODY))
             .color(muted)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        if derived.stale > 0 {
-            let busy = self.vocal_cleanup_in_flight || self.vocal_running || self.vocal_starting;
-            let label = if self.vocal_cleanup_in_flight {
-                "清理中…".to_string()
-            } else {
-                format!("清理失效记录 ({})", derived.stale)
-            };
-            let button = button(
-                text(label)
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL))
-                    .color(text_color),
-            )
-            .padding([4, 10])
-            .style(crate::glass::glass(accent, text_color, 6.0));
-            let button = if busy {
-                button
-            } else {
-                button.on_press(Message::VocalCleanup)
-            };
-            summary = summary.push(button);
-        }
-        rows.push(summary.into());
+            .into(),
+        );
 
         if derived.pending == 0 {
             rows.push(
@@ -224,7 +200,6 @@ impl App {
             }
             let reason = match derived.entry(track.path()) {
                 None => "未分类".to_string(),
-                Some(entry) if entry.stale => "分类过期".to_string(),
                 Some(entry) => match entry.score {
                     Some(score) => format!("未判定 · 分数 {score:.2}"),
                     None => "未判定".to_string(),
@@ -349,14 +324,13 @@ impl App {
             .align_y(Alignment::Center)
             .into(),
             text(format!(
-                "已分类 {} / {} · 人声 {} · 纯音乐 {} · 未判定 {} · 未分类 {} · 过期 {} · 手动 {}",
+                "已分类 {} / {} · 人声 {} · 纯音乐 {} · 未判定 {} · 未分类 {} · 手动 {}",
                 derived.classified(),
                 derived.total,
                 derived.vocal,
                 derived.instrumental,
                 derived.unknown,
                 derived.unclassified,
-                derived.stale,
                 derived.manual,
             ))
             .font(typography::ui_font())
@@ -1110,7 +1084,7 @@ impl App {
         }
         card.push(
             text(format!(
-                "标签写入后会重扫受影响文件；已有分类结果可能变为过期。日志：{}",
+                "标签写入后会重扫受影响文件；已有分类结果保持不变。日志：{}",
                 self.data_dir.join("metadata").display()
             ))
             .font(typography::ui_font())

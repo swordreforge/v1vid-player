@@ -1560,35 +1560,23 @@ mod tests {
                 ..Track::default()
             },
         ]);
-        let entry = |path: &str, class: VocalClass, source: VocalSource, stale: bool| VocalEntry {
+        let entry = |path: &str, class: VocalClass, source: VocalSource| VocalEntry {
             path: path.into(),
             class,
             score: None,
             source,
             model_id: None,
-            stale,
         };
         let snapshot = VocalSnapshot {
             revision: 2,
             entries: vec![
-                entry(
-                    "/music/a1.flac",
-                    VocalClass::Vocal,
-                    VocalSource::Model,
-                    false,
-                ),
+                entry("/music/a1.flac", VocalClass::Vocal, VocalSource::Model),
                 entry(
                     "/music/a2.flac",
                     VocalClass::Instrumental,
                     VocalSource::Manual,
-                    false,
                 ),
-                entry(
-                    "/music/b1.flac",
-                    VocalClass::Unknown,
-                    VocalSource::Model,
-                    true,
-                ),
+                entry("/music/b1.flac", VocalClass::Unknown, VocalSource::Model),
             ],
         };
         app.vocal_derived = crate::app::services::derive_vocal(&snapshot, &app.tracks);
