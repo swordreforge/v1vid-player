@@ -9,13 +9,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use v1vid_core::paths;
 use v1vid_core::supervisor::{self, DesiredState};
-
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-const UI_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -26,11 +22,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// probe fails. Any spawn error is returned for the caller to log; the lite
 /// window still opens and keeps showing the offline state.
 pub fn ensure_daemon_running() -> Result<(), String> {
-    // A dead socket refuses the connect immediately. A short timeout keeps a
-    // wedged daemon from delaying the lite window for the full UI timeout.
-    v1vid_core::api::set_request_timeout(PROBE_TIMEOUT);
     let running = v1vid_core::api::app_version().is_ok();
-    v1vid_core::api::set_request_timeout(UI_REQUEST_TIMEOUT);
 
     if running {
         return Ok(());

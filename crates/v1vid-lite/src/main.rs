@@ -11,8 +11,6 @@ mod cover;
 mod startup;
 mod worker;
 
-use std::time::Duration;
-
 fn main() {
     if let Err(error) = v1vid_core::paths::ensure_dirs() {
         eprintln!("v1vid-lite: cannot create data directories: {error}");
@@ -20,7 +18,6 @@ fn main() {
     if let Err(error) = startup::ensure_daemon_running() {
         eprintln!("v1vid-lite: cannot start daemon: {error}");
     }
-    v1vid_core::api::set_request_timeout(Duration::from_secs(2));
 
     let mut app = app::LiteApp::default();
     let window = taut::Window {

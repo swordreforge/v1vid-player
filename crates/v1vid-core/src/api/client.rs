@@ -1,5 +1,4 @@
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -29,22 +28,14 @@ use crate::spatial::{CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
 use crate::spectrum::SpectrumResponse;
 use crate::vocal::VocalStatus;
 
-/// Per-process request timeout. `ctl` keeps the CLI default; the UI and the
-/// lyrics overlay lower it so a daemon that stops answering cannot hold the
-/// window for fifteen seconds.
-static REQUEST_TIMEOUT_MS: AtomicU64 = AtomicU64::new(15_000);
-
-pub fn set_request_timeout(timeout: Duration) {
-    REQUEST_TIMEOUT_MS.store(timeout.as_millis() as u64, Ordering::Relaxed);
-}
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn request_timeout() -> Duration {
-    Duration::from_millis(REQUEST_TIMEOUT_MS.load(Ordering::Relaxed))
+    REQUEST_TIMEOUT
 }
 
 /// Metadata inventory/plan run file probes and optional provider queries in
-/// the daemon handler. They are user-initiated background workers in the UI,
-/// so they must not inherit the UI's short normal request timeout.
+/// the daemon handler and may take longer than ordinary requests.
 const METADATA_INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_PLAN_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -1077,15 +1068,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(mismatch.to_string().contains("不支持的歌单快照格式"));
-    }
-
-    #[test]
-    fn metadata_requests_do_not_inherit_the_two_second_ui_timeout() {
-        let previous = REQUEST_TIMEOUT_MS.swap(2_000, Ordering::Relaxed);
-        assert_eq!(metadata_inventory_timeout(), METADATA_INVENTORY_TIMEOUT);
-        assert_eq!(metadata_plan_timeout(), METADATA_PLAN_TIMEOUT);
-        assert!(metadata_plan_timeout() >= Duration::from_secs(120));
-        REQUEST_TIMEOUT_MS.store(previous, Ordering::Relaxed);
     }
 
     #[test]

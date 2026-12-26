@@ -21,7 +21,7 @@ leaves out the stage renderer, wallpaper layer and lyrics overlay.
     current track.
   - 歌词: lazy `lyrics.get` with 1-second retry while open, active-line
     highlight, auto-scroll and click-to-seek.
-- **Cold start**: probes `app.version` with a 500 ms timeout. If no daemon
+- **Cold start**: probes `app.version` using the normal IPC request timeout. If no daemon
   answers, it rewrites `state.json` with `ui = false` and clears
   `ui_surface`/`ui_request` (preserving `ui_mode`, lyrics preference and
   generations), then spawns the sibling `v1vid daemon` detached (Unix separate
