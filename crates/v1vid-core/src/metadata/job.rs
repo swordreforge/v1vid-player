@@ -689,14 +689,24 @@ fn status_progress(
 
 fn cleanup_temp(journal: &MetadataJournal) {
     for (index, file) in journal.files.iter().enumerate() {
-        if file.kind == "audio" {
-            let temp = temp_file_for(Path::new(&file.path), &journal.id, index);
-            let _ = fs::remove_file(temp);
-        }
+        let path = Path::new(&file.path);
+        let temp = match file.kind.as_str() {
+            "audio" => temp_file_for(path, &journal.id, index),
+            "sidecar" => temp_sibling(path, &format!("{}-{index}", journal.id)),
+            _ => continue,
+        };
+        let _ = fs::remove_file(temp);
     }
 }
 
 fn rescan_for_files(db: &Db, journal: &MetadataJournal, scan_options: ScanOptions) -> Result<()> {
+    let touched_audio: Vec<String> = journal
+        .files
+        .iter()
+        .filter(|file| file.kind == "audio")
+        .map(|file| file.path.clone())
+        .collect();
+    let _ = db.delete_organize_probe_cache_paths(&touched_audio);
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for file in &journal.files {
@@ -904,6 +914,11 @@ fn apply_journal(
                 status_progress(job, index + 1, total, &path_string, false);
                 continue;
             }
+            // Checkpoint before the rename so crash recovery can remove a
+            // cover that reached its final path before the written state.
+            journal.files[index].state = "prepared".into();
+            journal.phase = Some("sidecar_prepared".into());
+            write_journal(journal_dir, journal)?;
             // Re-check after temp is ready, then move without replacing.
             let rename_result = if path.exists() {
                 Err("目标文件已存在，拒绝覆盖（原有文件保持不动）".to_string())
@@ -1064,7 +1079,8 @@ fn rollback_journal(
                 write_journal(journal_dir, journal)?;
                 continue;
             }
-            if journal.files[index].state != "written" {
+            let state = journal.files[index].state.clone();
+            if !matches!(state.as_str(), "written" | "prepared") {
                 // Never renamed into place: leave any existing file untouched.
                 journal.files[index].state = if path.exists() {
                     "skipped".into()
@@ -1240,7 +1256,17 @@ fn rollback_journal(
         status_progress(job, index + 1, total, &file_path, true);
         write_journal(journal_dir, journal)?;
     }
+    journal.phase = Some("rescan".into());
+    write_journal(journal_dir, journal)?;
+    let rescan_result = rescan_for_files(db, journal, scan_options);
     if outcome.conflicts > 0 || outcome.errors > 0 {
+        if let Err(error) = rescan_result {
+            let warning = format!("回滚后重扫受影响文件失败：{error}");
+            journal.warnings.push(warning.clone());
+            if journal.error.is_none() {
+                journal.error = Some(warning);
+            }
+        }
         journal.phase = Some("rollback_conflict".into());
         if journal.error.is_none() {
             journal.error = Some(format!(
@@ -1251,10 +1277,7 @@ fn rollback_journal(
         write_journal(journal_dir, journal)?;
         return Ok(outcome);
     }
-    journal.phase = Some("rescan".into());
-    write_journal(journal_dir, journal)?;
-    rescan_for_files(db, journal, scan_options)
-        .map_err(|error| Error::Other(format!("回滚后重扫受影响文件失败：{error}")))?;
+    rescan_result.map_err(|error| Error::Other(format!("回滚后重扫受影响文件失败：{error}")))?;
     journal.state = "rolled_back".into();
     journal.phase = Some("rolled_back".into());
     journal.error = None;
@@ -1414,6 +1437,15 @@ mod tests {
         db.upsert_track(&track).unwrap();
         let path_string = song.to_string_lossy().into_owned();
         db.set_loudness(&path_string, -12.5, 0.7).unwrap();
+        db.store_organize_probe_cache(&[crate::db::OrganizeProbeRow {
+            path: path_string.clone(),
+            size: track.size,
+            mtime_ns: 0,
+            format: "wav".into(),
+            readable: true,
+            album: None,
+        }])
+        .unwrap();
         db.set_vocal_model(
             &path_string,
             crate::api::dto::VocalClass::Vocal,
@@ -1435,6 +1467,12 @@ mod tests {
             .unwrap();
         assert_eq!(stored.title, "Title");
         assert_eq!(stored.lufs, Some(-12.5));
+        assert!(
+            !db.organize_probe_cache()
+                .unwrap()
+                .contains_key(&path_string),
+            "metadata rewrite must invalidate organizer tag cache"
+        );
         // Metadata rewrite is side-effect-free for vocal classification:
         // the existing model row keeps its class/source/score.
         let vocal = db.vocal_snapshot().unwrap();
@@ -1528,6 +1566,127 @@ mod tests {
         job.recover_blocking(&db, Default::default()).unwrap();
         let proof = crate::metadata::probe::probe_file(&song).unwrap();
         assert!(proof.tags.title.is_none());
+        let loaded = load_journal(&journal_path(&journal_dir, &id).unwrap()).unwrap();
+        assert_eq!(loaded.state, "rolled_back");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn partial_rollback_still_rescans_restored_audio() {
+        let base = temp_base("partial-rollback-rescan");
+        let album = base.join("Album");
+        let first = album.join("01.wav");
+        let second = album.join("02.wav");
+        write_wav(&first);
+        write_wav(&second);
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let mut plan = sample_plan(&first);
+        let mut second_plan = sample_plan(&second);
+        plan.folders[0]
+            .files
+            .append(&mut second_plan.folders[0].files);
+        let journal_dir = base.join("metadata");
+        let journal = apply_plan_blocking(&db, &plan, &journal_dir, Default::default()).unwrap();
+        assert_eq!(
+            db.get_track_by_path(&first.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .title,
+            "Title"
+        );
+        assert_eq!(
+            db.get_track_by_path(&second.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .title,
+            "Title"
+        );
+
+        // Edit only the first file after apply: it must conflict, while the
+        // second file is restored and the DB is rescanned for both states.
+        let external = base.join("external.wav");
+        crate::metadata::util::copy_to_temp(&first, &external).unwrap();
+        let edits = vec![crate::metadata::write::TagEdit {
+            field: crate::api::dto::MetadataField::Title,
+            value: Some("External".into()),
+        }];
+        assert!(
+            crate::metadata::write::prepare_rewrite(&first, &external, "wav", &edits, None, false)
+                .is_ok()
+        );
+        crate::metadata::util::replace_file(&external, &first).unwrap();
+
+        let mut loaded = load_journal(&journal_path(&journal_dir, &journal.id).unwrap()).unwrap();
+        let outcome =
+            rollback_journal_blocking(&db, &mut loaded, &journal_dir, Default::default()).unwrap();
+        assert_eq!(outcome.conflicts, 1);
+        assert_eq!(outcome.restored, 1);
+        assert_eq!(loaded.state, "rolling_back");
+        assert_eq!(
+            crate::metadata::probe::probe_file(&first)
+                .unwrap()
+                .tags
+                .title
+                .as_deref(),
+            Some("External")
+        );
+        assert!(
+            crate::metadata::probe::probe_file(&second)
+                .unwrap()
+                .tags
+                .title
+                .is_none()
+        );
+        assert_eq!(
+            db.get_track_by_path(&first.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .title,
+            "External"
+        );
+        assert_ne!(
+            db.get_track_by_path(&second.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .title,
+            "Title"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recovery_rolls_back_prepared_sidecar_and_cleans_its_temp() {
+        let base = temp_base("recover-sidecar");
+        let album = base.join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let cover = album.join("cover.jpg");
+        let song = album.join("01.wav");
+        write_wav(&song);
+        let mut plan = sample_plan(&song);
+        plan.folders[0].files.clear();
+        plan.folders[0].sidecar = Some(PlannedSidecar {
+            path: cover.to_string_lossy().into_owned(),
+            bytes: b"new-cover".to_vec(),
+            source: "test".into(),
+            hash: crate::metadata::util::hash_bytes(b"new-cover"),
+        });
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let journal_dir = base.join("metadata");
+        let id = new_journal_id(&journal_dir);
+        let mut journal = journal_from_plan(&id, &plan);
+        write_journal(&journal_dir, &mut journal).unwrap();
+        journal.files[0].state = "prepared".into();
+        journal.phase = Some("sidecar_prepared".into());
+        write_journal(&journal_dir, &mut journal).unwrap();
+        let temp = temp_sibling(&cover, &format!("{}-0", journal.id));
+        fs::write(&temp, b"leftover-sidecar-temp").unwrap();
+        // Simulate a crash after rename but before the written checkpoint.
+        fs::write(&cover, b"new-cover").unwrap();
+
+        let job = MetadataJob::with_journal_dir(journal_dir.clone());
+        job.recover_blocking(&db, Default::default()).unwrap();
+        assert!(!cover.exists(), "prepared sidecar should be removed");
+        assert!(!temp.exists(), "leftover sidecar temp should be removed");
         let loaded = load_journal(&journal_path(&journal_dir, &id).unwrap()).unwrap();
         assert_eq!(loaded.state, "rolled_back");
         let _ = fs::remove_dir_all(&base);

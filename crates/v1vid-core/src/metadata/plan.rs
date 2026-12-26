@@ -283,7 +283,9 @@ fn group_label(group: &Group) -> String {
         .unwrap_or_else(|| group.key.clone())
 }
 
-fn read_local_cover(dir: &Path) -> Option<(Vec<u8>, String, String)> {
+fn local_cover_candidate(dir: &Path) -> Option<(PathBuf, &'static str)> {
+    use std::io::Read;
+
     for name in [
         "cover.jpg",
         "cover.jpeg",
@@ -293,14 +295,33 @@ fn read_local_cover(dir: &Path) -> Option<(Vec<u8>, String, String)> {
         "front.jpg",
     ] {
         let path = dir.join(name);
-        if let Ok(bytes) = std::fs::read(&path)
-            && !bytes.is_empty()
-        {
-            let mime = image_mime(&bytes).map(str::to_string)?;
-            return Some((bytes, mime, path.to_string_lossy().into_owned()));
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
         }
+        let mut header = [0u8; 8];
+        let Ok(read) = file.read(&mut header) else {
+            continue;
+        };
+        let Some(mime) = image_mime(&header[..read]) else {
+            continue;
+        };
+        return Some((path, mime));
     }
     None
+}
+
+fn read_local_cover(path: &Path, mime: &str) -> Option<(Vec<u8>, String, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((bytes, mime.to_string(), path.to_string_lossy().into_owned()))
 }
 
 pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -815,7 +836,6 @@ fn finalize_entry(
     let mut ambiguous = false;
     let mut acoustid_per_file: HashMap<String, crate::metadata::providers::AcoustidMatch> =
         HashMap::new();
-    let local_cover = read_local_cover(&folder.dir);
     let any_writable = !cue && probed.iter().any(|file| file.writable);
     let text_needed = probed.iter().any(|file| {
         let fields = [
@@ -833,7 +853,15 @@ fn finalize_entry(
     });
     let cover_missing = probed.iter().any(|file| file.missing(MetadataField::Cover));
     let cover_mode_allowed = (options.embed_cover && any_writable) || options.sidecar;
-    let cover_needed = cover_missing && cover_mode_allowed && local_cover.is_none();
+    // Only inspect the local cover header when a cover could actually be
+    // written; otherwise skip reading album art for every album in the plan.
+    let local_cover_candidate = if cover_missing && cover_mode_allowed {
+        local_cover_candidate(&folder.dir)
+    } else {
+        None
+    };
+    let local_cover_present = local_cover_candidate.is_some();
+    let cover_needed = cover_missing && cover_mode_allowed && !local_cover_present;
     let needs_online = text_needed || cover_needed;
     let online_requested = !online_sources.is_empty() && needs_online;
     if online_requested && let Some(client) = client {
@@ -976,13 +1004,14 @@ fn finalize_entry(
             None
         };
         source_cover.or_else(|| {
-            local_cover
+            local_cover_candidate
                 .as_ref()
+                .and_then(|(path, mime)| read_local_cover(path, mime))
                 .map(|(bytes, mime, source)| PlannedCover {
-                    bytes: bytes.clone(),
-                    mime: mime.clone(),
-                    source: source.clone(),
-                    hash: hash_bytes(bytes),
+                    hash: hash_bytes(&bytes),
+                    bytes,
+                    mime,
+                    source,
                 })
         })
     } else {
@@ -994,7 +1023,7 @@ fn finalize_entry(
     let sidecar = if options.sidecar
         && cover_for_entry.is_some()
         && !folder.dir.join("cover.jpg").exists()
-        && (album_level || local_cover.is_some())
+        && (album_level || local_cover_present)
     {
         cover_for_entry.as_ref().map(|cover| PlannedSidecar {
             path: folder.dir.join("cover.jpg").to_string_lossy().into_owned(),

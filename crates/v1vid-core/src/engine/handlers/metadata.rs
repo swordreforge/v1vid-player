@@ -23,6 +23,11 @@ impl Engine {
     }
 
     pub(crate) fn library_metadata_inventory(&self, _params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        if self.metadata.busy() {
+            return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
+        }
+        self.reject_while_organize_running()?;
         let roots = self.metadata_roots()?;
         self.metadata.begin_progress("inventory");
         let result = inventory_with_progress(&self.db, &roots, None, &mut |update| {
