@@ -403,18 +403,20 @@ impl App {
                 self.spatial_move_selected_band(freq, gain);
             }
             SpatialMessage::WheelQ(index, steps) => {
-                if steps != 0.0 {
-                    self.spatial_step_band(index, |band| {
-                        band.q = (band.q * Q_NOTCH.powf(steps)).clamp(Q_MIN, Q_MAX);
-                    });
+                if steps == 0.0 {
+                    return Task::none();
                 }
+                self.spatial_step_band(index, |band| {
+                    band.q = (band.q * Q_NOTCH.powf(steps)).clamp(Q_MIN, Q_MAX);
+                });
             }
             SpatialMessage::WheelGain(index, steps) => {
-                if steps != 0.0 {
-                    self.spatial_step_band(index, |band| {
-                        band.gain_db = (band.gain_db + GAIN_NOTCH * steps).clamp(-24.0, 24.0);
-                    });
+                if steps == 0.0 {
+                    return Task::none();
                 }
+                self.spatial_step_band(index, |band| {
+                    band.gain_db = (band.gain_db + GAIN_NOTCH * steps).clamp(-24.0, 24.0);
+                });
             }
             _ => {}
         }

@@ -50,7 +50,7 @@ mod tools;
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::Tick => return tick::route(state, Message::Tick),
+        Message::Tick => return tick::route(state),
         #[cfg(windows)]
         Message::WallpaperWindow(hwnd) => return navigation::wallpaper_window(state, hwnd),
         #[cfg(target_os = "linux")]

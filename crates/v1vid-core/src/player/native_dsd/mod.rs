@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::decode::dsd::{DsdLayout, open_raw_with_layout};
+use crate::decode::dsd::open_raw_with_layout;
 use crate::decode::dsd_convert;
 use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;

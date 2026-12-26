@@ -1,5 +1,5 @@
 use super::*;
-use crate::decode::dsd::open_raw;
+use crate::decode::dsd::{DsdLayout, open_raw};
 use crate::model::{LoopMode, PlaybackStatus};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
