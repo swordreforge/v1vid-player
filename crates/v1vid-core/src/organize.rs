@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -470,15 +470,18 @@ fn plan_album_tag_write(
             source.display()
         ));
     }
-    let before_hash = crate::metadata::util::hash_file(source)
-        .map_err(|error| format!("计算标签写入前哈希失败（{}）：{error}", source.display()))?;
+    // The full-content CAS hash is deliberately deferred to the background
+    // apply job: dry-run planning must stay header-only instead of reading
+    // every audio file end to end. The config in `token_mix_tag_write` still
+    // includes the source file stamp so edits between preview and apply change
+    // the plan token.
     Ok(Some(PlannedTagWrite {
         path: final_path.to_string_lossy().into_owned(),
         source_path: source.to_string_lossy().into_owned(),
         format: proof.format,
         old_album,
         new_album: desired.to_string(),
-        before_hash,
+        before_hash: String::new(),
         after_hash: None,
         state: "planned".into(),
         error: None,
@@ -659,6 +662,68 @@ fn token_mix_tag_write(hash: &mut u64, tag: &PlannedTagWrite) {
     token_mix_option(hash, tag.old_album.as_deref());
     token_mix(hash, tag.new_album.as_bytes());
     token_mix(hash, tag.before_hash.as_bytes());
+    let (size, mtime) = path_stamp(Path::new(&tag.source_path));
+    token_mix(hash, &size.unwrap_or(u64::MAX).to_le_bytes());
+    token_mix(hash, &mtime.unwrap_or(i64::MIN).to_le_bytes());
+}
+
+/// Runs independent per-file work on a bounded worker pool and returns the
+/// results in input order, like ripgrep's parallel walker. File metadata
+/// probes and full-content hashes are CPU/IO independent, so keeping them off
+/// a single sequential loop is what makes large-library plans responsive.
+fn parallel_map<T, R>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    parallel_map_with(items, 16, work)
+}
+
+fn parallel_map_with<T, R>(items: &[T], max_workers: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    if items.len() <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(4)
+        .clamp(1, max_workers.max(1))
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = &next;
+            let work = &work;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    if sender.send((index, work(item))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        let mut results: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+        for (index, result) in receiver {
+            results[index] = Some(result);
+        }
+        results
+            .into_iter()
+            .map(|result| result.expect("parallel worker missing result"))
+            .collect()
+    })
 }
 
 fn plan_token(
@@ -1270,6 +1335,69 @@ fn build_album_plan_filtered(
     let mut planned_targets: HashSet<String> = HashSet::new();
     let album_dirs: HashSet<PathBuf> = groups.iter().map(|group| group.dir.clone()).collect();
 
+    // Instrumental album/side moves need real tag probes, and tag rewrites
+    // need a full-content CAS hash. Compute those once, in parallel, before
+    // the deterministic planning loop walks the groups; the loop then only
+    // merges the cached results (no repeated file reads).
+    let mut tag_tasks: Vec<((PathBuf, String), PathBuf, PathBuf, String)> = Vec::new();
+    let mut seen_tag_tasks: HashSet<(PathBuf, String)> = HashSet::new();
+    for group in &groups {
+        if let Some(path) = scope_path
+            && !group
+                .tracks
+                .iter()
+                .any(|track| track.path == path || track.media() == path)
+        {
+            continue;
+        }
+        let Some(root) = containing_root(&group.dir, roots) else {
+            continue;
+        };
+        let Ok(relative) = group.dir.strip_prefix(root) else {
+            continue;
+        };
+        let base_relative = strip_category_prefix(relative);
+        let target_dir = root
+            .join(CATEGORY_INSTRUMENTAL)
+            .join(instrumental_relative(&base_relative));
+        for track in &group.tracks {
+            let Some(entry) = vocal_map.get(track.path.as_str()) else {
+                continue;
+            };
+            if entry.class != VocalClass::Instrumental {
+                continue;
+            }
+            let media_old_path = PathBuf::from(track.media());
+            let Ok(relative_media) = media_old_path.strip_prefix(&group.dir) else {
+                continue;
+            };
+            let desired = instrumental_album_title(&track.album, &group.dir);
+            let key = (media_old_path.clone(), desired.clone());
+            if !seen_tag_tasks.insert(key.clone()) {
+                continue;
+            }
+            let new_media_path = target_dir.join(relative_media);
+            tag_tasks.push((key, media_old_path, new_media_path, desired));
+        }
+    }
+    let tag_results = parallel_map(&tag_tasks, |(_, source, target, desired)| {
+        plan_album_tag_write(source, target, desired)
+    });
+    let mut precomputed_tags: HashMap<
+        (PathBuf, String),
+        std::result::Result<Option<PlannedTagWrite>, String>,
+    > = HashMap::with_capacity(tag_tasks.len());
+    for ((key, _, _, _), result) in tag_tasks.iter().zip(tag_results) {
+        precomputed_tags.insert(key.clone(), result);
+    }
+    let tag_plan = |source: &Path, target: &Path, desired: &str| {
+        if let Some(cached) = precomputed_tags.get(&(source.to_path_buf(), desired.to_string())) {
+            cached.clone()
+        } else {
+            plan_album_tag_write(source, target, desired)
+        }
+    };
+
     let mut scope_found = scope_path.is_none();
     for group in &groups {
         if let Some(path) = scope_path {
@@ -1486,7 +1614,7 @@ fn build_album_plan_filtered(
                             break;
                         }
                     } else {
-                        match plan_album_tag_write(media_old_path, &new_media_path, &desired) {
+                        match tag_plan(media_old_path, &new_media_path, &desired) {
                             Ok(Some(tag)) => planned_tags.push(tag),
                             Ok(None) => {}
                             Err(error) => {
@@ -1756,7 +1884,7 @@ fn build_album_plan_filtered(
                             break;
                         }
                     } else {
-                        match plan_album_tag_write(media_old_path, &new_media_path, &desired) {
+                        match tag_plan(media_old_path, &new_media_path, &desired) {
                             Ok(Some(tag)) => side.tags.push(tag),
                             Ok(None) => {}
                             Err(error) => {
@@ -3580,95 +3708,140 @@ fn db_restore_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>>
     }
 }
 
-fn apply_tags(saved: &mut OrganizeJournal, journal_dir: &Path) -> Result<()> {
-    let journal_id = saved.id.clone();
-    for index in 0..saved.tags.len() {
-        if saved.tags[index].state != "planned" {
-            continue;
-        }
-        let path = PathBuf::from(&saved.tags[index].path);
-        let format = saved.tags[index].format.clone();
-        let old_album = saved.tags[index].old_album.clone();
-        let new_album = saved.tags[index].new_album.clone();
-        let before_hash = saved.tags[index].before_hash.clone();
-        if !path.is_file() {
-            return Err(Error::Other(format!(
-                "写入专辑标签失败（{}）：目标音频文件不存在",
-                path.display()
-            )));
-        }
-        let current_hash = crate::metadata::util::hash_file(&path).map_err(|error| {
-            Error::Other(format!(
-                "计算标签写入前哈希失败（{}）：{error}",
-                path.display()
-            ))
-        })?;
-        if current_hash != before_hash {
-            return Err(Error::Other(format!(
-                "写入专辑标签前校验失败（{}）：当前哈希 {current_hash} 与计划 {before_hash} 不一致",
-                path.display()
-            )));
-        }
-        let proof = crate::metadata::probe::probe_file(&path).map_err(|error| {
-            Error::Other(format!(
-                "读取待写专辑标签失败（{}）：{error}",
-                path.display()
-            ))
-        })?;
-        if proof.tags.album.as_deref() != old_album.as_deref() {
-            return Err(Error::Other(format!(
-                "写入专辑标签前检查失败（{}）：当前 Album {:?} 与计划旧值 {:?} 不一致",
-                path.display(),
-                proof.tags.album,
-                old_album
-            )));
-        }
-        let temp = tag_temp_path(&path, &journal_id, index);
-        let prepared = match crate::metadata::write::rewrite_album_tag(
-            &path,
-            &temp,
-            &format,
-            Some(&new_album),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = fs::remove_file(&temp);
-                return Err(Error::Other(format!(
-                    "写入专辑标签失败（{}，目标“{new_album}”）：{error}",
-                    path.display()
-                )));
-            }
-        };
-        if let Err(error) = crate::metadata::util::replace_file(&temp, &path) {
+#[derive(Clone)]
+struct TagApplyTask {
+    index: usize,
+    path: PathBuf,
+    format: String,
+    old_album: Option<String>,
+    new_album: String,
+    before_hash: String,
+}
+
+fn apply_one_tag(journal_id: &str, task: &TagApplyTask) -> Result<(String, String)> {
+    let path = &task.path;
+    if !path.is_file() {
+        return Err(Error::Other(format!(
+            "写入专辑标签失败（{}）：目标音频文件不存在",
+            path.display()
+        )));
+    }
+    let current_hash = crate::metadata::util::hash_file(path).map_err(|error| {
+        Error::Other(format!(
+            "计算标签写入前哈希失败（{}）：{error}",
+            path.display()
+        ))
+    })?;
+    if !task.before_hash.is_empty() && current_hash != task.before_hash {
+        return Err(Error::Other(format!(
+            "写入专辑标签前校验失败（{}）：当前哈希 {current_hash} 与计划 {} 不一致",
+            path.display(),
+            task.before_hash
+        )));
+    }
+    let proof = crate::metadata::probe::probe_file(path).map_err(|error| {
+        Error::Other(format!(
+            "读取待写专辑标签失败（{}）：{error}",
+            path.display()
+        ))
+    })?;
+    if proof.tags.album.as_deref() != task.old_album.as_deref() {
+        return Err(Error::Other(format!(
+            "写入专辑标签前检查失败（{}）：当前 Album {:?} 与计划旧值 {:?} 不一致",
+            path.display(),
+            proof.tags.album,
+            task.old_album
+        )));
+    }
+    let temp = tag_temp_path(path, journal_id, task.index);
+    let prepared = match crate::metadata::write::rewrite_album_tag(
+        path,
+        &temp,
+        &task.format,
+        Some(&task.new_album),
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
             let _ = fs::remove_file(&temp);
             return Err(Error::Other(format!(
-                "替换音频标签文件失败（{}）：{error}",
-                path.display()
-            )));
-        }
-        if let Some(parent) = path.parent() {
-            let _ = crate::metadata::util::fsync_dir(parent);
-        }
-        let after = crate::metadata::probe::probe_file(&path).map_err(|error| {
-            Error::Other(format!(
-                "写后读回专辑标签失败（{}）：{error}",
-                path.display()
-            ))
-        })?;
-        if after.tags.album.as_deref() != Some(new_album.as_str()) {
-            return Err(Error::Other(format!(
-                "写后读回专辑标签不一致（{}）：当前 {:?}，期望 {:?}",
+                "写入专辑标签失败（{}，目标“{}”）：{error}",
                 path.display(),
-                after.tags.album,
-                Some(new_album)
+                task.new_album
             )));
         }
-        saved.tags[index].after_hash = Some(prepared.hash);
-        saved.tags[index].state = "written".into();
-        saved.tags[index].error = None;
-        saved.updated_at = now_secs();
-        write_journal(journal_dir, saved)?;
+    };
+    if let Err(error) = crate::metadata::util::replace_file(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(Error::Other(format!(
+            "替换音频标签文件失败（{}）：{error}",
+            path.display()
+        )));
     }
+    if let Some(parent) = path.parent() {
+        let _ = crate::metadata::util::fsync_dir(parent);
+    }
+    let after = crate::metadata::probe::probe_file(path).map_err(|error| {
+        Error::Other(format!(
+            "写后读回专辑标签失败（{}）：{error}",
+            path.display()
+        ))
+    })?;
+    if after.tags.album.as_deref() != Some(task.new_album.as_str()) {
+        return Err(Error::Other(format!(
+            "写后读回专辑标签不一致（{}）：当前 {:?}，期望 {:?}",
+            path.display(),
+            after.tags.album,
+            Some(&task.new_album)
+        )));
+    }
+    Ok((current_hash, prepared.hash))
+}
+
+fn apply_tags(saved: &mut OrganizeJournal, journal_dir: &Path) -> Result<()> {
+    let tasks: Vec<TagApplyTask> = saved
+        .tags
+        .iter()
+        .enumerate()
+        .filter(|(_, tag)| tag.state == "planned")
+        .map(|(index, tag)| TagApplyTask {
+            index,
+            path: PathBuf::from(&tag.path),
+            format: tag.format.clone(),
+            old_album: tag.old_album.clone(),
+            new_album: tag.new_album.clone(),
+            before_hash: tag.before_hash.clone(),
+        })
+        .collect();
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    // Tag rewrites copy and re-hash whole audio files. Run a bounded number
+    // in parallel like the planning probes, then checkpoint the journal once
+    // for the batch.
+    let journal_id = saved.id.clone();
+    let results = parallel_map_with(&tasks, 8, |task| apply_one_tag(&journal_id, task));
+    let mut first_error: Option<Error> = None;
+    for (task, result) in tasks.iter().zip(results) {
+        match result {
+            Ok((before_hash, after_hash)) => {
+                saved.tags[task.index].before_hash = before_hash;
+                saved.tags[task.index].after_hash = Some(after_hash);
+                saved.tags[task.index].state = "written".into();
+                saved.tags[task.index].error = None;
+            }
+            Err(error) => {
+                saved.tags[task.index].error = Some(error.to_string());
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    saved.updated_at = now_secs();
+    write_journal(journal_dir, saved)?;
     Ok(())
 }
 
