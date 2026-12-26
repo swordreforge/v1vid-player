@@ -454,3 +454,20 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 - 单曲耗时、峰值内存、模型文件大小可接受。
 - 模型许可证允许随程序分发，并记录到 `THIRD_PARTY_NOTICES.md`。
 - 固定特征和权重格式，Rust 推理结果与 Python 原型分数误差可接受。
+
+## 7. 修订（2026-12-26，失效分类记录连带清理）
+
+- 元数据补全改写文件会改变 `mtime/size`，使旧 `track_vocal` 模型结果变成
+  `stale`（“过期”）。这类由元数据注入产生的失效记录不再长期留在人工分类队列：
+  元数据 apply/rollback 重扫后自动删除受影响音频的 stale 模型行，并连带清理
+  过期/孤儿的旧版 `album_vocal` 行；manual 行与未受影响的 fresh 模型行保留。
+- 新增 `library.vocal.cleanup`（CLI：`ctl vocal cleanup` / `clean-stale`），直接删除：
+  - `track_vocal` 中 `source=model` 且 `mtime/size` 与文件不一致的过期行；
+  - `track_vocal` 中路径已不在 `tracks` 的孤儿行；
+  - `album_vocal` 中 fingerprint 已失效的过期行与目录不存在的孤儿行。
+  被清理的过期曲目变为“未分类”（仍在人工分类列表，可重新分析），不会写成
+  manual 暂不记录，也不会阻塞后续模型重分析；manual 判决不被清理。
+- UI 人工分类页在有过期条目时显示「清理失效记录 (N)」按钮，一次调用清理并刷新
+  快照；状态栏报告清理数量（过期曲目/孤儿曲目/过期专辑/孤儿专辑）。
+- 回归测试：DB 清理删除 stale model 与孤儿 album 行、保留 manual/fresh 行并 bump
+  revision；元数据写入重扫后该曲 stale 行自动消失；UI 清理结果提示。

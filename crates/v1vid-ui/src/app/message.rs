@@ -8,7 +8,7 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
     LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, VocalClass,
+    PlaylistSnapshot, VocalClass, VocalCleanup,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -435,6 +435,10 @@ pub enum Message {
     VocalAnalyze(bool),
     /// Ask the running vocal job to stop before the next track.
     VocalCancel,
+    /// Remove stale/orphan vocal classification records (`library.vocal.cleanup`).
+    VocalCleanup,
+    /// Result of cleaning stale vocal classification records.
+    VocalCleanupDone(Result<VocalCleanup, String>),
     /// Cycle one album row's manual class and write `library.vocal.set`.
     CycleVocalMark(String),
     /// Result of writing a manual override.

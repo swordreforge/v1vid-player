@@ -744,6 +744,22 @@ fn rescan_for_files(db: &Db, journal: &MetadataJournal, scan_options: ScanOption
             report.errors
         )));
     }
+    // Metadata rewrites change mtime/size, which makes existing model
+    // classification rows stale. Those rows are invalid artefacts of the
+    // rewrite: clean them (and related stale album rows) so they do not linger
+    // in the manual-review queue as "过期".
+    let audio_paths: Vec<String> = journal
+        .files
+        .iter()
+        .filter(|file| file.kind == "audio")
+        .map(|file| file.path.clone())
+        .collect();
+    if !audio_paths.is_empty() {
+        db.cleanup_stale_vocal_for_paths(&audio_paths)
+            .map_err(|error| {
+                Error::Other(format!("清理元数据写入后失效的分类记录失败：{error}"))
+            })?;
+    }
     Ok(())
 }
 
@@ -1435,17 +1451,13 @@ mod tests {
             .unwrap();
         assert_eq!(stored.title, "Title");
         assert_eq!(stored.lufs, Some(-12.5));
+        // Metadata rewrite changes the file fingerprint; the invalidated
+        // model classification row is removed as part of the rescan cleanup.
         let vocal = db.vocal_snapshot().unwrap();
-        let entry = vocal
-            .entries
-            .iter()
-            .find(|entry| entry.path == path_string)
-            .unwrap();
         assert!(
-            entry.stale,
-            "tag rewrite should make the old vocal result stale"
+            vocal.entries.iter().all(|entry| entry.path != path_string),
+            "stale vocal row should be cleaned after metadata rewrite: {vocal:?}"
         );
-        assert_eq!(entry.class, crate::api::dto::VocalClass::Vocal);
 
         let mut loaded = load_journal(&journal_path(&journal_dir, &journal.id).unwrap()).unwrap();
         let outcome =

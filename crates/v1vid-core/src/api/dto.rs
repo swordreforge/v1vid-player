@@ -639,6 +639,29 @@ pub struct VocalSnapshot {
     pub entries: Vec<VocalEntry>,
 }
 
+/// Counts of invalid classification records removed by `library.vocal.cleanup`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VocalCleanup {
+    /// Stale model `track_vocal` rows whose file mtime/size no longer matches.
+    #[serde(default)]
+    pub stale_tracks: usize,
+    /// `track_vocal` rows whose path is no longer in `tracks`.
+    #[serde(default)]
+    pub orphan_tracks: usize,
+    /// Stale legacy `album_vocal` rows whose album fingerprint no longer matches.
+    #[serde(default)]
+    pub stale_albums: usize,
+    /// Legacy `album_vocal` rows whose album directory no longer exists.
+    #[serde(default)]
+    pub orphan_albums: usize,
+}
+
+impl VocalCleanup {
+    pub fn total(&self) -> usize {
+        self.stale_tracks + self.orphan_tracks + self.stale_albums + self.orphan_albums
+    }
+}
+
 /// One current album directory with its effective classification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbumVocalEntry {

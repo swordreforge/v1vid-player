@@ -128,8 +128,8 @@ must-follow rules and pointers.
   windows and stores results in the independent `track_vocal` table (`vocal_state`
   revision; manual overrides win; stale by `mtime + size`; CUE spans via
   `open_span`; windows run decode+score in parallel, one `Reader` per worker,
-  results ordered by window). IPC is `library.vocal.snapshot/analyze/status/cancel/set` (JSON), CLI
-  is `ctl vocal ...`; UI (`View::Tools` card, session-only library vocal filter,
+  results ordered by window). IPC is `library.vocal.snapshot/analyze/status/cancel/set/cleanup` (JSON),
+  CLI is `ctl vocal ...` (`cleanup` removes stale/orphan model+album rows); UI (`View::Tools` card, session-only library vocal filter,
   album-row manual cycle) is wired via `app/services/vocal.rs`. Verdicts are
   song-level only: `track_vocal` + `library.vocal.set`; there is **no album
   classification or album verdict** (`album_vocal` table consumed by old builds is

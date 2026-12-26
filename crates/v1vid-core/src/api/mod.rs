@@ -16,6 +16,6 @@ pub use dto::{
     MetadataPlanEntry, MetadataPlanOptions, MetadataSource, MetadataStatus, MetadataSummary,
     OrganizeAction, OrganizeJournalSummary, OrganizeMode, OrganizePlan, OrganizePlanEntry,
     OrganizePlanFile, OrganizeStatus, OrganizeSummary, OutputPreferenceStatus, PlaylistEntry,
-    PlaylistRow, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalEntry, VocalSnapshot,
-    VocalSource,
+    PlaylistRow, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalCleanup, VocalEntry,
+    VocalSnapshot, VocalSource,
 };

@@ -377,6 +377,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::VocalAnalyze(force) => return state.start_vocal(force),
         Message::VocalCancel => return state.cancel_vocal(),
+        Message::VocalCleanup => return state.cleanup_stale_vocal(),
+        Message::VocalCleanupDone(result) => return state.apply_vocal_cleanup_done(result),
         Message::OrganizePreview => return state.request_organize_plan(),
         Message::OrganizeRefresh => return state.request_organize_status(),
         Message::OrganizeApply => return state.start_organize_apply(),

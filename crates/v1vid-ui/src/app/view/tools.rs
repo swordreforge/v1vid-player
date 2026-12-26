@@ -172,7 +172,7 @@ impl App {
         }
 
         let derived = &self.vocal_derived;
-        rows.push(
+        let mut summary = row![
             text(format!(
                 "待人工分类歌曲 {} 首 · 过期 {} · 判决后从列表移除；试听按列表顺序播放，移动在「分类与整理」预览确认。",
                 derived.pending, derived.stale
@@ -180,8 +180,32 @@ impl App {
             .font(typography::ui_font())
             .size(self.px(typography::BODY))
             .color(muted)
-            .into(),
-        );
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if derived.stale > 0 {
+            let busy = self.vocal_cleanup_in_flight || self.vocal_running || self.vocal_starting;
+            let label = if self.vocal_cleanup_in_flight {
+                "清理中…".to_string()
+            } else {
+                format!("清理失效记录 ({})", derived.stale)
+            };
+            let button = button(
+                text(label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(text_color),
+            )
+            .padding([4, 10])
+            .style(crate::glass::glass(accent, text_color, 6.0));
+            let button = if busy {
+                button
+            } else {
+                button.on_press(Message::VocalCleanup)
+            };
+            summary = summary.push(button);
+        }
+        rows.push(summary.into());
 
         if derived.pending == 0 {
             rows.push(

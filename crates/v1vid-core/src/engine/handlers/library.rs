@@ -28,6 +28,7 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
     ("library.vocal.status", Engine::library_vocal_status),
     ("library.vocal.cancel", Engine::library_vocal_cancel),
     ("library.vocal.set", Engine::library_vocal_set),
+    ("library.vocal.cleanup", Engine::library_vocal_cleanup),
     (
         "library.metadata.inventory",
         Engine::library_metadata_inventory,
@@ -172,6 +173,12 @@ impl Engine {
 
     fn library_vocal_cancel(&self, _params: Value) -> Result<Reply> {
         Reply::typed(&self.vocal.request_cancel())
+    }
+
+    fn library_vocal_cleanup(&self, _params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
+        Reply::typed(&self.db.cleanup_stale_vocal()?)
     }
 
     fn library_vocal_set(&self, params: Value) -> Result<Reply> {

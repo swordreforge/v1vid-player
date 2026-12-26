@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api::{self, LibrarySnapshot, VocalClass, VocalEntry, VocalSnapshot, VocalSource};
+use v1vid_core::api::{
+    self, LibrarySnapshot, VocalClass, VocalCleanup, VocalEntry, VocalSnapshot, VocalSource,
+};
 use v1vid_core::model::{NoticeLevel, PlaybackStatus};
 use v1vid_core::vocal::VocalStatus;
 
@@ -387,6 +389,58 @@ impl App {
         }
     }
 
+    /// Removes stale model classification rows and related stale/orphan
+    /// legacy album rows. Manual verdicts and fresh model results survive.
+    pub(crate) fn cleanup_stale_vocal(&mut self) -> Task<Message> {
+        if self.vocal_cleanup_in_flight
+            || self.vocal_running
+            || self.vocal_starting
+            || self.vocal_status.running
+        {
+            return Task::none();
+        }
+        self.vocal_cleanup_in_flight = true;
+        background::task(
+            || api::library_vocal_cleanup().map_err(|error| error.to_string()),
+            Message::VocalCleanupDone,
+        )
+    }
+
+    pub(crate) fn apply_vocal_cleanup_done(
+        &mut self,
+        result: Result<VocalCleanup, String>,
+    ) -> Task<Message> {
+        self.vocal_cleanup_in_flight = false;
+        match result {
+            Ok(cleanup) => {
+                self.vocal_supported = Some(true);
+                self.vocal_error = None;
+                if cleanup.total() == 0 {
+                    self.set_status("没有需要清理的失效分类记录".into());
+                    return Task::none();
+                }
+                self.set_status(format!(
+                    "已清理失效分类记录：过期曲目 {}、孤儿曲目 {}、过期专辑 {}、孤儿专辑 {}；过期曲目已变为未分类，可重新分析",
+                    cleanup.stale_tracks,
+                    cleanup.orphan_tracks,
+                    cleanup.stale_albums,
+                    cleanup.orphan_albums,
+                ));
+                self.refresh_vocal()
+            }
+            Err(error) => {
+                if unsupported_method(&error) {
+                    self.vocal_supported = Some(false);
+                    self.vocal_error = None;
+                } else {
+                    self.vocal_error = Some(error.clone());
+                }
+                self.note_error("清理失效分类记录失败", error);
+                Task::none()
+            }
+        }
+    }
+
     /// Cycles the manual class for one track: unknown → vocal → instrumental →
     /// unknown. Manual rows always win over later model runs.
     pub(crate) fn cycle_vocal_mark(&mut self, path: String) -> Task<Message> {
@@ -644,5 +698,25 @@ mod tests {
         drop(task);
         assert!(!app.vocal_running);
         assert!(app.status.contains("人声分类完成"));
+    }
+
+    #[test]
+    fn cleanup_done_reports_removed_invalid_records() {
+        let mut app = App {
+            vocal_cleanup_in_flight: true,
+            vocal_supported: Some(true),
+            ..App::default()
+        };
+        let _ = app.apply_vocal_cleanup_done(Ok(VocalCleanup {
+            stale_tracks: 661,
+            orphan_tracks: 2,
+            stale_albums: 5,
+            orphan_albums: 3,
+        }));
+        assert!(!app.vocal_cleanup_in_flight);
+        assert!(app.status.contains("已清理失效分类记录"), "{}", app.status);
+        assert!(app.status.contains("过期曲目 661"), "{}", app.status);
+        assert!(app.status.contains("过期专辑 5"), "{}", app.status);
+        assert!(app.status.contains("变为未分类"), "{}", app.status);
     }
 }
