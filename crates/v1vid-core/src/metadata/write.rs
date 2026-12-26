@@ -181,16 +181,37 @@ pub(crate) fn prepare_rewrite(
     remove_pictures: bool,
 ) -> Result<PreparedFile> {
     if !is_writable_format(format) {
-        return Err(Error::Tag(format!("不支持写入的格式: {format}")));
+        return Err(Error::Tag(format!(
+            "不支持写入的格式（{format}）：{}",
+            source.display()
+        )));
     }
-    let metadata = fs::symlink_metadata(source)?;
+    let metadata = fs::symlink_metadata(source).map_err(|error| {
+        Error::Tag(format!(
+            "读取源文件属性失败（{}）：{error}",
+            source.display()
+        ))
+    })?;
     if metadata.file_type().is_symlink() {
-        return Err(Error::Tag("不支持写入符号链接".into()));
+        return Err(Error::Tag(format!(
+            "不支持写入符号链接：{}",
+            source.display()
+        )));
     }
-    copy_to_temp(source, temp)?;
+    copy_to_temp(source, temp).map_err(|error| {
+        Error::Tag(format!(
+            "创建临时副本失败（{} -> {}）：{error}",
+            source.display(),
+            temp.display()
+        ))
+    })?;
 
-    let tagged = lofty::read_from_path(temp)
-        .map_err(|error| Error::Tag(format!("读取临时文件失败: {error}")))?;
+    let tagged = lofty::read_from_path(temp).map_err(|error| {
+        Error::Tag(format!(
+            "读取临时副本标签失败（{}，格式 {format}）：{error}",
+            temp.display()
+        ))
+    })?;
     let tag_type = tagged.primary_tag_type();
     // Edit the primary tag type for the container. Falling back to an
     // arbitrary first tag (e.g. RIFF INFO in a WAV or APEv2/ID3v1 in MP3)
@@ -223,30 +244,74 @@ pub(crate) fn prepare_rewrite(
     }
     if let Some(cover) = cover {
         if image_mime(&cover.bytes).is_none() {
-            return Err(Error::Tag("封面不是 JPEG/PNG".into()));
+            return Err(Error::Tag(format!(
+                "封面不是 JPEG/PNG（{} 字节，来源 {}）：{}",
+                cover.bytes.len(),
+                cover.source,
+                source.display()
+            )));
         }
         tag.push_picture(picture(&cover.mime, &cover.bytes)?);
     }
-    let _ = fs::OpenOptions::new().read(true).write(true).open(temp)?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp)
+        .map_err(|error| {
+            Error::Tag(format!(
+                "以读写方式打开临时副本失败（{}）：{error}",
+                temp.display()
+            ))
+        })?;
     tag.save_to_path(temp, WriteOptions::default())
-        .map_err(|error| Error::Tag(format!("写入标签失败: {error}")))?;
-    let file = File::open(temp)?;
-    file.sync_all()?;
-    let metadata = fs::metadata(temp)?;
+        .map_err(|error| {
+            Error::Tag(format!(
+                "写入标签失败（{}，格式 {format}，主标签 {tag_type:?}，修改 {} 项）：{error}",
+                source.display(),
+                edits.len()
+            ))
+        })?;
+    let file = File::open(temp).map_err(|error| {
+        Error::Tag(format!(
+            "重新打开临时副本失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
+    file.sync_all().map_err(|error| {
+        Error::Tag(format!(
+            "同步临时副本到磁盘失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
+    let metadata = fs::metadata(temp).map_err(|error| {
+        Error::Tag(format!(
+            "读取临时副本属性失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
     let mtime = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
-    let proof = probe_file(temp)?;
+    let proof = probe_file(temp).map_err(|error| {
+        Error::Tag(format!(
+            "写后重新探测文件失败（{}，格式 {format}）：{error}",
+            temp.display()
+        ))
+    })?;
     if !proof.readable {
-        return Err(Error::Tag("写入后的临时文件无法重新读取".into()));
+        return Err(Error::Tag(format!(
+            "写入后的临时副本无法重新读取（{}，格式 {format}）",
+            temp.display()
+        )));
     }
     for edit in edits {
         if !verify_edit(&proof.tags, edit) {
             return Err(Error::Tag(format!(
-                "写入校验失败: {} (当前 {:?}，期望 {:?})",
+                "写入校验失败（{}，字段 {}）：当前 {:?}，期望 {:?}",
+                source.display(),
                 edit.field.as_str(),
                 proof.tags.field(edit.field),
                 edit.value
@@ -254,12 +319,21 @@ pub(crate) fn prepare_rewrite(
         }
     }
     if cover.is_some() && !proof.has_cover {
-        return Err(Error::Tag("写入后未检测到封面".into()));
+        return Err(Error::Tag(format!(
+            "写入后未检测到内嵌封面（{}，格式 {format}）",
+            source.display()
+        )));
     }
+    let hash = hash_file(temp).map_err(|error| {
+        Error::Tag(format!(
+            "计算写入后文件哈希失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
     Ok(PreparedFile {
         size: metadata.len(),
         mtime,
-        hash: hash_file(temp)?,
+        hash,
     })
 }
 

@@ -9,8 +9,10 @@ mod deezer;
 mod itunes;
 mod qq;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -20,7 +22,8 @@ use crate::error::{Error, Result};
 
 pub use acoustid::{AcoustidMatch, acoustid_lookup, key_from_environment};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(10);
+const SOURCE_FAILURE_LIMIT: usize = 2;
 const CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -47,6 +50,7 @@ pub struct CandidateTrack {
 pub struct OnlineClient {
     agent: ureq::Agent,
     cache_dir: PathBuf,
+    network_failures: Mutex<HashMap<MetadataSource, usize>>,
 }
 
 impl OnlineClient {
@@ -56,7 +60,11 @@ impl OnlineClient {
             .user_agent(concat!("v1vid/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        Self { agent, cache_dir }
+        Self {
+            agent,
+            cache_dir,
+            network_failures: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -96,13 +104,36 @@ impl OnlineClient {
             return Ok(value);
         }
 
+        let failures = self
+            .network_failures
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&source).copied())
+            .unwrap_or(0);
+        if failures >= SOURCE_FAILURE_LIMIT {
+            if let Some(value) = cached {
+                return Ok(value);
+            }
+            return Err(Error::Other(format!(
+                "{} 连续 {failures} 次网络请求失败，本次计划跳过该源（使用缓存/其他源）",
+                source.as_str()
+            )));
+        }
         let mut request = self.agent.get(&full);
         if source == MetadataSource::Qq {
             request = request.header("Referer", "https://y.qq.com/");
         }
         let response = match request.call() {
-            Ok(response) => response,
+            Ok(response) => {
+                if let Ok(mut map) = self.network_failures.lock() {
+                    map.remove(&source);
+                }
+                response
+            }
             Err(error) => {
+                if let Ok(mut map) = self.network_failures.lock() {
+                    *map.entry(source).or_insert(0) += 1;
+                }
                 if let Some(value) = cached {
                     return Ok(value);
                 }
@@ -533,6 +564,45 @@ mod tests {
             .filter(|entry| entry.path().extension().and_then(|v| v.to_str()) == Some("json"))
             .count();
         assert_eq!(json_files, 1, "bad response must not create a cache entry");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn repeatedly_failing_source_is_skipped_instead_of_stalling_every_album() {
+        let base = std::env::temp_dir().join(format!(
+            "v1vid-provider-breaker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let client = OnlineClient::new(base.join("cache"));
+        // Bind then drop a listener to get a definitely closed local port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/search");
+        for _ in 0..2 {
+            let error = client
+                .fetch_json(MetadataSource::Deezer, &url, &[("q", "x")])
+                .unwrap_err();
+            assert!(error.to_string().contains("请求失败"), "{error}");
+        }
+        let started = std::time::Instant::now();
+        let skipped = client
+            .fetch_json(MetadataSource::Deezer, &url, &[("q", "x")])
+            .unwrap_err();
+        assert!(skipped.to_string().contains("跳过该源"), "{skipped}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "after repeated failures the source must not hit the network again"
+        );
+        // The breaker is per source: another provider is still attempted.
+        let other = client
+            .fetch_json(MetadataSource::Itunes, &url, &[("q", "x")])
+            .unwrap_err();
+        assert!(other.to_string().contains("请求失败"), "{other}");
         let _ = std::fs::remove_dir_all(base);
     }
 }

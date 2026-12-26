@@ -134,8 +134,24 @@ impl App {
         self.metadata_inventory = None;
         self.metadata_action_in_flight = false;
         if let Some(error) = self.metadata_status.last_error.clone() {
+            let failed_journal = self
+                .metadata_status
+                .last_journal
+                .as_ref()
+                .filter(|journal| journal.state == "applied" && journal.failed > 0);
             self.metadata_error = Some(error.clone());
-            self.note_error("元数据补全失败", error);
+            if let Some(journal) = failed_journal {
+                let changed = self.metadata_status.changed;
+                self.note_error(
+                    "元数据补全部分失败",
+                    format!(
+                        "已写入 {changed} 个文件，{} 个文件失败（已写入的部分会保留，可稍后回滚）；{error}",
+                        journal.failed
+                    ),
+                );
+            } else {
+                self.note_error("元数据补全失败", error);
+            }
         } else if rolled_back {
             self.metadata_error = None;
             self.set_status("元数据写入已回滚".into());
@@ -630,5 +646,68 @@ mod tests {
         assert!(app.metadata_plan.is_none());
         assert!(!app.metadata_running);
         assert!(app.status.contains("元数据补全完成"));
+    }
+
+    #[test]
+    fn partial_metadata_failure_keeps_written_files_and_shows_attribution() {
+        let mut app = App {
+            metadata_running: true,
+            ..App::default()
+        };
+        let status = MetadataStatus {
+            running: false,
+            operation: None,
+            total: 2,
+            done: 2,
+            changed: 1,
+            errors: 1,
+            last_error: Some(
+                "1 个文件失败，1 个文件已成功写入；失败原因：生成写入副本失败（/music/B/02.wav）：Permission denied (os error 13)"
+                    .into(),
+            ),
+            last_journal: Some(v1vid_core::api::MetadataJournalSummary {
+                id: "j1".into(),
+                created_at: 1,
+                updated_at: 1,
+                state: "applied".into(),
+                files: 2,
+                fields: 2,
+                covers: 0,
+                failed: 1,
+                failures: vec![v1vid_core::api::MetadataFailure {
+                    path: "/music/B/02.wav".into(),
+                    error: "生成写入副本失败（/music/B/02.wav）：Permission denied (os error 13)".into(),
+                }],
+                error: Some("1 个文件失败，1 个文件已成功写入".into()),
+            }),
+            rollback_journal: Some(v1vid_core::api::MetadataJournalSummary {
+                id: "j1".into(),
+                created_at: 1,
+                updated_at: 1,
+                state: "applied".into(),
+                files: 2,
+                fields: 2,
+                covers: 0,
+                failed: 1,
+                failures: vec![v1vid_core::api::MetadataFailure {
+                    path: "/music/B/02.wav".into(),
+                    error: "生成写入副本失败（/music/B/02.wav）：Permission denied (os error 13)".into(),
+                }],
+                error: Some("1 个文件失败，1 个文件已成功写入".into()),
+            }),
+            journal_id: Some("j1".into()),
+            ..MetadataStatus::default()
+        };
+        let _ = app.install_metadata_status(status);
+        assert!(app.status.contains("部分失败"), "{}", app.status);
+        assert!(app.status.contains("已写入 1 个文件"), "{}", app.status);
+        assert!(app.status.contains("02.wav"), "{}", app.status);
+        assert!(
+            app.metadata_error
+                .as_deref()
+                .is_some_and(|error| error.contains("Permission denied")),
+            "{:?}",
+            app.metadata_error
+        );
     }
 }

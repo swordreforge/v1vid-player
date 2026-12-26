@@ -210,5 +210,5 @@ IPC、`ctl metadata`、工具页 `元数据补全` 同级子页签、五种格�
   12/13 曲目），未改真实曲库；其余过滤/覆盖/回滚逻辑由临时目录测试覆盖。
 - 仍保留的边界：AcoustID 需要外部 `fpcalc` + key（环境变量或 `data_dir/acoustid.key`）；
   CUE sheet 本地只读推断尚未实现（CUE 虚拟曲目直接跳过）；未实现 apply 前剩余空间预检
-  （写失败会清理并回滚）；`(Instrumental)` 实际音频标签写入仍待单独立项接入 organizer；
+  （单文件写失败只跳过该文件并记录原因，已成功写入的文件保留且可回滚）；`(Instrumental)` 实际音频标签写入仍待单独立项接入 organizer；
   未实现单曲级合辑/OST/古典匹配。

@@ -406,6 +406,12 @@ impl MetadataJob {
                 job.running.store(false, Ordering::Release);
                 match result {
                     Ok(summary) => {
+                        let failed = journal
+                            .files
+                            .iter()
+                            .filter(|file| file.error.is_some() && file.state == "failed")
+                            .count();
+                        let detail = journal.error.clone();
                         job.update_status(|status| {
                             status.running = false;
                             status.operation = None;
@@ -414,6 +420,8 @@ impl MetadataJob {
                             status.stage_done = status.total;
                             status.stage_total = status.total;
                             status.changed = summary.changed_files;
+                            status.errors = failed;
+                            status.last_error = detail;
                         });
                     }
                     Err(error) => {
@@ -421,7 +429,12 @@ impl MetadataJob {
                             status.running = false;
                             status.operation = None;
                             status.current = None;
-                            status.errors += 1;
+                            let failed = journal
+                                .files
+                                .iter()
+                                .filter(|file| file.error.is_some())
+                                .count();
+                            status.errors += failed.max(1);
                             status.last_error = Some(error.to_string());
                         });
                     }
@@ -606,6 +619,7 @@ fn journal_from_plan(id: &str, plan: &BuiltMetadataPlan) -> MetadataJournal {
                     .collect(),
                 cover_added: file.cover.is_some(),
                 cover_hash: file.cover.as_ref().map(|cover| cover.hash.clone()),
+                error: None,
                 warnings: Vec::new(),
             });
         }
@@ -624,6 +638,7 @@ fn journal_from_plan(id: &str, plan: &BuiltMetadataPlan) -> MetadataJournal {
                 changes: Vec::new(),
                 cover_added: true,
                 cover_hash: Some(sidecar.hash.clone()),
+                error: None,
                 warnings: Vec::new(),
             });
         }
@@ -713,12 +728,69 @@ fn rescan_for_files(db: &Db, journal: &MetadataJournal, scan_options: ScanOption
     }
     let report = scan::rescan_paths(db, &paths, scan_options)?;
     if report.errors > 0 {
+        let unreadable: Vec<String> = paths
+            .iter()
+            .filter(|path| path.is_file() && scan::read_track(path, scan_options).is_none())
+            .take(10)
+            .map(|path| path.display().to_string())
+            .collect();
+        let detail = if unreadable.is_empty() {
+            String::new()
+        } else {
+            format!("；无法读取：{}", unreadable.join("，"))
+        };
         return Err(Error::Other(format!(
-            "重扫受影响文件失败：{} 个错误",
+            "重扫受影响文件失败：{} 个错误{detail}",
             report.errors
         )));
     }
     Ok(())
+}
+
+fn record_file_failure(journal: &mut MetadataJournal, index: usize, message: String) {
+    journal.files[index].state = "failed".into();
+    journal.files[index].error = Some(message.clone());
+    journal.files[index].warnings.push(message);
+}
+
+fn apply_failure_details(journal: &MetadataJournal) -> Vec<String> {
+    journal
+        .files
+        .iter()
+        .filter_map(|file| file.error.clone())
+        .collect()
+}
+
+fn apply_failure_summary(journal: &MetadataJournal, extra_warning: Option<&str>) -> Option<String> {
+    let failures = apply_failure_details(journal);
+    let mut parts = Vec::new();
+    if !failures.is_empty() {
+        let written = journal
+            .files
+            .iter()
+            .filter(|file| file.state == "written")
+            .count();
+        let shown: Vec<String> = failures.iter().take(5).cloned().collect();
+        let more = failures.len().saturating_sub(shown.len());
+        let mut line = format!(
+            "{} 个文件失败，{} 个文件已成功写入；失败原因：{}",
+            failures.len(),
+            written,
+            shown.join("；")
+        );
+        if more > 0 {
+            line.push_str(&format!("；另有 {more} 个失败，请查看元数据日志"));
+        }
+        parts.push(line);
+    }
+    if let Some(warning) = extra_warning {
+        parts.push(warning.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("；"))
+    }
 }
 
 fn apply_journal(
@@ -737,18 +809,6 @@ fn apply_journal(
         }
     }
     let total = journal.files.len();
-    let mut written_paths = Vec::new();
-    let fail = |journal: &mut MetadataJournal,
-                journal_dir: &Path,
-                error: Error,
-                job: Option<&MetadataJob>|
-     -> Error {
-        journal.error = Some(error.to_string());
-        journal.warnings.push(error.to_string());
-        let _ = write_journal(journal_dir, journal);
-        let _ = rollback_journal(db, journal, journal_dir, scan_options, job);
-        error
-    };
 
     for index in 0..journal.files.len() {
         let path_string = journal.files[index].path.clone();
@@ -756,6 +816,11 @@ fn apply_journal(
         status_progress(job, index, total, &path_string, false);
         if kind == "audio" {
             let Some(file) = planned.get(&path_string).copied() else {
+                let detail = format!("生成写入副本失败（{}）：计划中缺少该文件条目", path_string);
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
                 continue;
             };
             let path = PathBuf::from(&path_string);
@@ -763,7 +828,17 @@ fn apply_journal(
             let prepared = match prepare_planned_rewrite(&path, &temp, file) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    return Err(fail(journal, journal_dir, error, job));
+                    let _ = fs::remove_file(&temp);
+                    let detail = format!(
+                        "生成写入副本失败（{}，格式 {}）：{error}",
+                        path.display(),
+                        file.format
+                    );
+                    record_file_failure(journal, index, detail);
+                    journal.phase = Some("file_failed".into());
+                    write_journal(journal_dir, journal)?;
+                    status_progress(job, index + 1, total, &path_string, false);
+                    continue;
                 }
             };
             journal.files[index].state = "prepared".into();
@@ -772,61 +847,88 @@ fn apply_journal(
             journal.files[index].after_hash = Some(prepared.hash.clone());
             journal.phase = Some("file_prepared".into());
             write_journal(journal_dir, journal)?;
-            if let Err(error) = replace_file(&temp, &path)
-                .map_err(Error::from)
-                .and_then(|_| {
-                    if let Some(parent) = path.parent() {
-                        fsync_dir(parent)?;
-                    }
-                    Ok(())
-                })
-            {
+            if let Err(error) = replace_file(&temp, &path) {
                 let _ = fs::remove_file(&temp);
-                return Err(fail(journal, journal_dir, error, job));
+                let detail = format!(
+                    "替换原文件失败（{}）：{error}（原文件未改动）",
+                    path.display()
+                );
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
+                continue;
+            }
+            if let Some(parent) = path.parent()
+                && let Err(error) = fsync_dir(parent)
+            {
+                journal.files[index]
+                    .warnings
+                    .push(format!("同步目录失败（{}）：{error}", parent.display()));
             }
             journal.files[index].state = "written".into();
+            journal.files[index].error = None;
             journal.phase = Some("file_written".into());
             journal.updated_at = now_secs();
             write_journal(journal_dir, journal)?;
-            written_paths.push(path);
             status_progress(job, index + 1, total, &path_string, true);
         } else if kind == "sidecar" {
             let Some(sidecar) = find_sidecar(plan, &path_string) else {
+                let detail = format!("写入封面失败（{}）：计划中缺少该封面条目", path_string);
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
                 continue;
             };
             let path = PathBuf::from(&path_string);
             if path.exists() {
-                return Err(fail(
-                    journal,
-                    journal_dir,
-                    Error::Other(format!("封面文件已存在，拒绝覆盖：{}", path.display())),
-                    job,
-                ));
+                let detail = format!(
+                    "写入封面失败（{}）：目标文件已存在，拒绝覆盖（原有文件保持不动）",
+                    path.display()
+                );
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
+                continue;
             }
             let temp = temp_sibling(&path, &format!("{}-{index}", journal.id));
             let result = write_sidecar_temp(&path, &temp, &sidecar.bytes, &sidecar.hash);
             if let Err(error) = result {
                 let _ = fs::remove_file(&temp);
-                return Err(fail(journal, journal_dir, error, job));
+                let detail = format!("写入封面失败（{}）：{error}", path.display());
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
+                continue;
             }
             // Re-check after temp is ready, then move without replacing.
             let rename_result = if path.exists() {
-                Err(Error::Other(format!(
-                    "封面文件已存在，拒绝覆盖：{}",
-                    path.display()
-                )))
+                Err("目标文件已存在，拒绝覆盖（原有文件保持不动）".to_string())
             } else {
-                fs::rename(&temp, &path).map_err(Error::from)
+                fs::rename(&temp, &path).map_err(|error| error.to_string())
             };
             if let Err(error) = rename_result {
                 let _ = fs::remove_file(&temp);
-                return Err(fail(journal, journal_dir, error, job));
+                let detail = format!("写入封面失败（{}）：{error}", path.display());
+                record_file_failure(journal, index, detail);
+                journal.phase = Some("file_failed".into());
+                write_journal(journal_dir, journal)?;
+                status_progress(job, index + 1, total, &path_string, false);
+                continue;
             }
-            if let Some(parent) = path.parent() {
-                let _ = fsync_dir(parent);
+            if let Some(parent) = path.parent()
+                && let Err(error) = fsync_dir(parent)
+            {
+                journal.files[index]
+                    .warnings
+                    .push(format!("同步目录失败（{}）：{error}", parent.display()));
             }
             journal.files[index].state = "written".into();
-            journal.files[index].after_size = Some(fs::metadata(&path)?.len());
+            journal.files[index].error = None;
+            journal.files[index].after_size = fs::metadata(&path).ok().map(|meta| meta.len());
             journal.files[index].after_hash = Some(sidecar.hash.clone());
             journal.phase = Some("sidecar_written".into());
             journal.updated_at = now_secs();
@@ -836,41 +938,102 @@ fn apply_journal(
     }
     journal.phase = Some("files_written".into());
     write_journal(journal_dir, journal)?;
+    let mut rescan_warning = None;
     if let Err(error) = rescan_for_files(db, journal, scan_options) {
-        return Err(fail(journal, journal_dir, error, job));
+        let warning = format!("文件已写入，但重扫元数据失败：{error}");
+        journal.warnings.push(warning.clone());
+        rescan_warning = Some(warning);
     }
+    let failures = apply_failure_details(journal);
+    let written_count = journal
+        .files
+        .iter()
+        .filter(|file| file.state == "written")
+        .count();
     journal.state = "applied".into();
-    journal.phase = Some("applied".into());
-    journal.error = None;
+    journal.phase = Some(if failures.is_empty() && rescan_warning.is_none() {
+        "applied".into()
+    } else {
+        "applied_with_errors".into()
+    });
+    journal.error = apply_failure_summary(journal, rescan_warning.as_deref());
     journal.updated_at = now_secs();
     write_journal(journal_dir, journal)?;
     prune_journals(journal_dir);
-    let _ = written_paths;
-    Ok(MetadataSummary {
+    let summary = MetadataSummary {
         changed_files: journal
             .files
             .iter()
             .filter(|file| file.kind == "audio" && file.state == "written")
             .count(),
-        field_changes: journal.files.iter().map(|file| file.changes.len()).sum(),
+        field_changes: journal
+            .files
+            .iter()
+            .filter(|file| file.kind == "audio" && file.state == "written")
+            .map(|file| file.changes.len())
+            .sum(),
         covers: journal
             .files
             .iter()
-            .filter(|file| file.cover_added || file.kind == "sidecar")
+            .filter(|file| file.state == "written" && (file.kind == "sidecar" || file.cover_added))
             .count(),
         ..MetadataSummary::default()
-    })
+    };
+    // If nothing was written at all, report a hard failure to CLI callers;
+    // partial success is returned as Ok and carries per-file errors in the
+    // journal (and later in MetadataStatus::last_error).
+    if written_count == 0
+        && let Some(error) = journal.error.clone()
+    {
+        return Err(Error::Other(format!(
+            "{error}（日志 {}，未改动任何文件）",
+            journal.id
+        )));
+    }
+    Ok(summary)
 }
 
 fn write_sidecar_temp(target: &Path, temp: &Path, bytes: &[u8], expected_hash: &str) -> Result<()> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).map_err(|error| {
+        Error::Other(format!("创建封面目录失败（{}）：{error}", parent.display()))
+    })?;
     let _ = fs::remove_file(temp);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    if hash_file(temp)? != expected_hash {
-        return Err(Error::Other("缓存的封面内容校验失败".into()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .map_err(|error| {
+            Error::Other(format!(
+                "创建封面临时文件失败（{}）：{error}",
+                temp.display()
+            ))
+        })?;
+    file.write_all(bytes).map_err(|error| {
+        Error::Other(format!(
+            "写入封面临时文件失败（{}，{} 字节）：{error}",
+            temp.display(),
+            bytes.len()
+        ))
+    })?;
+    file.sync_all().map_err(|error| {
+        Error::Other(format!(
+            "同步封面临时文件失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
+    let actual_hash = hash_file(temp).map_err(|error| {
+        Error::Other(format!(
+            "计算封面临时文件哈希失败（{}）：{error}",
+            temp.display()
+        ))
+    })?;
+    if actual_hash != expected_hash {
+        return Err(Error::Other(format!(
+            "封面内容校验不一致：{} 字节写入后哈希 {actual_hash}，计划哈希 {expected_hash}（临时文件 {}）",
+            bytes.len(),
+            temp.display()
+        )));
     }
     Ok(())
 }
@@ -885,6 +1048,7 @@ fn rollback_journal(
     cleanup_temp(journal);
     journal.state = "rolling_back".into();
     journal.phase = Some("rolling_back".into());
+    journal.error = None;
     write_journal(journal_dir, journal)?;
     let total = journal.files.len();
     let mut outcome = RollbackOutcome::default();
@@ -894,9 +1058,14 @@ fn rollback_journal(
         status_progress(job, index, total, &file_path, false);
         if kind == "sidecar" {
             let path = PathBuf::from(&file_path);
+            if journal.files[index].state == "failed" {
+                // Apply already refused this sidecar (for example the target
+                // already existed); leave both target and failure reason as-is.
+                write_journal(journal_dir, journal)?;
+                continue;
+            }
             if journal.files[index].state != "written" {
-                // Never renamed into place (for example the target already
-                // existed before apply): leave any existing file untouched.
+                // Never renamed into place: leave any existing file untouched.
                 journal.files[index].state = if path.exists() {
                     "skipped".into()
                 } else {
@@ -921,14 +1090,22 @@ fn rollback_journal(
                         }
                         Err(error) => {
                             outcome.errors += 1;
-                            journal.files[index]
-                                .warnings
-                                .push(format!("删除封面失败: {error}"));
+                            let detail = format!("回滚删除封面失败（{}）：{error}", path.display());
+                            journal.files[index].error = Some(detail.clone());
+                            journal.files[index].warnings.push(detail.clone());
+                            journal.warnings.push(detail.clone());
+                            if journal.error.is_none() {
+                                journal.error = Some(detail);
+                            }
                         }
                     }
                 } else {
                     outcome.conflicts += 1;
-                    let warning = format!("封面已被替换，保留：{}", path.display());
+                    let warning = format!(
+                        "回滚冲突（{}）：封面写入后被外部修改或替换，保留当前文件",
+                        path.display()
+                    );
+                    journal.files[index].error = Some(warning.clone());
                     journal.warnings.push(warning.clone());
                     journal.files[index].warnings.push(warning);
                     journal.files[index].state = "skipped".into();
@@ -940,10 +1117,20 @@ fn rollback_journal(
         if kind != "audio" {
             continue;
         }
+        if journal.files[index].state == "failed" {
+            // Apply left this file untouched; nothing to restore and keep the
+            // original failure reason for the audit trail.
+            write_journal(journal_dir, journal)?;
+            continue;
+        }
         let path = PathBuf::from(&file_path);
         if !path.exists() {
             outcome.conflicts += 1;
-            let warning = format!("文件缺失，无法回滚：{}", path.display());
+            let warning = format!(
+                "回滚冲突（{}）：文件已不存在，无法恢复原内容",
+                path.display()
+            );
+            journal.files[index].error = Some(warning.clone());
             journal.warnings.push(warning.clone());
             journal.files[index].warnings.push(warning);
             journal.files[index].state = "skipped".into();
@@ -978,7 +1165,11 @@ fn rollback_journal(
         }
         if after_hash.is_none() || current_hash != after_hash {
             outcome.conflicts += 1;
-            let warning = format!("文件已被外部修改，保留当前内容：{}", path.display());
+            let warning = format!(
+                "回滚冲突（{}）：文件在写入后被外部修改，保留当前内容",
+                path.display()
+            );
+            journal.files[index].error = Some(warning.clone());
             journal.warnings.push(warning.clone());
             journal.files[index].warnings.push(warning);
             journal.files[index].state = "skipped".into();
@@ -1005,32 +1196,45 @@ fn rollback_journal(
         );
         match restored {
             Ok(prepared) => {
-                if let Err(error) = replace_file(&temp, &path)
-                    .map_err(Error::from)
-                    .and_then(|_| {
-                        if let Some(parent) = path.parent() {
-                            fsync_dir(parent)?;
-                        }
-                        Ok(())
-                    })
-                {
+                if let Err(error) = replace_file(&temp, &path) {
                     let _ = fs::remove_file(&temp);
-                    journal.error = Some(error.to_string());
+                    let detail = format!("回滚替换原文件失败（{}）：{error}", path.display());
                     outcome.errors += 1;
-                    journal.files[index].warnings.push(error.to_string());
+                    journal.files[index].error = Some(detail.clone());
+                    journal.files[index].warnings.push(detail.clone());
+                    journal.warnings.push(detail.clone());
+                    journal.error = Some(detail);
                     write_journal(journal_dir, journal)?;
                     continue;
                 }
+                if let Some(parent) = path.parent()
+                    && let Err(error) = fsync_dir(parent)
+                {
+                    journal.files[index].warnings.push(format!(
+                        "回滚后同步目录失败（{}）：{error}",
+                        parent.display()
+                    ));
+                }
                 let _ = prepared;
                 journal.files[index].state = "restored".into();
-                journal.files[index].after_hash = Some(hash_file(&path)?);
+                journal.files[index].error = None;
+                if let Ok(hash) = hash_file(&path) {
+                    journal.files[index].after_hash = Some(hash);
+                }
                 outcome.restored += 1;
             }
             Err(error) => {
                 let _ = fs::remove_file(&temp);
+                let detail = format!(
+                    "回滚重写文件失败（{}，格式 {}）：{error}",
+                    path.display(),
+                    journal.files[index].format
+                );
                 outcome.errors += 1;
-                journal.files[index].warnings.push(error.to_string());
-                journal.error = Some(error.to_string());
+                journal.files[index].error = Some(detail.clone());
+                journal.files[index].warnings.push(detail.clone());
+                journal.warnings.push(detail.clone());
+                journal.error = Some(detail);
             }
         }
         status_progress(job, index + 1, total, &file_path, true);
@@ -1040,7 +1244,7 @@ fn rollback_journal(
         journal.phase = Some("rollback_conflict".into());
         if journal.error.is_none() {
             journal.error = Some(format!(
-                "回滚未完全恢复：冲突 {}，错误 {}",
+                "回滚未完全恢复：冲突 {} 个文件，错误 {} 个文件（详见该日志的文件级错误）",
                 outcome.conflicts, outcome.errors
             ));
         }
@@ -1049,9 +1253,11 @@ fn rollback_journal(
     }
     journal.phase = Some("rescan".into());
     write_journal(journal_dir, journal)?;
-    rescan_for_files(db, journal, scan_options)?;
+    rescan_for_files(db, journal, scan_options)
+        .map_err(|error| Error::Other(format!("回滚后重扫受影响文件失败：{error}")))?;
     journal.state = "rolled_back".into();
     journal.phase = Some("rolled_back".into());
+    journal.error = None;
     journal.updated_at = now_secs();
     write_journal(journal_dir, journal)?;
     prune_journals(journal_dir);
@@ -1345,6 +1551,7 @@ mod tests {
                 changes: Vec::new(),
                 cover_added: false,
                 cover_hash: None,
+                error: None,
                 warnings: Vec::new(),
             }],
             error: None,
@@ -1412,6 +1619,7 @@ mod tests {
                 changes: Vec::new(),
                 cover_added: true,
                 cover_hash: None,
+                error: None,
                 warnings: Vec::new(),
             }],
             error: None,
@@ -1495,6 +1703,64 @@ mod tests {
             rollback_journal_blocking(&db, &mut loaded, &journal_dir, Default::default()).unwrap();
         assert_eq!(outcome.conflicts, 0);
         assert!(!cover.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn large_cover_sidecar_over_64k_applies_and_rolls_back() {
+        let base = temp_base("sidecar-large");
+        let album = base.join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let song = album.join("01.wav");
+        let cover = album.join("cover.jpg");
+        write_wav(&song);
+        // Cross the 64 KiB streaming-hash chunk boundary to catch
+        // hash_bytes/hash_file mismatch regressions.
+        let mut bytes = vec![0xFF, 0xD8];
+        bytes.extend(std::iter::repeat_n(0xABu8, 70 * 1024));
+        let hash = crate::metadata::util::hash_bytes(&bytes);
+        assert_eq!(
+            hash,
+            crate::metadata::util::hash_file(&{
+                let p = base.join("cover-source.jpg");
+                fs::write(&p, &bytes).unwrap();
+                p
+            })
+            .unwrap()
+        );
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&song, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let plan = BuiltMetadataPlan {
+            public: MetadataPlan {
+                token: "token".into(),
+                options: Default::default(),
+                summary: Default::default(),
+                entries: Vec::new(),
+            },
+            folders: vec![PlannedFolder {
+                folder: album.to_string_lossy().into_owned(),
+                files: Vec::new(),
+                sidecar: Some(PlannedSidecar {
+                    path: cover.to_string_lossy().into_owned(),
+                    bytes: bytes.clone(),
+                    source: "test-large".into(),
+                    hash,
+                }),
+            }],
+        };
+        let journal_dir = base.join("metadata");
+        let journal = apply_plan_blocking(&db, &plan, &journal_dir, Default::default()).unwrap();
+        assert_eq!(journal.state, "applied");
+        assert!(journal.error.is_none(), "{:?}", journal.error);
+        assert_eq!(fs::read(&cover).unwrap(), bytes);
+        let mut loaded = load_journal(&journal_path(&journal_dir, &journal.id).unwrap()).unwrap();
+        let outcome =
+            rollback_journal_blocking(&db, &mut loaded, &journal_dir, Default::default()).unwrap();
+        assert_eq!(outcome.conflicts, 0);
+        assert_eq!(outcome.errors, 0);
+        assert!(!cover.exists());
+        assert_eq!(loaded.state, "rolled_back");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1696,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_sidecar_before_apply_is_preserved_and_audio_rolled_back() {
+    fn existing_sidecar_fails_but_audio_is_still_written_and_rolls_back() {
         let base = temp_base("sidecar-existing");
         let song = base.join("Album").join("01.wav");
         let cover = base.join("Album").join("cover.jpg");
@@ -1717,16 +1983,37 @@ mod tests {
         assert!(job.start_apply(db.clone(), plan, Default::default()));
         wait_running(&job);
         let status = job.status();
+        let error = status.last_error.clone().unwrap_or_default();
         assert!(
-            status
-                .last_error
-                .as_deref()
-                .is_some_and(|error| error.contains("封面文件已存在")),
+            error.contains("写入封面失败")
+                && error.contains("cover.jpg")
+                && error.contains("目标文件已存在")
+                && error.contains("已成功写入"),
             "{status:?}"
         );
+        assert_eq!(status.errors, 1, "{status:?}");
+        assert_eq!(status.changed, 1, "{status:?}");
         assert_eq!(fs::read(&cover).unwrap(), b"user-cover");
         let proof = crate::metadata::probe::probe_file(&song).unwrap();
+        assert_eq!(
+            proof.tags.title.as_deref(),
+            Some("Title"),
+            "audio should still be written when only its sidecar fails"
+        );
+        let journal = status.last_journal.as_ref().unwrap();
+        assert_eq!(journal.state, "applied");
+        assert_eq!(journal.failed, 1, "{journal:?}");
+        assert_eq!(journal.failures.len(), 1, "{journal:?}");
+        assert!(journal.failures[0].path.ends_with("cover.jpg"));
+        assert!(journal.failures[0].error.contains("目标文件已存在"));
+
+        assert!(job.start_rollback(db, None, Default::default()).unwrap());
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        let proof = crate::metadata::probe::probe_file(&song).unwrap();
         assert!(proof.tags.title.is_none(), "audio was not rolled back");
+        assert_eq!(fs::read(&cover).unwrap(), b"user-cover");
         assert_eq!(
             status
                 .last_journal
@@ -1800,7 +2087,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_only_file_failure_rolls_back_already_written_files() {
+    fn read_only_file_fails_but_other_files_still_written_and_rollback_restores() {
         use std::os::unix::fs::PermissionsExt;
 
         if unsafe { libc::geteuid() } == 0 {
@@ -1835,8 +2122,35 @@ mod tests {
         assert!(job.start_apply(db.clone(), built, Default::default()));
         wait_running(&job);
         let status = job.status();
-        assert!(status.errors > 0, "{status:?}");
-        assert!(status.last_error.is_some(), "{status:?}");
+        let error = status.last_error.clone().unwrap_or_default();
+        assert_eq!(status.errors, 1, "{status:?}");
+        assert_eq!(status.changed, 1, "{status:?}");
+        assert!(
+            error.contains("02 - Second.wav")
+                && error.contains("生成写入副本失败")
+                && (error.contains("Permission denied") || error.contains("权限")),
+            "failure must name the file, step and OS error: {error}"
+        );
+        let journal = status.last_journal.as_ref().unwrap();
+        assert_eq!(journal.state, "applied");
+        assert_eq!(journal.failed, 1, "{journal:?}");
+        assert_eq!(journal.failures.len(), 1, "{journal:?}");
+        assert!(journal.failures[0].path.contains("02 - Second.wav"));
+        assert!(
+            crate::metadata::probe::probe_file(&first)
+                .unwrap()
+                .tags
+                .title
+                .is_some(),
+            "first file should stay written instead of aborting the whole apply"
+        );
+        assert!(cancel_none_title(&second));
+        assert_eq!(fs::read(&second).unwrap(), second_bytes);
+
+        assert!(job.start_rollback(db, None, Default::default()).unwrap());
+        wait_running(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{status:?}");
         assert_eq!(
             status
                 .last_journal
@@ -1847,7 +2161,7 @@ mod tests {
         );
         assert!(
             cancel_none_title(&first),
-            "first file was not restored after second file failure"
+            "first file was not restored during explicit rollback"
         );
         assert!(cancel_none_title(&second));
         assert_eq!(fs::read(&second).unwrap(), second_bytes);

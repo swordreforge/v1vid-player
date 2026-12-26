@@ -1024,6 +1024,24 @@ impl App {
                 .color(muted)
                 .into(),
             );
+            if let Some(error) = &journal.error {
+                card.push(
+                    text(format!("日志错误：{error}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
+            for line in metadata_failure_lines(journal) {
+                card.push(
+                    text(line)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
         }
         card.push(
             text(format!(
@@ -1386,12 +1404,30 @@ fn format_bytes(bytes: u64) -> String {
 
 fn metadata_journal_state_label(journal: &MetadataJournalSummary) -> &'static str {
     match journal.state.as_str() {
+        "applied" if journal.failed > 0 => "部分失败（已写入文件保留）",
         "applied" => "已写入",
         "rolled_back" => "已回滚",
         "applying" => "未完成",
         "rolling_back" => "回滚中",
         _ => "未知",
     }
+}
+
+fn metadata_failure_lines(journal: &MetadataJournalSummary) -> Vec<String> {
+    let mut lines: Vec<String> = journal
+        .failures
+        .iter()
+        .take(5)
+        .map(|failure| format!("失败文件：{} — {}", failure.path, failure.error))
+        .collect();
+    let hidden = journal.failures.len().saturating_sub(lines.len());
+    if hidden > 0 {
+        lines.push(format!(
+            "…另有 {hidden} 个失败文件，完整记录见元数据日志 {}",
+            journal.id
+        ));
+    }
+    lines
 }
 
 fn journal_state_label(journal: &OrganizeJournalSummary) -> &'static str {
@@ -1557,7 +1593,12 @@ mod tests {
                 files: 1,
                 fields: 1,
                 covers: 0,
-                error: None,
+                failed: 1,
+                failures: vec![v1vid_core::api::MetadataFailure {
+                    path: "/music/Album/02.flac".into(),
+                    error: "写入校验失败（/music/Album/02.flac，字段 title）：当前 None，期望 Some(\"Title\")".into(),
+                }],
+                error: Some("1 个文件失败，1 个文件已成功写入".into()),
             }),
             rollback_journal: Some(MetadataJournalSummary {
                 id: "mj0".into(),
@@ -1567,6 +1608,8 @@ mod tests {
                 files: 1,
                 fields: 1,
                 covers: 1,
+                failed: 0,
+                failures: Vec::new(),
                 error: None,
             }),
             ..Default::default()
@@ -1610,5 +1653,31 @@ mod tests {
         });
         let _ = app.tools_page_owned();
         assert_eq!(ToolsTab::Metadata.label(), "元数据补全");
+    }
+
+    #[test]
+    fn metadata_journal_summary_explains_partial_failures() {
+        let summary = MetadataJournalSummary {
+            id: "j1".into(),
+            created_at: 1,
+            updated_at: 1,
+            state: "applied".into(),
+            files: 2,
+            fields: 2,
+            covers: 0,
+            failed: 1,
+            failures: vec![v1vid_core::api::MetadataFailure {
+                path: "/music/Album/02.flac".into(),
+                error: "替换原文件失败（/music/Album/02.flac）：Permission denied (os error 13)"
+                    .into(),
+            }],
+            error: Some("1 个文件失败，1 个文件已成功写入".into()),
+        };
+        assert!(metadata_journal_state_label(&summary).contains("部分失败"));
+        let lines = metadata_failure_lines(&summary);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("02.flac"));
+        assert!(lines[0].contains("Permission denied"));
+        assert!(lines[0].contains("替换原文件失败"));
     }
 }

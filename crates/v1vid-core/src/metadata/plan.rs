@@ -444,8 +444,6 @@ fn search_candidates(
     warnings: &mut Vec<String>,
     progress: &mut dyn FnMut(ProgressUpdate),
 ) -> Vec<AlbumCandidate> {
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
     let online_sources: Vec<MetadataSource> = sources
         .iter()
         .copied()
@@ -456,35 +454,73 @@ fn search_candidates(
             )
         })
         .collect();
-    let total_steps = (queries.len() * online_sources.len()).max(1);
-    let mut step = 0usize;
+    let mut tasks: Vec<(MetadataSource, String)> = Vec::new();
     for query in queries {
         for source in &online_sources {
-            step += 1;
-            let label = format!(
-                "联网检索 {step}/{total_steps}：{} · {}",
-                source.as_str(),
-                query
-            );
+            tasks.push((*source, query.clone()));
+        }
+    }
+    let total_steps = tasks.len();
+    if total_steps == 0 {
+        return Vec::new();
+    }
+    progress(ProgressUpdate::new(
+        0,
+        0,
+        0,
+        total_steps,
+        format!("联网检索 0/{total_steps}（并行请求，超时 10 秒）"),
+    ));
+    let mut results: Vec<Option<Result<Vec<AlbumCandidate>>>> =
+        (0..total_steps).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (index, (source, query)) in tasks.iter().enumerate() {
+            let tx = tx.clone();
+            let source = *source;
+            let query = query.as_str();
+            scope.spawn(move || {
+                let result = client.search_albums(source, query);
+                let _ = tx.send((index, source, query.to_string(), result));
+            });
+        }
+        drop(tx);
+        let mut completed = 0usize;
+        for _ in 0..total_steps {
+            let Ok((index, source, query, result)) = rx.recv() else {
+                break;
+            };
+            completed += 1;
             progress(ProgressUpdate::new(
                 0,
                 0,
-                step - 1,
+                completed,
                 total_steps,
-                label.clone(),
+                format!(
+                    "联网检索 {completed}/{total_steps} 完成：{} · {query}",
+                    source.as_str()
+                ),
             ));
-            match client.search_albums(*source, query) {
-                Ok(items) => {
-                    for item in items {
-                        let key = (item.source, item.id.clone());
-                        if seen.insert(key) {
-                            found.push(item);
-                        }
+            results[index] = Some(result);
+        }
+    });
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, result) in results.into_iter().enumerate() {
+        let Some(result) = result else {
+            continue;
+        };
+        let (source, _) = &tasks[index];
+        match result {
+            Ok(items) => {
+                for item in items {
+                    let key = (item.source, item.id.clone());
+                    if seen.insert(key) {
+                        found.push(item);
                     }
                 }
-                Err(error) => warnings.push(format!("{}: {error}", source.as_str())),
             }
-            progress(ProgressUpdate::new(0, 0, step, total_steps, label));
+            Err(error) => warnings.push(format!("{}: {error}", source.as_str())),
         }
     }
     found
@@ -528,20 +564,50 @@ fn choose_best(
     let mut scored: Vec<(f32, String)> = Vec::new();
     let picks: Vec<AlbumCandidate> = candidates.into_iter().take(5).collect();
     let pick_total = picks.len().max(1);
-    for (pick_index, mut candidate) in picks.into_iter().enumerate() {
-        progress(ProgressUpdate::new(
-            0,
-            0,
-            pick_index,
-            pick_total,
-            format!(
-                "读取候选专辑 {}/{}：{}",
-                pick_index + 1,
+    let mut fetched: Vec<Option<(AlbumCandidate, Result<Vec<CandidateTrack>>)>> =
+        (0..picks.len()).map(|_| None).collect();
+    progress(ProgressUpdate::new(
+        0,
+        0,
+        0,
+        pick_total,
+        format!("读取候选专辑 0/{}（并行请求）", picks.len()),
+    ));
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (pick_index, candidate) in picks.into_iter().enumerate() {
+            let tx = tx.clone();
+            scope.spawn(move || {
+                let mut candidate = candidate;
+                let result = client.album_tracks(&mut candidate);
+                let _ = tx.send((pick_index, candidate, result));
+            });
+        }
+        drop(tx);
+        let mut completed = 0usize;
+        for _ in 0..pick_total {
+            let Ok((pick_index, candidate, result)) = rx.recv() else {
+                break;
+            };
+            completed += 1;
+            progress(ProgressUpdate::new(
+                0,
+                0,
+                completed.min(pick_total),
                 pick_total,
-                candidate.album
-            ),
-        ));
-        let tracks = match client.album_tracks(&mut candidate) {
+                format!(
+                    "读取候选专辑 {completed}/{} 完成：{}",
+                    pick_total, candidate.album
+                ),
+            ));
+            fetched[pick_index] = Some((candidate, result));
+        }
+    });
+    for (pick_index, item) in fetched.into_iter().enumerate() {
+        let Some((candidate, result)) = item else {
+            continue;
+        };
+        let tracks = match result {
             Ok(tracks) => tracks,
             Err(error) => {
                 warnings.push(format!(
@@ -552,6 +618,7 @@ fn choose_best(
                 continue;
             }
         };
+        let _ = pick_index;
         let score = score_candidate(&candidate, artist, album, durs, Some(&tracks)) as f32;
         scored.push((score, base_title(&candidate.album)));
         if best

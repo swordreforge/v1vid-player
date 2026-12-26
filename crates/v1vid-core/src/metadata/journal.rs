@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::dto::{MetadataField, MetadataJournalSummary};
+use crate::api::dto::{MetadataFailure, MetadataField, MetadataJournalSummary};
 use crate::error::{Error, Result};
 use crate::metadata::util::{atomic_write, hash_str, now_secs};
 
@@ -53,6 +53,10 @@ pub(crate) struct MetadataJournalFile {
     pub cover_added: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_hash: Option<String>,
+    /// Per-file failure/rollback error attribution, kept with the file entry
+    /// so a partial apply remains auditable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -82,6 +86,16 @@ pub(crate) struct MetadataJournal {
 
 impl MetadataJournal {
     pub fn summary(&self) -> MetadataJournalSummary {
+        let failures: Vec<MetadataFailure> = self
+            .files
+            .iter()
+            .filter_map(|file| {
+                file.error.as_ref().map(|error| MetadataFailure {
+                    path: file.path.clone(),
+                    error: error.clone(),
+                })
+            })
+            .collect();
         MetadataJournalSummary {
             id: self.id.clone(),
             created_at: self.created_at,
@@ -98,6 +112,8 @@ impl MetadataJournal {
                 .iter()
                 .filter(|file| file.cover_added || file.kind == "sidecar")
                 .count(),
+            failed: failures.len(),
+            failures,
             error: self.error.clone(),
         }
     }
@@ -143,37 +159,59 @@ pub(crate) fn new_journal_id(dir: &Path) -> String {
 }
 
 pub(crate) fn write_journal(dir: &Path, journal: &mut MetadataJournal) -> Result<()> {
-    fs::create_dir_all(dir)?;
+    let path = journal_path(dir, &journal.id)?;
+    fs::create_dir_all(dir).map_err(|error| {
+        Error::Other(format!(
+            "创建元数据日志目录失败（{}）：{error}",
+            dir.display()
+        ))
+    })?;
     journal.format = JOURNAL_FORMAT.to_string();
     journal.version = JOURNAL_VERSION;
     journal.updated_at = now_secs();
-    journal.checksum = checksum_for(journal)?;
-    let path = journal_path(dir, &journal.id)?;
-    let bytes = serde_json::to_vec_pretty(journal)?;
+    journal.checksum = checksum_for(journal).map_err(|error| {
+        Error::Other(format!(
+            "计算元数据日志校验和失败（{}）：{error}",
+            path.display()
+        ))
+    })?;
+    let bytes = serde_json::to_vec_pretty(journal).map_err(|error| {
+        Error::Other(format!(
+            "序列化元数据日志失败（{}）：{error}",
+            path.display()
+        ))
+    })?;
     atomic_write(&path, &bytes)
+        .map_err(|error| Error::Other(format!("写入元数据日志失败（{}）：{error}", path.display())))
 }
 
 pub(crate) fn load_journal(path: &Path) -> Result<MetadataJournal> {
-    let bytes = fs::read(path)?;
-    let journal: MetadataJournal = serde_json::from_slice(&bytes)
-        .map_err(|error| Error::Other(format!("元数据日志解析失败: {error}")))?;
+    let bytes = fs::read(path).map_err(|error| {
+        Error::Other(format!("读取元数据日志失败（{}）：{error}", path.display()))
+    })?;
+    let journal: MetadataJournal = serde_json::from_slice(&bytes).map_err(|error| {
+        Error::Other(format!("元数据日志解析失败（{}）：{error}", path.display()))
+    })?;
     if journal.format != JOURNAL_FORMAT {
         return Err(Error::Other(format!(
-            "不支持的元数据日志格式: {}",
+            "不支持的元数据日志格式（{}）：{}",
+            path.display(),
             journal.format
         )));
     }
     if journal.version != JOURNAL_VERSION {
         return Err(Error::Other(format!(
-            "不支持的元数据日志版本: {}",
+            "不支持的元数据日志版本（{}）：{}",
+            path.display(),
             journal.version
         )));
     }
     let expected = checksum_for(&journal)?;
     if journal.checksum != expected {
-        return Err(Error::Other(
-            "元数据日志校验失败（可能被篡改或损坏）".into(),
-        ));
+        return Err(Error::Other(format!(
+            "元数据日志校验失败（{}，可能被篡改或损坏）",
+            path.display()
+        )));
     }
     Ok(journal)
 }
@@ -300,6 +338,7 @@ mod tests {
                 }],
                 cover_added: false,
                 cover_hash: None,
+                error: None,
                 warnings: Vec::new(),
             }],
             error: None,

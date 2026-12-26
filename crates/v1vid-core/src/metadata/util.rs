@@ -14,19 +14,21 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn mix(hash: &mut u64, bytes: &[u8]) {
+fn mix_bytes(hash: &mut u64, bytes: &[u8]) {
     for byte in bytes {
         *hash ^= u64::from(*byte);
         *hash = hash.wrapping_mul(0x100000001b3);
     }
-    *hash ^= 0xff;
-    *hash = hash.wrapping_mul(0x100000001b3);
+}
+
+fn finish_hash(hash: u64) -> String {
+    format!("{hash:016x}")
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hash = 0xcbf29ce484222325u64;
-    mix(&mut hash, bytes);
-    format!("{hash:016x}")
+    mix_bytes(&mut hash, bytes);
+    finish_hash(hash)
 }
 
 pub fn hash_str(text: &str) -> String {
@@ -42,9 +44,9 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
         if read == 0 {
             break;
         }
-        mix(&mut hash, &buffer[..read]);
+        mix_bytes(&mut hash, &buffer[..read]);
     }
-    Ok(format!("{hash:016x}"))
+    Ok(finish_hash(hash))
 }
 
 pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
@@ -132,5 +134,34 @@ pub fn temp_sibling(target: &Path, suffix: &str) -> PathBuf {
             parent.join(format!(".{stem}.v1vid-meta-{suffix}.{extension}"))
         }
         _ => parent.join(format!(".{stem}.v1vid-meta-{suffix}.tmp")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_bytes_matches_hash_file_across_chunk_boundaries() {
+        let base = std::env::temp_dir().join(format!(
+            "v1vid-hash-consistency-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("large.bin");
+        for len in [
+            0usize,
+            1,
+            64 * 1024 - 1,
+            64 * 1024,
+            64 * 1024 + 1,
+            150 * 1024,
+        ] {
+            let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(hash_bytes(&bytes), hash_file(&path).unwrap(), "len {len}");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

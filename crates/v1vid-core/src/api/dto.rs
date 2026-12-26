@@ -1104,6 +1104,12 @@ pub struct MetadataPlan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataFailure {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataJournalSummary {
     pub id: String,
     pub created_at: u64,
@@ -1113,6 +1119,12 @@ pub struct MetadataJournalSummary {
     pub files: usize,
     pub fields: usize,
     pub covers: usize,
+    /// Files that failed to write/rollback; successful files in the same
+    /// journal were still kept (partial apply).
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<MetadataFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

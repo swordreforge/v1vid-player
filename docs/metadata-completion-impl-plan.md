@@ -392,8 +392,8 @@ v1vid ctl metadata rollback [id]
 7. sidecar：目标存在则跳过/warning；不存在时同样通过独占临时文件 + fsync + 不覆盖 rename
    写入 `cover.jpg`，journal 记录类型 `sidecar` 和写入 hash。
 
-失败处理：单文件失败记入 `warnings/errors`，清理临时文件，不继续破坏该文件；
-是否继续其余文件可沿用 organize 的逐项错误收集（最终状态带 errors，成功项可回滚）。
+失败处理：单文件失败清理临时文件、记录文件级错误原因并继续处理其余文件；已写入成功的
+文件保留且可回滚，失败文件保持原样（不因一个文件失败而整批回滚）。
 
 ### 5.5 Metadata journal、回滚与崩溃恢复
 
@@ -695,12 +695,12 @@ struct MetadataJournalFile {
   清理、曲目名解析、上下文推断、查询构造、相似度、时长评分和曲目对齐，断言分数有限且在
   0..1、对齐索引不越界。
 - 写入回归：RIFF INFO/非主标签容器写新主标签时复制旧字段（避免写 ID3v2 后读回丢失
-  标题/艺术家）；保留已有 Comment/内嵌封面；只读文件失败自动回滚此前已写文件；
+  标题/艺术家）；保留已有 Comment/内嵌封面；只读文件失败会跳过并保留此前已写文件（见第 15 节）；
   Unicode 路径临时文件/回滚；不存在/目录/符号链接目标拒绝。
 - 计划回归：`only` 过滤、合集目录跳过、本地 overwrite 白名单、索引文件缺失时其余专辑
   继续、完整目录跳过在线请求、坏文件与正常文件共存、中文/emoji 目录。
 - Job 回归：5 种支持格式（FLAC/MP3/M4A/Opus/WAV）经临时库异步计划 → apply → rollback
-  全流程；FLAC 仅 TRACKTOTAL 全流程；apply 前已存在 sidecar 保留并回滚音频；损坏
+  全流程；FLAC 仅 TRACKTOTAL 全流程；apply 前已存在 sidecar 保留且其余文件仍写入；损坏
   journal 阻塞；恢复清理遗留 temp。
 - Provider 回归：本地 HTTP 服务验证缓存命中不发第二次请求、过期缓存离线回退、无效 JSON
   不写入缓存；缺失/null/错误类型字段解析；Unicode/保留字符 URL 编码。
@@ -711,3 +711,28 @@ struct MetadataJournalFile {
 - `cargo fuzz run metadata_text fuzz/corpus/metadata_text -- -max_total_time=15 -max_len=4096 -rss_limit_mb=1024`：
   完成 **23,261** 次执行无 crash；随后 10 秒复测 **17,285** 次执行无 crash。目标同时断言
   评分有限且在 `0..=1`、对齐索引不越界、query 非空且不超过 6 条。
+
+## 15. 修订（2026-12-26，部分写入、错误归因与联网降速）
+
+- **真实失败根因修复**：封面 sidecar 写入时 `hash_file` 按 64 KiB 分块，每块都混入
+  0xFF 分隔，和一次算完的 `hash_bytes` 不一致；超过 64 KiB 的封面在写后校验必然报
+  “缓存的封面内容校验失败”并整批回滚。现统一为纯 FNV 流式哈希（不插分隔），新增
+  `hash_bytes == hash_file` 跨块边界回归及 >64 KiB 封面 sidecar 应用+回滚测试。
+- **改为部分写入（不再一错全回滚）**：单个音频/封面失败（打开/复制/改标签/校验/
+  替换/目标已存在/只读/无权限等）只在 journal 中把该文件记为 `failed` 并写明路径、
+  阶段与底层错误，继续处理后续文件；成功文件状态 `written` 并保留，`state=applied`、
+  `phase=applied_with_errors`，`MetadataStatus.last_error`/journal `error` 汇总结论（成功/失败数量与
+  前几条原因）。仅当所有文件都失败（无任何写入）时返回硬错误。全部失败/部分失败都
+  不再自动回滚整批；需要恢复时用户可对成功项执行手动回滚，失败文件被回滚逻辑跳过并
+  保留失败记录。
+- **错误归因**：runner/写入/校验/journal/重扫/回滚错误统一带路径、操作阶段、格式/
+  字段、当前值与期望值、OS 错误；journal 每个文件新增 `error`，summary 新增
+  `failed` 与 `failures[{path,error}]`。UI 元数据页显示“部分失败（已写入文件保留）”、
+  日志错误行、最多 5 条失败文件及原因，状态栏提示“已写入 N 个文件，M 个失败；已写入
+  部分会保留，可回滚”；`ctl metadata status/apply/rollback` 同样输出这些字段。
+- **联网提速**：provider 单请求超时 20 s → 10 s；目录内各 query×provider 检索与候选
+  专辑读取改为线程并行（进度按完成数更新，结果按计划顺序汇总）；同一 provider 连续
+  2 次网络失败后在本次计划内熔断跳过（有缓存仍回退缓存），避免每个专辑重复等超时。
+- 回归测试：部分写入（只读第二个文件失败时第一个仍写入并可回滚；已有 cover.jpg 只
+  使 sidecar 失败、音频仍写入）、>64 KiB 封面 sidecar、错误包含文件路径/阶段/原因、
+  provider 熔断后第三次立即跳过且不影响其他来源、UI 部分失败提示与失败明细渲染。
