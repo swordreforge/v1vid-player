@@ -113,8 +113,8 @@ Baseline (2026-12-05, `v1vid-ui`, lib + integration tests): **62.9% lines**
 | 271 | `app/view/device.rs` | form page |
 | 245 | `app/view/drawer.rs` | queue drawer |
 | 242 | `app/view/wall.rs` | cover wall layout |
-| 237 | `app/update.rs` | only the `Stage` arms are driven by the panel-flow test |
-| 236 | `app/services/stage.rs` | remaining scene actions (elements, numbers, image drafts) |
+| 237 | `app/update/` | only the `Stage` arms are driven by the panel-flow test |
+| 236 | `app/services/stage/` | remaining scene actions (elements, numbers, image drafts) |
 
 Reading it: the stage engine (`stage/*`) is 87–98%, so the uncovered lines are
 mostly **view code and message arms**. The cheapest next wins are building the
@@ -126,7 +126,7 @@ stage ones.
 
 ```bash
 cargo install cargo-mutants          # once, slow to build
-cargo mutants -f crates/v1vid-ui/src/app/services/stage.rs \
+cargo mutants -f crates/v1vid-ui/src/app/services/stage/mod.rs \
     --jobs 4 --timeout 90 --output target/mutants
 ```
 
@@ -135,7 +135,7 @@ mutants say **whether a test would notice if it changed**. A `MISSED` mutant is
 either an untested branch or an equivalent mutation; triage it as one of the
 two and write the test or a note.
 
-Baseline (2026-12-05, `app/services/stage.rs`): **114 mutants, 91 caught, 19
+Baseline (2026-12-05, `app/services/stage/mod.rs`): **114 mutants, 91 caught, 19
 missed, 4 unviable** in 13 minutes. Triage of the 19:
 
 | Kind | Count | Why it is not a gap |

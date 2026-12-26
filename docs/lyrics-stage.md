@@ -537,7 +537,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/mod.rs` | `StageState`：场景 + 时间线，叶子边界 |
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
-| `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、背景 dim/zoom/rgba、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
+| `crates/v1vid-ui/src/stage/scene_edit/` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、背景 dim/zoom/rgba、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
 | `crates/v1vid-ui/src/stage/shader/` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
@@ -545,7 +545,7 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、文字/图片/背景 canvas 程序 |
 | `crates/v1vid-ui/src/stage/effect.rs` | `effect` 实例化 SDF shader：静态实例持久缓冲、按 batch 的 GPU uniform、单次 instanced draw、解析抗锯齿 |
 | `crates/v1vid-ui/src/app/view/stage/` | 页面装配、场景面板与入口 |
-| `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
+| `crates/v1vid-ui/src/app/services/stage/` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
 | `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
 | `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签（`+` / `×`）、编辑器、行号、通道下拉 |
 | `crates/v1vid-ui/src/app/glsl_highlight.rs` | 编辑器用的行内 GLSL 词法着色器（`text_editor` 的 `highlight_with`），块注释状态跨行 |
@@ -604,7 +604,7 @@ if state.view == View::Stage
 - 新建：输入框写入默认场景（frost 背景 + token 层），拒绝空名、路径分隔符和已存在文件。
 - 叠加层编辑：背景类型/参数、层视差、元素锚点/颜色/预设、数值输入、词行换行开关、增删元素/层、
   层与元素 ↑/↓ 重排，全部走
-  `stage/scene_edit.rs` 的类型化写回；第一次编辑会把紧凑文件展开。面板与工作台的编辑共享 32 步
+  `stage/scene_edit/` 的类型化写回；第一次编辑会把紧凑文件展开。面板与工作台的编辑共享 32 步
   撤销/重做（工作台的代码应用、通道、增删 pass/Common 也在栈内），并在编辑/撤销/重做前检查文件是否
   被外部修改。
 - 背景类型切换：选「着色器」时在 `shaders/<场景名>/image.glsl` 创建模板（一个随时间变化的渐变），场景立即指向它；

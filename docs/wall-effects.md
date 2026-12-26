@@ -75,9 +75,9 @@ struct WallArt {
 - `wall.rs`：`make_thumb(cover, with_tone)`、`make_tone`、`duotone_colors`、
   `gradient`；`spawn` 接收 `with_tone`；
 - `palette.rs`：`from_image(&RgbImage)`，`extract(path)` 只是解码后转调它；
-- `app/services/library.rs`：`request_thumbs` 按当前模式传 `with_tone`；
+- `app/services/library/`：`request_thumbs` 按当前模式传 `with_tone`；
   `set_wall_effect` 在进入 `duotone` 时清空并重建 `wall_thumbs`；
-- `app/update.rs`：`ThumbReady` 把 worker 的三个路径/颜色装成 `WallArt`；
+- `app/update/`：`ThumbReady` 把 worker 的三个路径/颜色装成 `WallArt`；
 - `ui.json.wall_effect` 的读写与设置页在 `prefs.rs` / `view/settings.rs`。
 
 ## 评估：Photon-rs 与 `photon-wasm-patched-rs`

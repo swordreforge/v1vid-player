@@ -434,7 +434,7 @@ the regression net.
   `ipc/protocol.rs`; only the platform modules differ.
 - `Tray`: `ksni` on Linux, `tray-icon` (or native) elsewhere.
 
-`native_dsd.rs` keeps the raw PipeWire passthrough. The DoP packer is pure and
+`player/native_dsd/` keeps the raw PipeWire passthrough. The DoP packer is pure and
 lives in `platform/format.rs` (`DopPacker`), so its marker and byte-layout
 tests run on Linux; the Windows-only `decode/dop.rs` reader wraps
 `DsdRawSource` and feeds the normal f32 ring.

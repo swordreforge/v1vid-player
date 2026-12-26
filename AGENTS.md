@@ -39,7 +39,8 @@ The workspace has five crates:
   - @docs/wasapi.md, @docs/cross-platform.md, @docs/windows-wallpaper.md,
     @docs/windows-tray.md, @docs/ui-theme.md
   - @docs/wall-effects.md, @docs/refactor-plan.md,
-    @docs/testing.md, @docs/code-audit-2026-12.md, @docs/headless-capture.md,
+    @docs/testing.md, @docs/code-audit-2026-12.md,
+    @docs/code-quality-audit-2026-12-26.md, @docs/headless-capture.md,
     @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
     @docs/metadata-completion-impl-plan.md,
     @docs/organize-path-audit-2026-12.md,
@@ -106,8 +107,10 @@ must-follow rules and pointers.
   pauses with `output_notice`. Gapless ring is not flushed between tracks. Details:
   @docs/engine-architecture.md.
 - **UI**: `App::update` and `Message`/`StageMessage` are public for
-  `tests/stage_app_flow.rs`; keep new periodic reads off the UI thread and writes
-  on `ipc_queue`. Form pages (settings/device/about) use `iced::widget::lazy` with
+  `tests/stage_app_flow.rs`; message routing lives in `app/update/`, services in
+  `app/services/{library,stage,spatial}/`, and headless capture in `app/capture/`;
+  keep new periodic reads off the UI thread and writes on `ipc_queue`. Form pages
+  (settings/device/about) use `iced::widget::lazy` with
   `form_revision` fingerprints. Cover-wall texture pins (`prewarm_wall_textures`)
   and player/album art allocations are bounded and released when leaving the warm
   window. Wallpaper mode uses `iced_exwlshell` `Layer::Bottom`, `exclusive_zone =
@@ -117,9 +120,9 @@ must-follow rules and pointers.
   @docs/ui-architecture.md; scene schema/shader references are @docs/scene-fields.md,
   @docs/lyrics-stage.md, @docs/shader-support.md, @docs/ui-theme.md,
   @docs/windows-wallpaper.md.
-- **Lite binary**: `v1vid-lite` uses taut's CPU renderer, one serialized IPC
-  worker plus one cover worker, `taut::channel` wakeups, and 曲库/队列/歌单/歌词
-  tabs. On cold start with no daemon it clears supervised full-UI state in
+- **Lite binary**: `v1vid-lite` uses taut's CPU renderer (state/view/tab panels in
+  `crates/v1vid-lite/src/app/`), one serialized IPC worker plus one cover worker,
+  `taut::channel` wakeups, and 曲库/队列/歌单/歌词 tabs. On cold start with no daemon it clears supervised full-UI state in
   `state.json` and spawns the sibling `v1vid daemon` detached (or `V1VID_DAEMON`);
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
 - **Vocal classification**: pure Rust logic lives in the leaf crate `crates/v1vid-tool`

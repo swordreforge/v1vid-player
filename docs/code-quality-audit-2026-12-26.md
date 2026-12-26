@@ -487,3 +487,68 @@ cargo test --workspace
 
 验证结果：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
 `cargo test --workspace` 全部通过（core 550 passed / 9 ignored；UI 447 passed / 2 ignored）。
+
+
+---
+
+## 10. P2 实施进展（2026-12-26，已完成）
+
+按“先外移测试、再按职责拆目录、保持对外路径与行为不变”的顺序完成。
+提交：`b1dc955`（测试外移）、`0267bdb`（scene_edit）、`4935f9f`（library）、
+`c27f29e`（stage）、`c5d06df`（spatial）、`3d50abc`（update）、`4fe47b0`（capture）、
+`74aea09`（lite app）、`5f3d47c`（native DSD）、`c3e0b6f`（player 构造）、
+`90f9cd6`（拆分后 clippy 清理）。
+
+### 10.1 测试外移与纯职责模块
+
+- `core/src/db.rs` 保留 137 行生产代码，测试移到 `core/src/db/tests.rs`。
+- `ui/src/stage/scene_edit.rs` → `ui/src/stage/scene_edit/`：
+  `mod.rs`（公共类型/编辑事务与共享 helper）、`buffers.rs`（Buffer/Common 与源文件）、
+  `background.rs`（背景类型与参数）、`elements.rs`（层/元素/通道/数值与下拉编辑）、
+  `files.rs`（场景列表/新建/shader 归属检查）、`options.rs`（下拉选项与 Display）、
+  `tests.rs`（原 969 行测试）。
+- `ui/src/app/services/library.rs` → `ui/src/app/services/library/`：
+  `mod.rs`、`prepare.rs`（快照合并与派生缓存）、`scan.rs`、`sync.rs`（刷新/应用/墙面筛选）、
+  `thumbs.rs`（墙面/专辑封面预热与分配）、`albums.rs`（专辑行/变体/播放/定位）、`tests.rs`。
+- `ui/src/app/services/stage.rs` → `ui/src/app/services/stage/`：
+  `mod.rs`（帧步进/响度/场景消息）、`channels.rs`（通道解析与缓存）、
+  `files.rs`（场景文件读取、撤销/重做校验、切换 shader 的文件编辑）、`tests.rs`。
+- `ui/src/app/services/spatial/mod.rs`：
+  `mod.rs`（常量/模块入口）、`lifecycle.rs`（加载/应用/发送/预览提交/A-B/撤销重做）、
+  `ir.rs`（IR/HRTF 加载与状态）、`presets.rs`（预设读写删）、`bands.rs`（EQ 频段/曲线编辑）、
+  `dispatch.rs`（按状态、资产、频段、视图消息分组路由）。
+- `ui/src/app/update.rs` → `ui/src/app/update/`：
+  `mod.rs`（薄顶部分派）、`tick.rs`、`navigation.rs`、`library.rs`、`drawer.rs`、
+  `tools.rs`、`settings.rs`、`playback.rs`、`tests.rs`。
+- `ui/src/app/capture.rs` → `ui/src/app/capture/`：
+  `mod.rs`（run/临时目录/清理）、`args.rs`、`snapshot.rs`、`art.rs`、
+  `fixture.rs`、`program.rs`、`render.rs`、`tests.rs`。
+- `v1vid-lite/src/app.rs` → `v1vid-lite/src/app/`：
+  `mod.rs`（类型/常量/构造）、`events.rs`、`state.rs`、`view.rs`、
+  `library.rs`、`queue.rs`、`lyrics.rs`、`playlists.rs`、`tests.rs`。
+- `core/src/player/native_dsd.rs` → `core/src/player/native_dsd/`：
+  `mod.rs`（入口/协程编排/AudioGuard）、`journal.rs`（设备恢复日志与启动修复）、
+  `device.rs`（PipeWire/sink/card/profile/端口探测与设置）、`stream.rs`（生产者、状态机、
+  passthrough 回调与 timer tick）、`tests.rs`。
+- `core/src/player.rs`：`Player::new` 抽出 `recover_startup_devices` 与
+  `spawn_spatial_worker`；共享状态字段仍集中在构造函数内，保持原有启动顺序。
+
+### 10.2 保持不拆的部分
+
+- `core/src/player.rs` 未为了拆而拆共享状态构造：`Shared` 与输出/解码线程共享大量 `Arc`
+  通道，进一步拆分需要引入跨模块构造上下文，收益低于风险；只抽出了独立启动修复与空间
+  IR/HRTF 后台 worker。
+- `ui/src/app/ipc_queue.rs` 仍是串行队列与 outcome 状态机；按审计建议等继续增长时再拆。
+- `core/src/spatial/tests.rs`、`ui/tests/stage_headless.rs` 保持纯测试文件，不作为生产模块拆分对象。
+- `ui/src/stage/scene.rs`、`core/src/scan.rs`、`core/src/metadata/write.rs` 保持单一职责；
+  `ui/src/app/view/eq/mod.rs` 的测试在基线时已位于同级 `tests.rs`，本轮未改。
+- IPC 方法名、DTO、DB schema、journal 格式、metadata/organize 语义、分类规则均未变更。
+
+### 10.3 验证
+
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
+  - core：550 passed / 9 ignored
+  - UI：447 passed / 2 ignored
+  - lite：14 passed；stage headless / Windows gate / 其余集成测试通过
