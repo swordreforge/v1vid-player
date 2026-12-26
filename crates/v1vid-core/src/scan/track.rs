@@ -425,6 +425,7 @@ fn dsf_cover(tag: &id3::Tag, audio_path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use id3::frame::{Content, ExtendedText, Frame};
+    use std::path::PathBuf;
 
     fn extended_text(description: &str, value: &str) -> Frame {
         Frame::with_content(
@@ -452,29 +453,44 @@ mod tests {
     }
     #[test]
     fn instrumental_directory_name_keeps_album_split_across_rescans() {
-        let album = album_with_directory_convention(
-            "Album".into(),
-            Path::new("/music/纯音乐/Artist/Album (Instrumental)/01.flac"),
-        );
+        let path = |parts: &[&str]| {
+            let mut path = PathBuf::new();
+            for part in parts {
+                path.push(part);
+            }
+            path
+        };
+        let instrumental = path(&[
+            "music",
+            "纯音乐",
+            "Artist",
+            "Album (Instrumental)",
+            "01.flac",
+        ]);
+        let album = album_with_directory_convention("Album".into(), &instrumental);
         assert_eq!(album, "Album (Instrumental)");
         assert_eq!(
-            album_with_directory_convention(
-                "Album (Instrumental)".into(),
-                Path::new("/music/纯音乐/Artist/Album (Instrumental)/01.flac"),
-            ),
+            album_with_directory_convention("Album (Instrumental)".into(), &instrumental),
             "Album (Instrumental)"
         );
         assert_eq!(
             album_with_directory_convention(
                 "Album".into(),
-                Path::new("/music/Artist/Album/01.flac"),
+                &path(&["music", "Artist", "Album", "01.flac"]),
             ),
             "Album"
         );
         assert_eq!(
             album_with_directory_convention(
                 "Album".into(),
-                Path::new("/music/纯音乐/Artist/Album (Instrumental)/Disc 1/01.flac"),
+                &path(&[
+                    "music",
+                    "纯音乐",
+                    "Artist",
+                    "Album (Instrumental)",
+                    "Disc 1",
+                    "01.flac",
+                ]),
             ),
             "Album (Instrumental)"
         );

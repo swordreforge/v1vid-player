@@ -651,27 +651,31 @@ mod tests {
 
     #[test]
     fn album_context_prefers_tags_and_climbs_technical_dirs() {
-        let file = Path::new("/music/Artist/Album/Hi-Res 96kHz-24bit/01 - Track.flac");
-        let root = Path::new("/music");
+        let file = PathBuf::from("music")
+            .join("Artist")
+            .join("Album")
+            .join("Hi-Res 96kHz-24bit")
+            .join("01 - Track.flac");
+        let root = PathBuf::from("music");
         let files = [ContextFile {
-            path: file,
+            path: file.as_path(),
             title: Some("Track"),
             artist: Some("Artist"),
             album: Some("Album"),
             album_artist: None,
         }];
-        let (artist, album) = album_context(&files, Some(root));
+        let (artist, album) = album_context(&files, Some(root.as_path()));
         assert_eq!(artist, "Artist");
         assert_eq!(album, "Album");
 
         let untagged = [ContextFile {
-            path: file,
+            path: file.as_path(),
             title: None,
             artist: None,
             album: None,
             album_artist: None,
         }];
-        let (artist, album) = album_context(&untagged, Some(root));
+        let (artist, album) = album_context(&untagged, Some(root.as_path()));
         assert_eq!(artist, "Artist");
         assert_eq!(album, "Album");
     }

@@ -789,15 +789,25 @@ mod tests {
 
     #[test]
     fn the_header_drops_the_data_directory_prefix() {
-        let data = Path::new("/home/someone/.local/share/v1vid");
+        let data = std::env::temp_dir()
+            .join("v1vid-test")
+            .join("share")
+            .join("v1vid");
 
         assert_eq!(
-            relative_to_data_dir(&data.join("shaders").join("demo").join("main.glsl"), data),
-            "shaders/demo/main.glsl"
+            relative_to_data_dir(&data.join("shaders").join("demo").join("main.glsl"), &data),
+            std::path::Path::new("shaders")
+                .join("demo")
+                .join("main.glsl")
+                .to_string_lossy()
         );
+        let shared = std::env::temp_dir()
+            .join("v1vid-test")
+            .join("shared")
+            .join("main.glsl");
         assert_eq!(
-            relative_to_data_dir(Path::new("/opt/shared/main.glsl"), data),
-            "/opt/shared/main.glsl"
+            relative_to_data_dir(&shared, &data),
+            shared.to_string_lossy()
         );
     }
 

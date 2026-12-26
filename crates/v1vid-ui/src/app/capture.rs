@@ -1382,20 +1382,24 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(synthetic.source, CaptureSource::Synthetic));
-        let data = parse_args(args(&["--scene", "wall", "--data-dir", "/tmp/v1vid"]))
+        let data_dir = std::env::temp_dir().join("v1vid");
+        let data_arg = data_dir.to_string_lossy().into_owned();
+        let data = parse_args(args(&["--scene", "wall", "--data-dir", &data_arg]))
             .unwrap()
             .unwrap();
-        assert!(
-            matches!(data.source, CaptureSource::DataDir(path) if path == Path::new("/tmp/v1vid"))
-        );
+        assert!(matches!(data.source, CaptureSource::DataDir(path) if path == data_dir));
     }
 
     #[test]
     fn rejects_bad_capture_arguments() {
+        let data_arg = std::env::temp_dir()
+            .join("v1vid")
+            .to_string_lossy()
+            .into_owned();
         assert!(parse_args(args(&["--scene", "nope"])).is_err());
         assert!(parse_args(args(&["--frames", "0"])).is_err());
         assert!(parse_args(args(&["--frames", "2", "--seconds", "1"])).is_err());
         assert!(parse_args(args(&["--unknown"])).is_err());
-        assert!(parse_args(args(&["--synthetic", "--data-dir", "/tmp/v1vid"])).is_err());
+        assert!(parse_args(args(&["--synthetic", "--data-dir", &data_arg])).is_err());
     }
 }

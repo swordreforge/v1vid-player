@@ -388,9 +388,10 @@ mod tests {
 
     #[test]
     fn journal_path_rejects_traversal_ids() {
-        assert!(journal_path(Path::new("/tmp"), "../x").is_err());
-        assert!(journal_path(Path::new("/tmp"), "a/b").is_err());
-        assert!(journal_path(Path::new("/tmp"), "ok-id_1").is_ok());
+        let temp = std::env::temp_dir();
+        assert!(journal_path(&temp, "../x").is_err());
+        assert!(journal_path(&temp, "a/b").is_err());
+        assert!(journal_path(&temp, "ok-id_1").is_ok());
     }
 
     #[test]

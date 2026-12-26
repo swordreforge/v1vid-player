@@ -551,7 +551,7 @@ mod tests {
         std::fs::create_dir_all(directory.join("other")).unwrap();
 
         let db = Db::open(&directory.join("library.db")).unwrap();
-        let outside = directory.join("other/elsewhere.mp3");
+        let outside = directory.join("other").join("elsewhere.mp3");
 
         db.upsert_track(&Track {
             path: outside.to_string_lossy().into_owned(),

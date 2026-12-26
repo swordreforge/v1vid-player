@@ -1536,7 +1536,7 @@ mod tests {
     #[test]
     fn newer_overlapping_journal_blocks_older_rollback() {
         let base = temp_base("order");
-        let a = Path::new("/music/Album/01.wav");
+        let a = PathBuf::from("music").join("Album").join("01.wav");
         let older = crate::metadata::journal::MetadataJournal {
             format: "v1vid-metadata-journal".into(),
             version: 1,

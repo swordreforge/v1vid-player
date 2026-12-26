@@ -1732,8 +1732,8 @@ fn a_cover_channel_without_art_is_a_warning() {
     assert!(issues[0].message.contains("cover"), "{:?}", issues[0]);
 
     // With artwork available the same scene is fine.
-    let cover = std::path::Path::new("/tmp/v1vid-cover-available.jpg");
-    assert!(v1vid_ui::stage::check_background(&declared, Some(cover)).is_empty());
+    let cover = std::env::temp_dir().join("v1vid-cover-available.jpg");
+    assert!(v1vid_ui::stage::check_background(&declared, Some(cover.as_path())).is_empty());
 
     // The implicit channel 0 is a cover too, so it gets the same treatment.
     let implicit = Scene {

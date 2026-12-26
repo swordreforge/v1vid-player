@@ -242,8 +242,12 @@ mod tests {
     fn organize_probe_cache_round_trips_without_changing_library_revision() {
         let (db, path) = open_temp("organize-probe-cache");
         let before = db.library_revision();
+        let cache_path = std::path::Path::new("music")
+            .join("a.flac")
+            .to_string_lossy()
+            .into_owned();
         let row = OrganizeProbeRow {
-            path: "/music/a.flac".into(),
+            path: cache_path.clone(),
             size: 123,
             mtime_ns: 456,
             format: "flac".into(),
@@ -253,9 +257,9 @@ mod tests {
         db.store_organize_probe_cache(std::slice::from_ref(&row))
             .unwrap();
         let loaded = db.organize_probe_cache().unwrap();
-        assert_eq!(loaded.get("/music/a.flac"), Some(&row));
+        assert_eq!(loaded.get(&cache_path), Some(&row));
         assert_eq!(db.library_revision(), before);
-        db.delete_organize_probe_cache_paths(&["/music/a.flac".into()])
+        db.delete_organize_probe_cache_paths(std::slice::from_ref(&cache_path))
             .unwrap();
         assert!(db.organize_probe_cache().unwrap().is_empty());
         let _ = std::fs::remove_file(&path);

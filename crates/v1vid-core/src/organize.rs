@@ -5161,6 +5161,14 @@ mod tests {
         base
     }
 
+    fn joined(parts: &[&str]) -> String {
+        let mut path = PathBuf::new();
+        for part in parts {
+            path.push(part);
+        }
+        path.to_string_lossy().into_owned()
+    }
+
     fn write_test_flac(path: &Path) {
         fs::write(path, include_bytes!("../tests/fixtures/tag_test.flac")).unwrap();
     }
@@ -5862,10 +5870,17 @@ mod tests {
 
     #[test]
     fn path_limit_check_rejects_overlong_targets() {
-        let short = Path::new("/music/人声/Artist/Album/01.flac");
-        assert!(path_within_os_limit(short));
-        let long = format!("/music/{}", "深/".repeat(3000));
-        assert!(!path_within_os_limit(Path::new(&long)));
+        let short = PathBuf::from("music")
+            .join("人声")
+            .join("Artist")
+            .join("Album")
+            .join("01.flac");
+        assert!(path_within_os_limit(&short));
+        let mut long = PathBuf::from("music");
+        for _ in 0..3000 {
+            long.push("深");
+        }
+        assert!(!path_within_os_limit(&long));
     }
 
     #[test]
@@ -7139,10 +7154,10 @@ mod tests {
     fn same_path_album_rename_keeps_cue_media_path() {
         let base = temp_root("same-path-media");
         let db = Db::open(&base.join("library.db")).unwrap();
-        let media = "/music/album.flac";
+        let media = joined(&["music", "album.flac"]);
         let track = Track {
-            path: "/music/album.flac#cue1".into(),
-            media_path: Some(media.into()),
+            path: format!("{media}#cue1"),
+            media_path: Some(media.clone()),
             album: "Album".into(),
             ..Track::default()
         };
@@ -7162,7 +7177,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let moved = db.get_track_by_path(&track.path).unwrap().unwrap();
         assert_eq!(moved.album, "Album (Instrumental)");
-        assert_eq!(moved.media_path.as_deref(), Some(media));
+        assert_eq!(moved.media_path.as_deref(), Some(media.as_str()));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -7170,26 +7185,27 @@ mod tests {
     fn metadata_rollback_uses_cas_and_preserves_user_edits() {
         let base = temp_root("meta-cas");
         let db = Db::open(&base.join("library.db")).unwrap();
-        let old = "/music/Album/song.flac";
-        let new = "/music/纯音乐/Album (Instrumental)/song.flac";
-        let old_cover = "/music/Album/cover.jpg";
-        let new_cover = "/music/纯音乐/Album (Instrumental)/cover.jpg";
+        let old = joined(&["music", "Album", "song.flac"]);
+        let new = joined(&["music", "纯音乐", "Album (Instrumental)", "song.flac"]);
+        let old_cover = joined(&["music", "Album", "cover.jpg"]);
+        let new_cover = joined(&["music", "纯音乐", "Album (Instrumental)", "cover.jpg"]);
+        let user_cover = joined(&["music", "user-cover.jpg"]);
         let track = Track {
-            path: old.into(),
+            path: old.clone(),
             album: "Album".into(),
-            cover_path: Some(old_cover.into()),
+            cover_path: Some(old_cover.clone()),
             ..Track::default()
         };
         db.upsert_track(&track).unwrap();
         let applied = TrackPathMove {
-            old_path: old.into(),
-            new_path: new.into(),
+            old_path: old.clone(),
+            new_path: new.clone(),
             old_media: None,
             new_media: None,
             old_album: Some("Album".into()),
             new_album: Some("Album (Instrumental)".into()),
-            old_cover: Some(old_cover.into()),
-            new_cover: Some(new_cover.into()),
+            old_cover: Some(old_cover.clone()),
+            new_cover: Some(new_cover.clone()),
             reset_album_aggregates: false,
         };
         let (_, warnings) = db
@@ -7197,32 +7213,29 @@ mod tests {
             .unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
 
-        let mut edited = db.get_track_by_path(new).unwrap().unwrap();
+        let mut edited = db.get_track_by_path(&new).unwrap().unwrap();
         edited.album = "User Album".into();
-        edited.cover_path = Some("/music/user-cover.jpg".into());
+        edited.cover_path = Some(user_cover.clone());
         db.upsert_track(&edited).unwrap();
 
         let inverse = TrackPathMove {
-            old_path: new.into(),
-            new_path: old.into(),
+            old_path: new.clone(),
+            new_path: old.clone(),
             old_media: None,
             new_media: None,
             old_album: Some("Album (Instrumental)".into()),
             new_album: Some("Album".into()),
-            old_cover: Some(new_cover.into()),
-            new_cover: Some(old_cover.into()),
+            old_cover: Some(new_cover),
+            new_cover: Some(old_cover),
             reset_album_aggregates: false,
         };
         let (_, warnings) = db.relocate_paths(&[inverse], &[], &[], true).unwrap();
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings.iter().any(|warning| warning.contains("专辑")));
         assert!(warnings.iter().any(|warning| warning.contains("封面")));
-        let restored = db.get_track_by_path(old).unwrap().unwrap();
+        let restored = db.get_track_by_path(&old).unwrap().unwrap();
         assert_eq!(restored.album, "User Album");
-        assert_eq!(
-            restored.cover_path.as_deref(),
-            Some("/music/user-cover.jpg")
-        );
+        assert_eq!(restored.cover_path.as_deref(), Some(user_cover.as_str()));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -7437,8 +7450,8 @@ mod tests {
         let older = test_journal(
             "older",
             vec![JournalFile {
-                source: "/music/old/Album".into(),
-                target: "/music/new/Album".into(),
+                source: joined(&["music", "old", "Album"]),
+                target: joined(&["music", "new", "Album"]),
                 kind: "album".into(),
                 copy: false,
                 state: String::new(),
@@ -7451,8 +7464,8 @@ mod tests {
         let mut newer = test_journal(
             "newer",
             vec![JournalFile {
-                source: "/music/new/Album/01.flac".into(),
-                target: "/music/other/01.flac".into(),
+                source: joined(&["music", "new", "Album", "01.flac"]),
+                target: joined(&["music", "other", "01.flac"]),
                 kind: "audio".into(),
                 copy: false,
                 state: String::new(),

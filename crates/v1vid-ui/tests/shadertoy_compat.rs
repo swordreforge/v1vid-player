@@ -42,7 +42,9 @@ fn check_wgsl(wgsl: &str) -> Result<(), String> {
 
 #[test]
 fn the_shadertoy_corpus_matches_its_expectations() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("shaders");
     let mut entries: Vec<_> = fs::read_dir(&dir)
         .expect("the corpus directory exists")
         .flatten()

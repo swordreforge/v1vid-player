@@ -54,7 +54,7 @@ fn the_scene_panel_writes_files_like_a_click_would() {
     send(&mut app, StageMessage::NewSceneName("a/b".into()));
     send(&mut app, StageMessage::SceneCreate);
     assert!(
-        !root.join("v1vid/scenes/a").exists(),
+        !root.join("v1vid").join("scenes").join("a").exists(),
         "a separator is refused"
     );
 
@@ -95,7 +95,7 @@ fn the_scene_panel_writes_files_like_a_click_would() {
         &mut app,
         StageMessage::BackgroundKind(BackgroundKind::Shader),
     );
-    let image = data_dir().join("shaders/demo/image.glsl");
+    let image = data_dir().join("shaders").join("demo").join("image.glsl");
     let template = std::fs::read_to_string(&image).expect("the image pass is created");
     assert!(template.contains("mainImage"), "{template}");
     assert_eq!(kind(&demo), BackgroundKind::Shader);

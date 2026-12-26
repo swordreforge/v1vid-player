@@ -1160,12 +1160,23 @@ mod tests {
     }
 
     fn sample_organize_plan() -> OrganizePlan {
+        let source = std::path::Path::new("music")
+            .join("Artist")
+            .join("Album")
+            .to_string_lossy()
+            .into_owned();
+        let target = std::path::Path::new("music")
+            .join("人声")
+            .join("Artist")
+            .join("Album")
+            .to_string_lossy()
+            .into_owned();
         OrganizePlan {
             mode: crate::api::dto::OrganizeMode::Album,
             token: "token-1".into(),
             entries: vec![crate::api::dto::OrganizePlanEntry {
-                source: "/music/Artist/Album".into(),
-                target: "/music/人声/Artist/Album".into(),
+                source,
+                target,
                 action: crate::api::dto::OrganizeAction::Move,
                 class: Some(VocalClass::Vocal),
                 category: "人声".into(),

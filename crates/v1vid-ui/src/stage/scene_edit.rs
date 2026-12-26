@@ -1236,7 +1236,9 @@ mod tests {
         assert_eq!(add_buffer(&scene, &data).unwrap().0, 0);
         assert_eq!(add_buffer(&scene, &data).unwrap().0, 1);
 
-        let template = std::fs::read_to_string(data.join("shaders/night/buffer_a.glsl")).unwrap();
+        let template =
+            std::fs::read_to_string(data.join("shaders").join("night").join("buffer_a.glsl"))
+                .unwrap();
         assert_eq!(template, BUFFER_TEMPLATE);
         let loaded: Scene =
             serde_json::from_str(&std::fs::read_to_string(&scene).unwrap()).unwrap();
@@ -1270,7 +1272,8 @@ mod tests {
         assert!(add_common(&scene, &data).is_err());
 
         assert_eq!(
-            std::fs::read_to_string(data.join("shaders/night/common.glsl")).unwrap(),
+            std::fs::read_to_string(data.join("shaders").join("night").join("common.glsl"))
+                .unwrap(),
             COMMON_TEMPLATE
         );
         let loaded: Scene =
@@ -1329,15 +1332,20 @@ mod tests {
         let directory = temp_dir("add-existing");
         let data = directory.join("data");
         std::fs::create_dir_all(data.join("scenes")).unwrap();
-        std::fs::create_dir_all(data.join("shaders/night")).unwrap();
-        std::fs::write(data.join("shaders/night/buffer_a.glsl"), "keep me").unwrap();
+        std::fs::create_dir_all(data.join("shaders").join("night")).unwrap();
+        std::fs::write(
+            data.join("shaders").join("night").join("buffer_a.glsl"),
+            "keep me",
+        )
+        .unwrap();
         let scene = data.join("scenes").join("night.json");
         let before = r#"{"background":{"kind":"shader","source":"shaders/image.glsl"}}"#;
         std::fs::write(&scene, before).unwrap();
 
         assert!(add_buffer(&scene, &data).is_err());
         assert_eq!(
-            std::fs::read_to_string(data.join("shaders/night/buffer_a.glsl")).unwrap(),
+            std::fs::read_to_string(data.join("shaders").join("night").join("buffer_a.glsl"))
+                .unwrap(),
             "keep me"
         );
         assert_eq!(std::fs::read_to_string(&scene).unwrap(), before);
@@ -1400,7 +1408,7 @@ mod tests {
         let broken = directory.join("broken.json");
         std::fs::write(&broken, "{ not json").unwrap();
 
-        let result = shader_user(&directory.join("shaders/x.glsl"), &[broken]);
+        let result = shader_user(&directory.join("shaders").join("x.glsl"), &[broken]);
 
         assert!(result.is_err());
         std::fs::remove_dir_all(&directory).unwrap();

@@ -226,21 +226,26 @@ pub(crate) fn group_manual_conflict(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
     fn disc_directories_collapse_to_the_album_directory() {
-        let album = album_dir_for_media(Path::new("/music/Album/Disc 1/01.flac"));
-        assert_eq!(album, Path::new("/music/Album"));
-        let cd = album_dir_for_media(Path::new("/music/Album/CD2/01.flac"));
-        assert_eq!(cd, Path::new("/music/Album"));
-        let plain = album_dir_for_media(Path::new("/music/Album/01.flac"));
-        assert_eq!(plain, Path::new("/music/Album"));
+        let path = |parts: &[&str]| {
+            let mut path = PathBuf::new();
+            for part in parts {
+                path.push(part);
+            }
+            path
+        };
+        let album = album_dir_for_media(&path(&["music", "Album", "Disc 1", "01.flac"]));
+        assert_eq!(album, path(&["music", "Album"]));
+        let cd = album_dir_for_media(&path(&["music", "Album", "CD2", "01.flac"]));
+        assert_eq!(cd, path(&["music", "Album"]));
+        let plain = album_dir_for_media(&path(&["music", "Album", "01.flac"]));
+        assert_eq!(plain, path(&["music", "Album"]));
         // A disc-looking artist folder without a parent album stays itself.
-        let single = album_dir_for_media(Path::new("/music/CD1/01.flac"));
-        assert_eq!(single, Path::new("/music"));
+        let single = album_dir_for_media(&path(&["music", "CD1", "01.flac"]));
+        assert_eq!(single, path(&["music"]));
     }
 
     #[test]
@@ -254,9 +259,16 @@ mod tests {
             size: 100,
             ..Track::default()
         };
-        let old = track("/music/Album/01.flac");
+        let path = |parts: &[&str]| {
+            let mut path = PathBuf::new();
+            for part in parts {
+                path.push(part);
+            }
+            path.to_string_lossy().into_owned()
+        };
+        let old = track(&path(&["music", "Album", "01.flac"]));
         let old_ref = album_groups(std::slice::from_ref(&old));
-        let new = track("/music/人声/Album/01.flac");
+        let new = track(&path(&["music", "人声", "Album", "01.flac"]));
         let new_ref = album_groups(std::slice::from_ref(&new));
         assert_eq!(
             group_fingerprint(&old_ref[0]),

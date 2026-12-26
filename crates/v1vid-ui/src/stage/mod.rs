@@ -876,7 +876,8 @@ mod tests {
 
     #[test]
     fn a_broken_scene_falls_back_and_reports() {
-        let (state, notice) = load_scene(Some(Path::new("/v1vid/missing-scene.json")));
+        let missing = std::env::temp_dir().join("v1vid-missing-scene.json");
+        let (state, notice) = load_scene(Some(missing.as_path()));
 
         assert!(notice.is_some());
         assert_eq!(state.scene().line_advance, Scene::default().line_advance);

@@ -104,7 +104,9 @@ fn the_corpus_agrees_with_glslang() {
         return;
     }
 
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("shaders");
     let mut files: Vec<PathBuf> = fs::read_dir(&directory)
         .expect("the corpus directory exists")
         .flatten()
