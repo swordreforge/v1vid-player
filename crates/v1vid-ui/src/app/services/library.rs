@@ -965,6 +965,78 @@ impl App {
             track.album.clone()
         })
     }
+
+    /// Centers the album tile of the current playing track on the wall.
+    ///
+    /// The wall is an infinite wrapped canvas rather than a scrollable, so
+    /// locating a tile means choosing the pan offset whose wrapped origin puts
+    /// the placement at the middle of the current viewport. The active search
+    /// and vocal filter are left alone: a hidden album produces a warning
+    /// instead of silently changing what the user is browsing.
+    pub(crate) fn locate_playing_album(&mut self) -> Task<Message> {
+        let Some(album) = self.playing_album() else {
+            self.set_status_level(
+                v1vid_core::model::NoticeLevel::Warn,
+                "当前没有正在播放的歌曲".into(),
+            );
+            return Task::none();
+        };
+
+        let Some(group_index) = self.wall_groups.iter().position(|group| group.key == album) else {
+            self.set_status_level(
+                v1vid_core::model::NoticeLevel::Warn,
+                format!("曲库中找不到正在播放的专辑：{album}"),
+            );
+            return Task::none();
+        };
+
+        let Some(position) = self
+            .visible_indices
+            .iter()
+            .position(|&index| index == group_index)
+        else {
+            self.set_status_level(
+                v1vid_core::model::NoticeLevel::Warn,
+                format!("当前搜索或筛选下看不到正在播放的专辑：{album}"),
+            );
+            return Task::none();
+        };
+
+        let Some(placement) = self.wall_placements.get(position).copied() else {
+            return Task::none();
+        };
+
+        let [width, height] = self.wall_size;
+        let total = self.wall_total_height;
+        if !(width.is_finite() && height.is_finite() && total.is_finite())
+            || width < 1.0
+            || height < 1.0
+            || total <= 0.0
+        {
+            return Task::none();
+        }
+
+        let period_x = width.max(1.0);
+        let period_y = total + wall::WALL_GAP;
+        let wraps_y = period_y > height;
+        let target_x = (width - placement.width) * 0.5;
+        let target_y = (height - placement.height) * 0.5;
+
+        self.wall_offset = [
+            crate::library::wrap(target_x - placement.x, period_x),
+            if wraps_y {
+                crate::library::wrap(target_y - placement.y, period_y)
+            } else {
+                0.0
+            },
+        ];
+        self.wall_warm_dirty = true;
+        self.wall_hover = None;
+        self.wall_dragging = false;
+        self.wall_moved = 0.0;
+        self.clear_status();
+        Task::none()
+    }
 }
 
 /// Case-insensitive `contains` against an already-lowercased query, without
@@ -1146,6 +1218,165 @@ mod tests {
     fn apply_sync(app: &mut App, sync: LibrarySync) {
         let prepared = prepare_library(sync, &app.tracks, app.wall_facet);
         let _ = app.apply_library(Ok(prepared));
+    }
+
+    fn album_tracks(count: usize) -> Vec<Track> {
+        (0..count)
+            .map(|index| Track {
+                path: format!("/music/{index}.flac"),
+                title: format!("Song {index}"),
+                artist: "Artist".into(),
+                album: format!("Album {index:02}"),
+                ..Track::default()
+            })
+            .collect()
+    }
+
+    fn playing_album_track(album: &str) -> Arc<Track> {
+        Arc::new(Track {
+            path: format!("/music/{album}.flac"),
+            title: "Playing".into(),
+            artist: "Artist".into(),
+            album: album.into(),
+            ..Track::default()
+        })
+    }
+
+    fn tile_screen_center(app: &App, key: &str) -> Option<(f32, f32)> {
+        let position = app.visible_indices.iter().position(|&index| {
+            app.wall_groups
+                .get(index)
+                .is_some_and(|group| group.key == key)
+        })?;
+        let placement = *app.wall_placements.get(position)?;
+        let [width, height] = app.wall_size;
+        let period_x = width.max(1.0);
+        let period_y = app.wall_total_height + wall::WALL_GAP;
+        let wraps_y = period_y > height;
+        let origin_x = crate::library::wrap(app.wall_offset[0], period_x);
+        let origin_y = if wraps_y {
+            crate::library::wrap(app.wall_offset[1], period_y)
+        } else {
+            0.0
+        };
+        let copies_y: &[i32] = if wraps_y { &[-1, 0, 1] } else { &[0] };
+        for &copy_y in copies_y {
+            for copy_x in -1_i32..=1 {
+                let x = placement.x + origin_x + copy_x as f32 * period_x;
+                let y = placement.y + origin_y + copy_y as f32 * period_y;
+                if x + placement.width > 0.0
+                    && x < width
+                    && y + placement.height > 0.0
+                    && y < height
+                {
+                    return Some((x + placement.width * 0.5, y + placement.height * 0.5));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn locate_playing_album_centers_the_wrapped_tile() {
+        let mut app = app_with_library(album_tracks(12));
+        app.window_width = 900.0;
+        app.window_height = 500.0;
+        app.wall_size = [900.0, 500.0];
+        app.refresh_wall_view();
+        assert!(app.wall_total_height + wall::WALL_GAP > 500.0);
+        app.player.track = Some(playing_album_track("Album 11"));
+        app.wall_warm_dirty = false;
+
+        let _ = app.locate_playing_album();
+
+        let (center_x, center_y) =
+            tile_screen_center(&app, "Album 11").expect("located tile is visible");
+        assert!((center_x - 450.0).abs() < 0.01, "center_x = {center_x}");
+        assert!((center_y - 250.0).abs() < 0.01, "center_y = {center_y}");
+        assert!(app.wall_warm_dirty);
+        assert!(app.status.is_empty());
+    }
+
+    #[test]
+    fn locate_playing_album_keeps_vertical_origin_when_the_wall_fits() {
+        let mut app = app_with_library(album_tracks(3));
+        app.window_width = 900.0;
+        app.window_height = 900.0;
+        app.wall_size = [900.0, 900.0];
+        app.refresh_wall_view();
+        assert!(app.wall_total_height + wall::WALL_GAP <= 900.0);
+        app.player.track = Some(playing_album_track("Album 01"));
+        app.wall_offset = [0.0, 321.0];
+
+        let _ = app.locate_playing_album();
+
+        assert_eq!(app.wall_offset[1], 0.0);
+        let (center_x, _) = tile_screen_center(&app, "Album 01").expect("located tile is visible");
+        assert!((center_x - 450.0).abs() < 0.01, "center_x = {center_x}");
+    }
+
+    #[test]
+    fn locate_playing_album_reports_hidden_albums_without_changing_filters() {
+        let mut app = app_with_library(vec![
+            Track {
+                path: "/music/a.flac".into(),
+                title: "A".into(),
+                artist: "Alice".into(),
+                album: "Album A".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/b.flac".into(),
+                title: "B".into(),
+                artist: "Bob".into(),
+                album: "Album B".into(),
+                ..Track::default()
+            },
+        ]);
+        app.window_width = 900.0;
+        app.window_height = 600.0;
+        app.wall_size = [900.0, 600.0];
+        app.query = "alice".into();
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 1);
+        app.player.track = Some(playing_album_track("Album B"));
+        app.wall_offset = [12.0, 34.0];
+
+        let _ = app.locate_playing_album();
+
+        assert_eq!(app.query, "alice");
+        assert_eq!(app.wall_offset, [12.0, 34.0]);
+        assert_eq!(app.status_level, v1vid_core::model::NoticeLevel::Warn);
+        assert!(app.status.contains("看不到"), "{}", app.status);
+
+        app.query.clear();
+        app.vocal_filter = VocalFilter::Instrumental;
+        app.refresh_wall_view();
+        assert_eq!(app.visible_group_count(), 0);
+
+        let _ = app.locate_playing_album();
+
+        assert_eq!(app.vocal_filter, VocalFilter::Instrumental);
+        assert_eq!(app.wall_offset, [12.0, 34.0]);
+        assert_eq!(app.status_level, v1vid_core::model::NoticeLevel::Warn);
+        assert!(app.status.contains("看不到"), "{}", app.status);
+    }
+
+    #[test]
+    fn locate_playing_album_reports_an_album_outside_the_library() {
+        let mut app = app_with_library(album_tracks(2));
+        app.window_width = 900.0;
+        app.window_height = 600.0;
+        app.wall_size = [900.0, 600.0];
+        app.refresh_wall_view();
+        app.player.track = Some(playing_album_track("Missing Album"));
+        app.wall_offset = [12.0, 34.0];
+
+        let _ = app.locate_playing_album();
+
+        assert_eq!(app.wall_offset, [12.0, 34.0]);
+        assert_eq!(app.status_level, v1vid_core::model::NoticeLevel::Warn);
+        assert!(app.status.contains("曲库中找不到"), "{}", app.status);
     }
 
     #[test]

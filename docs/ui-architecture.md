@@ -185,8 +185,10 @@ top bar is a wordmark plus text tabs; the current page is marked by accent text 
 clear an open album. Tabs are ordered `播放 / 曲库 / 演出 / 均衡 / 设备 / 工具 / 设置 / 关于`
 (with `壁纸` in wallpaper mode); when the window is narrow or text scale is large, `均衡` and
 `关于` drop first while `工具` stays visible, and the settings page always ends with an
-`打开关于页` button so About is never stranded. `分组`/`筛选`/`刷新曲库`/`搜索` sit in a
-right-aligned action cluster, and the tail holds the track/album counts unless
+`打开关于页` button so About is never stranded. `分组`/`筛选`/`定位播放`/`刷新曲库`/`搜索` sit in a
+right-aligned action cluster; `定位播放` (wall only, while a playing track exists) pans the
+infinite wall so the playing album's packed tile is centered, or warns without touching the
+active search/vocal filter when that album is hidden or missing; the tail holds the track/album counts unless
 `App::status_level` is `Warn`/`Error` or
 `PlayerState.output_notice` exists; `App::set_status` records routine confirmations,
 which the bar deliberately does not repeat. Every floating page builds the bar through

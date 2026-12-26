@@ -414,6 +414,8 @@ pub enum Message {
     CloseAlbum,
     /// Switches the cover wall between album and artist emphasis.
     CycleWallFacet,
+    /// Pan the wall so the album of the current playing track is centered.
+    LocatePlayingAlbum,
     /// Cycle the session-only library vocal filter: all → vocal → instrumental → unclassified.
     CycleVocalFilter,
     /// Jump from the tools page to the library with the vocal filter applied.

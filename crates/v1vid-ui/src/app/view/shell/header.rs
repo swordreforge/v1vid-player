@@ -189,6 +189,18 @@ pub(super) fn header<'a>(state: &'a App, accent: Color, muted: Color) -> Element
             .padding(8)
             .style(crate::glass::glass(accent, muted, 6.0)),
         );
+        if state.playing_album().is_some() {
+            actions = actions.push(
+                button(
+                    text("定位播放")
+                        .font(typography::ui_font())
+                        .size(state.px(typography::SUBTITLE)),
+                )
+                .on_press(Message::LocatePlayingAlbum)
+                .padding(8)
+                .style(crate::glass::glass(accent, muted, 6.0)),
+            );
+        }
     }
 
     actions = actions.push(scan_button).push(search_button);

@@ -358,6 +358,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::AlbumScroll => return state.album_scroll_task(),
         Message::CycleWallFacet => return state.cycle_wall_facet(),
+        Message::LocatePlayingAlbum => return state.locate_playing_album(),
         Message::CycleVocalFilter => {
             state.vocal_filter = state.vocal_filter.next();
             state.refresh_wall_view();
