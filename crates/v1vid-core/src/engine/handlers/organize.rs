@@ -46,6 +46,52 @@ impl Engine {
         Reply::typed(&built.public)
     }
 
+    /// Starts the read-only plan on a background worker and returns
+    /// immediately; clients poll `library.organize.status` and collect the
+    /// compacted plan with `library.organize.plan_result`.
+    pub(crate) fn library_organize_plan_start(&self, params: Value) -> Result<Reply> {
+        let _operation = self.lock_operations()?;
+        if self.organize.running() {
+            return Err(Error::Other("文件移动任务正在运行，请先等待完成".into()));
+        }
+        if self.organize.planning() {
+            return Err(Error::Other("整理计划正在生成中，请稍后再试".into()));
+        }
+        let mode = mode_param(&params)?.unwrap_or(OrganizeMode::File);
+        let roots = self.config_lock()?.music_roots.clone();
+        let state = self.player.state();
+        let current_track = state.track.as_deref().cloned();
+        if !self
+            .organize
+            .start_plan(self.db.clone(), roots, mode, state.status, current_track)
+        {
+            let detail = self
+                .organize
+                .status()
+                .last_error
+                .unwrap_or_else(|| "未知错误".into());
+            return Err(Error::Other(format!("整理计划启动失败：{detail}")));
+        }
+        Ok(Reply::from(json!({
+            "started": true,
+            "status": self.organize.status(),
+        })))
+    }
+
+    pub(crate) fn library_organize_plan_result(&self, _params: Value) -> Result<Reply> {
+        let status = self.organize.status();
+        if status.planning {
+            return Err(Error::Other("整理计划仍在生成中".into()));
+        }
+        if let Some(plan) = self.organize.take_plan_result() {
+            return Reply::typed(&plan);
+        }
+        if let Some(error) = status.last_error {
+            return Err(Error::Other(error));
+        }
+        Err(Error::Other("没有可用的整理计划，请先生成计划".into()))
+    }
+
     pub(crate) fn library_organize_apply(&self, params: Value) -> Result<Reply> {
         let token = str_param(&params, "token")
             .filter(|value| !value.trim().is_empty())
@@ -60,6 +106,9 @@ impl Engine {
         let _operation = self.lock_operations()?;
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行".into()));
+        }
+        if self.organize.planning() {
+            return Err(Error::Other("整理计划正在生成中，请先等待完成".into()));
         }
         self.reject_background_before_organize()?;
 
@@ -150,6 +199,9 @@ impl Engine {
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行".into()));
         }
+        if self.organize.planning() {
+            return Err(Error::Other("整理计划正在生成中，请先等待完成".into()));
+        }
         self.reject_background_before_organize()?;
         let state = self.player.state();
         if state.status != PlaybackStatus::Stopped {
@@ -216,6 +268,9 @@ impl Engine {
         let _operation = self.lock_operations()?;
         if self.organize.running() {
             return Err(Error::Other("文件移动任务正在运行".into()));
+        }
+        if self.organize.planning() {
+            return Err(Error::Other("整理计划正在生成中，请先等待完成".into()));
         }
         self.reject_background_before_organize()?;
         if self.player.state().status != PlaybackStatus::Stopped {

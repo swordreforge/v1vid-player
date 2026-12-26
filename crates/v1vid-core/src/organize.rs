@@ -837,6 +837,46 @@ pub(crate) fn build_plan_mode(
     }
 }
 
+const PLAN_PREVIEW_LIMIT: usize = 64;
+const PLAN_CONFLICT_PREVIEW_LIMIT: usize = 32;
+
+/// Compacts an oversized plan for IPC/UI while preserving the apply token and
+/// summary counts. Conflicts are retained first (up to a bound), then the
+/// remaining preview slots are filled in original entry order.
+pub(crate) fn compact_plan(mut plan: OrganizePlan) -> OrganizePlan {
+    let total = plan.entries.len();
+    plan.entries_total = total;
+    if total <= PLAN_PREVIEW_LIMIT {
+        plan.entries_truncated = false;
+        return plan;
+    }
+    let entries = std::mem::take(&mut plan.entries);
+    let mut keep = vec![false; entries.len()];
+    let mut selected = 0usize;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.action == OrganizeAction::Conflict && selected < PLAN_CONFLICT_PREVIEW_LIMIT {
+            keep[index] = true;
+            selected += 1;
+        }
+    }
+    for (index, _) in entries.iter().enumerate() {
+        if selected >= PLAN_PREVIEW_LIMIT {
+            break;
+        }
+        if !keep[index] {
+            keep[index] = true;
+            selected += 1;
+        }
+    }
+    plan.entries = entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, entry)| keep[index].then_some(entry))
+        .collect();
+    plan.entries_truncated = true;
+    plan
+}
+
 fn build_file_plan(
     db: &Db,
     roots: &[PathBuf],
@@ -1191,10 +1231,13 @@ fn build_file_plan(
     }
     let space_ok = space_error.is_none();
     let token = plan_token(OrganizeMode::File, &entries, &moves, &[], &[]);
+    let entries_total = entries.len();
     let public = OrganizePlan {
         mode: OrganizeMode::File,
         token,
         entries,
+        entries_total,
+        entries_truncated: false,
         summary,
         required_bytes: moves
             .iter()
@@ -2336,10 +2379,13 @@ fn build_album_plan_filtered(
         &album_moves,
         &album_deletes,
     );
+    let entries_total = entries.len();
     let public = OrganizePlan {
         mode: OrganizeMode::Album,
         token,
         entries,
+        entries_total,
+        entries_truncated: false,
         summary,
         required_bytes,
         available_bytes,
@@ -3061,7 +3107,9 @@ fn built_journal_parts(built: &BuiltPlan) -> JournalParts {
 /// Background apply/rollback worker shared by the daemon and status polls.
 pub struct OrganizeJob {
     running: AtomicBool,
+    planning: AtomicBool,
     status: Mutex<OrganizeStatus>,
+    plan_result: Mutex<Option<OrganizePlan>>,
     journal_dir: PathBuf,
 }
 
@@ -3071,17 +3119,121 @@ impl OrganizeJob {
         let (last_journal, rollback_journal) = journal_summaries(&journal_dir);
         Arc::new(Self {
             running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
             status: Mutex::new(OrganizeStatus {
                 last_journal,
                 rollback_journal,
                 ..OrganizeStatus::default()
             }),
+            plan_result: Mutex::new(None),
             journal_dir,
         })
     }
 
     pub fn running(&self) -> bool {
         self.running.load(Ordering::Acquire)
+    }
+
+    pub fn planning(&self) -> bool {
+        self.planning.load(Ordering::Acquire)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running() || self.planning()
+    }
+
+    fn clear_plan(&self) {
+        if let Ok(mut slot) = self.plan_result.lock() {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn take_plan_result(&self) -> Option<OrganizePlan> {
+        self.plan_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
+    /// Starts the read-only plan on a background worker so a large library
+    /// never keeps an IPC request open; clients poll status and collect the
+    /// compacted result with `take_plan_result`.
+    pub(crate) fn start_plan(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        roots: Vec<PathBuf>,
+        mode: OrganizeMode,
+        playback_status: PlaybackStatus,
+        current_track: Option<Track>,
+    ) -> bool {
+        if self
+            .planning
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.running() {
+            self.planning.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.last_error = Some("文件移动任务正在运行，请先等待完成".into())
+            });
+            return false;
+        }
+        self.clear_plan();
+        self.update_status(|status| {
+            status.planning = true;
+            status.operation = Some("plan".into());
+            status.total = 0;
+            status.done = 0;
+            status.moved = 0;
+            status.errors = 0;
+            status.current = Some("正在生成整理计划…".into());
+            status.last_error = None;
+            status.journal_id = None;
+        });
+        let job = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-organize-plan".into())
+            .spawn(move || {
+                let result =
+                    build_plan_mode(&db, &roots, playback_status, current_track.as_ref(), mode);
+                match result {
+                    Ok(built) => {
+                        let compact = compact_plan(built.public);
+                        if let Ok(mut slot) = job.plan_result.lock() {
+                            *slot = Some(compact);
+                        }
+                        job.update_status(|status| {
+                            status.planning = false;
+                            status.operation = None;
+                            status.current = Some("整理计划已生成".into());
+                            status.last_error = None;
+                        });
+                    }
+                    Err(error) => {
+                        job.update_status(|status| {
+                            status.planning = false;
+                            status.operation = None;
+                            status.current = None;
+                            status.errors += 1;
+                            status.last_error = Some(error.to_string());
+                        });
+                    }
+                }
+                job.planning.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.planning.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.planning = false;
+                status.operation = None;
+                status.current = None;
+                status.last_error = Some("无法启动整理计划线程".into());
+            });
+            return false;
+        }
+        true
     }
 
     pub fn status(&self) -> OrganizeStatus {
@@ -3116,6 +3268,10 @@ impl OrganizeJob {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            return false;
+        }
+        if self.planning() {
+            self.running.store(false, Ordering::Release);
             return false;
         }
         if let Some((_, pending)) = scan_journals(&self.journal_dir)
@@ -3167,6 +3323,7 @@ impl OrganizeJob {
         self.update_status(|status| {
             *status = OrganizeStatus {
                 running: true,
+                planning: false,
                 operation: Some("apply".into()),
                 total,
                 done: 0,
@@ -3233,9 +3390,14 @@ impl OrganizeJob {
         {
             return false;
         }
+        if self.planning() {
+            self.running.store(false, Ordering::Release);
+            return false;
+        }
         self.update_status(|status| {
             *status = OrganizeStatus {
                 running: true,
+                planning: false,
                 operation: Some("recover".into()),
                 last_journal: status.last_journal.clone(),
                 rollback_journal: status.rollback_journal.clone(),
@@ -3286,6 +3448,10 @@ impl OrganizeJob {
         {
             return Ok(false);
         }
+        if self.planning() {
+            self.running.store(false, Ordering::Release);
+            return Ok(false);
+        }
 
         let journals = scan_journals(&self.journal_dir);
         let selected = match requested_id {
@@ -3322,6 +3488,7 @@ impl OrganizeJob {
         self.update_status(|status| {
             *status = OrganizeStatus {
                 running: true,
+                planning: false,
                 operation: Some("rollback".into()),
                 total,
                 done: 0,
@@ -4724,6 +4891,102 @@ mod tests {
             OrganizeMode::Album,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn compact_plan_caps_entries_and_keeps_conflicts_and_summary() {
+        let entries: Vec<OrganizePlanEntry> = (0..120)
+            .map(|index| OrganizePlanEntry {
+                source: format!("source-{index}"),
+                target: format!("target-{index}"),
+                action: if index % 10 == 0 {
+                    OrganizeAction::Conflict
+                } else if index % 2 == 0 {
+                    OrganizeAction::Skip
+                } else {
+                    OrganizeAction::Move
+                },
+                class: Some(VocalClass::Vocal),
+                category: CATEGORY_VOCAL.into(),
+                tracks: 1,
+                bytes: 10,
+                companions: Vec::new(),
+                reason: (index % 10 == 0).then(|| "conflict".into()),
+                reason_code: None,
+            })
+            .collect();
+        let plan = OrganizePlan {
+            mode: OrganizeMode::Album,
+            token: "tok".into(),
+            entries,
+            entries_total: 120,
+            entries_truncated: false,
+            summary: OrganizeSummary {
+                movable: 54,
+                skipped: 54,
+                conflicts: 12,
+                files: 54,
+                tracks: 120,
+                bytes: 1200,
+            },
+            required_bytes: 1200,
+            available_bytes: Some(9999),
+            space_ok: true,
+            space_error: None,
+        };
+        let compact = compact_plan(plan);
+        assert_eq!(compact.token, "tok");
+        assert_eq!(compact.entries_total, 120);
+        assert!(compact.entries_truncated);
+        assert_eq!(compact.entries.len(), PLAN_PREVIEW_LIMIT);
+        let conflicts = compact
+            .entries
+            .iter()
+            .filter(|entry| entry.action == OrganizeAction::Conflict)
+            .count();
+        assert_eq!(conflicts, 12);
+        assert_eq!(compact.summary.movable, 54);
+    }
+
+    #[test]
+    fn background_plan_job_reports_planning_and_returns_compact_result() {
+        let base = temp_root("async-plan");
+        let root = base.join("music");
+        fs::create_dir_all(root.join("Artist").join("Album")).unwrap();
+        let song = root.join("Artist").join("Album").join("01.flac");
+        write_test_flac(&song);
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Vocal);
+        let job = Arc::new(OrganizeJob {
+            running: AtomicBool::new(false),
+            planning: AtomicBool::new(false),
+            status: Mutex::new(OrganizeStatus::default()),
+            plan_result: Mutex::new(None),
+            journal_dir: base.join("journals"),
+        });
+        assert!(job.start_plan(
+            db.clone(),
+            vec![root.clone()],
+            OrganizeMode::Album,
+            PlaybackStatus::Stopped,
+            None,
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while job.planning() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!job.planning());
+        let status = job.status();
+        assert!(!status.planning);
+        assert!(status.last_error.is_none(), "{:?}", status.last_error);
+        let plan = job.take_plan_result().expect("plan result");
+        assert_eq!(plan.mode, OrganizeMode::Album);
+        assert_eq!(plan.summary.movable, 1);
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries_total, 1);
+        assert!(!plan.entries_truncated);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

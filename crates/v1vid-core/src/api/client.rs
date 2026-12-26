@@ -695,14 +695,52 @@ pub fn library_organize_plan() -> Result<OrganizePlan> {
     library_organize_plan_mode("album")
 }
 
-/// Explicit plan mode: `album` moves whole album directories; `file` is the
-/// legacy per-media plan.
-pub fn library_organize_plan_mode(mode: &str) -> Result<OrganizePlan> {
-    request_with_timeout(
-        "library.organize.plan",
+/// Starts the background plan job and returns its initial status promptly.
+/// Follow `library_organize_status` and collect the compacted plan with
+/// [`library_organize_plan_result`] once `planning` turns false.
+pub fn library_organize_plan_start(mode: &str) -> Result<OrganizeStatus> {
+    let value = request_with_timeout(
+        "library.organize.plan_start",
         json!({ "mode": mode }),
         organize_plan_timeout(),
+    )?;
+    organize_status_from(value)
+}
+
+/// Fetches the completed background plan once `planning` is false. Returns
+/// the plan generation error when the job failed.
+pub fn library_organize_plan_result() -> Result<OrganizePlan> {
+    request_with_timeout(
+        "library.organize.plan_result",
+        json!({}),
+        organize_plan_timeout(),
     )
+}
+
+/// Explicit plan mode: `album` moves whole album directories; `file` is the
+/// legacy per-media plan. Uses the async daemon job on current daemons and
+/// falls back to the legacy synchronous method for older daemons.
+pub fn library_organize_plan_mode(mode: &str) -> Result<OrganizePlan> {
+    match request_with_timeout(
+        "library.organize.plan_start",
+        json!({ "mode": mode }),
+        organize_plan_timeout(),
+    ) {
+        Ok(value) => {
+            let mut status = organize_status_from(value)?;
+            while status.planning {
+                std::thread::sleep(Duration::from_millis(100));
+                status = library_organize_status()?;
+            }
+            library_organize_plan_result()
+        }
+        Err(error) if error.to_string().contains("unknown method") => request_with_timeout(
+            "library.organize.plan",
+            json!({ "mode": mode }),
+            organize_plan_timeout(),
+        ),
+        Err(error) => Err(error),
+    }
 }
 
 /// Starts moving files from a previously previewed plan token. Requires

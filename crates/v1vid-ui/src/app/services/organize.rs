@@ -296,6 +296,8 @@ mod tests {
                 mode: v1vid_core::api::OrganizeMode::File,
                 token: "old".into(),
                 entries: Vec::new(),
+                entries_total: 0,
+                entries_truncated: false,
                 summary: Default::default(),
                 required_bytes: 0,
                 available_bytes: None,

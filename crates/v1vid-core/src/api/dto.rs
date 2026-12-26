@@ -760,7 +760,13 @@ pub struct OrganizePlan {
     pub mode: OrganizeMode,
     /// Digest of the plan; `library.organize.apply` refuses a stale token.
     pub token: String,
+    /// Preview/conflict sample; oversized plans are compacted on the wire.
     pub entries: Vec<OrganizePlanEntry>,
+    /// Total entry count before compaction (`entries` may be a subset).
+    #[serde(default)]
+    pub entries_total: usize,
+    #[serde(default)]
+    pub entries_truncated: bool,
     pub summary: OrganizeSummary,
     pub required_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -789,7 +795,10 @@ pub struct OrganizeJournalSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OrganizeStatus {
     pub running: bool,
-    /// `apply` or `rollback` while a job is active.
+    /// Async plan job owns the planning/result slot.
+    #[serde(default)]
+    pub planning: bool,
+    /// `plan`, `apply`, `rollback` or `recover` while a job is active.
     #[serde(default)]
     pub operation: Option<String>,
     pub total: usize,

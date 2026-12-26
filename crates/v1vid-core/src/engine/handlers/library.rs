@@ -44,6 +44,14 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
         Engine::library_metadata_rollback,
     ),
     ("library.organize.plan", Engine::library_organize_plan),
+    (
+        "library.organize.plan_start",
+        Engine::library_organize_plan_start,
+    ),
+    (
+        "library.organize.plan_result",
+        Engine::library_organize_plan_result,
+    ),
     ("library.organize.apply", Engine::library_organize_apply),
     ("library.organize.move", Engine::library_organize_move_path),
     ("library.organize.status", Engine::library_organize_status),
