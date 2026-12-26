@@ -4,7 +4,7 @@
 //! atomically replaces the original after the journal checkpoint. The original
 //! file is never edited in place.
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::path::Path;
 
 use lofty::config::WriteOptions;
@@ -271,12 +271,18 @@ pub(crate) fn prepare_rewrite(
                 edits.len()
             ))
         })?;
-    let file = File::open(temp).map_err(|error| {
-        Error::Tag(format!(
-            "重新打开临时副本失败（{}）：{error}",
-            temp.display()
-        ))
-    })?;
+    // Windows FlushFileBuffers needs a writable handle; a read-only
+    // `File::open` handle fails sync_all with ERROR_ACCESS_DENIED there.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp)
+        .map_err(|error| {
+            Error::Tag(format!(
+                "重新打开临时副本失败（{}）：{error}",
+                temp.display()
+            ))
+        })?;
     file.sync_all().map_err(|error| {
         Error::Tag(format!(
             "同步临时副本到磁盘失败（{}）：{error}",
