@@ -1,5 +1,7 @@
 use super::*;
-use crate::stage::scene::{Background, ChannelBuiltin, ColorSpec, Element, Horizontal, Vertical};
+use crate::stage::scene::{
+    Background, ChannelBuiltin, ColorSpec, Element, Horizontal, Motion, Vertical,
+};
 use serde_json::Value;
 
 fn temp_dir(name: &str) -> PathBuf {
