@@ -69,7 +69,7 @@ must-follow rules and pointers.
   layout changes; use `Db::library_revision` caches and `LibrarySync` deltas via
   `since_revision`; UI/lite keep `Arc<LibrarySnapshot>`/`Arc<PlaylistSnapshot>`.
   Route methods through `Engine::dispatch` (`frontend.set` lives in `daemon.rs`);
-  update `ctl.rs` when CLI-reachable. Off-thread periodic reads use
+  update `crates/v1vid/src/ctl/` when CLI-reachable. Off-thread periodic reads use
   `background::task`; interactive writes use the serialized `app/ipc_queue.rs`
   queues (control/EQ/Spatial), never `api::*` on the UI thread. Details:
   @docs/ipc-architecture.md.

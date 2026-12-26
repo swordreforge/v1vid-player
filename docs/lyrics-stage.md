@@ -46,7 +46,7 @@ UI 的独立 `stage` 模块。v1 场景用 Rust 类型构造，外部文件用 J
 - `prefs::view_key` / `view_from_key` 增加 `"stage"`，`ui.json.view` 能记住。
 - 主标签行加一个「演出」tab，始终显示。「均衡」在窗口宽度 980 px 以下隐藏，「演出」没有这个处理；
   窄窗口会不会挤掉状态文字仍需实测（见第 13 节）。
-- `App` 持有 `StageState`。页面在 `app/view/stage.rs` 的 `stage_page` 里组装背景 canvas、文字/图片
+- `App` 持有 `StageState`。页面在 `app/view/stage/` 的 `stage_page` 里组装背景 canvas、文字/图片
   各自的 canvas、连续 `effect` 的实例化 SDF shader 批次，以及可选的背景 shader 层；从 `App`
   取出数据后传给 `stage` 模块的程序（`BackdropProgram`、`StageProgram`、`TextProgram`、
   `EffectProgram` 等）。
@@ -485,7 +485,7 @@ wgpu 优先、tiny-skia 兜底，所以 shader 路径必须有静态回退。背
 
 1. 着色器采样不到已绘制的文字或其他层（iced 没有离屏图层纹理接口），"歌词发光/扭曲"做不了。
    支持面与缺口（入口、全局量、内建、通道类型、编译期拒绝的写法）见 `docs/shader-support.md`。
-2. 加载的是 Shadertoy 风格的 GLSL，不是任意 WGSL；管线、bind group 和顶点缓冲由 `stage/shader.rs`
+2. 加载的是 Shadertoy 风格的 GLSL，不是任意 WGSL；管线、bind group 和顶点缓冲由 `stage/shader/`
    固定提供，场景只给文件路径。
 3. 外部文件仍带来版本漂移、运行时编译失败和驱动差异；处理方式是加载时编译 + 失败回退。
 4. 透明是逐像素的：image pass 以 `LoadOp::Load` + `ALPHA_BLENDING` 画进主 surface，
@@ -538,13 +538,13 @@ if state.view == View::Stage
 | `crates/v1vid-ui/src/stage/animate.rs` | `enter`/`exit` 的 away 语义与动画器 |
 | `crates/v1vid-ui/src/stage/scene.rs` | 场景类型与 serde（即文件 schema） |
 | `crates/v1vid-ui/src/stage/scene_edit.rs` | 场景的类型化修改：加载 `Scene`、改字段、sanitize + validate 后整体写回；删 pass/场景、加 Common/Buffer、改通道、背景 dim/zoom/rgba、叠加层的视差/锚点/颜色/预设、按场景名建着色器目录 |
-| `crates/v1vid-ui/src/stage/shader.rs` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
+| `crates/v1vid-ui/src/stage/shader/` | Shadertoy GLSL → WGSL、通道/多 pass/反馈、校验与错误定位 |
 | `crates/v1vid-ui/src/stage/glsl_fix.rs` | naga 前端不支持的 sampler 写法重写 |
 | `crates/v1vid-ui/src/stage/spring.rs` | 弹簧、补间、缓动 |
 | `crates/v1vid-ui/src/stage/timeline.rs` | 位置 → 行 / token / 进度 |
 | `crates/v1vid-ui/src/stage/render.rs` | 锚点、token 换行、文字/图片/背景 canvas 程序 |
 | `crates/v1vid-ui/src/stage/effect.rs` | `effect` 实例化 SDF shader：静态实例持久缓冲、按 batch 的 GPU uniform、单次 instanced draw、解析抗锯齿 |
-| `crates/v1vid-ui/src/app/view/stage.rs` | 页面装配、场景面板与入口 |
+| `crates/v1vid-ui/src/app/view/stage/` | 页面装配、场景面板与入口 |
 | `crates/v1vid-ui/src/app/services/stage.rs` | 帧步进、响度采样、场景列表/应用/重载、类型化编辑、撤销与外部修改保护 |
 | `crates/v1vid-ui/src/app/shader_edit.rs` | 着色器工作台状态：草稿、编译（带 Common）、应用、增删 pass、通道绑定、滚动与行号定位 |
 | `crates/v1vid-ui/src/app/view/shader_edit.rs` | 工作台浮层：pass 标签（`+` / `×`）、编辑器、行号、通道下拉 |

@@ -8,7 +8,7 @@ inside a pass.
 ## Stages
 
 v1vid compiles **Shadertoy-style fragment GLSL**, one file per pass. The vertex
-stage is a fixed full-screen triangle (`stage/shader.rs`, `VERTEX_WGSL`): there
+stage is a fixed full-screen triangle (`stage/shader/`, `VERTEX_WGSL`): there
 are no attributes, no varyings and no geometry, so a custom vertex shader, a
 compute shader, geometry or tessellation are all out of scope.
 
@@ -69,7 +69,7 @@ Not supported, with the error a user sees:
 | `sampler2DShadow` and cube/array shadow samplers | `shadow samplers need a depth texture and a comparison sampler; …` | `40_shadow_sampler.glsl` |
 | `imageLoad` / `imageStore` | `Unknown function 'imageLoad'` | `41_image_store.glsl` |
 | cube samplers/data | `cube samplers need six faces; a channel is one 2D image, …` | `35_cube.glsl` |
-| `interpolateAtCentroid` | `Unknown function 'interpolateAtCentroid' (needs an interpolated fragment input; this pipeline has no varyings)` | `stage/shader.rs` test |
+| `interpolateAtCentroid` | `Unknown function 'interpolateAtCentroid' (needs an interpolated fragment input; this pipeline has no varyings)` | `stage/shader/` test |
 | `void main()` as the entry | `Function already defined` | - |
 | any global `out` variable | `only one fragment output is supported; …` | `42_user_output.glsl` |
 | a user `uniform`/`buffer` block | `user-declared uniforms are not supported; …` (or the `layout(binding = N)` wording) | `43_user_uniform.glsl` |
@@ -81,7 +81,7 @@ Two of these are not gaps at all: recursion is forbidden by GLSL itself, and
 ## Builtins
 
 `tests/shader_builtins.rs` lists one case per function: **89 compile, 0 known
-gaps**. The prelude (`HEADER_HELPERS` in `stage/shader.rs`) adds shims for what
+gaps**. The prelude (`HEADER_HELPERS` in `stage/shader/`) adds shims for what
 naga lacks but Shadertoy uses: `modf`, `frexp`, `matrixCompMult`,
 `outerProduct`, `isnan`, `isinf`, `mix` with a bool selector,
 `imulExtended`/`umulExtended`, and `texture2D` as an alias of `texture`.

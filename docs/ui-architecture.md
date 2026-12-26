@@ -14,7 +14,7 @@ Key constraints: layers are bottom-to-top and the backdrop is separate
 (`background_parallax`; an old file without it falls back to `layers[0].parallax`);
 `text`/`tokens` use `TextBind`/`TokensBind`, so an illegal binding fails at load; `exit`
 is accepted but not drawn and the scene check warns; `version` rejects newer schemas.
-`stage/shader.rs` converts Shadertoy GLSL to WGSL with the `glsl_fix` AST pass and a naga
+`stage/shader/` converts Shadertoy GLSL to WGSL with the `glsl_fix` AST pass and a naga
 compat prelude, supports iChannel0–3 (a channel with `depth` is a volume: the header declares
 `texture3D` and the bind group layout is built per pass from the channel dimensions; a buffer
 with `depth` is a 3D target rendered once per slice with `iSlice`, and the uniform buffer is
@@ -34,7 +34,7 @@ dependency was added. `stage` is a leaf below `App`, shared with the
 
 ## UI — tools and vocal classification
 
-`View::Tools` is a form page (`app/view/tools.rs`, cached via `form_cache`) with three
+`View::Tools` is a form page (`app/view/tools/`, cached via `form_cache`) with three
 sub-tabs: `分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`),
 `人工分类`, and `元数据补全` (`ToolsTab::Metadata`, session-only; the page still opens on
 `分类与整理`). The metadata tab requests status on entry/refresh, runs inventory and a

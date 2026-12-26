@@ -460,3 +460,30 @@ cargo test --workspace
 - 拆分顺序应先测试外移和纯移动，再提取阶段函数，最后迁移为目录模块；避免在一次提交中
   同时移动文件、改逻辑和调整公共 API。
 - 不应按行数机械拆分 DTO、配置 schema、算法实现和静态数据文件。
+
+
+---
+
+## 9. P1 实施进展（2026-12-26，已完成）
+
+- **`core/src/metadata/plan.rs`** → `core/src/metadata/plan/`：
+  `mod.rs`（共享类型、inventory/plan 编排、token）、`probe.rs`、`local.rs`、`online.rs`、
+  `finalize.rs`、`tests.rs`。`finalize_entry` 从约 570 行降到约 380 行，抽出
+  `resolve_entry_covers`、`plan_folder_files` / `FilePlanContext`。
+- **`core/src/metadata/job.rs`** → `core/src/metadata/job/`：
+  `mod.rs`（MetadataJob 生命周期/状态入口）、`status.rs`（journal 摘要缓存）、
+  `journal.rs`（journal 构造/临时 sidecar/清理）、`apply.rs`、`rollback.rs`、`tests.rs`。
+- **`ui/src/stage/shader.rs`** → `ui/src/stage/shader/`：
+  `mod.rs`、`headers.rs`、`compile.rs`、`runtime.rs`、`render.rs`、`tests.rs`
+  （提交 `3148c9c`）。
+- **UI 页面**：
+  - `view/stage.rs` → `view/stage/{mod,overlay,editor,tests}.rs`
+  - `view/tools.rs` → `view/tools/{mod,manual,vocal,metadata,organize,labels,tests}.rs`
+  - `view/spatial/mod.rs` 卡片拆到 `preset/enhancement/hrtf/room/matrix/channel_eq/crossfeed/widgets.rs`
+- **`v1vid/src/ctl.rs`** → `v1vid/src/ctl/`：
+  `mod.rs`（参数解析 + 领域分派）、`args.rs`（输出/参数 helper/show macro）、
+  `playback.rs`、`library.rs`、`lyrics.rs`、`eq.rs`、`spatial.rs`、`device.rs`、
+  `vocal.rs`、`metadata.rs`、`organize.rs`、`simple.rs`。
+
+验证结果：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+`cargo test --workspace` 全部通过（core 550 passed / 9 ignored；UI 447 passed / 2 ignored）。
