@@ -19,6 +19,73 @@ fn status(running: bool, generation: u64) -> ScanStatus {
 }
 
 #[test]
+fn album_info_counts_vocal_classes_and_quality_groups() {
+    let tracks = vec![
+        Track {
+            path: "/music/a.flac".into(),
+            title: "A".into(),
+            artist: "Artist".into(),
+            album: "Info".into(),
+            codec: Some("Flac".into()),
+            sample_rate: Some(44_100),
+            bitrate: Some(900),
+            ..Track::default()
+        },
+        Track {
+            path: "/music/b.flac".into(),
+            title: "B".into(),
+            artist: "Artist".into(),
+            album: "Info".into(),
+            codec: Some("Flac".into()),
+            sample_rate: Some(44_100),
+            bitrate: Some(1014),
+            ..Track::default()
+        },
+        Track {
+            path: "/music/c.mp3".into(),
+            title: "C".into(),
+            artist: "Artist".into(),
+            album: "Info".into(),
+            codec: Some("Mpeg".into()),
+            sample_rate: Some(44_100),
+            bitrate: Some(320),
+            ..Track::default()
+        },
+    ];
+    let mut app = app_with_library(tracks);
+    let snapshot = v1vid_core::api::VocalSnapshot {
+        revision: 1,
+        entries: vec![
+            v1vid_core::api::VocalEntry {
+                path: "/music/a.flac".into(),
+                class: v1vid_core::api::VocalClass::Vocal,
+                score: None,
+                source: v1vid_core::api::VocalSource::Model,
+                model_id: None,
+            },
+            v1vid_core::api::VocalEntry {
+                path: "/music/b.flac".into(),
+                class: v1vid_core::api::VocalClass::Instrumental,
+                score: None,
+                source: v1vid_core::api::VocalSource::Manual,
+                model_id: None,
+            },
+        ],
+    };
+    app.vocal_derived = crate::app::services::derive_vocal(&snapshot, &app.tracks);
+    let group = app.album_group("Info").expect("album group");
+
+    assert_eq!(app.album_vocal_counts(group), [1, 1, 1]);
+    assert_eq!(
+        app.album_quality_counts(group),
+        vec![
+            ("FLAC 44.1k".to_string(), 2),
+            ("MP3 44.1k 320k".to_string(), 1),
+        ]
+    );
+}
+
+#[test]
 fn right_click_opens_album_info_for_the_tile_under_the_pointer() {
     let mut app = App {
         view: View::Library,

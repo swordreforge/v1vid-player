@@ -1,11 +1,12 @@
 //! Album rows, quality variants, lyrics/vocal filters and album playback.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use iced::Task;
 
-use v1vid_core::api::LibraryRow;
-use v1vid_core::variant::{SongKey, TrackInfo, compare_quality, quality_label};
+use v1vid_core::api::{LibraryRow, VocalClass};
+use v1vid_core::variant::{SongKey, TrackInfo, compare_quality, is_lossless, quality_label};
 
 use crate::app::ipc_queue::ControlCommand;
 use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms};
@@ -67,6 +68,55 @@ impl App {
     /// Classification entry for a track path, if classification has a row.
     pub(crate) fn vocal_entry(&self, path: &str) -> Option<&v1vid_core::api::VocalEntry> {
         self.vocal_derived.entry(path)
+    }
+
+    /// Vocal class counts for one album's logical songs, using the same
+    /// selected variant as the album page's filter. Verdicts are song-level,
+    /// so a quality variant does not add a second song.
+    pub(crate) fn album_vocal_counts(&self, group: &AlbumGroup) -> [usize; 3] {
+        let mut counts = [0usize; 3];
+        for song in &group.songs {
+            let class = self
+                .selected_song_row(song)
+                .and_then(|row| self.vocal_derived.class_of(row.path()));
+            let bucket = match class {
+                Some(VocalClass::Vocal) => 0,
+                Some(VocalClass::Instrumental) => 1,
+                _ => 2,
+            };
+            counts[bucket] += 1;
+        }
+        counts
+    }
+
+    /// Audio-quality histogram across every file in the album. Lossless
+    /// labels omit bitrate because FLAC/APE/WavPack bitrates vary per track
+    /// even when codec and sample rate match; lossy labels keep it.
+    pub(crate) fn album_quality_counts(&self, group: &AlbumGroup) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for &index in &group.indices {
+            let Some(row) = self.tracks.row(index) else {
+                continue;
+            };
+            let mut label = self.quality_label(&row).into_owned();
+            if is_lossless(&row)
+                && let Some(bitrate) = row.bitrate().filter(|rate| *rate > 0)
+            {
+                let suffix = format!(" {bitrate}k");
+                if let Some(length) = label.strip_suffix(&suffix).map(str::len) {
+                    label.truncate(length);
+                }
+            }
+            *counts.entry(label).or_default() += 1;
+        }
+
+        let mut quality: Vec<(String, usize)> = counts.into_iter().collect();
+        quality.sort_by(|(left_label, left_count), (right_label, right_count)| {
+            right_count
+                .cmp(left_count)
+                .then_with(|| left_label.cmp(right_label))
+        });
+        quality
     }
 
     /// Whether a single album song (its selected quality variant) passes the

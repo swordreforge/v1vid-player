@@ -1,6 +1,6 @@
 //! Cover wall: wrapped tile layout, panning and tile rendering.
 
-use iced::widget::{column, container, image, row, stack, text};
+use iced::widget::{column, container, image, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Shadow, Size, Vector,
 };
@@ -17,8 +17,7 @@ use crate::wall::WALL_GAP;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
 const WALL_INFO_WIDTH: f32 = 328.0;
-const WALL_INFO_HEIGHT: f32 = 96.0;
-const WALL_INFO_COVER: f32 = 64.0;
+const WALL_INFO_HEIGHT: f32 = 120.0;
 const WALL_INFO_GAP: f32 = 12.0;
 
 impl App {
@@ -233,99 +232,59 @@ impl App {
         let muted = self.muted();
         let text_color = self.text_color();
 
-        let cover: Element<'_, Message> = match self
-            .wall_thumbs
-            .get(group.key.as_str())
-            .and_then(|art| art.as_ref())
-        {
-            Some(art) => image(art.thumb.clone())
-                .width(Length::Fixed(WALL_INFO_COVER))
-                .height(Length::Fixed(WALL_INFO_COVER))
-                .content_fit(ContentFit::Cover)
-                .into(),
-            None => container(
-                text(
-                    group
-                        .album
-                        .chars()
-                        .next()
-                        .map(String::from)
-                        .unwrap_or_default(),
-                )
-                .font(typography::ui_font())
-                .size(self.px(typography::TITLE))
-                .color(Color { a: 0.5, ..accent }),
-            )
-            .width(Length::Fixed(WALL_INFO_COVER))
-            .height(Length::Fixed(WALL_INFO_COVER))
-            .center_x(Length::Fixed(WALL_INFO_COVER))
-            .center_y(Length::Fixed(WALL_INFO_COVER))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color { a: 0.18, ..accent })),
-                border: Border {
-                    radius: 6.0.into(),
-                    ..Border::default()
-                },
-                ..container::Style::default()
+        let [vocal, instrumental, unknown] = self.album_vocal_counts(group);
+        let mut quality_lines: Vec<Element<'_, Message>> = self
+            .album_quality_counts(group)
+            .into_iter()
+            .map(|(label, count)| {
+                text(format!("{label} × {count}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted)
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .into()
             })
-            .into(),
-        };
+            .collect();
+        if quality_lines.is_empty() {
+            quality_lines.push(
+                text("暂无音质信息")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted)
+                    .into(),
+            );
+        }
 
-        let total_ms: u64 = group
-            .songs
-            .iter()
-            .filter_map(|song| self.selected_song_row(song))
-            .map(|track| track.duration_ms())
-            .sum();
-        let summary = if group.indices.len() == group.songs.len() {
-            format!(
-                "{} 首 · 总时长 {}",
-                group.songs.len(),
-                crate::app::format_ms(total_ms)
-            )
-        } else {
-            format!(
-                "{} 首 · {} 个文件 · 总时长 {}",
-                group.songs.len(),
-                group.indices.len(),
-                crate::app::format_ms(total_ms)
-            )
-        };
-        let artist = if group.artist.trim().is_empty() {
-            "未知艺术家"
-        } else {
-            group.artist.as_str()
-        };
-
-        let details = column![
+        let content = column![
             text(group.album.as_str())
                 .font(typography::ui_font())
                 .size(self.px(typography::CALLOUT))
                 .color(text_color)
                 .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
-            text(artist)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            text(format!(
+                "人声 {vocal} 首 · 纯音乐 {instrumental} 首 · 未判定 {unknown} 首"
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::LABEL))
+            .color(muted)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            text("音质情况")
                 .font(typography::ui_font())
-                .size(self.px(typography::LABEL))
-                .color(muted)
-                .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
-            text(summary)
-                .font(typography::ui_font())
-                .size(self.px(typography::LABEL))
-                .color(muted)
-                .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
+                .size(self.px(typography::CAPTION))
+                .color(accent),
+            column(quality_lines).spacing(2).width(Length::Fill),
         ]
-        .spacing(3)
+        .spacing(4)
         .width(Length::Fill);
 
         let (base, alpha) = self.panel_fill();
         let card = container(
-            row![cover, details]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
+            iced::widget::scrollable(content)
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
         .width(Length::Fixed(WALL_INFO_WIDTH))
         .height(Length::Fixed(WALL_INFO_HEIGHT))
@@ -570,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             App::wall_info_origin([780.0, 590.0], [800.0, 600.0]),
-            Point::new(440.0, 482.0)
+            Point::new(440.0, 458.0)
         );
         // A viewport smaller than the card clamps it to the origin.
         assert_eq!(

@@ -170,9 +170,10 @@ through `wall_hover`/`wall_tile_at`; the wall is dimmed by default, and the tile
 the pointer is the only one exempt. With no focus (a floating bar, the search panel,
 dragging, outside the wall) `focus` is `None` and every tile dims, so leaving the wall
 does not flash back to full brightness. `WallLeave` clears the stale hover.
-Right-clicking a tile opens a floating album info card (cover, album, artist,
-song/file count and total duration) anchored at the pointer and clamped or flipped
-inside the canvas; `WallWheel`, a left press/drag, `WallLeave`, bars/search/drawer
+Right-clicking a tile opens a floating album info card (album name, vocal /
+instrumental / unknown song counts and an audio-quality histogram; long lists wrap
+and scroll inside the card) anchored at the pointer and clamped or flipped inside
+the canvas; `WallWheel`, a left press/drag, `WallLeave`, bars/search/drawer
 actions, album/view/filter/layout changes and a right-click on empty wall dismiss
 `wall_info`. Scroll/drag events cannot leave the card behind because the next pan
 offset invalidates its canvas-coordinate anchor.
