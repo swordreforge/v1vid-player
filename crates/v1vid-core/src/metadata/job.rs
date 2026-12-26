@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::api::dto::{MetadataPlan, MetadataPlanOptions, MetadataStatus, MetadataSummary};
+use crate::api::dto::{
+    MetadataJournalSummary, MetadataPlan, MetadataPlanOptions, MetadataStatus, MetadataSummary,
+};
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::metadata::journal::{
-    JournalFieldChange, MetadataJournal, MetadataJournalFile, is_recoverable, journal_path,
-    load_journal, new_journal_id, prune_journals, temp_file_for, valid_journals, write_journal,
+    JournalFieldChange, MetadataJournal, MetadataJournalFile, is_recoverable, journal_files,
+    journal_path, load_journal, new_journal_id, prune_journals, temp_file_for, valid_journals,
+    write_journal,
 };
 use crate::metadata::plan::{
     BuiltMetadataPlan, PlannedFile, PlannedSidecar, ProgressUpdate, build_plan_with_progress,
@@ -23,6 +26,30 @@ use crate::metadata::write::{prepare_planned_rewrite, prepare_rollback_rewrite};
 use crate::paths;
 use crate::scan::{self, ScanOptions};
 
+const APPLY_BATCH_MAX_FILES: usize = 16;
+const APPLY_BATCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+struct CachedJournalSummary {
+    len: u64,
+    modified_ns: u128,
+    summary: MetadataJournalSummary,
+    created_at: u64,
+    id: String,
+    state: String,
+}
+
+struct CachedJournalError {
+    len: u64,
+    modified_ns: u128,
+    message: String,
+}
+
+#[derive(Default)]
+struct JournalStatusCache {
+    entries: HashMap<PathBuf, CachedJournalSummary>,
+    errors: HashMap<PathBuf, CachedJournalError>,
+}
+
 pub struct MetadataJob {
     running: AtomicBool,
     planning: AtomicBool,
@@ -30,6 +57,7 @@ pub struct MetadataJob {
     plan: Mutex<Option<BuiltMetadataPlan>>,
     plan_result: Mutex<Option<MetadataPlan>>,
     journal_dir: PathBuf,
+    journal_status: Mutex<JournalStatusCache>,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +80,7 @@ impl MetadataJob {
             plan: Mutex::new(None),
             plan_result: Mutex::new(None),
             journal_dir,
+            journal_status: Mutex::new(JournalStatusCache::default()),
         })
     }
 
@@ -78,17 +107,19 @@ impl MetadataJob {
             .lock()
             .map(|value| value.clone())
             .unwrap_or_default();
-        let (journals, errors) = valid_journals(&self.journal_dir);
-        status.last_journal = journals.last().map(|(_, journal)| journal.summary());
-        status.rollback_journal = journals
-            .iter()
-            .rev()
-            .find(|(_, journal)| journal.state == "applied")
-            .map(|(_, journal)| journal.summary());
-        if !errors.is_empty() && status.last_error.is_none() {
-            status.last_error = errors
-                .first()
-                .map(|(path, error)| format!("元数据日志损坏 {}: {error}", path.display()));
+        let (last_journal, rollback_journal, first_error) = {
+            let mut cache = self
+                .journal_status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cached_journal_status(&self.journal_dir, &mut cache)
+        };
+        status.last_journal = last_journal;
+        status.rollback_journal = rollback_journal;
+        if let Some(error) = first_error
+            && status.last_error.is_none()
+        {
+            status.last_error = Some(error);
         }
         status
     }
@@ -592,6 +623,97 @@ impl MetadataJob {
     }
 }
 
+fn file_stamp(path: &Path) -> (u64, u128) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return (0, 0);
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    (metadata.len(), modified)
+}
+
+fn cached_journal_status(
+    dir: &Path,
+    cache: &mut JournalStatusCache,
+) -> (
+    Option<MetadataJournalSummary>,
+    Option<MetadataJournalSummary>,
+    Option<String>,
+) {
+    let files = journal_files(dir);
+    let present: HashSet<PathBuf> = files.iter().cloned().collect();
+    cache.entries.retain(|path, _| present.contains(path));
+    cache.errors.retain(|path, _| present.contains(path));
+    for path in files {
+        let (len, modified_ns) = file_stamp(&path);
+        if cache
+            .entries
+            .get(&path)
+            .is_some_and(|entry| entry.len == len && entry.modified_ns == modified_ns)
+            || cache
+                .errors
+                .get(&path)
+                .is_some_and(|entry| entry.len == len && entry.modified_ns == modified_ns)
+        {
+            continue;
+        }
+        match load_journal(&path) {
+            Ok(journal) => {
+                cache.errors.remove(&path);
+                cache.entries.insert(
+                    path,
+                    CachedJournalSummary {
+                        len,
+                        modified_ns,
+                        summary: journal.summary(),
+                        created_at: journal.created_at,
+                        id: journal.id,
+                        state: journal.state,
+                    },
+                );
+            }
+            Err(error) => {
+                cache.entries.remove(&path);
+                cache.errors.insert(
+                    path,
+                    CachedJournalError {
+                        len,
+                        modified_ns,
+                        message: error.to_string(),
+                    },
+                );
+            }
+        }
+    }
+    let mut last: Option<&CachedJournalSummary> = None;
+    let mut rollback: Option<&CachedJournalSummary> = None;
+    for entry in cache.entries.values() {
+        let key = (entry.created_at, entry.id.as_str());
+        if last.is_none_or(|current| key > (current.created_at, current.id.as_str())) {
+            last = Some(entry);
+        }
+        if entry.state == "applied"
+            && rollback.is_none_or(|current| key > (current.created_at, current.id.as_str()))
+        {
+            rollback = Some(entry);
+        }
+    }
+    let first_error = cache
+        .errors
+        .iter()
+        .min_by(|left, right| left.0.cmp(right.0))
+        .map(|(path, error)| format!("元数据日志损坏 {}: {}", path.display(), error.message));
+    (
+        last.map(|entry| entry.summary.clone()),
+        rollback.map(|entry| entry.summary.clone()),
+        first_error,
+    )
+}
+
 fn journal_from_plan(id: &str, plan: &BuiltMetadataPlan) -> MetadataJournal {
     let mut files = Vec::new();
     for folder in &plan.folders {
@@ -821,136 +943,179 @@ fn apply_journal(
     }
     let total = journal.files.len();
 
-    for index in 0..journal.files.len() {
-        let path_string = journal.files[index].path.clone();
-        let kind = journal.files[index].kind.clone();
-        status_progress(job, index, total, &path_string, false);
-        if kind == "audio" {
-            let Some(file) = planned.get(&path_string).copied() else {
-                let detail = format!("生成写入副本失败（{}）：计划中缺少该文件条目", path_string);
-                record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
-                status_progress(job, index + 1, total, &path_string, false);
+    struct PreparedBatchEntry {
+        index: usize,
+        path_string: String,
+        path: PathBuf,
+        kind: String,
+        temp: PathBuf,
+    }
+
+    let mut index = 0usize;
+    while index < journal.files.len() {
+        let mut batch: Vec<PreparedBatchEntry> = Vec::new();
+        let mut batch_bytes = 0u64;
+        let mut touched = false;
+        while index < journal.files.len() {
+            let path_string = journal.files[index].path.clone();
+            let kind = journal.files[index].kind.clone();
+            if kind != "audio" && kind != "sidecar" {
+                index += 1;
                 continue;
-            };
-            let path = PathBuf::from(&path_string);
-            let temp = temp_file_for(&path, &journal.id, index);
-            let prepared = match prepare_planned_rewrite(&path, &temp, file) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    let _ = fs::remove_file(&temp);
+            }
+            touched = true;
+            status_progress(job, index, total, &path_string, false);
+            if kind == "audio" {
+                if let Some(file) = planned.get(&path_string).copied() {
+                    let path = PathBuf::from(&path_string);
+                    let temp = temp_file_for(&path, &journal.id, index);
+                    match prepare_planned_rewrite(&path, &temp, file) {
+                        Ok(prepared) => {
+                            journal.files[index].state = "prepared".into();
+                            journal.files[index].after_size = Some(prepared.size);
+                            journal.files[index].after_mtime = Some(prepared.mtime);
+                            journal.files[index].after_hash = Some(prepared.hash);
+                            batch_bytes = batch_bytes.saturating_add(prepared.size);
+                            batch.push(PreparedBatchEntry {
+                                index,
+                                path_string,
+                                path,
+                                kind,
+                                temp,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = fs::remove_file(&temp);
+                            let detail = format!(
+                                "生成写入副本失败（{}，格式 {}）：{error}",
+                                path.display(),
+                                file.format
+                            );
+                            record_file_failure(journal, index, detail);
+                            status_progress(job, index + 1, total, &path_string, false);
+                        }
+                    }
+                } else {
+                    let detail =
+                        format!("生成写入副本失败（{}）：计划中缺少该文件条目", path_string);
+                    record_file_failure(journal, index, detail);
+                    status_progress(job, index + 1, total, &path_string, false);
+                }
+            } else if let Some(sidecar) = find_sidecar(plan, &path_string) {
+                let path = PathBuf::from(&path_string);
+                if path.exists() {
                     let detail = format!(
-                        "生成写入副本失败（{}，格式 {}）：{error}",
-                        path.display(),
-                        file.format
+                        "写入封面失败（{}）：目标文件已存在，拒绝覆盖（原有文件保持不动）",
+                        path.display()
                     );
                     record_file_failure(journal, index, detail);
-                    journal.phase = Some("file_failed".into());
-                    write_journal(journal_dir, journal)?;
                     status_progress(job, index + 1, total, &path_string, false);
-                    continue;
+                } else {
+                    let temp = temp_sibling(&path, &format!("{}-{index}", journal.id));
+                    match write_sidecar_temp(&path, &temp, &sidecar.bytes, &sidecar.hash) {
+                        Ok(()) => {
+                            journal.files[index].state = "prepared".into();
+                            batch_bytes = batch_bytes.saturating_add(sidecar.bytes.len() as u64);
+                            batch.push(PreparedBatchEntry {
+                                index,
+                                path_string,
+                                path,
+                                kind,
+                                temp,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = fs::remove_file(&temp);
+                            let detail = format!("写入封面失败（{}）：{error}", path.display());
+                            record_file_failure(journal, index, detail);
+                            status_progress(job, index + 1, total, &path_string, false);
+                        }
+                    }
                 }
-            };
-            journal.files[index].state = "prepared".into();
-            journal.files[index].after_size = Some(prepared.size);
-            journal.files[index].after_mtime = Some(prepared.mtime);
-            journal.files[index].after_hash = Some(prepared.hash.clone());
-            journal.phase = Some("file_prepared".into());
-            write_journal(journal_dir, journal)?;
-            if let Err(error) = replace_file(&temp, &path) {
-                let _ = fs::remove_file(&temp);
-                let detail = format!(
-                    "替换原文件失败（{}）：{error}（原文件未改动）",
-                    path.display()
-                );
-                record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
-                status_progress(job, index + 1, total, &path_string, false);
-                continue;
-            }
-            if let Some(parent) = path.parent()
-                && let Err(error) = fsync_dir(parent)
-            {
-                journal.files[index]
-                    .warnings
-                    .push(format!("同步目录失败（{}）：{error}", parent.display()));
-            }
-            journal.files[index].state = "written".into();
-            journal.files[index].error = None;
-            journal.phase = Some("file_written".into());
-            journal.updated_at = now_secs();
-            write_journal(journal_dir, journal)?;
-            status_progress(job, index + 1, total, &path_string, true);
-        } else if kind == "sidecar" {
-            let Some(sidecar) = find_sidecar(plan, &path_string) else {
+            } else {
                 let detail = format!("写入封面失败（{}）：计划中缺少该封面条目", path_string);
                 record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
                 status_progress(job, index + 1, total, &path_string, false);
-                continue;
-            };
-            let path = PathBuf::from(&path_string);
-            if path.exists() {
-                let detail = format!(
-                    "写入封面失败（{}）：目标文件已存在，拒绝覆盖（原有文件保持不动）",
-                    path.display()
-                );
-                record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
-                status_progress(job, index + 1, total, &path_string, false);
-                continue;
             }
-            let temp = temp_sibling(&path, &format!("{}-{index}", journal.id));
-            let result = write_sidecar_temp(&path, &temp, &sidecar.bytes, &sidecar.hash);
-            if let Err(error) = result {
-                let _ = fs::remove_file(&temp);
-                let detail = format!("写入封面失败（{}）：{error}", path.display());
-                record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
-                status_progress(job, index + 1, total, &path_string, false);
-                continue;
+            index += 1;
+            if batch.len() >= APPLY_BATCH_MAX_FILES || batch_bytes >= APPLY_BATCH_MAX_BYTES {
+                break;
             }
-            // Checkpoint before the rename so crash recovery can remove a
-            // cover that reached its final path before the written state.
-            journal.files[index].state = "prepared".into();
-            journal.phase = Some("sidecar_prepared".into());
-            write_journal(journal_dir, journal)?;
-            // Re-check after temp is ready, then move without replacing.
-            let rename_result = if path.exists() {
-                Err("目标文件已存在，拒绝覆盖（原有文件保持不动）".to_string())
-            } else {
-                fs::rename(&temp, &path).map_err(|error| error.to_string())
-            };
-            if let Err(error) = rename_result {
-                let _ = fs::remove_file(&temp);
-                let detail = format!("写入封面失败（{}）：{error}", path.display());
-                record_file_failure(journal, index, detail);
-                journal.phase = Some("file_failed".into());
-                write_journal(journal_dir, journal)?;
-                status_progress(job, index + 1, total, &path_string, false);
-                continue;
-            }
-            if let Some(parent) = path.parent()
-                && let Err(error) = fsync_dir(parent)
-            {
-                journal.files[index]
-                    .warnings
-                    .push(format!("同步目录失败（{}）：{error}", parent.display()));
-            }
-            journal.files[index].state = "written".into();
-            journal.files[index].error = None;
-            journal.files[index].after_size = fs::metadata(&path).ok().map(|meta| meta.len());
-            journal.files[index].after_hash = Some(sidecar.hash.clone());
-            journal.phase = Some("sidecar_written".into());
-            journal.updated_at = now_secs();
-            write_journal(journal_dir, journal)?;
-            status_progress(job, index + 1, total, &path_string, true);
         }
+        if !touched {
+            continue;
+        }
+        // Persist all prepared/failed states for the batch before touching
+        // any original file. Crash recovery uses each after_hash from this
+        // checkpoint; batching cuts full journal rewrites from 2 per file to
+        // 2 per batch.
+        journal.phase = Some("batch_prepared".into());
+        journal.updated_at = now_secs();
+        write_journal(journal_dir, journal)?;
+        if batch.is_empty() {
+            continue;
+        }
+        for entry in batch {
+            if entry.kind == "audio" {
+                if let Err(error) = replace_file(&entry.temp, &entry.path) {
+                    let _ = fs::remove_file(&entry.temp);
+                    let detail = format!(
+                        "替换原文件失败（{}）：{error}（原文件未改动）",
+                        entry.path.display()
+                    );
+                    record_file_failure(journal, entry.index, detail);
+                    status_progress(job, entry.index + 1, total, &entry.path_string, false);
+                    continue;
+                }
+                if let Some(parent) = entry.path.parent()
+                    && let Err(error) = fsync_dir(parent)
+                {
+                    journal.files[entry.index]
+                        .warnings
+                        .push(format!("同步目录失败（{}）：{error}", parent.display()));
+                }
+                journal.files[entry.index].state = "written".into();
+                journal.files[entry.index].error = None;
+                status_progress(job, entry.index + 1, total, &entry.path_string, true);
+            } else {
+                if entry.path.exists() {
+                    let _ = fs::remove_file(&entry.temp);
+                    let detail = format!(
+                        "写入封面失败（{}）：目标文件已存在，拒绝覆盖（原有文件保持不动）",
+                        entry.path.display()
+                    );
+                    record_file_failure(journal, entry.index, detail);
+                    status_progress(job, entry.index + 1, total, &entry.path_string, false);
+                    continue;
+                }
+                if let Err(error) = fs::rename(&entry.temp, &entry.path) {
+                    let _ = fs::remove_file(&entry.temp);
+                    let detail = format!("写入封面失败（{}）：{error}", entry.path.display());
+                    record_file_failure(journal, entry.index, detail);
+                    status_progress(job, entry.index + 1, total, &entry.path_string, false);
+                    continue;
+                }
+                if let Some(parent) = entry.path.parent()
+                    && let Err(error) = fsync_dir(parent)
+                {
+                    journal.files[entry.index]
+                        .warnings
+                        .push(format!("同步目录失败（{}）：{error}", parent.display()));
+                }
+                journal.files[entry.index].state = "written".into();
+                journal.files[entry.index].error = None;
+                journal.files[entry.index].after_size =
+                    fs::metadata(&entry.path).ok().map(|meta| meta.len());
+                if journal.files[entry.index].after_hash.is_none() {
+                    journal.files[entry.index].after_hash =
+                        journal.files[entry.index].cover_hash.clone();
+                }
+                status_progress(job, entry.index + 1, total, &entry.path_string, true);
+            }
+        }
+        journal.phase = Some("batch_written".into());
+        journal.updated_at = now_secs();
+        write_journal(journal_dir, journal)?;
     }
     journal.phase = Some("files_written".into());
     write_journal(journal_dir, journal)?;
@@ -1707,6 +1872,60 @@ mod tests {
         assert!(!temp.exists(), "leftover sidecar temp should be removed");
         let loaded = load_journal(&journal_path(&journal_dir, &id).unwrap()).unwrap();
         assert_eq!(loaded.state, "rolled_back");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn status_cache_tracks_journal_changes_and_corruption() {
+        let base = temp_base("status-cache");
+        let dir = base.join("metadata");
+        let mut journal = MetadataJournal {
+            format: String::new(),
+            version: 0,
+            checksum: String::new(),
+            id: "j1".into(),
+            created_at: 1,
+            updated_at: 1,
+            state: "applying".into(),
+            phase: None,
+            files: Vec::new(),
+            error: None,
+            warnings: Vec::new(),
+        };
+        write_journal(&dir, &mut journal).unwrap();
+
+        let job = MetadataJob::with_journal_dir(dir.clone());
+        let status = job.status();
+        assert_eq!(
+            status.last_journal.as_ref().map(|j| j.state.as_str()),
+            Some("applying")
+        );
+        assert!(status.rollback_journal.is_none());
+        assert!(status.last_error.is_none());
+
+        journal.state = "applied".into();
+        write_journal(&dir, &mut journal).unwrap();
+        let status = job.status();
+        assert_eq!(
+            status.last_journal.as_ref().map(|j| j.state.as_str()),
+            Some("applied")
+        );
+        assert_eq!(
+            status.rollback_journal.as_ref().map(|j| j.state.as_str()),
+            Some("applied")
+        );
+
+        fs::write(journal_path(&dir, "j1").unwrap(), b"not a journal").unwrap();
+        let status = job.status();
+        assert!(status.last_journal.is_none());
+        assert!(status.rollback_journal.is_none());
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("损坏")),
+            "{status:?}"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
