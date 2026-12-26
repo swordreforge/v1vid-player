@@ -1342,6 +1342,7 @@ impl App {
             );
             let state_label = if self.organize_running {
                 match status.operation.as_deref() {
+                    Some("verify") => "正在校验计划…",
                     Some("rollback") => "正在回滚…",
                     _ => "正在移动…",
                 }

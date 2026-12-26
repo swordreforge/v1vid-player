@@ -131,63 +131,21 @@ impl Engine {
             Some(mode) => vec![mode],
             None => vec![OrganizeMode::Album, OrganizeMode::File],
         };
-        let mut matched = None;
-        let mut fallback = None;
-        for mode in modes {
-            let built = organize::build_plan_mode(
-                &self.db,
-                &roots,
-                state.status,
-                state.track.as_deref(),
-                mode,
-            )?;
-            if built.public.token == token {
-                matched = Some(built);
-                break;
-            }
-            if fallback.is_none() {
-                fallback = Some(built);
-            }
-        }
-        let Some(built) = matched else {
-            let _ = fallback;
-            return Err(Error::Other("移动计划已变化，请重新预览".into()));
-        };
-        if built.public.summary.conflicts > 0 {
-            let detail = built
-                .public
-                .entries
-                .iter()
-                .find(|entry| entry.action == OrganizeAction::Conflict)
-                .and_then(|entry| entry.reason.as_deref())
-                .unwrap_or("存在冲突");
-            return Err(Error::Other(format!(
-                "计划存在 {} 个冲突，不能移动：{detail}",
-                built.public.summary.conflicts
-            )));
-        }
-        if !built.public.space_ok {
-            return Err(Error::Other(
-                built
-                    .public
-                    .space_error
-                    .clone()
-                    .unwrap_or_else(|| "目标空间不足".into()),
-            ));
-        }
-        if !plan_has_moves(&built) {
-            return Err(Error::Other("计划中没有可移动的文件".into()));
-        }
-
-        let started = self
-            .organize
-            .start_apply(self.db.clone(), self.player.clone(), built);
+        let started = self.organize.start_apply_verified(
+            self.db.clone(),
+            Some(self.player.clone()),
+            roots,
+            state.status,
+            state.track.as_deref().cloned(),
+            modes,
+            token.to_string(),
+        );
         if !started {
             let detail = self
                 .organize
                 .status()
                 .last_error
-                .unwrap_or_else(|| "未知错误".into());
+                .unwrap_or_else(|| "文件移动任务正在运行".into());
             return Err(Error::Other(format!("文件移动任务启动失败：{detail}")));
         }
         Ok(Reply::from(json!({

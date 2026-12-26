@@ -193,9 +193,17 @@ impl App {
                     self.organize_running = true;
                 }
                 let running = status.running;
+                let verifying = status.operation.as_deref() == Some("verify");
                 let task = self.install_organize_status(status);
                 if running {
-                    self.set_status("文件移动：进行中".into());
+                    self.set_status(
+                        if verifying {
+                            "文件移动：校验计划中"
+                        } else {
+                            "文件移动：进行中"
+                        }
+                        .into(),
+                    );
                 }
                 task
             }

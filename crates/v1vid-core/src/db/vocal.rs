@@ -24,7 +24,7 @@ fn class_to_int(class: VocalClass) -> i64 {
     }
 }
 
-fn class_from_int(value: i64) -> VocalClass {
+pub(super) fn class_from_int(value: i64) -> VocalClass {
     match value {
         1 => VocalClass::Vocal,
         2 => VocalClass::Instrumental,
@@ -32,7 +32,7 @@ fn class_from_int(value: i64) -> VocalClass {
     }
 }
 
-fn source_from_int(value: i64) -> VocalSource {
+pub(super) fn source_from_int(value: i64) -> VocalSource {
     if value == SOURCE_MANUAL {
         VocalSource::Manual
     } else {
@@ -108,7 +108,7 @@ pub(super) fn read_album_row(
     Ok(row)
 }
 
-fn load_album_rows(conn: &Connection) -> Result<HashMap<String, StoredAlbumVocal>> {
+pub(super) fn load_album_rows(conn: &Connection) -> Result<HashMap<String, StoredAlbumVocal>> {
     let sql = format!("SELECT {ALBUM_ROW_COLS} FROM album_vocal");
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map([], read_album_row_from)?;
@@ -528,7 +528,8 @@ impl Db {
         Ok(revision)
     }
 
-    /// Stored album row for planning/journaling.
+    /// Stored album row for tests that inspect legacy rows.
+    #[cfg(test)]
     pub(crate) fn album_vocal_row(&self, album_key: &str) -> Result<Option<StoredAlbumVocal>> {
         let conn = self.lock()?;
         read_album_row(&conn, album_key)

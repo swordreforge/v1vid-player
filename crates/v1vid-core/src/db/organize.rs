@@ -6,11 +6,23 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::api::dto::VocalEntry;
 use crate::db::Db;
 use crate::db::vocal::{
-    StoredAlbumVocal, allocate_album_revision, delete_album_row, read_album_row, write_album_row,
+    StoredAlbumVocal, allocate_album_revision, class_from_int, delete_album_row, load_album_rows,
+    read_album_row, source_from_int, write_album_row,
 };
 use crate::error::{Error, Result};
+use crate::model::Track;
+
+/// Lightweight organizer input: only the track columns plan/fingerprint/album
+/// grouping actually read, vocal rows in the same connection lock, and the
+/// legacy album rows preloaded instead of querying once per album.
+pub(crate) struct OrganizerSnapshot {
+    pub tracks: Vec<Track>,
+    pub vocals: Vec<VocalEntry>,
+    pub album_rows: HashMap<String, StoredAlbumVocal>,
+}
 
 /// Cached header-only audio tag probe used by organizer planning.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +297,72 @@ fn apply_album_deletes(
 }
 
 impl Db {
+    pub(crate) fn organizer_snapshot(&self) -> Result<OrganizerSnapshot> {
+        let conn = self.lock()?;
+        let mut tracks = Vec::new();
+        {
+            let mut statement = conn.prepare(
+                "SELECT path, title, artist, album, album_artist, track_no, disc_no,
+                         duration_ms, cover_path, size, mtime, media_path, cue_start_ms, cue_end_ms
+                 FROM tracks
+                 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(Track {
+                    path: row.get(0)?,
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    album: row.get(3)?,
+                    album_artist: row.get(4)?,
+                    track_no: row.get::<_, Option<i64>>(5)?.map(|value| value as u32),
+                    disc_no: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
+                    duration_ms: row.get::<_, i64>(7)?.max(0) as u64,
+                    cover_path: row.get(8)?,
+                    size: row.get::<_, i64>(9)?.max(0) as u64,
+                    mtime: row.get(10)?,
+                    media_path: row.get(11)?,
+                    cue_start_ms: row
+                        .get::<_, Option<i64>>(12)?
+                        .map(|value| value.max(0) as u64),
+                    cue_end_ms: row
+                        .get::<_, Option<i64>>(13)?
+                        .map(|value| value.max(0) as u64),
+                    ..Track::default()
+                })
+            })?;
+            for row in rows {
+                tracks.push(row?);
+            }
+        }
+        let mut vocals = Vec::new();
+        {
+            let mut statement = conn.prepare(
+                "SELECT v.path, v.class, v.score, v.source
+                 FROM track_vocal AS v
+                 JOIN tracks AS t ON t.path = v.path
+                 ORDER BY v.path",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(VocalEntry {
+                    path: row.get(0)?,
+                    class: class_from_int(row.get::<_, i64>(1)?),
+                    score: row.get::<_, Option<f64>>(2)?.map(|value| value as f32),
+                    source: source_from_int(row.get::<_, i64>(3)?),
+                    model_id: None,
+                })
+            })?;
+            for row in rows {
+                vocals.push(row?);
+            }
+        }
+        let album_rows = load_album_rows(&conn)?;
+        Ok(OrganizerSnapshot {
+            tracks,
+            vocals,
+            album_rows,
+        })
+    }
+
     /// Loads the persistent organizer tag-probe cache. This is only a
     /// performance cache keyed by path + size + nanosecond mtime; callers
     /// still verify tag values before writing.

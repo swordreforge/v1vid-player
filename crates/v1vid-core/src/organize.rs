@@ -1049,10 +1049,10 @@ fn build_file_plan(
     playback_status: PlaybackStatus,
     current_track: Option<&Track>,
 ) -> Result<BuiltPlan> {
-    let tracks = db.list_tracks()?;
-    let vocal_snapshot = db.vocal_snapshot()?;
-    let vocal_map: HashMap<&str, &VocalEntry> = vocal_snapshot
-        .entries
+    let snapshot = db.organizer_snapshot()?;
+    let tracks = snapshot.tracks;
+    let vocal_map: HashMap<&str, &VocalEntry> = snapshot
+        .vocals
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
@@ -1499,13 +1499,14 @@ fn build_album_plan_filtered(
     scope_path: Option<&str>,
     merge_existing: bool,
 ) -> Result<BuiltPlan> {
-    let tracks = db.list_tracks()?;
-    let vocal_snapshot = db.vocal_snapshot()?;
-    let vocal_map: HashMap<&str, &VocalEntry> = vocal_snapshot
-        .entries
+    let snapshot = db.organizer_snapshot()?;
+    let tracks = snapshot.tracks;
+    let vocal_map: HashMap<&str, &VocalEntry> = snapshot
+        .vocals
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
+    let album_rows = snapshot.album_rows;
     let existing_paths: HashSet<String> = tracks.iter().map(|track| track.path.clone()).collect();
     let groups = album::album_groups(&tracks);
     let directory_index = (scope_path.is_none()).then(|| DirectoryIndex::build(roots));
@@ -2052,7 +2053,7 @@ fn build_album_plan_filtered(
                 continue;
             }
 
-            let old_row = db.album_vocal_row(&group.key)?;
+            let old_row = album_rows.get(&group.key).cloned();
             let applied_row = match &old_row {
                 Some(row) => {
                     let mut row = row.clone();
@@ -2492,10 +2493,10 @@ fn build_album_plan_filtered(
         }
         planned_targets.extend(local_targets);
 
-        if let Some(old_row) = db.album_vocal_row(&group.key)? {
+        if let Some(old_row) = album_rows.get(&group.key) {
             album_deletes.push(AlbumKeyDelete {
                 album_key: group.key.clone(),
-                old_row: Some(old_row),
+                old_row: Some(old_row.clone()),
             });
         }
 
@@ -3503,41 +3504,20 @@ impl OrganizeJob {
         });
     }
 
-    pub(crate) fn start_apply(
-        self: &Arc<Self>,
-        db: Arc<Db>,
-        player: Arc<Player>,
-        built: BuiltPlan,
-    ) -> bool {
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return false;
-        }
-        if self.planning() {
-            self.running.store(false, Ordering::Release);
-            return false;
-        }
+    fn prepare_apply_journal(&self, built: &BuiltPlan) -> Result<OrganizeJournal> {
         if let Some((_, pending)) = scan_journals(&self.journal_dir)
             .into_iter()
             .rev()
             .find(|(_, journal)| is_recoverable_journal(journal))
         {
-            self.running.store(false, Ordering::Release);
-            self.update_status(|status| {
-                status.last_error = Some(format!(
-                    "存在未完成的整理日志 {}（{}），请先回滚或重新启动恢复",
-                    pending.id, pending.state
-                ));
-            });
-            return false;
+            return Err(Error::Other(format!(
+                "存在未完成的整理日志 {}（{}），请先回滚或重新启动恢复",
+                pending.id, pending.state
+            )));
         }
-
         let id = new_journal_id(&self.journal_dir);
         let created_at = now_secs();
-        let parts = built_journal_parts(&built);
+        let parts = built_journal_parts(built);
         let journal = OrganizeJournal {
             format: JOURNAL_FORMAT.into(),
             version: JOURNAL_VERSION,
@@ -3558,13 +3538,11 @@ impl OrganizeJob {
             cleanup_dirs: parts.cleanup_dirs,
             rollback_cleanup_dirs: parts.rollback_cleanup_dirs,
         };
+        write_journal(&self.journal_dir, &journal)?;
+        Ok(journal)
+    }
 
-        if let Err(error) = write_journal(&self.journal_dir, &journal) {
-            self.running.store(false, Ordering::Release);
-            self.update_status(|status| status.last_error = Some(error.to_string()));
-            return false;
-        }
-
+    fn install_apply_status(&self, journal: &OrganizeJournal) {
         let total = journal.files.len();
         self.update_status(|status| {
             *status = OrganizeStatus {
@@ -3577,45 +3555,192 @@ impl OrganizeJob {
                 errors: 0,
                 current: None,
                 last_error: None,
-                journal_id: Some(id.clone()),
+                journal_id: Some(journal.id.clone()),
                 last_journal: status.last_journal.clone(),
                 rollback_journal: status.rollback_journal.clone(),
             };
         });
+    }
 
+    fn finish_apply_job(&self, result: Result<()>) {
+        self.running.store(false, Ordering::Release);
+        match result {
+            Ok(()) => self.update_status(|status| {
+                status.running = false;
+                status.operation = None;
+                status.current = None;
+            }),
+            Err(error) => {
+                tracing::warn!("organize apply: {error}");
+                self.update_status(|status| {
+                    status.running = false;
+                    status.operation = None;
+                    status.current = None;
+                    status.errors += 1;
+                    status.last_error = Some(error.to_string());
+                });
+            }
+        }
+        self.refresh_journals();
+        prune_journals(&self.journal_dir);
+    }
+
+    pub(crate) fn start_apply(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        player: Arc<Player>,
+        built: BuiltPlan,
+    ) -> bool {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.planning() {
+            self.running.store(false, Ordering::Release);
+            return false;
+        }
+        let journal = match self.prepare_apply_journal(&built) {
+            Ok(journal) => journal,
+            Err(error) => {
+                self.running.store(false, Ordering::Release);
+                self.update_status(|status| status.last_error = Some(error.to_string()));
+                return false;
+            }
+        };
+        self.install_apply_status(&journal);
+
+        let journal_id = journal.id.clone();
         let job = self.clone();
+        let journal_dir = self.journal_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("v1vid-organize".into())
             .spawn(move || {
-                let result = run_apply(&db, Some(&player), &job.journal_dir, &journal);
-                job.running.store(false, Ordering::Release);
-                match result {
-                    Ok(()) => job.update_status(|status| {
-                        status.running = false;
-                        status.operation = None;
-                        status.current = None;
-                    }),
-                    Err(error) => {
-                        tracing::warn!("organize apply: {error}");
-                        job.update_status(|status| {
-                            status.running = false;
-                            status.operation = None;
-                            status.current = None;
-                            status.errors += 1;
-                            status.last_error = Some(error.to_string());
-                        });
-                    }
-                }
-                job.refresh_journals();
-                prune_journals(&job.journal_dir);
+                let result = run_apply(&db, Some(&player), &journal_dir, &journal);
+                job.finish_apply_job(result);
             });
 
         if let Err(error) = spawned {
-            let _ = fs::remove_file(journal_path(&self.journal_dir, &id));
+            let _ = fs::remove_file(journal_path(&self.journal_dir, &journal_id));
             self.running.store(false, Ordering::Release);
             self.update_status(|status| {
                 status.running = false;
                 status.last_error = Some(error.to_string());
+            });
+            return false;
+        }
+        true
+    }
+
+    /// Confirms a previously previewed plan token entirely on the background
+    /// worker: the full plan is rebuilt and checked there, so `apply` never
+    /// holds a large library's verification work inside an IPC request.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_apply_verified(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        player: Option<Arc<Player>>,
+        roots: Vec<PathBuf>,
+        playback_status: PlaybackStatus,
+        current_track: Option<Track>,
+        modes: Vec<OrganizeMode>,
+        token: String,
+    ) -> bool {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.planning() {
+            self.running.store(false, Ordering::Release);
+            return false;
+        }
+        self.update_status(|status| {
+            *status = OrganizeStatus {
+                running: true,
+                planning: false,
+                operation: Some("verify".into()),
+                total: 0,
+                done: 0,
+                moved: 0,
+                errors: 0,
+                current: Some("正在校验整理计划…".into()),
+                last_error: None,
+                journal_id: None,
+                last_journal: status.last_journal.clone(),
+                rollback_journal: status.rollback_journal.clone(),
+            };
+        });
+        let job = self.clone();
+        let journal_dir = self.journal_dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("v1vid-organize-verify".into())
+            .spawn(move || {
+                let verified = (|| -> Result<OrganizeJournal> {
+                    let mut matched = None;
+                    for mode in modes {
+                        let built = build_plan_mode(
+                            &db,
+                            &roots,
+                            playback_status,
+                            current_track.as_ref(),
+                            mode,
+                        )?;
+                        if built.public.token == token {
+                            matched = Some(built);
+                            break;
+                        }
+                    }
+                    let Some(built) = matched else {
+                        return Err(Error::Other("移动计划已变化，请重新预览".into()));
+                    };
+                    if built.public.summary.conflicts > 0 {
+                        let detail = built
+                            .public
+                            .entries
+                            .iter()
+                            .find(|entry| entry.action == OrganizeAction::Conflict)
+                            .and_then(|entry| entry.reason.as_deref())
+                            .unwrap_or("存在冲突");
+                        return Err(Error::Other(format!(
+                            "计划存在 {} 个冲突，不能移动：{detail}",
+                            built.public.summary.conflicts
+                        )));
+                    }
+                    if !built.public.space_ok {
+                        return Err(Error::Other(
+                            built
+                                .public
+                                .space_error
+                                .clone()
+                                .unwrap_or_else(|| "目标空间不足".into()),
+                        ));
+                    }
+                    if built.moves.is_empty() && built.album_moves.is_empty() {
+                        return Err(Error::Other("计划中没有可移动的文件".into()));
+                    }
+                    job.prepare_apply_journal(&built)
+                })();
+                match verified {
+                    Ok(journal) => {
+                        job.install_apply_status(&journal);
+                        let result = run_apply(&db, player.as_deref(), &journal_dir, &journal);
+                        job.finish_apply_job(result);
+                    }
+                    Err(error) => job.finish_apply_job(Err(error)),
+                }
+            });
+        if spawned.is_err() {
+            self.running.store(false, Ordering::Release);
+            self.update_status(|status| {
+                status.running = false;
+                status.operation = None;
+                status.current = None;
+                status.last_error = Some("无法启动整理验证线程".into());
             });
             return false;
         }
@@ -5141,6 +5266,85 @@ mod tests {
             OrganizeMode::Album,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn verified_background_apply_checks_token_and_runs_off_request_thread() {
+        let base = temp_root("verify-apply");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let song = album.join("01.flac");
+        write_test_flac(&song);
+        let db = Arc::new(Db::open(&base.join("library.db")).unwrap());
+        let track = add_track(&db, &song, "Song", None);
+        set_model_class(&db, &track, VocalClass::Vocal);
+        let built = build_album_plan_for(&db, &root);
+        let token = built.public.token.clone();
+        let journal_dir = base.join("journals");
+        let make_job = || {
+            Arc::new(OrganizeJob {
+                running: AtomicBool::new(false),
+                planning: AtomicBool::new(false),
+                status: Mutex::new(OrganizeStatus::default()),
+                plan_result: Mutex::new(None),
+                journal_dir: journal_dir.clone(),
+            })
+        };
+        let wait = |job: &Arc<OrganizeJob>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while job.running() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!job.running());
+        };
+
+        let bad_job = make_job();
+        assert!(bad_job.start_apply_verified(
+            db.clone(),
+            None,
+            vec![root.clone()],
+            PlaybackStatus::Stopped,
+            None,
+            vec![OrganizeMode::Album],
+            "stale-token".into(),
+        ));
+        wait(&bad_job);
+        let status = bad_job.status();
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("移动计划已变化")
+        );
+        assert!(song.is_file());
+        assert!(scan_journals(&journal_dir).is_empty());
+
+        let job = make_job();
+        assert!(job.start_apply_verified(
+            db.clone(),
+            None,
+            vec![root.clone()],
+            PlaybackStatus::Stopped,
+            None,
+            vec![OrganizeMode::Album],
+            token,
+        ));
+        wait(&job);
+        let status = job.status();
+        assert!(status.last_error.is_none(), "{:?}", status.last_error);
+        let target = root
+            .join("人声")
+            .join("Artist")
+            .join("Album")
+            .join("01.flac");
+        assert!(target.is_file());
+        assert!(!song.exists());
+        let journals = scan_journals(&journal_dir);
+        assert_eq!(journals.len(), 1);
+        assert_eq!(journals[0].1.state, "applied");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
