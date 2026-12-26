@@ -81,7 +81,9 @@ pending-song queue from this row; same row toggles pause/resume), `下一首`, `
 from the pending list. In this review list, `人声` and `纯音乐` immediately call
 `library.organize.move` for the same path: `album` layout moves that album/side into `人声/` or
 `纯音乐/` (including the `(Instrumental)` album/tag rewrite), merging into an existing target
-album directory while still refusing existing files. Playback must be stopped and the album must
+album directory while still refusing existing files; the regular album organizer preview uses
+the same merge rule, so manually classified leftovers from before this shortcut are moved by
+`按分类整理文件` preview/apply. Playback must be stopped and the album must
 not be blocked by conflicts; if the move fails the verdict stays saved and the top bar shows a
 warning, while a started move polls `library.organize.status` and refreshes library/vocal. The
 `未判定` verdict records classification without moving. There is no album-level verdict or album

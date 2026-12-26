@@ -1198,7 +1198,10 @@ fn build_album_plan(
     playback_status: PlaybackStatus,
     current_track: Option<&Track>,
 ) -> Result<BuiltPlan> {
-    build_album_plan_filtered(db, roots, playback_status, current_track, None, false)
+    // The normal album plan also merges newly classified leftovers into an
+    // existing category album directory (files that already exist still
+    // conflict), so earlier manual verdicts are movable from the tools card.
+    build_album_plan_filtered(db, roots, playback_status, current_track, None, true)
 }
 
 /// Builds the album move plan for the album containing `path` after a manual
@@ -5185,6 +5188,13 @@ mod tests {
 
         db.set_vocal_manual(&unknown_track.path, VocalClass::Vocal)
             .unwrap();
+        let full = build_album_plan_for(&db, &root);
+        assert_eq!(
+            full.public.summary.conflicts, 0,
+            "{:?}",
+            full.public.entries
+        );
+        assert_eq!(full.public.summary.movable, 1, "{:?}", full.public.entries);
         let built = build_album_plan_for_path(
             &db,
             std::slice::from_ref(&root),
