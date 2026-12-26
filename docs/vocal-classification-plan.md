@@ -488,7 +488,8 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 `library.vocal.cleanup`/`ctl vocal cleanup`；元数据 rescan 不触碰 `track_vocal`；
 organizer journal v3 增加 `tags` 操作（pre/post hash、旧/新 Album、CAS 回滚），
 apply 先移动再写标签后 DB，任一阶段失败逆序恢复标签→文件→DB；不支持的标签格式在
-计划期 conflict。
+需要移动时计划期 conflict，旧版本已放入目标 `(Instrumental)` 目录的则跳过原地补写
+标签，不阻塞其余计划项。
 
 - **删除 `stale` 判定**：不再比较 `analyzed_mtime/size` 与 `tracks.mtime/size`；`VocalEntry`
   不暴露过期状态，`VocalDerived`/人工分类页/播放页纠错/整理计划全部移除过期分支与

@@ -604,24 +604,38 @@ struct TagProbeInfo {
     error: Option<String>,
 }
 
+#[derive(Debug)]
+enum TagPlanError {
+    Unsupported(String),
+    Other(String),
+}
+
+impl std::fmt::Display for TagPlanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(message) | Self::Other(message) => formatter.write_str(message),
+        }
+    }
+}
+
 fn plan_album_tag_write_from_probe(
     source: &Path,
     final_path: &Path,
     desired_album: &str,
     probe: &TagProbeInfo,
-) -> std::result::Result<Option<PlannedTagWrite>, String> {
+) -> std::result::Result<Option<PlannedTagWrite>, TagPlanError> {
     let desired = desired_album.trim();
     if desired.is_empty() {
         return Ok(None);
     }
     if let Some(error) = probe.error.as_deref() {
-        return Err(error.to_string());
+        return Err(TagPlanError::Other(error.to_string()));
     }
     if !probe.readable {
-        return Err(format!(
+        return Err(TagPlanError::Other(format!(
             "无法读取音频标签，不能写入专辑标签“{desired}”（{}）",
             source.display()
-        ));
+        )));
     }
     let old_album = probe.album.clone();
     if old_album.as_deref() == Some(desired) {
@@ -633,10 +647,10 @@ fn plan_album_tag_write_from_probe(
         } else {
             probe.format.as_str()
         };
-        return Err(format!(
+        return Err(TagPlanError::Unsupported(format!(
             "需要写入专辑标签“{desired}”，但格式 {format} 不支持写入：{}",
             source.display()
-        ));
+        )));
     }
     Ok(Some(PlannedTagWrite {
         path: final_path.to_string_lossy().into_owned(),
@@ -655,7 +669,7 @@ fn plan_album_tag_write(
     source: &Path,
     final_path: &Path,
     desired_album: &str,
-) -> std::result::Result<Option<PlannedTagWrite>, String> {
+) -> std::result::Result<Option<PlannedTagWrite>, TagPlanError> {
     let probe = crate::metadata::probe::probe_file(source)
         .map(|proof| TagProbeInfo {
             format: proof.format,
@@ -1952,8 +1966,13 @@ fn build_album_plan_filtered(
                         match tag_plan(media_old_path, &new_media_path, &desired) {
                             Ok(Some(tag)) => planned_tags.push(tag),
                             Ok(None) => {}
+                            // Old version only renamed the folder/DB. A file
+                            // already in the target directory cannot be moved
+                            // to repair its tag, so unsupported containers stay
+                            // in place without blocking the rest of the plan.
+                            Err(TagPlanError::Unsupported(_)) if target_dir == source_dir => {}
                             Err(error) => {
-                                track_error = Some(error);
+                                track_error = Some(error.to_string());
                                 break;
                             }
                         }
@@ -2231,8 +2250,9 @@ fn build_album_plan_filtered(
                         match tag_plan(media_old_path, &new_media_path, &desired) {
                             Ok(Some(tag)) => side.tags.push(tag),
                             Ok(None) => {}
+                            Err(TagPlanError::Unsupported(_)) if !target_changed => {}
                             Err(error) => {
-                                side_error = Some(error);
+                                side_error = Some(error.to_string());
                                 break;
                             }
                         }
@@ -2498,7 +2518,9 @@ fn build_album_plan_filtered(
                     conflict_reason = Some(format!("目标路径不是目录：{}", ancestor.display()));
                     break;
                 }
-                if planned_targets.contains(&side.target_text)
+                let merges_existing_dir =
+                    merge_existing && path_exists(&side.target_dir) && side.target_dir.is_dir();
+                if (!merges_existing_dir && planned_targets.contains(&side.target_text))
                     || !local_targets.insert(side.target_text.clone())
                 {
                     conflict_reason = Some(format!(
@@ -7681,6 +7703,137 @@ mod tests {
         let loaded = load_journal(&journal_path(&base, "v2")).unwrap();
         assert_eq!(loaded.version, 2);
         assert!(is_recoverable_journal(&loaded));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_leftovers_merge_into_same_existing_instrumental_album() {
+        let base = temp_root("legacy-merge-existing");
+        let root = base.join("music");
+        let original = root.join("Artist").join("Album");
+        let vocal_dir = root.join("人声").join("Artist").join("Album");
+        let target = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Album (Instrumental)");
+        fs::create_dir_all(&original).unwrap();
+        fs::create_dir_all(&vocal_dir).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("cover.jpg"), b"existing cover").unwrap();
+
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let leftover = original.join("01.flac");
+        let vocal = vocal_dir.join("02 vocal.flac");
+        let inst_leftover = vocal_dir.join("03 inst.flac");
+        write_test_flac(&leftover);
+        write_test_flac(&vocal);
+        write_test_flac(&inst_leftover);
+        let t1 = add_track(&db, &leftover, "Leftover", None);
+        let t2 = add_track(&db, &vocal, "Vocal", None);
+        let t3 = add_track(&db, &inst_leftover, "Inst", None);
+        set_model_class(&db, &t1, VocalClass::Instrumental);
+        set_model_class(&db, &t2, VocalClass::Vocal);
+        set_model_class(&db, &t3, VocalClass::Instrumental);
+
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.public.summary.conflicts, 0,
+            "{:?}",
+            built.public.entries
+        );
+        assert_eq!(
+            built
+                .public
+                .entries
+                .iter()
+                .filter(|entry| entry.action == OrganizeAction::Move
+                    && entry.target == target.to_string_lossy())
+                .count(),
+            2,
+            "{:?}",
+            built.public.entries
+        );
+
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "legacy-merge");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        assert!(target.join("01.flac").is_file());
+        assert!(target.join("03 inst.flac").is_file());
+        assert!(vocal_dir.join("02 vocal.flac").is_file());
+        assert!(target.join("cover.jpg").is_file());
+        assert!(!original.exists());
+
+        let journal_path = journal_path(&journal_dir, "legacy-merge");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(leftover.is_file());
+        assert!(inst_leftover.is_file());
+        assert!(!target.join("01.flac").exists());
+        assert!(!target.join("03 inst.flac").exists());
+        assert!(target.join("cover.jpg").is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn existing_instrumental_directory_skips_unsupported_tag_format() {
+        let base = temp_root("repair-unsupported");
+        let root = base.join("music");
+        let settled = root
+            .join("纯音乐")
+            .join("Artist")
+            .join("Settled (Instrumental)");
+        fs::create_dir_all(&settled).unwrap();
+        let song = settled.join("01.flac");
+        write_test_flac(&song);
+        let unsupported = settled.join("02.wv");
+        let corpus =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        fs::copy(&corpus, &unsupported).unwrap();
+
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let mut track = add_track(&db, &song, "Song", None);
+        track.album = "Settled (Instrumental)".into();
+        db.upsert_track(&track).unwrap();
+        set_model_class(&db, &track, VocalClass::Instrumental);
+        let mut wv_track = add_track(&db, &unsupported, "Unsupported", None);
+        wv_track.album = "Settled (Instrumental)".into();
+        db.upsert_track(&wv_track).unwrap();
+        set_model_class(&db, &wv_track, VocalClass::Instrumental);
+
+        let built = build_album_plan_for(&db, &root);
+        assert_eq!(
+            built.public.summary.conflicts, 0,
+            "{:?}",
+            built.public.entries
+        );
+        assert_eq!(built.public.summary.movable, 1);
+        assert_eq!(built.moves.len(), 1);
+        assert_eq!(built.moves[0].tags.len(), 1);
+        assert_eq!(built.moves[0].tags[0].path, song.to_string_lossy().as_ref());
+
+        let journal_dir = base.join("journals");
+        let journal = journal_from_plan(&built, "repair-unsupported");
+        write_journal(&journal_dir, &journal).unwrap();
+        run_apply(&db, None, &journal_dir, &journal).unwrap();
+        assert_eq!(
+            crate::metadata::probe::probe_file(&song)
+                .unwrap()
+                .tags
+                .album
+                .as_deref(),
+            Some("Settled (Instrumental)")
+        );
+        let journal_path = journal_path(&journal_dir, "repair-unsupported");
+        let applied = load_journal(&journal_path).unwrap();
+        run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+        assert!(
+            crate::metadata::probe::probe_file(&song)
+                .unwrap()
+                .tags
+                .album
+                .is_none()
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -155,7 +155,9 @@ must-follow rules and pointers.
   instrumentals move to `纯音乐/` with album/dir renamed `原专辑名 (Instrumental)`
   and **writes the actual embedded Album tag `(Instrumental)`** via the metadata
   writer with organizer journal CAS/rollback (unsupported formats conflict at
-  plan time); mixed albums split strictly into those two albums with
+  plan time when a move is required; already in the target `(Instrumental)`
+  directory they skip the in-place tag repair instead of blocking apply); mixed
+  albums split strictly into those two albums with
   shared cover art and remapped `tracks.cover_path`; unknown songs stay in place
   with a skip entry until manually classified/migrated; mixed/unknown CUE skips
   (one media file cannot split). Album display groups by song metadata, so
