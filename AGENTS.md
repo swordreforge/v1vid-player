@@ -185,6 +185,12 @@ must-follow rules and pointers.
 
 ## Code Style Guidelines
 
+- Cross-platform file I/O: never call `sync_all`/`sync_data` on a read-only
+  handle; Windows `FlushFileBuffers` needs write access (`ERROR_ACCESS_DENIED`).
+  Temp files rewritten for metadata must be opened read+write before syncing.
+- Tests build filesystem paths with `PathBuf`/`Path::join`
+  (`std::env::temp_dir()` for temp paths); do not hardcode `/music/...` or
+  `/tmp/...` literals.
 - Use descriptive variable names.
 - Follow existing patterns in the codebase.
 - Extract complex conditions into meaningful boolean variables.

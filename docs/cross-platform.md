@@ -345,8 +345,8 @@ unported platforms.
   Windows refuses to truncate a file with a live mapping, so the `SIGBUS` test
   is unix-only; and two spectrum tests used the harness thread name, which
   contains `::`, as a file name.
-- `cargo build --release --bins` — the MSVC link, which `cargo check` cannot
-  reach.
+- `cargo build --bins` — the MSVC link, which `cargo check` cannot reach;
+  debug keeps this gate fast.
 
 This is a portability gate, not a runtime one. A VM (WinBoat-style or a plain
 QEMU install) can confirm the app starts, the tray appears, the named pipe

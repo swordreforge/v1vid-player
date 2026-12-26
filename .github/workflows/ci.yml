@@ -144,7 +144,7 @@ jobs:
         with:
           key: x86_64-pc-windows-msvc-test
       - run: cargo test -p v1vid-core -p v1vid
-      - run: cargo build --release --bins
+      - run: cargo build --bins
 
   # Compile gate for the first non-Linux backend. The Linux-only crates are
   # target-gated and the output/IPC/tray/lyrics paths have stubs, so this
