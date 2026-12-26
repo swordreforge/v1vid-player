@@ -65,7 +65,7 @@ pub(crate) use spatial::SpatialEditor;
 pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use types::{
     BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, ToolsTab, View,
-    WallArt, WindowMode,
+    WallArt, WallInfo, WindowMode,
 };
 pub(crate) use v1vid_core::api::PlaylistSummary;
 
@@ -540,6 +540,7 @@ impl Default for App {
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
             wall_hover: None,
+            wall_info: None,
             bar_hover: None,
             search_open: false,
             drawer: Animation::new(false).very_quick(),
@@ -929,6 +930,9 @@ pub struct App {
     wall_offset: [f32; 2],
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,
+    /// Album info card opened by a right-click on the wall. Cleared by wheel,
+    /// drag, wheel/drag panning, opening an album and wall/view changes.
+    wall_info: Option<WallInfo>,
 
     bar_hover: Option<BarSide>,
     search_open: bool,

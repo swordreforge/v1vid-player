@@ -152,6 +152,9 @@ impl App {
     /// only when the library, query, facet or window width changes; redraws
     /// and pointer moves reuse the result.
     pub(crate) fn refresh_wall_view(&mut self) {
+        // Any layout/filter change invalidates the tile and anchor the info
+        // card was opened against.
+        self.wall_info = None;
         self.query_lower = self.query.trim().to_lowercase();
         let mut visible = Vec::with_capacity(self.wall_groups.len());
         for (index, group) in self.wall_groups.iter().enumerate() {

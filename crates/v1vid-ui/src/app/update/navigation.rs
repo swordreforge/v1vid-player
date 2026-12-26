@@ -25,6 +25,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SetBarHint(enabled) => state.set_bar_hint(enabled),
         Message::SetWindowMode(mode) => state.set_window_mode(mode),
         Message::OpenEqSection(section) => {
+            state.wall_info = None;
             let same_view = state.view == View::Eq;
             if same_view && state.eq_section == section {
                 return Task::none();
@@ -64,6 +65,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             // Navigating is an acknowledgement: a failed action's alert does
             // not follow the user to another page.
             state.status_level = v1vid_core::model::NoticeLevel::Info;
+            state.wall_info = None;
             if view == View::Library {
                 // The library tab (and the wordmark, which sends the same
                 // message) is the wall, not the album that happened to be open

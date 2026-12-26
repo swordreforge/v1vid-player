@@ -19,6 +19,42 @@ fn status(running: bool, generation: u64) -> ScanStatus {
 }
 
 #[test]
+fn right_click_opens_album_info_for_the_tile_under_the_pointer() {
+    let mut app = App {
+        view: View::Library,
+        window_width: 800.0,
+        window_height: 600.0,
+        wall_size: [800.0, 600.0],
+        ..App::default()
+    };
+    let tracks = vec![Track {
+        path: "/music/info.flac".into(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        album: "Info Album".into(),
+        ..Track::default()
+    }];
+    let prepared = prepare_library(
+        LibrarySync::full(1, LibrarySnapshot::from_tracks(tracks)),
+        &app.tracks,
+        app.wall_facet,
+    );
+    let _ = app.apply_library(Ok(prepared));
+    let (x, y) = tile_screen_center(&app, "Info Album").expect("visible tile");
+
+    app.wall_hover = Some([x, y]);
+    app.wall_info_pressed();
+    let info = app.wall_info.as_ref().expect("info card");
+    assert_eq!(info.key, "Info Album");
+    assert_eq!(info.anchor, [x, y]);
+
+    // A right-click without a tile under the pointer closes the card.
+    app.wall_hover = None;
+    app.wall_info_pressed();
+    assert!(app.wall_info.is_none());
+}
+
+#[test]
 fn warm_keys_cover_the_viewport_and_skip_distant_tiles() {
     let tracks = LibrarySnapshot::from_tracks(
         (0..60)

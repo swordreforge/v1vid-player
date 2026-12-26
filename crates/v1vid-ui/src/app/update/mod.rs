@@ -81,6 +81,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::WallPress
         | Message::WallRelease
         | Message::WallWheel(..)
+        | Message::WallInfoPress
         | Message::BarsEnter(..)
         | Message::ToggleSearch
         | Message::CloseSearch

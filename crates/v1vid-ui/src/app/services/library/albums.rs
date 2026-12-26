@@ -328,6 +328,7 @@ impl App {
         ];
         self.wall_warm_dirty = true;
         self.wall_hover = None;
+        self.wall_info = None;
         self.wall_dragging = false;
         self.wall_moved = 0.0;
         self.clear_status();

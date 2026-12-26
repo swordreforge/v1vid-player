@@ -22,6 +22,14 @@ pub(crate) struct StageChannelsCache {
     pub(crate) buffers: [Option<Channels>; 4],
 }
 
+/// One album's info card opened by a right-click on the cover wall.
+#[derive(Debug, Clone)]
+pub(crate) struct WallInfo {
+    pub(crate) key: String,
+    /// Pointer position in wall-canvas coordinates when the card was opened.
+    pub(crate) anchor: [f32; 2],
+}
+
 /// One tile's artwork: the cached thumbnail, its optional duotone variant and
 /// the accent extracted from the cover while the thumbnail was built.
 ///

@@ -11,6 +11,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             let opening = !state.drawer.value();
             state.drawer.go_mut(opening, Instant::now());
             if opening {
+                state.wall_info = None;
                 return Task::batch([state.refresh_queue(), state.refresh_playlists()]);
             }
         }

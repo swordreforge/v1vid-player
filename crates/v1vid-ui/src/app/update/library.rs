@@ -13,10 +13,12 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             state.album_scroll_to = state.album_match_index(&key);
             state.wall_album = Some(key);
             state.search_open = false;
+            state.wall_info = None;
         }
         Message::CloseAlbum => {
             state.wall_album = None;
             state.album_scroll_to = None;
+            state.wall_info = None;
             state.wall_warm_dirty = true;
         }
         Message::AlbumScroll => return state.album_scroll_task(),
@@ -46,28 +48,37 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             if !state.wall_dragging {
                 state.wall_hover = None;
             }
+            state.wall_info = None;
         }
         Message::WallPress => {
+            state.wall_info = None;
             state.wall_dragging = true;
             state.wall_moved = 0.0;
             state.wall_press = state.wall_hover;
         }
         Message::WallRelease => state.wall_released(),
         Message::WallWheel(dx, dy) => {
+            state.wall_info = None;
             let sign = state.scroll_sign();
             state.wall_offset[0] += dx * sign;
             state.wall_offset[1] += dy * sign;
             state.wall_warm_dirty = true;
         }
+        Message::WallInfoPress => state.wall_info_pressed(),
         Message::BarsEnter(side) => {
             state.bar_hover = Some(side);
+            state.wall_info = None;
             return state.sync_wallpaper_input();
         }
         Message::ToggleSearch => {
+            state.wall_info = None;
             state.search_open = !state.search_open;
             state.bar_hover = Some(BarSide::Top);
         }
-        Message::CloseSearch => state.search_open = false,
+        Message::CloseSearch => {
+            state.wall_info = None;
+            state.search_open = false;
+        }
         Message::BarsExit(side) => {
             if state.bar_hover == Some(side) {
                 state.bar_hover = None;
@@ -125,6 +136,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             state.view = View::Library;
             state.wall_album = None;
             state.album_scroll_to = None;
+            state.wall_info = None;
             save_view(View::Library);
             state.wall_tracks_seen = usize::MAX;
             return state.request_thumbs();

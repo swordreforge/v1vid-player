@@ -470,6 +470,9 @@ pub enum Message {
     WallPress,
     WallRelease,
     WallWheel(f32, f32),
+    /// Right-click on the wall: show the album info card under the pointer,
+    /// or close the card when the click lands outside every tile.
+    WallInfoPress,
     BarsEnter(BarSide),
     BarsExit(BarSide),
     ToggleSearch,

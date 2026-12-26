@@ -234,7 +234,10 @@
   edge-to-edge, keep a fixed average size as the window grows, and the wall wraps
   horizontally always and vertically when it is taller than the pane. Drag or wheel pans
   it; a click (movement under 6px) opens the album page, which lists tracks with a play
-  button per row. Thumbnails keep the cover's aspect ratio, fit in 480px and are
+  button per row. Right-clicking a tile opens a floating album info card (cover, album,
+  artist, song/file count and total duration) that flips/clamps inside the pane; scrolling,
+  dragging, leaving the wall, opening bars/search/drawer or changing album/filter/view
+  dismisses it. Thumbnails keep the cover's aspect ratio, fit in 480px and are
   stored as JPEGs under `~/.cache/v1vid/thumbs-v2/`; the playing album gets an accent
   border. The player and album pages show these thumbnails instead of the full cover.
 - `均衡` has two in-page sections (`参数均衡` / `空间`, remembered as

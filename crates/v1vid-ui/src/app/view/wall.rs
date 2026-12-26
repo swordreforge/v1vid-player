@@ -1,10 +1,12 @@
 //! Cover wall: wrapped tile layout, panning and tile rendering.
 
-use iced::widget::{column, container, image, stack, text};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Size};
+use iced::widget::{column, container, image, row, stack, text};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Shadow, Size, Vector,
+};
 
 use crate::app::Message;
-use crate::app::{App, WallArt};
+use crate::app::{App, WallArt, WallInfo};
 use crate::canvas::{Canvas, Placed};
 use crate::library::{AlbumGroup, WallEffect, wrap};
 use crate::typography;
@@ -14,6 +16,10 @@ use crate::wall::WALL_GAP;
 
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
+const WALL_INFO_WIDTH: f32 = 328.0;
+const WALL_INFO_HEIGHT: f32 = 96.0;
+const WALL_INFO_COVER: f32 = 64.0;
+const WALL_INFO_GAP: f32 = 12.0;
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -116,7 +122,8 @@ impl App {
         .align_x(Alignment::End)
         .padding(6);
 
-        let canvas = stack([
+        let info = self.wall_info_layer(width, height);
+        let mut layers: Vec<Element<'_, Message>> = vec![
             Canvas::new(
                 tiles,
                 Length::Fixed(width),
@@ -125,13 +132,18 @@ impl App {
             )
             .into(),
             overlay.into(),
-        ])
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(height));
+        ];
+        if let Some(info) = info {
+            layers.push(info);
+        }
+        let canvas = stack(layers)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height));
 
         iced::widget::mouse_area(canvas)
             .on_press(Message::WallPress)
             .on_release(Message::WallRelease)
+            .on_right_press(Message::WallInfoPress)
             .on_move(move |point| Message::WallHover(point.x, point.y, width, height))
             .on_exit(Message::WallLeave)
             .on_scroll(|delta| {
@@ -152,6 +164,9 @@ impl App {
     pub(crate) fn wall_hover_at(&mut self, x: f32, y: f32, width: f32, height: f32) {
         let mut moved = false;
         if self.wall_dragging {
+            // Dragging pans the wall, so a card anchored in canvas coordinates
+            // no longer sits beside the tile it described.
+            self.wall_info = None;
             let [previous_x, previous_y] = self.wall_hover.unwrap_or([x, y]);
             let delta = [x - previous_x, y - previous_y];
 
@@ -190,7 +205,177 @@ impl App {
             && let Some(key) = self.wall_tile_at(x, y)
         {
             self.wall_album = Some(key);
+            self.wall_info = None;
         }
+    }
+
+    /// Opens the album info card for the tile under the pointer, or closes it
+    /// when a right-click lands on empty wall.
+    pub(crate) fn wall_info_pressed(&mut self) {
+        if self.wall_dragging {
+            return;
+        }
+        let info = self.wall_hover.and_then(|[x, y]| {
+            self.wall_tile_at(x, y).map(|key| WallInfo {
+                key,
+                anchor: [x, y],
+            })
+        });
+        self.wall_info = info;
+    }
+
+    /// Draws the album info card as an overlay above the tiles, anchored in
+    /// wall coordinates with its pointer so scrolling cannot drag it along.
+    fn wall_info_layer(&self, width: f32, height: f32) -> Option<Element<'_, Message>> {
+        let info = self.wall_info.as_ref()?;
+        let group = self.album_group(&info.key)?;
+        let accent = self.accent();
+        let muted = self.muted();
+        let text_color = self.text_color();
+
+        let cover: Element<'_, Message> = match self
+            .wall_thumbs
+            .get(group.key.as_str())
+            .and_then(|art| art.as_ref())
+        {
+            Some(art) => image(art.thumb.clone())
+                .width(Length::Fixed(WALL_INFO_COVER))
+                .height(Length::Fixed(WALL_INFO_COVER))
+                .content_fit(ContentFit::Cover)
+                .into(),
+            None => container(
+                text(
+                    group
+                        .album
+                        .chars()
+                        .next()
+                        .map(String::from)
+                        .unwrap_or_default(),
+                )
+                .font(typography::ui_font())
+                .size(self.px(typography::TITLE))
+                .color(Color { a: 0.5, ..accent }),
+            )
+            .width(Length::Fixed(WALL_INFO_COVER))
+            .height(Length::Fixed(WALL_INFO_COVER))
+            .center_x(Length::Fixed(WALL_INFO_COVER))
+            .center_y(Length::Fixed(WALL_INFO_COVER))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.18, ..accent })),
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into(),
+        };
+
+        let total_ms: u64 = group
+            .songs
+            .iter()
+            .filter_map(|song| self.selected_song_row(song))
+            .map(|track| track.duration_ms())
+            .sum();
+        let summary = if group.indices.len() == group.songs.len() {
+            format!(
+                "{} 首 · 总时长 {}",
+                group.songs.len(),
+                crate::app::format_ms(total_ms)
+            )
+        } else {
+            format!(
+                "{} 首 · {} 个文件 · 总时长 {}",
+                group.songs.len(),
+                group.indices.len(),
+                crate::app::format_ms(total_ms)
+            )
+        };
+        let artist = if group.artist.trim().is_empty() {
+            "未知艺术家"
+        } else {
+            group.artist.as_str()
+        };
+
+        let details = column![
+            text(group.album.as_str())
+                .font(typography::ui_font())
+                .size(self.px(typography::CALLOUT))
+                .color(text_color)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::None),
+            text(artist)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::None),
+            text(summary)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(3)
+        .width(Length::Fill);
+
+        let (base, alpha) = self.panel_fill();
+        let card = container(
+            row![cover, details]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fixed(WALL_INFO_WIDTH))
+        .height(Length::Fixed(WALL_INFO_HEIGHT))
+        .padding(12)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: alpha, ..base })),
+            border: Border {
+                radius: 10.0.into(),
+                color: Color { a: 0.45, ..accent },
+                width: 1.0,
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..container::Style::default()
+        });
+
+        let origin = Self::wall_info_origin(info.anchor, [width, height]);
+        Some(
+            Canvas::new(
+                vec![Placed {
+                    element: card.into(),
+                    position: origin,
+                    size: Size::new(WALL_INFO_WIDTH, WALL_INFO_HEIGHT),
+                }],
+                Length::Fixed(width),
+                Length::Fixed(height),
+                Size::new(width, height),
+            )
+            .into(),
+        )
+    }
+
+    /// Places the info card beside the pointer, flipping left/up near the
+    /// right/bottom edge and clamping to the viewport.
+    pub(crate) fn wall_info_origin(anchor: [f32; 2], viewport: [f32; 2]) -> Point {
+        let max_x = (viewport[0] - WALL_INFO_WIDTH).max(0.0);
+        let max_y = (viewport[1] - WALL_INFO_HEIGHT).max(0.0);
+        let mut x = anchor[0] + WALL_INFO_GAP;
+        let mut y = anchor[1] + WALL_INFO_GAP;
+        if x > max_x {
+            x = anchor[0] - WALL_INFO_WIDTH - WALL_INFO_GAP;
+        }
+        if y > max_y {
+            y = anchor[1] - WALL_INFO_HEIGHT - WALL_INFO_GAP;
+        }
+        Point::new(x.clamp(0.0, max_x), y.clamp(0.0, max_y))
     }
 
     /// Finds the album under a canvas position, using the same wrapped layout
@@ -370,5 +555,27 @@ impl App {
             .on_double_click(Message::PlayAlbum(group.key.clone(), 0))
             .interaction(iced::mouse::Interaction::Pointer)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_card_sits_beside_the_pointer_and_flips_near_edges() {
+        assert_eq!(
+            App::wall_info_origin([100.0, 100.0], [800.0, 600.0]),
+            Point::new(112.0, 112.0)
+        );
+        assert_eq!(
+            App::wall_info_origin([780.0, 590.0], [800.0, 600.0]),
+            Point::new(440.0, 482.0)
+        );
+        // A viewport smaller than the card clamps it to the origin.
+        assert_eq!(
+            App::wall_info_origin([10.0, 10.0], [200.0, 80.0]),
+            Point::new(0.0, 0.0)
+        );
     }
 }
