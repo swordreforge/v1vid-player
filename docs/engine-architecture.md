@@ -205,13 +205,17 @@ original window index.
 Storage is the independent `track_vocal` table (FK to `tracks(path)` cascade)
 plus `vocal_state.revision`; `LibrarySnapshot`/V1RK layouts stay unchanged.
 Rows store class (`0 unknown / 1 vocal / 2 instrumental`), score, source
-(`model/manual`), model id, analyzed `mtime/size`, revision and updated time;
-snapshot rows report `stale` when model `mtime/size` differ from the track.
-`library.vocal.analyze` skips fresh model rows and always skips manual rows
-unless `force` refreshes stale/model rows; `library.vocal.set` writes manual
-overrides; `library.vocal.snapshot/status/cancel` return JSON. Removing tracks
-deletes their vocal rows and bumps the vocal revision. `ctl vocal ...` is the
-CLI; the UI tools cards, library filter and album-row per-track manual marking are wired.
+(`model/manual`), model id, legacy analyzed stamps, revision and updated time.
+Classification validity is **not** tied to file metadata: there is no
+`mtime/size` stale judgment, no cleanup endpoint and no audio fingerprint.
+Metadata completion/tag rewrites/rescans leave `track_vocal` untouched;
+manual and model verdicts stay valid until the user explicitly runs
+`library.vocal.analyze` with `force` or writes a new `library.vocal.set`.
+`library.vocal.analyze` skips existing model rows unless forced and always
+skips manual rows; `library.vocal.snapshot/status/cancel` return JSON.
+Removing tracks deletes their vocal rows and bumps the vocal revision; organizer
+moves update `track_vocal.path`. `ctl vocal ...` is the CLI; the UI tools cards,
+library filter and album-row per-track manual marking are wired.
 The separate classification-based file-moving layer lives in `organize.rs` +
 `db/organize.rs` (`library.organize.plan/apply/status/rollback`, `ctl organize`,
 tools-page card): dry-run token plans, stopped-playback requirement, conflict and
@@ -227,15 +231,18 @@ no album classification/verdict surface: the legacy `album_vocal` table/schema i
 dormant and ignored by the planner and UI. `organize.plan`/`apply` with
 `mode: "album"` splits/moves album directories from live song verdicts. Vocal
 songs keep the original album name under `人声/`; instrumentals go to a separate
-`<album> (Instrumental)` album under `纯音乐/` and their `tracks.album` is
-renamed; mixed albums are split strictly into those two albums (audio + `.lrc`
-moved, cover images shared and `cover_path` remapped). Unknown songs stay in
-place with the cover and an `unknown` skip plan entry unless the user manually
-classifies/migrates them; stale rows block the album (`stale`); mixed/unknown
-CUE media still skips because one media file cannot be split. The scanner keeps
-the split on rescan by applying the `(Instrumental)` directory convention to
-album names without rewriting audio tags. Journals record file moves, shared
-cover copies (`copy=true`), path/album/cover changes and rollback cleanup dirs.
+`<album> (Instrumental)` album under `纯音乐/`, with both `tracks.album` and
+the actual embedded Album tag written as `<album> (Instrumental)` (design target:
+reuse metadata writer + organizer journal CAS rollback; directory-only rename is
+not enough). Mixed albums are split strictly into those two albums (audio +
+`.lrc` moved, cover images shared and `cover_path` remapped). Unknown songs stay
+in place with the cover and an `unknown` skip plan entry unless the user manually
+classifies/migrates them; classification never becomes stale from metadata
+changes. Mixed/unknown CUE media still skips because one media file cannot be
+split. Album display groups by song metadata, so written tags + DB album split
+the wall into two albums; the scanner `(Instrumental)` directory convention is
+only a rescan fallback. Journals record file moves, shared cover copies
+(`copy=true`), path/album/cover changes, tag writes and rollback cleanup dirs.
 `mode: "file"` remains the legacy per-file plan.
 
 ## Metadata completion
@@ -255,8 +262,9 @@ instead of timing out. Default apply fills empty fields/embedded covers only,
 requires stopped playback and the operation gate, writes through a sibling temp
 file + atomic replace, journals old values/hashes for CAS rollback, then
 rescans only affected files (`scan::rescan_paths`) keeping loudness columns and
-leaving `track_vocal` rows stale. Unsupported containers (APEv2/DSF/DFF) and CUE
-virtual tracks are explicitly skipped. `data_dir/metadata/*.json` journals and
+leaving `track_vocal` rows untouched (no stale/cleanup side effects). Unsupported
+containers (APEv2/DSF/DFF) and CUE virtual tracks are explicitly skipped for
+writing (read-only previews remain available). `data_dir/metadata/*.json` journals and
 `cache_dir/metadata/` provider cache; details: @docs/metadata-completion-plan.md
 and @docs/metadata-completion-impl-plan.md.
 

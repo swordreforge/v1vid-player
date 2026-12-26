@@ -83,11 +83,16 @@
 
 ## 2. 按分类整理仍不写 `(Instrumental)` 音频标签
 
-- 记录日期：2026-12-25
-- 状态：待办。`organize` 目前仍只移动目录/文件并更新 `tracks.album`、
+- 记录日期：2026-12-25；设计确认：2026-12-26（文档先落，代码随后改）
+- 状态：待实现。`organize` 目前仍只移动目录/文件并更新 `tracks.album`、
   `cover_path` 等 DB 字段；扫描器通过 `(Instrumental)` 目录约定在重扫时
-  保持专辑名，但音频文件自身标签未写入该后缀。
-- 关联：元数据补全工具（`docs/metadata-completion-plan.md`）已提供
-  `metadata/write.rs` 标签写入与 journal/CAS 回滚能力，但本项未接入 organizer。
-- 验收：拆分后的器乐文件音频标签专辑名带 `(Instrumental)`；可由 organizer
-  journal 回滚；写入后重扫/播放一致；不破坏现有 `track_vocal` stale 规则。
+  保持专辑名，但音频文件自身 Album 标签未写入该后缀。
+- 目标规则：`mode: album` 拆分保留原有规则；器乐侧 mover 之外必须把实际音频标签
+  Album 写成 `原专辑名 (Instrumental)`（复用 `metadata/write.rs` 临时副本+原子替换+
+  写后读回校验），并纳入 organizer journal 回滚；`tracks.album`、嵌入标签、目录名一致，
+  专辑墙按歌曲元数据分组自然显示两个专辑；扫描器目录约定降级为旧数据/重扫兜底。
+- 分类边界：删除 `track_vocal` 的 `mtime/size` stale 判定与清理补丁；元数据写入/
+  重扫/标签改写对歌曲分类无副作用（不删除、不改判、不标过期，不保存音频指纹）。
+- 验收：拆分后的器乐文件探针读回 Album 带 `(Instrumental)`；DB/目录/UI 分组一致；
+  重扫不合并；rollback 恢复原音频标签/目录/DB/封面；对已分类文件做元数据补全后
+  `track_vocal` class/source/score 完全不变。

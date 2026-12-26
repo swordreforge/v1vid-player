@@ -6,8 +6,11 @@
 IPC、`ctl vocal` 与 UI（工具页卡片、曲库筛选、播放页纠错、人工分类歌曲列表）已接入；
 按歌曲分类移动文件作为独立的 `organize` 模块/IPC/CLI/工具卡片落地，带 dry-run 计划、
 确认令牌、冲突/空间检查、持久日志与回滚。`mode: album` 按单曲判决拆分专辑：
-人声部分保留原专辑名，非人声部分主动改名/移入 `专辑名 (Instrumental)`，两边共享封面；
-unknown 暂留原地（可之后手动分类/迁移）；CUE 媒体以整张为单位、混合 CUE 暂跳过。
+人声部分保留原专辑名，非人声部分主动改名/移入 `专辑名 (Instrumental)`，并把实际音频
+标签的 Album 写成 `原专辑名 (Instrumental)`（不只改目录/DB），两边共享封面；unknown
+暂留原地（可之后手动分类/迁移）；CUE 媒体以整张为单位、混合 CUE 暂跳过。歌曲级分类
+不因元数据补全、标签/封面改写、重扫或文件移动而失效或被清理；只有用户显式重新分析或
+人工判决才改变分类结果。
 
 ## 当前结论（2026-12-24）
 
@@ -34,8 +37,9 @@ unknown 暂留原地（可之后手动分类/迁移）；CUE 媒体以整张为�
   判决；不存在“人声专辑/器乐专辑”分类或专辑级 verdict。`organize.plan` 的
   `mode: album` 按单曲结果拆分/移动专辑目录：人声歌曲保留原专辑名进入 `人声/`；
   器乐/非人声歌曲主动改名 `专辑名 (Instrumental)` 进入 `纯音乐/`；拆分后的两个专辑
-  共享封面；`unknown` 暂留原目录（除非用户通过工具手动迁移）。过期 `stale` 仍阻止该专辑
-  移动；CUE 需要每个 span 都有人工判决且整张媒体一致，混合 CUE 暂不拆。
+  共享封面，且器乐侧实际音频标签的 Album 写入 `(Instrumental)` 后缀；`unknown` 暂留原目录
+  （除非用户通过工具手动迁移）。分类不按 `mtime/size` 判过期、不因元数据改写失效或清理；
+  CUE 需要每个 span 都有人工判决且整张媒体一致，混合 CUE 暂不拆。
 - **专辑元数据/命名约定当作提示**：`(Instrumental)`、`伴奏` 等文件名/目录名/元数据
   约定小幅修正歌曲分数（`-0.20`/`+0.06`），不另建专辑分类字段，也不把分类桶当提示。
 - 下一步：继续用人工标注复核阈值/unknown 比例，并按试听结果调整阈值与名称提示权重。
@@ -130,11 +134,15 @@ unknown 暂留原地（可之后手动分类/迁移）；CUE 媒体以整张为�
 - 原生可选元数据补全工具已落地（`core/src/metadata/`、`library.metadata.*`、`ctl metadata`、
   工具页 `元数据补全` 子页签），设计/边界见 @docs/metadata-completion-plan.md 与
   @docs/metadata-completion-impl-plan.md；默认离线只填空，写入后只重扫受影响文件。
-- 分类原型和生产功能都不改写标签、不移动文件，只读取音频并保存分类结果
-  （生产阶段写入独立 `track_vocal` 表）。
-- 元数据写入/外部脚本重写音频文件会让 `mtime/size` 变化并使分类结果过期：
-  分类与元数据写入通过 operation gate 互斥、不能并发；写入后 UI 明确提示重新分类，
-  或后续改用只覆盖音频内容的稳定指纹。
+- 分类任务本身不改写标签、不移动文件，只读取音频并保存分类结果（生产阶段写入独立
+  `track_vocal` 表）。
+- **元数据操作无分类副作用**：元数据补全（标签/封面改写、重扫、回滚）不得修改、删除或
+  重新判定 `track_vocal`，也不得产生“过期”计数/清理队列；分类与元数据写入仍通过
+  operation gate 互斥避免并发写文件，但元数据完成后分类结果原样保留。不引入音频指纹/
+  mtime/size 重新判定分类；只有用户显式 `vocal analyze`（force 或首次缺失）或
+  `library.vocal.set` 人工判决才改变歌曲分类。
+- 只有真正的曲目删除/路径变更走对应生命周期：删除由 FK/删除路径清理孤儿；organizer
+  移动时同步 `track_vocal.path` 保留结果。
 
 ### 2. 生产数据层（已落地）
 
@@ -156,10 +164,11 @@ track_vocal
 ```
 
 - 分类变化使用独立 revision，不使曲库 snapshot 失效；删除曲目时显式清 vocal 行并 bump vocal revision。
-- 文件 `mtime + size` 变化后旧模型结果 `stale=true`。
+- `analyzed_mtime/size` 仅作历史信息保留（或后续迁移移除），**不再参与有效性/过期判断**；
+  `stale` 判定从 API/UI/organizer 移除。元数据改写文件大小/时间不影响分类结果。
 - CUE 虚拟曲目按 `path` 单独保存，用 `decode::Reader::open_span` 分析。
 - `library.vocal.set` 写 `source=manual`、`score=NULL`；后续模型任务始终跳过 manual 行。
-- `set_vocal_manual` 与 `set_vocal_model` 都写 `analyzed_mtime/size`；`stale` 只对 model 行计算。
+- `set_vocal_manual` 与 `set_vocal_model` 写分类后即长期有效，直到显式重新分析/人工改判。
 
 ### 3. 引擎与任务层（已落地）
 
@@ -172,8 +181,8 @@ track_vocal
 - 只能由 `library.vocal.analyze` / `ctl vocal analyze` 显式启动；
   不随扫描/启动/播放运行。
 - 采样窗口分析：`Reader::open_span` + `seek` 只解码 3 秒窗口，目标 16 kHz、
-  立体声折单声道、`-50 dBFS` 静音跳过；`force` 重跑 model 行，manual 行始终跳过；
-  未变化且非 stale 的 model 行跳过。
+  立体声折单声道、`-50 dBFS` 静音跳过；首次缺失或 `force` 时分析 model 行，manual
+  行始终跳过；已有非 manual 行在非 force 运行中跳过，不按 mtime/size 自动重跑。
 - 模型权重已内置在 `v1vid-tool`（约 3.1 MB），离线推理、不上传音频。
 - 真实 WAV 测试覆盖：首次分析写库、第二次跳过、manual 覆盖后即使 `force` 也跳过。
 
@@ -208,7 +217,7 @@ library.vocal.set        手动标记 {path, class}
 - 工具页用“工具卡片”组织，当前有「人声 / 纯音乐分类」与「按分类整理文件」
   两张卡片，后续可继续追加；未实现的工具不显示空占位。
 - 分类卡片内容：
-  - 概览：已分类/总数、人声/纯音乐/未判定/未分类、过期(stale)、手动标记数量
+  - 概览：已分类/总数、人声/纯音乐/未判定/未分类、手动标记数量（不显示过期/清理）
   - 按钮：无数据为「开始分类」；已有数据为「重新分析」(`force`)；运行中显示
     「取消」并禁用其他操作
   - 进度条、当前曲目、处理计数、错误数、最后错误
@@ -251,10 +260,10 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 <music_root>/未判定/<原相对路径>
 ```
 
-- 有分类结果且非 `stale` 的文件按 `vocal / instrumental` 归类；没有 `track_vocal`
-  行或模型判为 `unknown` 的归 `未判定`。
+- 有分类结果（model 或 manual，不因元数据改变失效）的文件按 `vocal / instrumental`
+  归类；没有 `track_vocal` 行或模型判为 `unknown` 的归 `未判定`。
 - 已在分类目录中的文件为 `skip`（已是目标路径）。
-- `stale` 模型结果不用于移动（跳过，提示先重新分析）；不在扫描目录内的文件跳过。
+- 不在扫描目录内的文件跳过；分类记录本身不会因文件 mtime/size 变化而被判过期。
 - CUE 整张媒体按所有 span 的分类分组：全部一致才移动整张媒体与匹配的 `.cue`
   工作表；分轨分类不一致或找不到/多个匹配 CUE、CUE 引用含子目录时跳过整张媒体，
   不拆分媒体文件。
@@ -297,8 +306,9 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 - 目标布局不提供自定义目录模板；源文件重命名/压缩/标签改写不属于移动层。
 - CUE 仅支持单 FILE、同目录相对文件名的整张媒体移动；复杂 CUE 路径跳过等待手工处理。
 - 目标同名冲突默认拒绝而不是自动改名；需要用户先处理目标文件后重新预览。
-- 回滚只撤销路径移动与队列更新，不撤销用户之后对文件内容/标签的修改；若手动改了
-  目标路径文件，存在性检查会拒绝冲突回滚并报告原因。
+- 回滚撤销路径移动、队列/DB 更新以及 organizer 自己写入的 `(Instrumental)` 音频标签；
+  不撤销用户之后对文件内容/标签的修改；若手动改了目标路径文件，存在性检查会拒绝冲突
+  回滚并报告原因。
 - 移动日志保留最近 50 份，防止无限增长；超过后最旧日志被裁剪。
 
 ### 6. 歌曲级判决与专辑整理（当前实现）
@@ -336,29 +346,33 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 `organize.plan`/`apply` 的 `mode: album` 按专辑目录（多碟 `Disc N` 归并父目录）读取实时
 `track_vocal` 结果并严格拆分专辑，不读取任何专辑分类表：
 
-- 全部 `vocal` 且非过期 → 整张目录移动到 `人声/<原相对路径>/...`（保留原专辑名）；
-- 全部 `instrumental` 且非过期 → 整张目录移动到 `纯音乐/.../<专辑名> (Instrumental)`，
-  同时把曲库 `tracks.album` 改为 `<原专辑名> (Instrumental)`（已有 instrumental/伴奏命名
-  不重复加后缀）；
+- 全部 `vocal` → 整张目录移动到 `人声/<原相对路径>/...`（保留原专辑名）；
+- 全部 `instrumental` → 整张目录移动到 `纯音乐/.../<专辑名> (Instrumental)`，
+  同时把曲库 `tracks.album` 与音频文件实际嵌入的 Album 标签改为
+  `<原专辑名> (Instrumental)`（已有 instrumental/伴奏命名不重复加后缀）；标签写入走
+  metadata writer + organizer journal 校验/回滚；
 - 同一专辑既有 `vocal` 又有 `instrumental` → 拆成两个独立专辑：
   - 人声歌曲 → `人声/<原相对路径>/...`，专辑名保持原样；
-  - 非人声（器乐）歌曲 → `纯音乐/.../<专辑名> (Instrumental)`，`tracks.album` 改为
-    `<原专辑名> (Instrumental)`；
+  - 非人声（器乐）歌曲 → `纯音乐/.../<专辑名> (Instrumental)`，`tracks.album` 与实际
+    音频标签的 Album 都改为 `<原专辑名> (Instrumental)`；
   - 两边共享同一张封面：目录内封面图片复制/移动到两个目标并重写 `tracks.cover_path`；
     `.lrc` 跟随各自音频移动；源目录清空后再移除；
   - 同步更新 `track_vocal.path`、歌单、`tracks.album`/`cover_path`，支持整张日志回滚；
 - 存在 `unknown`/未分类歌曲 → unknown 歌曲及其封面暂不动；已知的人声/器乐歌曲仍按上面
   规则拆分/移动，`entries` 额外给出 `skip` + `reason_code=unknown`；除非用户把该曲分类或
   通过工具手动迁移（legacy `mode: file` 仍是显式逐文件入口）；
-- 存在过期模型行 → 整张专辑 `skip` + `reason_code=stale`，提示先重新分析；
+
 - 正在播放该专辑 → `skip` + `playing`；已在目标分类目录 → `already_organized`；
 - 含 CUE 媒体 → 每个 span 都必须有人工歌曲判决；全部同为人声/器乐才移动整张 CUE 目录
   （器乐目录/专辑名同样加 `(Instrumental)`），混合 CUE/未知 CUE/复杂 CUE 暂跳过
   （`mixed` / `unknown` / `cue_complex`），因为同一媒体文件无法物理拆成两半；
 - 目标目录/文件冲突、空间不足、数据库路径冲突阻止 apply；必须停止播放并校验计划 token。
-- 为让拆分在重新扫描后不合并，扫描器读取专辑目录名中的 `(Instrumental)` 约定：如果目录
-  名带 `(Instrumental)` 而音频标签仍是原专辑名，索引入库时按目录约定补上
-  `(Instrumental)`；不重写音频标签文件本身。
+- 为让拆分在重新扫描后不合并，organizer apply 必须把实际音频标签 Album 写成
+  `(Instrumental)`（而不是只改目录/DB），随后重扫/播放器/外部读取均一致；扫描器的
+  `(Instrumental)` 目录约定仅作为旧数据/兼容重扫兜底，不能替代音频标签写入。
+- 专辑显示按歌曲元数据 `(album, artist)` 分组：标签/DB 都分裂为 `专辑名` 与
+  `专辑名 (Instrumental)` 后，封面墙/专辑详情显示为两个独立专辑；回滚同时恢复音频标签、
+  DB 字段与目录/封面。
 
 #### 6.4 目录/附属文件与 JSON 回滚
 
@@ -375,10 +389,11 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 
 - 工具页拆成 `分类与整理` 与 `人工分类` 两个子页签；专辑详情页/封面墙不再显示专辑
   分类徽标或“手动/自动”标签；
-- `人工分类` 是**歌曲列表**：只列未分类/模型 unknown/过期单曲；每行提供 `试听`
+- `人工分类` 是**歌曲列表**：只列未分类/模型 unknown 单曲（不按 mtime/size 判过期，
+  不提供清理过期按钮）；每行提供 `试听`
   （按待分类列表顺序播放/暂停）、`下一首`、`人声`、`纯音乐`、`未判定` 一键歌曲判决，
   写入 `library.vocal.set` 后从列表移除；
-- 播放页头部只显示一行克制的当前歌曲分类（`人声/纯音乐/未判定/未分类`，过期附提示）
+- 播放页头部只显示一行克制的当前歌曲分类（`人声/纯音乐/未判定/未分类`，不显示过期标记）
   和小号 `纠错`；点击打开歌曲详情浮层（标题/艺术家/专辑/音频信息/路径/分数）并仅提供
   单曲 `人声/纯音乐/未判定` 修正，不移动文件；
 - 工具页整理卡片只显示计划摘要、冲突、进度与日志，不再铺开长串 skip 明细；
@@ -387,14 +402,16 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 
 #### 6.6 验证重点
 
-- 歌曲级 model/manual 判决与独立 revision；manual 优先、过期按 `mtime+size`、CUE span
-  按 `#cueN` 单独分类；
+- 歌曲级 model/manual 判决与独立 revision；manual 优先、分类不因元数据/mtime/size 改写
+  失效、CUE span 按 `#cueN` 单独分类；
 - 名称提示对 `(Instrumental)`/`伴奏`/`清唱` 等生效，不误伤 `Vocaloid`/普通名称，忽略
   分类桶名；
 - 混合专辑拆成原专辑名与 `专辑名 (Instrumental)` 两个专辑；器乐专辑主动改名；
-  封面共享且 `cover_path` 正确；unknown 留原地；stale 阻止移动；混合 CUE 跳过；
-- 迁移后 track/vocal/playlist/tombstone/队列/album/cover 一致，封面复制随回滚删除，
-  JSON 日志可回滚；重新扫描后 `(Instrumental)` 目录约定仍保持拆分；
+  实际音频标签 Album 写入后缀，DB/标签/目录一致，封面共享且 `cover_path` 正确；
+  unknown 留原地；混合 CUE 跳过；
+- 元数据补全/标签改写/重扫后 `track_vocal` class/source/score 不变，不产生过期/清理；
+- 迁移后 track/vocal/playlist/tombstone/队列/album/cover 一致，organizer 标签写入随日志
+  回滚恢复，封面复制随回滚删除；重新扫描后仍保持拆分；
 - 工具页人工分类列表、播放页纠错浮层与旧 daemon 回退均有构建/状态测试。
 
 > 路径移动/元数据迁移的原子性、journal 回滚、快照与并发缺陷审计见
@@ -455,19 +472,26 @@ IPC 为 `library.organize.*`，CLI 为 `ctl organize ...`。
 - 模型许可证允许随程序分发，并记录到 `THIRD_PARTY_NOTICES.md`。
 - 固定特征和权重格式，Rust 推理结果与 Python 原型分数误差可接受。
 
-## 7. 修订（2026-12-26，失效分类记录连带清理）
+## 7. 修订（2026-12-26，废弃 mtime/size stale 与清理补丁，采用真正标签分裂）
 
-- 元数据补全改写文件会改变 `mtime/size`，使旧 `track_vocal` 模型结果变成
-  `stale`（“过期”）。这类由元数据注入产生的失效记录不再长期留在人工分类队列：
-  元数据 apply/rollback 重扫后自动删除受影响音频的 stale 模型行，并连带清理
-  过期/孤儿的旧版 `album_vocal` 行；manual 行与未受影响的 fresh 模型行保留。
-- 新增 `library.vocal.cleanup`（CLI：`ctl vocal cleanup` / `clean-stale`），直接删除：
-  - `track_vocal` 中 `source=model` 且 `mtime/size` 与文件不一致的过期行；
-  - `track_vocal` 中路径已不在 `tracks` 的孤儿行；
-  - `album_vocal` 中 fingerprint 已失效的过期行与目录不存在的孤儿行。
-  被清理的过期曲目变为“未分类”（仍在人工分类列表，可重新分析），不会写成
-  manual 暂不记录，也不会阻塞后续模型重分析；manual 判决不被清理。
-- UI 人工分类页在有过期条目时显示「清理失效记录 (N)」按钮，一次调用清理并刷新
-  快照；状态栏报告清理数量（过期曲目/孤儿曲目/过期专辑/孤儿专辑）。
-- 回归测试：DB 清理删除 stale model 与孤儿 album 行、保留 manual/fresh 行并 bump
-  revision；元数据写入重扫后该曲 stale 行自动消失；UI 清理结果提示。
+**结论：分类有效性不许依赖元数据，也不许靠清理/指纹补丁。**
+
+- **删除 `stale` 判定**：不再比较 `analyzed_mtime/size` 与 `tracks.mtime/size`；`VocalEntry`
+  不暴露过期状态，`VocalDerived`/人工分类页/播放页纠错/整理计划全部移除过期分支与
+  `清理失效记录` 按钮；`library.vocal.cleanup`/`ctl vocal cleanup` 一并移除。
+- **元数据操作无分类副作用**：元数据补全/标签封面改写/重扫/回滚不得删除、重置或改判
+  `track_vocal`（manual 与 model 都保留）；operation gate 只阻止并发写文件，不把分类
+  标 stale。只有显式 `vocal analyze`（缺失首次或 force）与 `library.vocal.set` 改变分类。
+- **不保存音频指纹**：不以新增指纹元数据/额外字段作为分类身份；分类按歌曲路径持久化，
+  路径变化由 organizer 事务同步 `track_vocal.path`，删除走既有清理/FK。
+- **organizer 真正写专辑标签**：`mode: album` 规则不变（人声保留原专辑名、器乐
+  `原专辑名 (Instrumental)`、共享封面、unknown 留原地、CUE 整张人工一致才移动）；
+  但 apply 时必须把器乐侧实际音频文件的嵌入 Album 标签写成 `原专辑名 (Instrumental)`，
+  并与 `tracks.album`、目录名一致。复用 metadata writer（临时副本+原子替换+写后读回校验）
+  并纳入 organizer journal 回滚；标签写入失败的曲目不能只改 DB/目录后假装成功。
+- **显示按标签分裂**：专辑墙按歌曲元数据 `(album, artist)` 分组，标签与 DB 同步后自然显示
+  为两个独立专辑；扫描器 `(Instrumental)` 目录约定降级为旧数据/重扫兜底。
+- **验收**：已分类文件经元数据补全后 `track_vocal` 行列、class、source、score 完全不变，
+  人工分类页无“过期”计数/清理按钮；混合专辑 split apply 后读回实际音频标签
+  `Album == "原专辑名 (Instrumental)"`、`tracks.album` 一致、目录在 `纯音乐/...`、
+  封面共享且 UI 分组为两个专辑；rollback 恢复原标签/目录/DB/封面；重扫后不合并。

@@ -14,7 +14,7 @@
 | 匹配门槛 | 沿用原型 0.72 左右，实施阶段 2 用样本/测试校准；低分与歧义跳过 |
 | 字段写入 | 默认只填空字段；覆盖已有值必须通过 plan 的 `overwrite` 白名单显式授权 |
 | 封面 | 默认只在文件没有内嵌封面时嵌入；不覆盖已有封面；sidecar 默认关闭 |
-| 写后处理 | 只重扫受影响文件/目录，刷新快照；`track_vocal` 按现有规则变 stale |
+| 写后处理 | 只重扫受影响文件/目录，刷新快照；`track_vocal` 原样保留，不判 stale/不清理/不重判 |
 | 播放/并发 | 需要停止播放；通过 `Engine` operation gate 与扫描/分析/分类/整理互斥 |
 | 回滚 | 独立 metadata journal；按文件 hash CAS 回滚，外部已修改则保留并 warning |
 | 第一版格式 | 写入仅 FLAC / Opus / MP3 / MP4(M4A) / WAV；APEv2、DSF/DFF、CUE span 显式跳过 |
@@ -455,7 +455,7 @@ struct MetadataJournalFile {
 - **apply 前置**：存在未完成 metadata journal 时拒绝新 apply；与 organize 的 pending
   journal 也互不干扰但操作 gate 互斥（不禁止用户先回滚 organize 再元数据写入）。
 
-### 5.6 写入后数据库刷新与分类 stale
+### 5.6 写入后数据库刷新（分类无副作用）
 
 - `MetadataJob` 在文件写入完成后调用新增的 `scan::rescan_paths`：
   - 对每个实际写入的音频路径重新 `scan::track::read_track_cached`（共享 `SidecarCache`），
@@ -463,9 +463,10 @@ struct MetadataJournalFile {
   - 不删除未涉及曲目；保留 `lufs`/`album_lufs` 等不被 UPSERT 覆盖的列；
   - 若新建了 `cover.jpg` 且 `strict_covers == false`，重扫该目录所有已索引音频；
   - 更新后 `library_revision` 正常递增，`Engine::snapshot_cache` 自动失效。
-- `track_vocal` 不删除/不重置：因为标签重写改变文件 `mtime/size`，现有 stale 规则
-  会把已有分类标为过期；UI 状态/提示明确显示“元数据已写，分类可能过期，可重新分类”。
-  重新跑 `vocal analyze` 时 model 行按现有 stale 逻辑更新（manual 永久保留）。
+- 元数据写入/重扫对 `track_vocal` **零副作用**：不删除、不重置、不改判、不标记过期；
+  不因 `mtime/size` 变化设置 `stale`，不新增音频指纹，不提供清理过期记录。manual 与
+  model 分类结果全部原样保留；只有用户显式 `vocal analyze force` 或人工 `vocal.set`
+  才改变分类。重跑非 force 时已有 model 行直接跳过。
 - 回滚后同样重扫受影响路径，使 DB/封面路径恢复到文件现状。
 
 ### 5.7 Operation gate 与播放状态
@@ -540,7 +541,7 @@ struct MetadataJournalFile {
       rollback（CAS 校验 → 反向重建/原子替换/删除 sidecar → 重扫 → rolled_back）、
       启动自动恢复、spawn 失败清理。
 - [x] `scan::rescan_paths` + DB 集成：只重扫受影响文件/目录，保留 lufs/album_lufs，
-      更新 library revision；测试 stale 行为与 `track_vocal` 行保留。
+      更新 library revision；测试 `track_vocal` 行完全保留、无 stale/清理行为。
 - [x] Operation gate 对称接入：metadata apply/rollback 与 scan/analyze/vocal/organize 互斥；
       停止播放要求。
 - [x] API/IPC `apply/status/rollback` + client + `ctl metadata apply|status|rollback`；
@@ -562,7 +563,7 @@ struct MetadataJournalFile {
       （可匹配/跳过/歧义/不支持）、确认应用、回滚（二次确认）、
       进度/当前文件/错误/最近日志；unsupported daemon 提示。
       第一版 UI 不提供字段覆盖开关（保持只填空）；覆盖仅 CLI 显式白名单。
-- [x] 应用/回滚完成后刷新 library + vocal（显示分类可能 stale 提示）。
+- [x] 应用/回滚完成后刷新 library + vocal（分类结果保持有效，无过期提示/清理）。
 - [x] AcoustID：`data_dir/acoustid.key`（Unix 0600）或 `ACOUSTID_KEY` 环境变量；
       检测 `fpcalc`；`acoustid` source 按原逻辑触发；不记录 key。
 - [ ] 本地封面/CUE/`补漏` 规则接入（实施记录：本地封面与本地推断已接入；CUE 元数据只读推断未做；（实施记录：本地封面/本地规则已接入；CUE 虚拟曲目仍跳过）
@@ -585,7 +586,7 @@ struct MetadataJournalFile {
 | 写入 | 每种支持格式：音频流解码仍可播放、未修改标签帧/歌词/ReplayGain/原封面保留、新增封面宽高正确、写后 probe 读回一致；WAV 音频数据不变 |
 | journal | checksum 篡改拒绝、原子写入、临时文件清理、崩溃在 rename 前/后/重扫前恢复、重叠 journal 阻塞旧回滚、保留最近 N 条 |
 | 回滚 | 字段/封面恢复旧值；apply 后外部改文件 → 保留外部修改并 warning；sidecar 被替换/删除安全处理；无播放时才能回滚 |
-| DB/快照 | 写后 rescan 更新 metadata/cover/size/mtime、保留 lufs/album_lufs、library revision 递增、snapshot 一致；track_vocal 保留并 stale |
+| DB/快照 | 写后 rescan 更新 metadata/cover/size/mtime、保留 lufs/album_lufs、library revision 递增、snapshot 一致；track_vocal 原样保留且不产生 stale/清理 |
 | 并发 | metadata apply 拒绝 scan/analyze/vocal/organize 启动，反之亦然；重复 apply 拒绝；operation gate 锁不跨网络 plan |
 | UI | 顶部子页签切换（分类与整理 / 人工分类 / 元数据补全），默认 Overview；元数据面板状态渲染/按钮禁用；轮询完成刷新 library/vocal；unsupported daemon；form_cache 指纹触发重绘；测试不写真实曲库 |
 | 跨平台 | Linux 完整测试；Windows 目标 `cargo check`/现有 `test-windows` 门；替换已有文件封装单测/条件编译检查 |
@@ -600,8 +601,9 @@ struct MetadataJournalFile {
   （类似 organize `space_ok`），空间不足拒绝；大库分批逐文件释放临时副本。
 - **封面写坏/播放器兼容**：先验证 FLAC/Opus/ID3/MP4 常见播放器与 v1vid 扫描/解码；
   不支持的容器继续跳过。
-- **`(Instrumental)` 标签写入**：本工具提供可复用写入层，但不在本计划中修改 organizer；
-  后续单独立项接入 organize journal 与分类 stale 策略。
+- **`(Instrumental)` 标签写入**：本工具提供可复用的写入/校验/回滚层；organizer split
+  将接入该层写入实际 Album 标签 `原专辑名 (Instrumental)`（见 vocal-classification-plan
+  第 7 节），分类本身不受元数据改写影响。
 - **CUE 多 span**：第一版跳过，避免一个媒体文件被多个 span 的不同标题覆盖；
   若未来支持需设计 CUE sheet 自身字段与媒体统一变更规则。
 - **v1vid-lite**：本次不要求 lite 工具页接入；daemon IPC 可用后可按需加最小 CLI/子页签，
@@ -625,7 +627,7 @@ struct MetadataJournalFile {
 - 验证：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace`；核心 metadata 测试覆盖本地/在线字段白名单、
   过期 token、journal checksum/裁剪/重叠、崩溃恢复、CAS 回滚、sidecar、五种格式解码回归、
-  `lufs`/`track_vocal` stale 保留；UI 工具页覆盖子页签与旧 daemon 状态。
+  `lufs` 保留、`track_vocal` 原样保留（无 stale/清理）；UI 工具页覆盖子页签与旧 daemon 状态。
 - 进度反馈：`MetadataStatus` 以真实计数上报总进度（目录 `done/total`）与当前阶段
   （`stage_done/stage_total` + 标签：磁盘探测/联网检索 n/m/候选专辑 n/m/封面等），
   不再使用 0–1000 刻度；UI 在 `metadata_planning`/`metadata_inventory_in_flight` 时
@@ -736,6 +738,10 @@ struct MetadataJournalFile {
 - 回归测试：部分写入（只读第二个文件失败时第一个仍写入并可回滚；已有 cover.jpg 只
   使 sidecar 失败、音频仍写入）、>64 KiB 封面 sidecar、错误包含文件路径/阶段/原因、
   provider 熔断后第三次立即跳过且不影响其他来源、UI 部分失败提示与失败明细渲染。
+- **后续修订（先落文档，代码待改）**：废弃 `mtime/size` stale 判定与
+  `library.vocal.cleanup`/清理按钮；元数据补全/重扫对 `track_vocal` 无副作用；
+  organizer split 必须实际写音频 Album 标签 `(Instrumental)` 并纳入 journal 回滚。
+  详见 @docs/vocal-classification-plan.md 第 7 节。
 
 ## 16. 修订（2026-12-26，不支持格式/CUE 只读预览与封面 sidecar 特殊处理）
 

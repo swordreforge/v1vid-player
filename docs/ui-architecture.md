@@ -50,11 +50,11 @@ with labels such as tag probe, provider query n/m, candidate album n/m, cover do
 status-poll error is tracked separately from operation errors and never clears a failed plan
 message; successful plan generation toast-reports counts and a readiness line explains why
 "确认写入" is enabled or disabled (no plan / no changes / playing / ready). It never runs on page entry and refreshes library/vocal after apply/rollback
-(tag rewrites may make vocal results stale). The overview hides the verbose skip list and long
+(classification state stays untouched; tag rewrites have no vocal side effects). The overview hides the verbose skip list and long
 explanatory paragraphs. `app/services/vocal.rs` fetches
 `library.vocal.snapshot` on the background pool, derives the per-path lookup, pending-song count
 and counters there (`VocalDerived`), and stores the snapshot as `Arc<VocalSnapshot>`. The vocal
-card shows classified/total, vocal/instrumental/unknown/unclassified/stale/manual counts, one start
+card shows classified/total, vocal/instrumental/unknown/unclassified/manual counts, one start
 (`library.vocal.analyze`) or re-analysis (`force`) button, cancel while running, a progress
 bar/current track/error line and one short local-offline note; it never starts a job on entry.
 `library.vocal.status` is polled only while `vocal_running`, through the background pool;
@@ -65,7 +65,7 @@ without a global error.
 The tools page has a second card, `按分类整理文件` (`app/services/organize.rs`). It requests a
 read-only `library.organize.plan` with `mode: album` on click and renders movable album count /
 file count / skipped / conflict / space summary plus up to 12 preview rows (album entries show
-`移动整张专辑` / split-side entries; skips include `unknown` songs left in place, stale and CUE/manual reviews); `确认移动` sends the previewed plan token
+`移动整张专辑` / split-side entries; skips include `unknown` songs left in place and CUE/manual reviews); `确认移动` sends the previewed plan token
 with `confirm=true`, requires stopped playback, and polls `library.organize.status` only while
 running. Progress shows current path, done/total, moved/error counts; `回滚上次移动` is two-click
 armed and confirms against the latest journal; `刷新状态` re-reads journals/status. Old daemons
@@ -73,8 +73,8 @@ without `library.organize.*` show a separate unsupported note in that card; old 
 a legacy file-mode plan deserialize with `mode: file` and remain usable. No organize action runs
 on page entry.
 
-The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row,
-model `unknown`, or stale model row; manual verdicts including manual `未判定` leave the list).
+The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
+model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).
 Each row shows title/artist/album and pending reason, with inline buttons: `试听` (plays the
 pending-song queue from this row; same row toggles pause/resume), `下一首`, `人声`, `纯音乐`, and
 `未判定`. Every verdict calls `library.vocal.set` for that one song path only and removes the row
@@ -92,7 +92,7 @@ keyed by their virtual `#cueN` path so each span is marked separately. The album
 ### Playback correction loop
 
 The now-playing header shows only a restrained one-line current-song classification (`人声/纯音乐/
-未判定/未分类`, with `已过期` when stale) and a small `纠错` action; it is not a cycle badge.
+未判定/未分类`) and a small `纠错` action; it is not a cycle badge.
 Clicking opens the `view/correction.rs` overlay, which shows the current track's title/artist/
 album/meta/path and track class/score, with explicit per-song `人声 / 纯音乐 / 未判定` buttons
 (`library.vocal.set`). There are no album verdict controls. Corrections update only that song's

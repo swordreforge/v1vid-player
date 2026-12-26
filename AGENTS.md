@@ -126,17 +126,23 @@ must-follow rules and pointers.
   (no binary, no core dependency, embedded 3.1 MB MusicNN MTT weight); core integration
   in `crates/v1vid-core/src/vocal.rs` runs user-initiated `VocalJob` over sampled 3 s
   windows and stores results in the independent `track_vocal` table (`vocal_state`
-  revision; manual overrides win; stale by `mtime + size`; CUE spans via
-  `open_span`; windows run decode+score in parallel, one `Reader` per worker,
-  results ordered by window). IPC is `library.vocal.snapshot/analyze/status/cancel/set/cleanup` (JSON),
-  CLI is `ctl vocal ...` (`cleanup` removes stale/orphan model+album rows); UI (`View::Tools` card, session-only library vocal filter,
-  album-row manual cycle) is wired via `app/services/vocal.rs`. Verdicts are
+  revision; manual overrides win; CUE spans via `open_span`; windows run
+  decode+score in parallel, one `Reader` per worker, results ordered by window).
+  **Design rule (docs landed first, code migration follows): classification
+  validity is not tied to metadata; no `mtime/size` stale judgment, no audio
+  fingerprint, no cleanup endpoint. Metadata completion/tag rewrites/rescans
+  leave `track_vocal` untouched (class/source/score unchanged); only explicit
+  `vocal analyze force` or `library.vocal.set` changes classifications.** IPC is
+  `library.vocal.snapshot/analyze/status/cancel/set` (JSON), CLI is `ctl vocal ...`;
+  UI (`View::Tools` card, session-only library vocal filter, album-row manual
+  cycle) is wired via `app/services/vocal.rs`. Verdicts are
   song-level only: `track_vocal` + `library.vocal.set`; there is **no album
   classification or album verdict** (`album_vocal` table consumed by old builds is
   dormant/ignored; no `library.album.vocal.*` / `ctl album-vocal`). `core/src/album.rs`
   only groups album directories (multi-disc `Disc N`/`CD N` collapse) and name hints
   (`(Instrumental)`/`伴奏`/`清唱` etc. adjust song score; category buckets ignored).
-  UI tools `人工分类` sub-tab lists pending songs with inline audition/next/pause and
+  UI tools `人工分类` sub-tab lists pending songs (unclassified / model unknown only;
+  no stale bucket or cleanup button) with inline audition/next/pause and
   one-click 人声/纯音乐/未判定 verdicts; the player page shows a restrained song-class
   line + `纠错` song-details overlay (song correction only, no file moves); album/wall
   pages have no manual badges. Separate classification-based file relocation lives in
@@ -144,15 +150,18 @@ must-follow rules and pointers.
   rollback`, `ctl organize`, tools page card, `data_dir/organize` journals, rollback;
   requires stopped playback and token/conflict/space checks). `organize.plan` defaults
   to `mode: "album"` in UI/CLI: vocal songs keep the original album name in `人声/`,
-  instrumentals move to `纯音乐/` with album/dir renamed `原专辑名 (Instrumental)`;
-  mixed albums split strictly into those two albums with shared cover art and
-  remapped `tracks.cover_path`; unknown songs stay in place with a skip entry until
-  manually classified/migrated; stale blocks the album; mixed/unknown CUE skips
-  (one media file cannot split). Scanner applies the `(Instrumental)` directory
-  convention on rescan without rewriting audio tags. Atomic path/album/cover/
-  track_vocal/playlist/tombstone updates, journal file-move + cover-copy ops for
+  instrumentals move to `纯音乐/` with album/dir renamed `原专辑名 (Instrumental)`
+  and **must write the actual embedded Album tag `(Instrumental)`** via the
+  metadata writer with organizer journal rollback (design target; directory-only
+  rename is not enough); mixed albums split strictly into those two albums with
+  shared cover art and remapped `tracks.cover_path`; unknown songs stay in place
+  with a skip entry until manually classified/migrated; mixed/unknown CUE skips
+  (one media file cannot split). Album display groups by song metadata, so
+  written tags + DB album show two albums; scanner `(Instrumental)` directory
+  convention is only a rescan fallback. Atomic path/album/cover/track_vocal/
+  playlist/tombstone updates, journal file-move + cover-copy + tag-write ops for
   rollback; `mode: "file"` remains per-file fallback. Details:
-  @docs/vocal-classification-plan.md.
+  @docs/vocal-classification-plan.md (section 7 design revision).
 - **Metadata completion**: optional user-initiated tool in `core/src/metadata/`
   (`library.metadata.inventory|plan|apply|status|rollback`, `ctl metadata`, Tools child tab
   `元数据补全`). Inventory is read-only; plan defaults to local facts and requires explicit
@@ -161,7 +170,9 @@ must-follow rules and pointers.
   playback and the operation gate, writes via temp copy + atomic replace with checksummed
   `data_dir/metadata` journals, CAS rollback/startup recovery, then `scan::rescan_paths`.
   Supported writes: FLAC/Opus/MP3/MP4/WAV; APEv2/DSF/DFF and CUE spans skip explicitly;
-  `(Instrumental)` tag write remains separate from organizer. Details:
+  `(Instrumental)` audio tag write is now part of the organizer split target design
+  (not separate); classification metadata side-effect-free rules are in
+  `docs/vocal-classification-plan.md` section 7. Details:
   @docs/metadata-completion-plan.md, @docs/metadata-completion-impl-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
