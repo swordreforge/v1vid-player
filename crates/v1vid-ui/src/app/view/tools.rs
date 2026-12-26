@@ -8,8 +8,8 @@ use iced::widget::{button, column, container, progress_bar, row, scrollable, tex
 use iced::{Alignment, Color, Element, Length};
 
 use v1vid_core::api::{
-    MetadataAction, MetadataJournalSummary, MetadataSource, OrganizeAction, OrganizeJournalSummary,
-    VocalClass,
+    MetadataAction, MetadataFilePlan, MetadataInventory, MetadataJournalSummary, MetadataPlan,
+    MetadataSource, OrganizeAction, OrganizeJournalSummary, VocalClass,
 };
 use v1vid_core::model::PlaybackStatus;
 
@@ -803,9 +803,14 @@ impl App {
         );
 
         if let Some(inventory) = &self.metadata_inventory {
+            let readonly_folders = inventory
+                .folders_detail
+                .iter()
+                .filter(|folder| !folder.writable)
+                .count();
             card.push(
                 text(format!(
-                    "盘点：{} 个文件 / {} 个目录 · 缺标题 {} · 缺艺术家 {} · 缺专辑 {} · 缺封面 {} · 跳过/不支持 {}",
+                    "盘点：{} 个文件 / {} 个目录 · 缺标题 {} · 缺艺术家 {} · 缺专辑 {} · 缺封面 {} · 跳过/不支持 {} · 仅只读预览 {}",
                     inventory.files,
                     inventory.folders,
                     inventory.missing.title,
@@ -813,12 +818,22 @@ impl App {
                     inventory.missing.album,
                     inventory.missing.cover,
                     inventory.skipped.len(),
+                    readonly_folders,
                 ))
                 .font(typography::ui_font())
                 .size(self.px(typography::BODY))
                 .color(text_color)
                 .into(),
             );
+            for line in metadata_inventory_readonly_lines(inventory) {
+                card.push(
+                    text(line)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            }
         }
 
         if let Some(plan) = plan {
@@ -850,16 +865,33 @@ impl App {
                             Some(MetadataSource::Acoustid) => "AcoustID",
                             None => "未知",
                         };
-                        let changes: usize =
-                            entry.files.iter().map(|file| file.changes.len()).sum();
+                        let changes: usize = entry
+                            .files
+                            .iter()
+                            .filter(|file| file.writable)
+                            .map(|file| file.changes.len())
+                            .sum();
+                        let readonly: usize = entry
+                            .files
+                            .iter()
+                            .filter(|file| !file.writable)
+                            .map(|file| file.changes.len())
+                            .sum();
                         let score = entry
                             .score
                             .map(|score| format!(" {score:.2}"))
                             .unwrap_or_default();
-                        format!(
-                            "补全：{} ← {source}{score} · {changes} 项字段",
-                            entry.folder
-                        )
+                        if readonly > 0 {
+                            format!(
+                                "补全：{} ← {source}{score} · 写入 {changes} 项 · 仅预览 {readonly} 项（不写音频标签）",
+                                entry.folder
+                            )
+                        } else {
+                            format!(
+                                "补全：{} ← {source}{score} · {changes} 项字段",
+                                entry.folder
+                            )
+                        }
                     }
                     MetadataAction::Skip => format!(
                         "跳过：{} · {}",
@@ -876,6 +908,15 @@ impl App {
                         } else {
                             text_color
                         })
+                        .into(),
+                );
+            }
+            for line in metadata_readonly_plan_lines(plan) {
+                card.push(
+                    text(line)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
                         .into(),
                 );
             }
@@ -1430,6 +1471,87 @@ fn metadata_failure_lines(journal: &MetadataJournalSummary) -> Vec<String> {
     lines
 }
 
+fn metadata_readonly_fields(file: &MetadataFilePlan) -> String {
+    file.changes
+        .iter()
+        .map(|change| change.field.as_str())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn metadata_inventory_readonly_lines(inventory: &MetadataInventory) -> Vec<String> {
+    let folders: Vec<&v1vid_core::api::MetadataInventoryFolder> = inventory
+        .folders_detail
+        .iter()
+        .filter(|folder| !folder.writable)
+        .collect();
+    let mut lines: Vec<String> = folders
+        .iter()
+        .take(5)
+        .map(|folder| {
+            let reason = folder
+                .skip_reason
+                .as_deref()
+                .unwrap_or("没有可写格式（仅显示缺失项）");
+            format!(
+                "只读预览：{} · {} 个文件 · 缺标题 {} / 艺术家 {} / 专辑 {} / 封面 {} · {reason}",
+                folder.folder,
+                folder.files,
+                folder.missing.title,
+                folder.missing.artist,
+                folder.missing.album,
+                folder.missing.cover,
+            )
+        })
+        .collect();
+    let hidden = folders.len().saturating_sub(lines.len());
+    if hidden > 0 {
+        lines.push(format!(
+            "…另有 {hidden} 个只读预览目录（可用 `v1vid ctl metadata plan` 查看全部）"
+        ));
+    }
+    lines
+}
+
+fn metadata_readonly_plan_lines(plan: &MetadataPlan) -> Vec<String> {
+    let files: Vec<&MetadataFilePlan> = plan
+        .entries
+        .iter()
+        .flat_map(|entry| entry.files.iter())
+        .filter(|file| !file.writable && (!file.changes.is_empty() || file.cover.is_some()))
+        .collect();
+    let mut lines: Vec<String> = files
+        .iter()
+        .take(5)
+        .map(|file| {
+            let fields = metadata_readonly_fields(file);
+            let reason = file
+                .warnings
+                .first()
+                .map(String::as_str)
+                .unwrap_or("不写入音频标签");
+            let missing = if fields.is_empty() {
+                "封面".to_string()
+            } else if file.cover.is_some() {
+                format!("{fields}/封面")
+            } else {
+                fields
+            };
+            format!(
+                "仅预览（不写）：{} [{}] · 缺 {} · {reason}",
+                file.path, file.format, missing
+            )
+        })
+        .collect();
+    let hidden = files.len().saturating_sub(lines.len());
+    if hidden > 0 {
+        lines.push(format!(
+            "…另有 {hidden} 个不可写文件仅预览，完整清单见 `v1vid ctl metadata plan`"
+        ));
+    }
+    lines
+}
+
 fn journal_state_label(journal: &OrganizeJournalSummary) -> &'static str {
     match journal.state.as_str() {
         "applied" => "已移动",
@@ -1679,5 +1801,75 @@ mod tests {
         assert!(lines[0].contains("02.flac"));
         assert!(lines[0].contains("Permission denied"));
         assert!(lines[0].contains("替换原文件失败"));
+    }
+
+    #[test]
+    fn read_only_inventory_and_plan_are_visible_with_reasons() {
+        use v1vid_core::api::{
+            MetadataInventoryFieldCounts, MetadataInventoryFolder, MetadataPlanEntry,
+            MetadataSummary,
+        };
+        let inventory = MetadataInventory {
+            files: 2,
+            folders: 1,
+            missing: MetadataInventoryFieldCounts {
+                title: 1,
+                cover: 1,
+                ..Default::default()
+            },
+            folders_detail: vec![MetadataInventoryFolder {
+                folder: "/music/CueAlbum".into(),
+                files: 1,
+                missing: MetadataInventoryFieldCounts {
+                    title: 1,
+                    cover: 1,
+                    ..Default::default()
+                },
+                writable: false,
+                skip_reason_code: Some("cue_span_unsupported".into()),
+                skip_reason: Some("CUE 虚拟曲目共享媒体文件：仅只读盘点显示，不写音频标签".into()),
+            }],
+            skipped: vec!["cue_span_unsupported".into()],
+        };
+        let lines = metadata_inventory_readonly_lines(&inventory);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("CueAlbum"));
+        assert!(lines[0].contains("只读预览"));
+        assert!(lines[0].contains("缺标题 1"));
+        assert!(lines[0].contains("CUE"));
+
+        let plan = MetadataPlan {
+            token: "tok".into(),
+            options: Default::default(),
+            summary: MetadataSummary::default(),
+            entries: vec![MetadataPlanEntry {
+                folder: "/music/CueAlbum".into(),
+                action: MetadataAction::Skip,
+                source: Some(MetadataSource::Local),
+                score: None,
+                candidate: None,
+                files: vec![MetadataFilePlan {
+                    path: "/music/CueAlbum/album.wav".into(),
+                    format: "wav".into(),
+                    writable: false,
+                    changes: vec![v1vid_core::api::MetadataFieldChange {
+                        field: v1vid_core::api::MetadataField::Title,
+                        old: None,
+                        new: "Album".into(),
+                        overwrite: false,
+                    }],
+                    cover: None,
+                    warnings: vec!["仅预览，不写入音频标签（CUE 虚拟曲目共享媒体文件）".into()],
+                }],
+                reason: Some("CUE 虚拟曲目仅只读显示".into()),
+                reason_code: Some("cue_span_unsupported".into()),
+                warnings: Vec::new(),
+            }],
+        };
+        let lines = metadata_readonly_plan_lines(&plan);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("album.wav"));
+        assert!(lines[0].contains("缺 title"));
+        assert!(lines[0].contains("仅预览，不写入音频标签"));
     }
 }

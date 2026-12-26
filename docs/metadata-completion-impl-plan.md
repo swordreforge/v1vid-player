@@ -736,3 +736,24 @@ struct MetadataJournalFile {
 - 回归测试：部分写入（只读第二个文件失败时第一个仍写入并可回滚；已有 cover.jpg 只
   使 sidecar 失败、音频仍写入）、>64 KiB 封面 sidecar、错误包含文件路径/阶段/原因、
   provider 熔断后第三次立即跳过且不影响其他来源、UI 部分失败提示与失败明细渲染。
+
+## 16. 修订（2026-12-26，不支持格式/CUE 只读预览与封面 sidecar 特殊处理）
+
+- **不再只显示“跳过”而隐藏缺口**：APEv2（`.ape/.wv`）等不支持写入的格式仍做只读探测，
+  `MetadataFilePlan` 保留拟补字段（`writable=false` + “仅预览，不写入音频标签”警告），
+  但不进入可执行 `PlannedFolder`，apply 永远不会修改这些音频文件；盘点也保留目录级
+  缺失计数与不可写原因。开启联网检索时可生成只读候选预览供查看，不会因此写入。
+- **CUE 特殊处理**：CUE 专辑不再完全跳过盘点/计划；会只读探测共享媒体并显示缺失
+  字段，目录/条目标 `cue_span_unsupported` 或 `writable=false`。可执行计划仍不写音频
+  标签（CUE 多 span 一致性问题保留原边界）。
+- **封面像之前 sidecar 一样独立处理**：即使专辑只有不可写格式或 CUE 虚拟曲目，只要
+  开启“写入 cover.jpg”，仍可用本地封面或已匹配的在线封面只写同目录 `cover.jpg`，
+  不改音频文件字节/标签；计划中该文件 `cover.action=sidecar`，未开启时 `skip` 并
+  提示可开启 `cover.jpg`。回滚仅删除新建的 sidecar，音频不受影响。
+- **UI/CLI 呈现**：盘点摘要增加“仅只读预览 N”，列出最多 5 个不可写目录及缺字段/
+  原因；计划页区分“写入 N 项”和“仅预览 N 项（不写音频标签）”，列出最多 5 个
+  只读文件及缺失字段/CUE/格式原因，并提示用 `ctl metadata plan` 看全量（JSON 中
+  保留完整 `files[].changes` 与 `writable=false`）。
+- 回归测试：`.wv` 不可写格式在默认计划中保留缺失字段且不产生可执行文件夹；
+  不可写格式专辑开启 sidecar 只写 `cover.jpg` 且音频字节不变；CUE 盘点/计划显示
+  只读缺口，开启 sidecar 只写 `cover.jpg` 不改媒体文件；UI 只读目录/文件提示渲染。

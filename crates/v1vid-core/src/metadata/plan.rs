@@ -203,7 +203,6 @@ pub(crate) fn inventory_with_progress(
         ));
         if group.cue {
             skipped.push(format!("{}: cue_span_unsupported", group.key));
-            continue;
         }
         let (probed, group_skipped) = probe_group(group, roots, &mut |done, files| {
             progress(ProgressUpdate::new(
@@ -227,7 +226,7 @@ pub(crate) fn inventory_with_progress(
         let mut missing = MetadataInventoryFieldCounts::default();
         let mut writable = false;
         for file in &probed {
-            writable |= file.writable;
+            writable |= file.writable && !group.cue;
             if file.missing(MetadataField::Title) {
                 missing.title += 1;
             }
@@ -263,8 +262,10 @@ pub(crate) fn inventory_with_progress(
             files: probed.len(),
             missing,
             writable,
-            skip_reason_code: None,
-            skip_reason: None,
+            skip_reason_code: group.cue.then(|| "cue_span_unsupported".to_string()),
+            skip_reason: group
+                .cue
+                .then(|| "CUE 虚拟曲目共享媒体文件：仅只读盘点显示，不写音频标签".to_string()),
         });
     }
     progress(ProgressUpdate::new(total, total, 1, 1, "盘点完成".into()));
@@ -729,6 +730,7 @@ fn propose_online_changes(
     changes
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_entry(
     folder: &Group,
     probed: Vec<ProbedFile>,
@@ -736,6 +738,7 @@ fn finalize_entry(
     roots: &[PathBuf],
     client: Option<&OnlineClient>,
     online_sources: &[MetadataSource],
+    cue: bool,
     progress: &mut dyn FnMut(ProgressUpdate),
 ) -> Result<(MetadataPlanEntry, Option<PlannedFolder>)> {
     let mut warnings = Vec::new();
@@ -813,6 +816,7 @@ fn finalize_entry(
     let mut acoustid_per_file: HashMap<String, crate::metadata::providers::AcoustidMatch> =
         HashMap::new();
     let local_cover = read_local_cover(&folder.dir);
+    let any_writable = !cue && probed.iter().any(|file| file.writable);
     let text_needed = probed.iter().any(|file| {
         let fields = [
             MetadataField::Title,
@@ -823,16 +827,13 @@ fn finalize_entry(
             MetadataField::DiscNo,
             MetadataField::Year,
         ];
-        file.writable
-            && fields
-                .iter()
-                .any(|field| file.missing(*field) || options.overwrite.contains(field))
+        fields
+            .iter()
+            .any(|field| file.missing(*field) || options.overwrite.contains(field))
     });
-    let cover_needed = probed
-        .iter()
-        .any(|file| file.writable && file.missing(MetadataField::Cover))
-        && (options.embed_cover || options.sidecar)
-        && local_cover.is_none();
+    let cover_missing = probed.iter().any(|file| file.missing(MetadataField::Cover));
+    let cover_mode_allowed = (options.embed_cover && any_writable) || options.sidecar;
+    let cover_needed = cover_missing && cover_mode_allowed && local_cover.is_none();
     let needs_online = text_needed || cover_needed;
     let online_requested = !online_sources.is_empty() && needs_online;
     if online_requested && let Some(client) = client {
@@ -956,10 +957,7 @@ fn finalize_entry(
         source = MetadataSource::Local;
     }
 
-    let cover_for_entry: Option<PlannedCover> = if (options.embed_cover || options.sidecar)
-        && probed.iter().any(|file| file.missing(MetadataField::Cover))
-        && !probed.iter().all(|file| !file.writable)
-    {
+    let cover_for_entry: Option<PlannedCover> = if cover_missing && cover_mode_allowed {
         let source_cover = if let Some(candidate) = best.as_ref()
             && album_level
             && let Some(url) = candidate.cover.clone()
@@ -991,6 +989,22 @@ fn finalize_entry(
         None
     };
 
+    // Sidecar cover.jpg never edits audio tags, so it is also allowed for
+    // read-only/CUE/unsupported-format albums (special cover handling).
+    let sidecar = if options.sidecar
+        && cover_for_entry.is_some()
+        && !folder.dir.join("cover.jpg").exists()
+        && (album_level || local_cover.is_some())
+    {
+        cover_for_entry.as_ref().map(|cover| PlannedSidecar {
+            path: folder.dir.join("cover.jpg").to_string_lossy().into_owned(),
+            bytes: cover.bytes.clone(),
+            source: cover.source.clone(),
+            hash: cover.hash.clone(),
+        })
+    } else {
+        None
+    };
     let align_files: Vec<LocalAlignFile> = probed
         .iter()
         .enumerate()
@@ -1111,16 +1125,21 @@ fn finalize_entry(
         } else {
             local
         };
+        let writable = file.writable && !cue;
+        let read_only_warning = if cue {
+            "仅预览，不写入音频标签（CUE 虚拟曲目共享媒体文件）"
+        } else {
+            "仅预览，不写入音频标签（格式不支持写入）"
+        };
         let mut file_cover = None;
         if let Some(cover) = cover_for_entry.as_ref()
             && file.missing(MetadataField::Cover)
             && options.embed_cover
-            && file.writable
+            && writable
         {
             file_cover = Some(cover.clone());
         }
-        let writable = file.writable;
-        if !writable && (!changes.is_empty() || file.missing(MetadataField::Cover)) {
+        if !writable {
             unsupported_seen = true;
         }
         let has_work = writable && (!changes.is_empty() || file_cover.is_some());
@@ -1132,30 +1151,58 @@ fn finalize_entry(
         } else {
             String::new()
         };
-        let public_cover = file_cover.as_ref().map(|cover| MetadataCoverPlan {
-            action: "embed".into(),
-            reason: if file.missing(MetadataField::Cover) {
-                None
+        let public_cover = if let Some(cover) = file_cover.as_ref() {
+            Some(MetadataCoverPlan {
+                action: "embed".into(),
+                reason: if file.missing(MetadataField::Cover) {
+                    None
+                } else {
+                    Some("已有封面，保留".into())
+                },
+                source: Some(cover.source.clone()),
+            })
+        } else if !writable && file.missing(MetadataField::Cover) {
+            if let Some(cover) = cover_for_entry.as_ref() {
+                if sidecar.is_some() {
+                    Some(MetadataCoverPlan {
+                        action: "sidecar".into(),
+                        reason: Some(format!("{read_only_warning}，只写 cover.jpg")),
+                        source: Some(cover.source.clone()),
+                    })
+                } else {
+                    Some(MetadataCoverPlan {
+                        action: "skip".into(),
+                        reason: Some(format!(
+                            "{read_only_warning}；开启「写入 cover.jpg」可只补封面"
+                        )),
+                        source: Some(cover.source.clone()),
+                    })
+                }
             } else {
-                Some("已有封面，保留".into())
-            },
-            source: Some(cover.source.clone()),
-        });
-        if !writable && (!changes.is_empty() || file.missing(MetadataField::Cover)) {
-            warnings.push(format!("{}: 格式不支持写入", file.path));
+                Some(MetadataCoverPlan {
+                    action: "skip".into(),
+                    reason: Some(format!(
+                        "{read_only_warning}；开启「写入 cover.jpg」可只补封面"
+                    )),
+                    source: None,
+                })
+            }
+        } else {
+            None
+        };
+        if !writable {
+            warnings.push(format!("{}: {read_only_warning}", file.path));
         }
         public_files.push(MetadataFilePlan {
             path: file.path.clone(),
             format: file.format.clone(),
             writable,
-            changes: if writable {
-                changes.clone()
-            } else {
-                Vec::new()
-            },
+            // Non-writable files still expose proposed gaps so the UI/CLI can
+            // display what would be filled; apply only uses `planned_files`.
+            changes: changes.clone(),
             cover: public_cover,
             warnings: if !writable {
-                vec!["格式不支持写入".into()]
+                vec![read_only_warning.into()]
             } else {
                 Vec::new()
             },
@@ -1173,20 +1220,6 @@ fn finalize_entry(
         }
     }
 
-    let sidecar = if options.sidecar
-        && cover_for_entry.is_some()
-        && !folder.dir.join("cover.jpg").exists()
-        && (album_level || local_cover.is_some())
-    {
-        cover_for_entry.as_ref().map(|cover| PlannedSidecar {
-            path: folder.dir.join("cover.jpg").to_string_lossy().into_owned(),
-            bytes: cover.bytes.clone(),
-            source: cover.source.clone(),
-            hash: cover.hash.clone(),
-        })
-    } else {
-        None
-    };
     if sidecar.is_some()
         && options.embed_cover
         && let Some(entry_file) = public_files.iter_mut().find(|file| {
@@ -1216,14 +1249,18 @@ fn finalize_entry(
                 score: best.is_some().then_some(best_score),
                 candidate: best.as_ref().map(candidate_dto),
                 files: public_files,
-                reason: Some(if unsupported_seen && planned_files.is_empty() {
-                    "格式不支持写入".into()
+                reason: Some(if cue {
+                    "CUE 虚拟曲目仅只读显示，不写音频标签；可开启写入 cover.jpg 仅补封面".into()
+                } else if unsupported_seen && planned_files.is_empty() {
+                    "格式不支持写入（仅只读显示缺失项，可开启写入 cover.jpg 仅补封面）".into()
                 } else if best.is_none() && online_requested {
                     "分数不足或无法匹配".into()
                 } else {
                     "没有需要补全的字段".into()
                 }),
-                reason_code: Some(if unsupported_seen && planned_files.is_empty() {
+                reason_code: Some(if cue {
+                    "cue_span_unsupported".into()
+                } else if unsupported_seen && planned_files.is_empty() {
                     "unsupported_format".into()
                 } else if best.is_none() && online_requested {
                     "score_too_low".into()
@@ -1236,6 +1273,9 @@ fn finalize_entry(
         ));
     }
 
+    if cue && sidecar.is_some() {
+        warnings.push("CUE 专辑仅写入 cover.jpg，不修改音频标签".into());
+    }
     let planned_folder = PlannedFolder {
         folder: folder.key.clone(),
         files: planned_files,
@@ -1336,27 +1376,6 @@ pub(crate) fn build_plan_with_progress(
             1,
             format!("读取标签 {}/{}：{}", index + 1, total, folder_name),
         ));
-        if group.cue {
-            entries.push(MetadataPlanEntry {
-                folder: group.key.clone(),
-                action: MetadataAction::Skip,
-                source: None,
-                score: None,
-                candidate: None,
-                files: Vec::new(),
-                reason: Some("CUE 虚拟曲目暂不支持标签写入".into()),
-                reason_code: Some("cue_span_unsupported".into()),
-                warnings: Vec::new(),
-            });
-            progress(ProgressUpdate::new(
-                index + 1,
-                total,
-                1,
-                1,
-                format!("完成 {}/{}：{}", index + 1, total, folder_name),
-            ));
-            continue;
-        }
         let (probed, skipped) = probe_group(group, roots, &mut |done, files| {
             progress(ProgressUpdate::new(
                 index,
@@ -1408,6 +1427,7 @@ pub(crate) fn build_plan_with_progress(
                 roots,
                 client,
                 &online_sources,
+                group.cue,
                 &mut sub,
             )?
         };
@@ -1446,7 +1466,10 @@ pub(crate) fn build_plan_with_progress(
         if entry.reason_code.as_deref() == Some("ambiguous") {
             summary.ambiguous += 1;
         }
-        if entry.reason_code.as_deref() == Some("unsupported_format") {
+        if matches!(
+            entry.reason_code.as_deref(),
+            Some("unsupported_format" | "cue_span_unsupported")
+        ) {
             summary.unsupported += 1;
         }
         for file in &entry.files {
@@ -2191,5 +2214,179 @@ mod tests {
         assert!(inv.skipped.iter().any(|item| item.contains("unreadable")));
         assert_eq!(fs::read(&bad).unwrap(), before);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unsupported_format_shows_missing_fields_read_only() {
+        let base = temp_base("unsupported-display");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        std::fs::create_dir_all(&album).unwrap();
+        // WavPack (APEv2) is readable but not writable by metadata completion.
+        let media = album.join("01 - Song.wv");
+        let corpus =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        std::fs::copy(&corpus, &media).unwrap();
+        let before = std::fs::read(&media).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&media, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let plan = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            plan.folders.is_empty(),
+            "unsupported format must not be writable"
+        );
+        let entry = &plan.public.entries[0];
+        assert_eq!(entry.reason_code.as_deref(), Some("unsupported_format"));
+        let file = &entry.files[0];
+        assert!(!file.writable);
+        assert!(
+            !file.changes.is_empty(),
+            "missing fields should still be displayed for unsupported formats"
+        );
+        assert!(
+            file.changes
+                .iter()
+                .any(|change| change.field == MetadataField::Title),
+            "{:?}",
+            file.changes
+        );
+        assert!(
+            file.warnings
+                .iter()
+                .any(|warning| warning.contains("仅预览"))
+        );
+        assert_eq!(std::fs::read(&media).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unsupported_format_album_can_still_plan_cover_sidecar_only() {
+        let base = temp_base("unsupported-sidecar");
+        let root = base.join("music");
+        let album = root.join("Artist").join("Album");
+        std::fs::create_dir_all(&album).unwrap();
+        let media = album.join("01 - Song.wv");
+        let corpus =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv");
+        std::fs::copy(&corpus, &media).unwrap();
+        let before = std::fs::read(&media).unwrap();
+        // Existing folder.jpg is used as local cover source; with sidecar on,
+        // cover.jpg can be added without touching the audio file.
+        let mut cover_bytes = vec![0xFF, 0xD8];
+        cover_bytes.extend_from_slice(&[0xAB; 128]);
+        std::fs::write(album.join("folder.jpg"), &cover_bytes).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        let track = crate::scan::read_track(&media, Default::default()).unwrap();
+        db.upsert_track(&track).unwrap();
+        let options = MetadataPlanOptions {
+            sidecar: true,
+            ..MetadataPlanOptions::default()
+        };
+        let plan = build_plan(&db, std::slice::from_ref(&root), &options, None).unwrap();
+        let entry = &plan.public.entries[0];
+        assert_eq!(entry.action, MetadataAction::Apply, "{entry:?}");
+        assert_eq!(plan.public.summary.changed_files, 0);
+        assert_eq!(plan.public.summary.covers, 1);
+        assert!(plan.folders[0].files.is_empty());
+        let sidecar = plan.folders[0].sidecar.as_ref().unwrap();
+        assert!(sidecar.path.ends_with("cover.jpg"));
+        assert_eq!(sidecar.bytes, cover_bytes);
+        assert_eq!(
+            entry.files[0]
+                .cover
+                .as_ref()
+                .map(|cover| cover.action.as_str()),
+            Some("sidecar")
+        );
+        assert!(
+            entry.files[0]
+                .changes
+                .iter()
+                .any(|change| change.field == MetadataField::Title)
+        );
+        let journal = crate::metadata::job::apply_plan_blocking(
+            &db,
+            &plan,
+            &base.join("metadata"),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(journal.state, "applied");
+        assert_eq!(std::fs::read(album.join("cover.jpg")).unwrap(), cover_bytes);
+        assert_eq!(std::fs::read(&media).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cue_inventory_and_plan_show_read_only_and_sidecar_special() {
+        let base = temp_base("cue-display");
+        let root = base.join("music");
+        let album = root.join("Album");
+        std::fs::create_dir_all(&album).unwrap();
+        let media = album.join("album.wav");
+        write_wav(&media);
+        let mut cover_bytes = vec![0xFF, 0xD8];
+        cover_bytes.extend_from_slice(&[0xCD; 64]);
+        std::fs::write(album.join("folder.jpg"), &cover_bytes).unwrap();
+        let original = std::fs::read(&media).unwrap();
+        let db = Db::open(&base.join("library.db")).unwrap();
+        db.upsert_track(&Track {
+            path: format!("{}#cue1", media.to_string_lossy()),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            title: "Span".into(),
+            album: "Album".into(),
+            cue_start_ms: Some(0),
+            cue_end_ms: Some(1000),
+            ..Track::default()
+        })
+        .unwrap();
+        let inv = inventory(&db, std::slice::from_ref(&root), None).unwrap();
+        let folder = &inv.folders_detail[0];
+        assert!(!folder.writable);
+        assert_eq!(
+            folder.skip_reason_code.as_deref(),
+            Some("cue_span_unsupported")
+        );
+        assert!(folder.missing.title > 0, "{folder:?}");
+        let plan = build_plan(
+            &db,
+            std::slice::from_ref(&root),
+            &MetadataPlanOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.public.entries[0].reason_code.as_deref(),
+            Some("cue_span_unsupported")
+        );
+        assert!(!plan.public.entries[0].files[0].writable);
+        assert!(plan.folders.is_empty());
+
+        let options = MetadataPlanOptions {
+            sidecar: true,
+            ..MetadataPlanOptions::default()
+        };
+        let plan = build_plan(&db, std::slice::from_ref(&root), &options, None).unwrap();
+        assert_eq!(plan.public.entries[0].action, MetadataAction::Apply);
+        assert!(plan.folders[0].files.is_empty());
+        assert!(plan.folders[0].sidecar.is_some());
+        let journal = crate::metadata::job::apply_plan_blocking(
+            &db,
+            &plan,
+            &base.join("metadata"),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(journal.state, "applied");
+        assert!(album.join("cover.jpg").exists());
+        assert_eq!(std::fs::read(&media).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

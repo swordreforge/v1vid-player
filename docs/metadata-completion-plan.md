@@ -202,7 +202,7 @@ IPC、`ctl metadata`、工具页 `元数据补全` 同级子页签、五种格�
   的目录不再联网；UI 对“无计划/无可写项/播放中/计划已就绪”分别给出明确提示。
 - 写入格式：FLAC / Opus / MP3 / MP4(M4A) / WAV（写后强制读回校验并用解码器回归）；
   实机/夹具覆盖音频流写入后仍可解析。APEv2（`.ape`/`.wv`）、DSF/DFF、CUE 虚拟曲目
-  仍显式跳过或只读盘点。
+  不写音频标签，但保留只读缺口预览；开启时可用 `cover.jpg` sidecar 只补封面。
 - 安全：副本上改标签 + 原子替换、metadata journal（checksum/恢复/重叠阻断）、
   文件 hash CAS 回滚、已有字段/封面默认保护、停止播放、operation gate 双向互斥、
   写后只重扫受影响文件、`lufs`/`album_lufs` 保留、`track_vocal` 保留但变 stale。
