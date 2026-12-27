@@ -4,7 +4,7 @@
 //! handler. During hotplug or output switching a stale card index produces a
 //! burst of identical `confmisc.c ... Cannot get card index for N` lines with
 //! no context. Installing a handler once before the first mixer call routes
-//! those messages through `tracing`, downgrades ALSA errors to warnings, and
+//! those messages through `tracing`, downgrades ALSA errors to trace, and
 //! keeps one line per identical message in a burst.
 
 use std::collections::HashMap;
@@ -159,7 +159,7 @@ fn report(
     }
 
     if priority <= SND_LOG_WARN {
-        tracing::warn!("{line}");
+        tracing::trace!("{line}");
     } else if priority == SND_LOG_INFO {
         tracing::info!("{line}");
     } else {
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn alsa_lines_are_single_line_warnings() {
+    fn alsa_lines_are_single_line_diagnostics() {
         let line = format_alsa_line(
             "confmisc.c",
             165,

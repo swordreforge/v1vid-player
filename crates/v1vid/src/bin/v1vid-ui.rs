@@ -11,7 +11,8 @@ use tracing_subscriber::EnvFilter;
 fn main() -> anyhow::Result<()> {
     // There is no console on Windows, but tracing still goes to the inherited
     // stderr when one exists (and the daemon logs the rest).
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,lofty=error"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
     v1vid_core::paths::ensure_dirs().map_err(|error| anyhow::anyhow!(error.to_string()))?;
