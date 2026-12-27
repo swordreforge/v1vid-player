@@ -18,16 +18,17 @@ import numpy as np
 SEED = 20261227
 
 
-def quantize_24(samples: np.ndarray) -> np.ndarray:
-    scale = float(2**23)
+def quantize_pcm(samples: np.ndarray, bit_depth: int) -> np.ndarray:
+    scale = float(2 ** (bit_depth - 1))
     q = np.rint(samples.astype(np.float64) * scale)
     return (np.clip(q, -scale, scale - 1).astype(np.float32) / scale).astype(
         np.float32
     )
 
 
-def pcm_sha256(samples: np.ndarray) -> str:
-    q = np.rint(samples.astype(np.float64) * float(2**23)).astype("<i4")
+def pcm_sha256(samples: np.ndarray, bit_depth: int) -> str:
+    scale = float(2 ** (bit_depth - 1))
+    q = np.rint(samples.astype(np.float64) * scale).astype("<i4")
     return hashlib.sha256(q.tobytes()).hexdigest()
 
 
@@ -70,6 +71,21 @@ def resample_fft(samples: np.ndarray, in_rate: int, out_rate: int) -> np.ndarray
         output[channel] = (
             np.fft.irfft(target, out_frames) * (out_frames / frames)
         ).real
+    return output
+
+
+def resample_linear(samples: np.ndarray, in_rate: int, out_rate: int) -> np.ndarray:
+    """Poor-quality linear interpolator used as a non-ideal upsampler control."""
+    channels, frames = samples.shape
+    out_frames = frames * out_rate // in_rate
+    assert out_frames * in_rate == frames * out_rate
+    output = np.empty((channels, out_frames), dtype=np.float64)
+    input_positions = np.arange(frames, dtype=np.float64)
+    output_positions = np.arange(out_frames, dtype=np.float64) * in_rate / out_rate
+    for channel in range(channels):
+        output[channel] = np.interp(
+            output_positions, input_positions, samples[channel]
+        )
     return output
 
 
@@ -121,20 +137,22 @@ def build_fixtures() -> list[dict]:
         pcm: np.ndarray,
         scenario: str,
         expect: dict | None = None,
+        *,
+        bit_depth: int = 24,
     ) -> None:
         if pcm.ndim == 1:
             pcm = pcm[None, :]
-        pcm = quantize_24(pcm)
+        pcm = quantize_pcm(pcm, bit_depth)
         cases.append(
             {
                 "id": ident,
                 "fs": fs,
                 "channels": int(pcm.shape[0]),
                 "frames": int(pcm.shape[1]),
-                "bit_depth": 24,
+                "bit_depth": bit_depth,
                 "scenario": scenario,
                 "expect": expect or {},
-                "pcm_sha256": pcm_sha256(pcm),
+                "pcm_sha256": pcm_sha256(pcm, bit_depth),
                 "pcm": pcm,
             }
         )
@@ -178,10 +196,10 @@ def build_fixtures() -> list[dict]:
     # 3. Known upsampled sources (ideal resampling, then 24-bit PCM).
     for source_rate, high_hz, target_rate, target_name in [
         (44_100, 20_000, 96_000, "48000"),
-        (48_000, 22_000, 96_000, "48000"),
+        (48_000, 22_200, 96_000, "48000"),
         (44_100, 20_000, 88_200, "44100"),
         (44_100, 20_000, 192_000, "48000"),
-        (48_000, 21_800, 192_000, "48000"),
+        (48_000, 22_200, 192_000, "48000"),
     ]:
         frames = source_rate * 4
         source = bandlimited_noise(frames, source_rate, 80, high_hz, rng)
@@ -335,6 +353,140 @@ def build_fixtures() -> list[dict]:
         shaped,
         "ultrasonic_noise",
         {"allowed_targets_empty": True},
+    )
+
+    # 9. Near-Nyquist source content separates 44.1/48 candidates, and a
+    # second (non-ideal) upsampler must not slip past the veto.
+    full_441 = bandlimited_noise(44_100 * 4, 44_100, 80, 21_500, rng)
+    add(
+        "up_44100_to_96000_fullband",
+        96_000,
+        resample_fft(full_441[None, :], 44_100, 96_000)[0],
+        "upsampled_source",
+        {
+            "classification_in": ["suspected_upsample"],
+            "cutoff_compatible_with": 44_100,
+            "allowed_targets_contains": "48000",
+        },
+    )
+    full_48 = bandlimited_noise(48_000 * 4, 48_000, 80, 22_200, rng)
+    add(
+        "up_48000_to_96000_fullband",
+        96_000,
+        resample_fft(full_48[None, :], 48_000, 96_000)[0],
+        "upsampled_source",
+        {
+            "classification_in": ["suspected_upsample"],
+            "cutoff_compatible_with": 48_000,
+            "allowed_targets_contains": "48000",
+        },
+    )
+    sparse_441 = bandlimited_noise(44_100 * 4, 44_100, 80, 20_000, rng)
+    add(
+        "up_44100_to_96000_linear_interp",
+        96_000,
+        resample_linear(sparse_441[None, :], 44_100, 96_000)[0],
+        "non_ideal_upsampler",
+        {"allowed_targets_empty": True},
+    )
+
+    # 10. 16-bit quantization noise must not falsely block a safe target, while
+    # a real low-level out-of-band signal must still veto.
+    add(
+        "up_44100_to_96000_16bit",
+        96_000,
+        resample_fft(sparse_441[None, :], 44_100, 96_000)[0],
+        "upsampled_16bit",
+        {
+            "classification_in": ["suspected_upsample"],
+            "cutoff_compatible_with": 44_100,
+            "allowed_targets_contains": "48000",
+        },
+        bit_depth=16,
+    )
+    add(
+        "native_96_lowpass_20k_16bit",
+        96_000,
+        bandlimited_noise(96_000 * 4, 96_000, 80, 20_000, rng),
+        "ambiguous_native_lowpass_16bit",
+        {
+            "classification_in": ["suspected_upsample", "bandlimited"],
+            "allowed_targets_contains": "48000",
+        },
+        bit_depth=16,
+    )
+    narrow_16 = base_stereo[0].copy()
+    add_sine(
+        narrow_16[None, :],
+        96_000,
+        30_000,
+        np.sqrt(2.0) * 10 ** (-80 / 20),
+        start_s=1.0,
+        duration_s=1.0,
+    )
+    add(
+        "native_96_hf_1s_narrow_16bit",
+        96_000,
+        narrow_16,
+        "hf_narrow_16bit",
+        {"allowed_targets_empty": True},
+        bit_depth=16,
+    )
+    add(
+        "native_96_wideband_16bit",
+        96_000,
+        add_noise_base(96_000 * 4, 96_000, rng, high_hz=40_000),
+        "native_wideband_16bit",
+        {"allowed_targets_empty": True},
+        bit_depth=16,
+    )
+
+    # 11. More time/frequency shapes and edge-of-file bursts.
+    for ident, start_s in [
+        ("native_96_hf_10ms_burst_first", 0.0),
+        ("native_96_hf_10ms_burst_seam", 10 * 512 / 96_000),
+    ]:
+        burst = base_stereo[0].copy()
+        add_sine(
+            burst[None, :],
+            96_000,
+            35_000,
+            0.15,
+            start_s=start_s,
+            duration_s=0.010,
+        )
+        add(ident, 96_000, burst, "hf_short_burst", {"allowed_targets_empty": True})
+
+    sweep = np.zeros((1, 96_000 * 4))
+    t = np.arange(96_000 * 4) / 96_000
+    f0, f1, duration = 20.0, 40_000.0, 4.0
+    phase = 2 * np.pi * (f0 * t + (f1 - f0) * t * t / (2 * duration))
+    sweep[0] = 0.4 * np.sin(phase)
+    add("native_96_sweep_to_40k", 96_000, sweep, "sweep", {"allowed_targets_empty": True})
+
+    decay = add_noise_base(96_000 * 4, 96_000, rng, high_hz=40_000)
+    envelope = np.exp(-np.arange(96_000 * 4) / (96_000 * 1.0))
+    decay *= envelope[None, :]
+    add("native_96_decay_wideband", 96_000, decay, "decay", {"allowed_targets_empty": True})
+
+    multitone = np.zeros((1, 96_000 * 4))
+    for frequency in (1_000, 3_000, 7_000, 11_000, 15_000, 19_000):
+        multitone[0] += 0.1 * np.sin(2 * np.pi * frequency * t)
+    add(
+        "multitone_96_1_to_19k",
+        96_000,
+        multitone,
+        "insufficient",
+        {"classification_in": ["insufficient"], "allowed_targets_empty": True},
+    )
+
+    short_source = bandlimited_noise(44_100 // 2, 44_100, 80, 20_000, rng)
+    add(
+        "short_up_44100_to_96000_0p5s",
+        96_000,
+        resample_fft(short_source[None, :], 44_100, 96_000)[0],
+        "short_file",
+        {"classification_in": ["insufficient"], "allowed_targets_empty": True},
     )
 
     return cases

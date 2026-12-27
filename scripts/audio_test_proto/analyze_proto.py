@@ -39,6 +39,10 @@ ACTIVE_RELATIVE_DB = 35.0
 MIN_SUPPORTED_SECONDS = 2
 MIN_STABILITY = 0.5
 MIN_EXCITATION_FRACTION = 0.10
+FINE_BAND_HZ = 250.0
+EDGE_REF_DROP_DB = 20.0
+EDGE_TRANSITION_ALLOWED_HZ = 2200.0
+EDGE_OVERSHOOT_ALLOWED_HZ = 100.0
 OOB_LIMIT_DBFS = -90.0
 PASSBAND_FRACTION = 0.95  # provisional P(T) = 0.95 * T / 2
 
@@ -89,6 +93,7 @@ def analyze_channel(
             "max_rms_db": round(max_rms_db, 3),
             "active_seconds": 0,
             "excitation_fraction": 0.0,
+            "estimated_edge_hz": None,
             "cutoff_candidates": [],
             "oob_max_db_by_target": {},
         }
@@ -100,6 +105,7 @@ def analyze_channel(
             "max_rms_db": round(max_rms_db, 3),
             "active_seconds": 0,
             "excitation_fraction": 0.0,
+            "estimated_edge_hz": None,
             "cutoff_candidates": [],
             "oob_max_db_by_target": {},
         }
@@ -111,19 +117,22 @@ def analyze_channel(
     # Tones and narrow-band signals do not provide the continuous broadband
     # excitation required for cutoff evidence.
     median_psd = np.median(active_psd, axis=0)
-    band_width = 500.0
-    band_edges = np.arange(0.0, rate / 2 + band_width, band_width)
-    band_levels = []
+    band_edges = np.arange(0.0, rate / 2 + FINE_BAND_HZ, FINE_BAND_HZ)
+    fine_bands = []
     for low, high in zip(band_edges[:-1], band_edges[1:]):
         mask = (freqs >= low) & (freqs < high)
         if np.any(mask):
-            band_levels.append(float(np.sum(median_psd[mask]) * df))
-    if band_levels:
-        levels_db = 10.0 * np.log10(np.maximum(np.asarray(band_levels), 1e-30))
+            level = float(np.sum(median_psd[mask]) * df)
+            fine_bands.append((float(low), float(high), level))
+    if fine_bands:
+        levels_db = 10.0 * np.log10(
+            np.maximum(np.asarray([item[2] for item in fine_bands]), 1e-30)
+        )
         excitation_fraction = float(
             np.mean(levels_db > np.max(levels_db) - 40.0)
         )
     else:
+        levels_db = np.asarray([])
         excitation_fraction = 0.0
     if excitation_fraction < MIN_EXCITATION_FRACTION:
         return {
@@ -131,9 +140,28 @@ def analyze_channel(
             "max_rms_db": round(max_rms_db, 3),
             "active_seconds": len(active_seconds),
             "excitation_fraction": round(excitation_fraction, 4),
+            "estimated_edge_hz": None,
             "cutoff_candidates": [],
             "oob_max_db_by_target": {},
         }
+
+    estimated_edge_hz: float | None = None
+    if len(fine_bands) == len(levels_db) and len(fine_bands) > 0:
+        reference_mask = np.asarray(
+            [500.0 <= center <= min(10_000.0, rate / 2) for center in
+             [(low + high) / 2 for low, high, _ in fine_bands]]
+        )
+        if np.any(reference_mask):
+            reference_db = float(np.median(levels_db[reference_mask]))
+        else:
+            reference_db = float(np.max(levels_db))
+        active_fine = [
+            (low, high)
+            for (low, high, _), level_db in zip(fine_bands, levels_db)
+            if level_db > reference_db - EDGE_REF_DROP_DB
+        ]
+        if active_fine:
+            estimated_edge_hz = max(high for _, high in active_fine)
 
     cutoff_candidates = []
     for source_rate, boundary in SOURCE_BOUNDARIES:
@@ -144,6 +172,11 @@ def analyze_channel(
         stop_low = boundary + 300
         stop_high = min(rate / 2 - 100, boundary + 4_000)
         if pass_high <= pass_low or stop_high - stop_low < 200:
+            continue
+        if estimated_edge_hz is None or not (
+            boundary >= estimated_edge_hz - EDGE_OVERSHOOT_ALLOWED_HZ
+            and boundary - estimated_edge_hz <= EDGE_TRANSITION_ALLOWED_HZ
+        ):
             continue
         pass_samples = band_power(active_psd, freqs, df, pass_low, pass_high)
         stop_samples = band_power(active_psd, freqs, df, stop_low, stop_high)
@@ -185,7 +218,9 @@ def analyze_channel(
         if item["supported_seconds"] >= MIN_SUPPORTED_SECONDS
         and item["stability"] >= MIN_STABILITY
     ]
-    if stable_candidates:
+    if len(active_seconds) < MIN_SUPPORTED_SECONDS:
+        classification = "insufficient"
+    elif stable_candidates:
         classification = "suspected_upsample"
     elif cutoff_candidates:
         classification = "bandlimited"
@@ -212,6 +247,9 @@ def analyze_channel(
         "max_rms_db": round(max_rms_db, 3),
         "active_seconds": len(active_seconds),
         "excitation_fraction": round(excitation_fraction, 4),
+        "estimated_edge_hz": (
+            round(estimated_edge_hz, 3) if estimated_edge_hz is not None else None
+        ),
         "cutoff_candidates": cutoff_candidates,
         "oob_max_db_by_target": oob_by_target,
     }
@@ -235,6 +273,7 @@ def analyze_fixture(pcm: np.ndarray, rate: int) -> dict:
         {
             candidate["source_rate"]
             for channel in channels
+            if channel["classification"] == "suspected_upsample"
             for candidate in channel["cutoff_candidates"]
             if candidate["supported_seconds"] >= MIN_SUPPORTED_SECONDS
             and candidate["stability"] >= MIN_STABILITY
