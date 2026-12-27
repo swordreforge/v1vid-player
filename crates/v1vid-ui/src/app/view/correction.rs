@@ -191,12 +191,18 @@ pub(crate) fn overlay(state: &App) -> Element<'static, Message> {
             .size(px(typography::CAPTION))
             .color(muted)
             .into(),
-        text(format!("路径：{}", track.path))
-            .font(typography::ui_font())
-            .size(px(typography::CAPTION))
-            .color(Color { a: 0.7, ..muted })
-            .wrapping(iced::widget::text::Wrapping::Word)
-            .into(),
+        row![
+            text(format!("路径：{}", track.path))
+                .font(typography::ui_font())
+                .size(px(typography::CAPTION))
+                .color(Color { a: 0.7, ..muted })
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .width(Length::Fill),
+            state.copy_path_button("复制路径", track.path.clone(), accent, text_color, muted,),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
         row![
             text(track_detail)
                 .font(typography::ui_font())

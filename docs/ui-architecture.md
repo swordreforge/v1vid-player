@@ -51,7 +51,10 @@ checkbox that selects/clears all currently selectable non-keeper entries in that
 (other categories stay untouched; disabled for Review/Hardlink and cross-album before a
 keeper is chosen); the per-group `选择本组其余项（N）` checkbox and each selectable entry's
 `移出此文件` checkbox use the same native iced checkbox with a checkmark, while keepers stay
-unchecked. Selection also skips any path that is the effective keeper of another actionable
+unchecked. Every slim result entry path now has a `复制路径` button, and plan/quarantine/purge
+entry rows have `复制移出路径`/`复制保留路径`/`复制隔离路径`/`复制原路径` buttons wired to
+`Message::CopyPath` (`app/services/clipboard.rs`: `iced::clipboard::write` + status confirmation,
+also used on the correction overlay path). Selection also skips any path that is the effective keeper of another actionable
 group (`slim_path_is_keeper`, marked `【其他分组保留项，不可移出】` with a disabled checkbox),
 and plan emission deduplicates overlapping groups before `library.slim.plan` so category
 select-all cannot create `keeper_selected_for_removal` or `duplicate_removal` conflicts.

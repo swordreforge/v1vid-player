@@ -321,6 +321,8 @@ pub enum StageMessage {
 #[allow(dead_code)] // Some messages are kept for controls that are not wired yet.
 pub enum Message {
     Tick,
+    /// Copy a path (or other copyable value) to the system clipboard.
+    CopyPath(String),
     Refresh,
     Scan,
     SearchChanged(String),

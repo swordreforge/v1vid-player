@@ -1,4 +1,5 @@
 mod appearance;
+mod clipboard;
 mod device;
 mod eq;
 mod library;

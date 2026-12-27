@@ -778,17 +778,37 @@ impl App {
                 String::new()
             };
             rows.push(
-                text(format!(
-                    "移出：{} → 保留：{} · {} · 影响歌单 {} 条{}",
-                    entry.remove,
-                    entry.keeper,
-                    format_bytes(entry.size),
-                    entry.playlist_items,
-                    reference,
-                ))
-                .font(typography::ui_font())
-                .size(self.px(typography::CAPTION))
-                .color(text_color)
+                row![
+                    text(format!(
+                        "移出：{} → 保留：{} · {} · 影响歌单 {} 条{}",
+                        entry.remove,
+                        entry.keeper,
+                        format_bytes(entry.size),
+                        entry.playlist_items,
+                        reference,
+                    ))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(text_color)
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    self.copy_path_button(
+                        "复制移出路径",
+                        entry.remove.clone(),
+                        accent,
+                        text_color,
+                        muted,
+                    ),
+                    self.copy_path_button(
+                        "复制保留路径",
+                        entry.keeper.clone(),
+                        accent,
+                        text_color,
+                        muted,
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
                 .into(),
             );
         }
@@ -1226,6 +1246,26 @@ impl App {
                         .color(muted)
                         .into(),
                     );
+                    rows.push(
+                        row![
+                            self.copy_path_button(
+                                "复制隔离路径",
+                                entry.quarantine_path.clone(),
+                                accent,
+                                text_color,
+                                muted,
+                            ),
+                            self.copy_path_button(
+                                "复制原路径",
+                                entry.remove_path.clone(),
+                                accent,
+                                text_color,
+                                muted,
+                            ),
+                        ]
+                        .spacing(4)
+                        .into(),
+                    );
                 }
                 if operation.entries.len() > 3 {
                     rows.push(
@@ -1366,6 +1406,26 @@ impl App {
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(text_color)
+                    .into(),
+                );
+                rows.push(
+                    row![
+                        self.copy_path_button(
+                            "复制隔离路径",
+                            entry.quarantine_path.clone(),
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                        self.copy_path_button(
+                            "复制原路径",
+                            entry.remove_path.clone(),
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                    ]
+                    .spacing(4)
                     .into(),
                 );
             }
@@ -1683,11 +1743,24 @@ impl App {
                     .into(),
             );
             rows.push(
-                text(entry.path.clone())
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(muted)
-                    .into(),
+                row![
+                    text(entry.path.clone())
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    self.copy_path_button(
+                        "复制路径",
+                        entry.path.clone(),
+                        accent,
+                        text_color,
+                        muted,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
             );
             if let Some(hint) = &entry.quality_hint {
                 rows.push(

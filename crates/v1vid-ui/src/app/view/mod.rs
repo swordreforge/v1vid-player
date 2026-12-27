@@ -15,9 +15,33 @@ mod tools;
 mod wall;
 mod watermark;
 
-use iced::{Element, Length};
+use iced::{Color, Element, Length};
 
 use crate::app::{App, Message};
+use crate::typography;
+
+impl App {
+    /// Compact glass button that copies a path to the system clipboard.
+    pub(crate) fn copy_path_button(
+        &self,
+        label: &'static str,
+        path: String,
+        accent: Color,
+        text_color: Color,
+        _muted: Color,
+    ) -> Element<'static, Message> {
+        iced::widget::button(
+            iced::widget::text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(text_color),
+        )
+        .on_press(Message::CopyPath(path))
+        .padding([2, 6])
+        .style(crate::glass::glass_plain(accent, 5.0))
+        .into()
+    }
+}
 
 pub(crate) fn view(state: &App) -> Element<'_, Message> {
     let page = shell::view(state);
