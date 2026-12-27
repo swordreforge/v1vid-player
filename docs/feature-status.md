@@ -83,7 +83,8 @@
   `purging` journals at startup, and retains bounded rolled-back/purged journals. Real-library
   threshold calibration and manual acceptance remain future work; see
   `docs/library-slimming-plan.md`. Album-completeness reference manifests are proposed
-  (not implemented) in `docs/library-slim-album-references-plan.md` with staged
+  (R0/R1 base module and DB migration implemented; scan/player/slim integration R2-R4 not wired)
+  in `docs/library-slim-album-references-plan.md` with staged
   implementation tasks in `docs/library-slim-album-references-impl-plan.md`; defaults confirmed
   and R0 call-site audit complete (2026-12-27): opt-in hidden
   `.v1vid-album-refs.bin`（v1 自定义有界二进制格式，非 JSON/rkyv）sidecars only for v1vid album entries, DB projection, unique

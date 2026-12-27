@@ -44,6 +44,14 @@ pub struct LibraryTrack {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_path: Option<u32>,
+    /// `active` / `invalid` when this row is an album reference virtual track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_state: Option<String>,
+    /// String-table index of the resolved keeper path (active refs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_keeper: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_invalid_code: Option<String>,
 }
 
 /// Borrowed view of one snapshot row with string-table indices resolved.
@@ -130,7 +138,32 @@ impl<'a> LibraryRow<'a> {
         self.optional_text(self.row.media_path)
     }
 
+    pub fn reference_state(&self) -> Option<&str> {
+        self.row.reference_state.as_deref()
+    }
+
+    pub fn reference_keeper(&self) -> Option<&'a str> {
+        self.optional_text(self.row.reference_keeper)
+    }
+
+    pub fn reference_invalid_code(&self) -> Option<&str> {
+        self.row.reference_invalid_code.as_deref()
+    }
+
+    pub fn is_reference(&self) -> bool {
+        self.reference_state().is_some()
+    }
+
+    pub fn is_reference_active(&self) -> bool {
+        self.reference_state() == Some("active") && self.reference_keeper().is_some()
+    }
+
     pub fn media(&self) -> &'a str {
+        if self.is_reference_active()
+            && let Some(keeper) = self.reference_keeper()
+        {
+            return keeper;
+        }
         self.media_path().unwrap_or_else(|| self.path())
     }
 
@@ -238,6 +271,19 @@ impl LibrarySnapshot {
         let mut rows = Vec::with_capacity(tracks.len());
 
         for track in tracks {
+            let reference_state = track
+                .reference
+                .as_ref()
+                .map(|reference| reference.state.as_str().to_owned());
+            let reference_keeper = track
+                .reference
+                .as_ref()
+                .and_then(|reference| reference.keeper_path.as_deref())
+                .and_then(|value| strings.intern(value));
+            let reference_invalid_code = track
+                .reference
+                .as_ref()
+                .and_then(|reference| reference.invalid_code.clone());
             let artist = strings.intern(&track.artist);
             let album = strings.intern(&track.album);
             let album_artist = track
@@ -273,6 +319,9 @@ impl LibrarySnapshot {
                 cover_path,
                 size: track.size,
                 media_path,
+                reference_state,
+                reference_keeper,
+                reference_invalid_code,
             });
         }
 
@@ -331,6 +380,7 @@ impl LibrarySnapshot {
                 row.codec = remap_index(row.codec, &remap);
                 row.cover_path = remap_index(row.cover_path, &remap);
                 row.media_path = remap_index(row.media_path, &remap);
+                row.reference_keeper = remap_index(row.reference_keeper, &remap);
             }
         }
 

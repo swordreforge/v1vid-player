@@ -1,6 +1,6 @@
 # 专辑引用清单实施计划（Album References Impl Plan）
 
-状态：**R0 审查完成，待进入 R1（2026-12-27；代码/DB/IPC 未实现）**。
+状态：**R0 审查与 R1 基础模块完成，待进入 R2（2026-12-27；R2-R4 集成/入口未实现）**。
 设计依据：@docs/library-slim-album-references-plan.md（二进制清单、自动重指向/失效/级联规则）。
 本文只把设计拆成可执行任务、代码落点、契约、测试门槛和提交顺序，不重复完整设计论证；
 R0 默认策略已确认，代码调用点/夹具审查见第 7 节。
@@ -148,17 +148,23 @@ CREATE INDEX IF NOT EXISTS idx_track_refs_identity
 
 ### R1：独立 `references` 模块 + 二进制清单 + DB 迁移
 
-- [ ] 实现 `references/manifest.rs` binary encode/decode/checksum/limits/atomic write/
-      hidden attr；`identity.rs` 身份结构/校验/缓存接口；`resolve.rs` 路径安全/状态机纯函数；
-      `cascade.rs` 纯重写计划；先在无 UI 情况下用单元测试冻结契约。
-- [ ] 新 DB 表/索引迁移 + `db/references.rs` CRUD/查询；升级旧库测试（旧库无表可迁移、
-      新库建表、迁移幂等、事务回滚）。
-- [ ] `TrackReference`/`Track::media()`/模型字段与所有 `media_path.is_some()` CUE 审计；
-      API DTO/rkyv schema 更新（或先保留 DTO 后续接入，但不能让新旧二进制混淆）。
-- [ ] `fuzz/fuzz_targets/album_refs.rs` + corpus 种子 + `scripts/fuzz.sh` 注册；补 hand-written
-      corrupt bytes/截断/溢出/重复下标/非法 UTF-8/保留位/golden bytes/Windows 隐藏属性测试。
-- 退出条件：`cargo test -p v1vid-core references db::` 等全过；fuzz 运行无 panic/OOM；
-      清单写入不使用 UI 线程；无外部依赖新增。
+- [x] 实现 `references/manifest.rs` binary encode/decode/checksum/limits/atomic write/
+      hidden attr；`identity.rs` 身份结构/校验（指纹/PCM 身份 quick-path 缓存接入留 R3）；
+      `resolve.rs` 路径安全/状态机纯函数；`cascade.rs` 纯重写计划；`journal.rs` 清单检查点；
+      已用单元测试冻结契约（见 §8）。
+- [x] 新 DB 表/索引迁移 + `db/references.rs` CRUD/查询；测试覆盖旧库缺表重开补齐、重复
+      打开幂等、外键级联删除、重复虚拟路径/非法 identity 拒绝（见 §8）。
+- [x] `TrackReference`/`Track::media()`/模型字段；API DTO 引用字段与 rkyv snapshot/queue/
+      playlist/sync schema 递增到 2；R0 已完成 `media_path.is_some()` CUE 调用点审计，
+      各调用点改用显式 reference/CUE 谓词按 R3 落地（本阶段不接扫描/播放行为）。
+- [x] `fuzz/fuzz_targets/album_refs.rs` + `fuzz/corpus/album_refs/seed` + `scripts/fuzz.sh`
+      注册 + `fuzz/README.md`；补 corrupt bytes/截断/超长/非法 magic/版本/flags/偏移/UTF-8/
+      路径/重复 id/path/非法 identity/golden bytes/Windows 隐藏属性测试（fuzz campaign 因
+      仓库不发 release 构建规则未在本轮运行，仅编译 target/seed 解码测试）。
+- 退出条件：`cargo test -p v1vid-core references`（11 项）与 core/UI 全套通过；
+      `cargo check --manifest-path fuzz/Cargo.toml --bin album_refs` 通过；清单写入无 UI
+      线程参与；未新增第三方依赖。fuzz 实跑留待允许 release/fuzz harness 时用
+      `./scripts/fuzz.sh` 验证。
 
 ### R2：slim opt-in 生成/回滚引用（先不接自动重指向/扫描器投影）
 
@@ -293,3 +299,45 @@ AAC 128、Opus 128、异曲、partial）和 `tests.rs` 的临时目录/临时 SQ
 
 R0 退出确认：默认策略已定、调用点审计完成、夹具矩阵已定义；以上仅为文档审查，
 没有修改运行代码、DB schema、IPC/DTO 或真实曲库。
+
+## 8. R1 实现记录（2026-12-27）
+
+已完成独立基础模块与 DB 迁移，尚未接入 slim/scan/player 行为开关（R2/R3）：
+
+- **新增模块**：
+  - `core/src/references/identity.rs`：`ReferenceIdentity`（fingerprint/PCM kind、算法
+    id、32 字节摘要、duration_ms）、校验（kind/algorithm 一致、非零摘要、非零时长）。
+  - `core/src/references/manifest.rs`：`.v1vid-album-refs.bin` v1 80 字节 header（`V1AR`/
+    version/flags/长度/数量/record_size/updated_at/checksum/reserved）、fixed 124-byte
+    record、UTF-8 字符串表/blob、规范排序/去重、SHA-256（checksum 字段置零）校验、大小
+    （1 MiB/1024 条/4096 字节字符串）与全部边界检查、原子写 temp+fsync+replace、Unix
+    点文件/Windows hidden 属性（OpenOptionsExt attributes）、读取拒绝 symlink/非普通/
+    超限、debug JSON、upsert/remove 条目 API。
+  - `core/src/references/resolve.rs`：虚拟路径单组件/keeper 相对路径语法检查、canonical
+    路径 roots 范围校验、虚拟路径真实文件碰撞/keeper 缺失/非普通/越界/身份变化状态解析、
+    注入式 identity 校验回调、`choose_unique_candidate`（唯一/缺失/歧义）。
+  - `core/src/references/cascade.rs`：lexical normalize/relative path、`rewrite_keeper_moves`、
+    `rewrite_manifest_move`、`rewrite_virtual_paths` 纯改写 helper。
+  - `core/src/references/journal.rs`：manifest before/after 原始字节检查点、恢复（原本不存在
+    则删除新清单）。
+  - `core/src/db/references.rs` + `db/schema.rs`：`track_refs` 表/3 索引（FK 到
+    `tracks.path` ON DELETE CASCADE，identity_value 长度/state CHECK）、CRUD/按 virtual/
+    keeper/manifest 查询/状态更新/删除；`Db::migrate` 由 schema 幂等建表，测试覆盖旧库缺表。
+- **模型/DTO/快照兼容**：
+  - `model::Track.reference: Option<TrackReference>`（显式区分 CUE `media_path`），active
+    reference 的 `Track::media()` 返回 keeper，invalid 不解析；`is_reference*`/
+    `reference_state` helper。
+  - `LibraryTrack` 增加 `reference_state/reference_keeper/reference_invalid_code`（JSON 默认
+    缺省），`LibrarySnapshot::from_tracks`/`merge_delta`/`LibraryRow` 支持 keeper 字符串表
+    映射、状态/失效原因查询和 `media()` 解析；rkyv snapshot/queue/playlist/sync schema
+    常量从 1 升到 2（旧 schema 拒绝测试仍通过）；fuzz `rkyv_ipc` 同步字段比较。
+- **测试**：`references::tests` 11 项（golden bytes/规范确定性、fuzz seed 解码、截断/损坏/
+  校验和/版本/flags/长度/非法 UTF-8/重复 id/路径/identity/大小上限、atomic file+hidden 名称+
+  Windows hidden cfg、resolve active/碰撞/缺失/越界/符号链接/改 identity/候选去重、cascade
+  keeper/目录/虚拟路径改写、journal checkpoint 恢复、Track/DTO/rkyv/merge_delta 引用状态）
+  + `db::references::tests` 覆盖 CRUD/FK 级联/约束/迁移幂等。验证：`cargo fmt --all --check`、
+  `cargo test -p v1vid-core`（599 项）、`cargo test -p v1vid-ui --lib`（475 项）、
+  `cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo check --manifest-path fuzz/Cargo.toml --bin album_refs`、`git diff --check`。
+- **未做/后续**：R2 slim opt-in apply/rollback 与清单 journal 集成；R3 扫描投影/remove_missing
+  保护/自动重指向/级联、调用点引用谓词替换；R4 UI/CLI；fuzz 实跑（release harness）留待允许时。

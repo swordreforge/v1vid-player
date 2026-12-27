@@ -5530,6 +5530,7 @@ dependencies = [
  "oxideav-wavpack",
  "pipewire",
  "realfft",
+ "ring",
  "rkyv",
  "rtrb",
  "rusqlite",
@@ -5561,6 +5562,7 @@ dependencies = [
 name = "v1vid-tool"
 version = "0.1.0"
 dependencies = [
+ "rkyv",
  "serde",
  "serde_json",
 ]

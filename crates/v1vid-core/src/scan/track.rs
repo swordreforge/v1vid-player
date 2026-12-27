@@ -185,6 +185,7 @@ pub(super) fn read_track_cached(
         album_lufs: None,
         album_lufs_peak: None,
         media_path: None,
+        reference: None,
         cue_start_ms: None,
         cue_end_ms: None,
     })
@@ -340,6 +341,7 @@ fn dsd_track(
         album_lufs: None,
         album_lufs_peak: None,
         media_path: None,
+        reference: None,
         cue_start_ms: None,
         cue_end_ms: None,
     })

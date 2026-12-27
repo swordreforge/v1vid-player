@@ -217,8 +217,8 @@ must-follow rules and pointers.
   while preserving modified files with `purge_error`. UI requires preview + two-click
   armed confirmation and displays current quarantine occupancy/bytes. Album-completeness
   references (opt-in hidden per-album custom binary manifest, auto-repoint, invalid states,
-  cascading path/metadata rewrites) are proposed but not implemented in
-  @docs/library-slim-album-references-plan.md (defaults confirmed; R0 call-site audit in
+  cascading path/metadata rewrites) are R0/R1 implemented as an isolated base module/DB
+  migration in @docs/library-slim-album-references-plan.md (R2-R4 not wired; call-site audit in
   @docs/library-slim-album-references-impl-plan.md). Real-library threshold calibration remains
   unimplemented; details/risk/test matrix: @docs/library-slimming-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;

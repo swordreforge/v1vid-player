@@ -29,6 +29,9 @@ fn snapshot_eq(left: &LibrarySnapshot, right: &LibrarySnapshot) -> bool {
                 && a.cover_path == b.cover_path
                 && a.size == b.size
                 && a.media_path == b.media_path
+                && a.reference_state == b.reference_state
+                && a.reference_keeper == b.reference_keeper
+                && a.reference_invalid_code == b.reference_invalid_code
         })
 }
 
@@ -73,6 +76,11 @@ fuzz_target!(|data: &[u8]| {
                 row.cover_path(),
                 row.media_path(),
                 row.media(),
+                row.reference_state(),
+                row.reference_keeper(),
+                row.reference_invalid_code(),
+                row.is_reference(),
+                row.is_reference_active(),
                 row.track_no(),
                 row.disc_no(),
                 row.duration_ms(),

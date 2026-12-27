@@ -35,6 +35,7 @@ pub mod paths;
 #[cfg(any(windows, test))]
 pub mod platform;
 pub mod player;
+pub mod references;
 pub mod replaygain;
 pub mod resample;
 pub mod scan;

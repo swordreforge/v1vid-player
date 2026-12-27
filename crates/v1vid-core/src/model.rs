@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::references::{ReferenceState, TrackReference};
 use crate::spatial::CrossfeedPreset;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -65,6 +66,10 @@ pub struct Track {
     /// `#cueN` fragment that makes the row unique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_path: Option<String>,
+    /// Album reference declaration/resolution state for a virtual track.
+    /// Mutually exclusive with CUE spans; `media_path` remains CUE-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<TrackReference>,
     /// Start of this track inside [`Self::media`], for CUE virtual tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_start_ms: Option<u64>,
@@ -75,9 +80,31 @@ pub struct Track {
 
 impl Track {
     /// Filesystem path of the audio data — [`Self::path`] unless this row is a
-    /// CUE virtual track.
+    /// CUE virtual track; active album references resolve to their keeper.
+    /// Invalid references intentionally do not resolve; callers must reject
+    /// them before playback/analysis.
     pub fn media(&self) -> &str {
+        if let Some(reference) = &self.reference
+            && reference.state == ReferenceState::Active
+            && let Some(keeper) = reference.keeper_path.as_deref()
+        {
+            return keeper;
+        }
         self.media_path.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn is_reference(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    pub fn is_reference_active(&self) -> bool {
+        self.reference
+            .as_ref()
+            .is_some_and(|reference| reference.state == ReferenceState::Active)
+    }
+
+    pub fn reference_state(&self) -> Option<ReferenceState> {
+        self.reference.as_ref().map(|reference| reference.state)
     }
 
     /// Byte range of this track inside [`Self::media`], when it is a CUE span.
@@ -500,6 +527,7 @@ mod tests {
             album_lufs: Some(-13.0),
             album_lufs_peak: Some(1.0),
             media_path: Some("/music/album/track.flac".into()),
+            reference: None,
             cue_start_ms: Some(1_000),
             cue_end_ms: Some(2_000),
         };

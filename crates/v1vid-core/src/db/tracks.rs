@@ -205,6 +205,9 @@ fn read_snapshot_rows(rows: &mut Rows<'_>) -> Result<LibrarySnapshot> {
             cover_path,
             size,
             media_path,
+            reference_state: None,
+            reference_keeper: None,
+            reference_invalid_code: None,
         });
     }
     Ok(LibrarySnapshot {

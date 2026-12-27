@@ -134,6 +134,28 @@ CREATE TABLE IF NOT EXISTS organize_probe_cache (
     readable INTEGER NOT NULL,
     album    TEXT
 );
+
+CREATE TABLE IF NOT EXISTS track_refs (
+    id                 TEXT PRIMARY KEY,
+    virtual_path       TEXT NOT NULL UNIQUE REFERENCES tracks(path) ON DELETE CASCADE,
+    album_manifest     TEXT NOT NULL,
+    album_dir          TEXT NOT NULL,
+    keeper_path        TEXT NOT NULL,
+    identity_kind      INTEGER NOT NULL,
+    identity_algorithm INTEGER NOT NULL,
+    identity_value     BLOB NOT NULL CHECK(length(identity_value) = 32),
+    duration_ms        INTEGER NOT NULL,
+    state              TEXT NOT NULL CHECK(state IN ('active', 'invalid')),
+    invalid_code       TEXT,
+    invalid_detail     TEXT,
+    checked_at         INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_track_refs_keeper ON track_refs(keeper_path);
+CREATE INDEX IF NOT EXISTS idx_track_refs_manifest ON track_refs(album_manifest);
+CREATE INDEX IF NOT EXISTS idx_track_refs_identity
+    ON track_refs(identity_kind, identity_algorithm, identity_value, duration_ms);
 "#;
 
 impl Db {

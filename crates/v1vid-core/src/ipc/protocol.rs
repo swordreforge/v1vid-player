@@ -28,16 +28,16 @@ pub(crate) const BINARY_HEADER_LEN: usize = 4 + 1 + 2 + 4;
 pub(crate) const BINARY_FORMAT_SNAPSHOT_RKYV: u8 = 1;
 /// Layout/schema version for `LibrarySnapshot`; bump when fields or rkyv
 /// format features change.
-pub(crate) const BINARY_SCHEMA_SNAPSHOT: u16 = 1;
+pub(crate) const BINARY_SCHEMA_SNAPSHOT: u16 = 2;
 /// `format` byte for an rkyv-encoded `player.queue` LibrarySnapshot.
 pub(crate) const BINARY_FORMAT_QUEUE_RKYV: u8 = 2;
-pub(crate) const BINARY_SCHEMA_QUEUE: u16 = 1;
+pub(crate) const BINARY_SCHEMA_QUEUE: u16 = 2;
 /// `format` byte for an rkyv-encoded `playlist.get` PlaylistSnapshot.
 pub(crate) const BINARY_FORMAT_PLAYLIST_RKYV: u8 = 3;
-pub(crate) const BINARY_SCHEMA_PLAYLIST: u16 = 1;
+pub(crate) const BINARY_SCHEMA_PLAYLIST: u16 = 2;
 /// `format` byte for an rkyv-encoded `library.snapshot` LibrarySync.
 pub(crate) const BINARY_FORMAT_SYNC_RKYV: u8 = 4;
-pub(crate) const BINARY_SCHEMA_SYNC: u16 = 1;
+pub(crate) const BINARY_SCHEMA_SYNC: u16 = 2;
 /// `format` byte for an rkyv-encoded `library.organize.plan_result`.
 pub(crate) const BINARY_FORMAT_ORGANIZE_PLAN_RKYV: u8 = 5;
 pub(crate) const BINARY_SCHEMA_ORGANIZE_PLAN: u16 = 1;

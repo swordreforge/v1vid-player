@@ -8,6 +8,7 @@ use crate::model::Track;
 
 mod organize;
 mod playlists;
+mod references;
 mod schema;
 mod settings;
 pub(crate) mod slim;
@@ -127,6 +128,7 @@ fn row_to_track_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Track> {
             .get::<_, Option<f64>>(offset + 25)?
             .map(|value| value as f32),
         media_path: row.get(offset + 26)?,
+        reference: None,
         cue_start_ms: row
             .get::<_, Option<i64>>(offset + 27)?
             .map(|value| value.max(0) as u64),

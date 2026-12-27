@@ -53,6 +53,7 @@ binary:
 | `spatial_ir` | `spatial::inspect_ir` | WAV/AIFF FIR loader: hostile RIFF/FORM lengths, channels, sample widths, AIFF-C compression tags and packet data, bounded by the IR duration cap. |
 | `spatial_hrtf` | `spatial::inspect_hrtf` | SOFA/HDF5 HRTF loader: hostile headers/datasets, source-rate/filter bounds, receiver count, directional interpolation and convolution preparation. |
 | `rkyv_ipc` | `LibrarySnapshot` / `LibrarySync` / `PlaylistSnapshot` rkyv decoding, re-encoding and `merge_delta` | hostile archived bytes, string-table indices, duplicate paths and tombstones; seeded with valid payloads. |
+| `album_refs` | `references::AlbumReferenceManifest::from_bytes` / `to_bytes` | custom v1 binary album-reference manifest: magic/header/flags/string-table/record/checksum/limits/path validation; accepted input must re-encode deterministically and round-trip. |
 | `metadata_text` | `metadata::normalize` and `metadata::matching` | arbitrary UTF-8 text through normalization/bracket scanners/query building/album context, plus finite duration scoring/alignment; asserts score range and bounded pair indices. |
 
 `dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
