@@ -119,6 +119,8 @@ fn journal_from_plan(built: &BuiltPlan, id: &str) -> OrganizeJournal {
         warnings: Vec::new(),
         cleanup_dirs: parts.cleanup_dirs,
         rollback_cleanup_dirs: parts.rollback_cleanup_dirs,
+        manifests: built.reference_manifests.clone(),
+        reference_relocates: built.reference_relocates.clone(),
     }
 }
 
@@ -145,6 +147,8 @@ fn test_journal(id: &str, files: Vec<JournalFile>, tracks: Vec<TrackPathMove>) -
         warnings: Vec::new(),
         cleanup_dirs: Vec::new(),
         rollback_cleanup_dirs: Vec::new(),
+        manifests: Vec::new(),
+        reference_relocates: Vec::new(),
     }
 }
 
@@ -2716,5 +2720,342 @@ fn existing_instrumental_directory_repairs_missing_embedded_album_tag() {
             .is_none(),
         "rollback must restore the pre-repair missing album tag"
     );
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn reference_identity(path: &Path) -> crate::references::ReferenceIdentity {
+    let track = crate::scan::read_track(path, crate::scan::ScanOptions::default())
+        .expect("fixture track reads");
+    crate::slim::identity::fingerprint_identity(path, track.duration_ms, &|| false)
+        .unwrap()
+        .expect("fingerprint identity")
+}
+
+fn write_reference_manifest(
+    album_dir: &Path,
+    path: &str,
+    keeper: &str,
+    identity: crate::references::ReferenceIdentity,
+) {
+    fs::create_dir_all(album_dir).unwrap();
+    let manifest = crate::references::AlbumReferenceManifest {
+        updated_at: 1,
+        entries: vec![crate::references::AlbumReferenceEntry {
+            id: [7u8; 16],
+            path: path.into(),
+            keeper: keeper.into(),
+            identity,
+            metadata: crate::references::ReferenceMetadata {
+                title: "Referenced".into(),
+                artist: "Artist".into(),
+                album: "Album Ref".into(),
+                track_no: Some(2),
+                ..Default::default()
+            },
+            created_at: 1,
+            source_journal: Some("organize-test".into()),
+        }],
+    };
+    crate::references::write_manifest(&crate::references::manifest_path(album_dir), &manifest)
+        .unwrap();
+}
+
+#[test]
+fn organizer_keeper_file_move_rewrites_manifest_and_rolls_back() {
+    let base = temp_root("ref-keeper-move");
+    let root = base.join("music");
+    let ref_album = root.join("Album Ref");
+    let keeper_album = root.join("Album Keeper");
+    let keeper = keeper_album.join("01.flac");
+    fs::create_dir_all(&keeper_album).unwrap();
+    write_test_flac(&keeper);
+    let identity = reference_identity(&keeper);
+    write_reference_manifest(&ref_album, "02.flac", "../Album Keeper/01.flac", identity);
+    let manifest_file = crate::references::manifest_path(&ref_album);
+    let original_manifest_bytes = fs::read(&manifest_file).unwrap();
+    let db = Db::open(&base.join("library.db")).unwrap();
+    crate::scan::scan_roots(
+        std::slice::from_ref(&root),
+        &db,
+        crate::scan::ScanOptions::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let virtual_path = ref_album.join("02.flac");
+    assert!(
+        db.get_track_by_path(&virtual_path.to_string_lossy())
+            .unwrap()
+            .is_some_and(|track| track.is_reference_active())
+    );
+    let keeper_track = db
+        .get_track_by_path(&keeper.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    set_model_class(&db, &keeper_track, VocalClass::Instrumental);
+
+    let built = build_plan_mode(
+        &db,
+        std::slice::from_ref(&root),
+        PlaybackStatus::Stopped,
+        None,
+        OrganizeMode::File,
+    )
+    .unwrap();
+    assert_eq!(built.reference_manifests.len(), 1);
+    assert_eq!(built.reference_relocates.len(), 1);
+    let target = root
+        .join(CATEGORY_INSTRUMENTAL)
+        .join("Album Keeper")
+        .join("01.flac");
+    let journal_dir = base.join("journals");
+    let journal = journal_from_plan(&built, "ref-keeper-move");
+    assert_eq!(journal.manifests.len(), 1);
+    assert_eq!(journal.reference_relocates.len(), 1);
+    write_journal(&journal_dir, &journal).unwrap();
+    run_apply(&db, None, &journal_dir, &journal).unwrap();
+
+    assert!(target.is_file());
+    assert!(!keeper.exists());
+    let rewritten = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(
+        rewritten.entries[0].keeper,
+        "../纯音乐/Album Keeper/01.flac"
+    );
+    let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.keeper_path, target.to_string_lossy());
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    let virtual_track = db
+        .get_track_by_path(&virtual_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+    assert_eq!(
+        Path::new(virtual_track.media()),
+        fs::canonicalize(&target).unwrap()
+    );
+
+    let journal_path = journal_path(&journal_dir, "ref-keeper-move");
+    let applied = load_journal(&journal_path).unwrap();
+    assert_eq!(applied.state, "applied");
+    assert_eq!(applied.manifests[0].state, "written");
+    run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+    assert!(keeper.is_file());
+    assert!(!target.exists());
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest_bytes);
+    let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    let virtual_track = db
+        .get_track_by_path(&virtual_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+    assert_eq!(
+        Path::new(virtual_track.media()),
+        fs::canonicalize(&keeper).unwrap()
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn organizer_album_directory_move_carries_manifest_and_virtual_paths() {
+    let base = temp_root("ref-dir-move");
+    let root = base.join("music");
+    let ref_album = root.join("Album Ref");
+    let keeper_album = root.join("Album Keeper");
+    let other = ref_album.join("01.flac");
+    let keeper = keeper_album.join("01.flac");
+    fs::create_dir_all(&ref_album).unwrap();
+    fs::create_dir_all(&keeper_album).unwrap();
+    write_test_flac(&other);
+    write_test_flac(&keeper);
+    let identity = reference_identity(&keeper);
+    write_reference_manifest(&ref_album, "02.flac", "../Album Keeper/01.flac", identity);
+    let manifest_file = crate::references::manifest_path(&ref_album);
+    let original_manifest_bytes = fs::read(&manifest_file).unwrap();
+    let db = Db::open(&base.join("library.db")).unwrap();
+    crate::scan::scan_roots(
+        std::slice::from_ref(&root),
+        &db,
+        crate::scan::ScanOptions::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let virtual_path = ref_album.join("02.flac");
+    let other_track = db
+        .get_track_by_path(&other.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let keeper_track = db
+        .get_track_by_path(&keeper.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    db.set_vocal_manual(&other_track.path, VocalClass::Vocal)
+        .unwrap();
+    db.set_vocal_manual(&keeper_track.path, VocalClass::Vocal)
+        .unwrap();
+
+    let built = build_plan_mode(
+        &db,
+        std::slice::from_ref(&root),
+        PlaybackStatus::Stopped,
+        None,
+        OrganizeMode::Album,
+    )
+    .unwrap();
+    assert_eq!(
+        built.public.summary.conflicts, 0,
+        "{:?}",
+        built.public.entries
+    );
+    assert_eq!(built.album_moves.len(), 2);
+    assert!(
+        !built.reference_relocates.is_empty(),
+        "album directory cascade must relocate virtual paths/references"
+    );
+    let journal_dir = base.join("journals");
+    let journal = journal_from_plan(&built, "ref-dir-move");
+    assert!(!journal.reference_relocates.is_empty());
+    // Hidden manifest files are excluded from directory byte/file forecast.
+    let mut manifest_only_dir = base.join("stats");
+    fs::create_dir_all(&manifest_only_dir).unwrap();
+    fs::write(
+        crate::references::manifest_path(&manifest_only_dir),
+        b"manifest-bytes",
+    )
+    .unwrap();
+    assert_eq!(directory_stats(&manifest_only_dir), (0, 0));
+    let _ = &mut manifest_only_dir;
+    write_journal(&journal_dir, &journal).unwrap();
+    run_apply(&db, None, &journal_dir, &journal).unwrap();
+
+    let target_ref = root.join(CATEGORY_VOCAL).join("Album Ref");
+    let target_keeper = root.join(CATEGORY_VOCAL).join("Album Keeper");
+    assert!(target_ref.join("01.flac").is_file());
+    assert!(target_keeper.join("01.flac").is_file());
+    assert!(!ref_album.exists());
+    assert!(!keeper_album.exists());
+    let moved_manifest = crate::references::manifest_path(&target_ref);
+    assert!(moved_manifest.is_file());
+    assert_eq!(
+        fs::read(&moved_manifest).unwrap(),
+        original_manifest_bytes,
+        "relative keeper relation stays identical when both albums move together"
+    );
+    let new_virtual_path = target_ref.join("02.flac");
+    let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.virtual_path, new_virtual_path.to_string_lossy());
+    assert_eq!(reference.album_manifest, moved_manifest.to_string_lossy());
+    assert_eq!(reference.album_dir, target_ref.to_string_lossy());
+    assert_eq!(
+        reference.keeper_path,
+        target_keeper.join("01.flac").to_string_lossy()
+    );
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    let moved_virtual = db
+        .get_track_by_path(&new_virtual_path.to_string_lossy())
+        .unwrap()
+        .expect("virtual row moved with album directory");
+    assert!(moved_virtual.is_reference_active());
+    assert!(
+        db.get_track_by_path(&virtual_path.to_string_lossy())
+            .unwrap()
+            .is_none()
+    );
+
+    let journal_path = journal_path(&journal_dir, "ref-dir-move");
+    let applied = load_journal(&journal_path).unwrap();
+    run_rollback(&db, None, &journal_path, &applied, None).unwrap();
+    assert!(other.is_file());
+    assert!(keeper.is_file());
+    assert!(manifest_file.is_file());
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest_bytes);
+    assert!(!target_ref.exists());
+    assert!(!target_keeper.exists());
+    let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.virtual_path, virtual_path.to_string_lossy());
+    assert_eq!(reference.album_manifest, manifest_file.to_string_lossy());
+    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    let virtual_track = db
+        .get_track_by_path(&virtual_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn organizer_reference_manifest_recovery_and_external_modification_conflict() {
+    let base = temp_root("ref-manifest-recover");
+    let root = base.join("music");
+    let ref_album = root.join("Album Ref");
+    let keeper_album = root.join("Album Keeper");
+    let keeper = keeper_album.join("01.flac");
+    fs::create_dir_all(&keeper_album).unwrap();
+    write_test_flac(&keeper);
+    let identity = reference_identity(&keeper);
+    write_reference_manifest(&ref_album, "02.flac", "../Album Keeper/01.flac", identity);
+    let manifest_file = crate::references::manifest_path(&ref_album);
+    let original_manifest = fs::read(&manifest_file).unwrap();
+    let db = Db::open(&base.join("library.db")).unwrap();
+    crate::scan::scan_roots(
+        std::slice::from_ref(&root),
+        &db,
+        crate::scan::ScanOptions::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let keeper_track = db
+        .get_track_by_path(&keeper.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    set_model_class(&db, &keeper_track, VocalClass::Instrumental);
+    let journal_dir = base.join("journals");
+
+    // Apply then simulate a crash before the journal reached `applied`.
+    let built = build_plan_mode(
+        &db,
+        std::slice::from_ref(&root),
+        PlaybackStatus::Stopped,
+        None,
+        OrganizeMode::File,
+    )
+    .unwrap();
+    let journal = journal_from_plan(&built, "ref-recover");
+    write_journal(&journal_dir, &journal).unwrap();
+    run_apply(&db, None, &journal_dir, &journal).unwrap();
+    let path = journal_path(&journal_dir, "ref-recover");
+    let mut interrupted = load_journal(&path).unwrap();
+    interrupted.state = "applying".into();
+    interrupted.phase = Some("db_applied".into());
+    interrupted.error = None;
+    write_journal(&journal_dir, &interrupted).unwrap();
+    let errors = recover_interrupted_journals(&db, None, &journal_dir, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(keeper.is_file());
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest);
+    let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+
+    // A later apply whose manifest is modified externally must not overwrite
+    // the external bytes during rollback.
+    let built = build_plan_mode(
+        &db,
+        std::slice::from_ref(&root),
+        PlaybackStatus::Stopped,
+        None,
+        OrganizeMode::File,
+    )
+    .unwrap();
+    let journal = journal_from_plan(&built, "ref-conflict");
+    write_journal(&journal_dir, &journal).unwrap();
+    run_apply(&db, None, &journal_dir, &journal).unwrap();
+    fs::write(&manifest_file, b"external manifest edit").unwrap();
+    let path = journal_path(&journal_dir, "ref-conflict");
+    let applied = load_journal(&path).unwrap();
+    let error = run_rollback(&db, None, &path, &applied, None).unwrap_err();
+    assert!(error.to_string().contains("清单"), "{error}");
+    assert_eq!(fs::read(&manifest_file).unwrap(), b"external manifest edit");
     let _ = fs::remove_dir_all(&base);
 }

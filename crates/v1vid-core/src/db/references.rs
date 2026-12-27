@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::Track;
@@ -19,7 +20,8 @@ use super::Db;
 
 const COLUMNS: &str = "id, virtual_path, album_manifest, album_dir, keeper_path, \
                        identity_kind, identity_algorithm, identity_value, duration_ms, \
-                       state, invalid_code, invalid_detail, checked_at, created_at, updated_at";
+                       state, invalid_code, invalid_detail, checked_at, created_at, updated_at, \
+                       keeper_size, keeper_mtime";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrackReferenceRow {
@@ -28,6 +30,9 @@ pub(crate) struct TrackReferenceRow {
     pub album_manifest: String,
     pub album_dir: String,
     pub keeper_path: String,
+    /// Cached keeper file version for the scan identity quick path.
+    pub keeper_size: u64,
+    pub keeper_mtime: i64,
     pub identity: ReferenceIdentity,
     pub state: ReferenceState,
     pub invalid_code: Option<String>,
@@ -35,6 +40,21 @@ pub(crate) struct TrackReferenceRow {
     pub checked_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Path relocation for one `track_refs` row, journaled by organizer apply /
+/// rollback and applied in the same transaction as `tracks` path changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReferenceRelocate {
+    pub id: String,
+    pub old_virtual_path: String,
+    pub new_virtual_path: String,
+    pub old_manifest: String,
+    pub new_manifest: String,
+    pub old_album_dir: String,
+    pub new_album_dir: String,
+    pub old_keeper: String,
+    pub new_keeper: String,
 }
 
 struct RawTrackReference {
@@ -53,6 +73,8 @@ struct RawTrackReference {
     checked_at: i64,
     created_at: i64,
     updated_at: i64,
+    keeper_size: i64,
+    keeper_mtime: i64,
 }
 
 fn raw_from_row(row: &Row<'_>) -> rusqlite::Result<RawTrackReference> {
@@ -72,6 +94,8 @@ fn raw_from_row(row: &Row<'_>) -> rusqlite::Result<RawTrackReference> {
         checked_at: row.get(12)?,
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
+        keeper_size: row.get(15)?,
+        keeper_mtime: row.get(16)?,
     })
 }
 
@@ -105,6 +129,8 @@ fn convert_raw(raw: RawTrackReference) -> Result<TrackReferenceRow> {
         album_manifest: raw.album_manifest,
         album_dir: raw.album_dir,
         keeper_path: raw.keeper_path,
+        keeper_size: raw.keeper_size.max(0) as u64,
+        keeper_mtime: raw.keeper_mtime,
         identity,
         state,
         invalid_code: raw.invalid_code,
@@ -124,9 +150,10 @@ pub(super) fn upsert_track_reference_on(
         "INSERT INTO track_refs (
             id, virtual_path, album_manifest, album_dir, keeper_path,
             identity_kind, identity_algorithm, identity_value, duration_ms,
-            state, invalid_code, invalid_detail, checked_at, created_at, updated_at
+            state, invalid_code, invalid_detail, checked_at, created_at, updated_at,
+            keeper_size, keeper_mtime
          ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
          )
          ON CONFLICT(id) DO UPDATE SET
             virtual_path = excluded.virtual_path,
@@ -141,7 +168,9 @@ pub(super) fn upsert_track_reference_on(
             invalid_code = excluded.invalid_code,
             invalid_detail = excluded.invalid_detail,
             checked_at = excluded.checked_at,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            keeper_size = excluded.keeper_size,
+            keeper_mtime = excluded.keeper_mtime",
         params![
             reference.id,
             reference.virtual_path,
@@ -158,6 +187,8 @@ pub(super) fn upsert_track_reference_on(
             reference.checked_at,
             reference.created_at,
             reference.updated_at,
+            reference.keeper_size as i64,
+            reference.keeper_mtime,
         ],
     )?;
     Ok(())
@@ -172,7 +203,8 @@ pub(super) fn update_track_reference_keeper_on(
 ) -> Result<usize> {
     let changed = conn.execute(
         "UPDATE track_refs
-         SET keeper_path = ?3, updated_at = ?4
+         SET keeper_path = ?3, keeper_size = 0, keeper_mtime = 0,
+             updated_at = ?4
          WHERE id = ?1 AND keeper_path = ?2",
         params![id, expected_keeper, new_keeper, updated_at],
     )?;
@@ -214,6 +246,38 @@ pub(super) fn track_reference_row_by_id_on(
 
 /// Attaches projected `track_refs` state onto raw `tracks` rows using one
 /// connection/query. Rows without a reference remain untouched.
+pub(super) fn list_track_references_on(conn: &Connection) -> Result<Vec<TrackReferenceRow>> {
+    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM track_refs ORDER BY id"))?;
+    let rows = stmt.query_map([], raw_from_row)?;
+    let mut output = Vec::new();
+    for row in rows {
+        output.push(convert_raw(row?)?);
+    }
+    Ok(output)
+}
+
+/// Resolves a virtual reference path to its keeper for vocal/lyrics etc.
+/// Invalid references fail explicitly; collision rows leave the real physical
+/// path as the authoritative track (physical file wins).
+pub(super) fn resolve_reference_target_on(conn: &Connection, path: &str) -> Result<String> {
+    let Some(row) = track_reference_row_by_virtual_path_on(conn, path)? else {
+        return Ok(path.to_string());
+    };
+    if row.state == ReferenceState::Invalid
+        && row.invalid_code.as_deref() == Some(crate::references::INVALID_VIRTUAL_COLLISION)
+    {
+        return Ok(path.to_string());
+    }
+    if row.state != ReferenceState::Active {
+        let code = row.invalid_code.as_deref().unwrap_or("invalid_reference");
+        let detail = row.invalid_detail.as_deref().unwrap_or("");
+        return Err(Error::Other(format!(
+            "专辑引用已失效（{code}）：{path}（{detail}）"
+        )));
+    }
+    Ok(row.keeper_path)
+}
+
 pub(super) fn attach_track_references_on(conn: &Connection, tracks: &mut [Track]) -> Result<()> {
     if tracks.is_empty() {
         return Ok(());
@@ -231,6 +295,12 @@ pub(super) fn attach_track_references_on(conn: &Connection, tracks: &mut [Track]
             invalid_code: row.invalid_code.clone(),
             invalid_detail: row.invalid_detail.clone(),
         };
+        // A real file occupying a virtual path wins as a physical track; the
+        // invalid collision reference row stays in track_refs for diagnostics
+        // but is not attached to that physical Track row.
+        if row.invalid_code.as_deref() == Some(crate::references::INVALID_VIRTUAL_COLLISION) {
+            continue;
+        }
         references.insert(row.virtual_path, projected);
     }
     for track in tracks {
@@ -262,13 +332,7 @@ impl Db {
 
     pub(crate) fn list_track_references(&self) -> Result<Vec<TrackReferenceRow>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM track_refs ORDER BY id"))?;
-        let rows = stmt.query_map([], raw_from_row)?;
-        let mut output = Vec::new();
-        for row in rows {
-            output.push(convert_raw(row?)?);
-        }
-        Ok(output)
+        list_track_references_on(&conn)
     }
 
     pub(crate) fn track_references_for_keeper(
@@ -360,6 +424,8 @@ mod tests {
             album_manifest: "/music/Album/.v1vid-album-refs.bin".into(),
             album_dir: "/music/Album".into(),
             keeper_path: "/music/Other/track.flac".into(),
+            keeper_size: 0,
+            keeper_mtime: 0,
             identity: ReferenceIdentity::fingerprint([7u8; 32], 120_000),
             state: ReferenceState::Active,
             invalid_code: None,

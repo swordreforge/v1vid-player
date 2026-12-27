@@ -169,7 +169,6 @@ impl OrganizeJob {
         operation_id: &str,
         max_units: usize,
     ) -> Result<Vec<OrganizeJournal>> {
-        let max_units = max_units.max(1);
         if let Some((_, pending)) = scan_journals(&self.journal_dir)
             .into_iter()
             .rev()
@@ -186,8 +185,18 @@ impl OrganizeJob {
             album_deletes,
             cleanup_dirs,
             rollback_cleanup_dirs,
+            reference_manifests,
+            reference_relocates,
             ..
         } = built;
+        // Reference manifest rewrites and track_refs cascades span batches via
+        // shared album manifests; keep them in one journal transaction group.
+        let single_batch = !reference_manifests.is_empty() || !reference_relocates.is_empty();
+        let max_units = if single_batch {
+            usize::MAX
+        } else {
+            max_units.max(1)
+        };
         let mut batches: Vec<JournalBatchBuilder> = Vec::new();
         let mut current = JournalBatchBuilder::default();
         for planned in moves {
@@ -246,6 +255,16 @@ impl OrganizeJob {
                 },
                 rollback_cleanup_dirs: if first {
                     rollback_cleanup_dirs.clone()
+                } else {
+                    Vec::new()
+                },
+                manifests: if first {
+                    reference_manifests.clone()
+                } else {
+                    Vec::new()
+                },
+                reference_relocates: if first {
+                    reference_relocates.clone()
                 } else {
                     Vec::new()
                 },

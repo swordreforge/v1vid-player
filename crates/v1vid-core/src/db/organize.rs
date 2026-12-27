@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::dto::VocalEntry;
 use crate::db::Db;
+use crate::db::ReferenceRelocate;
 use crate::db::vocal::{
     StoredAlbumVocal, allocate_album_revision, class_from_int, delete_album_row, load_album_rows,
     read_album_row, source_from_int, write_album_row,
@@ -83,6 +84,136 @@ pub(crate) struct AlbumKeyDelete {
     pub album_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_row: Option<StoredAlbumVocal>,
+}
+
+/// Applies reference path relocations inside the caller's transaction with
+/// compare-and-swap semantics: a field changed externally after planning is
+/// preserved with a warning rather than overwritten.
+fn apply_reference_relocates(
+    tx: &Connection,
+    updates: &[ReferenceRelocate],
+    invert: bool,
+    revision: u64,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let now = crate::metadata::util::now_secs() as i64;
+    for update in updates {
+        let (from_virtual, to_virtual) = if invert {
+            (&update.new_virtual_path, &update.old_virtual_path)
+        } else {
+            (&update.old_virtual_path, &update.new_virtual_path)
+        };
+        let (from_manifest, to_manifest) = if invert {
+            (&update.new_manifest, &update.old_manifest)
+        } else {
+            (&update.old_manifest, &update.new_manifest)
+        };
+        let (from_dir, to_dir) = if invert {
+            (&update.new_album_dir, &update.old_album_dir)
+        } else {
+            (&update.old_album_dir, &update.new_album_dir)
+        };
+        let (from_keeper, to_keeper) = if invert {
+            (&update.new_keeper, &update.old_keeper)
+        } else {
+            (&update.old_keeper, &update.new_keeper)
+        };
+        let current = tx
+            .query_row(
+                "SELECT virtual_path, album_manifest, album_dir, keeper_path
+                 FROM track_refs WHERE id = ?1",
+                [update.id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((current_virtual, current_manifest, current_dir, current_keeper)) = current else {
+            warnings.push(format!(
+                "{}：引用条目已不存在，跳过路径级联：{}",
+                if invert { "回滚" } else { "整理" },
+                update.id
+            ));
+            continue;
+        };
+        let choose = |label: &str,
+                      current_value: &str,
+                      from: &str,
+                      to: &str,
+                      warnings: &mut Vec<String>|
+         -> String {
+            if current_value == from {
+                to.to_string()
+            } else if current_value == to {
+                current_value.to_string()
+            } else {
+                warnings.push(format!(
+                    "{}：引用 {} 的{}已被修改，保留当前值",
+                    if invert { "回滚" } else { "整理" },
+                    update.id,
+                    label
+                ));
+                current_value.to_string()
+            }
+        };
+        let next_virtual = choose(
+            "virtual_path",
+            &current_virtual,
+            from_virtual,
+            to_virtual,
+            warnings,
+        );
+        let next_manifest = choose(
+            "album_manifest",
+            &current_manifest,
+            from_manifest,
+            to_manifest,
+            warnings,
+        );
+        let next_dir = choose("album_dir", &current_dir, from_dir, to_dir, warnings);
+        let next_keeper = choose(
+            "keeper_path",
+            &current_keeper,
+            from_keeper,
+            to_keeper,
+            warnings,
+        );
+        if next_virtual == current_virtual
+            && next_manifest == current_manifest
+            && next_dir == current_dir
+            && next_keeper == current_keeper
+        {
+            continue;
+        }
+        tx.execute(
+            "UPDATE track_refs
+             SET virtual_path = ?1, album_manifest = ?2, album_dir = ?3,
+                 keeper_path = ?4, keeper_size = 0, keeper_mtime = 0,
+                 checked_at = ?5, updated_at = ?5
+             WHERE id = ?6",
+            params![
+                next_virtual,
+                next_manifest,
+                next_dir,
+                next_keeper,
+                now,
+                update.id
+            ],
+        )?;
+        tx.execute(
+            "UPDATE tracks SET library_rev = ?1 WHERE path = ?2",
+            params![revision as i64, next_virtual],
+        )?;
+    }
+    Ok(())
 }
 
 fn rewrite_playlist_dir(tx: &Connection, old_dir: &str, new_dir: &str) -> Result<()> {
@@ -334,6 +465,7 @@ impl Db {
                 tracks.push(row?);
             }
         }
+        super::references::attach_track_references_on(&conn, &mut tracks)?;
         let mut vocals = Vec::new();
         {
             let mut statement = conn.prepare(
@@ -446,6 +578,7 @@ impl Db {
     /// Album/cover metadata changes use CAS against the expected old value and
     /// return warnings when the row changed underneath the plan. Same-path
     /// metadata-only moves keep an existing CUE `media_path` intact.
+    #[allow(dead_code)] // Wrapper retained for tests/callers without references.
     pub(crate) fn relocate_paths(
         &self,
         moves: &[TrackPathMove],
@@ -453,7 +586,22 @@ impl Db {
         album_deletes: &[AlbumKeyDelete],
         invert: bool,
     ) -> Result<(u64, Vec<String>)> {
-        if moves.is_empty() && media_moves.is_empty() && album_deletes.is_empty() {
+        self.relocate_paths_with_references(moves, media_moves, album_deletes, &[], invert)
+    }
+
+    pub(crate) fn relocate_paths_with_references(
+        &self,
+        moves: &[TrackPathMove],
+        media_moves: &[(String, String)],
+        album_deletes: &[AlbumKeyDelete],
+        references: &[ReferenceRelocate],
+        invert: bool,
+    ) -> Result<(u64, Vec<String>)> {
+        if moves.is_empty()
+            && media_moves.is_empty()
+            && album_deletes.is_empty()
+            && references.is_empty()
+        {
             return Ok((self.library_revision(), Vec::new()));
         }
 
@@ -472,6 +620,7 @@ impl Db {
                 [],
             )?;
         }
+        apply_reference_relocates(&tx, references, invert, revision, &mut warnings)?;
         if !album_deletes.is_empty() {
             let album_revision = allocate_album_revision(&tx)?;
             apply_album_deletes(&tx, album_deletes, album_revision, invert, &mut warnings)?;
@@ -511,6 +660,7 @@ impl Db {
     /// the moved album directories, updates `album_vocal` keys (restoring or
     /// deleting rows on rollback with conflict warnings) and bumps revisions in
     /// one transaction.
+    #[allow(dead_code)] // Wrapper retained for tests/callers without references.
     pub(crate) fn relocate_album_paths(
         &self,
         moves: &[TrackPathMove],
@@ -518,7 +668,22 @@ impl Db {
         album_deletes: &[AlbumKeyDelete],
         invert: bool,
     ) -> Result<(u64, Vec<String>)> {
-        if moves.is_empty() && albums.is_empty() && album_deletes.is_empty() {
+        self.relocate_album_paths_with_references(moves, albums, album_deletes, &[], invert)
+    }
+
+    pub(crate) fn relocate_album_paths_with_references(
+        &self,
+        moves: &[TrackPathMove],
+        albums: &[AlbumKeyMove],
+        album_deletes: &[AlbumKeyDelete],
+        references: &[ReferenceRelocate],
+        invert: bool,
+    ) -> Result<(u64, Vec<String>)> {
+        if moves.is_empty()
+            && albums.is_empty()
+            && album_deletes.is_empty()
+            && references.is_empty()
+        {
             return Ok((self.library_revision(), Vec::new()));
         }
         let conn = self.lock()?;
@@ -534,6 +699,7 @@ impl Db {
                 [],
             )?;
         }
+        apply_reference_relocates(&tx, references, invert, revision, &mut warnings)?;
 
         for album in albums {
             let (old_dir, new_dir) = if invert {

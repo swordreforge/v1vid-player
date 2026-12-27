@@ -188,6 +188,7 @@ pub(super) fn restore_files_and_tags(
     let (_, mut warnings) = restore_tags(journal, job)?;
     let (restored, file_warnings) = restore_files(journal, job)?;
     warnings.extend(file_warnings);
+    restore_manifests(journal)?;
     for directory in &journal.rollback_cleanup_dirs {
         let path = Path::new(directory);
         if path.is_dir() {
@@ -220,6 +221,7 @@ pub(super) fn run_rollback(
         let _ = db.delete_organize_probe_cache_paths(&tag_paths);
         let (_, file_warnings) = restore_files(&saved, job)?;
         warnings.extend(file_warnings);
+        restore_manifests(&mut saved)?;
         warnings.extend(db_restore_journal(db, &saved)?);
         saved.warnings = warnings;
         if let Some(player) = player {

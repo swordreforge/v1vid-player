@@ -577,6 +577,8 @@ pub(crate) fn run_apply(
                 album_manifest: preserve.manifest_path.to_string_lossy().into_owned(),
                 album_dir: preserve.album_dir.to_string_lossy().into_owned(),
                 keeper_path: preserve.keeper_path.clone(),
+                keeper_size: keeper_track.size,
+                keeper_mtime: keeper_track.mtime,
                 identity: preserve.reference.identity,
                 state: ReferenceState::Active,
                 invalid_code: None,

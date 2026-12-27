@@ -97,6 +97,28 @@ impl Track {
         self.reference.is_some()
     }
 
+    pub fn is_cue(&self) -> bool {
+        self.cue_span().is_some() || self.media_path.is_some()
+    }
+
+    /// Explicit reason an invalid album reference cannot be played/analyzed.
+    pub fn invalid_reference_error(&self) -> Option<String> {
+        let reference = self.reference.as_ref()?;
+        if reference.state == ReferenceState::Active {
+            return None;
+        }
+        let code = reference
+            .invalid_code
+            .as_deref()
+            .unwrap_or("invalid_reference");
+        Some(match reference.invalid_detail.as_deref() {
+            Some(detail) if !detail.trim().is_empty() => {
+                format!("专辑引用已失效（{code}）：{}（{detail}）", self.path)
+            }
+            _ => format!("专辑引用已失效（{code}）：{}", self.path),
+        })
+    }
+
     pub fn is_reference_active(&self) -> bool {
         self.reference
             .as_ref()

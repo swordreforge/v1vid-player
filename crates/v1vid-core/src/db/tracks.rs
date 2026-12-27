@@ -27,7 +27,14 @@ const LIST_TRACKS_SQL: &str = concat!(
 );
 macro_rules! snapshot_cols {
     () => {
-        "path, title, artist, album, album_artist, track_no, disc_no, duration_ms, bitrate, sample_rate, channels, codec, cover_path, size, media_path"
+        "t.path, t.title, t.artist, t.album, t.album_artist, t.track_no, t.disc_no,
+         t.duration_ms, t.bitrate, t.sample_rate, t.channels, t.codec, t.cover_path, t.size,
+         t.media_path,
+         CASE WHEN r.id IS NOT NULL AND NOT (r.state = 'invalid' AND r.invalid_code = 'virtual_collision')
+              THEN r.state END,
+         CASE WHEN r.id IS NOT NULL AND r.state = 'active' THEN r.keeper_path END,
+         CASE WHEN r.id IS NOT NULL AND NOT (r.state = 'invalid' AND r.invalid_code = 'virtual_collision')
+              THEN r.invalid_code END"
     };
 }
 
@@ -36,14 +43,17 @@ macro_rules! snapshot_cols {
 const LIBRARY_SNAPSHOT_SQL: &str = concat!(
     "SELECT ",
     snapshot_cols!(),
-    " FROM tracks ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+    " FROM tracks AS t LEFT JOIN track_refs AS r ON r.virtual_path = t.path
+      ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.disc_no, t.track_no, t.title"
 );
 /// Same row shape as `LIBRARY_SNAPSHOT_SQL`, restricted to rows changed after
 /// the client's revision.
 const DELTA_LIBRARY_SNAPSHOT_SQL: &str = concat!(
     "SELECT ",
     snapshot_cols!(),
-    " FROM tracks WHERE library_rev > ?1 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title"
+    " FROM tracks AS t LEFT JOIN track_refs AS r ON r.virtual_path = t.path
+      WHERE t.library_rev > ?1
+      ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.disc_no, t.track_no, t.title"
 );
 const SEARCH_TRACKS_SQL: &str = concat!(
     "SELECT ",
@@ -189,6 +199,12 @@ fn read_snapshot_rows(rows: &mut Rows<'_>) -> Result<LibrarySnapshot> {
         let media_path = media_value
             .as_deref()
             .and_then(|value| strings.intern(value));
+        let reference_state: Option<String> = row.get(15)?;
+        let reference_keeper_value: Option<String> = row.get(16)?;
+        let reference_keeper = reference_keeper_value
+            .as_deref()
+            .and_then(|value| strings.intern(value));
+        let reference_invalid_code: Option<String> = row.get(17)?;
         tracks.push(LibraryTrack {
             path,
             title,
@@ -205,9 +221,9 @@ fn read_snapshot_rows(rows: &mut Rows<'_>) -> Result<LibrarySnapshot> {
             cover_path,
             size,
             media_path,
-            reference_state: None,
-            reference_keeper: None,
-            reference_invalid_code: None,
+            reference_state,
+            reference_keeper,
+            reference_invalid_code,
         });
     }
     Ok(LibrarySnapshot {
@@ -566,6 +582,56 @@ impl Db {
         let conn = self.lock()?;
         let count = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
         Ok(count)
+    }
+}
+
+/// Applies one complete reference projection from a scan in a single
+/// transaction: removes stale tracker rows/tracks, upserts virtual rows and
+/// `track_refs`, and bumps the library revision once so snapshots/deltas pick
+/// up reference state changes.
+pub(crate) struct ReferenceProjection {
+    pub tracks: Vec<Track>,
+    pub references: Vec<super::TrackReferenceRow>,
+    pub stale_reference_ids: Vec<String>,
+    pub stale_track_paths: Vec<String>,
+}
+
+impl Db {
+    pub(crate) fn project_track_references(&self, projection: &ReferenceProjection) -> Result<u64> {
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction()?;
+        let revision = super::tracks::allocate_revision_pub(&tx)?;
+
+        for id in &projection.stale_reference_ids {
+            super::references::delete_track_reference_on(&tx, id)?;
+        }
+        for path in &projection.stale_track_paths {
+            let removed = tx.execute("DELETE FROM tracks WHERE path = ?1", [path.as_str()])?;
+            if removed > 0 {
+                tx.execute(
+                    "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+                     ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+                    params![path.as_str(), revision as i64],
+                )?;
+            }
+        }
+        for track in &projection.tracks {
+            super::tracks::upsert_row(&tx, track, revision)?;
+            tx.execute(
+                "DELETE FROM library_deletions WHERE path = ?1",
+                [track.path.as_str()],
+            )?;
+        }
+        for reference in &projection.references {
+            super::references::upsert_track_reference_on(&tx, reference)?;
+            tx.execute(
+                "UPDATE tracks SET library_rev = ?1 WHERE path = ?2",
+                params![revision as i64, reference.virtual_path.as_str()],
+            )?;
+        }
+        super::vocal::allocate_album_revision(&tx)?;
+        tx.commit()?;
+        Ok(revision)
     }
 }
 

@@ -102,7 +102,7 @@ impl Engine {
 
         // A whole-file album reached by its media path plays as its CUE spans,
         // so `ctl play album.wv` behaves like opening the album in the wall.
-        if track.media_path.is_none() {
+        if track.media_path.is_none() && !track.is_reference() {
             let spans = self.db.spans_for_media(&path)?;
             if !spans.is_empty() {
                 let tracks = spans.len();
@@ -755,6 +755,9 @@ impl Engine {
     /// Tracks are keyed by path; resolving one may index an un-scanned file.
     pub(crate) fn resolve_track_path(&self, path: &str) -> Result<Track> {
         if let Some(track) = self.db.get_track_by_path(path)? {
+            if let Some(error) = track.invalid_reference_error() {
+                return Err(Error::Other(error));
+            }
             return Ok(track);
         }
 
@@ -796,7 +799,12 @@ impl Engine {
 
         for path in paths {
             let track = match existing.remove(path) {
-                Some(track) => track,
+                Some(track) => {
+                    if let Some(error) = track.invalid_reference_error() {
+                        return Err(Error::Other(error));
+                    }
+                    track
+                }
                 None => {
                     let Some(mut track) = scan::read_track(Path::new(path), scan_options) else {
                         continue;
@@ -813,13 +821,14 @@ impl Engine {
         // an ordinary queue does not pay one SQLite round trip per track.
         let media_paths: Vec<String> = resolved
             .iter()
-            .filter(|track| track.media_path.is_none())
+            .filter(|track| track.media_path.is_none() && !track.is_reference())
             .map(|track| track.path.clone())
             .collect();
         let mut spans = self.db.spans_for_media_many(&media_paths)?;
         let mut tracks = Vec::with_capacity(resolved.len());
         for track in resolved {
             if track.media_path.is_none()
+                && !track.is_reference()
                 && let Some(expanded) = spans.remove(&track.path)
             {
                 tracks.extend(expanded);

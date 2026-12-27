@@ -2900,3 +2900,41 @@ fn journal_v1_legacy_partial_move_recovers_after_upgrade() {
     assert_eq!(journal.version, super::journal::SLIM_JOURNAL_VERSION);
     assert_eq!(journal.state, "rolled_back");
 }
+
+#[test]
+fn purge_quarantine_does_not_touch_album_reference() {
+    let temp = TempDir::new("preserve-purge-regression");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    let (_, built, _) = preserve_plan_and_apply(&fixture, &job);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    let manifest_bytes = fs::read(&manifest_file).unwrap();
+    let quarantine_path = PathBuf::from(&built.public.entries[0].quarantine_path);
+    let plan = job
+        .purge_plan(&SlimPurgeRequest {
+            all: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    let token = plan.token.clone();
+    let built_purge = job.take_purge_plan_for_token(&token).unwrap();
+    run_purge(&fixture.paths, &built_purge, &token, &job).unwrap();
+    assert!(!quarantine_path.exists());
+    assert_eq!(fs::read(&manifest_file).unwrap(), manifest_bytes);
+    assert!(fixture.keeper_path.is_file());
+    let reference = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    let virtual_track = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+}

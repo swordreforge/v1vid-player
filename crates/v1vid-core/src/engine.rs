@@ -134,7 +134,10 @@ impl Engine {
         let organize = OrganizeJob::new();
         organize.start_recovery(db.clone(), player.clone());
         let metadata = MetadataJob::new();
-        metadata.start_recovery(db.clone(), ScanOptions { strict_covers });
+        let organize_wait = organize.clone();
+        metadata.start_recovery_after(db.clone(), ScanOptions { strict_covers }, move || {
+            organize_wait.running()
+        });
         let slim = SlimJob::new();
         let organize_wait = organize.clone();
         let metadata_wait = metadata.clone();

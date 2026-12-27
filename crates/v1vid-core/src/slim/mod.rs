@@ -13,7 +13,7 @@ mod cache;
 mod evidence;
 mod fingerprint;
 mod hash;
-mod identity;
+pub(crate) mod identity;
 mod job;
 mod journal;
 mod plan;

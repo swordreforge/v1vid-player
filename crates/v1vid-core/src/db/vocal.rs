@@ -291,9 +291,31 @@ impl Db {
             })
         })?;
         let mut entries = Vec::new();
+        let mut by_path: HashMap<String, VocalEntry> = HashMap::new();
         for row in rows {
-            entries.push(row?);
+            let entry = row?;
+            by_path.insert(entry.path.clone(), entry.clone());
+            entries.push(entry);
         }
+        // Active album references inherit the keeper's verdict in read views
+        // without creating a duplicate mutable track_vocal row.
+        let references = super::references::list_track_references_on(&conn)?;
+        for reference in references {
+            if reference.state != crate::references::ReferenceState::Active {
+                continue;
+            }
+            if let Some(keeper) = by_path.get(&reference.keeper_path) {
+                let mut inherited = keeper.clone();
+                inherited.path = reference.virtual_path.clone();
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    by_path.entry(inherited.path.clone())
+                {
+                    slot.insert(inherited.clone());
+                    entries.push(inherited);
+                }
+            }
+        }
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(VocalSnapshot {
             revision: revision.max(0) as u64,
             entries,
@@ -345,14 +367,17 @@ impl Db {
         Ok(())
     }
 
-    /// Write a manual override. It wins over future model runs.
+    /// Write a manual override. It wins over future model runs. An active
+    /// album-reference virtual path is redirected to its keeper so no second
+    /// drifting verdict row is created.
     pub fn set_vocal_manual(&self, path: &str, class: VocalClass) -> Result<u64> {
         let conn = self.lock()?;
         let transaction = conn.unchecked_transaction()?;
+        let path = super::references::resolve_reference_target_on(&transaction, path)?;
         let track = transaction
             .query_row(
                 "SELECT mtime, size FROM tracks WHERE path = ?1",
-                [path],
+                [path.as_str()],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?
@@ -374,7 +399,7 @@ impl Db {
                  revision = excluded.revision,
                  updated_at = excluded.updated_at",
             params![
-                path,
+                path.as_str(),
                 class_to_int(class),
                 SOURCE_MANUAL,
                 track.0,

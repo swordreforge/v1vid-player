@@ -1,6 +1,6 @@
 # 专辑引用清单实施计划（Album References Impl Plan）
 
-状态：**R0 审查、R1 基础模块与 R2 slim opt-in 集成完成，待进入 R3（2026-12-27；扫描投影/播放/整理级联与 R4 UI/CLI 诊断未实现）**。
+状态：**R0–R3 完成（R1 基础模块、R2 slim opt-in、R3 扫描投影/失效状态/级联与播放隔离），待进入 R4（2026-12-27；UI/CLI 失效管理与真实样本验收未实现）**。
 设计依据：@docs/library-slim-album-references-plan.md（二进制清单、自动重指向/失效/级联规则）。
 本文只把设计拆成可执行任务、代码落点、契约、测试门槛和提交顺序，不重复完整设计论证；
 R0 默认策略已确认，代码调用点/夹具审查见第 7 节。
@@ -190,21 +190,23 @@ CREATE INDEX IF NOT EXISTS idx_track_refs_identity
 
 ### R3：扫描投影、失效状态、自动重指向、级联
 
-- [ ] `scan.rs` 发现/解析清单（只读/按需写重指向）、碰撞检查、投影虚拟 Track/`track_refs`、
+- [x] `scan.rs` 发现/解析清单（只读/按需写重指向）、碰撞检查、投影虚拟 Track/`track_refs`、
       `remove_missing` 保护、`rescan_paths` 边界；DB 删除重建后从清单恢复测试。
-- [ ] `resolve.rs` 状态机/身份 quick path/唯一候选重指向；失效 code（missing/changed/
+- [x] `resolve.rs` 状态机/身份 quick path/唯一候选重指向；失效 code（missing/changed/
       ambiguous/outside/not_regular/collision/chain/algorithm_unavailable/manifest_unwritable）
-      在 DB/UI/API 可见；失效不删除任何文件/不覆盖真实 collision 文件。
-- [ ] `organize` 级联：移动 keeper 文件/专辑目录、split/rename、文件与目录拷贝保留清单；
+      在 DB/API 可见；失效不删除任何文件/不覆盖真实 collision 文件；`track_refs` 增加
+      keeper size/mtime 校验缓存列与迁移。
+- [x] `organize` 级联：移动 keeper 文件/专辑目录、split/rename、文件与目录拷贝保留清单；
       清单+refs+虚拟 path+歌单/队列改写；journal before/after 清单字节与启动恢复；测试
-      移动后引用仍 active、回滚完全恢复。
-- [ ] `metadata` 改写 keeper 标签后 identity 仍 active；metadata 跳过虚拟条目/清单；
+      移动后引用仍 active、回滚完全恢复、外部清单修改冲突保留。
+- [x] `metadata` 改写 keeper 标签后 identity 仍 active；metadata 跳过虚拟条目/清单；
       `vocal` 映射到 keeper、无重复判决；`player`/`spectrum`/`lyrics` 使用 `Track::media()`
-      且 invalid 拒绝播放并返回明确错误。
-- [ ] 跨模块互斥/恢复顺序：slim/organize/metadata/scan 的 operation gate 矩阵；恢复时
-      slim journal + organize journal + 清单检查点优先级；冲突不覆盖外部改动。
-- 退出条件：设计文档 REF-R-01..18 的关键用例有确定性测试；Windows check/clippy、
-      cross-platform 路径/原子替换/隐藏属性测试；重复恢复幂等。
+      且 invalid 拒绝播放并返回明确错误；lyrics 虚拟路径 sidecar 优先、keeper 内嵌回退。
+- [x] 跨模块互斥/恢复顺序：slim/organize/metadata/scan 的 operation gate 矩阵；启动恢复
+      按 organize → metadata → slim 排序（后两者等待前序）；冲突不覆盖外部改动。
+- 退出条件：扫描/DB 重建、失效矩阵、唯一重指向/0/多候选、metadata 改写、organize 级联、
+  跨界播放拒绝、跨模块恢复顺序均落确定性测试；Windows 路径/原子替换/隐藏属性逻辑保持
+  平台守卫；重复恢复幂等（见 §10）。
 
 ### R4：UI/CLI 体验、失效修复、性能与验收
 
@@ -385,3 +387,56 @@ R2 在 R1 基础上把 slim 的显式 opt-in 引用生成/回滚/恢复完整接
 - **后续风险**：R3 扫描投影必须按清单声明保护虚拟行（否则 `remove_missing` 会删除虚拟 Track）；
   metadata 改写 keeper 标签仍须以指纹 identity 判 active；organize 目录移动/截断等需要复用
   journal manifest checkpoint 并保持虚拟 path 重写；UI/CLI 失效管理与真实 Mili 样本验收在 R4。
+
+## 10. R3 实现记录（2026-12-27）
+
+R3 接通扫描器权威投影、失效状态、唯一自动重指向、播放/分析/元数据隔离与 organizer 级联；
+UI/CLI 失效展示/人工移除与真实样本验收仍属 R4：
+
+- **扫描发现与投影**：`scan.rs` 在目录遍历中收集 `.v1vid-album-refs.bin`（隐藏清单文件不当作
+  音频/CUE），物理音频/CUE 入库后调用 `scan/references.rs::project`；损坏/非法清单仅告警忽略、
+  不覆盖原文件；有效清单逐条验证虚拟碰撞/引用链/keeper 路径/roots/identity，投影虚拟
+  `tracks` + `track_refs` 并在单事务 `Db::project_track_references` 清理过期 ref/虚拟行、
+  bump revision；`remove_missing` 对仍被清单声明的虚拟 path 保护，清单删除后清理投影；
+  DB 删除后重扫从清单重建；`rescan_paths` 不丢引用。
+- **解析与失效状态**：`resolve_entry` 状态机 + `track_refs.keeper_size/keeper_mtime` 迁移列
+  提供未变化 keeper 的扫描 quick path；外部移动 keeper 在允许 roots 内唯一 identity 命中时
+  原子重写清单 `keeper` 相对路径并同步 `track_refs`；0/多候选、missing/changed/ambiguous、
+  outside root、virtual collision（真实文件优先入库为物理 Track，ref 保留 invalid collision）、
+  reference chain、manifest_unwritable 等失效原因在 `track_refs`/`Track::reference`/快照
+  API 可见；失效永不删除/覆盖文件或清单。
+- **快照/API**：`LibrarySnapshot` SQL 联表投影引用 state/keeper/invalid_code（virtual collision
+  不污染物理行），`Db::list_tracks`/search/get/tracks_by_paths/spans 统一附加引用投影；
+  `Track::invalid_reference_error()` 提供统一拒绝信息。
+- **播放/分析/元数据/歌词隔离**：
+  - `Player::load`/`play_queue`/decoder 与 Engine `resolve_track_path`/`resolve_paths` 拒绝
+    invalid 引用并给出原因；active 引用通过 `Track::media()` 解析 keeper/CUE 判别仍显式；
+    `relocate_paths` 同步队列/当前引用的 keeper 路径。
+  - `analysis`、`vocal` 任务跳过虚拟行；`vocal.set` 把 active 引用纠错重定向到 keeper，
+    `vocal_snapshot` 继承 keeper 判决而不产生独立 `track_vocal` 行（invalid 拒绝）。
+  - `metadata::plan::collect_groups` 跳过虚拟行/清单；`metadata.apply` 改写 keeper 标签后
+    rescan 仍按音频 identity 保持 active；测试覆盖标签改写后清单不变+active。
+  - `spectrum::track_key` 纳入引用 id/state/keeper 及 keeper 文件版本，`analyze_track` 拒绝
+    invalid；`lyrics_lookup` 虚拟路径专辑内 `.lrc` sidecar 优先、keeper 仅回退内嵌歌词
+    （不借用 keeper 专辑 sidecar），invalid 不触发在线查询。
+- **Album 分组**：`album::album_groups` 将引用虚拟条目留在原专辑目录（不归到 keeper 专辑），
+  `group_is_cue` 仅按 CUE 字段/共享媒体判断，避免引用被误判 CUE。
+- **Organizer 级联**：新增 `organize/reference.rs`；基于准确 file/dir 移动映射计算受影响清单、
+  keeper 相对路径重写、`track_refs` 四路径（virtual/manifest/album_dir/keeper）更新及虚拟
+  Track 移动；`OrganizeJournal` v5 保存清单 before/after 字节与 `ReferenceRelocate`（保留旧
+  journal 兼容）；apply 在文件移动后原子写清单再同事务改 DB/歌单/队列，rollback/启动恢复先
+  恢复文件/标签/清单字节（外部修改冲突保留现场不覆盖）；带引用级联的计划强制单批次；
+  `directory_stats`/DirectoryIndex 排除隐藏清单计数；目录移动由 `copy_dir_tree`/move 携带清单。
+- **跨模块恢复顺序**：启动恢复新增 `MetadataJob::start_recovery_after`，顺序为 organize →
+  metadata（等待 organize）→ slim（等待 organize+metadata）；operation gate 复用现有矩阵。
+- **测试**：新增 13 项确定性测试：扫描投影/remove_missing/DB 重建、失效矩阵/唯一重指向/
+  歧义/unwritable manifest、virtual collision+chain、损坏清单/outside root、metadata 标签改写、
+  metadata/vocal 过滤与继承、lyrics sidecar 优先级/拒绝、organizer keeper 文件级联与回滚、
+  专辑目录移动携带清单与回滚、organizer 崩溃恢复与外部清单冲突、purge 不影响引用。
+  验证：`cargo fmt --all --check`、`cargo test --workspace --no-fail-fast`（core 622 项/UI 476
+  项）、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo check --manifest-path fuzz/Cargo.toml --bin album_refs`、`git diff --check`；fuzz 实跑
+  仍留待允许 release/fuzz harness 时执行。
+- **后续**：R4 失效引用 UI/CLI 诊断与人工移除、真实 Mili 样本验收/阈值校准、性能加固
+  （大清单/候选集回归）及 runbook/文档收口；元数据/整理跨模块恢复顺序已有等待但尚无
+  并发压力测试。

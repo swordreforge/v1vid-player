@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
+use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -108,16 +109,49 @@ impl SpectrumResponse {
 /// Stable identity for a track's samples: path, file version and CUE span.
 ///
 /// `mtime`/`size` come from the scanner, so the UI and the daemon derive the
-/// same key from the `Track` in `player.state`.
+/// same key from the `Track` in `player.state`. Active album references key
+/// on their keeper file version + reference state/keeper so keeper changes or
+/// invalidation never reuse a stale spectrum cache entry.
 pub fn track_key(track: &Track) -> String {
     let (start, end) = track.cue_span().unzip();
+    let (media, mtime, size) = if track.is_reference() {
+        let media = track.media();
+        match fs::metadata(media) {
+            Ok(meta) => {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or(track.mtime);
+                (media, mtime, meta.len())
+            }
+            Err(_) => (media, track.mtime, track.size),
+        }
+    } else {
+        (track.media(), track.mtime, track.size)
+    };
+    let reference = track
+        .reference
+        .as_ref()
+        .map(|reference| {
+            format!(
+                "{}|{}|{}|{}",
+                reference.id,
+                reference.state.as_str(),
+                reference.keeper_path.as_deref().unwrap_or(""),
+                reference.invalid_code.as_deref().unwrap_or("")
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}",
-        track.media(),
-        track.mtime,
-        track.size,
+        "{}|{}|{}|{}|{}|{}",
+        media,
+        mtime,
+        size,
         start.unwrap_or(0),
-        end.unwrap_or(0)
+        end.unwrap_or(0),
+        reference
     )
 }
 
@@ -283,6 +317,9 @@ pub fn analyze(track: &Track) -> Result<Option<Spectrum>> {
 
 /// Decode and analyse the sampled windows of `track`.
 pub(crate) fn analyze_track(track: &Track) -> Result<Option<Spectrum>> {
+    if let Some(error) = track.invalid_reference_error() {
+        return Err(Error::Other(error));
+    }
     let path = Path::new(track.media());
     if !path.is_file() {
         return Err(Error::Other(format!(

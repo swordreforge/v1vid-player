@@ -17,6 +17,7 @@ mod plan_album;
 mod plan_album_split;
 mod plan_file;
 mod probe_cache;
+mod reference;
 mod rollback;
 mod sync;
 #[cfg(test)]
@@ -33,6 +34,7 @@ use plan_album::*;
 use plan_album_split::*;
 use plan_file::*;
 use probe_cache::*;
+use reference::*;
 use rollback::*;
 use sync::*;
 
@@ -59,7 +61,8 @@ use crate::api::dto::{
 };
 use crate::cue;
 use crate::db::{
-    AlbumKeyDelete, AlbumKeyMove, Db, OrganizeProbeRow, StoredAlbumVocal, TrackPathMove,
+    AlbumKeyDelete, AlbumKeyMove, Db, OrganizeProbeRow, ReferenceRelocate, StoredAlbumVocal,
+    TrackPathMove,
 };
 use crate::error::{Error, Result};
 use crate::model::{PlaybackStatus, Track};
@@ -74,7 +77,7 @@ pub const CATEGORY_UNKNOWN: &str = "未判定";
 const JOURNAL_KEEP: usize = 50;
 const APPLY_BATCH_MAX_UNITS: usize = 2048;
 const JOURNAL_FORMAT: &str = "v1vid-organize-journal";
-const JOURNAL_VERSION: u32 = 4;
+const JOURNAL_VERSION: u32 = 5;
 const LEGACY_INTEGRITY_JOURNAL_VERSION: u32 = 2;
 
 fn legacy_journal_version() -> u32 {
@@ -178,6 +181,12 @@ struct OrganizeJournal {
     /// Target album directories to prune when empty after a rollback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rollback_cleanup_dirs: Vec<String>,
+    /// Album-reference manifest checkpoints (exact before/after bytes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manifests: Vec<OrganizeManifestCheckpoint>,
+    /// `track_refs` path cascades paired with moved keepers/directories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_relocates: Vec<ReferenceRelocate>,
 }
 
 impl OrganizeJournal {
@@ -245,4 +254,6 @@ pub(crate) struct BuiltPlan {
     pub album_deletes: Vec<AlbumKeyDelete>,
     pub cleanup_dirs: Vec<String>,
     pub rollback_cleanup_dirs: Vec<String>,
+    pub reference_manifests: Vec<OrganizeManifestCheckpoint>,
+    pub reference_relocates: Vec<ReferenceRelocate>,
 }

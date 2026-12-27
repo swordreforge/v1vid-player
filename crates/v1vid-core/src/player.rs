@@ -760,6 +760,9 @@ impl Player {
     }
 
     pub fn load(&self, track: Track) -> Result<()> {
+        if let Some(error) = track.invalid_reference_error() {
+            return Err(Error::Other(error));
+        }
         let track = Arc::new(track);
         if let Ok(mut state) = self.state.lock() {
             state.status = PlaybackStatus::Playing;
@@ -776,6 +779,9 @@ impl Player {
     pub fn play_queue(&self, tracks: Vec<Track>, index: usize) -> Result<()> {
         if tracks.is_empty() {
             return Err(Error::Audio("empty queue".into()));
+        }
+        if let Some(error) = tracks.iter().find_map(Track::invalid_reference_error) {
+            return Err(Error::Other(error));
         }
 
         let index = index.min(tracks.len() - 1);
@@ -845,6 +851,12 @@ impl Player {
             }
             if let Some(cover) = cover_map.get(&old_path) {
                 changed.cover_path = Some(cover.clone());
+            }
+            if let Some(reference) = changed.reference.as_mut()
+                && let Some(keeper) = reference.keeper_path.as_deref()
+                && let Some(new_keeper) = path_map.get(keeper).or_else(|| media_map.get(keeper))
+            {
+                reference.keeper_path = Some(new_keeper.clone());
             }
             Some(Arc::new(changed))
         };

@@ -1,11 +1,11 @@
 # 曲库瘦身：专辑引用清单（Album References）方案
 
-状态：**设计提案，R0/R1/R2 已完成 slim opt-in 引用生成/回滚/恢复（2026-12-27）**。
+状态：**设计提案，R0–R3 已完成（清单基础、slim opt-in、扫描投影/失效重指向与 organizer 级联）（2026-12-27）**。
 定位：在曲库瘦身移出跨专辑重复音频时，用 v1vid 自己的隐藏引用清单保留被移出专辑的歌曲条目，
 让专辑仍显示完整曲目并可播放到保留项；不生成软链接/硬链接，不把引用机制暴露给其他播放器。
-R0/R1 已落二进制清单/路径校验/identity/DB `track_refs`/模型与 DTO 基础；R2 已接 slim opt-in
-计划/apply/rollback/journal 恢复与 UI/CLI 开关预览；扫描投影、播放器、整理/元数据级联与
-失效修复仍待 R3/R4 接入。
+R0–R3 已完成二进制清单/路径校验/identity/DB `track_refs`/模型与 DTO、slim opt-in 计划/apply/
+rollback/恢复、扫描投影与失效状态/唯一自动重指向、播放/分析/元数据/歌词隔离及 organizer
+级联；失效引用的人工移除入口、UI 徽标/诊断与真实样本验收仍待 R4。
 前置方案：@docs/library-slimming-plan.md（阶段 1-5 已实现）。
 
 已确认约束：

@@ -92,6 +92,13 @@ pub fn load_for_track(audio_path: &Path) -> Option<LyricDoc> {
         return Some(doc);
     }
 
+    load_embedded_for_track(audio_path)
+}
+
+/// Embedded lyrics for an audio file only (no `.lrc` sidecar lookup). Album
+/// references use this as the keeper fallback after checking the virtual
+/// path's own album sidecar, avoiding lyrics from another album directory.
+pub fn load_embedded_for_track(audio_path: &Path) -> Option<LyricDoc> {
     let tagged = lofty::read_from_path(audio_path).ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let text = tag

@@ -158,7 +158,11 @@ fn run_vocal(db: &Db, job: &VocalJob, force: bool) -> Result<()> {
     let model = MusicnnMtt::bundled()
         .map_err(|error| Error::Other(format!("load vocal model: {error}")))?;
     let config = VocalConfig::default();
-    let tracks = db.list_tracks()?;
+    let tracks: Vec<Track> = db
+        .list_tracks()?
+        .into_iter()
+        .filter(|track| !track.is_reference())
+        .collect();
     let existing: HashMap<String, VocalEntry> = db
         .vocal_snapshot()?
         .entries

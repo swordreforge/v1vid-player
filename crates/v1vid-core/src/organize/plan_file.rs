@@ -9,14 +9,22 @@ pub(super) fn build_file_plan(
     current_track: Option<&Track>,
 ) -> Result<BuiltPlan> {
     let snapshot = db.organizer_snapshot()?;
-    let tracks = snapshot.tracks;
+    let existing_paths: HashSet<String> = snapshot
+        .tracks
+        .iter()
+        .map(|track| track.path.clone())
+        .collect();
+    let tracks: Vec<Track> = snapshot
+        .tracks
+        .into_iter()
+        .filter(|track| !track.is_reference())
+        .collect();
     let vocal_map: HashMap<&str, &VocalEntry> = snapshot
         .vocals
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
 
-    let existing_paths: HashSet<String> = tracks.iter().map(|track| track.path.clone()).collect();
     let mut groups: BTreeMap<String, Vec<Track>> = BTreeMap::new();
     for track in tracks {
         groups
@@ -362,8 +370,22 @@ pub(super) fn build_file_plan(
             OrganizeAction::Conflict => summary.conflicts += 1,
         }
     }
+    let cascade = plan_reference_cascade(db, &moves, &[])?;
+    if !cascade.track_moves.is_empty()
+        && let Some(first) = moves.first_mut()
+    {
+        first.tracks.extend(cascade.track_moves.clone());
+    }
     let space_ok = space_error.is_none();
-    let token = plan_token(OrganizeMode::File, &entries, &moves, &[], &[]);
+    let token = plan_token(
+        OrganizeMode::File,
+        &entries,
+        &moves,
+        &[],
+        &[],
+        &cascade.manifests,
+        &cascade.relocates,
+    );
     let entries_total = entries.len();
     let public = OrganizePlan {
         mode: OrganizeMode::File,
@@ -390,5 +412,7 @@ pub(super) fn build_file_plan(
         album_deletes: Vec::new(),
         cleanup_dirs: Vec::new(),
         rollback_cleanup_dirs: Vec::new(),
+        reference_manifests: cascade.manifests,
+        reference_relocates: cascade.relocates,
     })
 }

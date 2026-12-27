@@ -318,6 +318,17 @@ impl MetadataJob {
     }
 
     pub fn start_recovery(self: &Arc<Self>, db: Arc<Db>, scan_options: ScanOptions) {
+        self.start_recovery_after(db, scan_options, || false);
+    }
+
+    /// Startup recovery ordered after a preceding module's recovery (for
+    /// example organize manifest/file checkpoints before metadata rescans).
+    pub fn start_recovery_after(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        scan_options: ScanOptions,
+        wait_for_others: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
         if self.has_corrupt_journal().is_some() {
             let error = self.has_corrupt_journal();
             self.update_status(|status| status.last_error = error);
@@ -342,6 +353,9 @@ impl MetadataJob {
         let spawned = std::thread::Builder::new()
             .name("v1vid-metadata-recover".into())
             .spawn(move || {
+                while wait_for_others() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
                 let result = job.recover_blocking(&db, scan_options);
                 job.running.store(false, Ordering::Release);
                 job.update_status(|status| {

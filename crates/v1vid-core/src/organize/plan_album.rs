@@ -199,14 +199,22 @@ pub(super) fn build_album_plan_filtered(
     merge_existing: bool,
 ) -> Result<BuiltPlan> {
     let snapshot = db.organizer_snapshot()?;
-    let tracks = snapshot.tracks;
+    let existing_paths: HashSet<String> = snapshot
+        .tracks
+        .iter()
+        .map(|track| track.path.clone())
+        .collect();
+    let tracks: Vec<Track> = snapshot
+        .tracks
+        .into_iter()
+        .filter(|track| !track.is_reference())
+        .collect();
     let vocal_map: HashMap<&str, &VocalEntry> = snapshot
         .vocals
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
     let album_rows = snapshot.album_rows;
-    let existing_paths: HashSet<String> = tracks.iter().map(|track| track.path.clone()).collect();
     let groups = album::album_groups(&tracks);
     let directory_index = (scope_path.is_none()).then(|| DirectoryIndex::build(roots));
 
@@ -716,6 +724,14 @@ pub(super) fn build_album_plan_filtered(
         )));
     }
 
+    let cascade = plan_reference_cascade(db, &file_moves, &album_moves)?;
+    if !cascade.track_moves.is_empty() {
+        if let Some(first) = file_moves.first_mut() {
+            first.tracks.extend(cascade.track_moves.clone());
+        } else if let Some(first) = album_moves.first_mut() {
+            first.tracks.extend(cascade.track_moves.clone());
+        }
+    }
     Ok(finish_album_plan(
         entries,
         file_moves,
@@ -723,9 +739,12 @@ pub(super) fn build_album_plan_filtered(
         album_deletes,
         cleanup_dirs,
         rollback_cleanup_dirs,
+        cascade.manifests,
+        cascade.relocates,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_album_plan(
     entries: Vec<crate::api::dto::OrganizePlanEntry>,
     file_moves: Vec<PlannedMove>,
@@ -733,6 +752,8 @@ fn finish_album_plan(
     album_deletes: Vec<AlbumKeyDelete>,
     cleanup_dirs: Vec<String>,
     rollback_cleanup_dirs: Vec<String>,
+    reference_manifests: Vec<OrganizeManifestCheckpoint>,
+    reference_relocates: Vec<ReferenceRelocate>,
 ) -> BuiltPlan {
     let mut required_by_root: BTreeMap<PathBuf, u64> = BTreeMap::new();
     for planned in &album_moves {
@@ -791,6 +812,8 @@ fn finish_album_plan(
         &file_moves,
         &album_moves,
         &album_deletes,
+        &reference_manifests,
+        &reference_relocates,
     );
     let entries_total = entries.len();
     let public = OrganizePlan {
@@ -813,5 +836,7 @@ fn finish_album_plan(
         album_deletes,
         cleanup_dirs,
         rollback_cleanup_dirs,
+        reference_manifests,
+        reference_relocates,
     }
 }

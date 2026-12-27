@@ -127,18 +127,20 @@ pub(super) fn inverse_audio_moves(journal: &OrganizeJournal) -> Vec<(String, Str
 
 pub(super) fn db_apply_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>> {
     if journal.albums.is_empty() {
-        let (_, warnings) = db.relocate_paths(
+        let (_, warnings) = db.relocate_paths_with_references(
             &journal.tracks,
             &journal.audio_moves(),
             &journal.album_deletes,
+            &journal.reference_relocates,
             false,
         )?;
         Ok(warnings)
     } else {
-        let (_, warnings) = db.relocate_album_paths(
+        let (_, warnings) = db.relocate_album_paths_with_references(
             &journal.tracks,
             &journal.albums,
             &journal.album_deletes,
+            &journal.reference_relocates,
             false,
         )?;
         Ok(warnings)
@@ -148,19 +150,28 @@ pub(super) fn db_apply_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec
 pub(super) fn db_restore_journal(db: &Db, journal: &OrganizeJournal) -> Result<Vec<String>> {
     let inverse = inverse_moves(db, journal)?;
     if journal.albums.is_empty() {
-        if !inverse.is_empty() || !journal.album_deletes.is_empty() {
-            let (_, warnings) = db.relocate_paths(
+        if !inverse.is_empty()
+            || !journal.album_deletes.is_empty()
+            || !journal.reference_relocates.is_empty()
+        {
+            let (_, warnings) = db.relocate_paths_with_references(
                 &inverse,
                 &inverse_audio_moves(journal),
                 &journal.album_deletes,
+                &journal.reference_relocates,
                 true,
             )?;
             return Ok(warnings);
         }
         Ok(Vec::new())
     } else {
-        let (_, warnings) =
-            db.relocate_album_paths(&inverse, &journal.albums, &journal.album_deletes, true)?;
+        let (_, warnings) = db.relocate_album_paths_with_references(
+            &inverse,
+            &journal.albums,
+            &journal.album_deletes,
+            &journal.reference_relocates,
+            true,
+        )?;
         Ok(warnings)
     }
 }

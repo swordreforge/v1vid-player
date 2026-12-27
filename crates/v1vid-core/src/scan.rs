@@ -9,8 +9,10 @@ use walkdir::WalkDir;
 use crate::db::Db;
 use crate::error::Result;
 use crate::model::Track;
+use crate::references::ALBUM_REFS_FILE_NAME;
 
 pub(crate) mod cover;
+mod references;
 mod track;
 
 use cover::SidecarCache;
@@ -204,6 +206,7 @@ pub fn scan_roots(
 ) -> Result<ScanReport> {
     let mut report = ScanReport::default();
     let mut trees: Vec<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> = Vec::new();
+    let mut manifest_files: Vec<PathBuf> = Vec::new();
 
     for root in roots {
         if !root.exists() {
@@ -222,7 +225,9 @@ pub fn scan_roots(
             }
 
             let path = entry.path().to_path_buf();
-            if is_cue(&path) {
+            if entry.file_name().to_str() == Some(ALBUM_REFS_FILE_NAME) {
+                manifest_files.push(path);
+            } else if is_cue(&path) {
                 cues.push(path);
             } else if is_audio(&path) {
                 audio.push(path);
@@ -282,8 +287,12 @@ pub fn scan_roots(
     }
     flush_batch(db, &mut batch, &mut report);
 
+    // Manifest declarations are projected after physical files are indexed,
+    // so keeper tracks/candidates exist and collisions have physical rows.
+    let declared_references = references::project(db, roots, &manifest_files)?;
+
     for (root, _, _) in &trees {
-        report.removed += remove_missing(root, db, &covered)?;
+        report.removed += remove_missing(root, db, &covered, &declared_references)?;
         progress(&report);
     }
 
@@ -435,7 +444,12 @@ fn flush_batch(db: &Db, batch: &mut Vec<Track>, report: &mut ScanReport) {
     batch.clear();
 }
 
-fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u64> {
+fn remove_missing(
+    root: &Path,
+    db: &Db,
+    covered: &HashSet<PathBuf>,
+    declared_references: &HashSet<String>,
+) -> Result<u64> {
     let mut stale = Vec::new();
 
     for (path, media) in db.paths_under_root(root)? {
@@ -450,9 +464,12 @@ fn remove_missing(root: &Path, db: &Db, covered: &HashSet<PathBuf>) -> Result<u6
             }
             // A plain row whose file is now split by a CUE sheet gives way to
             // the spans; this is what retires it when a sheet appears later.
+            // Virtual album-reference rows have no file of their own and stay
+            // alive while a valid manifest still declares that virtual path.
             None => {
-                Path::new(&path).exists()
-                    && (covered.is_empty() || !covered.contains(&identity(Path::new(&path))))
+                declared_references.contains(&path)
+                    || (Path::new(&path).exists()
+                        && (covered.is_empty() || !covered.contains(&identity(Path::new(&path)))))
             }
         };
 
@@ -527,7 +544,10 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(remove_missing(&directory, &db, &HashSet::new()).unwrap(), 1);
+        assert_eq!(
+            remove_missing(&directory, &db, &HashSet::new(), &HashSet::new()).unwrap(),
+            1
+        );
         assert!(
             db.get_track_by_path(&present.to_string_lossy())
                 .unwrap()
@@ -560,7 +580,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            remove_missing(&directory.join("root"), &db, &HashSet::new()).unwrap(),
+            remove_missing(
+                &directory.join("root"),
+                &db,
+                &HashSet::new(),
+                &HashSet::new()
+            )
+            .unwrap(),
             0
         );
         assert!(

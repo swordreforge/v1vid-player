@@ -167,7 +167,11 @@ enum GroupKey {
 }
 
 fn run_analysis(db: &Db, job: &AnalysisJob, force: bool) -> Result<()> {
-    let tracks = db.list_tracks()?;
+    let tracks: Vec<Track> = db
+        .list_tracks()?
+        .into_iter()
+        .filter(|track| !track.is_reference())
+        .collect();
     tracing::debug!("analysis loaded {} tracks force={force}", tracks.len());
     job.set_total(tracks.len());
 

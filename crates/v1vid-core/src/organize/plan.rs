@@ -58,6 +58,8 @@ pub(super) fn plan_token(
     moves: &[PlannedMove],
     album_moves: &[PlannedAlbumMove],
     album_deletes: &[AlbumKeyDelete],
+    manifests: &[OrganizeManifestCheckpoint],
+    relocates: &[ReferenceRelocate],
 ) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     token_mix(&mut hash, mode.as_str().as_bytes());
@@ -128,6 +130,33 @@ pub(super) fn plan_token(
             token_mix(&mut hash, &row.instrumental_count.to_le_bytes());
             token_mix(&mut hash, &row.unknown_count.to_le_bytes());
         }
+    }
+    for manifest in manifests {
+        token_mix(&mut hash, manifest.old_path.as_bytes());
+        token_mix(&mut hash, manifest.new_path.as_bytes());
+        if let Some(bytes) = &manifest.before {
+            token_mix(&mut hash, &(bytes.len() as u64).to_le_bytes());
+            token_mix(&mut hash, bytes);
+        } else {
+            token_mix(&mut hash, b"absent");
+        }
+        if let Some(bytes) = &manifest.after {
+            token_mix(&mut hash, &(bytes.len() as u64).to_le_bytes());
+            token_mix(&mut hash, bytes);
+        } else {
+            token_mix(&mut hash, b"absent");
+        }
+    }
+    for relocate in relocates {
+        token_mix(&mut hash, relocate.id.as_bytes());
+        token_mix(&mut hash, relocate.old_virtual_path.as_bytes());
+        token_mix(&mut hash, relocate.new_virtual_path.as_bytes());
+        token_mix(&mut hash, relocate.old_manifest.as_bytes());
+        token_mix(&mut hash, relocate.new_manifest.as_bytes());
+        token_mix(&mut hash, relocate.old_album_dir.as_bytes());
+        token_mix(&mut hash, relocate.new_album_dir.as_bytes());
+        token_mix(&mut hash, relocate.old_keeper.as_bytes());
+        token_mix(&mut hash, relocate.new_keeper.as_bytes());
     }
     format!("{hash:016x}")
 }

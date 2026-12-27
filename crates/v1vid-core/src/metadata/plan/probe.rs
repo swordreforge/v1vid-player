@@ -15,6 +15,11 @@ pub(super) fn collect_groups(db: &Db, only: Option<&str>) -> Result<Vec<Group>> 
     let tracks = db.list_tracks()?;
     let mut map: BTreeMap<String, Group> = BTreeMap::new();
     for track in tracks {
+        // Album-reference virtual rows inherit classification from their
+        // keeper; never create a second vocal verdict for the virtual path.
+        if track.is_reference() {
+            continue;
+        }
         let media = track.media().to_string();
         if media.trim().is_empty() {
             continue;

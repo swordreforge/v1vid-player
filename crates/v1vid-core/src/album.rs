@@ -56,11 +56,15 @@ pub fn album_key(dir: &Path) -> String {
 pub(crate) fn album_groups(tracks: &[Track]) -> Vec<AlbumGroup<'_>> {
     let mut map: BTreeMap<String, (PathBuf, Vec<&Track>)> = BTreeMap::new();
     for track in tracks {
-        let media = Path::new(track.media());
-        if media.as_os_str().is_empty() {
+        let media = if track.is_reference() {
+            track.path.as_str()
+        } else {
+            track.media()
+        };
+        if media.is_empty() {
             continue;
         }
-        let dir = album_dir_for_media(media);
+        let dir = album_dir_for_media(Path::new(media));
         let key = album_key(&dir);
         map.entry(key)
             .or_insert_with(|| (dir, Vec::new()))
@@ -130,12 +134,25 @@ pub(crate) fn group_fingerprint(group: &AlbumGroup<'_>) -> String {
 /// True when any member is a CUE span or shares its media file with another
 /// span. Ordinary multi-track albums have distinct media paths.
 pub(crate) fn group_is_cue(group: &AlbumGroup<'_>) -> bool {
-    if group.tracks.iter().any(|track| track.media_path.is_some()) {
+    if group
+        .tracks
+        .iter()
+        .any(|track| track.media_path.is_some() || track.cue_span().is_some())
+    {
         return true;
     }
-    let media: std::collections::HashSet<&str> =
-        group.tracks.iter().map(|track| track.media()).collect();
-    media.len() < group.tracks.len()
+    let media: std::collections::HashSet<&str> = group
+        .tracks
+        .iter()
+        .filter(|track| !track.is_reference())
+        .map(|track| track.media())
+        .collect();
+    let physical = group
+        .tracks
+        .iter()
+        .filter(|track| !track.is_reference())
+        .count();
+    media.len() < physical
 }
 
 /// Model-side aggregate over current per-track classification rows.

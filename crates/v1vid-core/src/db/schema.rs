@@ -141,6 +141,8 @@ CREATE TABLE IF NOT EXISTS track_refs (
     album_manifest     TEXT NOT NULL,
     album_dir          TEXT NOT NULL,
     keeper_path        TEXT NOT NULL,
+    keeper_size        INTEGER NOT NULL DEFAULT 0,
+    keeper_mtime       INTEGER NOT NULL DEFAULT 0,
     identity_kind      INTEGER NOT NULL,
     identity_algorithm INTEGER NOT NULL,
     identity_value     BLOB NOT NULL CHECK(length(identity_value) = 32),
@@ -194,6 +196,18 @@ impl Db {
             if track_columns.insert(column.to_string()) {
                 conn.execute(
                     &format!("ALTER TABLE tracks ADD COLUMN {column} {kind}"),
+                    [],
+                )?;
+            }
+        }
+        let mut track_reference_columns = table_columns(&conn, "track_refs")?;
+        for (column, kind) in [
+            ("keeper_size", "INTEGER NOT NULL DEFAULT 0"),
+            ("keeper_mtime", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if track_reference_columns.insert(column.to_string()) {
+                conn.execute(
+                    &format!("ALTER TABLE track_refs ADD COLUMN {column} {kind}"),
                     [],
                 )?;
             }

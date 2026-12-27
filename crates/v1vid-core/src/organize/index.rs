@@ -19,6 +19,14 @@ pub(super) fn directory_stats(directory: &Path) -> (u64, usize) {
             if meta.is_dir() {
                 stack.push(path);
             } else if meta.is_file() {
+                // The hidden album-reference manifest serves album
+                // completeness; it is carried with directory moves but not
+                // counted as album audio/companion bytes in previews.
+                if path.file_name().and_then(|name| name.to_str())
+                    == Some(crate::references::ALBUM_REFS_FILE_NAME)
+                {
+                    continue;
+                }
                 bytes = bytes.saturating_add(meta.len());
                 files += 1;
             }
@@ -75,6 +83,11 @@ impl DirectoryIndex {
                         child_dirs.push(path.clone());
                         stack.push(path);
                     } else if meta.is_file() {
+                        if path.file_name().and_then(|name| name.to_str())
+                            == Some(crate::references::ALBUM_REFS_FILE_NAME)
+                        {
+                            continue;
+                        }
                         bytes = bytes.saturating_add(meta.len());
                         files += 1;
                         if is_image_file(&path) {

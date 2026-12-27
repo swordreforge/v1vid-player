@@ -51,16 +51,20 @@ pub struct LyricsLookup {
     slots: Arc<Slots>,
     queue: mpsc::Sender<Arc<str>>,
     missing_retry: Duration,
+    db: Option<Arc<Db>>,
 }
 
 impl LyricsLookup {
     /// `config` is read per fetch rather than captured, so changing the Meting
     /// endpoint in the settings takes effect without restarting the daemon.
     pub fn new(db: Arc<Db>, config: Arc<Mutex<Config>>) -> Self {
-        Self::with_fetcher(
-            Arc::new(move |path: &str| fetch_online(&db, &config, path)),
+        let fetch_db = db.clone();
+        let mut lookup = Self::with_fetcher(
+            Arc::new(move |path: &str| fetch_online(&fetch_db, &config, path)),
             MISSING_RETRY,
-        )
+        );
+        lookup.db = Some(db);
+        lookup
     }
 
     fn with_fetcher(fetcher: Fetcher, missing_retry: Duration) -> Self {
@@ -87,6 +91,7 @@ impl LyricsLookup {
             slots,
             queue,
             missing_retry,
+            db: None,
         }
     }
 
@@ -100,8 +105,19 @@ impl LyricsLookup {
             _ => {}
         }
 
+        let tracked = self
+            .db
+            .as_deref()
+            .and_then(|db| db.get_track_by_path(path).ok().flatten());
+        if tracked
+            .as_ref()
+            .is_some_and(|track| track.invalid_reference_error().is_some())
+        {
+            return None;
+        }
+
         if let Some(doc) =
-            lyrics::load_for_track(Path::new(media_of(path))).or_else(|| read_online_cache(path))
+            load_local_lyrics(path, tracked.as_ref()).or_else(|| read_online_cache(path))
         {
             let doc = Arc::new(doc);
             put(&self.slots, Arc::from(path), Slot::Found(doc.clone()));
@@ -133,6 +149,21 @@ impl LyricsLookup {
 /// LRC sidecar and embedded lyrics belong to the media file.
 fn media_of(path: &str) -> &str {
     path.split("#cue").next().unwrap_or(path)
+}
+
+/// Local lyrics priority for album references: the virtual path's own album
+/// `.lrc` sidecar first, then the keeper's embedded lyrics (never another
+/// album's sidecar). Normal/CUE tracks keep the existing media lookup.
+fn load_local_lyrics(path: &str, track: Option<&crate::model::Track>) -> Option<LyricDoc> {
+    let virtual_media = media_of(path);
+    if let Some(doc) = lyrics::load_for_track(Path::new(virtual_media)) {
+        return Some(doc);
+    }
+    let track = track?;
+    if track.is_reference_active() {
+        return lyrics::load_embedded_for_track(Path::new(track.media()));
+    }
+    None
 }
 
 fn slot(slots: &Slots, path: &str) -> Option<Slot> {
@@ -175,7 +206,13 @@ fn put(slots: &Slots, path: Arc<str>, slot: Slot) {
 /// comes back empty, so the better-indexed source keeps priority and the extra
 /// request is spent only on tracks it cannot serve.
 fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc> {
-    let track = db.get_track_by_path(path).ok().flatten()?;
+    let mut track = db.get_track_by_path(path).ok().flatten()?;
+    if track.invalid_reference_error().is_some() {
+        return None;
+    }
+    if track.is_reference_active() {
+        track.path = track.media().to_string();
+    }
 
     match online_lyrics::fetch_for_track(&track) {
         Ok(Some(online)) => {
@@ -407,5 +444,104 @@ mod tests {
         assert_eq!(cache.found_order.len(), MAX_CACHED_DOCS);
         assert!(!cache.entries.contains_key(paths[0].as_str()));
         assert!(cache.entries.contains_key(paths[1].as_str()));
+    }
+    #[test]
+    fn reference_lyrics_prefer_virtual_sidecar_and_never_use_keeper_sidecar() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-reference-lyrics-{}-{}",
+            std::process::id(),
+            crate::metadata::util::now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        let album_a = directory.join("Album A");
+        let album_b = directory.join("Album B");
+        std::fs::create_dir_all(&album_a).unwrap();
+        std::fs::create_dir_all(&album_b).unwrap();
+        let virtual_path = album_a.join("02.flac");
+        let keeper_path = album_b.join("01.flac");
+        std::fs::write(&keeper_path, b"not audio").unwrap();
+        std::fs::write(
+            keeper_path.with_extension("lrc"),
+            "[00:01.00]keeper-sidecar\n",
+        )
+        .unwrap();
+        std::fs::write(
+            virtual_path.with_extension("lrc"),
+            "[00:01.00]virtual-sidecar\n",
+        )
+        .unwrap();
+        let db = Arc::new(Db::open(&directory.join("db.sqlite")).unwrap());
+        db.upsert_track(&crate::model::Track {
+            path: virtual_path.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_track(&crate::model::Track {
+            path: keeper_path.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_track_reference(&crate::db::TrackReferenceRow {
+            id: "aa".repeat(16),
+            virtual_path: virtual_path.to_string_lossy().into_owned(),
+            album_manifest: crate::references::manifest_path(&album_a)
+                .to_string_lossy()
+                .into_owned(),
+            album_dir: album_a.to_string_lossy().into_owned(),
+            keeper_path: keeper_path.to_string_lossy().into_owned(),
+            keeper_size: 0,
+            keeper_mtime: 0,
+            identity: crate::references::ReferenceIdentity::fingerprint([3u8; 32], 10_000),
+            state: crate::references::ReferenceState::Active,
+            invalid_code: None,
+            invalid_detail: None,
+            checked_at: 1,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetcher: Fetcher = Arc::new(move |_: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let mut lookup = LyricsLookup::with_fetcher(fetcher.clone(), MISSING_RETRY);
+        lookup.db = Some(db.clone());
+        let doc = lookup
+            .get(&virtual_path.to_string_lossy())
+            .expect("virtual sidecar lyrics");
+        assert!(doc.source.contains("02.lrc"), "{}", doc.source);
+        assert!(!doc.source.contains("01.lrc"), "{}", doc.source);
+
+        // Without the virtual sidecar, the keeper's sidecar must not be used
+        // (album context is preserved); embedded lookup fails on non-audio.
+        std::fs::remove_file(virtual_path.with_extension("lrc")).unwrap();
+        let mut miss = LyricsLookup::with_fetcher(Arc::new(|_: &str| None), MISSING_RETRY);
+        miss.db = Some(db.clone());
+        assert!(miss.get(&virtual_path.to_string_lossy()).is_none());
+
+        // Invalid references return no lyrics and never trigger online fetch.
+        db.set_track_reference_state(
+            &"aa".repeat(16),
+            crate::references::ReferenceState::Invalid,
+            Some("keeper_missing"),
+            Some("missing"),
+            2,
+            2,
+        )
+        .unwrap();
+        let before = calls.load(Ordering::SeqCst);
+        let mut invalid = LyricsLookup::with_fetcher(
+            Arc::new(|_: &str| -> Option<LyricDoc> {
+                panic!("invalid reference must not fetch online lyrics")
+            }),
+            MISSING_RETRY,
+        );
+        invalid.db = Some(db);
+        assert!(invalid.get(&virtual_path.to_string_lossy()).is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

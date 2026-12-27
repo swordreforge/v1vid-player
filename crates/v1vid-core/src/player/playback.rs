@@ -118,6 +118,12 @@ fn play_next(
 ) -> Step {
     let Pending { track, tail, auto } = next;
 
+    if let Some(error) = track.invalid_reference_error() {
+        tracing::warn!("play {}: {error}", track.path);
+        shared.stop();
+        return Step::Idle;
+    }
+
     if !auto {
         shared.begin(&track);
     }

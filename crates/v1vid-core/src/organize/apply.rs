@@ -208,6 +208,25 @@ pub(super) fn run_apply(
         };
     }
 
+    // Stage 1a: apply album-reference manifest rewrites after files (and
+    // moved album directories carrying manifests) are in place.
+    if let Err(error) = apply_manifests(&mut saved, journal_dir) {
+        let restore = restore_files_and_tags(&mut saved, job);
+        saved.updated_at = now_secs();
+        saved.error = Some(error.to_string());
+        if let Ok((_, warnings)) = &restore {
+            saved.warnings.extend(warnings.iter().cloned());
+            saved.state = "rolled_back".into();
+        }
+        let _ = write_journal(journal_dir, &saved);
+        return match restore {
+            Ok(_) => Err(error),
+            Err(restore_error) => Err(Error::Other(format!(
+                "{error}; 恢复文件/清单失败：{restore_error}"
+            ))),
+        };
+    }
+
     // Stage 1b: write the real embedded Album tag `(Instrumental)` for
     // instrumental splits/renames. Runs after the move so the target path is
     // authoritative and before the DB transaction so tag failure can roll
