@@ -1,0 +1,295 @@
+# 专辑引用清单实施计划（Album References Impl Plan）
+
+状态：**R0 审查完成，待进入 R1（2026-12-27；代码/DB/IPC 未实现）**。
+设计依据：@docs/library-slim-album-references-plan.md（二进制清单、自动重指向/失效/级联规则）。
+本文只把设计拆成可执行任务、代码落点、契约、测试门槛和提交顺序，不重复完整设计论证；
+R0 默认策略已确认，代码调用点/夹具审查见第 7 节。
+
+## 1. 实施原则
+
+| 项目 | 规则 |
+|---|---|
+| 默认行为 | 现有 slim 移出/回滚/清空语义不变；`preserve_album_entry` 默认 `false` |
+| 清单格式 | `.v1vid-album-refs.bin` v1 自定义小端有界二进制；不引入 JSON/rkyv 作为磁盘格式 |
+| 清单位置 | 原专辑目录；写入前校验专辑目录可写，失败直接冲突/回滚，不落备用清单 |
+| 权威来源 | 清单负责持久声明；DB `track_refs` + 虚拟 `tracks` 是扫描投影/运行时缓存 |
+| 身份校验 | 复用 slim 音频指纹/PCM 身份；不使用整文件 SHA-256，metadata 标签改写不应失效 |
+| 自动重指向 | 显式操作走精确路径映射；重扫仅在唯一 identity 匹配时重写；0/多候选标失效 |
+| 失效处理 | 保留虚拟行/快照/清单，播放与分析禁用，不自动删除物理文件或清单条目 |
+| 并发 | 复用 `Engine::lock_operations`/operation gate 与后台任务互斥；停播要求沿用 slim/organize |
+| 不做 | 软链接/硬链接、通用 m3u/CUE 替代、同专辑引用默认开启、跨播放器兼容、release 基准 |
+
+实现阶段按 **R0→R4** 递增提交；每阶段结束必须通过：
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
+```
+
+涉及容器解析（清单）时按仓库规则补 `fuzz/` 目标；涉及 rkyv 快照布局时同步提升 schema 常量并
+补旧版本拒绝测试；不运行 release 构建/基准，除非用户明确要求。
+
+## 2. 可复用基础与代码落点
+
+### 2.1 新增文件
+
+- `crates/v1vid-core/src/references/mod.rs`
+  - 独立于 `slim` 的公共入口：`ReferenceManifest`、`ReferenceEntry`、`ReferenceIdentity`、
+    `ReferenceState`、`ReferenceStore`/解析函数；供 scan/player/organize/slim/metadata 调用。
+  - 不依赖 `slim` 内部模块的反向引用；身份计算通过窄接口调用现有指纹/PCM 工具。
+- `crates/v1vid-core/src/references/manifest.rs`
+  - v1 二进制 header/string table/fixed record 编解码、规范排序/字符串去重、SHA-256（复用
+    `ring`/现有 hash 辅助）、大小/数量/下标/UTF-8/保留位边界检查、原子写与隐藏属性/fsync。
+  - 提供只读 debug dump（文本/JSON）供 CLI/测试；不作为磁盘读写路径。
+- `crates/v1vid-core/src/references/identity.rs`
+  - `ReferenceIdentity` 构造/校验、指纹版本与 PCM 身份规则、缓存 quick path（size/mtime/inode）；
+   按候选集计算 identity 的有界 helper。
+- `crates/v1vid-core/src/references/resolve.rs`
+  - 清单解析 → `ResolvedReference`；路径规范化/root 校验；keeper 缺失/变化/歧义/碰撞/链状态；
+    唯一 identity 自动重指向决策；DB 投影输入。
+- `crates/v1vid-core/src/references/cascade.rs`
+  - 纯路径/记录重写计划：keeper 移动、专辑目录移动、虚拟路径移动、重指向后的清单+DB+歌单/
+    队列变更集合；为 slim/organize 提供事务输入。
+- `crates/v1vid-core/src/references/journal.rs`
+  - 清单 before/after 检查点、校验/恢复、冲突检测；与 slim/organize journal 的嵌入结构。
+- `crates/v1vid-core/src/references/tests.rs` + `crates/v1vid-core/tests/fixtures/references/`
+  - 二进制 golden bytes、截断/错误字节、路径/平台/重指向/级联单元/集成夹具。
+- `crates/v1vid-core/src/db/references.rs`
+  - `track_refs` SQL、虚拟 Track 查询/upsert/remap/mark state、按 keeper/manifest/identity 查询。
+- `crates/v1vid-ui/src/app/view/tools/slim.rs` 的引用计划选项/预览在 R2 修改；若 R4 展示引用
+  失效/移除，可增 `crates/v1vid-ui/src/app/view/references.rs` 或在专辑页扩展。
+
+### 2.2 修改现有文件
+
+| 文件 | 任务 |
+|---|---|
+| `core/src/model.rs` | 增加 `TrackReference`/`TrackKind`/`ReferenceState` 信息；禁止用 `media_path` 复用表达引用；`Track::media()` 只对 active reference 返回 keeper；查清 CUE span 与 reference 的互斥语义 |
+| `core/src/api/dto.rs` | `LibraryTrack`/`LibraryRow` 可选引用状态/keeper/失效原因；`SlimRemoval.preserve_album_entry`、`SlimPlanEntry`/summary 引用预览；API JSON 默认向后兼容；所有未用字段默认/跳过序列化 |
+| `core/src/ipc/protocol.rs` | 若 `LibraryTrack` rkyv 布局变化，递增 snapshot/queue/playlist/sync schema 常量；保留旧 schema 拒绝测试 |
+| `core/src/db/schema.rs`、`core/src/db.rs` | 新增 `track_refs` 表和索引的 `Db::migrate` 迁移；新库 schema 同步；DB migration 测试 |
+| `core/src/db/tracks.rs` | 列表/快照/按路径查询 join reference；引用更新不误删 `track_vocal`/响度；tombstone/revision 一致性 |
+| `core/src/db/slim.rs` | slim apply/rollback 事务中虚拟 Track/`track_refs` 的转换、恢复与精确快照；与歌单/队列/cascade 同事务 |
+| `core/src/db/organize.rs` | organize 路径迁移重写 `track_refs`/虚拟 path；journal 恢复 |
+| `core/src/scan.rs`、`core/src/scan/track.rs`、`core/src/album.rs` | 发现/解析清单、扫描后投影虚拟行、碰撞真实文件优先、`remove_missing` 覆盖虚拟路径、递归目录忽略清单文件；`rescan_paths` 对清单/受影响目录的处理 |
+| `core/src/player.rs`、`core/src/engine/handlers/player.rs`、`core/src/engine/handlers/playlist.rs` | `Track::media()` 用于解码/转码/频谱/响度；拒绝播放 invalid reference；CUE span 展开/队列 remap 与引用区分；已存储的歌单/队列虚拟 path 保持可解析 |
+| `core/src/engine.rs`、`core/src/engine/handlers/{library,slim}.rs` | 扫描/播放解析/引用修复入口的 operation gate；旧 daemon/unknown method 错误语义；slim plan/apply 参数与引用检查 |
+| `core/src/slim/{analysis,plan,apply,journal,job,tests}.rs` | 分析跳过 reference 物理候选；opt-in preserve 计划校验/identity；apply/rollback 清单检查点；journal 版本升级或安全兼容；测试 |
+| `core/src/organize/{plan,plan_album,plan_album_split,apply,rollback,fs_ops,journal}.rs` | 移动 keeper/专辑目录时级联清单与引用行；清单文件随目录移动/原子写；journal 快照与恢复测试 |
+| `core/src/metadata/{inventory,plan,apply,write,journal}.rs` | 跳过虚拟曲目/清单 sidecar；metadata 改写 keeper 后引用保持 active 的校验测试 |
+| `core/src/vocal.rs`、`core/src/analysis.rs` | 跳过 reference 虚拟行；分类路径聚合到 keeper；不生成重复 `track_vocal` 判决 |
+| `core/src/lyrics_lookup.rs`、`core/src/spectrum.rs` | 解析 active reference 的 keeper 媒体；失败明确错误/不读错文件 |
+| `core/src/api/{client,mod}.rs`、`core/src/engine/handlers/library.rs` | 若 R4 增加 `library.refs.list/verify/remove` 则接入路由/客户端；R2 扩展现有 slim DTO 不需要新路由 |
+| `crates/v1vid/src/ctl/{slim,mod}.rs` | slim plan 显式 preserve 选项；可选 `ctl refs list|verify|remove` 排错/人工移除失效条目 |
+| `v1vid-ui/src/app/{services/slim,view/tools/slim}.rs` | 计划中按条目勾选“保留专辑条目（引用清单）”、清单写入/冲突/引用预览；失效标记与人工移除（R4） |
+| `v1vid-ui/src/app/view/album.rs`、`app/services/library/*` | 专辑详情/曲目行展示引用标识与失效原因；失效条目不参与播放（R3/R4） |
+| `v1vid-ui/src/app/view/form_cache.rs` | 所有新增引用预览/失效状态加入 fingerprint，避免 lazy 页面不刷新 |
+| `docs/library-slim-album-references-plan.md` 等 | 实现后回填状态/实际字段/测试；不改变前置 slim 语义 |
+
+## 3. 数据结构与契约（实现时冻结）
+
+### 3.1 清单 v1
+
+严格按设计文档 §3.2：80 字节 header（`V1AR`/version=1/flags=0/header_len=80/
+payload_len/ref_count/string_count/string_blob_len/record_size/updated_at/checksum/reserved[8]）；
+payload 为 string table、固定 record、UTF-8 blob；规范排序；SHA-256 覆盖 checksum 置零后的
+整个文件。实现初始先写死 `record_size` 常量并加入 golden bytes 测试，再接入 writer。
+
+### 3.2 DB `track_refs`（草案）
+
+```sql
+CREATE TABLE IF NOT EXISTS track_refs (
+  id                 TEXT PRIMARY KEY,
+  virtual_path       TEXT NOT NULL UNIQUE REFERENCES tracks(path) ON DELETE CASCADE,
+  album_manifest     TEXT NOT NULL,
+  album_dir          TEXT NOT NULL,
+  keeper_path        TEXT NOT NULL,
+  identity_kind      INTEGER NOT NULL,
+  identity_algorithm TEXT NOT NULL,
+  identity_value     BLOB NOT NULL,
+  duration_ms        INTEGER NOT NULL,
+  state              TEXT NOT NULL,       -- active | invalid
+  invalid_code       TEXT,
+  invalid_detail     TEXT,
+  checked_at         INTEGER NOT NULL DEFAULT 0,
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_track_refs_keeper ON track_refs(keeper_path);
+CREATE INDEX IF NOT EXISTS idx_track_refs_manifest ON track_refs(album_manifest);
+CREATE INDEX IF NOT EXISTS idx_track_refs_identity
+  ON track_refs(identity_kind, identity_algorithm, identity_value);
+```
+
+迁移放在 `Db::migrate`，新建库 `SCHEMA` 同步；`tracks` 仍按虚拟 path 保存展示行，待扫描后
+由 `track_refs` join 成 `Track.reference`。不把清单状态写回清单的正常成功路径只在 DB；显式
+重指向/删除 ref 才原子改清单。
+
+### 3.3 DTO/API 变化（均为显式契约）
+
+- `TrackReference` / `ReferenceState` / `ReferenceInfo` 内部模型；JSON DTO 字段带
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`。
+- `LibraryTrack` 新增可选 `reference_state`、`reference_keeper`（字符串表下标）、
+  `reference_invalid_code`；所有二进制 schema 常量随之递增，旧 schema 报错并提示更新组件。
+- `SlimRemoval.preserve_album_entry: bool`（默认 false）；`SlimPlanEntry` 增加清单/ref 预览；
+  `SlimPlanSummary` 增加引用计数/字节/冲突摘要；`SlimStatus` 可增加引用操作阶段/错误（如需
+  仍以不改旧字段语义为限）。
+- 若 R4 增加引用管理 API，命名为 `library.refs.list/verify/remove`（只读或显式 remove，
+  不自动删物理文件）；提供 CLI `ctl refs` 和 UI 失效操作时再冻结具体参数。
+
+## 4. 分阶段任务与提交顺序
+
+### R0：决策冻结与基线（已完成审查，待进入 R1）
+
+- [x] 确认设计文档 §11 六条默认策略（2026-12-27）；结论见设计文档 §11“已确认”。
+- [x] 列出受 `media_path`/`media()`/`cue_span()` 影响的调用点并分类，审计表见 §7.1。
+- [x] 定义验证夹具范围（复用 `tests/fixtures/slim/` + 临时目录，见 §7.2）；未引入任何真实歌曲。
+- 退出条件：默认策略确认；调用点清单无遗漏；不改运行代码。
+
+### R1：独立 `references` 模块 + 二进制清单 + DB 迁移
+
+- [ ] 实现 `references/manifest.rs` binary encode/decode/checksum/limits/atomic write/
+      hidden attr；`identity.rs` 身份结构/校验/缓存接口；`resolve.rs` 路径安全/状态机纯函数；
+      `cascade.rs` 纯重写计划；先在无 UI 情况下用单元测试冻结契约。
+- [ ] 新 DB 表/索引迁移 + `db/references.rs` CRUD/查询；升级旧库测试（旧库无表可迁移、
+      新库建表、迁移幂等、事务回滚）。
+- [ ] `TrackReference`/`Track::media()`/模型字段与所有 `media_path.is_some()` CUE 审计；
+      API DTO/rkyv schema 更新（或先保留 DTO 后续接入，但不能让新旧二进制混淆）。
+- [ ] `fuzz/fuzz_targets/album_refs.rs` + corpus 种子 + `scripts/fuzz.sh` 注册；补 hand-written
+      corrupt bytes/截断/溢出/重复下标/非法 UTF-8/保留位/golden bytes/Windows 隐藏属性测试。
+- 退出条件：`cargo test -p v1vid-core references db::` 等全过；fuzz 运行无 panic/OOM；
+      清单写入不使用 UI 线程；无外部依赖新增。
+
+### R2：slim opt-in 生成/回滚引用（先不接自动重指向/扫描器投影）
+
+- [ ] `slim::analysis` 跳过 DB 中 `reference` 虚拟行（不参与 E1/E2/E3/E4/硬链接），并增加
+      跳过统计/测试（若有 UI 统计同步 fingerprint）。
+- [ ] `SlimRemoval.preserve_album_entry`：计划校验跨专辑/非 CUE/普通文件、identity 可用、
+      清单格式/路径安全/写入权限、虚拟路径无碰撞；token 绑定清单 before/ref id/identity。
+- [ ] `slim::apply`：journal 记录清单 before/after/ref/checkpoint；移动完成后原子写清单、
+      单事务转换原 Track 为虚拟行并插入 `track_refs`、按策略处理歌单/队列；失败/取消回滚
+      恢复清单原字节/文件/DB；取消与崩溃点测试。
+- [ ] `slim::rollback`/启动恢复：恢复清单字节/删除新清单；恢复真实文件/Track/vocal/歌单/
+      队列；清单被外部修改/损坏时冲突保留现场不覆盖；journal 版本兼容/升级测试。
+- [ ] 旧默认测试：不勾选 preserve 的现有 slim 测试全部保持原行为；`SlimPlan`/CLI/UI 显示
+      引用选项与清单预览；`ctl slim plan/apply` 支持显式 flag（语法按实现定稿）。
+- [ ] 引用 keeper 保护：slim plan 发现 remove/keeper 影响被引用 keeper 时冲突
+      `keeper_referenced`，除非同计划有 identity 相同的替代 keeper 并完成级联改写；测试。
+- 退出条件：完整创建→回滚/崩溃恢复/取消/keeper 冲突测试；cross-module journal 预检仍通过；
+      不勾选时现有 slim 34/39 测试零回归；二进制清单/DB/文件三方一致性测试。
+
+### R3：扫描投影、失效状态、自动重指向、级联
+
+- [ ] `scan.rs` 发现/解析清单（只读/按需写重指向）、碰撞检查、投影虚拟 Track/`track_refs`、
+      `remove_missing` 保护、`rescan_paths` 边界；DB 删除重建后从清单恢复测试。
+- [ ] `resolve.rs` 状态机/身份 quick path/唯一候选重指向；失效 code（missing/changed/
+      ambiguous/outside/not_regular/collision/chain/algorithm_unavailable/manifest_unwritable）
+      在 DB/UI/API 可见；失效不删除任何文件/不覆盖真实 collision 文件。
+- [ ] `organize` 级联：移动 keeper 文件/专辑目录、split/rename、文件与目录拷贝保留清单；
+      清单+refs+虚拟 path+歌单/队列改写；journal before/after 清单字节与启动恢复；测试
+      移动后引用仍 active、回滚完全恢复。
+- [ ] `metadata` 改写 keeper 标签后 identity 仍 active；metadata 跳过虚拟条目/清单；
+      `vocal` 映射到 keeper、无重复判决；`player`/`spectrum`/`lyrics` 使用 `Track::media()`
+      且 invalid 拒绝播放并返回明确错误。
+- [ ] 跨模块互斥/恢复顺序：slim/organize/metadata/scan 的 operation gate 矩阵；恢复时
+      slim journal + organize journal + 清单检查点优先级；冲突不覆盖外部改动。
+- 退出条件：设计文档 REF-R-01..18 的关键用例有确定性测试；Windows check/clippy、
+      cross-platform 路径/原子替换/隐藏属性测试；重复恢复幂等。
+
+### R4：UI/CLI 体验、失效修复、性能与验收
+
+- [ ] 工具页计划面板：跨专辑条目的“保留专辑条目（引用清单）”勾选、清单路径/冲突/新增
+      ref 预览；默认不勾选；entry 折叠分类加载不影响 `form_revision`。
+- [ ] 专辑详情/曲目行显示引用标识与失效原因，播放按钮对 invalid 禁用或明确报错；人工
+      “移除引用”（显式，仅删清单条目/虚拟行，不删物理文件）与可选 `ctl refs list|verify|remove`。
+- [ ] 扫描/重指向性能：仅在 unresolved/文件变化时解码 identity，候选集有界，指纹缓存复用；
+      dev/debug 特定基准或计数测试（不跑 release）；大清单/多引用回归。
+- [ ] 真实样本验收：Mili 等跨专辑重复样本只读盘点/临时目录 apply/rollback/失效/重指向；
+      核对专辑条目、歌单、队列、分类、封面、歌词、扫描删除重建、清空隔离区不影响引用。
+- 退出条件：真实用户确认后才在真实曲库执行非只读操作；更新设计文档状态、AGENTS、
+      feature-status、docs/PROGRESS、ui-architecture 与 runbook/排错说明。
+
+## 5. 测试与验收门槛（最小集）
+
+| 阶段 | 必须通过 |
+|---|---|
+| R1 | 二进制 golden/极限/损坏字节/fuzz；路径穿越/符号链接/越界/Windows 隐藏属性；DB migration 幂等；模型/schema 旧版本拒绝 |
+| R2 | slim opt-in 完整 apply/rollback/取消/启动恢复；清单 before/after 精确恢复；默认-off 全回归；keeper 引用保护；跨模块日志冲突 |
+| R3 | 扫描/DB 重建投影；失效状态矩阵；唯一自动重指向/0/多候选；metadata 改写不失效；organize 级联与回滚；跨界播放拒绝；跨模块并发 |
+| R4 | UI 计划预览/失效展示/移除引用；CLI 诊断；Mili 样本核验；平台/性能/文档收口 |
+
+提交规则：每个阶段至少一个独立 commit，不把代码/R1 与行为开关混在一个大提交；阶段内先
+冻结契约/测试，再接入调用点；未通过当前阶段门槛不启用下一阶段入口。
+
+## 6. 风险与回退阀
+
+- **兼容性**：`track_refs` 是新增表，旧版本 daemon 不应看到/破坏清单；rkyv schema 变化会
+  拒绝旧二进制快照，必须与客户端升级一起发布；清单文件保持未知版本原样不覆盖。
+- **数据安全**：清单写入/数据库变更/文件移动必须通过 journal；任何失败路径先恢复文件与
+  清单原字节；失效引用只标记不删除。
+- **清单垃圾/膨胀**：单目录 1 MiB/1024 条上限；超限冲突要求人工/后续归档，不静默截断；
+  失效引用可由用户显式移除，不在普通扫描自动清理。
+- **无法推广真实样本前**：R2 仅提供显式 opt-in 的本地临时目录测试；R3/R4 真实验收前不要
+  对真实曲库打开 preserve 选项。
+
+## 7. R0 审查记录（2026-12-27）
+
+### 7.1 `media_path` / `media()` / `cue_span()` 调用点审计
+
+审查方式：`rg -n "media_path|\\.media\\(\\)|cue_span\\(\\)" crates/v1vid-core/src
+crates/v1vid-ui/src crates/v1vid-lite/src crates/v1vid/src -g '*.rs'`，逐项按“CUE 语义 /
+音频实际路径 / 引用投影”分类。
+
+| 调用点 | 当前行为 / 引用风险 | R1–R3 处理 |
+|---|---|---|
+| `model.rs` `Track::media_path/media()/cue_span()` | `media()` 只走 `media_path` 或 `path`，无引用概念；`media_path` 语义=CUE 媒体 | 新增显式 `reference`/`ReferenceState`（不用 `media_path` 表示引用）；`media()` 对 active reference 返回 keeper；`cue_span` 继续只服务 CUE；补模型单测 |
+| `api/dto.rs` `LibraryTrack.media_path`、`LibraryRow::{media_path,media}`、`from_tracks`、`merge_delta`/remap | 快照只保存 `media_path`，虚拟引用状态/keeper 无法传递；remap 不会改引用 keeper | 增加引用状态/keeper/invalid code 字段与字符串表映射；`LibraryRow::media()` 解析 active keeper；rkyv schema 递增；同步/增量在状态变化时推送更新 |
+| `scan.rs` `cue_spans`、`remove_missing`、`rescan_paths` | **关键风险**：`remove_missing` 用 `Path::new(path).exists()` 判断普通行存活，虚拟引用 path 不存在会被每次扫描删除；清单文件可能位于无音频目录 | 扫描阶段发现清单并投影虚拟行/`track_refs`；`remove_missing` 用“清单仍在/条目仍声明”保护虚拟 path（无效引用也保留）；冲突真实文件优先；本目录清单写入/重指向原子化 |
+| `scan/track.rs`、`scan/cover.rs`、`album.rs` `album_dir_for_media`/`track_key_mix`/`group_is_cue` | 读轨/封面只看实际文件；`track_key_mix` 用 `media()`/`media_path`，引用状态变化可能不刷新专辑缓存；`group_is_cue` 用 media 重复判断 | 引用行不出现在普通文件扫描；`track_key_mix` 纳入 reference id/state/keeper 版本（或引用行专用 key）；`group_is_cue` 以 CUE 字段判断，避免 active reference media=keeper 被误判 CUE/错组 |
+| `player/playback.rs`、`player/native_dsd/mod.rs` | 所有解码/DSD/span 读取用 `Path::new(track.media())` 与 `cue_span()` | 对 active reference 使用 `media()` keeper + 无 span；invalid 在进入播放/解码前拒绝；CUE 与 reference 明确互斥（本版不允许 DSD/CUE 引用）；队列缓存/重定位保留引用字段 |
+| `engine/handlers/player.rs` `player_play`/`resolve_track_path`/`resolve_paths` | `media_path.is_none()` 才展开 CUE；`resolve_paths` 对不存在路径尝试重新 `scan::read_track`；invalid reference 若未拦截可能重复/报无关错误 | 用 `cue_span`/`is_cue`/`reference` 明确分流；先查 DB 虚拟行并拒绝 invalid（`reference_invalid` 原因）；不尝试把虚拟 path 当普通文件 `read_track`；检查 `player.play/queue/spectrum` 入口 |
+| `player.rs` `relocate_paths`、`remap_queue_snapshot`、`restore_queue_snapshot` | 只重写 `path`/`media_path`/album/cover；引用 keeper 字段不会重映射 | `cascade` 输出虚拟 path/keeper 映射；`relocate_paths`/snapshot 同步改 `reference.keeper_path`，队列当前曲目保留状态；测试 rollback/队列 |
+| `slim/analysis.rs` `snapshot_tracks` | 只跳过 CUE/符号链接/缺失/零字节，会把虚拟 reference 当物理文件，可能报缺失或参与重复候选 | 跳过 `reference.is_some()` 并增加跳过统计/测试；`tracks_scanned` 口径明确（物理曲目/总行） |
+| `slim/plan.rs` `build_plan`/`validate_revalidated_plan` | 只拒绝 CUE/media_path；可能允许 reference 作为 remove/keeper 或删除被引用 keeper | 拒绝 reference remove/keeper；检查 keeper 被引用保护与同计划替代 keeper 级联；计划 token 绑定清单/identity/ref id |
+| `slim/apply.rs`/`journal.rs`/`job.rs`/`db/slim.rs` | 只快照 `tracks`/`track_vocal`/歌单/队列；删除 remove 行没有清单/ref 快照；旧 journal 不认知清单 | journal 保存清单 before/after/ref 检查点并升版本（旧 daemon 拒绝未知版本）；apply 原子写清单+虚拟行/refs+歌单/队列策略；rollback/恢复精确恢复；`track_refs` FK/事务一致 |
+| `analysis.rs` `run_analysis` | `db.list_tracks()` 包含虚拟行；`set_loudness(track.media())` 会把 keeper 当成当前 track 写，reference 行自己的响度缺失/陈旧 | 跳过 reference 行或显式映射到 keeper 且不产生虚拟行重复测量；专辑聚合按 keeper/virtual 语义测试；不调用 `set_loudness` 写虚拟 path |
+| `vocal.rs` `run_vocal`/`analyze_track`、`db/vocal.rs` | `list_tracks()` 包含虚拟行；`track.media()` 指向 keeper 会为虚拟 path 写第二份 `track_vocal`；人工/模型查询按 path | 跳过 reference 分析；分类查询/手动 correction 解析到 keeper（或统一只读映射）；无重复判决测试 |
+| `spectrum.rs` `track_key`/缓存/`Reader::open_span` | `track_key` 含 media/mtime/size；reference 的虚拟 path 与 keeper 变化/失效可能造成陈旧缓存或读 keeper | `track_key` 纳入 reference id/state/keeper 版本；active 用 keeper；invalid 返回不可用；不缓存失效结果或密钥带状态 |
+| `metadata/plan/probe.rs` `collect_groups`/`is_cue`、`metadata/{inventory,plan,write,journal}` | 用 `track.media()` 分组，会把虚拟引用归到 keeper 专辑；metadata inventory 可能扫描虚拟 missing path；写 keeper 标签会改变文件 mtime/hash，若引用按文件 hash 会误失效 | metadata 显式跳过 reference 行/清单 sidecar；keeper 标签写入后引用按音频 identity 校验仍 active；`rescan_paths` 不丢 ref；测试 metadata 改写 keeper |
+| `organize/index.rs` `directory_stats`、`organize/plan*.rs`、`probe_cache.rs`、`fs_ops.rs`、`db/organize.rs` | 目录统计会把隐藏清单算进 bytes/files；`track.media()` 分组可能把引用归到 keeper 专辑；tag write 对 virtual path 无文件；archive/move 需携带清单并改 `track_refs`/virtual path；现有 `copy_symlink` 只处理 symlink，普通清单文件靠目录递归复制但 journal/token 未记录 | `directory_stats` 明确是否排除隐藏清单（建议排除并在预览单列）；organize plan 跳过虚拟行进入普通 move/tag，新增引用 cascade 计划；目录移动/复制随带清单并 journal before/after；keeper 移动重写清单/ref/歌单/队列；rollback 恢复 |
+| `organize/plan_album*.rs`/`plan_file.rs` `track.media_path.is_some()`、`media_old_path.strip_prefix(source_dir)` | 用 CUE media 映射路径；若 reference 的 `media()` 是 keeper，会错误按 keeper 目录生成移动/标签计划；`media_path` 判 CUE 会误判 | 用 `track.is_cue()`/`cue_span` 区分；引用虚拟条目随专辑目录移动只更新 virtual path/manifest；keeper 移动按 cascade 更新引用；不生成 keeper 标签写入到虚拟条目 |
+| `db/tracks.rs` `set_loudness`/`spans_for_media_many`/`paths_under_root`/`search` | `set_loudness` 用 `path OR media_path` 更新；`paths_under_root` 返回 `(path,media_path)` 无法区分虚拟引用；搜索 SQL 查 media_path | 新查询 join `track_refs` 返回 reference 状态；响度/分类跳过或映射；搜索保留 virtual path 命中（可按需匹配 keeper 名）；`remove_missing` 用新路径信息 |
+| `db/organize.rs`、`db/slim.rs`、`api/dto.rs` `LibrarySync` 同步 | 路径/专辑 remap 只更新 tracks/playlists；虚拟引用状态变化不一定推进 revision/墓碑；`track_refs` FK 需清理 | 新增 `db/references.rs` cascade 原语；所有影响引用的路径/状态变化在同一事务 bump `library_revision` 并让快照缓存失效；删除虚拟 path 写 tombstone；回滚恢复引用/队列 |
+| `lyrics_lookup.rs`、`lyrics` sidecar | 用 `track.path` 查歌词/胶水路径；引用虚拟 path 可以命中专辑内 `.lrc`，但内嵌歌词/在线缓存可能应读 keeper；写歌词标签不能写到虚拟 path | 明确策略：virtual path sidecar 优先，回退 keeper 内嵌；在线查询以 keeper 音频身份；不写引用 path 标签；单测 |
+| `paths.rs` / `cache.rs` | 无 media_path 依赖；引用清单不进 `cache_dir`（在专辑目录） | 不新增 paths 目录；`cache` 继续 advisory；清单路径加入 journal/排除规则 |
+| `slim/purge.rs`、`slim/journal.rs` 的 purging 恢复 | purge 只删除隔离区文件，不碰 track_refs/清单（引用只指向 keeper），预期无改动 | 回归测试：purge 隔离区后引用仍 active/可播放；purge 不把引用当引用目标 |
+| `engine.rs` / handlers 后台互斥 | `reject_background_before_slim`/`reject_while_*` 需覆盖引用清单写入/级联路径（发生在 scan/organize/slim/metadata） | 复用现有 operation gate；新增引用写路径加入互斥矩阵与 `files_busy` 讨论（仅当写清单可视为写任务） |
+
+### 7.2 审查结论与必须提前固定的接口
+
+1. **`TrackReference` 必须是显式一等字段**：`Track`（模型/DTO）、`track_refs` 表、`Track::media()`、`LibraryRow` 一致；禁止靠 `media_path` 复用 CUE 语义。先做纯模型/编解码/解析 R1，再接扫描/播放。
+2. **`scan::remove_missing` 与版本投影是最大数据安全点**：R3 接入前必须先把“清单声明覆盖虚拟 path”测试跑通，否则一次扫描会删掉所有虚拟曲目；且引用状态/keeper 变化必须 bump revision 并推送快照。
+3. **分析/元数据/整理默认跳过虚拟引用，只由 cascade 更新**：响度、vocal、metadata、slim 分析不能把虚拟 path 当真实音频重复处理；metadata 改写 keeper 标签必须按音频 identity 保持 active（反对用文件 SHA-256）。
+4. **CUE 判别统一为 `cue_span()/is_cue_media`，引用判别统一为 `reference`**：审计发现 CUE 与引用混用会导致 player_play/resolve_paths、slim plan、organize plan_album/probe 误判；R1 先抽辅助谓词并加单元测试再替换调用点。
+5. **organizer 需要引用级联的独立计划项**：目录复制/重命名要携带隐藏清单，journal/token 必须覆盖清单 before/after；虚拟条目随专辑目录移动，keeper 移动重写清单/ref；不能在现有 tag/move 循环里隐式处理。
+6. **歌词/封面/技术字段策略在 R3 实现前落测试**：推荐 virtual path sidecar 歌词优先、keeper 内嵌回退；展示字段用快照，技术字段从 keeper 刷新；不向虚拟路径写标签。
+7. **purge 依赖已收敛**：清空隔离区只删隔离文件，不触碰 keeper/清单/`track_refs`；R2/R3 仅需补回归测试确认引用仍 active。
+
+### 7.3 R0 夹具矩阵（已确定，R1 开始落 fixture/测试辅助）
+
+复用 `crates/v1vid-core/tests/fixtures/slim/` 的真实编码文件（FLAC 44.1/48k、MP3 128/320、
+AAC 128、Opus 128、异曲、partial）和 `tests.rs` 的临时目录/临时 SQLite 辅助，不引入真实
+受版权歌曲：
+
+| 夹具 | 构造 | 用途 |
+|---|---|---|
+| REF-FIX-01 | 同一确定性 WAV 复制到两个专辑目录（不同路径、同 metadata/封面） | 同字节 E1 生成的 reference、manifest 创建/回滚/重扫重建 |
+| REF-FIX-02 | 同一音频不同容器（WAV 与 FLAC / 复制现有 slim fixture 到另一目录） | E2/同录音不同标签场景：快照保留原专辑显示，keeper identity 校验 |
+| REF-FIX-03 | 同曲有损/无损（复用 MP3/AAC/Opus/FLAC fixtures 分放两个专辑目录） | E3/E4 跨专辑 opt-in 引用、原 metadata 快照/质量字段刷新策略 |
+| REF-FIX-04 | 两专辑目录 + 第二目录脏度/缺目录/只读权限（测试进程权限允许时） | 清单写入失败冲突/回滚、虚拟路径碰撞 |
+| REF-FIX-05 | 手工构造二进制 manifest：有效 golden bytes、截断/checksum 错、未知版本/flags、重复 id/path、非法 UTF-8、越界路径、符号链接、keeper 缺失/被改、两候选同 identity | R1 解析/安全/fuzz 种子；R3 状态机/重指向/级联 |
+| REF-FIX-06 | 一个 keeper 放入 playlist/当前队列、第二个虚拟路径放入 playlist；含 track_vocal 人工判决 | R2/R3 队列/歌单改写、分类映射、恢复精确性 |
+| REF-FIX-07 | 临时目录 + `slim::apply` 结果（applied journal + quarantine 文件）再生成 reference，随后 purge | purge 不影响引用、journal/清单/DB 三方一致性 |
+
+R0 退出确认：默认策略已定、调用点审计完成、夹具矩阵已定义；以上仅为文档审查，
+没有修改运行代码、DB schema、IPC/DTO 或真实曲库。

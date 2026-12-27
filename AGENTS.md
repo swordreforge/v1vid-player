@@ -43,7 +43,8 @@ The workspace has five crates:
     @docs/code-quality-audit-2026-12-26.md, @docs/headless-capture.md,
     @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
     @docs/metadata-completion-impl-plan.md, @docs/library-slimming-plan.md,
-    @docs/organize-path-audit-2026-12.md,
+    @docs/library-slim-album-references-plan.md,
+    @docs/library-slim-album-references-impl-plan.md, @docs/organize-path-audit-2026-12.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
 
@@ -214,9 +215,12 @@ must-follow rules and pointers.
   and journal `purged` (irreversible; rollback rejects), retains bounded `rolled_back`/
   `purged` history (50 each), and startup recovery finishes verified `purging` journals
   while preserving modified files with `purge_error`. UI requires preview + two-click
-  armed confirmation and displays current quarantine occupancy/bytes. Real-library
-  threshold calibration remains unimplemented; details/risk/test matrix:
-  @docs/library-slimming-plan.md.
+  armed confirmation and displays current quarantine occupancy/bytes. Album-completeness
+  references (opt-in hidden per-album custom binary manifest, auto-repoint, invalid states,
+  cascading path/metadata rewrites) are proposed but not implemented in
+  @docs/library-slim-album-references-plan.md (defaults confirmed; R0 call-site audit in
+  @docs/library-slim-album-references-impl-plan.md). Real-library threshold calibration remains
+  unimplemented; details/risk/test matrix: @docs/library-slimming-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual

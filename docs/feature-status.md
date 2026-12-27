@@ -82,7 +82,13 @@
   non-cancelable, marks `purging`/`purged`, rejects later rollback, recovers verified
   `purging` journals at startup, and retains bounded rolled-back/purged journals. Real-library
   threshold calibration and manual acceptance remain future work; see
-  `docs/library-slimming-plan.md`.
+  `docs/library-slimming-plan.md`. Album-completeness reference manifests are proposed
+  (not implemented) in `docs/library-slim-album-references-plan.md` with staged
+  implementation tasks in `docs/library-slim-album-references-impl-plan.md`; defaults confirmed
+  and R0 call-site audit complete (2026-12-27): opt-in hidden
+  `.v1vid-album-refs.bin`（v1 自定义有界二进制格式，非 JSON/rkyv）sidecars only for v1vid album entries, DB projection, unique
+  audio-identity auto-repoint, visible invalid states, and cascading manifest/DB/playlist
+  rewrites through slim/organize/metadata.
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder (multistream mapping
   family 1 downmixed to stereo), with Ogg pre-skip/padding trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
