@@ -19,6 +19,7 @@ work items.
 | Watermark snapshot | `cargo test -p v1vid-ui --lib watermark_snapshot -- --ignored --nocapture` | renders the player page with a grouped text mark; a visual check of tiling/rotation/opacity/alternation, not a pixel gate |
 | Real Mili reference acceptance | `V1VID_REAL_MILI_SAMPLE=/path/to/real.flac cargo test -p v1vid-core real_mili_sample_acceptance -- --ignored --nocapture` | copies one real Mili FLAC into a temp two-album fixture and checks preserve apply/rollback, invalid/restore, unique repoint, quarantine purge, explicit reference removal and unchanged source hash; never mutates the real library |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
+| MSRV | `ci.yml`'s `msrv` job | `cargo check --workspace --all-targets --locked` with Rust 1.95 |
 | Cross target | `ci.yml`'s `check-riscv64` | cfg and pointer-width assumptions on riscv64; C deps compile for the target, bindings are host-target and nothing links |
 | Windows compile | `ci.yml`'s `check-windows` | Linux-only modules are stubbed or target-gated; the workspace type-checks for `x86_64-pc-windows-msvc`, nothing links |
 | Windows link and test | `ci.yml`'s `test-windows` | the core suite runs on `windows-latest` and both binaries link for MSVC; exclusive WASAPI, DoP and the wallpaper host still need real hardware |

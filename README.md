@@ -45,10 +45,9 @@ cargo build --release
 cargo build --release -p v1vid-lite   # optional CPU-only companion
 ```
 
-Toolchain: the release profile uses `panic = "abort"`; stable accepts it. The
-workspace declares `rust-version = "1.89"` (the `rusqlite`/SQLite floor), but
-`oxideav-wavpack`/`oxideav-ape` require Rust 1.95+, so the effective build
-toolchain must be at least 1.95.
+Toolchain: the project MSRV is Rust 1.95, required by
+`oxideav-wavpack`/`oxideav-ape`. The release profile uses `panic = "abort"`,
+which is supported by stable Rust.
 
 System requirements: PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),
 wayland-client and SQLite (bundled via `rusqlite`). Output selection and native

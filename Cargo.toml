@@ -6,9 +6,9 @@ members = ["crates/v1vid-core", "crates/v1vid-ui", "crates/v1vid-lite", "crates/
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-# 1.89 is the floor set by rusqlite 0.41 / libsqlite3-sys 0.39, which bundle
-# SQLite >= 3.54 and close RUSTSEC-2026-0459.
-rust-version = "1.89"
+# Rust 1.95 is the minimum supported compiler. The oxideav WavPack and APE
+# decoders require it, while rusqlite's bundled SQLite security floor is lower.
+rust-version = "1.95"
 
 [profile.release]
 opt-level = 3

@@ -12,3 +12,6 @@
 /fuzz/artifacts
 /fuzz/work
 /fuzz/coverage
+
+# OpenCode session handoff notes are local working documents.
+/HANDOFF.md

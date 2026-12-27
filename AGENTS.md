@@ -262,8 +262,7 @@ only.
 
 ```bash
 cargo build                      # debug
-cargo build --release            # nightly: profile.release uses panic-immediate-abort
-                                 # stable: CARGO_PROFILE_RELEASE_PANIC=abort (or edit the manifest)
+cargo build --release            # Rust 1.95 is the project MSRV; stable uses panic=abort
 cargo build -p v1vid-lite
 cargo test -p v1vid-core
 cargo test -p v1vid-ui
@@ -319,7 +318,7 @@ Rules learned the hard way:
 `scripts/package.sh <binary> [tarball]` builds the install tree (binary, desktop
 file, hicolor icon, AppStream metainfo, LETECIEL udev rule) published by
 `release.yml` and copied by `packaging/aur/v1vid-bin`; `packaging/aur/v1vid`
-builds from source with stable rust. `release.yml` uses stable and lists the
+builds from source with stable Rust (project MSRV: 1.95). `release.yml` uses stable and lists the
 payload after building so a missing icon fails the release.
 
 `assets/icon/v1vid.svg` is the only icon source; `scripts/icons.sh` rasterises

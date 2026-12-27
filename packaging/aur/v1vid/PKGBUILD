@@ -1,7 +1,7 @@
 # Maintainer: swordreforge <swordreforge@users.noreply.github.com>
 #
 # Source package. The tree builds with the distribution's stable rust
-# (rust-version in Cargo.toml is 1.89) and links libpipewire/libasound
+# (Rust 1.95 is the MSRV) and links libpipewire/libasound
 # dynamically, so the binary follows the system libraries instead of vendoring
 # them. `vendor/iced_wgpu` is a path patch inside the tree, not a submodule.
 pkgname=v1vid

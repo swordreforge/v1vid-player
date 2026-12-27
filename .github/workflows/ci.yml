@@ -127,6 +127,32 @@ jobs:
         env:
           WGPU_BACKEND: vulkan
 
+  # Keep the declared MSRV executable. The normal Linux job uses nightly for
+  # fast-moving diagnostics, while this job proves the workspace still builds
+  # with the minimum supported stable compiler.
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-gnu-msrv-1.95
+      - name: Install system dependencies
+        run: |
+          # The runner image enables packages.microsoft.com; a 403 from it fails
+          # the whole update, and none of the packages below come from it.
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d \
+            | sudo xargs -r rm -f
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev
+      - name: Check workspace with MSRV
+        run: cargo check --workspace --all-targets --locked
+
   # The only job that links and runs on Windows. `check-windows` type-checks
   # without linking, which cannot catch a missing import library, a `windows`
   # crate feature that changes a link name, or the `windows_subsystem` entry

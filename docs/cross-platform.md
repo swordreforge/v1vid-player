@@ -146,11 +146,10 @@ runs them on `ubuntu-24.04-arm`.
 
 ### Toolchain floor
 
-`oxideav-wavpack` and `oxideav-ape` require Rust 1.95. The workspace manifest
-says `rust-version = "1.89"`, which is the compiler floor of the code itself;
-the release artifacts build with stable (1.100 at the time of writing), and
-Alpine 3.24 ships 1.96. The release profile uses `panic = "abort"`, which stable
-accepts; the older `panic-immediate-abort` nightly note in `README.md` is stale.
+`oxideav-wavpack` and `oxideav-ape` require Rust 1.95, which is the project's
+explicit MSRV in the workspace manifest. The release artifacts build with stable
+(1.100 at the time of writing), and Alpine 3.24 ships 1.96. The release profile
+uses `panic = "abort"`, which stable accepts.
 
 ## Packaging
 
@@ -195,10 +194,10 @@ Three decisions worth keeping:
    `SIGILL` on older CPUs and on any machine but the build host. A package is
    never gated on the build CPU; a local tuning build is an explicit
    `RUSTFLAGS` override, not a post-install recompile.
-2. **Stable, not nightly.** `release.yml` builds with stable so the source
-   package's premise is tested by the artifact itself. The dependency floor is
-   Rust 1.95 (`oxideav-wavpack`, `oxideav-ape`); the manifest's `rust-version`
-   is this code's own floor. A `makepkg.conf` that appends
+2. **Stable release builds.** `release.yml` builds with stable so the source
+   package's premise is tested by the artifact itself. Rust 1.95 is the
+   project's MSRV because `oxideav-wavpack` and `oxideav-ape` require it. A
+   `makepkg.conf` that appends
    `-C target-cpu=native` (CachyOS ships one) is the builder's local policy: the
    package it produces is tuned for that CPU and should not be shared. Neither
    PKGBUILD sets flags of its own.

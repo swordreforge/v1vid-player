@@ -33,7 +33,8 @@ rkyv = { version = "0.8", default-features = false, features = [
 ] }
 # 0.41 pulls libsqlite3-sys 0.39, the first release bundling a SQLite that
 # carries the fix for RUSTSEC-2026-0459 (crafted db + -wal pair leaking
-# page-cache memory). It declares Rust 1.89, hence the workspace MSRV.
+# page-cache memory). The workspace MSRV is 1.95 because the oxideav decoders
+# require that compiler floor.
 rusqlite = { version = "0.41", features = ["bundled"] }
 rusty-opus = "1.2.1"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
