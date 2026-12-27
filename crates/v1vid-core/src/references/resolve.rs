@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
 
@@ -22,6 +22,33 @@ pub const INVALID_AMBIGUOUS: &str = "keeper_ambiguous";
 pub const INVALID_CHAIN: &str = "reference_chain";
 pub const INVALID_ALGORITHM_UNAVAILABLE: &str = "identity_unavailable";
 pub const INVALID_MANIFEST_UNWRITABLE: &str = "manifest_unwritable";
+
+/// Normalizes `.`/`..` lexically without following links or expanding Windows
+/// short/verbatim path aliases, so a stored keeper path keeps the same lexical
+/// form as the scanner's `tracks.path` on every platform. Filesystem safety is
+/// still verified separately through `fs::canonicalize` below.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => result.push(prefix.as_os_str()),
+            Component::RootDir => result.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let can_pop = result
+                    .file_name()
+                    .is_some_and(|name| name != std::ffi::OsStr::new(".."));
+                if can_pop {
+                    result.pop();
+                } else if !path.is_absolute() {
+                    result.push("..");
+                }
+            }
+            Component::Normal(part) => result.push(part),
+        }
+    }
+    result
+}
 
 /// A virtual path lives directly in the album directory, so it must be one
 /// relative component using `/` separators only.
@@ -246,7 +273,7 @@ pub fn resolve_entry(
             ),
         );
     }
-    ReferenceResolution::active(canonical)
+    ReferenceResolution::active(normalize_lexical(&candidate))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

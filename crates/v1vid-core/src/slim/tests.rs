@@ -3152,14 +3152,16 @@ fn real_mili_sample_acceptance_preserve_invalid_repoint_remove_and_purge() {
         &mut progress,
     )
     .unwrap();
-    let moved_canonical = fs::canonicalize(&moved).unwrap();
     let repointed = fixture
         .db
         .track_reference_by_virtual_path(&fixture.remove_track.path)
         .unwrap()
         .unwrap();
     assert_eq!(repointed.state, crate::references::ReferenceState::Active);
-    assert_eq!(Path::new(&repointed.keeper_path), moved_canonical.as_path());
+    assert_eq!(
+        fs::canonicalize(&repointed.keeper_path).unwrap(),
+        fs::canonicalize(&moved).unwrap()
+    );
     let manifest = crate::references::read_manifest(&manifest_file).unwrap();
     assert_eq!(manifest.entries.len(), 1);
     assert_eq!(

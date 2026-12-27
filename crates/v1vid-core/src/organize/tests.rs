@@ -26,11 +26,11 @@ fn joined(parts: &[&str]) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn canonical_text(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 fn write_test_flac(path: &Path) {
@@ -2829,17 +2829,14 @@ fn organizer_keeper_file_move_rewrites_manifest_and_rolls_back() {
         "../纯音乐/Album Keeper/01.flac"
     );
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, canonical_text(&target));
+    assert!(same_path(Path::new(&reference.keeper_path), &target));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
         .unwrap()
         .unwrap();
     assert!(virtual_track.is_reference_active());
-    assert_eq!(
-        Path::new(virtual_track.media()),
-        fs::canonicalize(&target).unwrap()
-    );
+    assert!(same_path(Path::new(virtual_track.media()), &target));
 
     let journal_path = journal_path(&journal_dir, "ref-keeper-move");
     let applied = load_journal(&journal_path).unwrap();
@@ -2850,17 +2847,14 @@ fn organizer_keeper_file_move_rewrites_manifest_and_rolls_back() {
     assert!(!target.exists());
     assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest_bytes);
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, canonical_text(&keeper));
+    assert!(same_path(Path::new(&reference.keeper_path), &keeper));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
         .unwrap()
         .unwrap();
     assert!(virtual_track.is_reference_active());
-    assert_eq!(
-        Path::new(virtual_track.media()),
-        fs::canonicalize(&keeper).unwrap()
-    );
+    assert!(same_path(Path::new(virtual_track.media()), &keeper));
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -2954,10 +2948,10 @@ fn organizer_album_directory_move_carries_manifest_and_virtual_paths() {
     assert_eq!(reference.virtual_path, new_virtual_path.to_string_lossy());
     assert_eq!(reference.album_manifest, moved_manifest.to_string_lossy());
     assert_eq!(reference.album_dir, target_ref.to_string_lossy());
-    assert_eq!(
-        reference.keeper_path,
-        canonical_text(&target_keeper.join("01.flac"))
-    );
+    assert!(same_path(
+        Path::new(&reference.keeper_path),
+        &target_keeper.join("01.flac")
+    ));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let moved_virtual = db
         .get_track_by_path(&new_virtual_path.to_string_lossy())
@@ -2982,7 +2976,7 @@ fn organizer_album_directory_move_carries_manifest_and_virtual_paths() {
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
     assert_eq!(reference.virtual_path, virtual_path.to_string_lossy());
     assert_eq!(reference.album_manifest, manifest_file.to_string_lossy());
-    assert_eq!(reference.keeper_path, canonical_text(&keeper));
+    assert!(same_path(Path::new(&reference.keeper_path), &keeper));
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
         .unwrap()
@@ -3042,7 +3036,7 @@ fn organizer_reference_manifest_recovery_and_external_modification_conflict() {
     assert!(keeper.is_file());
     assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest);
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, canonical_text(&keeper));
+    assert!(same_path(Path::new(&reference.keeper_path), &keeper));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
 
     // A later apply whose manifest is modified externally must not overwrite

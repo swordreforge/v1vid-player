@@ -56,11 +56,11 @@ fn audio_identity(path: &Path) -> ReferenceIdentity {
         .expect("fingerprint")
 }
 
-fn canonical_text(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 fn entry(
@@ -131,10 +131,7 @@ fn scan_projects_manifests_protects_virtual_rows_and_rebuilds() {
     assert_eq!(projected.title, "Song");
     assert_eq!(projected.album, "Album A");
     assert_eq!(projected.size, 0);
-    assert_eq!(
-        Path::new(projected.media()),
-        fs::canonicalize(&keeper).unwrap()
-    );
+    assert!(same_path(Path::new(projected.media()), &keeper));
     let reference = db
         .track_reference_by_virtual_path(&virtual_path.to_string_lossy())
         .unwrap()
@@ -154,7 +151,7 @@ fn scan_projects_manifests_protects_virtual_rows_and_rebuilds() {
         .expect("virtual snapshot row");
     assert_eq!(row.reference_state(), Some("active"));
     assert!(row.reference_keeper().is_some());
-    assert_eq!(Path::new(row.media()), fs::canonicalize(&keeper).unwrap());
+    assert!(same_path(Path::new(row.media()), &keeper));
 
     // A second scan must not prune the virtual row.
     scan(&db, &root);
@@ -284,12 +281,10 @@ fn scan_marks_invalid_references_and_keeps_virtual_rows() {
         .unwrap()
         .unwrap();
     assert_eq!(reference.state, ReferenceState::Active);
-    assert_eq!(
-        reference.keeper_path,
-        fs::canonicalize(album_b.join("candidate-1.flac"))
-            .unwrap()
-            .to_string_lossy()
-    );
+    assert!(same_path(
+        Path::new(&reference.keeper_path),
+        &album_b.join("candidate-1.flac")
+    ));
     let manifest = read_manifest(&manifest_path(&album_a)).unwrap();
     assert_eq!(manifest.entries[0].keeper, "../Album B/candidate-1.flac");
     let track = db
@@ -508,7 +503,7 @@ fn reference_tracks_are_skipped_by_vocal_and_metadata_inventory() {
     let keeper_row = snapshot
         .entries
         .iter()
-        .find(|item| item.path == canonical_text(&keeper))
+        .find(|item| same_path(Path::new(&item.path), &keeper))
         .expect("keeper vocal row");
     assert_eq!(keeper_row.class, VocalClass::Instrumental);
     assert_eq!(
@@ -555,7 +550,7 @@ fn active_reference_resolves_and_invalid_reference_is_rejected() {
         .unwrap()
         .unwrap();
     assert!(track.invalid_reference_error().is_none());
-    assert_eq!(Path::new(track.media()), fs::canonicalize(&keeper).unwrap());
+    assert!(same_path(Path::new(track.media()), &keeper));
     // Spectrum/reference compile: active track can be keyed/analyzed, invalid
     // track fails before opening the missing virtual file.
     assert!(!crate::spectrum::track_key(&track).is_empty());
@@ -601,10 +596,7 @@ fn metadata_tag_rewrite_of_keeper_keeps_reference_active() {
 
     let reference = db.track_reference_by_id(&"01".repeat(16)).unwrap().unwrap();
     assert_eq!(reference.state, ReferenceState::Active);
-    assert_eq!(
-        reference.keeper_path,
-        fs::canonicalize(&keeper).unwrap().to_string_lossy()
-    );
+    assert!(same_path(Path::new(&reference.keeper_path), &keeper));
     // Rescanning a virtual path is a no-op and never deletes or replaces the
     // declared reference row.
     crate::scan::rescan_paths(
@@ -976,10 +968,9 @@ fn scan_caches_identity_uses_quick_path_and_bounds_repoint_candidates() {
             .iter()
             .all(|item| item.keeper == "../Album B/moved.flac")
     );
-    let moved_canonical = fs::canonicalize(&moved).unwrap();
     assert!(db.list_track_references().unwrap().iter().all(|reference| {
         reference.state == ReferenceState::Active
-            && Path::new(&reference.keeper_path) == moved_canonical
+            && same_path(Path::new(&reference.keeper_path), &moved)
     }));
 
     // Candidate scan bound stops without decoding when too many duration-window

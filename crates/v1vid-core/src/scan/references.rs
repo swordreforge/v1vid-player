@@ -249,15 +249,16 @@ fn quick_active_keeper(
     if mtime != row.keeper_mtime {
         return None;
     }
-    let canonical = fs::canonicalize(&raw).ok()?;
-    if canonical.to_string_lossy() != row.keeper_path {
+    let raw_text = raw.to_string_lossy().into_owned();
+    if path_key(&raw) != path_key(Path::new(&row.keeper_path)) {
         return None;
     }
+    let canonical = fs::canonicalize(&raw).ok()?;
     let canonical_roots: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
-    canonical_under_roots(&canonical, &canonical_roots).then(|| row.keeper_path.clone())
+    canonical_under_roots(&canonical, &canonical_roots).then_some(raw_text)
 }
 
 enum RepointLookup {
@@ -421,6 +422,10 @@ pub(super) fn project(
     }
 
     let (candidates, physical_by_canonical) = candidate_tracks(db, roots, &declared_keys)?;
+    let physical_by_path: HashMap<String, Track> = physical_by_canonical
+        .values()
+        .map(|track| (path_key(Path::new(&track.path)), track.clone()))
+        .collect();
     let now = crate::metadata::util::now_secs() as i64;
     let mut identity_cache: IdentityCache = HashMap::new();
     let existing_by_id: HashMap<&str, &TrackReferenceRow> = existing_refs
@@ -498,9 +503,13 @@ pub(super) fn project(
                         &mut identity_cache,
                     ) {
                         RepointLookup::Match(candidate) => {
+                            let keeper_path = physical_by_canonical
+                                .get(&path_key(&candidate))
+                                .map(|track| track.path.clone())
+                                .unwrap_or_else(|| candidate.to_string_lossy().into_owned());
                             manifest_resolutions.push(ResolvedEntry {
                                 state: ReferenceState::Active,
-                                keeper_path: candidate.to_string_lossy().into_owned(),
+                                keeper_path,
                                 invalid_code: None,
                                 invalid_detail: None,
                                 repoint_to: Some(candidate),
@@ -706,7 +715,7 @@ pub(super) fn project(
                 .map(|reference| reference.created_at)
                 .unwrap_or(now);
             let keeper_key = path_key(Path::new(&resolution.keeper_path));
-            let keeper_track = physical_by_canonical.get(&keeper_key);
+            let keeper_track = physical_by_path.get(&keeper_key);
             projection
                 .tracks
                 .push(virtual_track_for(entry, &virtual_path, keeper_track));

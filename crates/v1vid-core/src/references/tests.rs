@@ -352,15 +352,8 @@ fn resolve_entry_handles_active_invalid_and_repoint_states() {
         },
     );
     assert_eq!(active.state, ReferenceState::Active);
-    assert_eq!(
-        active.keeper_path.as_deref(),
-        Some(
-            fs::canonicalize(&keeper)
-                .unwrap()
-                .to_string_lossy()
-                .as_ref()
-        )
-    );
+    let keeper_text = keeper.to_string_lossy();
+    assert_eq!(active.keeper_path.as_deref(), Some(keeper_text.as_ref()));
     let track_reference = active.track_reference("01010101010101010101010101010101".into());
     assert!(track_reference.is_active());
 
