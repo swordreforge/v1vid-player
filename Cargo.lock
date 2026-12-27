@@ -5746,6 +5746,7 @@ dependencies = [
  "oxideav-wavpack",
  "pipewire",
  "realfft",
+ "ring",
  "rkyv",
  "rtrb",
  "rusqlite",

@@ -19,6 +19,7 @@ use crate::organize::OrganizeJob;
 use crate::paths;
 use crate::player::Player;
 use crate::scan::{ScanJob, ScanOptions};
+use crate::slim::SlimJob;
 use crate::spectrum::SpectrumCache;
 use crate::vocal::VocalJob;
 
@@ -34,6 +35,7 @@ pub struct Engine {
     vocal: Arc<VocalJob>,
     organize: Arc<OrganizeJob>,
     pub(crate) metadata: Arc<MetadataJob>,
+    slim: Arc<SlimJob>,
     lyrics_lookup: LyricsLookup,
     snapshot_cache: Mutex<Option<LibrarySnapshotCache>>,
     /// Serializes background-job starts against organize's exclusive filesystem
@@ -133,6 +135,12 @@ impl Engine {
         organize.start_recovery(db.clone(), player.clone());
         let metadata = MetadataJob::new();
         metadata.start_recovery(db.clone(), ScanOptions { strict_covers });
+        let slim = SlimJob::new();
+        let organize_wait = organize.clone();
+        let metadata_wait = metadata.clone();
+        slim.start_recovery(db.clone(), Some(player.clone()), move || {
+            organize_wait.running() || metadata_wait.busy()
+        });
 
         Ok(Self {
             lyrics_lookup: LyricsLookup::new(db.clone(), config.clone()),
@@ -145,6 +153,7 @@ impl Engine {
             vocal: VocalJob::new(),
             organize,
             metadata,
+            slim,
             snapshot_cache: Mutex::new(None),
             operation_gate: Mutex::new(()),
         })
@@ -163,6 +172,11 @@ impl Engine {
         if self.metadata.busy() {
             return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
         }
+        if self.slim.running() {
+            return Err(Error::Other(
+                "曲库瘦身分析正在运行，请先等待完成或取消".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -177,6 +191,11 @@ impl Engine {
         if self.organize.running() {
             return Err(Error::Other("文件整理正在运行，请等待完成再播放".into()));
         }
+        if self.slim.files_busy() {
+            return Err(Error::Other(
+                "曲库瘦身正在移出、回滚或清空隔离文件，请等待完成再播放".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -186,6 +205,7 @@ impl Engine {
             ("响度分析", self.analysis.status().running),
             ("人声分类", self.vocal.status().running),
             ("文件整理", self.organize.running()),
+            ("曲库瘦身分析", self.slim.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
@@ -203,12 +223,31 @@ impl Engine {
             ("响度分析", self.analysis.status().running),
             ("人声分类", self.vocal.status().running),
             ("元数据补全", self.metadata.busy()),
+            ("曲库瘦身分析", self.slim.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
         if let Some(name) = running {
             return Err(Error::Other(format!(
                 "{name}正在运行，请先等待完成或取消后再整理文件"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reject_background_before_slim(&self) -> Result<()> {
+        let running = [
+            ("扫描", self.scan_job.status().running),
+            ("响度分析", self.analysis.status().running),
+            ("人声分类", self.vocal.status().running),
+            ("文件整理", self.organize.running()),
+            ("元数据补全", self.metadata.busy()),
+        ]
+        .into_iter()
+        .find_map(|(name, running)| running.then_some(name));
+        if let Some(name) = running {
+            return Err(Error::Other(format!(
+                "{name}正在运行，请先等待完成或取消后再进行曲库瘦身分析"
             )));
         }
         Ok(())

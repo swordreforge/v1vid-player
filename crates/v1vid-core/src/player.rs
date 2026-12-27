@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Sender, unbounded};
 use rtrb::RingBuffer;
+use serde::{Deserialize, Serialize};
 
 use crate::eq::{EqControl, EqPreset};
 use crate::equal_loudness::{EqualLoudnessConfig, EqualLoudnessControl};
@@ -272,6 +273,65 @@ fn spawn_spatial_worker(
             }
         })?;
     Ok(())
+}
+
+/// Stopped-player queue/current snapshot saved in a slimming journal so
+/// rollback can restore exactly the pre-apply queue slots.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayerQueueSnapshot {
+    pub tracks: Vec<Track>,
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<Track>,
+}
+
+/// Pure queue-remap transform used by `Player::slim_remap_removed` and tests:
+/// removed paths become their keeper and duplicate paths collapse to the first
+/// slot; the current track follows its replacement.
+pub(crate) fn remap_queue_snapshot(
+    snapshot: &PlayerQueueSnapshot,
+    replacements: &HashMap<String, Track>,
+) -> (PlayerQueueSnapshot, usize) {
+    let mut seen = HashSet::with_capacity(snapshot.tracks.len());
+    let mut rewritten = Vec::with_capacity(snapshot.tracks.len());
+    let mut changed = 0usize;
+    for track in &snapshot.tracks {
+        let mapped = if let Some(keeper) = replacements.get(&track.path) {
+            changed += 1;
+            keeper.clone()
+        } else {
+            track.clone()
+        };
+        if seen.insert(mapped.path.clone()) {
+            rewritten.push(mapped);
+        } else {
+            changed += 1;
+        }
+    }
+    let mut current = snapshot.current.clone();
+    if let Some(track) = current.as_mut()
+        && let Some(keeper) = replacements.get(&track.path)
+    {
+        *track = keeper.clone();
+    }
+    let index = if rewritten.is_empty() {
+        0
+    } else if let Some(track) = current.as_ref() {
+        rewritten
+            .iter()
+            .position(|item| item.path == track.path)
+            .unwrap_or_else(|| snapshot.index.min(rewritten.len() - 1))
+    } else {
+        snapshot.index.min(rewritten.len() - 1)
+    };
+    (
+        PlayerQueueSnapshot {
+            tracks: rewritten,
+            index,
+            current,
+        },
+        changed,
+    )
 }
 
 impl Player {
@@ -821,6 +881,105 @@ impl Player {
             });
         }
         Ok(changed)
+    }
+
+    /// Snapshots the idle queue and current track. Playback must be stopped.
+    pub(crate) fn queue_snapshot(&self) -> Result<PlayerQueueSnapshot> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Other("player state lock poisoned".into()))?;
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再操作曲库文件".into()));
+        }
+        let queue = self
+            .queue_tracks
+            .lock()
+            .map_err(|_| Error::Other("player queue lock poisoned".into()))?;
+        Ok(PlayerQueueSnapshot {
+            tracks: queue.iter().map(|track| (**track).clone()).collect(),
+            index: state.queue_index,
+            current: state.track.as_ref().map(|track| (**track).clone()),
+        })
+    }
+
+    /// Rewrites an idle queue/current track after slimming removes duplicate
+    /// paths: removed entries become their keeper and duplicate keeper slots
+    /// collapse into the first occurrence.
+    pub(crate) fn slim_remap_removed(
+        &self,
+        replacements: &HashMap<String, Track>,
+    ) -> Result<usize> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Other("player state lock poisoned".into()))?;
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再操作曲库文件".into()));
+        }
+        let mut queue = self
+            .queue_tracks
+            .lock()
+            .map_err(|_| Error::Other("player queue lock poisoned".into()))?;
+        let current_snapshot = PlayerQueueSnapshot {
+            tracks: queue.iter().map(|track| (**track).clone()).collect(),
+            index: state.queue_index,
+            current: state.track.as_ref().map(|track| (**track).clone()),
+        };
+        let (rewritten, changed) = remap_queue_snapshot(&current_snapshot, replacements);
+        if changed > 0 {
+            let queue_tracks: Arc<[Arc<Track>]> = rewritten
+                .tracks
+                .iter()
+                .cloned()
+                .map(Arc::new)
+                .collect::<Vec<_>>()
+                .into();
+            *queue = queue_tracks.clone();
+            state.track = rewritten.current.clone().map(Arc::new);
+            state.queue_index = rewritten.index;
+            state.queue_len = rewritten.tracks.len();
+            let _ = self.tx.send(PlayerCommand::ReplaceQueue {
+                tracks: queue_tracks,
+                index: rewritten.index,
+            });
+        }
+        Ok(changed)
+    }
+
+    /// Restores the idle queue/current snapshot recorded before slimming.
+    pub(crate) fn restore_queue_snapshot(&self, snapshot: &PlayerQueueSnapshot) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Other("player state lock poisoned".into()))?;
+        if state.status != PlaybackStatus::Stopped {
+            return Err(Error::Other("请先停止播放再回滚曲库操作".into()));
+        }
+        let mut queue = self
+            .queue_tracks
+            .lock()
+            .map_err(|_| Error::Other("player queue lock poisoned".into()))?;
+        let rewritten: Vec<Arc<Track>> = snapshot.tracks.iter().cloned().map(Arc::new).collect();
+        let rewritten: Arc<[Arc<Track>]> = rewritten.into();
+        let index = if rewritten.is_empty() {
+            0
+        } else {
+            snapshot.index.min(rewritten.len() - 1)
+        };
+        *queue = rewritten.clone();
+        state.track = snapshot
+            .current
+            .clone()
+            .map(Arc::new)
+            .or_else(|| rewritten.get(index).cloned());
+        state.queue_index = index;
+        state.queue_len = rewritten.len();
+        let _ = self.tx.send(PlayerCommand::ReplaceQueue {
+            tracks: rewritten,
+            index,
+        });
+        Ok(())
     }
 
     pub fn jump_to(&self, index: usize) -> Result<()> {

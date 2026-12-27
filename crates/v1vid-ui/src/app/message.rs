@@ -8,7 +8,8 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
     LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, VocalClass,
+    PlaylistSnapshot, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus,
+    VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -554,6 +555,48 @@ pub enum Message {
     MetadataRollbackStarted(Result<MetadataStatus, String>),
     MetadataStatusLoaded(Result<MetadataStatus, String>),
     MetadataPolled(Result<MetadataStatus, String>),
+    /// Toggle the read-only slimming analysis options for the next run.
+    SlimToggleFingerprint,
+    SlimToggleQuality,
+    /// Start the read-only slimming analysis, cancel the running job, or
+    /// reload the status/journal summaries.
+    SlimAnalyze,
+    SlimCancel,
+    SlimRefresh,
+    /// Explicit remove/keeper selection changes within one analyzed group.
+    SlimToggleRemove {
+        group_id: String,
+        path: String,
+    },
+    SlimSelectGroup {
+        group_id: String,
+    },
+    SlimChooseKeeper {
+        group_id: String,
+        path: String,
+    },
+    SlimClearSelection,
+    /// Build the dry-run plan/token, then apply or roll back on confirmation.
+    SlimPlan,
+    SlimApply,
+    SlimRollback,
+    SlimStarted(Result<SlimStatus, String>),
+    SlimCancelled(Result<SlimStatus, String>),
+    SlimStatusLoaded(Result<SlimStatus, String>),
+    SlimPolled(Result<SlimStatus, String>),
+    SlimResultLoaded(Result<SlimResult, String>),
+    SlimPlanned(Result<SlimPlan, String>),
+    SlimApplyStarted(Result<SlimStatus, String>),
+    SlimRollbackStarted(Result<SlimStatus, String>),
+    /// Quarantine cleanup preview and permanent purge flow.
+    SlimQuarantineRefresh,
+    SlimQuarantineLoaded(Result<SlimQuarantineList, String>),
+    SlimPurgeAll,
+    SlimPurgeOperation(String),
+    SlimPurgeClearPlan,
+    SlimPurgeApply,
+    SlimPurgePlanned(Result<SlimPurgePlan, String>),
+    SlimPurgeStarted(Result<SlimStatus, String>),
     /// Background `player.state` snapshot.
     PlayerPolled(Result<PlayerState, String>),
     /// Background `lyrics.get` answer for the track path in flight.

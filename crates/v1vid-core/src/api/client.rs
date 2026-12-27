@@ -8,7 +8,9 @@ use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
     CreatedPlaylist, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
     MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
-    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalSnapshot,
+    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, SlimAnalyzeOptions, SlimPlan,
+    SlimPlanRequest, SlimPurgePlan, SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus,
+    VocalClass, VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -811,6 +813,96 @@ fn organize_status_from(value: Value) -> Result<OrganizeStatus> {
         .cloned()
         .ok_or_else(|| Error::Other("organize response is missing status".into()))?;
     serde_json::from_value(status).map_err(Error::from)
+}
+
+// Read-only library slimming analysis (phase 1: analyze/status/result/cancel).
+
+const SLIM_RESULT_TIMEOUT: Duration = Duration::from_secs(60);
+const SLIM_PLAN_TIMEOUT: Duration = Duration::from_secs(180);
+
+fn slim_status_from(value: Value) -> Result<SlimStatus> {
+    let status = value
+        .get("status")
+        .cloned()
+        .ok_or_else(|| Error::Other("slim response is missing status".into()))?;
+    serde_json::from_value(status).map_err(Error::from)
+}
+
+/// Starts the background read-only slimming analysis and returns its initial status.
+pub fn library_slim_analyze(options: &SlimAnalyzeOptions) -> Result<SlimStatus> {
+    let value = request_with_timeout(
+        "library.slim.analyze",
+        serde_json::to_value(options).map_err(Error::from)?,
+        request_timeout(),
+    )?;
+    slim_status_from(value)
+}
+
+pub fn library_slim_status() -> Result<SlimStatus> {
+    get("library.slim.status", json!({}))
+}
+
+pub fn library_slim_result() -> Result<SlimResult> {
+    request_with_timeout(
+        "library.slim.result",
+        json!({}),
+        request_timeout().max(SLIM_RESULT_TIMEOUT),
+    )
+}
+
+pub fn library_slim_cancel() -> Result<SlimStatus> {
+    get("library.slim.cancel", json!({}))
+}
+
+/// Builds a dry-run plan/token from explicit remove/keeper pairs.
+pub fn library_slim_plan(request: &SlimPlanRequest) -> Result<SlimPlan> {
+    request_with_timeout(
+        "library.slim.plan",
+        serde_json::to_value(request).map_err(Error::from)?,
+        request_timeout().max(SLIM_PLAN_TIMEOUT),
+    )
+}
+
+pub fn library_slim_apply(token: &str, confirm: bool) -> Result<SlimStatus> {
+    let value = request_with_timeout(
+        "library.slim.apply",
+        json!({ "token": token, "confirm": confirm }),
+        request_timeout(),
+    )?;
+    slim_status_from(value)
+}
+
+pub fn library_slim_rollback(id: Option<&str>) -> Result<SlimStatus> {
+    let params = match id {
+        Some(id) => json!({ "id": id }),
+        None => json!({}),
+    };
+    let value = request_with_timeout("library.slim.rollback", params, request_timeout())?;
+    slim_status_from(value)
+}
+
+/// Lists quarantine operations and present quarantined files (read-only).
+pub fn library_slim_quarantine_list() -> Result<SlimQuarantineList> {
+    get("library.slim.quarantine.list", json!({}))
+}
+
+/// Builds the dry-run repeated-hash preview/token for permanent deletion.
+pub fn library_slim_quarantine_plan(request: &SlimPurgeRequest) -> Result<SlimPurgePlan> {
+    request_with_timeout(
+        "library.slim.quarantine.plan",
+        serde_json::to_value(request).map_err(Error::from)?,
+        request_timeout().max(SLIM_PLAN_TIMEOUT),
+    )
+}
+
+/// Permanently deletes the verified quarantine files for one confirmed token.
+pub fn library_slim_quarantine_purge(token: &str, confirm: bool) -> Result<SlimStatus> {
+    let value = request_with_timeout(
+        "library.slim.quarantine.purge",
+        json!({ "token": token, "confirm": confirm }),
+        request_timeout(),
+    )?;
+    slim_status_from(value)
 }
 
 // Playlists.

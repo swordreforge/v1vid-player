@@ -18,6 +18,7 @@ mod metadata;
 mod organize;
 mod playback;
 mod simple;
+mod slim;
 mod spatial;
 mod vocal;
 
@@ -70,6 +71,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if command == "metadata" {
         return metadata::run(second, &args);
+    }
+    if command == "slim" {
+        return slim::run(second, &args);
     }
     if command == "vocal" {
         return vocal::run(second, &args);

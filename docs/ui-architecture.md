@@ -34,10 +34,43 @@ dependency was added. `stage` is a leaf below `App`, shared with the
 
 ## UI — tools and vocal classification
 
-`View::Tools` is a form page (`app/view/tools/`, cached via `form_cache`) with three
+`View::Tools` is a form page (`app/view/tools/`, cached via `form_cache`) with four
 sub-tabs: `分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`),
-`人工分类`, and `元数据补全` (`ToolsTab::Metadata`, session-only; the page still opens on
-`分类与整理`). The metadata tab requests status on entry/refresh, runs inventory and a
+`人工分类`, `元数据补全`, and `曲库瘦身` (`ToolsTab::Slim`, session-only; the page still
+opens on `分类与整理`). The slim tab does not auto-start analysis on entry; it reads
+`library.slim.status` on entry/refresh, offers local fingerprint and quality-preference
+toggles, and starts read-only `library.slim.analyze` only on click (polling status every
+250 ms while running, cancelable via `library.slim.cancel`). Results are grouped into
+`完全相同` / `解码 PCM 相同` / `同曲不同音质` / `跨专辑重复` / `需人工复核` / `硬链接`
+with per-entry title/artist/album/duration/size/`quality_label`/spectral hint/path,
+evidence and conflict lines, keeper highlight and estimated bytes; removal candidates
+default unchecked and only 40 groups per category render with a CLI pointer for the
+full report. E1–E3 use the recommended keeper; E4 cross-album groups require an explicit
+`设为保留` choice before other entries can be selected; `Review`, `Hardlink` and groups
+with conflicts have no selection controls. Explicit remove/keeper pairs go to
+`library.slim.plan` on a worker (token/conflict/quarantine preview, playlist impact);
+`确认移出` requires stopped playback + valid conflict-free token and polls
+`library.slim.status`; `取消并回滚` cancels an apply; `回滚上次移出` is two-click armed
+via `rollback_journal` and also requires stopped playback. The panel states that
+quarantine is not disk reclamation until the separate cleanup section is confirmed,
+and shows the latest/rollback journal summary plus quarantine/journal paths. Stale
+results (`revision != library_revision`), plan conflicts and operation errors are
+explained in place; old daemons answering `unknown method` show a daemon-unsupported
+note without a global alert. Successful apply/rollback/recovery refreshes library and
+vocal snapshots; `form_revision` fingerprints all slim options/status/selection/result/
+plan fields.
+
+The same slim tab has an independent `隔离区清空（永久删除，不可回滚）` section: it loads
+`library.slim.quarantine.list` on entry/refresh, shows current quarantine files/bytes and
+per-operation state/errors/entry statuses, and offers `预览清空此项` / `预览清空全部可清空项`
+calls to `library.slim.quarantine.plan` on the background pool. The purge preview panel
+shows journal ids, quarantine root, files/bytes, entries/conflicts and a red irreversible
+warning; conflicts or empty tokens disable confirmation. Confirmation is an independent
+two-click arm (`永久删除（不可回滚）` then `再次点击确认永久删除`) and requires stopped
+playback; `取消预览`/list refresh/start replies disarm. Running purge polls status (no
+cancel button; daemon rejects cancel), shows permanent-delete progress, and refreshes the
+quarantine list (not library/vocal) on completion/error. A daemon missing the quarantine
+methods is marked unavailable only for this section; analysis/apply/rollback stay usable. The metadata tab requests status on entry/refresh, runs inventory and a
 read-only `library.metadata.plan` on click (online providers off by default; sidecar optional),
 shows proposed/skip entries and counts, starts a stopped-playback confirmed
 `library.metadata.apply`, polls status while running, and rolls back the latest journal with a

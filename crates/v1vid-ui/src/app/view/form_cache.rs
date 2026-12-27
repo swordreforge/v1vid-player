@@ -201,6 +201,160 @@ impl App {
             fingerprint.raw(plan.summary.ambiguous);
             fingerprint.raw(plan.summary.unsupported);
         }
+        fingerprint.raw(self.slim_fingerprint);
+        fingerprint.raw(self.slim_quality_preference.as_str());
+        fingerprint.raw(self.slim_supported);
+        fingerprint.raw(self.slim_error.as_deref());
+        fingerprint.raw(self.slim_status_error.as_deref());
+        fingerprint.raw(self.slim_starting);
+        fingerprint.raw(self.slim_planning);
+        fingerprint.raw(self.slim_action_in_flight);
+        fingerprint.raw(self.slim_result_in_flight);
+        fingerprint.raw(self.slim_running);
+        fingerprint.raw(self.slim_cancel_in_flight);
+        fingerprint.raw(self.slim_rollback_armed);
+        fingerprint.raw(self.slim_active_operation.as_deref());
+        fingerprint.raw(self.slim_status.running);
+        fingerprint.raw(self.slim_status.result_ready);
+        fingerprint.raw(self.slim_status.cancelled);
+        fingerprint.raw(self.slim_status.operation.as_deref());
+        fingerprint.raw(self.slim_status.stage.as_deref());
+        fingerprint.raw(self.slim_status.total);
+        fingerprint.raw(self.slim_status.done);
+        fingerprint.raw(self.slim_status.moved);
+        fingerprint.raw(self.slim_status.bytes);
+        fingerprint.raw(self.slim_status.current.as_deref());
+        fingerprint.raw(self.slim_status.last_error.as_deref());
+        if let Some(summary) = &self.slim_status.last_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+            fingerprint.raw(summary.phase.as_deref());
+            fingerprint.raw(summary.files);
+            fingerprint.raw(summary.moved);
+            fingerprint.raw(summary.bytes);
+            fingerprint.raw(summary.error.as_deref());
+        }
+        if let Some(summary) = &self.slim_status.rollback_journal {
+            fingerprint.raw(summary.id.as_str());
+            fingerprint.raw(summary.state.as_str());
+            fingerprint.raw(summary.files);
+            fingerprint.raw(summary.moved);
+            fingerprint.raw(summary.bytes);
+        }
+        for path in &self.slim_selected {
+            fingerprint.raw(path.as_str());
+        }
+        for (group, keeper) in &self.slim_group_keepers {
+            fingerprint.raw(group.as_str());
+            fingerprint.raw(keeper.as_str());
+        }
+        if let Some(result) = &self.slim_result {
+            fingerprint.raw(result.revision);
+            fingerprint.raw(result.options.fingerprint);
+            fingerprint.raw(result.options.quality_preference.as_str());
+            fingerprint.raw(result.summary.groups);
+            fingerprint.raw(result.summary.bytes_reclaimable);
+            fingerprint.raw(result.summary.exact_files);
+            fingerprint.raw(result.summary.audio_identical);
+            fingerprint.raw(result.summary.same_song_variants);
+            fingerprint.raw(result.summary.cross_album);
+            fingerprint.raw(result.summary.hardlinks);
+            fingerprint.raw(result.summary.review);
+            fingerprint.raw(result.groups.len());
+            for group in &result.groups {
+                fingerprint.raw(group.id.as_str());
+                fingerprint.raw(group.kind.as_str());
+                fingerprint.raw(group.keeper.as_deref());
+                fingerprint.raw(group.bytes_reclaimable);
+                fingerprint.raw(group.reasons.len());
+                fingerprint.raw(group.conflicts.len());
+                for entry in &group.entries {
+                    fingerprint.raw(entry.path.as_str());
+                    fingerprint.raw(entry.title.as_str());
+                    fingerprint.raw(entry.artist.as_str());
+                    fingerprint.raw(entry.album.as_str());
+                    fingerprint.raw(entry.quality_label.as_str());
+                    fingerprint.raw(entry.quality_hint.as_deref());
+                    fingerprint.raw(entry.size);
+                    fingerprint.raw(entry.keeper);
+                }
+            }
+        }
+        if let Some(plan) = &self.slim_plan {
+            fingerprint.raw(plan.revision);
+            fingerprint.raw(plan.token.as_str());
+            fingerprint.raw(plan.quarantine_root.as_str());
+            fingerprint.raw(plan.entries.len());
+            fingerprint.raw(plan.conflicts.len());
+            fingerprint.raw(plan.summary.files);
+            fingerprint.raw(plan.summary.bytes);
+            fingerprint.raw(plan.summary.conflicts);
+            fingerprint.raw(plan.summary.playlist_items);
+            for entry in &plan.entries {
+                fingerprint.raw(entry.remove.as_str());
+                fingerprint.raw(entry.keeper.as_str());
+                fingerprint.raw(entry.group_id.as_str());
+                fingerprint.raw(entry.kind.as_str());
+                fingerprint.raw(entry.size);
+                fingerprint.raw(entry.keeper_size);
+                fingerprint.raw(entry.quarantine_path.as_str());
+                fingerprint.raw(entry.playlist_items);
+            }
+            for conflict in &plan.conflicts {
+                fingerprint.raw(conflict.path.as_str());
+                fingerprint.raw(conflict.code.as_str());
+                fingerprint.raw(conflict.message.as_str());
+            }
+        }
+        fingerprint.raw(self.slim_quarantine_supported);
+        fingerprint.raw(self.slim_quarantine_error.as_deref());
+        fingerprint.raw(self.slim_quarantine_in_flight);
+        fingerprint.raw(self.slim_purge_planning);
+        fingerprint.raw(self.slim_purge_armed);
+        if let Some(list) = &self.slim_quarantine {
+            fingerprint.raw(list.operations.len());
+            fingerprint.raw(list.total_files);
+            fingerprint.raw(list.total_bytes);
+            fingerprint.raw(list.purgeable_files);
+            fingerprint.raw(list.purgeable_bytes);
+            for operation in &list.operations {
+                fingerprint.raw(operation.id.as_str());
+                fingerprint.raw(operation.state.as_str());
+                fingerprint.raw(operation.quarantined_files);
+                fingerprint.raw(operation.quarantined_bytes);
+                fingerprint.raw(operation.purgeable);
+                fingerprint.raw(operation.error.as_deref());
+                for entry in &operation.entries {
+                    fingerprint.raw(entry.quarantine_path.as_str());
+                    fingerprint.raw(entry.remove_path.as_str());
+                    fingerprint.raw(entry.size);
+                    fingerprint.raw(entry.status.as_str());
+                    fingerprint.raw(entry.detail.as_deref());
+                }
+            }
+        }
+        if let Some(plan) = &self.slim_purge_plan {
+            fingerprint.raw(plan.token.as_str());
+            fingerprint.raw(plan.quarantine_root.as_str());
+            fingerprint.raw(plan.summary.operations);
+            fingerprint.raw(plan.summary.files);
+            fingerprint.raw(plan.summary.bytes);
+            fingerprint.raw(plan.summary.conflicts);
+            for id in &plan.ids {
+                fingerprint.raw(id.as_str());
+            }
+            for entry in &plan.entries {
+                fingerprint.raw(entry.journal_id.as_str());
+                fingerprint.raw(entry.remove_path.as_str());
+                fingerprint.raw(entry.quarantine_path.as_str());
+                fingerprint.raw(entry.size);
+            }
+            for conflict in &plan.conflicts {
+                fingerprint.raw(conflict.path.as_str());
+                fingerprint.raw(conflict.code.as_str());
+                fingerprint.raw(conflict.message.as_str());
+            }
+        }
     }
 
     fn fingerprint_settings(&self, fingerprint: &mut Fingerprint) {
@@ -431,6 +585,40 @@ mod tests {
         let after = app.form_revision;
         let _ = update(&mut app, Message::LyricHover(None));
         assert_eq!(app.form_revision, after);
+    }
+
+    #[test]
+    fn tools_revision_tracks_slim_options_selection_and_plan() {
+        let mut app = app_on(View::Tools);
+        app.tools_tab = crate::app::ToolsTab::Slim;
+        app.sync_form_revision();
+        let before = app.form_revision;
+
+        let _ = update(&mut app, Message::SlimToggleFingerprint);
+        assert_ne!(app.form_revision, before);
+
+        let after_options = app.form_revision;
+        app.slim_selected.insert("/music/b.flac".into());
+        app.sync_form_revision();
+        assert_ne!(app.form_revision, after_options);
+
+        let after_selection = app.form_revision;
+        let _ = update(&mut app, Message::SlimClearSelection);
+        assert_ne!(app.form_revision, after_selection);
+
+        let after_selection_clear = app.form_revision;
+        app.slim_quarantine = Some(v1vid_core::api::SlimQuarantineList {
+            total_files: 1,
+            total_bytes: 100,
+            ..Default::default()
+        });
+        app.sync_form_revision();
+        assert_ne!(app.form_revision, after_selection_clear);
+
+        let after_quarantine = app.form_revision;
+        app.slim_purge_armed = true;
+        app.sync_form_revision();
+        assert_ne!(app.form_revision, after_quarantine);
     }
 
     #[test]

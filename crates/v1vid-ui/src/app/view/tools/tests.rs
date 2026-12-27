@@ -235,6 +235,482 @@ fn metadata_journal_summary_explains_partial_failures() {
 }
 
 #[test]
+fn slim_tab_builds_in_loading_running_result_plan_and_old_daemon_states() {
+    use crate::app::ToolsTab;
+    use v1vid_core::api::{
+        SlimAnalyzeOptions, SlimConfidence, SlimEntry, SlimGroup, SlimJournalSummary, SlimKind,
+        SlimNote, SlimPlan, SlimPlanConflict, SlimPlanEntry, SlimPlanSummary, SlimResult,
+        SlimStatus, SlimSummary,
+    };
+
+    let mut app = App {
+        view: View::Tools,
+        tools_tab: ToolsTab::Slim,
+        ..App::default()
+    };
+    assert_eq!(ToolsTab::Slim.label(), "曲库瘦身");
+
+    // Loading and old daemon states build before any analysis exists.
+    let _ = app.tools_page_owned();
+    app.slim_supported = Some(false);
+    let _ = app.tools_page_owned();
+    app.slim_supported = Some(true);
+
+    let entry = |path: &str, keeper: bool, hint: Option<&str>| SlimEntry {
+        path: path.into(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        quality_label: "FLAC 16bit/44.1kHz".into(),
+        duration_ms: 123_000,
+        size: 4096,
+        codec: Some("flac".into()),
+        bitrate: Some(900),
+        sample_rate: Some(44_100),
+        channels: Some(2),
+        track_no: Some(1),
+        disc_no: Some(1),
+        has_cover: true,
+        vocal_class: None,
+        vocal_source: None,
+        spectral_ceiling_khz: Some(16.0),
+        quality_hint: hint.map(str::to_string),
+        keeper,
+    };
+    let group = |id: &str, kind: SlimKind, keeper: Option<&str>, paths: &[&str]| SlimGroup {
+        id: id.into(),
+        kind,
+        confidence: SlimConfidence::Strong,
+        keeper: keeper.map(str::to_string),
+        entries: paths
+            .iter()
+            .map(|path| entry(path, keeper == Some(*path), None))
+            .collect(),
+        reasons: vec![SlimNote::new("fingerprint_match", "音频指纹相似度 0.931")],
+        conflicts: Vec::new(),
+        bytes_reclaimable: 4096,
+    };
+    let mut exact = group(
+        "exact_file-001",
+        SlimKind::ExactFile,
+        Some("/music/exact/a.flac"),
+        &["/music/exact/a.flac", "/music/exact/b.flac"],
+    );
+    exact.reasons = vec![SlimNote::new("exact_sha256", "文件内容 SHA-256 完全一致")];
+    let mut audio = group(
+        "audio_identical-001",
+        SlimKind::AudioIdentical,
+        Some("/music/pcm/a.wav"),
+        &["/music/pcm/a.wav", "/music/pcm/b.flac"],
+    );
+    audio.entries[1].quality_hint =
+        Some("高频在约 16 kHz 前明显截止，可能为有损转码/升频（仅提示）".into());
+    let variant = group(
+        "same_song_variant-001",
+        SlimKind::SameSongVariant,
+        Some("/music/variant/a.flac"),
+        &["/music/variant/a.flac", "/music/variant/b.mp3"],
+    );
+    let cross = group(
+        "cross_album-001",
+        SlimKind::CrossAlbum,
+        None,
+        &["/music/cross/a.flac", "/music/cross/b.flac"],
+    );
+    let mut review = group(
+        "review-001",
+        SlimKind::Review,
+        None,
+        &["/music/review/a.flac", "/music/review/b.flac"],
+    );
+    review.reasons = vec![SlimNote::new(
+        "fingerprint_partial_match",
+        "只有部分片段匹配",
+    )];
+    review.conflicts = vec![SlimNote::new("vocal_conflict", "人工分类判决相反")];
+    review.bytes_reclaimable = 0;
+    let hardlink = group(
+        "hardlink-001",
+        SlimKind::Hardlink,
+        None,
+        &["/music/link/a.flac", "/music/link/b.flac"],
+    );
+    app.library_revision = 7;
+    app.slim_result = Some(SlimResult {
+        read_only: true,
+        revision: 7,
+        options: SlimAnalyzeOptions::default(),
+        summary: SlimSummary {
+            tracks_scanned: 12,
+            groups: 6,
+            exact_files: 1,
+            audio_identical: 1,
+            same_song_variants: 1,
+            cross_album: 1,
+            hardlinks: 1,
+            review: 1,
+            bytes_reclaimable: 20_480,
+            fingerprints_computed: 4,
+            fingerprints_cached: 2,
+            skipped_cue: 1,
+            ..Default::default()
+        },
+        groups: vec![exact, audio, variant, cross, review, hardlink],
+        warnings: vec!["一个文件无法解码".into()],
+    });
+    app.slim_status = SlimStatus {
+        running: false,
+        result_ready: true,
+        last_journal: Some(SlimJournalSummary {
+            id: "slim-1".into(),
+            state: "applied".into(),
+            phase: Some("applied".into()),
+            created_at: 1,
+            updated_at: 1,
+            files: 2,
+            moved: 2,
+            bytes: 8192,
+            error: Some("告警".into()),
+        }),
+        rollback_journal: Some(SlimJournalSummary {
+            id: "slim-1".into(),
+            state: "applied".into(),
+            phase: Some("applied".into()),
+            created_at: 1,
+            updated_at: 1,
+            files: 2,
+            moved: 2,
+            bytes: 8192,
+            error: None,
+        }),
+        ..Default::default()
+    };
+    // Default: nothing selected, E4 has no keeper yet, result renders all
+    // categories.
+    let _ = app.tools_page_owned();
+
+    // Running analysis and apply progress/cancel states.
+    app.slim_running = true;
+    app.slim_active_operation = Some("analyze".into());
+    app.slim_status.running = true;
+    app.slim_status.operation = Some("analyze".into());
+    app.slim_status.stage = Some("fingerprint".into());
+    app.slim_status.total = 10;
+    app.slim_status.done = 4;
+    app.slim_status.current = Some("当前曲目".into());
+    let _ = app.tools_page_owned();
+
+    app.slim_active_operation = Some("apply".into());
+    app.slim_status.operation = Some("apply".into());
+    app.slim_status.stage = Some("apply".into());
+    app.slim_status.total = 2;
+    app.slim_status.done = 1;
+    app.slim_status.moved = 1;
+    app.slim_status.bytes = 8192;
+    app.slim_status.cancelled = true;
+    let _ = app.tools_page_owned();
+    app.slim_running = false;
+    app.slim_status.running = false;
+    app.slim_status.cancelled = false;
+    app.slim_status.operation = None;
+    app.slim_status.stage = None;
+    app.slim_status.current = None;
+
+    // Explicit selection on E1 and manual keeper + selection on E4.
+    app.slim_selected.insert("/music/exact/b.flac".into());
+    app.slim_selected.insert("/music/cross/b.flac".into());
+    let _ = app.tools_page_owned();
+    app.slim_group_keepers
+        .insert("cross_album-001".into(), "/music/cross/a.flac".into());
+    let _ = app.tools_page_owned();
+
+    // Plan conflicts and ready plan both render.
+    app.slim_plan = Some(SlimPlan {
+        revision: 7,
+        token: String::new(),
+        entries: Vec::new(),
+        conflicts: vec![SlimPlanConflict {
+            path: "/music/exact/b.flac".into(),
+            code: "organize_journal".into(),
+            message: "路径被未回滚日志引用".into(),
+        }],
+        summary: SlimPlanSummary {
+            conflicts: 1,
+            ..Default::default()
+        },
+        quarantine_root: "/data/quarantine/slimming".into(),
+    });
+    let _ = app.tools_page_owned();
+    app.slim_plan = Some(SlimPlan {
+        revision: 7,
+        token: "plan-token".into(),
+        entries: vec![SlimPlanEntry {
+            remove: "/music/exact/b.flac".into(),
+            keeper: "/music/exact/a.flac".into(),
+            group_id: "exact_file-001".into(),
+            kind: SlimKind::ExactFile,
+            size: 4096,
+            keeper_size: 4096,
+            hash: "abc".into(),
+            keeper_hash: "abc".into(),
+            quarantine_path: "/data/quarantine/slimming/slim-1/b.flac".into(),
+            playlist_items: 1,
+        }],
+        conflicts: Vec::new(),
+        summary: SlimPlanSummary {
+            files: 1,
+            bytes: 4096,
+            conflicts: 0,
+            playlist_items: 1,
+        },
+        quarantine_root: "/data/quarantine/slimming".into(),
+    });
+    app.slim_rollback_armed = true;
+    app.slim_error = Some("测试错误".into());
+    app.slim_status_error = Some("状态读取失败".into());
+    let _ = app.tools_page_owned();
+
+    // Stale revision and planning/action-in-flight states.
+    app.library_revision = 99;
+    app.slim_planning = true;
+    app.slim_action_in_flight = true;
+    let _ = app.tools_page_owned();
+    app.slim_planning = false;
+    app.slim_action_in_flight = false;
+    app.slim_supported = Some(true);
+    app.slim_error = None;
+    app.slim_status_error = None;
+    app.library_revision = 7;
+    app.slim_result = None;
+    app.slim_result_in_flight = true;
+    let _ = app.tools_page_owned();
+
+    assert_eq!(slim_kind_label(SlimKind::ExactFile), "完全相同");
+    assert_eq!(slim_kind_label(SlimKind::SameSongVariant), "同曲不同音质");
+    assert_eq!(slim_kind_label(SlimKind::CrossAlbum), "跨专辑重复");
+    assert_eq!(slim_kind_label(SlimKind::Review), "需人工复核");
+    assert!(
+        slim_journal_state_label(&app.slim_status.last_journal.clone().unwrap()).contains("隔离")
+    );
+    assert_eq!(
+        slim_stage_label(&SlimStatus {
+            operation: Some("analyze".into()),
+            stage: Some("fingerprint".into()),
+            ..Default::default()
+        }),
+        "音频指纹"
+    );
+    assert_eq!(
+        slim_entry_quality(&entry("/music/a.flac", false, None)),
+        "FLAC 16bit/44.1kHz · 频谱上限约 16.0 kHz"
+    );
+}
+
+#[test]
+fn slim_quarantine_cleanup_states_build() {
+    use crate::app::ToolsTab;
+    use v1vid_core::api::{
+        SlimJournalSummary, SlimPlanConflict, SlimPurgePlan, SlimPurgePlanEntry,
+        SlimPurgePlanSummary, SlimQuarantineEntry, SlimQuarantineList, SlimQuarantineOperation,
+        SlimStatus,
+    };
+
+    let mut app = App {
+        view: View::Tools,
+        tools_tab: ToolsTab::Slim,
+        slim_supported: Some(true),
+        ..App::default()
+    };
+    let _ = app.tools_page_owned();
+
+    app.slim_quarantine_supported = Some(false);
+    let _ = app.tools_page_owned();
+    app.slim_quarantine_supported = Some(true);
+    app.slim_quarantine_in_flight = true;
+    let _ = app.tools_page_owned();
+    app.slim_quarantine_in_flight = false;
+    app.slim_quarantine_error = Some("list timeout".into());
+    let _ = app.tools_page_owned();
+    app.slim_quarantine_error = None;
+
+    let entry = |status: &str, detail: Option<&str>| SlimQuarantineEntry {
+        journal_id: "slim-applied".into(),
+        remove_path: "/music/b.flac".into(),
+        quarantine_path: "/data/quarantine/slimming/slim-applied/b.flac".into(),
+        size: 4096,
+        hash: "abc".into(),
+        state: "db_done".into(),
+        status: status.into(),
+        detail: detail.map(str::to_string),
+    };
+    app.slim_quarantine = Some(SlimQuarantineList {
+        operations: vec![
+            SlimQuarantineOperation {
+                id: "slim-applied".into(),
+                state: "applied".into(),
+                phase: Some("applied".into()),
+                created_at: 1,
+                updated_at: 1,
+                files: 1,
+                moved: 1,
+                bytes: 4096,
+                quarantined_files: 1,
+                quarantined_bytes: 4096,
+                purgeable: true,
+                error: None,
+                entries: vec![entry("present", None)],
+            },
+            SlimQuarantineOperation {
+                id: "slim-missing".into(),
+                state: "applied".into(),
+                phase: Some("applied".into()),
+                created_at: 2,
+                updated_at: 2,
+                files: 1,
+                moved: 1,
+                bytes: 100,
+                quarantined_files: 0,
+                quarantined_bytes: 0,
+                purgeable: false,
+                error: None,
+                entries: vec![entry("missing", Some("隔离文件缺失"))],
+            },
+            SlimQuarantineOperation {
+                id: "slim-purging".into(),
+                state: "purging".into(),
+                phase: Some("purge_error".into()),
+                created_at: 3,
+                updated_at: 3,
+                files: 1,
+                moved: 1,
+                bytes: 100,
+                quarantined_files: 1,
+                quarantined_bytes: 100,
+                purgeable: false,
+                error: Some("权限不足".into()),
+                entries: vec![entry("present", None)],
+            },
+            SlimQuarantineOperation {
+                id: "slim-purged".into(),
+                state: "purged".into(),
+                phase: Some("purged".into()),
+                created_at: 4,
+                updated_at: 4,
+                files: 1,
+                moved: 0,
+                bytes: 100,
+                quarantined_files: 0,
+                quarantined_bytes: 0,
+                purgeable: false,
+                error: None,
+                entries: vec![entry("purged", None)],
+            },
+        ],
+        total_files: 2,
+        total_bytes: 4196,
+        purgeable_files: 1,
+        purgeable_bytes: 4096,
+    });
+    let _ = app.tools_page_owned();
+
+    app.slim_purge_planning = true;
+    let _ = app.tools_page_owned();
+    app.slim_purge_planning = false;
+
+    app.slim_purge_plan = Some(SlimPurgePlan {
+        quarantine_root: "/data/quarantine/slimming".into(),
+        token: String::new(),
+        ids: vec!["slim-missing".into()],
+        entries: Vec::new(),
+        conflicts: vec![SlimPlanConflict {
+            path: "/data/quarantine/slimming/slim-missing/b.flac".into(),
+            code: "quarantine_missing".into(),
+            message: "隔离文件缺失".into(),
+        }],
+        summary: SlimPurgePlanSummary {
+            operations: 1,
+            conflicts: 1,
+            ..Default::default()
+        },
+    });
+    let _ = app.tools_page_owned();
+
+    app.slim_purge_plan = Some(SlimPurgePlan {
+        quarantine_root: "/data/quarantine/slimming".into(),
+        token: "purge-token".into(),
+        ids: vec!["slim-applied".into()],
+        entries: vec![SlimPurgePlanEntry {
+            journal_id: "slim-applied".into(),
+            remove_path: "/music/b.flac".into(),
+            quarantine_path: "/data/quarantine/slimming/slim-applied/b.flac".into(),
+            size: 4096,
+            hash: "abc".into(),
+        }],
+        conflicts: Vec::new(),
+        summary: SlimPurgePlanSummary {
+            operations: 1,
+            files: 1,
+            bytes: 4096,
+            conflicts: 0,
+        },
+    });
+    app.slim_purge_armed = true;
+    app.player.status = v1vid_core::model::PlaybackStatus::Playing;
+    let _ = app.tools_page_owned();
+    app.player.status = v1vid_core::model::PlaybackStatus::Stopped;
+
+    // Purge in progress status renders with the permanent-delete wording.
+    app.slim_running = true;
+    app.slim_active_operation = Some("purge".into());
+    app.slim_status = SlimStatus {
+        running: true,
+        operation: Some("purge".into()),
+        stage: Some("purge".into()),
+        total: 1,
+        done: 0,
+        moved: 0,
+        bytes: 4096,
+        current: Some("/data/quarantine/slimming/slim-applied/b.flac".into()),
+        last_journal: Some(SlimJournalSummary {
+            id: "slim-applied".into(),
+            state: "applied".into(),
+            phase: Some("applied".into()),
+            created_at: 1,
+            updated_at: 1,
+            files: 1,
+            moved: 1,
+            bytes: 4096,
+            error: None,
+        }),
+        ..Default::default()
+    };
+    let _ = app.tools_page_owned();
+
+    let operations = &app.slim_quarantine.as_ref().unwrap().operations;
+    assert_eq!(
+        slim_quarantine_state_label(&operations[0]),
+        "隔离中（可回滚/可清空）"
+    );
+    assert_eq!(
+        slim_quarantine_state_label(&operations[2]),
+        "清空中（待恢复/重试）"
+    );
+    assert_eq!(
+        slim_quarantine_state_label(&operations[3]),
+        "已永久清空（不可回滚）"
+    );
+    assert_eq!(slim_quarantine_entry_status_label("missing"), "缺失");
+    assert_eq!(
+        slim_stage_label(&SlimStatus {
+            operation: Some("purge".into()),
+            stage: Some("purge".into()),
+            ..Default::default()
+        }),
+        "永久删除隔离文件"
+    );
+}
+
+#[test]
 fn read_only_inventory_and_plan_are_visible_with_reasons() {
     use v1vid_core::api::{
         MetadataInventoryFieldCounts, MetadataInventoryFolder, MetadataPlanEntry, MetadataSummary,

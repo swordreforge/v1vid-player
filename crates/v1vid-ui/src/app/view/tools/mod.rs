@@ -9,7 +9,8 @@ use iced::{Alignment, Color, Element, Length};
 
 use v1vid_core::api::{
     MetadataAction, MetadataFilePlan, MetadataInventory, MetadataJournalSummary, MetadataPlan,
-    MetadataSource, OrganizeAction, OrganizeJournalSummary, VocalClass,
+    MetadataSource, OrganizeAction, OrganizeJournalSummary, SlimConfidence, SlimEntry, SlimGroup,
+    SlimJournalSummary, SlimKind, SlimQuarantineOperation, SlimStatus, VocalClass,
 };
 use v1vid_core::model::PlaybackStatus;
 
@@ -23,6 +24,7 @@ mod labels;
 mod manual;
 mod metadata;
 mod organize;
+mod slim;
 #[cfg(test)]
 mod tests;
 mod vocal;
@@ -52,6 +54,7 @@ impl App {
             row![self.tools_tab_button(ToolsTab::Overview, accent, muted, text_color)]
                 .push(self.tools_tab_button(ToolsTab::Manual, accent, muted, text_color))
                 .push(self.tools_tab_button(ToolsTab::Metadata, accent, muted, text_color))
+                .push(self.tools_tab_button(ToolsTab::Slim, accent, muted, text_color))
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
@@ -65,6 +68,12 @@ impl App {
         }
         if self.tools_tab == ToolsTab::Metadata {
             rows.push(self.metadata_tool_panel(accent, muted));
+            return scrollable(column(rows).spacing(10))
+                .height(Length::Fill)
+                .into();
+        }
+        if self.tools_tab == ToolsTab::Slim {
+            rows.push(self.slim_tool_panel(accent, muted));
             return scrollable(column(rows).spacing(10))
                 .height(Length::Fill)
                 .into();

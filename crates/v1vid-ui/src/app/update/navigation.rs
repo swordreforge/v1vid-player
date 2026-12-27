@@ -125,6 +125,11 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let slim = if view == View::Tools && state.tools_tab == crate::app::ToolsTab::Slim {
+                Task::batch([state.request_slim_status(), state.request_slim_quarantine()])
+            } else {
+                Task::none()
+            };
             if view == View::Wallpaper {
                 state.bar_hover = None;
             }
@@ -145,10 +150,11 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
                     vocal,
                     organize,
                     metadata,
+                    slim,
                     state.request_thumbs(),
                 ]);
             }
-            return Task::batch([input, fonts, device, eq, vocal, organize, metadata]);
+            return Task::batch([input, fonts, device, eq, vocal, organize, metadata, slim]);
         }
         _ => {}
     }

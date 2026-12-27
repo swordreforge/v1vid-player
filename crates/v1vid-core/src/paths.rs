@@ -82,6 +82,21 @@ pub fn metadata_cache_dir() -> PathBuf {
     cache_dir().join("metadata")
 }
 
+/// Local audio-fingerprint cache (advisory acceleration only; never identity).
+pub fn slim_cache_dir() -> PathBuf {
+    cache_dir().join("slim").join("fingerprints")
+}
+
+/// Slimming operation journals and rollback state.
+pub fn slim_journal_dir() -> PathBuf {
+    data_dir().join("slim")
+}
+
+/// Quarantined duplicate files (outside configured music roots).
+pub fn slim_quarantine_dir() -> PathBuf {
+    data_dir().join("quarantine").join("slimming")
+}
+
 pub fn ensure_dirs() -> Result<()> {
     for dir in [
         data_dir(),
@@ -93,6 +108,9 @@ pub fn ensure_dirs() -> Result<()> {
         organize_journal_dir(),
         metadata_journal_dir(),
         metadata_cache_dir(),
+        slim_cache_dir(),
+        slim_journal_dir(),
+        slim_quarantine_dir(),
     ] {
         std::fs::create_dir_all(&dir)?;
     }

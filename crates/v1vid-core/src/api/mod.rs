@@ -16,6 +16,10 @@ pub use dto::{
     MetadataPlanEntry, MetadataPlanOptions, MetadataSource, MetadataStatus, MetadataSummary,
     OrganizeAction, OrganizeJournalSummary, OrganizeMode, OrganizePlan, OrganizePlanEntry,
     OrganizePlanFile, OrganizeStatus, OrganizeSummary, OutputPreferenceStatus, PlaylistEntry,
-    PlaylistRow, PlaylistSnapshot, PlaylistSummary, VocalClass, VocalEntry, VocalSnapshot,
+    PlaylistRow, PlaylistSnapshot, PlaylistSummary, SlimAnalyzeOptions, SlimConfidence, SlimEntry,
+    SlimGroup, SlimJournalSummary, SlimKind, SlimNote, SlimPlan, SlimPlanConflict, SlimPlanEntry,
+    SlimPlanRequest, SlimPlanSummary, SlimPurgePlan, SlimPurgePlanEntry, SlimPurgePlanSummary,
+    SlimPurgeRequest, SlimQuarantineEntry, SlimQuarantineList, SlimQuarantineOperation,
+    SlimRemoval, SlimResult, SlimStatus, SlimSummary, VocalClass, VocalEntry, VocalSnapshot,
     VocalSource,
 };

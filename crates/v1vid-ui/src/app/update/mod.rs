@@ -155,6 +155,34 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::MetadataRollbackStarted(..)
         | Message::MetadataStatusLoaded(..)
         | Message::MetadataPolled(..)
+        | Message::SlimToggleFingerprint
+        | Message::SlimToggleQuality
+        | Message::SlimAnalyze
+        | Message::SlimCancel
+        | Message::SlimRefresh
+        | Message::SlimToggleRemove { .. }
+        | Message::SlimSelectGroup { .. }
+        | Message::SlimChooseKeeper { .. }
+        | Message::SlimClearSelection
+        | Message::SlimPlan
+        | Message::SlimApply
+        | Message::SlimRollback
+        | Message::SlimStarted(..)
+        | Message::SlimCancelled(..)
+        | Message::SlimStatusLoaded(..)
+        | Message::SlimPolled(..)
+        | Message::SlimResultLoaded(..)
+        | Message::SlimPlanned(..)
+        | Message::SlimApplyStarted(..)
+        | Message::SlimRollbackStarted(..)
+        | Message::SlimQuarantineRefresh
+        | Message::SlimQuarantineLoaded(..)
+        | Message::SlimPurgeAll
+        | Message::SlimPurgeOperation(..)
+        | Message::SlimPurgeClearPlan
+        | Message::SlimPurgeApply
+        | Message::SlimPurgePlanned(..)
+        | Message::SlimPurgeStarted(..)
         | Message::CycleVocalMark(..)
         | Message::ToolsTabSelected(..)
         | Message::AuditionTrack(..)

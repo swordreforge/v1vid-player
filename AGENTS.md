@@ -42,7 +42,7 @@ The workspace has five crates:
     @docs/testing.md, @docs/code-audit-2026-12.md,
     @docs/code-quality-audit-2026-12-26.md, @docs/headless-capture.md,
     @docs/vocal-classification-plan.md, @docs/metadata-completion-plan.md,
-    @docs/metadata-completion-impl-plan.md,
+    @docs/metadata-completion-impl-plan.md, @docs/library-slimming-plan.md,
     @docs/organize-path-audit-2026-12.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
@@ -181,6 +181,42 @@ must-follow rules and pointers.
   not separate); classification metadata side-effect-free rules are in
   `docs/vocal-classification-plan.md` section 7. Details:
   @docs/metadata-completion-plan.md, @docs/metadata-completion-impl-plan.md.
+- **Library slimming (phases 1-5)**: `core/src/slim/` implements user-initiated
+  duplicate analysis/plan/apply/rollback plus quarantine preview/permanent purge
+  (`library.slim.analyze|status|result|cancel|plan|apply|rollback|quarantine.list|plan|purge`,
+  `ctl slim ...`) and the UI `ToolsTab::Slim` (`曲库瘦身`) sub-tab. Analysis (read-only) groups strong SHA-256 duplicates, lossless
+  native-rate PCM identity, and metadata/duration/version/vocal-conflict + local 8 kHz
+  spectral fingerprint variants/cross-album reports. Fingerprint matches require 90%
+  content-frame coverage and no >0.77 s localized mismatch run; partial/localized or
+  harmonic/arrangement differences stay review-only with no keeper/reclaimable bytes.
+  Advisory cache lives under `cache_dir/slim/fingerprints` (version/path/size/mtime,
+  atomic, bounded 20k/256 MiB, corruption ignored); entries carry a 48 kHz spectral
+  ceiling hint that never affects identity/keeper. Explicit `plan` returns a SHA-256
+  token tied to revision/files/keepers and blocks paths referenced by non-rolled-back
+  organize/metadata journals or quarantine/root overlap. `apply --confirm` requires
+  stopped playback + operation gate, moves selected duplicates to
+  `data_dir/quarantine/slimming/<id>/`, writes an independent `data_dir/slim/<id>.json`
+  journal (tracks + track_vocal + playlists + queue snapshots), bumps
+  library/vocal revisions + tombstones, remaps playlists/stopped queue to keepers and
+  rolls back on error/cancel. `rollback`/startup recovery restores files, tracks,
+  exact track_vocal rows, playlists and queue; startup recovery waits for
+  organize/metadata recovery and only scans its own journal dir. Conflicting external
+  edits are never overwritten. UI `曲库瘦身` (`app/services/slim.rs`,
+  `app/view/tools/slim.rs`) loads status on entry, starts analysis only on click, shows
+  grouped results with default-unchecked explicit selections (E4 manual keeper), previews
+  plan token/conflicts, polls analysis/apply/rollback progress, supports cancel/stop-playback
+  guarded apply and two-click rollback, and surfaces old-daemon/error/stale-revision states.
+  Quarantine cleanup uses an independent read-only preview, dry-run
+  `quarantine.plan` token bound to journal checksums plus quarantine paths/sizes/SHA-256
+  (path must canonicalize inside `quarantine_root`), and a non-cancelable
+  `quarantine.purge` with `confirm=true`, stopped playback, operation gate and background
+  exclusion. Purge writes `purging`, verifies all files before any deletion, marks entries
+  and journal `purged` (irreversible; rollback rejects), retains bounded `rolled_back`/
+  `purged` history (50 each), and startup recovery finishes verified `purging` journals
+  while preserving modified files with `purge_error`. UI requires preview + two-click
+  armed confirmation and displays current quarantine occupancy/bytes. Real-library
+  threshold calibration remains unimplemented; details/risk/test matrix:
+  @docs/library-slimming-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual

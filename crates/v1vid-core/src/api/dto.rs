@@ -1218,6 +1218,390 @@ pub struct MetadataStatus {
     pub rollback_journal: Option<MetadataJournalSummary>,
 }
 
+/// Options for the read-only `library.slim.analyze` pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlimAnalyzeOptions {
+    /// Run the local acoustic fingerprint check on metadata/duration buckets.
+    #[serde(default = "slim_default_fingerprint")]
+    pub fingerprint: bool,
+    /// `lossless` (`LosslessFirst`) or `bitrate` (`BitrateFirst`).
+    #[serde(default = "slim_default_quality")]
+    pub quality_preference: String,
+}
+
+fn slim_default_fingerprint() -> bool {
+    true
+}
+
+fn slim_default_quality() -> String {
+    "lossless".into()
+}
+
+impl Default for SlimAnalyzeOptions {
+    fn default() -> Self {
+        Self {
+            fingerprint: true,
+            quality_preference: slim_default_quality(),
+        }
+    }
+}
+
+/// Evidence tier of one slimming candidate group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlimKind {
+    ExactFile,
+    AudioIdentical,
+    SameSongVariant,
+    CrossAlbum,
+    Hardlink,
+    Review,
+}
+
+impl SlimKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExactFile => "exact_file",
+            Self::AudioIdentical => "audio_identical",
+            Self::SameSongVariant => "same_song_variant",
+            Self::CrossAlbum => "cross_album",
+            Self::Hardlink => "hardlink",
+            Self::Review => "review",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlimConfidence {
+    Strong,
+    Medium,
+    Low,
+}
+
+/// Machine-readable reason/conflict with an optional human-readable detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlimNote {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl SlimNote {
+    pub fn new(code: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// One physical file in a read-only slimming group.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimEntry {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quality_label: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_no: Option<u32>,
+    #[serde(default)]
+    pub has_cover: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocal_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocal_source: Option<String>,
+    /// Estimated upper spectral-energy edge in kHz (advisory quality hint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectral_ceiling_khz: Option<f32>,
+    /// Human-readable quality note, e.g. an early high-frequency cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_hint: Option<String>,
+    /// Recommended keeper under the selected quality preference (read-only hint).
+    #[serde(default)]
+    pub keeper: bool,
+}
+
+/// One group of duplicate/possible-duplicate files from a read-only pass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimGroup {
+    pub id: String,
+    pub kind: SlimKind,
+    pub confidence: SlimConfidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper: Option<String>,
+    pub entries: Vec<SlimEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<SlimNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<SlimNote>,
+    /// Estimated bytes of non-keeper files in this group; zero for report-only
+    /// groups. This is a plan estimate, not a disk-space guarantee.
+    #[serde(default)]
+    pub bytes_reclaimable: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlimSummary {
+    pub tracks_scanned: usize,
+    pub files_hashed: usize,
+    pub pcm_hashed: usize,
+    pub fingerprints_computed: usize,
+    pub fingerprints_cached: usize,
+    pub skipped_cue: usize,
+    pub skipped_missing: usize,
+    pub skipped_symlink: usize,
+    pub skipped_invalid: usize,
+    pub errors: usize,
+    pub groups: usize,
+    pub exact_files: usize,
+    pub audio_identical: usize,
+    pub same_song_variants: usize,
+    pub cross_album: usize,
+    pub hardlinks: usize,
+    pub review: usize,
+    pub bytes_reclaimable: u64,
+}
+
+/// Result of one read-only `library.slim.analyze` pass. No files or DB rows
+/// are changed by this pass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimResult {
+    #[serde(default = "slim_default_read_only")]
+    pub read_only: bool,
+    #[serde(default)]
+    pub revision: u64,
+    pub options: SlimAnalyzeOptions,
+    #[serde(default)]
+    pub summary: SlimSummary,
+    #[serde(default)]
+    pub groups: Vec<SlimGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+fn slim_default_read_only() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlimStatus {
+    pub running: bool,
+    #[serde(default)]
+    pub result_ready: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    /// `analyze`, `apply`, `rollback`, or `recovery`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// `snapshot`, `hash`, `pcm`, `fingerprint`, `compare`, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub total: usize,
+    pub done: usize,
+    /// Number of files moved to quarantine / restored during apply or rollback.
+    #[serde(default)]
+    pub moved: usize,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_journal: Option<SlimJournalSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_journal: Option<SlimJournalSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimJournalSummary {
+    pub id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub files: usize,
+    pub moved: usize,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One explicitly selected removal: `remove` is quarantined, `keeper` stays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlimRemoval {
+    pub remove: String,
+    pub keeper: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlimPlanRequest {
+    #[serde(default)]
+    pub removals: Vec<SlimRemoval>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimPlanEntry {
+    pub remove: String,
+    pub keeper: String,
+    pub group_id: String,
+    pub kind: SlimKind,
+    pub size: u64,
+    pub keeper_size: u64,
+    pub hash: String,
+    pub keeper_hash: String,
+    pub quarantine_path: String,
+    pub playlist_items: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimPlanConflict {
+    pub path: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlimPlanSummary {
+    pub files: usize,
+    pub bytes: u64,
+    pub conflicts: usize,
+    pub playlist_items: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimPlan {
+    pub revision: u64,
+    /// Empty when any conflict blocks the plan.
+    pub token: String,
+    pub entries: Vec<SlimPlanEntry>,
+    pub conflicts: Vec<SlimPlanConflict>,
+    pub summary: SlimPlanSummary,
+    pub quarantine_root: String,
+}
+
+/// Selects one or more applied journals whose quarantined files should be
+/// permanently deleted. `all` covers every currently applied operation; an
+/// explicit `ids` list covers only those operations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlimPurgeRequest {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// One quarantined file shown in the cleanup preview. `status` is based on
+/// lightweight metadata inspection (`present`, `missing`, `size_changed`,
+/// `not_regular`, `unreadable` or `purged`); the full SHA-256 is checked when
+/// `library.slim.quarantine.plan` builds a purge token.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimQuarantineEntry {
+    pub journal_id: String,
+    pub remove_path: String,
+    pub quarantine_path: String,
+    pub size: u64,
+    #[serde(default)]
+    pub hash: String,
+    pub state: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One operation journal as shown by the quarantine/cleanup preview.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimQuarantineOperation {
+    pub id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub files: usize,
+    pub moved: usize,
+    pub bytes: u64,
+    /// Regular quarantine files currently present on disk.
+    #[serde(default)]
+    pub quarantined_files: usize,
+    /// Sum of the actual bytes of present regular quarantine files.
+    #[serde(default)]
+    pub quarantined_bytes: u64,
+    #[serde(default)]
+    pub purgeable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<SlimQuarantineEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlimQuarantineList {
+    /// Newest operation first.
+    #[serde(default)]
+    pub operations: Vec<SlimQuarantineOperation>,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub purgeable_files: usize,
+    #[serde(default)]
+    pub purgeable_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimPurgePlanEntry {
+    pub journal_id: String,
+    pub remove_path: String,
+    pub quarantine_path: String,
+    pub size: u64,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlimPurgePlanSummary {
+    pub operations: usize,
+    pub files: usize,
+    pub bytes: u64,
+    pub conflicts: usize,
+}
+
+/// Dry-run preview for permanent quarantine deletion. The token is bound to
+/// the selected journals, their checksums and each quarantined file's
+/// path/size/SHA-256, and is consumed by one confirmed purge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlimPurgePlan {
+    pub quarantine_root: String,
+    /// Empty when any conflict blocks the purge.
+    pub token: String,
+    pub ids: Vec<String>,
+    pub entries: Vec<SlimPurgePlanEntry>,
+    pub conflicts: Vec<SlimPlanConflict>,
+    pub summary: SlimPurgePlanSummary,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

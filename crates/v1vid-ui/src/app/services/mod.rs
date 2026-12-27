@@ -8,6 +8,7 @@ mod playback;
 mod playlists;
 mod session;
 mod settings;
+mod slim;
 mod spatial;
 mod stage;
 mod vocal;

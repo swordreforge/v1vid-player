@@ -45,6 +45,9 @@ ureq = { version = "3.5", features = ["json"] }
 walkdir = "2.5.0"
 fft-convolver = "0.4"
 realfft = "3.5"
+# Already compiled for ureq's TLS stack; used directly for SHA-256 file/PCM
+# identity so dedup never relies on the 64-bit FNV journal hash.
+ring = "0.17.14"
 # Pure-Rust SOFA/HDF5 reader for static HRTF profiles. The default `dsp` and
 # `resample` features are disabled: we feed the extracted filters into our own
 # partitioned convolver and windowed-sinc resampler.

@@ -59,6 +59,30 @@
   persistent JSON journal and rollback; scanner keeps the `(Instrumental)` directory
   convention across rescans. `mode: file` keeps the per-file fallback. See
   `docs/vocal-classification-plan.md`.
+- Library slimming phases 1-5: `library.slim.analyze/status/result/cancel/plan/apply/rollback`
+  and `library.slim.quarantine.list/plan/purge`, `ctl slim analyze|status|result|cancel|plan|apply|rollback|quarantine ...`,
+  and the tools page `曲库瘦身` sub-tab (`ToolsTab::Slim`) report exact SHA-256 duplicates,
+  lossless decoded-PCM identity, same-song metadata+duration+local 8 kHz fingerprint
+  variants, cross-album reports and review-only conflicts; partial overlaps or
+  localized/harmony differences stay review-only (coverage/longest mismatch gates). A
+  bounded advisory fingerprint cache and 48 kHz spectral-ceiling hint accompany results
+  without affecting identity/keeper. Explicit token+confirm apply (stopped playback,
+  operation gate, cross-journal/root-overlap prechecks) quarantines selected duplicates
+  under `data_dir/quarantine/slimming`, journals to `data_dir/slim`, updates
+  tracks/tombstones/library+vocal revisions/playlists/stopped queue, and rolls back on
+  error/cancel; rollback and startup recovery restore files, tracks, exact track_vocal
+  rows, playlists and queue without overwriting external conflicts, and startup recovery
+  waits for organize/metadata recovery. The slim tab starts analysis only on click, shows
+  grouped results with unchecked-by-default selections (cross-album groups require a
+  manual keeper), previews plan conflicts/token, supports cancel and two-click rollback,
+  and handles old-daemon/stale-revision errors. Quarantine cleanup previews actual
+  occupancy, generates a token bound to journal checksums and file paths/sizes/SHA-256
+  (canonical path must stay inside the quarantine root), and permanently deletes only
+  after `confirm=true`, stopped playback and two-click armed confirmation; purge is
+  non-cancelable, marks `purging`/`purged`, rejects later rollback, recovers verified
+  `purging` journals at startup, and retains bounded rolled-back/purged journals. Real-library
+  threshold calibration and manual acceptance remain future work; see
+  `docs/library-slimming-plan.md`.
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder (multistream mapping
   family 1 downmixed to stereo), with Ogg pre-skip/padding trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),

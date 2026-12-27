@@ -110,7 +110,11 @@ pub(super) fn allocate_revision_pub(conn: &Connection) -> Result<u64> {
 }
 
 /// One upsert on a connection or an open transaction.
-fn upsert_row(conn: &rusqlite::Connection, track: &Track, library_rev: u64) -> Result<i64> {
+pub(super) fn upsert_row(
+    conn: &rusqlite::Connection,
+    track: &Track,
+    library_rev: u64,
+) -> Result<i64> {
     let id = conn.query_row(
         UPSERT,
         params![

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,7 +9,8 @@ use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
     LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, SinkInfo, VocalSnapshot,
+    PlaylistSnapshot, SinkInfo, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
+    SlimStatus, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -528,6 +529,34 @@ impl Default for App {
             metadata_status_polled_at: None,
             metadata_running: false,
             metadata_rollback_armed: false,
+            slim_fingerprint: true,
+            slim_quality_preference: "lossless".into(),
+            slim_result: None,
+            slim_result_in_flight: false,
+            slim_plan: None,
+            slim_status: SlimStatus::default(),
+            slim_supported: None,
+            slim_error: None,
+            slim_status_error: None,
+            slim_starting: false,
+            slim_planning: false,
+            slim_action_in_flight: false,
+            slim_status_in_flight: false,
+            slim_discard_status_read: false,
+            slim_status_polled_at: None,
+            slim_running: false,
+            slim_cancel_in_flight: false,
+            slim_active_operation: None,
+            slim_rollback_armed: false,
+            slim_selected: BTreeSet::new(),
+            slim_group_keepers: BTreeMap::new(),
+            slim_quarantine: None,
+            slim_quarantine_error: None,
+            slim_quarantine_in_flight: false,
+            slim_quarantine_supported: None,
+            slim_purge_plan: None,
+            slim_purge_planning: false,
+            slim_purge_armed: false,
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -906,6 +935,42 @@ pub struct App {
     metadata_status_polled_at: Option<Instant>,
     metadata_running: bool,
     metadata_rollback_armed: bool,
+    /// Library slimming analysis options for the next run.
+    slim_fingerprint: bool,
+    slim_quality_preference: String,
+    /// Latest read-only analysis result and explicit remove/keeper selections.
+    slim_result: Option<SlimResult>,
+    slim_result_in_flight: bool,
+    slim_plan: Option<SlimPlan>,
+    slim_status: SlimStatus,
+    slim_supported: Option<bool>,
+    slim_error: Option<String>,
+    slim_status_error: Option<String>,
+    slim_starting: bool,
+    slim_planning: bool,
+    slim_action_in_flight: bool,
+    slim_status_in_flight: bool,
+    /// A status read began before a job start/cancel reply arrived; discard its
+    /// possibly stale answer and poll again instead of trusting its `running`.
+    slim_discard_status_read: bool,
+    slim_status_polled_at: Option<Instant>,
+    slim_running: bool,
+    slim_cancel_in_flight: bool,
+    slim_active_operation: Option<String>,
+    slim_rollback_armed: bool,
+    slim_selected: BTreeSet<String>,
+    /// Manually chosen keeper per cross-album group (`CrossAlbum` has no
+    /// default recommendation).
+    slim_group_keepers: BTreeMap<String, String>,
+    /// Quarantine cleanup preview, purge token preview and irreversible
+    /// two-click arm state (never persisted).
+    slim_quarantine: Option<SlimQuarantineList>,
+    slim_quarantine_error: Option<String>,
+    slim_quarantine_in_flight: bool,
+    slim_quarantine_supported: Option<bool>,
+    slim_purge_plan: Option<SlimPurgePlan>,
+    slim_purge_planning: bool,
+    slim_purge_armed: bool,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

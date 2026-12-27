@@ -40,6 +40,7 @@ pub mod resample;
 pub mod scan;
 mod simd;
 pub mod sink;
+pub mod slim;
 pub mod spatial;
 pub mod spectrum;
 pub mod supervisor;

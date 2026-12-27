@@ -6,6 +6,7 @@ mod organize;
 mod output;
 mod player;
 mod playlist;
+mod slim;
 
 use std::sync::MutexGuard;
 

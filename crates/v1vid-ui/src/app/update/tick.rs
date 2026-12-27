@@ -31,6 +31,12 @@ pub(super) fn route(state: &mut App) -> Task<Message> {
         } else {
             Task::none()
         };
+        let slim_status =
+            if state.view == View::Tools && state.tools_tab == crate::app::ToolsTab::Slim {
+                Task::batch([state.request_slim_status(), state.request_slim_quarantine()])
+            } else {
+                Task::none()
+            };
         return Task::batch([
             iced::window::latest()
                 .and_then(iced::window::size)
@@ -43,6 +49,7 @@ pub(super) fn route(state: &mut App) -> Task<Message> {
             vocal_status,
             organize_status,
             metadata_status,
+            slim_status,
         ]);
     }
     let device = if state.view == View::Device && state.dac.is_none() {
@@ -104,6 +111,7 @@ pub(super) fn route(state: &mut App) -> Task<Message> {
     let vocal = state.poll_vocal();
     let organize = state.poll_organize();
     let metadata = state.poll_metadata();
+    let slim = state.poll_slim();
     Task::batch([
         device,
         poll,
@@ -117,5 +125,6 @@ pub(super) fn route(state: &mut App) -> Task<Message> {
         vocal,
         organize,
         metadata,
+        slim,
     ])
 }

@@ -10,6 +10,7 @@ mod organize;
 mod playlists;
 mod schema;
 mod settings;
+pub(crate) mod slim;
 mod tracks;
 mod vocal;
 

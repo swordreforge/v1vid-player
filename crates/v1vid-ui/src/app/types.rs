@@ -109,6 +109,7 @@ pub enum ToolsTab {
     Overview,
     Manual,
     Metadata,
+    Slim,
 }
 
 impl ToolsTab {
@@ -117,6 +118,7 @@ impl ToolsTab {
             ToolsTab::Overview => "分类与整理",
             ToolsTab::Manual => "人工分类",
             ToolsTab::Metadata => "元数据补全",
+            ToolsTab::Slim => "曲库瘦身",
         }
     }
 }

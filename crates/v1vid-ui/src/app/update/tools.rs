@@ -47,6 +47,41 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             return state.apply_metadata_status(result, false);
         }
         Message::MetadataPolled(result) => return state.apply_metadata_status(result, true),
+        Message::SlimToggleFingerprint => state.toggle_slim_fingerprint(),
+        Message::SlimToggleQuality => state.toggle_slim_quality(),
+        Message::SlimAnalyze => return state.request_slim_analysis(),
+        Message::SlimCancel => return state.request_slim_cancel(),
+        Message::SlimRefresh => return state.request_slim_status(),
+        Message::SlimToggleRemove { group_id, path } => {
+            return state.toggle_slim_remove(&group_id, &path);
+        }
+        Message::SlimSelectGroup { group_id } => return state.select_slim_group(&group_id),
+        Message::SlimChooseKeeper { group_id, path } => {
+            return state.choose_slim_keeper(&group_id, &path);
+        }
+        Message::SlimClearSelection => return state.clear_slim_selection(),
+        Message::SlimPlan => return state.request_slim_plan(),
+        Message::SlimApply => return state.start_slim_apply(),
+        Message::SlimRollback => return state.request_slim_rollback(),
+        Message::SlimStarted(result) => return state.apply_slim_started(result),
+        Message::SlimCancelled(result) => return state.apply_slim_cancelled(result),
+        Message::SlimStatusLoaded(result) => return state.apply_slim_status(result),
+        Message::SlimPolled(result) => return state.apply_slim_status(result),
+        Message::SlimResultLoaded(result) => return state.apply_slim_result(result),
+        Message::SlimPlanned(result) => return state.apply_slim_plan(result),
+        Message::SlimApplyStarted(result) => return state.apply_slim_apply_started(result),
+        Message::SlimRollbackStarted(result) => return state.apply_slim_rollback_started(result),
+        Message::SlimQuarantineRefresh => return state.request_slim_quarantine_refresh(),
+        Message::SlimQuarantineLoaded(result) => return state.apply_slim_quarantine(result),
+        Message::SlimPurgeAll => return state.request_slim_purge_all(),
+        Message::SlimPurgeOperation(id) => return state.request_slim_purge_operation(id),
+        Message::SlimPurgeClearPlan => {
+            state.clear_slim_purge_preview();
+            return Task::none();
+        }
+        Message::SlimPurgeApply => return state.request_slim_purge_apply(),
+        Message::SlimPurgePlanned(result) => return state.apply_slim_purge_plan(result),
+        Message::SlimPurgeStarted(result) => return state.apply_slim_purge_started(result),
         Message::CycleVocalMark(path) => return state.cycle_vocal_mark(path),
         Message::ToolsTabSelected(tab) => {
             state.tools_tab = tab;
@@ -55,6 +90,9 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             if tab == crate::app::ToolsTab::Metadata {
                 return state.request_metadata_status();
+            }
+            if tab == crate::app::ToolsTab::Slim {
+                return Task::batch([state.request_slim_status(), state.request_slim_quarantine()]);
             }
         }
         Message::AuditionTrack(path) => return state.audition_track(path),
