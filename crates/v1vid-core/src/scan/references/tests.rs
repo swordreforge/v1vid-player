@@ -1,11 +1,13 @@
 use super::*;
 use crate::api::dto::VocalClass;
 use crate::model::Track;
+#[cfg(unix)]
+use crate::references::INVALID_MANIFEST_UNWRITABLE;
 use crate::references::{
     AlbumReferenceEntry, AlbumReferenceManifest, INVALID_AMBIGUOUS, INVALID_CHAIN,
     INVALID_KEEPER_CHANGED, INVALID_KEEPER_MISSING, INVALID_KEEPER_OUTSIDE_ROOT,
-    INVALID_MANIFEST_UNWRITABLE, INVALID_VIRTUAL_COLLISION, ReferenceMetadata, ReferenceState,
-    TrackReference, manifest_path, read_manifest, write_manifest,
+    INVALID_VIRTUAL_COLLISION, ReferenceMetadata, ReferenceState, TrackReference, manifest_path,
+    read_manifest, write_manifest,
 };
 use crate::scan::{ScanOptions, read_track, scan_roots};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -411,11 +413,9 @@ fn scan_ignores_corrupt_manifest_and_marks_outside_root() {
     assert!(outside.is_file());
 }
 
+#[cfg(unix)]
 #[test]
 fn scan_repoint_does_not_overwrite_unwritable_manifest() {
-    if !cfg!(unix) {
-        return;
-    }
     let temp = TempDir::new("unwritable");
     let root = temp.path().join("music");
     let album_a = root.join("Album A");

@@ -1059,6 +1059,7 @@ fn read_only_file_fails_but_other_files_still_written_and_rollback_restores() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
 fn cancel_none_title(path: &Path) -> bool {
     crate::metadata::probe::probe_file(path)
         .ok()

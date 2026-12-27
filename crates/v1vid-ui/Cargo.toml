@@ -9,7 +9,23 @@ rust-version.workspace = true
 # `image-without-codecs` rather than `image`: the latter also turns on
 # `image/default`, which drags in AVIF/av1 (ravif -> rav1e) for a music player
 # that only ever shows covers. The codecs we do need are enabled below.
-iced = { version = "0.14.0", features = ["image-without-codecs", "canvas", "tokio", "advanced", "lazy"] }
+# `linux-theme-detection` is disabled because it pulls `mundy` -> `zbus` 5,
+# which has an unfixed advisory (RUSTSEC-2026-0724); v1vid resolves its desktop
+# palette itself in `system_theme`. Every other default feature stays enabled.
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "thread-pool",
+    "x11",
+    "wayland",
+    "image-without-codecs",
+    "canvas",
+    "tokio",
+    "advanced",
+    "lazy",
+] }
 # UserInterface loop for `v1vid capture`, which drives the real App through
 # the iced_wgpu headless renderer without a window.
 iced_runtime = "0.14.0"
@@ -29,7 +45,7 @@ v1vid-core.workspace = true
 iced_test = "0.14.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-iced_exwlshell = "0.21.4"
+iced_exwlshell = { version = "0.21.4", default-features = false, features = ["macros"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

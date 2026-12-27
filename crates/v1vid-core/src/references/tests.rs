@@ -17,10 +17,12 @@ use crate::references::manifest::{
     ReferenceMetadata, manifest_path, read_manifest, read_manifest_raw, remove_manifest_file,
     write_manifest,
 };
+#[cfg(unix)]
+use crate::references::resolve::INVALID_KEEPER_NOT_REGULAR;
 use crate::references::resolve::{
-    INVALID_KEEPER_CHANGED, INVALID_KEEPER_MISSING, INVALID_KEEPER_NOT_REGULAR,
-    INVALID_KEEPER_OUTSIDE_ROOT, INVALID_VIRTUAL_COLLISION, RepointChoice, choose_unique_candidate,
-    resolve_entry, validate_keeper_path_syntax, validate_virtual_path,
+    INVALID_KEEPER_CHANGED, INVALID_KEEPER_MISSING, INVALID_KEEPER_OUTSIDE_ROOT,
+    INVALID_VIRTUAL_COLLISION, RepointChoice, choose_unique_candidate, resolve_entry,
+    validate_keeper_path_syntax, validate_virtual_path,
 };
 use crate::references::{ReferenceState, TrackReference};
 

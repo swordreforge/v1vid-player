@@ -50,12 +50,12 @@ mod tools;
 
 fn route(state: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::Tick => return tick::route(state),
-        Message::CopyPath(path) => return state.copy_path(path),
+        Message::Tick => tick::route(state),
+        Message::CopyPath(path) => state.copy_path(path),
         #[cfg(windows)]
-        Message::WallpaperWindow(hwnd) => return navigation::wallpaper_window(state, hwnd),
+        Message::WallpaperWindow(hwnd) => navigation::wallpaper_window(state, hwnd),
         #[cfg(target_os = "linux")]
-        Message::ShellAction(_) => {}
+        Message::ShellAction(_) => Task::none(),
         message @ (Message::Refresh
         | Message::LibraryLoaded(..)
         | Message::SetDefaultView(..)
@@ -67,9 +67,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::SetBarHint(..)
         | Message::SetWindowMode(..)
         | Message::OpenEqSection(..)
-        | Message::SelectView(..)) => {
-            return navigation::route(state, message);
-        }
+        | Message::SelectView(..)) => navigation::route(state, message),
         message @ (Message::OpenAlbum(..)
         | Message::CloseAlbum
         | Message::AlbumScroll
@@ -105,9 +103,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::ClearSearch
         | Message::ScanStarted(..)
         | Message::ScanPolled(..)
-        | Message::WallArtAllocated { .. }) => {
-            return library::route(state, message);
-        }
+        | Message::WallArtAllocated { .. }) => library::route(state, message),
         message @ (Message::ToggleDrawer
         | Message::CloseDrawer
         | Message::DrawerFrame
@@ -131,9 +127,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::CreateListAndAddCurrent
         | Message::QueueLoaded(..)
         | Message::PlaylistsLoaded(..)
-        | Message::PlaylistEntriesLoaded(..)) => {
-            return drawer::route(state, message);
-        }
+        | Message::PlaylistEntriesLoaded(..)) => drawer::route(state, message),
         message @ (Message::VocalAnalyze(..)
         | Message::VocalCancel
         | Message::OrganizePreview
@@ -206,9 +200,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::VocalStatusLoaded(..)
         | Message::VocalPolled(..)
         | Message::VocalStarted(..)
-        | Message::VocalCancelled(..)) => {
-            return tools::route(state, message);
-        }
+        | Message::VocalCancelled(..)) => tools::route(state, message),
         message @ (Message::SetAudioMode(..)
         | Message::SetDsdMode(..)
         | Message::SetDsdMax(..)
@@ -230,9 +222,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::RootAdd
         | Message::RootRemove(..)
         | Message::SetStrictCovers(..)
-        | Message::SettingsLoaded(..)) => {
-            return settings::route(state, message);
-        }
+        | Message::SettingsLoaded(..)) => settings::route(state, message),
         message @ (Message::Eq(..)
         | Message::Spatial(..)
         | Message::Stage(..)
@@ -272,9 +262,6 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::LyricsLoaded(..)
         | Message::ControlDone(..)
         | Message::EqDone(..)
-        | Message::SpatialDone(..)) => {
-            return playback::route(state, message);
-        }
+        | Message::SpatialDone(..)) => playback::route(state, message),
     }
-    Task::none()
 }

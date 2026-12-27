@@ -2,8 +2,8 @@
 
 v1vid is distributed under the MIT License; see [LICENSE](LICENSE).
 
-It links 487 third-party Rust crates: 491 packages in the normal dependency
-graph, including the four `v1vid` workspace crates. Each one stays under its
+It links 464 third-party Rust crates: 469 packages in the normal dependency
+graph, including the five `v1vid` workspace crates. Each one stays under its
 own license; this file lists them by license and reproduces the notice texts
 they require.
 
@@ -929,7 +929,7 @@ dedication with no conditions. Reproduced for completeness.
 
 Packages:
 
-  - ksni 0.3.7
+  - ksni 0.4.0
 
 ```text
 This is free and unencumbered software released into the public domain.
@@ -1410,8 +1410,8 @@ Packages:
 cargo tree --target x86_64-unknown-linux-gnu -e normal --prefix none
 cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu
 
-# Package count in this file (396 including the workspace crates, 393
-# third-party): drop the three `v1vid*` lines.
+# Package count in this file (469 including the workspace crates, 464
+# third-party): drop the five `v1vid*` lines.
 cargo tree --target x86_64-unknown-linux-gnu -e normal --prefix none \
   | sed '/^$/d; s/ (\*)$//' | sort -u | grep -vc '^v1vid'
 ```

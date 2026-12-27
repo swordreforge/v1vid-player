@@ -57,7 +57,7 @@ impl ksni::Tray for V1vidTray {
             CheckmarkItem {
                 label: "主界面".into(),
                 checked: main_window,
-                activate: Box::new(open_main_window),
+                activate: Box::new(|tray, _| open_main_window(tray)),
                 ..Default::default()
             }
             .into(),
@@ -72,7 +72,7 @@ impl ksni::Tray for V1vidTray {
                     UiSurface::Window => 0,
                     UiSurface::Wallpaper => 1,
                 },
-                select: Box::new(|tray: &mut Self, index: usize| {
+                select: Box::new(|tray: &mut Self, index: usize, _| {
                     let surface = if index == 1 {
                         UiSurface::Wallpaper
                     } else {
@@ -95,7 +95,7 @@ impl ksni::Tray for V1vidTray {
             CheckmarkItem {
                 label: "桌面歌词".into(),
                 checked: lyrics,
-                activate: Box::new(|tray: &mut Self| toggle(tray, Role::Lyrics)),
+                activate: Box::new(|tray: &mut Self, _| toggle(tray, Role::Lyrics)),
                 ..Default::default()
             }
             .into(),
@@ -110,7 +110,7 @@ impl ksni::Tray for V1vidTray {
                     LyricsLayer::Overlay => 0,
                     LyricsLayer::Background => 1,
                 },
-                select: Box::new(|tray: &mut Self, index: usize| {
+                select: Box::new(|tray: &mut Self, index: usize, _| {
                     let layer = if index == 1 {
                         LyricsLayer::Background
                     } else {
@@ -134,7 +134,7 @@ impl ksni::Tray for V1vidTray {
             StandardItem {
                 label: "退出 v1vid".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     tray.shutdown
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }),
