@@ -134,6 +134,31 @@ impl Engine {
         })))
     }
 
+    pub(crate) fn library_metadata_archive(&self, params: Value) -> Result<Reply> {
+        if !bool_param(&params, "confirm").unwrap_or(false) {
+            return Err(Error::Ipc(
+                "library.metadata.archive: confirm=true required".into(),
+            ));
+        }
+        let id = str_param(&params, "id")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let _operation = self.lock_operations()?;
+        if self.metadata.busy() {
+            return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
+        }
+        if self.organize.running() || self.organize.planning() {
+            return Err(Error::Other(
+                "文件移动任务正在运行或整理计划生成中，请先等待完成".into(),
+            ));
+        }
+        if self.slim.running() {
+            return Err(Error::Other("曲库瘦身任务正在运行，请先等待完成".into()));
+        }
+        Reply::typed(&self.metadata.archive_applied_journals(id.as_deref())?)
+    }
+
     pub(crate) fn library_metadata_status(&self, _params: Value) -> Result<Reply> {
         Reply::typed(&self.metadata.status())
     }

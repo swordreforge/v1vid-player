@@ -37,6 +37,7 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
         "library.metadata.plan_result",
         Engine::library_metadata_plan_result,
     ),
+    ("library.metadata.archive", Engine::library_metadata_archive),
     ("library.metadata.apply", Engine::library_metadata_apply),
     ("library.metadata.status", Engine::library_metadata_status),
     (
@@ -52,6 +53,7 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
         "library.organize.plan_result",
         Engine::library_organize_plan_result,
     ),
+    ("library.organize.archive", Engine::library_organize_archive),
     ("library.organize.apply", Engine::library_organize_apply),
     ("library.organize.move", Engine::library_organize_move_path),
     ("library.organize.status", Engine::library_organize_status),

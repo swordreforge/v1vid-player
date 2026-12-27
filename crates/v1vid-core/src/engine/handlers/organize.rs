@@ -33,6 +33,31 @@ fn plan_has_moves(built: &organize::BuiltPlan) -> bool {
 }
 
 impl Engine {
+    pub(crate) fn library_organize_archive(&self, params: Value) -> Result<Reply> {
+        if !bool_param(&params, "confirm").unwrap_or(false) {
+            return Err(Error::Ipc(
+                "library.organize.archive: confirm=true required".into(),
+            ));
+        }
+        let id = str_param(&params, "id")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let _operation = self.lock_operations()?;
+        if self.organize.running() || self.organize.planning() {
+            return Err(Error::Other(
+                "文件移动任务正在运行或整理计划生成中，请先等待完成".into(),
+            ));
+        }
+        if self.metadata.busy() {
+            return Err(Error::Other("元数据补全任务正在运行，请先等待完成".into()));
+        }
+        if self.slim.running() {
+            return Err(Error::Other("曲库瘦身任务正在运行，请先等待完成".into()));
+        }
+        Reply::typed(&self.organize.archive_applied(id.as_deref())?)
+    }
+
     pub(crate) fn library_organize_plan(&self, params: Value) -> Result<Reply> {
         let mode = mode_param(&params)?.unwrap_or(OrganizeMode::File);
         let roots = self.config_lock()?.music_roots.clone();

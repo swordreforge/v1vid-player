@@ -13,11 +13,13 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::OrganizeRefresh => return state.request_organize_status(),
         Message::OrganizeApply => return state.start_organize_apply(),
         Message::OrganizeRollback => return state.request_organize_rollback(),
+        Message::OrganizeArchive => return state.request_organize_archive(),
         Message::OrganizePlanned(result) => return state.apply_organize_plan(result),
         Message::OrganizeStarted(result) => return state.apply_organize_started(result),
         Message::OrganizeRollbackStarted(result) => {
             return state.apply_organize_rollback_started(result);
         }
+        Message::OrganizeArchived(result) => return state.apply_organize_archived(result),
         Message::OrganizeStatusLoaded(result) => {
             return state.apply_organize_status(result, false);
         }
@@ -38,11 +40,13 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::MetadataRefresh => return state.request_metadata_status(),
         Message::MetadataApply => return state.start_metadata_apply(),
         Message::MetadataRollback => return state.request_metadata_rollback(),
+        Message::MetadataArchive => return state.request_metadata_archive(),
         Message::MetadataPlanned(result) => return state.apply_metadata_plan(result),
         Message::MetadataStarted(result) => return state.apply_metadata_started(result),
         Message::MetadataRollbackStarted(result) => {
             return state.apply_metadata_rollback_started(result);
         }
+        Message::MetadataArchived(result) => return state.apply_metadata_archived(result),
         Message::MetadataStatusLoaded(result) => {
             return state.apply_metadata_status(result, false);
         }

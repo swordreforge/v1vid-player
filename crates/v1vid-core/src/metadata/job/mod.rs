@@ -80,6 +80,17 @@ impl MetadataJob {
         &self.journal_dir
     }
 
+    pub(crate) fn archive_applied_journals(
+        &self,
+        id: Option<&str>,
+    ) -> Result<crate::api::dto::JournalArchiveResult> {
+        let result = crate::metadata::journal::archive_applied_journals(&self.journal_dir, id)?;
+        if let Ok(mut cache) = self.journal_status.lock() {
+            *cache = JournalStatusCache::default();
+        }
+        Ok(result)
+    }
+
     pub fn running(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }

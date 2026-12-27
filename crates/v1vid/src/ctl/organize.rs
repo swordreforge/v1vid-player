@@ -76,9 +76,24 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!(error));
             }
         }
+        Some("archive") => {
+            let flags = args.get(2..).unwrap_or(&[]);
+            let confirmed = flags.iter().any(|value| value == "--confirm");
+            if !confirmed {
+                return Err(anyhow::anyhow!(
+                    "organize archive 需要显式 --confirm（放弃这些旧整理日志的回滚能力，JSON 移入 organize/archive/）"
+                ));
+            }
+            let id = flags
+                .iter()
+                .find(|value| !value.starts_with("--"))
+                .map(String::as_str);
+            let result = api::library_organize_archive(id, true).map_err(ctl_err)?;
+            show!(result);
+        }
         _ => {
             return Err(anyhow::anyhow!(
-                "usage: v1vid ctl organize [plan [album|file]|status|apply [album|file] [token]|rollback [id]]"
+                "usage: v1vid ctl organize [plan [album|file]|status|apply [album|file] [token]|rollback [id]|archive [id] --confirm]"
             ));
         }
     }

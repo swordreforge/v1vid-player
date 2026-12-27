@@ -147,6 +147,15 @@ impl OrganizeJob {
         }
     }
 
+    pub(crate) fn archive_applied(
+        &self,
+        id: Option<&str>,
+    ) -> Result<crate::api::dto::JournalArchiveResult> {
+        let result = archive_applied_journals(&self.journal_dir, id)?;
+        self.refresh_journals();
+        Ok(result)
+    }
+
     pub(super) fn refresh_journals(&self) {
         let (last_journal, rollback_journal) = journal_summaries(&self.journal_dir);
         self.update_status(|status| {

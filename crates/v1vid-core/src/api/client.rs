@@ -6,11 +6,12 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
-    CreatedPlaylist, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
-    MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
-    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList, ReferenceRemoveResult,
-    ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest, SlimPurgePlan,
-    SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass, VocalSnapshot,
+    CreatedPlaylist, JournalArchiveResult, LibrarySnapshot, LibrarySync, MetadataInventory,
+    MetadataPlan, MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus,
+    OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList,
+    ReferenceRemoveResult, ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest,
+    SlimPurgePlan, SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
+    VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -686,6 +687,17 @@ pub fn library_metadata_rollback(id: Option<&str>) -> Result<MetadataStatus> {
     metadata_status_from(value)
 }
 
+/// Archives settled applied metadata journals (optionally one id) into
+/// `metadata/archive/`; explicit confirm is required because rollback history
+/// is retired. Pending/corrupt journals are refused.
+pub fn library_metadata_archive(id: Option<&str>, confirm: bool) -> Result<JournalArchiveResult> {
+    let params = match id {
+        Some(id) => json!({ "id": id, "confirm": confirm }),
+        None => json!({ "confirm": confirm }),
+    };
+    request("library.metadata.archive", params)
+}
+
 fn metadata_status_from(value: Value) -> Result<MetadataStatus> {
     let status = value
         .get("status")
@@ -805,6 +817,17 @@ pub fn library_organize_rollback(id: Option<&str>) -> Result<OrganizeStatus> {
     };
     let value = call("library.organize.rollback", params)?;
     organize_status_from(value)
+}
+
+/// Archives settled applied organize journals (optionally one id and its
+/// operation group) into `organize/archive/`; explicit confirm is required
+/// because rollback history is retired. Pending/corrupt journals are refused.
+pub fn library_organize_archive(id: Option<&str>, confirm: bool) -> Result<JournalArchiveResult> {
+    let params = match id {
+        Some(id) => json!({ "id": id, "confirm": confirm }),
+        None => json!({ "confirm": confirm }),
+    };
+    request("library.organize.archive", params)
 }
 
 fn organize_status_from(value: Value) -> Result<OrganizeStatus> {

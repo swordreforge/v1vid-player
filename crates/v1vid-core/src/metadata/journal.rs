@@ -269,6 +269,108 @@ pub(crate) fn is_recoverable(journal: &MetadataJournal) -> bool {
     matches!(journal.state.as_str(), "applying" | "rolling_back")
 }
 
+fn archive_destination(archive_dir: &Path, source: &Path) -> PathBuf {
+    let name = source
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("journal.json"));
+    let direct = archive_dir.join(name);
+    if !direct.exists() {
+        return direct;
+    }
+    let stem = source
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("journal");
+    let mut suffix = 1usize;
+    loop {
+        let candidate = archive_dir.join(format!("{stem}-{suffix}.json"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// Moves settled `applied` metadata journals into `archive/` so they can no
+/// longer be rolled back and no longer block slimming. Pending/corrupt journals
+/// are refused; optionally restricted to one id.
+pub(crate) fn archive_applied_journals(
+    dir: &Path,
+    requested_id: Option<&str>,
+) -> Result<crate::api::dto::JournalArchiveResult> {
+    let (journals, errors) = valid_journals(dir);
+    if let Some((path, error)) = errors.first() {
+        return Err(Error::Other(format!(
+            "存在损坏的元数据日志，无法归档：{}：{error}",
+            path.display()
+        )));
+    }
+    let archive_dir = dir.join("archive");
+    let selected: Vec<(PathBuf, String)> = match requested_id.map(str::trim) {
+        Some("") => return Err(Error::Other("归档日志 id 不能为空".into())),
+        Some(id) => {
+            validate_id(id)?;
+            let Some((path, journal)) = journals.iter().find(|(_, journal)| journal.id == id)
+            else {
+                return Err(Error::Other(format!("未找到元数据日志：{id}")));
+            };
+            if journal.state != "applied" {
+                return Err(Error::Other(format!(
+                    "元数据日志 {id} 当前状态 {} 不能归档（仅 applied）",
+                    journal.state
+                )));
+            }
+            vec![(path.clone(), journal.id.clone())]
+        }
+        None => {
+            if let Some((_, pending)) = journals
+                .iter()
+                .find(|(_, journal)| matches!(journal.state.as_str(), "applying" | "rolling_back"))
+            {
+                return Err(Error::Other(format!(
+                    "存在未完成的元数据日志 {}（{}），请先等待恢复/回滚完成后再归档",
+                    pending.id, pending.state
+                )));
+            }
+            journals
+                .iter()
+                .filter(|(_, journal)| journal.state == "applied")
+                .map(|(path, journal)| (path.clone(), journal.id.clone()))
+                .collect()
+        }
+    };
+    if selected.is_empty() {
+        return Ok(crate::api::dto::JournalArchiveResult {
+            archived: Vec::new(),
+            archive_dir: archive_dir.to_string_lossy().into_owned(),
+        });
+    }
+    fs::create_dir_all(&archive_dir).map_err(|error| {
+        Error::Other(format!(
+            "创建元数据日志归档目录失败（{}）：{error}",
+            archive_dir.display()
+        ))
+    })?;
+    let mut archived = Vec::with_capacity(selected.len());
+    for (path, id) in selected {
+        let destination = archive_destination(&archive_dir, &path);
+        fs::rename(&path, &destination).map_err(|error| {
+            Error::Other(format!(
+                "归档元数据日志失败（{} -> {}）：{error}",
+                path.display(),
+                destination.display()
+            ))
+        })?;
+        archived.push(id);
+    }
+    let _ = crate::metadata::util::fsync_dir(dir);
+    let _ = crate::metadata::util::fsync_dir(&archive_dir);
+    Ok(crate::api::dto::JournalArchiveResult {
+        archived,
+        archive_dir: archive_dir.to_string_lossy().into_owned(),
+    })
+}
+
 pub(crate) fn prune_journals(dir: &Path) {
     let (mut journals, _) = valid_journals(dir);
     if journals.len() <= JOURNAL_KEEP {
@@ -432,5 +534,44 @@ mod tests {
                 .all(|entry| !entry.file_name().to_string_lossy().contains("tmp"))
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn archive_applied_metadata_journals_moves_only_applied_and_refuses_pending() {
+        let dir = temp_dir("archive");
+        let mut applied = sample_journal("applied");
+        applied.state = "applied".into();
+        write_journal(&dir, &mut applied).unwrap();
+        let mut rolled = sample_journal("rolled");
+        rolled.state = "rolled_back".into();
+        write_journal(&dir, &mut rolled).unwrap();
+        let mut pending = sample_journal("pending");
+        pending.state = "applying".into();
+        write_journal(&dir, &mut pending).unwrap();
+
+        let error = archive_applied_journals(&dir, None).unwrap_err();
+        assert!(error.to_string().contains("未完成"), "{error}");
+        fs::remove_file(dir.join("pending.json")).unwrap();
+
+        let result = archive_applied_journals(&dir, None).unwrap();
+        assert_eq!(result.archived, ["applied"]);
+        assert!(result.archive_dir.ends_with("archive"));
+        assert!(!dir.join("applied.json").exists());
+        assert!(dir.join("rolled.json").is_file());
+        assert!(dir.join("archive/applied.json").is_file());
+        let (journals, errors) = valid_journals(&dir);
+        assert!(errors.is_empty());
+        assert_eq!(journals.len(), 1);
+        assert_eq!(journals[0].1.id, "rolled");
+
+        assert!(archive_applied_journals(&dir, Some("rolled")).is_err());
+        assert!(archive_applied_journals(&dir, Some("missing")).is_err());
+        assert!(
+            archive_applied_journals(&dir, None)
+                .unwrap()
+                .archived
+                .is_empty()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

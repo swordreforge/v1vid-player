@@ -188,6 +188,145 @@ pub(super) fn prune_journals(directory: &Path) {
     }
 }
 
+fn archive_destination(archive_dir: &Path, source: &Path) -> PathBuf {
+    let name = source
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("journal.json"));
+    let direct = archive_dir.join(name);
+    if !direct.exists() {
+        return direct;
+    }
+    let stem = source
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("journal");
+    let mut suffix = 1usize;
+    loop {
+        let candidate = archive_dir.join(format!("{stem}-{suffix}.json"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn move_selected_journals(
+    directory: &Path,
+    loaded: Vec<(PathBuf, OrganizeJournal)>,
+    select: impl Fn(&OrganizeJournal) -> bool,
+) -> Result<crate::api::dto::JournalArchiveResult> {
+    let archive_dir = directory.join("archive");
+    let selected: Vec<(PathBuf, String)> = loaded
+        .into_iter()
+        .filter(|(_, journal)| select(journal))
+        .map(|(path, journal)| (path, journal.id))
+        .collect();
+    if selected.is_empty() {
+        return Ok(crate::api::dto::JournalArchiveResult {
+            archived: Vec::new(),
+            archive_dir: archive_dir.to_string_lossy().into_owned(),
+        });
+    }
+    fs::create_dir_all(&archive_dir)?;
+    let mut archived = Vec::with_capacity(selected.len());
+    for (path, id) in selected {
+        let destination = archive_destination(&archive_dir, &path);
+        fs::rename(&path, &destination)?;
+        archived.push(id);
+    }
+    sync_parent_dir(directory);
+    sync_parent_dir(&archive_dir);
+    Ok(crate::api::dto::JournalArchiveResult {
+        archived,
+        archive_dir: archive_dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// Moves settled `applied` organize journals into `archive/` so they can no
+/// longer be rolled back and no longer block slimming. Pending/corrupt journals
+/// are refused; optionally restricted to one id (and its operation group).
+pub(super) fn archive_applied_journals(
+    directory: &Path,
+    requested_id: Option<&str>,
+) -> Result<crate::api::dto::JournalArchiveResult> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(crate::api::dto::JournalArchiveResult {
+                archived: Vec::new(),
+                archive_dir: directory.join("archive").to_string_lossy().into_owned(),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|candidate| candidate.is_file() && extension_is(candidate, "json"))
+        .collect();
+    files.sort();
+    let mut loaded = Vec::with_capacity(files.len());
+    for path in files {
+        match load_journal(&path) {
+            Ok(journal) => loaded.push((path, journal)),
+            Err(error) => {
+                return Err(Error::Other(format!(
+                    "存在损坏或不可读的整理日志，无法归档：{}：{error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    if let Some(id) = requested_id {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Other("归档日志 id 不能为空".into()));
+        }
+        let Some((_, target)) = loaded.iter().find(|(_, journal)| journal.id == trimmed) else {
+            return Err(Error::Other(format!("未找到整理日志：{trimmed}")));
+        };
+        if target.state != "applied" {
+            return Err(Error::Other(format!(
+                "整理日志 {trimmed} 当前状态 {} 不能归档（仅 applied）",
+                target.state
+            )));
+        }
+        let selected_ids: HashSet<String> = if target.operation_id.is_empty() {
+            std::iter::once(target.id.clone()).collect()
+        } else {
+            loaded
+                .iter()
+                .filter(|(_, journal)| {
+                    journal.operation_id == target.operation_id && journal.state != "rolled_back"
+                })
+                .map(|(_, journal)| journal.id.clone())
+                .collect()
+        };
+        if let Some((_, bad)) = loaded
+            .iter()
+            .find(|(_, journal)| selected_ids.contains(&journal.id) && journal.state != "applied")
+        {
+            return Err(Error::Other(format!(
+                "整理日志 {} 所在操作仍有未完成记录 {}（{}），请先恢复/回滚完成后再归档",
+                target.id, bad.id, bad.state
+            )));
+        }
+        return move_selected_journals(directory, loaded, |journal| {
+            selected_ids.contains(&journal.id)
+        });
+    }
+    if let Some((_, pending)) = loaded
+        .iter()
+        .find(|(_, journal)| matches!(journal.state.as_str(), "applying" | "rolling_back"))
+    {
+        return Err(Error::Other(format!(
+            "存在未完成的整理日志 {}（{}），请先等待恢复/回滚完成后再归档",
+            pending.id, pending.state
+        )));
+    }
+    move_selected_journals(directory, loaded, |journal| journal.state == "applied")
+}
+
 pub(super) fn new_journal_id(directory: &Path) -> String {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

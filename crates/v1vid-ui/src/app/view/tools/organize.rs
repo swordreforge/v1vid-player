@@ -57,8 +57,10 @@ impl App {
             );
         }
 
-        let busy =
-            self.organize_running || self.organize_planning || self.organize_action_in_flight;
+        let busy = self.organize_running
+            || self.organize_planning
+            || self.organize_action_in_flight
+            || self.organize_archive_in_flight;
         let preview_label = if self.organize_planning {
             "生成计划中…"
         } else if plan.is_some() {
@@ -131,6 +133,38 @@ impl App {
             });
         }
 
+        if status.rollback_journal.is_some()
+            || self.organize_archive_armed
+            || self.organize_archive_in_flight
+        {
+            let archive_label = if self.organize_archive_in_flight {
+                "归档中…"
+            } else if self.organize_archive_armed {
+                "再次点击确认归档"
+            } else {
+                "归档旧日志（放弃回滚）"
+            };
+            let can_archive =
+                status.rollback_journal.is_some() && !busy && !self.organize_archive_in_flight;
+            let archive_button = button(
+                text(archive_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .padding([6, 14])
+            .style(crate::glass::glass_selected(
+                accent,
+                text_color,
+                6.0,
+                self.organize_archive_armed,
+            ));
+            actions = actions.push(if can_archive {
+                archive_button.on_press(Message::OrganizeArchive)
+            } else {
+                archive_button
+            });
+        }
+
         let refresh_button = button(
             text("刷新状态")
                 .font(typography::ui_font())
@@ -145,6 +179,18 @@ impl App {
         };
         actions = actions.push(refresh_button);
         card.push(actions.into());
+        if status.rollback_journal.is_some()
+            || self.organize_archive_armed
+            || self.organize_archive_in_flight
+        {
+            card.push(
+                text("已应用整理日志仍可回滚，但会保守阻止曲库瘦身移出相关文件；如不再需要回滚，可「归档旧日志」将其 JSON 移入 organize/archive/（归档后 v1vid 不能再回滚这些旧操作，不影响当前文件与标签）。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
 
         if let Some(plan) = plan {
             let summary_color = if plan.summary.conflicts > 0 {

@@ -103,6 +103,7 @@ impl App {
         self.organize_status = status;
         if !self.organize_running {
             self.organize_rollback_armed = false;
+            self.organize_archive_armed = false;
         }
         if !finished {
             return Task::none();
@@ -276,11 +277,85 @@ impl App {
             }
         }
     }
+
+    pub(crate) fn request_organize_archive(&mut self) -> Task<Message> {
+        if self.organize_running
+            || self.organize_planning
+            || self.organize_action_in_flight
+            || self.organize_archive_in_flight
+        {
+            return Task::none();
+        }
+        if !self.organize_archive_armed {
+            self.organize_archive_armed = true;
+            return Task::none();
+        }
+        self.organize_archive_armed = false;
+        self.organize_archive_in_flight = true;
+        self.organize_error = None;
+        background::task(
+            || api::library_organize_archive(None, true).map_err(|error| error.to_string()),
+            Message::OrganizeArchived,
+        )
+    }
+
+    pub(crate) fn apply_organize_archived(
+        &mut self,
+        result: Result<v1vid_core::api::JournalArchiveResult, String>,
+    ) -> Task<Message> {
+        self.organize_archive_in_flight = false;
+        self.organize_archive_armed = false;
+        match result {
+            Ok(result) => {
+                self.organize_supported = Some(true);
+                self.organize_error = None;
+                let count = result.archived.len();
+                self.set_status(format!(
+                    "已归档 {count} 条旧整理日志（放弃回滚；归档目录：{}），曲库瘦身不再被这些日志阻塞",
+                    result.archive_dir
+                ));
+                self.request_organize_status()
+            }
+            Err(error) => {
+                self.organize_error = Some(error.clone());
+                self.note_error("归档旧整理日志失败", error);
+                Task::none()
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archiving_old_organize_journals_needs_second_click_and_resets_state() {
+        let mut app = App::default();
+        let _ = app.request_organize_archive();
+        assert!(app.organize_archive_armed);
+        assert!(!app.organize_archive_in_flight);
+        let _ = app.apply_organize_archived(Ok(v1vid_core::api::JournalArchiveResult {
+            archived: vec!["j1".into()],
+            archive_dir: "/data/organize/archive".into(),
+        }));
+        assert!(!app.organize_archive_armed);
+        assert!(!app.organize_archive_in_flight);
+        assert!(
+            app.status.contains("已归档 1 条旧整理日志"),
+            "{}",
+            app.status
+        );
+        assert!(app.organize_status_in_flight);
+
+        let mut app = App::default();
+        let _ = app.apply_organize_archived(Err("存在未完成的整理日志".into()));
+        assert!(
+            app.organize_error
+                .as_deref()
+                .is_some_and(|error| error.contains("未完成"))
+        );
+    }
 
     #[test]
     fn an_old_daemon_without_organize_methods_is_marked_unsupported() {

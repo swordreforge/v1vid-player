@@ -543,9 +543,11 @@ pub enum Message {
     OrganizeApply,
     /// Arm, then confirm, rollback of the latest applied move journal.
     OrganizeRollback,
+    OrganizeArchive,
     OrganizePlanned(Result<OrganizePlan, String>),
     OrganizeStarted(Result<OrganizeStatus, String>),
     OrganizeRollbackStarted(Result<OrganizeStatus, String>),
+    OrganizeArchived(Result<v1vid_core::api::JournalArchiveResult, String>),
     OrganizeStatusLoaded(Result<OrganizeStatus, String>),
     OrganizePolled(Result<OrganizeStatus, String>),
     /// Toggle the optional online providers for the next metadata preview.
@@ -557,9 +559,11 @@ pub enum Message {
     MetadataRefresh,
     MetadataApply,
     MetadataRollback,
+    MetadataArchive,
     MetadataPlanned(Result<MetadataPlan, String>),
     MetadataStarted(Result<MetadataStatus, String>),
     MetadataRollbackStarted(Result<MetadataStatus, String>),
+    MetadataArchived(Result<v1vid_core::api::JournalArchiveResult, String>),
     MetadataStatusLoaded(Result<MetadataStatus, String>),
     MetadataPolled(Result<MetadataStatus, String>),
     /// Toggle the read-only slimming analysis options for the next run.

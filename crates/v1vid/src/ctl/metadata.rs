@@ -214,9 +214,24 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!(error));
             }
         }
+        Some("archive") => {
+            let flags = args.get(2..).unwrap_or(&[]);
+            let confirmed = flags.iter().any(|value| value == "--confirm");
+            if !confirmed {
+                return Err(anyhow::anyhow!(
+                    "metadata archive 需要显式 --confirm（放弃这些旧元数据日志的回滚能力，JSON 移入 metadata/archive/）"
+                ));
+            }
+            let id = flags
+                .iter()
+                .find(|value| !value.starts_with("--"))
+                .map(String::as_str);
+            let result = api::library_metadata_archive(id, true).map_err(ctl_err)?;
+            show!(result);
+        }
         _ => {
             return Err(anyhow::anyhow!(
-                "usage: v1vid ctl metadata [inventory|plan [options]|apply [token]|status|rollback [id]]"
+                "usage: v1vid ctl metadata [inventory|plan [options]|apply [token]|status|rollback [id]|archive [id] --confirm]"
             ));
         }
     }

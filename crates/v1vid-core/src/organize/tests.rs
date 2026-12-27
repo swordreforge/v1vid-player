@@ -3059,3 +3059,62 @@ fn organizer_reference_manifest_recovery_and_external_modification_conflict() {
     assert_eq!(fs::read(&manifest_file).unwrap(), b"external manifest edit");
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn archive_applied_journals_moves_operation_group_and_refuses_pending_states() {
+    let base = temp_root("archive-journals");
+    let dir = base.join("organize");
+    fs::create_dir_all(&dir).unwrap();
+    let mut first = test_journal("applied-1", Vec::new(), Vec::new());
+    first.operation_id = "op-1".into();
+    first.batch_index = Some(0);
+    first.batch_total = Some(2);
+    let mut second = test_journal("applied-2", Vec::new(), Vec::new());
+    second.operation_id = "op-1".into();
+    second.batch_index = Some(1);
+    second.batch_total = Some(2);
+    let mut rolled = test_journal("rolled-1", Vec::new(), Vec::new());
+    rolled.state = "rolled_back".into();
+    let mut pending = test_journal("pending-1", Vec::new(), Vec::new());
+    pending.state = "rolling_back".into();
+    write_journal(&dir, &first).unwrap();
+    write_journal(&dir, &second).unwrap();
+    write_journal(&dir, &rolled).unwrap();
+
+    // Archiving all applied refuses while an unfinished journal exists.
+    write_journal(&dir, &pending).unwrap();
+    let error = archive_applied_journals(&dir, None).unwrap_err();
+    assert!(error.to_string().contains("未完成"), "{error}");
+    fs::remove_file(dir.join("pending-1.json")).unwrap();
+
+    let result = archive_applied_journals(&dir, Some("applied-1")).unwrap();
+    assert_eq!(result.archived, ["applied-1", "applied-2"]);
+    assert!(result.archive_dir.ends_with("archive"));
+    assert!(!dir.join("applied-1.json").exists());
+    assert!(!dir.join("applied-2.json").exists());
+    assert!(dir.join("rolled-1.json").is_file());
+    assert!(dir.join("archive/applied-1.json").is_file());
+    assert!(dir.join("archive/applied-2.json").is_file());
+    assert!(
+        scan_journals(&dir)
+            .iter()
+            .all(|(_, journal)| journal.id == "rolled-1")
+    );
+
+    // Archiving all again is a no-op; a missing id is an explicit error.
+    assert!(
+        archive_applied_journals(&dir, None)
+            .unwrap()
+            .archived
+            .is_empty()
+    );
+    assert!(archive_applied_journals(&dir, Some("missing")).is_err());
+
+    // A second archived journal with the same filename gets a suffix rather
+    // than overwriting the preserved history file.
+    write_journal(&dir, &first).unwrap();
+    let second_archive = archive_applied_journals(&dir, None).unwrap();
+    assert_eq!(second_archive.archived, ["applied-1"]);
+    assert!(dir.join("archive/applied-1-1.json").is_file());
+    let _ = fs::remove_dir_all(&base);
+}

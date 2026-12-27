@@ -126,6 +126,7 @@ impl App {
         self.metadata_status = status;
         if !self.metadata_running {
             self.metadata_rollback_armed = false;
+            self.metadata_archive_armed = false;
         }
         if !finished {
             return Task::none();
@@ -463,6 +464,54 @@ impl App {
             }
         }
     }
+
+    pub(crate) fn request_metadata_archive(&mut self) -> Task<Message> {
+        let busy = self.metadata_running
+            || self.metadata_planning
+            || self.metadata_inventory_in_flight
+            || self.metadata_action_in_flight
+            || self.metadata_archive_in_flight
+            || self.metadata_status.planning;
+        if busy {
+            return Task::none();
+        }
+        if !self.metadata_archive_armed {
+            self.metadata_archive_armed = true;
+            return Task::none();
+        }
+        self.metadata_archive_armed = false;
+        self.metadata_archive_in_flight = true;
+        self.metadata_error = None;
+        background::task(
+            || api::library_metadata_archive(None, true).map_err(|error| error.to_string()),
+            Message::MetadataArchived,
+        )
+    }
+
+    pub(crate) fn apply_metadata_archived(
+        &mut self,
+        result: Result<v1vid_core::api::JournalArchiveResult, String>,
+    ) -> Task<Message> {
+        self.metadata_archive_in_flight = false;
+        self.metadata_archive_armed = false;
+        match result {
+            Ok(result) => {
+                self.metadata_supported = Some(true);
+                self.metadata_error = None;
+                let count = result.archived.len();
+                self.set_status(format!(
+                    "已归档 {count} 条旧元数据日志（放弃回滚；归档目录：{}），曲库瘦身不再被这些日志阻塞",
+                    result.archive_dir
+                ));
+                self.request_metadata_status()
+            }
+            Err(error) => {
+                self.metadata_error = Some(error.clone());
+                self.note_error("归档旧元数据日志失败", error);
+                Task::none()
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -622,6 +671,34 @@ mod tests {
         assert!(app.metadata_status.operation.is_none());
         assert_eq!(app.metadata_status.done, 0);
         assert!(app.metadata_plan.is_some());
+    }
+
+    #[test]
+    fn archiving_old_metadata_journals_needs_second_click_and_resets_state() {
+        let mut app = App::default();
+        let _ = app.request_metadata_archive();
+        assert!(app.metadata_archive_armed);
+        assert!(!app.metadata_archive_in_flight);
+        let _ = app.apply_metadata_archived(Ok(v1vid_core::api::JournalArchiveResult {
+            archived: vec!["m1".into(), "m2".into()],
+            archive_dir: "/data/metadata/archive".into(),
+        }));
+        assert!(!app.metadata_archive_armed);
+        assert!(!app.metadata_archive_in_flight);
+        assert!(
+            app.status.contains("已归档 2 条旧元数据日志"),
+            "{}",
+            app.status
+        );
+        assert!(app.metadata_status_in_flight);
+
+        let mut app = App::default();
+        let _ = app.apply_metadata_archived(Err("存在损坏的元数据日志".into()));
+        assert!(
+            app.metadata_error
+                .as_deref()
+                .is_some_and(|error| error.contains("损坏"))
+        );
     }
 
     #[test]

@@ -714,6 +714,17 @@ pub struct ReferenceVerifyEntry {
     pub matches_db: bool,
 }
 
+/// Result of archiving applied organize/metadata journals: the journal JSON
+/// files are moved to an `archive/` subdirectory, keeping audit history while
+/// retiring rollback capability and slim cross-journal blockers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalArchiveResult {
+    #[serde(default)]
+    pub archived: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub archive_dir: String,
+}
+
 /// Read-only diagnostic report. Never rewrites manifests or DB rows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReferenceVerifyReport {

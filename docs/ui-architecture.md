@@ -117,7 +117,13 @@ token before starting the background job). Progress shows current path, done/tot
 armed and confirms against the latest journal; `刷新状态` re-reads journals/status. Old daemons
 without `library.organize.*` show a separate unsupported note in that card; old daemons returning
 a legacy file-mode plan deserialize with `mode: file` and remain usable. No organize action runs
-on page entry.
+on page entry. When `rollback_journal` exists, both 按分类整理 and 元数据补全 cards show a
+two-click `归档旧日志（放弃回滚）` button (`OrganizeArchive`/`MetadataArchive`): the first click
+arms, the second calls `library.organize.archive`/`library.metadata.archive` with `confirm=true`,
+moves settled applied journal JSON into `organize/archive/` or `metadata/archive/`, refreshes
+status, and clears the cross-journal blocker that otherwise makes slim report `organize_journal`
+or `metadata_journal` conflicts. The note warns that archived operations can no longer be
+rolled back; pending or corrupt journals are refused and no audio/tag/DB state changes occur.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).

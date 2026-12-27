@@ -78,6 +78,9 @@ v1vid ctl slim quarantine [list | plan (--all|--id <id>...) | purge <token> --co
 v1vid ctl refs list                  # DB album-reference projection (active/invalid + reason)
 v1vid ctl refs verify                # read-only manifest/disk/identity/DB diagnostic (non-zero on problems)
 v1vid ctl refs remove <path|id> --confirm  # explicit: remove manifest entry + virtual row only
+
+v1vid ctl organize archive [<id>] --confirm  # retire old applied organize rollback history
+v1vid ctl metadata archive [<id>] --confirm  # retire old applied metadata rollback history
 ```
 
 `refs remove` accepts a virtual path or 32-hex reference id (also `--path`/`--id`), requires
@@ -87,3 +90,10 @@ corrupt or externally modified manifests are refused rather than overwritten. Se
 troubleshooting table in `docs/library-slim-album-references-impl-plan.md` §12 for invalid
 reason codes (`keeper_missing`, `keeper_changed`, `keeper_ambiguous`, `keeper_outside_root`,
 `virtual_collision`, `reference_chain`, `manifest_unwritable`) and recovery steps.
+
+`organize archive`/`metadata archive` require explicit `--confirm` (after stopping playback? no
+playback requirement; no background job running) and move settled `applied` journal JSON files to
+`data_dir/organize/archive/` or `data_dir/metadata/archive/`. Archived history can no longer be
+rolled back, but no audio/tag/DB state changes happen and slim's cross-journal blocker stops
+blocking those paths. Pending (`applying`/`rolling_back`) or corrupt journals are refused. The
+UI exposes the same two-click `归档旧日志（放弃回滚）` button on the 按分类整理 and 元数据补全 cards.

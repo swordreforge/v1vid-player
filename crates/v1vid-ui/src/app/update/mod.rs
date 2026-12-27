@@ -139,9 +139,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::OrganizeRefresh
         | Message::OrganizeApply
         | Message::OrganizeRollback
+        | Message::OrganizeArchive
         | Message::OrganizePlanned(..)
         | Message::OrganizeStarted(..)
         | Message::OrganizeRollbackStarted(..)
+        | Message::OrganizeArchived(..)
         | Message::OrganizeStatusLoaded(..)
         | Message::OrganizePolled(..)
         | Message::MetadataToggleOnline
@@ -152,9 +154,11 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::MetadataRefresh
         | Message::MetadataApply
         | Message::MetadataRollback
+        | Message::MetadataArchive
         | Message::MetadataPlanned(..)
         | Message::MetadataStarted(..)
         | Message::MetadataRollbackStarted(..)
+        | Message::MetadataArchived(..)
         | Message::MetadataStatusLoaded(..)
         | Message::MetadataPolled(..)
         | Message::SlimToggleFingerprint

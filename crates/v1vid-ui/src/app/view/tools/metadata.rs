@@ -89,6 +89,7 @@ impl App {
             || self.metadata_planning
             || self.metadata_inventory_in_flight
             || self.metadata_action_in_flight
+            || self.metadata_archive_in_flight
             || status.planning;
         let option_button = |label: String,
                              selected: bool,
@@ -245,6 +246,37 @@ impl App {
                 rollback_button
             });
         }
+        if status.rollback_journal.is_some()
+            || self.metadata_archive_armed
+            || self.metadata_archive_in_flight
+        {
+            let archive_label = if self.metadata_archive_in_flight {
+                "归档中…"
+            } else if self.metadata_archive_armed {
+                "再次点击确认归档"
+            } else {
+                "归档旧日志（放弃回滚）"
+            };
+            let can_archive =
+                status.rollback_journal.is_some() && !busy && !self.metadata_archive_in_flight;
+            let archive_button = button(
+                text(archive_label)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE)),
+            )
+            .padding([6, 14])
+            .style(crate::glass::glass_selected(
+                accent,
+                text_color,
+                6.0,
+                self.metadata_archive_armed,
+            ));
+            actions = actions.push(if can_archive {
+                archive_button.on_press(Message::MetadataArchive)
+            } else {
+                archive_button
+            });
+        }
         let refresh_button = button(
             text("刷新状态")
                 .font(typography::ui_font())
@@ -259,6 +291,18 @@ impl App {
         };
         actions = actions.push(refresh_button);
         card.push(actions.into());
+        if status.rollback_journal.is_some()
+            || self.metadata_archive_armed
+            || self.metadata_archive_in_flight
+        {
+            card.push(
+                text("已应用元数据日志仍可回滚，但会保守阻止曲库瘦身移出相关文件；如不再需要回滚，可「归档旧日志」将其 JSON 移入 metadata/archive/（归档后 v1vid 不能再回滚这些旧操作，不影响当前文件与标签）。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
 
         let scanning =
             self.metadata_planning || self.metadata_inventory_in_flight || status.planning;

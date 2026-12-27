@@ -514,6 +514,8 @@ impl Default for App {
             organize_status_polled_at: None,
             organize_running: false,
             organize_rollback_armed: false,
+            organize_archive_armed: false,
+            organize_archive_in_flight: false,
             metadata_online: false,
             metadata_sidecar: false,
             metadata_inventory: None,
@@ -529,6 +531,8 @@ impl Default for App {
             metadata_status_polled_at: None,
             metadata_running: false,
             metadata_rollback_armed: false,
+            metadata_archive_armed: false,
+            metadata_archive_in_flight: false,
             slim_fingerprint: true,
             slim_quality_preference: "lossless".into(),
             slim_preserve_album_entry: false,
@@ -922,6 +926,9 @@ pub struct App {
     organize_running: bool,
     /// First click arms rollback; the second click actually starts it.
     organize_rollback_armed: bool,
+    /// First click arms archiving settled applied journals; second confirms.
+    organize_archive_armed: bool,
+    organize_archive_in_flight: bool,
     /// Session-only metadata-completion panel options; network stays off
     /// until the user explicitly enables it for a preview.
     metadata_online: bool,
@@ -939,6 +946,8 @@ pub struct App {
     metadata_status_polled_at: Option<Instant>,
     metadata_running: bool,
     metadata_rollback_armed: bool,
+    metadata_archive_armed: bool,
+    metadata_archive_in_flight: bool,
     /// Library slimming analysis options for the next run.
     slim_fingerprint: bool,
     slim_quality_preference: String,

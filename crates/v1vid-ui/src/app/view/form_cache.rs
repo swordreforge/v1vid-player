@@ -114,6 +114,8 @@ impl App {
         fingerprint.raw(self.organize_action_in_flight);
         fingerprint.raw(self.organize_running);
         fingerprint.raw(self.organize_rollback_armed);
+        fingerprint.raw(self.organize_archive_armed);
+        fingerprint.raw(self.organize_archive_in_flight);
         fingerprint.raw(self.organize_status.running);
         fingerprint.raw(self.organize_status.operation.as_deref());
         fingerprint.raw(self.organize_status.total);
@@ -123,6 +125,8 @@ impl App {
         fingerprint.raw(self.organize_status.current.as_deref());
         fingerprint.raw(self.organize_status.last_error.as_deref());
         fingerprint.raw(self.organize_status.journal_id.as_deref());
+        fingerprint.raw(self.organize_status.last_journal.is_some());
+        fingerprint.raw(self.organize_status.rollback_journal.is_some());
         if let Some(summary) = &self.organize_status.last_journal {
             fingerprint.raw(summary.id.as_str());
             fingerprint.raw(summary.state.as_str());
@@ -155,6 +159,8 @@ impl App {
         fingerprint.raw(self.metadata_action_in_flight);
         fingerprint.raw(self.metadata_running);
         fingerprint.raw(self.metadata_rollback_armed);
+        fingerprint.raw(self.metadata_archive_armed);
+        fingerprint.raw(self.metadata_archive_in_flight);
         fingerprint.raw(self.metadata_status.running);
         fingerprint.raw(self.metadata_status.planning);
         fingerprint.raw(self.metadata_status.operation.as_deref());
@@ -167,6 +173,8 @@ impl App {
         fingerprint.raw(self.metadata_status.current.as_deref());
         fingerprint.raw(self.metadata_status.last_error.as_deref());
         fingerprint.raw(self.metadata_status.journal_id.as_deref());
+        fingerprint.raw(self.metadata_status.last_journal.is_some());
+        fingerprint.raw(self.metadata_status.rollback_journal.is_some());
         if let Some(summary) = &self.metadata_status.last_journal {
             fingerprint.raw(summary.id.as_str());
             fingerprint.raw(summary.state.as_str());

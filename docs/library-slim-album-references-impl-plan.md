@@ -494,6 +494,15 @@ fuzz/Cargo.toml --bin album_refs`、`git diff --check`；真实样本 ignored �
   keeper 校验→rollback 精确恢复；再次 apply→删除 keeper 标 `keeper_missing`/verify→恢复
   active→外部移动唯一自动重指向/verify problems=0→清空隔离区引用仍 active→显式移除清单与
   虚拟行且 keeper/源文件哈希不变、歌单保留虚拟 path。真实曲库任何非只读操作仍需用户确认。
+- **跨模块旧日志归档**：历史 `applied` organize/metadata journal 会被 slim 的保守跨模块保护
+  阻止（冲突 `organize_journal`/`metadata_journal`，并非本次 slim 操作产生；真实库 2026-12-27
+  现场存在 12-24/12-26 的 applied organize/metadata 日志）。新增 `library.organize.archive`/
+  `library.metadata.archive`（`confirm=true`；CLI `ctl organize archive [<id>] --confirm` /
+  `ctl metadata archive [<id>] --confirm`；UI 按分类整理/元数据补全卡片两击 `归档旧日志（放弃
+  回滚）`）：只把 settled `applied` journal JSON 原子移入各自 `archive/` 子目录（保留审计、
+  不改音频/标签/DB），归档后不可由 v1vid 回滚且不再阻塞 slim；未完成/损坏日志拒绝归档；
+  organize 指定 id 会同时归档同一 operation 组。需前台任务空闲且占用 operation gate。测试覆盖
+  仅移 applied、保留 rolled_back、拒绝 pending、归档重名后缀与 UI 两击状态。
 - **排错/runbook**：`ctl refs list` 查 DB 投影 → `ctl refs verify` 只读比对磁盘清单/identity/DB
   →按无效原因处理（`keeper_missing`/`changed`：恢复/移动 keeper 后重新扫描可唯一重指向；
   `ambiguous`：处理多余同身份候选；`outside_root`：检查音乐 roots；`virtual_collision`：先处理
