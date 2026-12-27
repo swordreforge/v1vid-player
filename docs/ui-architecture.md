@@ -51,7 +51,11 @@ checkbox that selects/clears all currently selectable non-keeper entries in that
 (other categories stay untouched; disabled for Review/Hardlink and cross-album before a
 keeper is chosen); the per-group `选择本组其余项（N）` checkbox and each selectable entry's
 `移出此文件` checkbox use the same native iced checkbox with a checkmark, while keepers stay
-unchecked. Removal candidates default unchecked and only 40 groups per category render with a
+unchecked. Selection also skips any path that is the effective keeper of another actionable
+group (`slim_path_is_keeper`, marked `【其他分组保留项，不可移出】` with a disabled checkbox),
+and plan emission deduplicates overlapping groups before `library.slim.plan` so category
+select-all cannot create `keeper_selected_for_removal` or `duplicate_removal` conflicts.
+Removal candidates default unchecked and only 40 groups per category render with a
 CLI pointer for the full report. E1–E3 use the recommended keeper; E4 cross-album groups
 require an explicit `设为保留` choice before other entries can be selected; `Review`,
 `Hardlink` and groups with conflicts have no selection controls. Explicit remove/keeper pairs go to

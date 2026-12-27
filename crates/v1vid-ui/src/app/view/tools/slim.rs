@@ -949,13 +949,23 @@ impl App {
                 })
                 .map(|group| group.bytes_reclaimable)
                 .sum();
-            let (selected_count, selected_bytes) = groups
-                .iter()
-                .flat_map(|group| group.entries.iter())
-                .filter(|entry| self.slim_selected.contains(&entry.path))
-                .fold((0usize, 0u64), |(count, bytes), entry| {
-                    (count.saturating_add(1), bytes.saturating_add(entry.size))
-                });
+            let mut selected_paths: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
+            let mut selected_count = 0usize;
+            let mut selected_bytes = 0u64;
+            for group in &groups {
+                for entry in &group.entries {
+                    if self.slim_selected.contains(&entry.path)
+                        && self.slim_entry_selectable(group, &entry.path)
+                        && selected_paths.insert(entry.path.as_str())
+                    {
+                        selected_count = selected_count.saturating_add(1);
+                        selected_bytes = selected_bytes.saturating_add(entry.size);
+                    }
+                }
+            }
+            let mut selectable_seen: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
             let selectable_paths: Vec<&str> = groups
                 .iter()
                 .flat_map(|group| {
@@ -965,6 +975,7 @@ impl App {
                         .filter(|entry| self.slim_entry_selectable(group, &entry.path))
                         .map(|entry| entry.path.as_str())
                 })
+                .filter(|path| selectable_seen.insert(*path))
                 .collect();
             let selectable_total = selectable_paths.len();
             let selectable_selected = selectable_paths
@@ -1647,6 +1658,8 @@ impl App {
             }
             let is_manual_keeper = group.kind == SlimKind::CrossAlbum
                 && keeper.as_deref() == Some(entry.path.as_str());
+            let kept_elsewhere = keeper.as_deref() != Some(entry.path.as_str())
+                && self.slim_path_is_keeper(&entry.path);
             if is_manual_keeper || entry.keeper {
                 let label = if is_manual_keeper {
                     "【已选保留（手动）】"
@@ -1655,12 +1668,14 @@ impl App {
                 };
                 detail.push(' ');
                 detail.push_str(label);
+            } else if kept_elsewhere {
+                detail.push_str(" 【其他分组保留项，不可移出】");
             }
             rows.push(
                 text(detail)
                     .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
-                    .color(if is_manual_keeper || entry.keeper {
+                    .color(if is_manual_keeper || entry.keeper || kept_elsewhere {
                         accent
                     } else {
                         text_color
@@ -1716,6 +1731,15 @@ impl App {
                             group_id: group.id.clone(),
                             path: entry.path.clone(),
                         }),
+                        accent,
+                        text_color,
+                        muted,
+                    ));
+                } else if kept_elsewhere {
+                    controls.push(self.slim_checkbox(
+                        false,
+                        "其他分组保留项（不可移出）".into(),
+                        None,
                         accent,
                         text_color,
                         muted,

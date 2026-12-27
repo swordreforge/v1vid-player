@@ -702,6 +702,17 @@ impl App {
         }
     }
 
+    /// True when `path` is the effective keeper (recommended or manually
+    /// chosen) of any actionable group and therefore must stay in the library.
+    pub(crate) fn slim_path_is_keeper(&self, path: &str) -> bool {
+        self.slim_result.as_ref().is_some_and(|result| {
+            result.groups.iter().any(|group| {
+                self.slim_group_actionable(group)
+                    && self.slim_group_keeper(group).as_deref() == Some(path)
+            })
+        })
+    }
+
     pub(crate) fn slim_entry_selectable(&self, group: &SlimGroup, path: &str) -> bool {
         if !self.slim_group_actionable(group) {
             return false;
@@ -712,7 +723,10 @@ impl App {
         if !group.entries.iter().any(|entry| entry.path == keeper) {
             return false;
         }
-        keeper != path && group.entries.iter().any(|entry| entry.path == path)
+        if keeper == path || self.slim_path_is_keeper(path) {
+            return false;
+        }
+        group.entries.iter().any(|entry| entry.path == path)
     }
 
     /// Selects (or clears) every currently selectable non-keeper entry in one
@@ -848,6 +862,7 @@ impl App {
             return SlimPlanRequest::default();
         };
         let mut removals = Vec::new();
+        let mut emitted: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for group in &result.groups {
             if !self.slim_group_actionable(group) {
                 continue;
@@ -859,15 +874,20 @@ impl App {
                 continue;
             }
             for entry in &group.entries {
-                if entry.path != keeper && self.slim_selected.contains(&entry.path) {
-                    let cross_album = std::path::Path::new(&entry.path).parent()
-                        != std::path::Path::new(&keeper).parent();
-                    removals.push(SlimRemoval {
-                        remove: entry.path.clone(),
-                        keeper: keeper.clone(),
-                        preserve_album_entry: self.slim_preserve_album_entry && cross_album,
-                    });
+                if entry.path == keeper
+                    || !self.slim_entry_selectable(group, &entry.path)
+                    || !self.slim_selected.contains(&entry.path)
+                    || !emitted.insert(entry.path.as_str())
+                {
+                    continue;
                 }
+                let cross_album = std::path::Path::new(&entry.path).parent()
+                    != std::path::Path::new(&keeper).parent();
+                removals.push(SlimRemoval {
+                    remove: entry.path.clone(),
+                    keeper: keeper.clone(),
+                    preserve_album_entry: self.slim_preserve_album_entry && cross_album,
+                });
             }
         }
         SlimPlanRequest { removals }
@@ -882,13 +902,16 @@ impl App {
             .iter()
             .map(|removal| removal.remove.as_str())
             .collect();
-        result
-            .groups
-            .iter()
-            .flat_map(|group| group.entries.iter())
-            .filter(|entry| remove_paths.contains(entry.path.as_str()))
-            .map(|entry| entry.size)
-            .sum()
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut total = 0u64;
+        for group in &result.groups {
+            for entry in &group.entries {
+                if remove_paths.contains(entry.path.as_str()) && seen.insert(entry.path.as_str()) {
+                    total = total.saturating_add(entry.size);
+                }
+            }
+        }
+        total
     }
 
     pub(crate) fn request_slim_plan(&mut self) -> Task<Message> {
@@ -1400,6 +1423,57 @@ mod tests {
         app.slim_running = true;
         let _ = app.select_slim_kind(SlimKind::ExactFile);
         assert!(app.slim_plan_request().removals.is_empty());
+    }
+
+    #[test]
+    fn selection_skips_other_group_keepers_and_dedups_overlapping_groups() {
+        let mut app = App {
+            slim_result: Some(result_with_groups(vec![
+                group(
+                    "exact_file-001",
+                    SlimKind::ExactFile,
+                    Some("/music/a.flac"),
+                    &["/music/a.flac", "/music/b.flac", "/music/c.flac"],
+                ),
+                group(
+                    "audio_identical-001",
+                    SlimKind::AudioIdentical,
+                    Some("/music/b.flac"),
+                    &["/music/b.flac", "/music/c.flac"],
+                ),
+                group(
+                    "exact_file-002",
+                    SlimKind::ExactFile,
+                    Some("/music/d.flac"),
+                    &["/music/d.flac", "/music/e.flac"],
+                ),
+            ])),
+            ..App::default()
+        };
+        let groups = app.slim_result.as_ref().unwrap().groups.clone();
+        assert!(!app.slim_entry_selectable(&groups[0], "/music/b.flac"));
+        assert!(app.slim_entry_selectable(&groups[0], "/music/c.flac"));
+        assert!(!app.slim_entry_selectable(&groups[1], "/music/b.flac"));
+        assert!(app.slim_entry_selectable(&groups[1], "/music/c.flac"));
+
+        // Category select-all keeps the next group's keeper out and only picks
+        // removable paths; choosing the overlapping path in a second category
+        // still emits one removal with one keeper.
+        let _ = app.select_slim_kind(SlimKind::ExactFile);
+        let _ = app.select_slim_group("exact_file-001");
+        let _ = app.select_slim_kind(SlimKind::AudioIdentical);
+        // A stale selection of a keeper protected by another group is ignored.
+        app.slim_selected.insert("/music/b.flac".into());
+        let request = app.slim_plan_request();
+        let removes: Vec<&str> = request
+            .removals
+            .iter()
+            .map(|item| item.remove.as_str())
+            .collect();
+        assert_eq!(removes, ["/music/c.flac", "/music/e.flac"]);
+        assert_eq!(request.removals[0].keeper, "/music/a.flac");
+        assert_eq!(request.removals[1].keeper, "/music/d.flac");
+        assert_eq!(app.slim_selection_bytes(&request), 203);
     }
 
     #[test]
