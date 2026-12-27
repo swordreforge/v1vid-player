@@ -20,3 +20,15 @@ python3 scripts/audio_test_proto/analyze_proto.py \
 Thresholds in `analyze_proto.py` are prototype-only. See
 [`docs/audio-test-prototype-results.md`](../../docs/audio-test-prototype-results.md)
 for the first run and known limitations.
+
+P2 filter and encoder benches:
+
+```sh
+python3 scripts/audio_test_proto/filter_bench.py \
+  --report /tmp/opencode/audio-test-proto-p2/filter-report.json
+python3 scripts/audio_test_proto/encoder_bench.py \
+  --work-dir /tmp/opencode/audio-test-proto-p2/work \
+  --report /tmp/opencode/audio-test-proto-p2/encoder-report.json
+```
+
+`encoder_bench.py` also requires the local `flac` and `metaflac` binaries.
