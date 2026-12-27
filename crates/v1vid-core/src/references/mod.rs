@@ -9,6 +9,7 @@
 mod cascade;
 mod identity;
 mod journal;
+pub(crate) mod manage;
 pub mod manifest;
 mod resolve;
 

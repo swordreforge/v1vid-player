@@ -11,6 +11,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             // The query stays active, so the album can mark the tracks it was
             // found by and jump to the first one once the page is on screen.
             state.album_scroll_to = state.album_match_index(&key);
+            state.reference_remove_armed = None;
             state.wall_album = Some(key);
             state.search_open = false;
             state.wall_info = None;
@@ -18,6 +19,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::CloseAlbum => {
             state.wall_album = None;
             state.album_scroll_to = None;
+            state.reference_remove_armed = None;
             state.wall_info = None;
             state.wall_warm_dirty = true;
         }
@@ -110,6 +112,10 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::PlayAlbum(key, start) => return state.play_album(&key, start),
         Message::PlayAlbumAt(start) => return state.play_open_album(start),
         Message::SelectVariant(index) => state.select_variant_index(index),
+        Message::RemoveReference(path) => return state.request_remove_reference(path),
+        Message::ReferenceRemoved { path, result } => {
+            return state.apply_reference_removed(path, result);
+        }
         Message::ToggleAlbum(key) => {
             if !state.expanded_albums.remove(&key) {
                 state.expanded_albums.insert(key);

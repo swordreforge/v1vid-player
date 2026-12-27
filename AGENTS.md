@@ -217,14 +217,22 @@ must-follow rules and pointers.
   while preserving modified files with `purge_error`. UI requires preview + two-click
   armed confirmation and displays current quarantine occupancy/bytes. Album-completeness
   references (opt-in hidden per-album custom binary manifest, auto-repoint, invalid states,
-  cascading path/metadata rewrites) are R0/R1 implemented as an isolated base module/DB
-  migration, R2 wired slim opt-in plan/apply/rollback/journal recovery plus CLI/UI
-  preserve toggle/preview, and R3 wired scan projection/invalid states/unique repoint,
-  player/analysis/vocal/metadata/lyrics isolation and organizer manifest/ref cascade in
-  @docs/library-slim-album-references-plan.md (R4 invalid-ref UI/CLI management and real-sample
-  acceptance not wired; call-site audit in @docs/library-slim-album-references-impl-plan.md).
-  Real-library threshold calibration remains
-  unimplemented; details/risk/test matrix: @docs/library-slimming-plan.md.
+  cascading path/metadata rewrites) are R0–R4 complete in
+  @docs/library-slim-album-references-plan.md: isolated manifest/identity/resolve/cascade/journal
+  module + DB `track_refs`/migration/keeper size+mtime cache; slim opt-in
+  `preserve_album_entry` plan/apply/rollback/journal recovery; scan projection/invalid states/
+  unique identity repoint; player/analysis/vocal/metadata/lyrics isolation; organizer manifest/ref
+  cascade + journal v5 recovery; R4 `library.refs.list/verify/remove` (verify read-only),
+  `ctl refs list|verify|remove <id|path> --confirm`, album/queue/playlist badges + disabled
+  invalid playback + two-click explicit removal (only manifest entry/virtual rows, never keeper or
+  physical files; corrupt/modified manifest never overwritten; last entry deletes manifest;
+  `virtual_collision` keeps real file/track), shared identity cache + quick path + bounded
+  candidate window/cap (256, ambiguity no guess), and ignored real Mili temp-copy acceptance test
+  (`V1VID_REAL_MILI_SAMPLE=... cargo test -p v1vid-core real_mili_sample_acceptance -- --ignored`).
+  Call-site audit/runbook/troubleshooting: @docs/library-slim-album-references-impl-plan.md §7-§12;
+  real-library non-read-only actions still require explicit user confirmation. Real-library
+  threshold calibration remains unimplemented; details/risk/test matrix:
+  @docs/library-slimming-plan.md.
 - **Covers / variants / playlists / data**: `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual

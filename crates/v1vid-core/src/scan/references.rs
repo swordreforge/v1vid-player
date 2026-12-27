@@ -11,10 +11,13 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::api::dto::{ReferenceManifestVerify, ReferenceVerifyEntry, ReferenceVerifyReport};
 use crate::db::{Db, ReferenceProjection, TrackReferenceRow};
 use crate::error::Result;
 use crate::model::Track;
-use crate::references::manifest::{read_manifest_raw, write_manifest_bytes_atomic};
+use crate::references::manifest::{
+    ALBUM_REFS_FILE_NAME, read_manifest_raw, write_manifest_bytes_atomic,
+};
 use crate::references::{
     AlbumReferenceEntry, AlbumReferenceManifest, INVALID_AMBIGUOUS, INVALID_CHAIN,
     INVALID_KEEPER_CHANGED, INVALID_KEEPER_MISSING, INVALID_MANIFEST_UNWRITABLE,
@@ -25,6 +28,27 @@ use crate::slim::identity::identity_for_kind;
 /// Bounded candidate duration window when a keeper moved externally. Keeps
 /// identity computation limited to tracks close to the declared duration.
 const CANDIDATE_DURATION_WINDOW_MS: u64 = 2_000;
+/// Defensive upper bound on candidate tracks scanned for one unresolved
+/// reference. Exceeding it reports ambiguity instead of guessing or decoding
+/// an unbounded candidate set.
+const MAX_REPOINT_CANDIDATES: usize = 256;
+
+type IdentityCache = HashMap<(String, u8, u16, u64), Option<[u8; 32]>>;
+
+#[cfg(test)]
+thread_local! {
+    static IDENTITY_COMPUTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_identity_computations() {
+    IDENTITY_COMPUTATIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn identity_computations() -> usize {
+    IDENTITY_COMPUTATIONS.with(|count| count.get())
+}
 
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
@@ -75,16 +99,41 @@ fn canonical_under_roots(canonical: &Path, canonical_roots: &[PathBuf]) -> bool 
         .any(|root| canonical.starts_with(root) && canonical != root)
 }
 
-fn verify_identity(path: &Path, identity: &ReferenceIdentity) -> bool {
-    let cancel = || false;
-    match identity_for_kind(path, identity.duration_ms, identity.kind, &cancel) {
-        Ok(Some(computed)) => {
-            computed.kind == identity.kind
-                && computed.algorithm == identity.algorithm
-                && computed.value == identity.value
-        }
-        _ => false,
+/// Computes (or reuses) one audio identity for `path` and compares it to the
+/// manifest declaration. Scanning multiple entries that share a keeper decodes
+/// its audio once per scan, and an unchanged keeper is skipped by the quick
+/// path before reaching here.
+fn compute_identity_cached(
+    cache: &mut IdentityCache,
+    path: &Path,
+    identity: &ReferenceIdentity,
+) -> Option<[u8; 32]> {
+    let key = (
+        path_key(path),
+        identity.kind.as_u8(),
+        identity.algorithm.id(),
+        identity.duration_ms,
+    );
+    if let Some(value) = cache.get(&key) {
+        return *value;
     }
+    #[cfg(test)]
+    IDENTITY_COMPUTATIONS.with(|count| count.set(count.get() + 1));
+    let cancel = || false;
+    let value = match identity_for_kind(path, identity.duration_ms, identity.kind, &cancel) {
+        Ok(Some(computed))
+            if computed.kind == identity.kind && computed.algorithm == identity.algorithm =>
+        {
+            Some(computed.value)
+        }
+        _ => None,
+    };
+    cache.insert(key, value);
+    value
+}
+
+fn identity_matches(computed: Option<[u8; 32]>, identity: &ReferenceIdentity) -> bool {
+    computed == Some(identity.value)
 }
 
 struct LoadedManifest {
@@ -211,49 +260,44 @@ fn quick_active_keeper(
     canonical_under_roots(&canonical, &canonical_roots).then(|| row.keeper_path.clone())
 }
 
+enum RepointLookup {
+    Match(PathBuf),
+    NoMatch,
+    Ambiguous(Vec<PathBuf>),
+    TooMany(usize),
+}
+
 fn unique_repoint_candidate(
     entry: &AlbumReferenceEntry,
     candidates: &[CandidateTrack],
     roots: &[PathBuf],
     virtual_path: &Path,
-    identity_cache: &mut HashMap<(String, u8, u16, u64), Option<[u8; 32]>>,
-) -> std::result::Result<Option<PathBuf>, Vec<PathBuf>> {
-    let cancel = || false;
+    identity_cache: &mut IdentityCache,
+) -> RepointLookup {
     let mut matches: Vec<PathBuf> = Vec::new();
     let virtual_key = path_key(virtual_path);
+    let canonical_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .collect();
+    let mut window_candidates: Vec<&CandidateTrack> = Vec::new();
     for candidate in candidates {
         if path_key(&candidate.canonical) == virtual_key {
             continue;
         }
-        let walk = entry.identity.duration_ms.abs_diff(candidate.duration_ms);
-        if walk > CANDIDATE_DURATION_WINDOW_MS {
+        if entry.identity.duration_ms.abs_diff(candidate.duration_ms) > CANDIDATE_DURATION_WINDOW_MS
+        {
             continue;
         }
-        let cache_key = (
-            path_key(&candidate.canonical),
-            entry.identity.kind.as_u8(),
-            entry.identity.algorithm.id(),
-            entry.identity.duration_ms,
-        );
-        let value = *identity_cache.entry(cache_key).or_insert_with(|| {
-            match identity_for_kind(
-                &candidate.canonical,
-                entry.identity.duration_ms,
-                entry.identity.kind,
-                &cancel,
-            ) {
-                Ok(Some(identity)) => Some(identity.value),
-                _ => None,
-            }
-        });
-        if value == Some(entry.identity.value)
-            && canonical_under_roots(
-                &candidate.canonical,
-                &roots
-                    .iter()
-                    .filter_map(|root| fs::canonicalize(root).ok())
-                    .collect::<Vec<_>>(),
-            )
+        if window_candidates.len() >= MAX_REPOINT_CANDIDATES {
+            return RepointLookup::TooMany(window_candidates.len() + 1);
+        }
+        window_candidates.push(candidate);
+    }
+    for candidate in window_candidates {
+        let value = compute_identity_cached(identity_cache, &candidate.canonical, &entry.identity);
+        if identity_matches(value, &entry.identity)
+            && canonical_under_roots(&candidate.canonical, &canonical_roots)
         {
             matches.push(candidate.canonical.clone());
         }
@@ -261,11 +305,11 @@ fn unique_repoint_candidate(
     matches.sort();
     matches.dedup();
     if matches.is_empty() {
-        Err(Vec::new())
+        RepointLookup::NoMatch
     } else if matches.len() == 1 {
-        Ok(Some(matches.remove(0)))
+        RepointLookup::Match(matches.remove(0))
     } else {
-        Err(matches)
+        RepointLookup::Ambiguous(matches)
     }
 }
 
@@ -378,7 +422,7 @@ pub(super) fn project(
 
     let (candidates, physical_by_canonical) = candidate_tracks(db, roots, &declared_keys)?;
     let now = crate::metadata::util::now_secs() as i64;
-    let mut identity_cache: HashMap<(String, u8, u16, u64), Option<[u8; 32]>> = HashMap::new();
+    let mut identity_cache: IdentityCache = HashMap::new();
     let existing_by_id: HashMap<&str, &TrackReferenceRow> = existing_refs
         .iter()
         .map(|reference| (reference.id.as_str(), reference))
@@ -431,7 +475,8 @@ pub(super) fn project(
                 continue;
             }
             let resolution = resolve_entry(&manifest_ctx.path, entry, roots, |path, identity| {
-                verify_identity(path, identity)
+                let computed = compute_identity_cached(&mut identity_cache, path, identity);
+                identity_matches(computed, identity)
             });
             if resolution.is_active() {
                 manifest_resolutions.push(ResolvedEntry {
@@ -452,7 +497,7 @@ pub(super) fn project(
                         &virtual_abs,
                         &mut identity_cache,
                     ) {
-                        Ok(Some(candidate)) => {
+                        RepointLookup::Match(candidate) => {
                             manifest_resolutions.push(ResolvedEntry {
                                 state: ReferenceState::Active,
                                 keeper_path: candidate.to_string_lossy().into_owned(),
@@ -461,7 +506,7 @@ pub(super) fn project(
                                 repoint_to: Some(candidate),
                             });
                         }
-                        Err(matches) if !matches.is_empty() => {
+                        RepointLookup::Ambiguous(matches) => {
                             let detail = matches
                                 .iter()
                                 .take(4)
@@ -478,7 +523,18 @@ pub(super) fn project(
                                 repoint_to: None,
                             });
                         }
-                        _ => {
+                        RepointLookup::TooMany(considered) => {
+                            manifest_resolutions.push(ResolvedEntry {
+                                state: ReferenceState::Invalid,
+                                keeper_path: keeper_raw.to_string_lossy().into_owned(),
+                                invalid_code: Some(INVALID_AMBIGUOUS.into()),
+                                invalid_detail: Some(format!(
+                                    "candidate search exceeded {MAX_REPOINT_CANDIDATES} duration-window tracks (stopped after {considered})"
+                                )),
+                                repoint_to: None,
+                            });
+                        }
+                        RepointLookup::NoMatch => {
                             manifest_resolutions.push(ResolvedEntry {
                                 state: ReferenceState::Invalid,
                                 keeper_path: keeper_raw.to_string_lossy().into_owned(),
@@ -726,6 +782,234 @@ fn mark_manifest_unwritable(resolution: &mut ResolvedEntry, detail: &str) {
     resolution.invalid_code = Some(INVALID_MANIFEST_UNWRITABLE.into());
     resolution.invalid_detail = Some(detail.to_string());
     resolution.repoint_to = None;
+}
+
+struct VerifyManifest {
+    path: PathBuf,
+    album_dir: PathBuf,
+    manifest: AlbumReferenceManifest,
+}
+
+struct RetrievedEntry {
+    state: ReferenceState,
+    keeper_path: String,
+    invalid_code: Option<String>,
+    invalid_detail: Option<String>,
+}
+
+fn resolve_entry_read_only(
+    manifest_file: &Path,
+    entry: &AlbumReferenceEntry,
+    roots: &[PathBuf],
+    declared_keys: &HashSet<String>,
+    identity_cache: &mut IdentityCache,
+) -> RetrievedEntry {
+    let album_dir = manifest_file.parent().unwrap_or_else(|| Path::new("."));
+    let virtual_abs = normalize_lexical(&album_dir.join(&entry.path));
+    let keeper_raw = normalize_lexical(&album_dir.join(&entry.keeper));
+    if fs::symlink_metadata(&virtual_abs).is_ok() {
+        return RetrievedEntry {
+            state: ReferenceState::Invalid,
+            keeper_path: keeper_raw.to_string_lossy().into_owned(),
+            invalid_code: Some(INVALID_VIRTUAL_COLLISION.into()),
+            invalid_detail: Some(format!(
+                "real file occupies virtual reference path: {}",
+                virtual_abs.display()
+            )),
+        };
+    }
+    if declared_keys.contains(&path_key(&keeper_raw)) {
+        return RetrievedEntry {
+            state: ReferenceState::Invalid,
+            keeper_path: keeper_raw.to_string_lossy().into_owned(),
+            invalid_code: Some(INVALID_CHAIN.into()),
+            invalid_detail: Some(
+                "reference keeper points at another virtual reference path".into(),
+            ),
+        };
+    }
+    let resolution = resolve_entry(manifest_file, entry, roots, |path, identity| {
+        let computed = compute_identity_cached(identity_cache, path, identity);
+        identity_matches(computed, identity)
+    });
+    if resolution.is_active() {
+        RetrievedEntry {
+            state: ReferenceState::Active,
+            keeper_path: resolution.keeper_path.unwrap_or_default(),
+            invalid_code: None,
+            invalid_detail: None,
+        }
+    } else {
+        RetrievedEntry {
+            state: ReferenceState::Invalid,
+            keeper_path: keeper_raw.to_string_lossy().into_owned(),
+            invalid_code: resolution.invalid_code,
+            invalid_detail: resolution.invalid_detail,
+        }
+    }
+}
+
+/// Read-only diagnostic used by `library.refs.verify` / `ctl refs verify`.
+/// It discovers manifests under the configured roots, decodes and resolves
+/// every declaration without rewriting manifests or DB rows, and compares the
+/// result with the current `track_refs` projection.
+pub(crate) fn verify_references(db: &Db, roots: &[PathBuf]) -> Result<ReferenceVerifyReport> {
+    let mut manifest_files: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+        {
+            if entry.file_type().is_file()
+                && entry.file_name().to_str() == Some(ALBUM_REFS_FILE_NAME)
+            {
+                manifest_files.push(entry.path().to_path_buf());
+            }
+        }
+    }
+    manifest_files.sort();
+    manifest_files.dedup();
+
+    let mut manifests = Vec::new();
+    let mut loaded: Vec<VerifyManifest> = Vec::new();
+    let mut declared_keys: HashSet<String> = HashSet::new();
+    let mut invalid_manifests = 0usize;
+    for path in manifest_files {
+        let manifest_text = path.to_string_lossy().into_owned();
+        match read_manifest_raw(&path) {
+            Ok(Some(raw)) => match AlbumReferenceManifest::from_bytes(&raw) {
+                Ok(manifest) => match manifest.validate() {
+                    Ok(()) => {
+                        if let Some(album_dir) = path.parent().map(Path::to_path_buf) {
+                            for entry in &manifest.entries {
+                                declared_keys.insert(path_key(&normalize_lexical(
+                                    &album_dir.join(&entry.path),
+                                )));
+                            }
+                            manifests.push(ReferenceManifestVerify {
+                                manifest: manifest_text,
+                                valid: true,
+                                entries: manifest.entries.len(),
+                                error: None,
+                            });
+                            loaded.push(VerifyManifest {
+                                path,
+                                album_dir,
+                                manifest,
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        invalid_manifests += 1;
+                        manifests.push(ReferenceManifestVerify {
+                            manifest: manifest_text,
+                            valid: false,
+                            entries: manifest.entries.len(),
+                            error: Some(error.to_string()),
+                        });
+                    }
+                },
+                Err(error) => {
+                    invalid_manifests += 1;
+                    manifests.push(ReferenceManifestVerify {
+                        manifest: manifest_text,
+                        valid: false,
+                        entries: 0,
+                        error: Some(error.to_string()),
+                    });
+                }
+            },
+            Ok(None) => {}
+            Err(error) => {
+                invalid_manifests += 1;
+                manifests.push(ReferenceManifestVerify {
+                    manifest: manifest_text,
+                    valid: false,
+                    entries: 0,
+                    error: Some(error.to_string()),
+                });
+            }
+        }
+    }
+
+    let db_refs = db.list_track_references()?;
+    let db_by_id: HashMap<&str, &TrackReferenceRow> =
+        db_refs.iter().map(|row| (row.id.as_str(), row)).collect();
+    let mut declared_ids: HashSet<String> = HashSet::new();
+    let mut identity_cache = IdentityCache::new();
+    let mut entries = Vec::new();
+    let mut active = 0usize;
+    let mut invalid = 0usize;
+    for manifest in &loaded {
+        for entry in &manifest.manifest.entries {
+            let id = entry.id_hex();
+            declared_ids.insert(id.clone());
+            let resolved = resolve_entry_read_only(
+                &manifest.path,
+                entry,
+                roots,
+                &declared_keys,
+                &mut identity_cache,
+            );
+            match resolved.state {
+                ReferenceState::Active => active += 1,
+                ReferenceState::Invalid => invalid += 1,
+            }
+            let row = db_by_id.get(id.as_str()).copied();
+            let indexed = row.is_some();
+            let indexed_state = row.map(|row| row.state.as_str().to_string());
+            let matches_db = row.is_some_and(|row| {
+                row.state == resolved.state
+                    && row.invalid_code == resolved.invalid_code
+                    && row.keeper_path == resolved.keeper_path
+            });
+            let virtual_path = normalize_lexical(&manifest.album_dir.join(&entry.path))
+                .to_string_lossy()
+                .into_owned();
+            entries.push(ReferenceVerifyEntry {
+                manifest: manifest.path.to_string_lossy().into_owned(),
+                id,
+                path: virtual_path,
+                keeper: resolved.keeper_path,
+                state: resolved.state.as_str().to_string(),
+                invalid_code: resolved.invalid_code,
+                invalid_detail: resolved.invalid_detail,
+                indexed,
+                indexed_state,
+                matches_db,
+            });
+        }
+    }
+
+    let mut db_only: Vec<_> = db_refs
+        .iter()
+        .filter(|row| !declared_ids.contains(&row.id))
+        .map(crate::references::manage::reference_info)
+        .collect();
+    db_only.sort_by(|left, right| {
+        (left.path.as_str(), left.id.as_str()).cmp(&(right.path.as_str(), right.id.as_str()))
+    });
+    let missing_from_db = entries.iter().filter(|entry| !entry.indexed).count();
+    let db_mismatches = entries
+        .iter()
+        .filter(|entry| entry.indexed && !entry.matches_db)
+        .count();
+    let problems = invalid_manifests + invalid + missing_from_db + db_only.len() + db_mismatches;
+    Ok(ReferenceVerifyReport {
+        revision: db.library_revision(),
+        manifests,
+        entries,
+        db_only,
+        active,
+        invalid,
+        missing_from_db,
+        db_mismatches,
+        problems,
+    })
 }
 
 #[cfg(test)]

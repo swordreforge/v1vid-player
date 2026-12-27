@@ -6,6 +6,7 @@ mod metadata;
 mod organize;
 mod playback;
 mod playlists;
+mod references;
 mod session;
 mod settings;
 mod slim;

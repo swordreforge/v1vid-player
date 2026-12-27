@@ -321,6 +321,46 @@ pub(crate) fn sort_wall_groups(mut groups: Vec<AlbumGroup>, facet: WallFacet) ->
     groups
 }
 
+/// Human-readable label for one invalid album-reference reason code.
+pub(crate) fn reference_invalid_label(code: Option<&str>) -> &'static str {
+    match code.unwrap_or_default() {
+        "keeper_missing" => "保留项缺失",
+        "keeper_changed" => "保留项内容已变化",
+        "keeper_ambiguous" => "保留项存在多个匹配",
+        "keeper_outside_root" => "保留项不在音乐目录内",
+        "keeper_unreadable" => "保留项不可读",
+        "keeper_not_regular" => "保留项不是普通文件",
+        "virtual_collision" => "虚拟路径被真实文件占用",
+        "reference_chain" => "引用指向另一个引用",
+        "identity_unavailable" => "音频身份无法校验",
+        "invalid_manifest_path" => "引用路径无效",
+        "virtual_unreadable" => "虚拟路径不可读",
+        "manifest_unwritable" => "引用清单不可写",
+        _ => "原因未知",
+    }
+}
+
+/// Whether a library row may start playback. Active references resolve to
+/// their keeper; invalid references stay visible but are not playable.
+pub(crate) fn reference_playable_row(row: &LibraryRow) -> bool {
+    !(row.is_reference() && !row.is_reference_active())
+}
+
+/// Compact badge shown on album/queue/playlist rows for an album reference.
+pub(crate) fn reference_status_label(
+    state: Option<&str>,
+    invalid_code: Option<&str>,
+) -> Option<String> {
+    match state {
+        Some("active") => Some("专辑引用".into()),
+        Some("invalid") => Some(format!(
+            "引用失效：{}",
+            reference_invalid_label(invalid_code)
+        )),
+        _ => None,
+    }
+}
+
 /// Wraps a pan offset into `0..period`.
 pub(crate) fn wrap(value: f32, period: f32) -> f32 {
     let wrapped = value % period;
@@ -419,6 +459,65 @@ mod tests {
             assert_eq!(WallEffect::from_key(effect.key()), Some(effect));
         }
         assert_eq!(WallEffect::from_key("garbage"), None);
+    }
+
+    #[test]
+    fn reference_status_labels_cover_active_invalid_and_unknown() {
+        assert_eq!(reference_status_label(None, None), None);
+        assert_eq!(
+            reference_status_label(Some("active"), None).as_deref(),
+            Some("专辑引用")
+        );
+        assert_eq!(
+            reference_status_label(Some("invalid"), Some("keeper_missing")).as_deref(),
+            Some("引用失效：保留项缺失")
+        );
+        assert_eq!(
+            reference_status_label(Some("invalid"), Some("virtual_collision")).as_deref(),
+            Some("引用失效：虚拟路径被真实文件占用")
+        );
+        assert_eq!(
+            reference_status_label(Some("invalid"), Some("unknown_code")).as_deref(),
+            Some("引用失效：原因未知")
+        );
+    }
+
+    #[test]
+    fn reference_playable_row_gates_only_invalid_references() {
+        use v1vid_core::references::{ReferenceState, TrackReference};
+
+        let snapshot = LibrarySnapshot::from_tracks(vec![
+            Track {
+                path: "/music/Album/01.flac".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/Album/02.flac".into(),
+                reference: Some(TrackReference {
+                    id: "01".repeat(16),
+                    state: ReferenceState::Active,
+                    keeper_path: Some("/music/Other/01.flac".into()),
+                    invalid_code: None,
+                    invalid_detail: None,
+                }),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/Album/03.flac".into(),
+                reference: Some(TrackReference {
+                    id: "02".repeat(16),
+                    state: ReferenceState::Invalid,
+                    keeper_path: None,
+                    invalid_code: Some("keeper_missing".into()),
+                    invalid_detail: Some("missing".into()),
+                }),
+                ..Track::default()
+            },
+        ]);
+        let rows: Vec<_> = snapshot.rows().collect();
+        assert!(reference_playable_row(&rows[0]));
+        assert!(reference_playable_row(&rows[1]));
+        assert!(!reference_playable_row(&rows[2]));
     }
 
     #[test]

@@ -621,3 +621,385 @@ fn metadata_tag_rewrite_of_keeper_keeps_reference_active() {
     assert_eq!(track.album, "Album A");
     assert_eq!(track.title, "Song");
 }
+
+#[test]
+fn explicit_remove_reference_cleans_manifest_and_projection_but_never_keeper() {
+    let temp = TempDir::new("remove-manifest");
+    let root = temp.path().join("music");
+    let album_a = root.join("Album A");
+    let album_b = root.join("Album B");
+    let keeper = album_b.join("01.flac");
+    let virtual_path = album_a.join("02.flac");
+    write_audio(&keeper, FIXTURE_44K);
+    let identity = audio_identity(&keeper);
+    write_manifest_entries(
+        &album_a,
+        vec![entry(1, "02.flac", "../Album B/01.flac", identity, "Song")],
+    );
+    let manifest_file = manifest_path(&album_a);
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    scan(&db, &root);
+    let keeper_bytes = fs::read(&keeper).unwrap();
+    let virtual_text = virtual_path.to_string_lossy().into_owned();
+    let playlist = db.create_playlist("List").unwrap();
+    db.set_playlist_items(playlist, std::slice::from_ref(&virtual_text))
+        .unwrap();
+    let revision_before = db.library_revision();
+
+    let list = crate::references::manage::reference_list(&db).unwrap();
+    assert_eq!(list.references.len(), 1);
+    assert_eq!(list.references[0].path, virtual_text);
+    assert_eq!(list.references[0].state, "active");
+
+    let result = crate::references::manage::remove_reference(
+        &db,
+        &crate::references::manage::ReferenceSelector::Path(virtual_text.clone()),
+        123,
+    )
+    .unwrap();
+    assert_eq!(result.id, "01".repeat(16));
+    assert_eq!(result.path, virtual_text);
+    assert!(result.manifest_deleted);
+    assert!(!result.manifest_updated);
+    assert!(result.revision > revision_before);
+    assert!(!manifest_file.exists());
+    assert_eq!(fs::read(&keeper).unwrap(), keeper_bytes);
+    assert!(keeper.is_file());
+    assert!(
+        db.track_reference_by_id(&"01".repeat(16))
+            .unwrap()
+            .is_none()
+    );
+    assert!(db.get_track_by_path(&virtual_text).unwrap().is_none());
+    assert!(
+        db.get_track_by_path(&keeper.to_string_lossy())
+            .unwrap()
+            .is_some_and(|track| !track.is_reference())
+    );
+    let sync = db.library_sync(revision_before).unwrap();
+    assert!(sync.removed.contains(&virtual_text));
+    let playlist_items = db.playlist_items(playlist).unwrap();
+    assert!(playlist_items.iter().any(|(path, _)| path == &virtual_text));
+    assert!(
+        crate::references::manage::reference_list(&db)
+            .unwrap()
+            .references
+            .is_empty()
+    );
+}
+
+#[test]
+fn explicit_remove_keeps_other_entries_and_collision_physical_track() {
+    let temp = TempDir::new("remove-collision");
+    let root = temp.path().join("music");
+    let album_a = root.join("Album A");
+    let album_b = root.join("Album B");
+    let keeper = album_b.join("01.flac");
+    let first = album_a.join("02.flac");
+    let second = album_a.join("03.flac");
+    write_audio(&keeper, FIXTURE_44K);
+    let identity = audio_identity(&keeper);
+    write_manifest_entries(
+        &album_a,
+        vec![
+            entry(1, "02.flac", "../Album B/01.flac", identity, "One"),
+            entry(2, "03.flac", "../Album B/01.flac", identity, "Two"),
+        ],
+    );
+    let manifest_file = manifest_path(&album_a);
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    scan(&db, &root);
+    let keeper_bytes = fs::read(&keeper).unwrap();
+
+    // Removing one entry rewrites the manifest and keeps the sibling alive.
+    let result = crate::references::manage::remove_reference(
+        &db,
+        &crate::references::manage::ReferenceSelector::Id("01".repeat(16)),
+        456,
+    )
+    .unwrap();
+    assert!(result.manifest_updated);
+    assert!(!result.manifest_deleted);
+    assert!(!fs::read(&manifest_file).unwrap().is_empty());
+    let manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].id_hex(), "02".repeat(16));
+    assert!(
+        db.get_track_by_path(&first.to_string_lossy())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.get_track_by_path(&second.to_string_lossy())
+            .unwrap()
+            .is_some_and(|track| track.is_reference_active())
+    );
+    assert_eq!(fs::read(&keeper).unwrap(), keeper_bytes);
+
+    // Put a real physical file at the remaining virtual path: physical wins,
+    // the reference becomes invalid collision, and explicit removal deletes
+    // only the reference row + manifest entry, keeping the real file/track.
+    write_audio(&second, FIXTURE_OTHER);
+    scan(&db, &root);
+    let physical_before = fs::read(&second).unwrap();
+    let reference = db.track_reference_by_id(&"02".repeat(16)).unwrap().unwrap();
+    assert_eq!(reference.state, ReferenceState::Invalid);
+    assert_eq!(
+        reference.invalid_code.as_deref(),
+        Some(INVALID_VIRTUAL_COLLISION)
+    );
+    let result = crate::references::manage::remove_reference(
+        &db,
+        &crate::references::manage::ReferenceSelector::Path(second.to_string_lossy().into_owned()),
+        789,
+    )
+    .unwrap();
+    assert!(result.manifest_deleted);
+    assert!(!manifest_file.exists());
+    assert_eq!(fs::read(&second).unwrap(), physical_before);
+    let physical = db
+        .get_track_by_path(&second.to_string_lossy())
+        .unwrap()
+        .expect("physical collision track survives");
+    assert!(!physical.is_reference());
+    assert!(
+        db.track_reference_by_id(&"02".repeat(16))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read(&keeper).unwrap(), keeper_bytes);
+}
+
+#[test]
+fn explicit_remove_refuses_corrupt_manifest_without_touching_db() {
+    let temp = TempDir::new("remove-corrupt");
+    let root = temp.path().join("music");
+    let album_a = root.join("Album A");
+    let album_b = root.join("Album B");
+    let keeper = album_b.join("01.flac");
+    let virtual_path = album_a.join("02.flac");
+    write_audio(&keeper, FIXTURE_44K);
+    let identity = audio_identity(&keeper);
+    write_manifest_entries(
+        &album_a,
+        vec![entry(1, "02.flac", "../Album B/01.flac", identity, "Song")],
+    );
+    let manifest_file = manifest_path(&album_a);
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    scan(&db, &root);
+    fs::write(&manifest_file, b"corrupt manifest bytes").unwrap();
+    let error = crate::references::manage::remove_reference(
+        &db,
+        &crate::references::manage::ReferenceSelector::Id("01".repeat(16)),
+        10,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("清单损坏"), "{error}");
+    assert_eq!(fs::read(&manifest_file).unwrap(), b"corrupt manifest bytes");
+    assert!(
+        db.track_reference_by_id(&"01".repeat(16))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        db.get_track_by_path(&virtual_path.to_string_lossy())
+            .unwrap()
+            .is_some()
+    );
+    assert!(keeper.is_file());
+}
+
+#[test]
+fn verify_references_reports_invalid_missing_and_mismatched_rows_read_only() {
+    let temp = TempDir::new("verify");
+    let root = temp.path().join("music");
+    let album_a = root.join("Album A");
+    let album_b = root.join("Album B");
+    let album_c = root.join("Album C");
+    let keeper = album_b.join("01.flac");
+    write_audio(&keeper, FIXTURE_44K);
+    let identity = audio_identity(&keeper);
+    write_manifest_entries(
+        &album_a,
+        vec![entry(
+            1,
+            "02.flac",
+            "../Album B/01.flac",
+            identity,
+            "Active",
+        )],
+    );
+    write_manifest_entries(
+        &album_c,
+        vec![entry(
+            2,
+            "03.flac",
+            "../Album B/missing.flac",
+            crate::references::ReferenceIdentity::fingerprint([7u8; 32], identity.duration_ms),
+            "Missing",
+        )],
+    );
+    let manifest_a = manifest_path(&album_a);
+    let manifest_c = manifest_path(&album_c);
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    scan(&db, &root);
+    let bytes_a = fs::read(&manifest_a).unwrap();
+    let bytes_c = fs::read(&manifest_c).unwrap();
+
+    let report = verify_references(&db, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(report.manifests.len(), 2);
+    assert!(report.manifests.iter().all(|manifest| manifest.valid));
+    assert_eq!(report.entries.len(), 2);
+    assert_eq!(report.active, 1);
+    assert_eq!(report.invalid, 1);
+    assert_eq!(report.missing_from_db, 0);
+    assert_eq!(report.db_mismatches, 0);
+    assert!(report.db_only.is_empty());
+    assert_eq!(report.problems, 1);
+    let missing_entry = report
+        .entries
+        .iter()
+        .find(|entry| entry.id == "02".repeat(16))
+        .unwrap();
+    assert_eq!(
+        missing_entry.invalid_code.as_deref(),
+        Some(INVALID_KEEPER_MISSING)
+    );
+
+    // DB state drift is reported as a mismatch, without rewriting anything.
+    db.set_track_reference_state(
+        &"01".repeat(16),
+        ReferenceState::Invalid,
+        Some("keeper_missing"),
+        None,
+        2,
+        2,
+    )
+    .unwrap();
+    let report = verify_references(&db, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(report.db_mismatches, 1);
+    assert_eq!(fs::read(&manifest_a).unwrap(), bytes_a);
+    assert_eq!(fs::read(&manifest_c).unwrap(), bytes_c);
+
+    // Removing a manifest externally leaves a DB-only (stale) reference;
+    // verify reports it read-only and does not delete rows or write files.
+    fs::remove_file(&manifest_c).unwrap();
+    let refs_before = db.list_track_references().unwrap().len();
+    let report = verify_references(&db, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(report.db_only.len(), 1);
+    assert_eq!(report.db_only[0].id, "02".repeat(16));
+    assert_eq!(db.list_track_references().unwrap().len(), refs_before);
+    assert_eq!(fs::read(&manifest_a).unwrap(), bytes_a);
+
+    // A corrupt manifest is reported as invalid and never overwritten.
+    fs::write(&manifest_a, b"broken manifest").unwrap();
+    let report = verify_references(&db, std::slice::from_ref(&root)).unwrap();
+    assert!(report.manifests.iter().any(|manifest| !manifest.valid));
+    assert!(report.problems >= 2);
+    assert_eq!(fs::read(&manifest_a).unwrap(), b"broken manifest");
+    assert_eq!(db.list_track_references().unwrap().len(), refs_before);
+}
+
+#[test]
+fn scan_caches_identity_uses_quick_path_and_bounds_repoint_candidates() {
+    let temp = TempDir::new("perf-cache");
+    let root = temp.path().join("music");
+    let album_a = root.join("Album A");
+    let album_b = root.join("Album B");
+    let keeper = album_b.join("01.flac");
+    let moved = album_b.join("moved.flac");
+    write_audio(&keeper, FIXTURE_44K);
+    let identity = audio_identity(&keeper);
+    let mut entries = Vec::new();
+    for index in 0..160usize {
+        let mut item = entry(
+            0,
+            &format!("track-{index:03}.flac"),
+            "../Album B/01.flac",
+            identity,
+            "Song",
+        );
+        item.id = [0u8; 16];
+        item.id[0] = (index % 250 + 1) as u8;
+        item.id[1] = (index / 250) as u8;
+        entries.push(item);
+    }
+    write_manifest_entries(&album_a, entries);
+    let manifest_file = manifest_path(&album_a);
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+
+    reset_identity_computations();
+    scan(&db, &root);
+    let first_computes = identity_computations();
+    assert_eq!(first_computes, 1, "shared keeper decodes once per scan");
+    let refs = db.list_track_references().unwrap();
+    assert_eq!(refs.len(), 160);
+    assert!(
+        refs.iter()
+            .all(|reference| reference.state == ReferenceState::Active)
+    );
+    let manifest_after_first = fs::read(&manifest_file).unwrap();
+
+    reset_identity_computations();
+    scan(&db, &root);
+    assert_eq!(
+        identity_computations(),
+        0,
+        "unchanged keeper uses quick path"
+    );
+    assert_eq!(fs::read(&manifest_file).unwrap(), manifest_after_first);
+    assert!(
+        db.list_track_references()
+            .unwrap()
+            .iter()
+            .all(|reference| reference.state == ReferenceState::Active)
+    );
+
+    // External keeper move: one candidate identity decode is shared by all
+    // 160 entries and the manifest is rewritten atomically once.
+    fs::rename(&keeper, &moved).unwrap();
+    reset_identity_computations();
+    scan(&db, &root);
+    assert_eq!(identity_computations(), 1);
+    let manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(manifest.entries.len(), 160);
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .all(|item| item.keeper == "../Album B/moved.flac")
+    );
+    let moved_canonical = fs::canonicalize(&moved).unwrap();
+    assert!(db.list_track_references().unwrap().iter().all(|reference| {
+        reference.state == ReferenceState::Active
+            && Path::new(&reference.keeper_path) == moved_canonical
+    }));
+
+    // Candidate scan bound stops without decoding when too many duration-window
+    // candidates exist, conservatively reporting ambiguity instead of guessing.
+    let mut many = Vec::new();
+    for index in 0..=MAX_REPOINT_CANDIDATES {
+        many.push(CandidateTrack {
+            canonical: temp.path().join(format!("candidate-{index}.flac")),
+            duration_ms: 123_000,
+        });
+    }
+    let probe_entry = entry(
+        9,
+        "probe.flac",
+        "../Album B/none.flac",
+        crate::references::ReferenceIdentity::fingerprint([9u8; 32], 123_000),
+        "Probe",
+    );
+    let mut identity_cache = IdentityCache::new();
+    reset_identity_computations();
+    let lookup = unique_repoint_candidate(
+        &probe_entry,
+        &many,
+        std::slice::from_ref(&root),
+        Path::new(&album_a.join("probe.flac")),
+        &mut identity_cache,
+    );
+    assert!(matches!(lookup, RepointLookup::TooMany(_)));
+    assert_eq!(identity_computations(), 0);
+}

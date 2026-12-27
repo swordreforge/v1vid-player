@@ -17,6 +17,7 @@ work items.
 | Headless render | `cargo test -p v1vid-ui --test stage_headless` | real wgpu output: channel orientation, buffers, scales, volumes; asserts pixels, not baselines |
 | Wall hover perf | `cargo test -p v1vid-ui --release wall_hover_frame -- --ignored --nocapture` | update + view/layout cost of pointer moves over a synthetic 320-album wall; prints mean/p95/max, plus one headless draw |
 | Watermark snapshot | `cargo test -p v1vid-ui --lib watermark_snapshot -- --ignored --nocapture` | renders the player page with a grouped text mark; a visual check of tiling/rotation/opacity/alternation, not a pixel gate |
+| Real Mili reference acceptance | `V1VID_REAL_MILI_SAMPLE=/path/to/real.flac cargo test -p v1vid-core real_mili_sample_acceptance -- --ignored --nocapture` | copies one real Mili FLAC into a temp two-album fixture and checks preserve apply/rollback, invalid/restore, unique repoint, quarantine purge, explicit reference removal and unchanged source hash; never mutates the real library |
 | Core | `cargo test -p v1vid-core` | audio, library, queue, EQ DSP |
 | Cross target | `ci.yml`'s `check-riscv64` | cfg and pointer-width assumptions on riscv64; C deps compile for the target, bindings are host-target and nothing links |
 | Windows compile | `ci.yml`'s `check-windows` | Linux-only modules are stubbed or target-gated; the workspace type-checks for `x86_64-pc-windows-msvc`, nothing links |
@@ -153,3 +154,24 @@ at a disk) or it fills a tmpfs before finishing.
 
 Mutation runs are slow (a build and a test per mutant), so use `-f` to pick one
 file and `--in-diff` to mutate only a patch in progress.
+
+### Album reference acceptance and diagnostics
+
+The deterministic core/UI suites cover manifest encoding, scan projection, invalid states,
+unique repoint, organizer cascade, explicit removal, read-only verify, shared identity caching
+and the bounded candidate window/cap (including a 160-entry large-manifest regression with
+identity-computation counters; no release benchmark is run). The ignored real-sample test is the
+only test that reads an external path; point `V1VID_REAL_MILI_SAMPLE` at a real Mili duplicate
+file (e.g. a copied FLAC from the local library) and run it explicitly:
+
+```bash
+V1VID_REAL_MILI_SAMPLE="/path/to/real-mili.flac" \
+  cargo test -p v1vid-core real_mili_sample_acceptance -- --ignored --nocapture
+```
+
+It copies the sample into a temporary `Real Album A` / `Real Album B` root and exercises
+apply/rollback, missing keeper invalid → restore, external move unique repoint, quarantine
+purge preserving the reference, and explicit removal preserving keeper/playlist path; the source
+file hash is asserted unchanged. Real-library non-read-only operations wait for explicit user
+confirmation. Operator diagnostics live in `docs/library-slim-album-references-impl-plan.md`
+§12 and CLI examples in `docs/cli.md`.

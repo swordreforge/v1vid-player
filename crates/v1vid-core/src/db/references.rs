@@ -399,6 +399,40 @@ impl Db {
         let changed = conn.execute("DELETE FROM track_refs WHERE id = ?1", [id])?;
         Ok(changed)
     }
+
+    /// Explicit reference removal: deletes the `track_refs` row and (unless a
+    /// physical collision file occupies the path) the virtual `tracks` row,
+    /// writing a sync tombstone and bumping revisions in one transaction.
+    pub(crate) fn remove_reference_projection(
+        &self,
+        id: &str,
+        virtual_path: &str,
+        keep_physical_track: bool,
+    ) -> Result<u64> {
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction()?;
+        let revision = super::tracks::allocate_revision_pub(&tx)?;
+        let deleted = delete_track_reference_on(&tx, id)?;
+        if deleted != 1 {
+            return Err(Error::Other(format!(
+                "移除专辑引用失败：引用已不存在或已变化（{id}）"
+            )));
+        }
+        if !keep_physical_track {
+            // Virtual rows normally have no vocal row; remove any stale one
+            // before deleting the track so the FK cannot block cleanup.
+            tx.execute("DELETE FROM track_vocal WHERE path = ?1", [virtual_path])?;
+            tx.execute("DELETE FROM tracks WHERE path = ?1", [virtual_path])?;
+            tx.execute(
+                "INSERT INTO library_deletions (path, revision) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET revision = excluded.revision",
+                params![virtual_path, revision as i64],
+            )?;
+        }
+        super::vocal::allocate_album_revision(&tx)?;
+        tx.commit()?;
+        Ok(revision)
+    }
 }
 
 #[cfg(test)]

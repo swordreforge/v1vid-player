@@ -1,11 +1,12 @@
 # 曲库瘦身：专辑引用清单（Album References）方案
 
-状态：**设计提案，R0–R3 已完成（清单基础、slim opt-in、扫描投影/失效重指向与 organizer 级联）（2026-12-27）**。
+状态：**R0–R4 已完成（清单基础、slim opt-in、扫描投影/失效重指向/级联、失效 UI/CLI 诊断与人工移除、性能加固及真实 Mili 样本临时副本验收）（2026-12-27）**。
 定位：在曲库瘦身移出跨专辑重复音频时，用 v1vid 自己的隐藏引用清单保留被移出专辑的歌曲条目，
 让专辑仍显示完整曲目并可播放到保留项；不生成软链接/硬链接，不把引用机制暴露给其他播放器。
-R0–R3 已完成二进制清单/路径校验/identity/DB `track_refs`/模型与 DTO、slim opt-in 计划/apply/
-rollback/恢复、扫描投影与失效状态/唯一自动重指向、播放/分析/元数据/歌词隔离及 organizer
-级联；失效引用的人工移除入口、UI 徽标/诊断与真实样本验收仍待 R4。
+R0–R4 已完成二进制清单/路径校验/identity/DB `track_refs`/模型与 DTO、slim opt-in 计划/apply/
+rollback/恢复、扫描投影与失效状态/唯一自动重指向、播放/分析/元数据/歌词隔离、organizer
+级联、`library.refs.list/verify/remove` + `ctl refs` 诊断与显式移除、专辑/队列/歌单失效展示与
+禁用播放、共享身份缓存/候选上限性能加固和真实 Mili 样本临时副本验收；真实曲库本身未被修改。
 前置方案：@docs/library-slimming-plan.md（阶段 1-5 已实现）。
 
 已确认约束：
@@ -405,3 +406,40 @@ slim/organize 既有回滚/恢复处理。
    为准，保证原专辑展示稳定。
 
 确认日期：2026-12-27。后续实现/回填记录见 @docs/library-slim-album-references-impl-plan.md。
+
+
+## 12. R4 完成记录与排错摘要（2026-12-27）
+
+- **展示与播放门禁**：专辑详情行显示 `专辑引用` 或 `引用失效：<原因>`；失效引用的播放按钮
+  不再绑定点击（引擎层仍以统一 `invalid_reference_error` 拒绝），队列抽屉与歌单详情行追加
+  引用/失效徽标并禁止点击失效条目，队列/歌单中保留的虚拟 path 仍遵循缺失语义。
+- **显式移除**：专辑引用行提供两击确认的 `移除引用`（第一次武装并提示“仅删除清单条目与虚拟
+  曲目，不删除任何音频文件”，第二次调用 `library.refs.remove`）；CLI 为
+  `ctl refs remove <虚拟路径|引用 id> --confirm`。要求停止播放、占用 operation gate 并拒绝
+  扫描/分析/人声/整理/元数据/曲库任务运行。只原子删除清单中的该条目（最后一条则删除隐藏清单
+  文件）并单事务删除虚拟 `Track`/`track_refs`、写墓碑、推进 library/vocal revision；不修改
+  keeper/物理文件；`virtual_collision` 只删引用行，真实文件与其物理 Track 保留；损坏/外部修改
+  的清单拒绝覆盖并保留现场；歌单中的虚拟 path 保留为缺失项。
+- **只读诊断**：`library.refs.list` / `ctl refs list` 返回 DB 投影；`library.refs.verify` /
+  `ctl refs verify` 只读遍历 roots 的清单、解析路径/碰撞/引用链/identity 并比对 DB，报告
+  有效/失效清单、`db_only` 陈旧投影、未索引条目、状态/keeper 不一致与问题总数（有问题时 CLI
+  非零退出），绝不写清单或 DB。
+- **性能加固**：扫描仍先走 `keeper_size/keeper_mtime` 快速路径（未变化 0 次身份解码）；同一
+  keeper 被多个引用共享时复用一次身份计算结果（含候选搜索）；候选重指向只扫描声明时长 ±2 s
+  窗口内的物理曲目并设 `MAX_REPOINT_CANDIDATES=256` 防御上限，超限直接报
+  `keeper_ambiguous` 而不猜、不继续解码。调试测试覆盖 160 条大清单首次 1 次/未变 0 次/移动后
+  1 次身份计算以及 257 候选零解码中止。
+- **真实样本验收**：只读盘点 `/home/swordreforge/音乐/{Mili,mili}` 及整库音频（2133 个音频
+  文件 / 约 97.1 GiB，29 组同大小文件）确认存在 Mili 跨专辑重复（如 `GIVE ME RICE`、
+  `Paper Bouquet`、Skin-Deep Comedy、DEEMO 原声等），未修改任何真实文件或真实 DB。随后以
+  ignored 测试 `real_mili_sample_acceptance_preserve_invalid_repoint_remove_and_purge` 把真实
+  Mili 重复样本 `013-Gentle scent.flac` 复制到临时目录，通过真实 FLAC 走完 apply/回滚（清单、
+  虚拟行、歌单、分类、快照与隔离区精确恢复）、删除 keeper→`keeper_missing` 失效/verify、恢复
+  →active、外部移动唯一重指向、清空隔离区不影响引用、显式移除引用后清单/虚拟行消失且 keeper
+  仍在，并断言源文件哈希不变。
+- **排错顺序**：先 `ctl refs list` 看 DB 投影，再 `ctl refs verify` 看磁盘/清单/DB 是否漂移
+  （`keeper_missing`/`changed` 可在恢复或移动 keeper 后重新扫描，唯一身份命中会自动重指向；
+  `ambiguous` 需先处理多个候选；`outside_root` 检查 roots；`virtual_collision` 先处理占用虚拟
+  路径的真实文件；`manifest_unwritable` 修复目录权限；清单损坏不会被自动覆盖，需人工修复/
+  处理清单后重扫）；确认要永久放弃某条声明时用 UI 两击 `移除引用` 或
+  `ctl refs remove ... --confirm`；真实曲库上的任何非只读操作仍需用户显式确认。

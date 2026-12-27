@@ -145,6 +145,23 @@ album/meta/path and track class/score, with explicit per-song `人声 / 纯音�
 classification, never move files, and the tools organize plan remains the move step. The overlay
 closes with `关闭` or `CloseCorrection` and updates live after a write.
 
+### Album reference rows (`R4`)
+
+Album detail rows render the `reference_status_label` badge (`专辑引用` for active references or
+`引用失效：<Chinese reason>` for invalid ones) and the Chinese mapping in `library.rs`
+(`keeper_missing` → 保留项缺失, `keeper_changed` → 保留项内容已变化, `keeper_ambiguous` →
+保留项存在多个匹配, `keeper_outside_root` → 保留项不在音乐目录内, `virtual_collision` →
+虚拟路径被真实文件占用, `reference_chain` → 引用指向另一个引用, `manifest_unwritable` →
+引用清单不可写, etc.). Invalid reference rows stay visible but their play button has no click
+handler (the engine still rejects them with the same reason), and the queue drawer / playlist
+detail rows append the same badge and disable clicking invalid entries via
+`reference_playable_row`; playlist/wall grouping keeps original album metadata. Reference rows
+carry an inline `移除引用` button: the first click arms `reference_remove_armed` and shows a
+warning that only the manifest entry and virtual row are removed (no audio files), the second
+click calls `library.refs.remove`, clears the armed state and refreshes the library; opening,
+closing/changing album or an error clears the arm. The armed state is session-only and
+`app/view/form_cache.rs` is unaffected because the album page is not a lazy form page.
+
 ## UI — spatial page
 
 `View::Eq` has an in-page secondary nav

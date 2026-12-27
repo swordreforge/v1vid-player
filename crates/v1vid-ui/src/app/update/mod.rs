@@ -93,6 +93,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::PlayAlbum(..)
         | Message::PlayAlbumAt(..)
         | Message::SelectVariant(..)
+        | Message::RemoveReference(..)
+        | Message::ReferenceRemoved { .. }
         | Message::ToggleAlbum(..)
         | Message::Resized(..)
         | Message::SetWallEffect(..)

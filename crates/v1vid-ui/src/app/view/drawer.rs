@@ -13,6 +13,7 @@ use crate::typography::{self, TextScale};
 /// Width of the queue drawer. Fixed so the slide distance does not depend on
 /// the window size.
 const DRAWER_WIDTH: f32 = 340.0;
+const REFERENCE_ERROR: Color = Color::from_rgb(1.0, 0.62, 0.35);
 
 /// Centered picker for adding the current song to a playlist. Lists every
 /// playlist, and creates a new one from the input at the bottom.
@@ -233,7 +234,8 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
     let rows = state.queue.rows().enumerate().map(|(index, track)| {
         let is_current = index == current;
         let number = format!("{:>3}", index + 1);
-        button(
+        let invalid_reference = !crate::library::reference_playable_row(&track);
+        let mut row_button = button(
             column![
                 row![
                     text(number)
@@ -259,15 +261,17 @@ fn queue_list<'a>(state: &'a App, accent: Color, muted: Color) -> Element<'a, Me
             ]
             .spacing(2),
         )
-        .on_press(Message::JumpQueue(index))
         .width(Length::Fill)
         .padding(8)
         .style(crate::glass::glass_row(
             accent,
             state.text_color(),
             is_current,
-        ))
-        .into()
+        ));
+        if !invalid_reference {
+            row_button = row_button.on_press(Message::JumpQueue(index));
+        }
+        row_button.into()
     });
 
     column![
@@ -376,25 +380,47 @@ fn playlist_list<'a>(state: &'a App, muted: Color) -> Element<'a, Message> {
         .into()
 }
 
-/// Artist and cached quality badge on one line without per-frame `format!`.
+/// Artist and cached quality badge on one line without per-frame `format!`;
+/// reference rows append their reference/invalid badge and reason.
 fn track_meta<'a>(state: &'a App, track: LibraryRow<'a>, muted: Color) -> Element<'a, Message> {
-    row![
+    let mut parts: Vec<Element<'a, Message>> = vec![
         text(track.artist_or_album_artist())
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
-            .color(muted),
+            .color(muted)
+            .into(),
         text(" · ")
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
-            .color(muted),
+            .color(muted)
+            .into(),
         text(state.quality_label(&track))
             .font(typography::ui_font())
             .size(state.px(typography::LABEL))
-            .color(muted),
-    ]
-    .spacing(0)
-    .align_y(Alignment::Center)
-    .into()
+            .color(muted)
+            .into(),
+    ];
+    if let Some(status) = crate::library::reference_status_label(
+        track.reference_state(),
+        track.reference_invalid_code(),
+    ) {
+        let invalid = !crate::library::reference_playable_row(&track);
+        parts.push(
+            text(" · ")
+                .font(typography::ui_font())
+                .size(state.px(typography::LABEL))
+                .color(muted)
+                .into(),
+        );
+        parts.push(
+            text(status)
+                .font(typography::ui_font())
+                .size(state.px(typography::LABEL))
+                .color(if invalid { REFERENCE_ERROR } else { muted })
+                .into(),
+        );
+    }
+    row(parts).spacing(0).align_y(Alignment::Center).into()
 }
 
 fn playlist_detail<'a>(
@@ -408,11 +434,12 @@ fn playlist_detail<'a>(
         .rows()
         .enumerate()
         .map(|(index, entry)| {
-            let title = match entry.track() {
+            let track_row = entry.track();
+            let title = match track_row {
                 Some(track) => track.title(),
                 None => entry.path(),
             };
-            let subtitle: Element<'_, Message> = match entry.track() {
+            let subtitle: Element<'_, Message> = match track_row {
                 Some(track) => track_meta(state, track, muted),
                 None => text("文件缺失")
                     .font(typography::ui_font())
@@ -420,7 +447,8 @@ fn playlist_detail<'a>(
                     .color(muted)
                     .into(),
             };
-            let playable = entry.track().is_some();
+            let playable = track_row
+                .is_some_and(|track| !(track.is_reference() && !track.is_reference_active()));
             let mut row_button = button(
                 column![
                     text(title)

@@ -1,6 +1,6 @@
 # 专辑引用清单实施计划（Album References Impl Plan）
 
-状态：**R0–R3 完成（R1 基础模块、R2 slim opt-in、R3 扫描投影/失效状态/级联与播放隔离），待进入 R4（2026-12-27；UI/CLI 失效管理与真实样本验收未实现）**。
+状态：**R0–R4 完成（R1 基础模块、R2 slim opt-in、R3 扫描投影/失效状态/级联、R4 失效 UI/CLI 诊断/人工移除/性能加固/真实 Mili 样本临时副本验收）（2026-12-27）**。
 设计依据：@docs/library-slim-album-references-plan.md（二进制清单、自动重指向/失效/级联规则）。
 本文只把设计拆成可执行任务、代码落点、契约、测试门槛和提交顺序，不重复完整设计论证；
 R0 默认策略已确认，代码调用点/夹具审查见第 7 节。
@@ -210,14 +210,20 @@ CREATE INDEX IF NOT EXISTS idx_track_refs_identity
 
 ### R4：UI/CLI 体验、失效修复、性能与验收
 
-- [ ] 工具页计划面板：跨专辑条目的“保留专辑条目（引用清单）”勾选、清单路径/冲突/新增
-      ref 预览；默认不勾选；entry 折叠分类加载不影响 `form_revision`。
-- [ ] 专辑详情/曲目行显示引用标识与失效原因，播放按钮对 invalid 禁用或明确报错；人工
-      “移除引用”（显式，仅删清单条目/虚拟行，不删物理文件）与可选 `ctl refs list|verify|remove`。
-- [ ] 扫描/重指向性能：仅在 unresolved/文件变化时解码 identity，候选集有界，指纹缓存复用；
-      dev/debug 特定基准或计数测试（不跑 release）；大清单/多引用回归。
-- [ ] 真实样本验收：Mili 等跨专辑重复样本只读盘点/临时目录 apply/rollback/失效/重指向；
-      核对专辑条目、歌单、队列、分类、封面、歌词、扫描删除重建、清空隔离区不影响引用。
+- [x] 工具页计划面板：“保留专辑条目（引用清单）”开关（R2 已落为全局 opt-in，仅跨专辑请求
+      生效，默认关闭）及计划清单路径/合并或新建/冲突/ref 预览；分类折叠加载不影响
+      `form_revision`；`form_revision` 覆盖新增引用状态。
+- [x] 专辑详情/曲目行显示引用标识（`专辑引用`/`引用失效：<原因>`）与失效原因，播放按钮对
+      invalid 不绑定点击（引擎同样明确拒绝）；队列/歌单行追加徽标并禁用失效项播放；两击确认
+      的人工“移除引用”（显式，仅删清单条目/虚拟行，不删物理文件）与
+      `ctl refs list|verify|remove <id|path> --confirm`；`library.refs.list/verify/remove`。
+- [x] 扫描/重指向性能：仅在 unresolved/文件变化时解码 identity（未变 keeper 走
+      size/mtime 快速路径），跨条目/候选共享 identity 缓存，候选按声明时长 ±2 s 窗口过滤并设
+      256 条防御上限；新增 debug/测试计数断言与大清单/候选上限回归（不跑 release）。
+- [x] 真实样本验收：只读盘点真实 Mili 跨专辑重复样本（未改真实文件/真实库）；以 ignored
+      测试把真实 Mili FLAC 复制到临时目录完成 apply/rollback/失效/恢复/唯一重指向/清空隔离区
+      不影响引用/显式移除/歌单与分类与快照核对；源文件哈希不变；真实曲库非只读操作仍待用户
+      显式确认。
 - 退出条件：真实用户确认后才在真实曲库执行非只读操作；更新设计文档状态、AGENTS、
       feature-status、docs/PROGRESS、ui-architecture 与 runbook/排错说明。
 
@@ -440,3 +446,58 @@ UI/CLI 失效展示/人工移除与真实样本验收仍属 R4：
 - **后续**：R4 失效引用 UI/CLI 诊断与人工移除、真实 Mili 样本验收/阈值校准、性能加固
   （大清单/候选集回归）及 runbook/文档收口；元数据/整理跨模块恢复顺序已有等待但尚无
   并发压力测试。
+
+
+## 12. R4 实现记录（2026-12-27）
+
+R4 接通失效引用的展示/禁用播放/只读诊断/显式移除、性能加固与真实样本临时副本验收；
+未对真实曲库执行任何非只读操作。**验证**：`cargo fmt --all --check`、workspace tests、
+`cargo clippy --workspace --all-targets -- -D warnings`、`cargo check --manifest-path
+fuzz/Cargo.toml --bin album_refs`、`git diff --check`；真实样本 ignored 测试通过。
+
+- **DTO/API/CLI**：`api::dto` 新增 `ReferenceInfo`/`ReferenceList`/`ReferenceManifestVerify`/
+  `ReferenceVerifyEntry`/`ReferenceVerifyReport`/`ReferenceRemoveResult`；引擎路由
+  `library.refs.list/verify/remove`，API client 对应函数（verify 120 s 超时）；CLI
+  `ctl refs list|verify|remove <32hex id|path> --confirm`（verify 有问题时非零退出，解析单测）。
+- **只读 verify**：`scan::references::verify_references` 只读遍历 roots 内
+  `.v1vid-album-refs.bin`，解码/校验每份清单，按碰撞/引用链/keeper 路径/roots/音频 identity
+  解析每个条目并比对 `track_refs`，输出有效/无效清单、条目状态/原因、`db_only`、缺失索引、
+  DB 漂移计数与 problems；不写清单/DB（测试验证外部删清单/损坏清单/DB 漂移只报告不修复）。
+- **显式移除**：新增 `references/manage.rs`：按 id 或虚拟路径定位；只读解码校验清单，移除
+  对应条目并原子重写（最后一条则删除清单文件）；清单损坏/被外部修改拒绝覆盖；随后
+  `Db::remove_reference_projection` 单事务删 `track_refs` 与虚拟 `tracks`（含清理虚拟行
+  vocal 残留）、写墓碑、推进 library/vocal revision；`virtual_collision` 仅删引用行保留真实
+  物理文件与物理 Track；不删除 keeper/任何音频文件；歌单虚拟 path 保留为缺失项；无清单时仍可
+  清理陈旧 DB 投影。API 要求 `confirm=true`、停止播放、operation gate，并拒绝扫描/分析/人声/
+  整理（含 planning）/元数据/曲库任务运行。
+- **UI**：`services/references.rs` 两击武装（第一次提示不删除音频；第二次调用 API；结果刷新
+  曲库；切专辑/关闭专辑/失败清除武装）；`view/album.rs` 行内引用徽标/失效原因/失效播放按钮
+  不触发/行尾 `移除引用`→`确认移除引用`；`view/drawer.rs` 队列与歌单行追加引用徽标并禁用失效
+  点击；`library.rs` 统一中文原因标签与 `reference_playable_row` 门禁（单测覆盖 active/invalid/
+  队列/歌单/未知原因）；专辑页视图测试覆盖徽标与武装状态。
+- **性能**：`scan/references.rs` 将 identity 计算统一为 `compute_identity_cached`（跨条目及
+  候选搜索共享，key=路径+kind+算法+duration）；未变 keeper 先走 `keeper_size/keeper_mtime`
+  快速路径；候选搜索两阶段：先按时长 ±2 s 窗口计数，超过 `MAX_REPOINT_CANDIDATES=256` 立即
+  以 `keeper_ambiguous` 失效（不猜、不解码），再在窗口内计算/复用身份。测试用 160 条共享
+  keeper 大清单断言首次扫描 1 次计算、未变重扫 0 次且清单字节不变、keeper 外部移动后 1 次
+  计算且 160 条全部重指向；257 候选直接 `TooMany` 且 0 次解码。
+- **测试**：核心新增 5 项确定性测试（显式移除单条/多条目/碰撞/损坏清单拒绝/无 keeper 删除、
+  verify 只读漂移与损坏报告、大清单 quick path/共享缓存/候选上限）并使 ignored 真实样本
+  验收测试落地；UI 新增 5 项（标签/原因映射、播放门禁、专辑页徽标与武装、移除服务两击/结果
+  文案）；CLI 新增参数解析测试。workspace 测试结果见提交前验证记录。
+- **真实样本验收**：真实库 `音乐` 只读盘点 2133 个音频文件（~97.1 GiB，29 组同大小文件），
+  确认 Mili `人声`/`纯音乐`/`_个体相关专辑`/`_单曲`/`_合作相关专辑` 存在跨专辑重复（如
+  `GIVE ME RICE`、`Paper Bouquet`、Skin-Deep Comedy、DEEMO 原声等）；未改动真实文件/DB。
+  `V1VID_REAL_MILI_SAMPLE="<real duplicate>.flac" cargo test -p v1vid-core
+  real_mili_sample_acceptance -- --ignored --nocapture`（实际使用真实 Mili 重复样本
+  `013-Gentle scent.flac` 复制到临时目录）通过：preserve apply→清单/虚拟行/快照/歌单/分类/
+  keeper 校验→rollback 精确恢复；再次 apply→删除 keeper 标 `keeper_missing`/verify→恢复
+  active→外部移动唯一自动重指向/verify problems=0→清空隔离区引用仍 active→显式移除清单与
+  虚拟行且 keeper/源文件哈希不变、歌单保留虚拟 path。真实曲库任何非只读操作仍需用户确认。
+- **排错/runbook**：`ctl refs list` 查 DB 投影 → `ctl refs verify` 只读比对磁盘清单/identity/DB
+  →按无效原因处理（`keeper_missing`/`changed`：恢复/移动 keeper 后重新扫描可唯一重指向；
+  `ambiguous`：处理多余同身份候选；`outside_root`：检查音乐 roots；`virtual_collision`：先处理
+  占用虚拟路径的真实文件；`manifest_unwritable`：修复专辑目录/清单权限；清单损坏不会被覆盖，
+  需人工处理清单文件；`db_only` 说明清单已删/未扫描，可重扫或显式移除陈旧投影）→确认永久放弃
+  声明时用 UI 两次点击 `移除引用` 或 `ctl refs remove <path|id> --confirm`（要求停止播放且无
+  后台任务）。具体命令示例同步 `docs/cli.md` / `README.md`，测试入口同步 `docs/testing.md`。

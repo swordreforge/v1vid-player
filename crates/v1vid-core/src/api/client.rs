@@ -8,9 +8,9 @@ use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
     CreatedPlaylist, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
     MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
-    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, SlimAnalyzeOptions, SlimPlan,
-    SlimPlanRequest, SlimPurgePlan, SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus,
-    VocalClass, VocalSnapshot,
+    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList, ReferenceRemoveResult,
+    ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest, SlimPurgePlan,
+    SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass, VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -819,6 +819,7 @@ fn organize_status_from(value: Value) -> Result<OrganizeStatus> {
 
 const SLIM_RESULT_TIMEOUT: Duration = Duration::from_secs(60);
 const SLIM_PLAN_TIMEOUT: Duration = Duration::from_secs(180);
+const REFS_VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn slim_status_from(value: Value) -> Result<SlimStatus> {
     let status = value
@@ -903,6 +904,39 @@ pub fn library_slim_quarantine_purge(token: &str, confirm: bool) -> Result<SlimS
         request_timeout(),
     )?;
     slim_status_from(value)
+}
+
+// Album-reference diagnostics and explicit removal.
+
+pub fn library_refs_list() -> Result<ReferenceList> {
+    get("library.refs.list", json!({}))
+}
+
+/// Read-only manifest/filesystem/DB verification; never rewrites anything.
+pub fn library_refs_verify() -> Result<ReferenceVerifyReport> {
+    request_with_timeout(
+        "library.refs.verify",
+        json!({}),
+        request_timeout().max(REFS_VERIFY_TIMEOUT),
+    )
+}
+
+/// Explicitly removes one declaration and its virtual row. Requires `confirm`;
+/// only the manifest entry and virtual DB rows are removed, never audio files.
+pub fn library_refs_remove(
+    id: Option<&str>,
+    path: Option<&str>,
+    confirm: bool,
+) -> Result<ReferenceRemoveResult> {
+    let mut params = serde_json::Map::new();
+    if let Some(id) = id {
+        params.insert("id".into(), json!(id));
+    }
+    if let Some(path) = path {
+        params.insert("path".into(), json!(path));
+    }
+    params.insert("confirm".into(), json!(confirm));
+    request("library.refs.remove", Value::Object(params))
 }
 
 // Playlists.

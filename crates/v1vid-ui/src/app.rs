@@ -568,6 +568,8 @@ impl Default for App {
             variant_choices: HashMap::new(),
             wall_album: None,
             album_scroll_to: None,
+            reference_remove_armed: None,
+            reference_remove_in_flight: false,
             wall_offset: [0.0, 0.0],
             wall_size: [1.0, 1.0],
             wall_hover: None,
@@ -998,6 +1000,10 @@ pub struct App {
     /// scroll operation runs against the previous view, so it waits for the
     /// next tick instead of firing while the wall is still on screen.
     album_scroll_to: Option<usize>,
+    /// First click on "移除引用" arms this virtual path; the second confirms.
+    /// Session-only: no persisted state, only an explicit user action removes.
+    reference_remove_armed: Option<String>,
+    reference_remove_in_flight: bool,
     wall_offset: [f32; 2],
     wall_size: [f32; 2],
     wall_hover: Option<[f32; 2]>,

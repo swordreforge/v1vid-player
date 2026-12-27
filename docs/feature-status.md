@@ -82,17 +82,21 @@
   non-cancelable, marks `purging`/`purged`, rejects later rollback, recovers verified
   `purging` journals at startup, and retains bounded rolled-back/purged journals. Real-library
   threshold calibration and manual acceptance remain future work; see
-  `docs/library-slimming-plan.md`. Album-completeness reference manifests are proposed
-  (R0/R1 base module, R2 slim opt-in apply/rollback/manifest journal + CLI/UI preserve toggle
-  and preview, and R3 scan projection/invalid states/unique repoint/player-analysis-vocal-
-  metadata-lyrics isolation/organizer cascade implemented; R4 invalid-ref UI/CLI management and
-  real-sample acceptance not wired)
-  in `docs/library-slim-album-references-plan.md` with staged
-  implementation tasks in `docs/library-slim-album-references-impl-plan.md`; defaults confirmed
-  and R0 call-site audit complete (2026-12-27): opt-in hidden
-  `.v1vid-album-refs.bin`（v1 自定义有界二进制格式，非 JSON/rkyv）sidecars only for v1vid album entries, DB projection, unique
-  audio-identity auto-repoint, visible invalid states, and cascading manifest/DB/playlist
-  rewrites through slim/organize/metadata.
+  `docs/library-slimming-plan.md`. Album-completeness reference manifests are implemented
+  through R4 in `docs/library-slim-album-references-plan.md` (staged tasks/runbook in
+  `docs/library-slim-album-references-impl-plan.md`): opt-in hidden
+  `.v1vid-album-refs.bin` (v1 bounded custom binary, not JSON/rkyv) sidecars only for v1vid
+  album entries; slim preserve plan/apply/rollback/journal recovery; scan projection, invalid
+  states (`keeper_missing`/`changed`/`ambiguous`/`outside_root`/`virtual_collision`/`chain`/
+  `manifest_unwritable` etc.), unique audio-identity auto-repoint; player/analysis/vocal/
+  metadata/lyrics isolation and organizer manifest/ref cascade; R4 read-only
+  `library.refs.list/verify` + `ctl refs list|verify`, explicit two-click UI removal and
+  `ctl refs remove <id|path> --confirm` (manifest entry + virtual rows only, never audio files;
+  corrupt/externally modified manifests refuse overwrite; last declaration deletes manifest;
+  collision keeps the real file/track); album/queue/playlist reference badges, disabled invalid
+  playback, shared identity cache + quick path + 256-candidate bound; ignored temp-copy real
+  Mili sample acceptance test passes without touching the real library (real-library non-read-only
+  operations still require explicit user confirmation).
 - Opus playback: Symphonia Ogg demux → `rusty-opus` decoder (multistream mapping
   family 1 downmixed to stereo), with Ogg pre-skip/padding trimming.
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),

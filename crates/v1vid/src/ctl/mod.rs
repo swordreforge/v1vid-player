@@ -17,6 +17,7 @@ mod lyrics;
 mod metadata;
 mod organize;
 mod playback;
+mod refs;
 mod simple;
 mod slim;
 mod spatial;
@@ -74,6 +75,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if command == "slim" {
         return slim::run(second, &args);
+    }
+    if command == "refs" {
+        return refs::run(second, &args);
     }
     if command == "vocal" {
         return vocal::run(second, &args);

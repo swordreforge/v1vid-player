@@ -647,6 +647,112 @@ pub struct OutputPreferenceStatus {
     pub resolved: Option<String>,
 }
 
+/// One runtime album-reference projection (`track_refs` row).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceInfo {
+    pub id: String,
+    /// Virtual album-track path.
+    pub path: String,
+    pub manifest: String,
+    pub album_dir: String,
+    pub keeper: String,
+    /// `active` or `invalid`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_detail: Option<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub keeper_size: u64,
+    #[serde(default)]
+    pub keeper_mtime: i64,
+    #[serde(default)]
+    pub checked_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// `library.refs.list` answer: current DB reference projection plus revision.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReferenceList {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub references: Vec<ReferenceInfo>,
+}
+
+/// Per-manifest status from the read-only `library.refs.verify` diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceManifestVerify {
+    pub manifest: String,
+    pub valid: bool,
+    #[serde(default)]
+    pub entries: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One manifest declaration resolved read-only against the filesystem and DB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceVerifyEntry {
+    pub manifest: String,
+    pub id: String,
+    pub path: String,
+    pub keeper: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_detail: Option<String>,
+    #[serde(default)]
+    pub indexed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed_state: Option<String>,
+    #[serde(default)]
+    pub matches_db: bool,
+}
+
+/// Read-only diagnostic report. Never rewrites manifests or DB rows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReferenceVerifyReport {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub manifests: Vec<ReferenceManifestVerify>,
+    #[serde(default)]
+    pub entries: Vec<ReferenceVerifyEntry>,
+    /// DB reference rows no valid manifest declares (stale/ghost projection).
+    #[serde(default)]
+    pub db_only: Vec<ReferenceInfo>,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
+    pub invalid: usize,
+    #[serde(default)]
+    pub missing_from_db: usize,
+    #[serde(default)]
+    pub db_mismatches: usize,
+    #[serde(default)]
+    pub problems: usize,
+}
+
+/// Explicit removal of one album reference declaration and its virtual row.
+/// Never deletes or modifies the keeper audio file or any other manifest entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceRemoveResult {
+    pub id: String,
+    pub path: String,
+    pub keeper: String,
+    pub manifest: String,
+    #[serde(default)]
+    pub manifest_updated: bool,
+    #[serde(default)]
+    pub manifest_deleted: bool,
+    pub revision: u64,
+}
+
 pub use v1vid_tool::vocal::VocalClass;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

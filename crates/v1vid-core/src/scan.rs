@@ -13,6 +13,7 @@ use crate::references::ALBUM_REFS_FILE_NAME;
 
 pub(crate) mod cover;
 mod references;
+pub(crate) use references::verify_references;
 mod track;
 
 use cover::SidecarCache;

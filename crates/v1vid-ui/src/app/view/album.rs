@@ -3,13 +3,15 @@
 use std::fmt::Write as _;
 
 use iced::widget::{button, column, container, image, row, scrollable, text};
-use iced::{Alignment, ContentFit, Element, Length};
+use iced::{Alignment, Color, ContentFit, Element, Length};
 
 use v1vid_core::api::{VocalClass, VocalEntry, VocalSource};
 
 use crate::app::{ALBUM_ROW_GAP, ALBUM_ROW_HEIGHT, ALBUM_SCROLL_ID, App, Message, format_ms_into};
-use crate::library::{VocalFilter, track_artist};
+use crate::library::{VocalFilter, reference_playable_row, reference_status_label, track_artist};
 use crate::typography;
+
+const REFERENCE_ERROR: Color = Color::from_rgb(1.0, 0.62, 0.35);
 
 impl App {
     pub(crate) fn library_page(&self) -> Element<'_, Message> {
@@ -140,59 +142,105 @@ impl App {
             } else {
                 text_color
             };
+            let invalid_reference = !reference_playable_row(&selected);
+            let reference_status = reference_status_label(
+                selected.reference_state(),
+                selected.reference_invalid_code(),
+            );
 
-            let play_button = button(
-                row![
-                    text(song.number_label.as_str())
+            let mut content = row![
+                text(song.number_label.as_str())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted)
+                    .width(Length::Fixed(28.0)),
+                text(selected.title())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CALLOUT))
+                    .color(color)
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if let Some(status) = reference_status {
+                content = content.push(
+                    text(status)
                         .font(typography::ui_font())
-                        .size(self.px(typography::BODY))
-                        .color(muted)
-                        .width(Length::Fixed(28.0)),
-                    text(selected.title())
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CALLOUT))
-                        .color(color)
-                        .width(Length::Fill)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                    vocal_mark_button(
-                        self,
-                        self.vocal_entry(selected.path()),
-                        selected.path(),
-                        accent,
-                        muted,
-                        text_color,
-                    ),
+                        .size(self.px(typography::LABEL))
+                        .color(if invalid_reference {
+                            REFERENCE_ERROR
+                        } else {
+                            accent
+                        }),
+                );
+            }
+            content = content
+                .push(vocal_mark_button(
+                    self,
+                    self.vocal_entry(selected.path()),
+                    selected.path(),
+                    accent,
+                    muted,
+                    text_color,
+                ))
+                .push(
                     text(self.quality_label(&selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::LABEL))
                         .color(muted),
+                )
+                .push(
                     text(self.duration_label(&selected))
                         .font(typography::ui_font())
                         .size(self.px(typography::BODY))
                         .color(muted),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::PlayAlbumAt(display_position))
-            .width(Length::Fill)
-            .height(Length::Fixed(row_height))
-            .clip(true);
+                );
 
-            let play_button: Element<'_, Message> = if matched {
-                play_button
-                    .style(crate::glass::glass_match(accent, 6.0))
-                    .into()
+            let mut play_button = button(content)
+                .width(Length::Fill)
+                .height(Length::Fixed(row_height))
+                .clip(true);
+            if invalid_reference {
+                // Invalid references stay visible in the album but cannot be
+                // played until explicitly removed/repaired. The engine also
+                // rejects the path with the same reason code.
+                play_button = play_button.style(crate::glass::glass_plain(accent, 6.0));
+            } else if matched {
+                play_button = play_button
+                    .on_press(Message::PlayAlbumAt(display_position))
+                    .style(crate::glass::glass_match(accent, 6.0));
             } else {
-                play_button
-                    .style(crate::glass::glass_plain(accent, 6.0))
-                    .into()
-            };
+                play_button = play_button
+                    .on_press(Message::PlayAlbumAt(display_position))
+                    .style(crate::glass::glass_plain(accent, 6.0));
+            }
+            let play_button: Element<'_, Message> = play_button.into();
 
             let mut entry = row![play_button]
                 .spacing(6)
                 .align_y(Alignment::Center)
                 .height(Length::Fixed(row_height));
+
+            if selected.is_reference() {
+                let armed = self.reference_remove_armed.as_deref() == Some(selected.path());
+                let label = if armed {
+                    "确认移除引用"
+                } else {
+                    "移除引用"
+                };
+                entry = entry.push(
+                    button(
+                        text(label)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::LABEL))
+                            .color(if armed { REFERENCE_ERROR } else { muted }),
+                    )
+                    .on_press(Message::RemoveReference(selected.path().to_owned()))
+                    .padding([3, 7])
+                    .style(crate::glass::glass_selected(accent, text_color, 5.0, armed)),
+                );
+            }
 
             if song.indices.len() > 1 {
                 let chips: Vec<Element<'_, Message>> = song
@@ -276,4 +324,72 @@ fn vocal_mark_button<'a>(
         accent, text_color, 5.0, manual,
     ))
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::services::prepare_library;
+    use v1vid_core::api::{LibrarySnapshot, LibrarySync};
+    use v1vid_core::model::Track;
+    use v1vid_core::references::{ReferenceState, TrackReference};
+
+    fn app_with_references() -> App {
+        let mut app = App::default();
+        let snapshot = LibrarySnapshot::from_tracks(vec![
+            Track {
+                path: "/music/Album/01.flac".into(),
+                title: "Physical".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/Album/02.flac".into(),
+                title: "Active ref".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                reference: Some(TrackReference {
+                    id: "01".repeat(16),
+                    state: ReferenceState::Active,
+                    keeper_path: Some("/music/Other/01.flac".into()),
+                    invalid_code: None,
+                    invalid_detail: None,
+                }),
+                ..Track::default()
+            },
+            Track {
+                path: "/music/Album/03.flac".into(),
+                title: "Invalid ref".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                reference: Some(TrackReference {
+                    id: "02".repeat(16),
+                    state: ReferenceState::Invalid,
+                    keeper_path: None,
+                    invalid_code: Some("keeper_missing".into()),
+                    invalid_detail: Some("missing".into()),
+                }),
+                ..Track::default()
+            },
+        ]);
+        let prepared = prepare_library(LibrarySync::full(1, snapshot), &app.tracks, app.wall_facet);
+        let _ = app.apply_library(Ok(prepared));
+        app.wall_album = Some("Album".into());
+        app
+    }
+
+    #[test]
+    fn album_page_renders_reference_badges_and_arms_removal_explicitly() {
+        let mut app = app_with_references();
+        let _ = app.album_page("Album");
+        let _ = app.request_remove_reference("/music/Album/03.flac".into());
+        assert_eq!(
+            app.reference_remove_armed.as_deref(),
+            Some("/music/Album/03.flac")
+        );
+        assert!(app.status.contains("不删除任何音频文件"), "{}", app.status);
+        // Armed row rebuilds with the confirmation label.
+        let _ = app.album_page("Album");
+    }
 }

@@ -64,3 +64,26 @@ v1vid ctl lyrics on
 v1vid ctl lyrics background   # overlay (default) or background layer
 v1vid ctl quit
 ```
+
+## Library slimming and album references
+
+```bash
+v1vid ctl slim analyze [--no-fingerprint] [--quality lossless|bitrate]
+v1vid ctl slim status | result | cancel
+v1vid ctl slim plan --remove <audio> --keeper <audio> [--preserve-album-entry] [...]
+v1vid ctl slim apply <token> --confirm
+v1vid ctl slim rollback [<journal-id>]
+v1vid ctl slim quarantine [list | plan (--all|--id <id>...) | purge <token> --confirm]
+
+v1vid ctl refs list                  # DB album-reference projection (active/invalid + reason)
+v1vid ctl refs verify                # read-only manifest/disk/identity/DB diagnostic (non-zero on problems)
+v1vid ctl refs remove <path|id> --confirm  # explicit: remove manifest entry + virtual row only
+```
+
+`refs remove` accepts a virtual path or 32-hex reference id (also `--path`/`--id`), requires
+stopped playback and no running scan/analysis/vocal/organize/metadata/slim job, and never deletes
+audio files. Removing the last declaration deletes only the hidden `.v1vid-album-refs.bin`;
+corrupt or externally modified manifests are refused rather than overwritten. See the
+troubleshooting table in `docs/library-slim-album-references-impl-plan.md` §12 for invalid
+reason codes (`keeper_missing`, `keeper_changed`, `keeper_ambiguous`, `keeper_outside_root`,
+`virtual_collision`, `reference_chain`, `manifest_unwritable`) and recovery steps.

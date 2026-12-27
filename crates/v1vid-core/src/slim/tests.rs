@@ -2938,3 +2938,307 @@ fn purge_quarantine_does_not_touch_album_reference() {
         .unwrap();
     assert!(virtual_track.is_reference_active());
 }
+
+#[test]
+#[ignore = "requires V1VID_REAL_MILI_SAMPLE=/path/to/real.flac; copies only into a temp directory"]
+fn real_mili_sample_acceptance_preserve_invalid_repoint_remove_and_purge() {
+    let source = std::env::var_os("V1VID_REAL_MILI_SAMPLE")
+        .map(PathBuf::from)
+        .expect("set V1VID_REAL_MILI_SAMPLE to a real sample audio file");
+    assert!(source.is_file(), "sample missing: {}", source.display());
+    let source_hash_before = sha256_file(&source, &|| false).unwrap().unwrap();
+    let sample_duration = crate::scan::read_track(&source, crate::scan::ScanOptions::default())
+        .expect("real sample reads")
+        .duration_ms;
+    assert!(sample_duration > 0, "real sample has a duration");
+
+    let temp = TempDir::new("real-mili");
+    let music = temp.path().join("music");
+    let album_a = music.join("Real Album A");
+    let album_b = music.join("Real Album B");
+    fs::create_dir_all(&album_a).unwrap();
+    fs::create_dir_all(&album_b).unwrap();
+    let remove_path = album_a.join("01 - Real Sample.flac");
+    let keeper_path = album_b.join("01 - Real Sample.flac");
+    fs::copy(&source, &remove_path).unwrap();
+    fs::copy(&source, &keeper_path).unwrap();
+
+    let db = Arc::new(Db::open(&temp.path().join("db.sqlite")).unwrap());
+    let roots = vec![music.clone()];
+    let mut progress = |_report: &crate::scan::ScanReport| {};
+    crate::scan::scan_roots(
+        &roots,
+        &db,
+        crate::scan::ScanOptions::default(),
+        &mut progress,
+    )
+    .unwrap();
+    let remove_track = db
+        .get_track_by_path(&remove_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let keeper_track = db
+        .get_track_by_path(&keeper_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert!(!remove_track.is_reference());
+    assert!(!keeper_track.is_reference());
+    db.set_vocal_manual(&remove_track.path, VocalClass::Instrumental)
+        .unwrap();
+    let missing_path = temp
+        .path()
+        .join("missing.flac")
+        .to_string_lossy()
+        .into_owned();
+    let playlist_id = db.create_playlist("List").unwrap();
+    db.set_playlist_items(
+        playlist_id,
+        &[
+            remove_track.path.clone(),
+            missing_path.clone(),
+            keeper_track.path.clone(),
+        ],
+    )
+    .unwrap();
+    let playlist_before = path_items(&db, playlist_id);
+    let fixture = CrossAlbumFixture {
+        db,
+        paths: test_paths(&temp),
+        roots,
+        album_a,
+        album_b,
+        remove_path,
+        keeper_path,
+        remove_track,
+        keeper_track,
+        playlist_id,
+    };
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    let keeper_hash = sha256_file(&fixture.keeper_path, &|| false)
+        .unwrap()
+        .unwrap();
+    let remove_hash = sha256_file(&fixture.remove_path, &|| false)
+        .unwrap()
+        .unwrap();
+
+    // 1) Apply opt-in preserve, verify manifest/DB/file/playlist/vocal state,
+    // then rollback to the exact original state.
+    let (_, built_first, _) = preserve_plan_and_apply(&fixture, &job);
+    let quarantine_first = PathBuf::from(&built_first.public.entries[0].quarantine_path);
+    assert!(!fixture.remove_path.exists());
+    assert!(quarantine_first.is_file());
+    assert!(fixture.keeper_path.is_file());
+    assert_eq!(
+        sha256_file(&fixture.keeper_path, &|| false)
+            .unwrap()
+            .unwrap(),
+        keeper_hash
+    );
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        playlist_before
+    );
+    let manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].path, "01 - Real Sample.flac");
+    assert_eq!(
+        manifest.entries[0].keeper,
+        "../Real Album B/01 - Real Sample.flac"
+    );
+    assert_eq!(
+        fixture
+            .db
+            .slim_vocal_snapshot(&fixture.remove_track.path)
+            .unwrap(),
+        None
+    );
+    let virtual_track = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+    let snapshot = fixture.db.library_snapshot().unwrap();
+    assert!(
+        snapshot
+            .rows()
+            .any(|row| row.path() == fixture.remove_track.path
+                && row.reference_state() == Some("active")
+                && Path::new(row.media()) == fixture.keeper_path.as_path())
+    );
+
+    run_rollback(&fixture.paths, &fixture.db, None, None, &job).unwrap();
+    assert!(fixture.remove_path.is_file());
+    assert!(!quarantine_first.exists());
+    assert!(!manifest_file.exists());
+    assert_eq!(
+        sha256_file(&fixture.remove_path, &|| false)
+            .unwrap()
+            .unwrap(),
+        remove_hash
+    );
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        playlist_before
+    );
+
+    // 2) Apply again; simulate keeper loss -> invalid, restore -> active,
+    // external unique move -> repoint, purge quarantine -> reference intact,
+    // then explicit removal -> manifest/virtual row gone, audio untouched.
+    let (_, built_second, _) = preserve_plan_and_apply(&fixture, &job);
+    let quarantine_second = PathBuf::from(&built_second.public.entries[0].quarantine_path);
+    let manifest_bytes = fs::read(&manifest_file).unwrap();
+    fs::remove_file(&fixture.keeper_path).unwrap();
+    crate::scan::scan_roots(
+        &fixture.roots,
+        &fixture.db,
+        crate::scan::ScanOptions::default(),
+        &mut progress,
+    )
+    .unwrap();
+    let invalid = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        invalid.invalid_code.as_deref(),
+        Some(crate::references::INVALID_KEEPER_MISSING)
+    );
+    assert_eq!(fs::read(&manifest_file).unwrap(), manifest_bytes);
+    assert!(
+        fixture
+            .db
+            .get_track_by_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_some()
+    );
+    let report = crate::scan::verify_references(&fixture.db, &fixture.roots).unwrap();
+    assert_eq!(report.invalid, 1);
+    assert_eq!(report.problems, 1);
+
+    fs::copy(&source, &fixture.keeper_path).unwrap();
+    crate::scan::scan_roots(
+        &fixture.roots,
+        &fixture.db,
+        crate::scan::ScanOptions::default(),
+        &mut progress,
+    )
+    .unwrap();
+    let restored = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.state, crate::references::ReferenceState::Active);
+    assert_eq!(fs::read(&manifest_file).unwrap(), manifest_bytes);
+
+    let moved = fixture.album_b.join("moved - Real Sample.flac");
+    fs::rename(&fixture.keeper_path, &moved).unwrap();
+    crate::scan::scan_roots(
+        &fixture.roots,
+        &fixture.db,
+        crate::scan::ScanOptions::default(),
+        &mut progress,
+    )
+    .unwrap();
+    let moved_canonical = fs::canonicalize(&moved).unwrap();
+    let repointed = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(repointed.state, crate::references::ReferenceState::Active);
+    assert_eq!(Path::new(&repointed.keeper_path), moved_canonical.as_path());
+    let manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(
+        manifest.entries[0].keeper,
+        "../Real Album B/moved - Real Sample.flac"
+    );
+    let report = crate::scan::verify_references(&fixture.db, &fixture.roots).unwrap();
+    assert_eq!(report.problems, 0, "{report:?}");
+
+    let snapshot = fixture.db.library_snapshot().unwrap();
+    let snapshot_row = snapshot
+        .rows()
+        .find(|row| row.path() == fixture.remove_track.path)
+        .expect("virtual row remains in snapshot");
+    assert_eq!(snapshot_row.reference_state(), Some("active"));
+
+    let purge_plan = job
+        .purge_plan(&SlimPurgeRequest {
+            all: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        purge_plan.conflicts.is_empty(),
+        "{:?}",
+        purge_plan.conflicts
+    );
+    let purge_token = purge_plan.token.clone();
+    let built_purge = job.take_purge_plan_for_token(&purge_token).unwrap();
+    run_purge(&fixture.paths, &built_purge, &purge_token, &job).unwrap();
+    assert!(!quarantine_second.exists());
+    assert!(moved.is_file());
+    assert_eq!(
+        fs::read(&manifest_file).unwrap(),
+        crate::references::read_manifest(&manifest_file)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
+    );
+    let active = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.state, crate::references::ReferenceState::Active);
+
+    let removed = crate::references::manage::remove_reference(
+        &fixture.db,
+        &crate::references::manage::ReferenceSelector::Path(fixture.remove_track.path.clone()),
+        100,
+    )
+    .unwrap();
+    assert!(removed.manifest_deleted);
+    assert!(!manifest_file.exists());
+    assert!(moved.is_file());
+    assert_eq!(
+        sha256_file(&moved, &|| false).unwrap().unwrap(),
+        keeper_hash
+    );
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .db
+            .get_track_by_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        playlist_before
+    );
+    assert_eq!(
+        sha256_file(&source, &|| false).unwrap().unwrap(),
+        source_hash_before
+    );
+}

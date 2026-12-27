@@ -238,6 +238,30 @@ impl Engine {
         Ok(())
     }
 
+    /// Explicit album-reference removal rewrites a manifest and DB rows, so
+    /// every background pass that reads or writes library paths must be idle.
+    pub(crate) fn reject_background_before_reference_change(&self) -> Result<()> {
+        let running = [
+            ("扫描", self.scan_job.status().running),
+            ("响度分析", self.analysis.status().running),
+            ("人声分类", self.vocal.status().running),
+            (
+                "文件整理",
+                self.organize.running() || self.organize.planning(),
+            ),
+            ("元数据补全", self.metadata.busy()),
+            ("曲库瘦身", self.slim.running()),
+        ]
+        .into_iter()
+        .find_map(|(name, running)| running.then_some(name));
+        if let Some(name) = running {
+            return Err(Error::Other(format!(
+                "{name}正在运行，请先等待完成或取消后再移除专辑引用"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn reject_background_before_slim(&self) -> Result<()> {
         let running = [
             ("扫描", self.scan_job.status().running),

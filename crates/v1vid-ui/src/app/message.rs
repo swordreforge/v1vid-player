@@ -466,6 +466,13 @@ pub enum Message {
     PlayAlbumAt(usize),
     /// Pick one quality variant of a logical song by library track index.
     SelectVariant(usize),
+    /// Arm (first click) then confirm (second click) explicit reference removal.
+    RemoveReference(String),
+    /// Result of explicit `library.refs.remove` for one virtual row.
+    ReferenceRemoved {
+        path: String,
+        result: Result<v1vid_core::api::ReferenceRemoveResult, String>,
+    },
     WallHover(f32, f32, f32, f32),
     WallLeave,
     WallPress,

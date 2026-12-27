@@ -116,6 +116,10 @@ v1vid ctl vocal snapshot       # revision + per-track class/score/source
 v1vid ctl organize plan        # album-directory dry-run move plan
 v1vid ctl organize apply       # confirm token; move/split albums (stop playback first)
 v1vid ctl organize rollback    # restore the latest applied move journal
+v1vid ctl slim analyze         # read-only duplicate/slim report
+v1vid ctl refs list            # album-reference projection (active/invalid)
+v1vid ctl refs verify          # read-only manifest/disk/DB diagnostic
+v1vid ctl refs remove <path|id> --confirm  # remove manifest entry/virtual row only
 v1vid ctl lyrics on            # toggle lyric overlay
 v1vid ctl quit
 ```
