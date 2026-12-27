@@ -10,20 +10,36 @@ on:
     paths:
       - 'crates/**'
       - 'vendor/**'
+      - 'assets/**'
+      - 'docs/**'
+      - 'packaging/**'
+      - 'scripts/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
+      - 'deny.toml'
+      - 'LICENSE'
+      - 'README.md'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'rust-toolchain*'
-      - '.github/workflows/**'
+      - '.github/**'
   pull_request:
     paths:
       - 'crates/**'
       - 'vendor/**'
+      - 'assets/**'
+      - 'docs/**'
+      - 'packaging/**'
+      - 'scripts/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
+      - 'deny.toml'
+      - 'LICENSE'
+      - 'README.md'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'rust-toolchain*'
-      - '.github/workflows/**'
+      - '.github/**'
   workflow_dispatch:
 
 concurrency:
@@ -63,6 +79,12 @@ jobs:
       # change instead of letting the page show a stale table.
       - name: Third-party table is current
         run: python3 scripts/third-party.py --check
+      - name: Debug install tree is valid
+        run: |
+          cargo build --locked -p v1vid
+          ./scripts/package.sh target/debug/v1vid \
+            "$RUNNER_TEMP/v1vid-debug.tar.gz"
+          bash scripts/check-package.sh "$RUNNER_TEMP/v1vid-debug.tar.gz"
 
   # Supply chain and doc rot. `cargo deny` reads only Cargo.lock, so it is the
   # cheapest real gate here: the advisory database, the license policy in

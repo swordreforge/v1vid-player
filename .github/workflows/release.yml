@@ -1,8 +1,8 @@
 name: release
 
-# Artifacts only: tags and manual runs. Keeping this off `push` is deliberate;
-# a full gnu/musl matrix is ~1 hour of runner time and produces ~50 MB of
-# artifacts per run.
+# Tagged runs build and publish the complete release asset set. Manual runs
+# still build the matrix and upload Actions artifacts without creating a
+# GitHub Release.
 on:
   push:
     tags: ['v*']
@@ -66,24 +66,12 @@ jobs:
           ./scripts/package.sh target/release/v1vid \
             "v1vid-${{ matrix.target }}.tar.gz"
       - name: Check payload
-        run: |
-          list="$(tar -tzf "v1vid-${{ matrix.target }}.tar.gz")"
-          for file in \
-            usr/bin/v1vid \
-            usr/share/applications/v1vid.desktop \
-            usr/share/icons/hicolor/scalable/apps/v1vid.svg \
-            usr/share/icons/hicolor/16x16/apps/v1vid.png \
-            usr/share/icons/hicolor/512x512/apps/v1vid.png \
-            usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
-            usr/lib/udev/rules.d/70-leteciel-dac.rules \
-            LICENSE THIRD_PARTY_NOTICES.md; do
-            grep -q "/$file$" <<<"$list" || { echo "missing $file" >&2; exit 1; }
-          done
-          echo "$list"
+        run: bash scripts/check-package.sh "v1vid-${{ matrix.target }}.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-${{ matrix.target }}
           path: v1vid-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
           retention-days: 7
 
   # Alpine instead of the default static-musl target: rustup's static toolchain
@@ -125,22 +113,107 @@ jobs:
           ./scripts/package.sh target/musl-ci/release/v1vid \
             "v1vid-${{ matrix.target }}.tar.gz"
       - name: Check payload
-        run: |
-          list="$(tar -tzf "v1vid-${{ matrix.target }}.tar.gz")"
-          for file in \
-            usr/bin/v1vid \
-            usr/share/applications/v1vid.desktop \
-            usr/share/icons/hicolor/scalable/apps/v1vid.svg \
-            usr/share/icons/hicolor/16x16/apps/v1vid.png \
-            usr/share/icons/hicolor/512x512/apps/v1vid.png \
-            usr/share/metainfo/io.github.swordreforge.v1vid.metainfo.xml \
-            usr/lib/udev/rules.d/70-leteciel-dac.rules \
-            LICENSE THIRD_PARTY_NOTICES.md; do
-            grep -q "/$file$" <<<"$list" || { echo "missing $file" >&2; exit 1; }
-          done
-          echo "$list"
+        run: bash scripts/check-package.sh "v1vid-${{ matrix.target }}.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-${{ matrix.target }}
           path: v1vid-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
           retention-days: 7
+
+  build-windows:
+    name: x86_64-pc-windows-msvc
+    uses: ./.github/workflows/windows.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-gnu, build-musl, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v1vid-*
+          path: dist
+          merge-multiple: true
+      - name: Validate release set
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test -n "$version"
+          case "$GITHUB_REF_NAME" in
+            "v$version"|"v$version"-*)
+              ;;
+            *)
+              echo "tag $GITHUB_REF_NAME does not match workspace version $version" >&2
+              exit 1
+              ;;
+          esac
+
+          expected=(
+            "v1vid-x86_64-unknown-linux-gnu.tar.gz"
+            "v1vid-aarch64-unknown-linux-gnu.tar.gz"
+            "v1vid-x86_64-unknown-linux-musl.tar.gz"
+            "v1vid-aarch64-unknown-linux-musl.tar.gz"
+            "v1vid-x86_64-pc-windows-msvc.zip"
+          )
+          for file in "${expected[@]}"; do
+            test -f "dist/$file" || { echo "missing release asset: $file" >&2; exit 1; }
+          done
+
+          mapfile -t actual < <(find dist -maxdepth 1 -type f -printf '%f\n' | sort)
+          mapfile -t sorted_expected < <(printf '%s\n' "${expected[@]}" | sort)
+          if ! diff -u <(printf '%s\n' "${sorted_expected[@]}") <(printf '%s\n' "${actual[@]}"); then
+            echo "release asset set differs from the expected matrix" >&2
+            exit 1
+          fi
+
+          bash scripts/check-package.sh dist/v1vid-x86_64-unknown-linux-gnu.tar.gz
+          bash scripts/check-package.sh dist/v1vid-aarch64-unknown-linux-gnu.tar.gz
+          bash scripts/check-package.sh dist/v1vid-x86_64-unknown-linux-musl.tar.gz
+          bash scripts/check-package.sh dist/v1vid-aarch64-unknown-linux-musl.tar.gz
+          unzip -tq dist/v1vid-x86_64-pc-windows-msvc.zip
+          mapfile -t zip_entries < <(unzip -Z1 dist/v1vid-x86_64-pc-windows-msvc.zip)
+          for entry in "${zip_entries[@]}"; do
+            case "$entry" in
+              /*|../*|*/../*|*/..)
+                echo "unsafe Windows archive entry: $entry" >&2
+                exit 1
+                ;;
+            esac
+          done
+          for file in v1vid.exe v1vid-ui.exe v1vid.ico README.md LICENSE THIRD_PARTY_NOTICES.md; do
+            printf '%s\n' "${zip_entries[@]}" | grep -qxF "$file" ||
+              { echo "missing Windows archive entry: $file" >&2; exit 1; }
+          done
+          test "${#zip_entries[@]}" -eq 6
+          (
+            cd dist
+            sha256sum "${expected[@]}" > SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          mapfile -t assets < <(find dist -maxdepth 1 -type f -printf '%p\n' | sort)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            prerelease=()
+            [[ "$tag" == *-* ]] && prerelease=(--prerelease)
+            gh release create "$tag" "${assets[@]}" \
+              --title "$tag" \
+              --generate-notes \
+              "${prerelease[@]}"
+          fi

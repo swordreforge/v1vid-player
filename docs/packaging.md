@@ -14,6 +14,16 @@ release workflow publishes:
 sudo cp -a dist/v1vid-*/usr/ /
 ```
 
+Pushing a `v<version>` tag builds the four Linux tarballs and the static-CRT
+Windows zip, then attaches them to a GitHub Release together with
+`SHA256SUMS`. The tag must match the workspace version; a suffix such as
+`-rc1` is also accepted for a prerelease. After downloading the assets, verify
+them from the directory containing the files:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
 `packaging/aur/` holds the two AUR packages: `v1vid` builds from source with
 the distribution's stable rust, `v1vid-bin` installs the release tarball.
 `assets/icon/v1vid.svg` is the icon source (original geometry, accent taken
@@ -31,9 +41,9 @@ sudo cp -a dist/v1vid-*/usr/ /
 sudo update-desktop-database /usr/share/applications 2>/dev/null || true
 ```
 
-The third file that matters is `LICENSE`/`THIRD_PARTY_NOTICES.md`: the AAC
-decoder's license requires its text to accompany binary distributions, which
-`package.sh` installs under `/usr/share/licenses/v1vid/`. See
+The release tarball carries `LICENSE`/`THIRD_PARTY_NOTICES.md` at its root; the
+`v1vid-bin` AUR package moves both files into its license directory. The AAC
+decoder's license requires this text to accompany binary distributions. See
 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 For launchers that do see user-level entries, install to `~/.local/bin` and

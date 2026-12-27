@@ -1,10 +1,10 @@
 name: windows
 
-# Windows artifact packaging. Kept separate from release.yml so a manual run
-# does not rebuild the full Linux gnu/musl matrix. Tags publish both.
+# Windows artifact packaging. The release workflow calls this reusable workflow
+# for tagged releases; workflow_dispatch keeps the Windows package testable by
+# itself without rebuilding the full Linux gnu/musl matrix.
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -83,8 +83,13 @@ jobs:
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md dist/
           Compress-Archive -Path dist\* -DestinationPath v1vid-x86_64-pc-windows-msvc.zip
 
+      - name: Check payload
+        shell: pwsh
+        run: ./scripts/check-windows-package.ps1 v1vid-x86_64-pc-windows-msvc.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-x86_64-pc-windows-msvc
           path: v1vid-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
           retention-days: 7

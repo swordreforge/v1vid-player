@@ -41,7 +41,14 @@ jobs:
           cp target/riscv64/release/v1vid dist/
           cp README.md LICENSE THIRD_PARTY_NOTICES.md dist/
           tar -czf v1vid-riscv64gc-unknown-linux-gnu.tar.gz -C dist .
+      - name: Check payload
+        run: |
+          list="$(tar -tzf v1vid-riscv64gc-unknown-linux-gnu.tar.gz)"
+          for file in v1vid README.md LICENSE THIRD_PARTY_NOTICES.md; do
+            grep -qxF "$file" <<<"$list" || { echo "missing $file" >&2; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: v1vid-riscv64gc-unknown-linux-gnu
           path: v1vid-riscv64gc-unknown-linux-gnu.tar.gz
+          if-no-files-found: error

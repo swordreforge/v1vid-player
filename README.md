@@ -56,11 +56,10 @@ DSD also use `pactl`, `pw-dump`, `pw-cli` and `pw-link`; the font picker uses
 copy `docs/70-leteciel-dac.rules` to `/etc/udev/rules.d/` and reload udev;
 without it the page still shows USB identity and reports `USB 权限受限`.
 
-Prebuilt Linux artifacts cover x86_64/aarch64 glibc and Alpine musl; a riscv64
-glibc build is a manual QEMU spike. Windows type-checks for
-`x86_64-pc-windows-msvc` and `.github/workflows/windows.yml` builds a static-CRT
-zip with `v1vid.exe`, console-less `v1vid-ui.exe`, `v1vid.ico`, and a native
-`Shell_NotifyIcon` tray. Windows hardware isn't tested here; see
+Prebuilt release assets cover x86_64/aarch64 glibc and Alpine musl, plus a
+static-CRT Windows zip. A riscv64 glibc build is a manual QEMU spike. The
+Windows asset contains `v1vid.exe`, console-less `v1vid-ui.exe`, `v1vid.ico`,
+and a native `Shell_NotifyIcon` tray. Windows hardware isn't tested here; see
 `docs/cross-platform.md` and `docs/windows-tray.md`.
 
 ## Run
