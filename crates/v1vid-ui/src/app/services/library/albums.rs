@@ -15,6 +15,16 @@ use crate::wall;
 
 use super::sync::track_matches;
 
+/// Song-level classification counts for one album. Quality variants are
+/// counted once through the selected logical song row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AlbumVocalCounts {
+    pub(crate) vocal: usize,
+    pub(crate) instrumental: usize,
+    pub(crate) unknown: usize,
+    pub(crate) unclassified: usize,
+}
+
 impl App {
     /// Selected rows for the album page under the active vocal filter, in
     /// disc/track order. Used by "play all" and row playback so hidden rows
@@ -73,18 +83,51 @@ impl App {
     /// Vocal class counts for one album's logical songs, using the same
     /// selected variant as the album page's filter. Verdicts are song-level,
     /// so a quality variant does not add a second song.
-    pub(crate) fn album_vocal_counts(&self, group: &AlbumGroup) -> [usize; 3] {
-        let mut counts = [0usize; 3];
+    pub(crate) fn album_vocal_counts(&self, group: &AlbumGroup) -> AlbumVocalCounts {
+        let mut counts = AlbumVocalCounts::default();
         for song in &group.songs {
-            let class = self
-                .selected_song_row(song)
-                .and_then(|row| self.vocal_derived.class_of(row.path()));
-            let bucket = match class {
-                Some(VocalClass::Vocal) => 0,
-                Some(VocalClass::Instrumental) => 1,
-                _ => 2,
+            let Some(row) = self.selected_song_row(song) else {
+                continue;
             };
-            counts[bucket] += 1;
+            match self.vocal_derived.entry(row.path()) {
+                None => counts.unclassified += 1,
+                Some(entry) => match entry.class {
+                    VocalClass::Vocal => counts.vocal += 1,
+                    VocalClass::Instrumental => counts.instrumental += 1,
+                    VocalClass::Unknown => counts.unknown += 1,
+                },
+            }
+        }
+        counts
+    }
+
+    /// Total duration of the logical songs in an album, using the same
+    /// selected quality variant as album playback.
+    pub(crate) fn album_duration_ms(&self, group: &AlbumGroup) -> u64 {
+        group
+            .songs
+            .iter()
+            .filter_map(|song| self.selected_song_row(song))
+            .map(|track| track.duration_ms())
+            .sum()
+    }
+
+    /// Counts active and invalid album-reference rows among the selected
+    /// logical songs. CUE rows and ordinary files are excluded.
+    pub(crate) fn album_reference_counts(&self, group: &AlbumGroup) -> [usize; 2] {
+        let mut counts = [0usize; 2];
+        for song in &group.songs {
+            let Some(row) = self.selected_song_row(song) else {
+                continue;
+            };
+            if !row.is_reference() {
+                continue;
+            }
+            if row.is_reference_active() {
+                counts[0] += 1;
+            } else {
+                counts[1] += 1;
+            }
         }
         counts
     }

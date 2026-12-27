@@ -6,7 +6,7 @@ use iced::{
 };
 
 use crate::app::Message;
-use crate::app::{App, WallArt, WallInfo};
+use crate::app::{App, WallArt, WallInfo, format_ms};
 use crate::canvas::{Canvas, Placed};
 use crate::library::{AlbumGroup, WallEffect, wrap};
 use crate::typography;
@@ -17,8 +17,9 @@ use crate::wall::WALL_GAP;
 /// Movement in pixels below which a release still counts as a click.
 const WALL_DRAG_THRESHOLD: f32 = 6.0;
 const WALL_INFO_WIDTH: f32 = 328.0;
-const WALL_INFO_HEIGHT: f32 = 120.0;
+const WALL_INFO_HEIGHT: f32 = 176.0;
 const WALL_INFO_GAP: f32 = 12.0;
+const WALL_INFO_MAX_QUALITY_LINES: usize = 4;
 
 impl App {
     pub(crate) fn wall_page(&self) -> Element<'_, Message> {
@@ -232,78 +233,138 @@ impl App {
         let muted = self.muted();
         let text_color = self.text_color();
 
-        let [vocal, instrumental, unknown] = self.album_vocal_counts(group);
-        let mut quality_lines: Vec<Element<'_, Message>> = self
-            .album_quality_counts(group)
-            .into_iter()
-            .map(|(label, count)| {
-                text(format!("{label} × {count}"))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL))
-                    .color(muted)
-                    .width(Length::Fill)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                    .into()
-            })
-            .collect();
-        if quality_lines.is_empty() {
-            quality_lines.push(
-                text("暂无音质信息")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL))
-                    .color(muted)
-                    .into(),
-            );
-        }
+        let vocal_counts = self.album_vocal_counts(group);
+        let quality_counts = self.album_quality_counts(group);
+        let quality_summary = quality_counts
+            .iter()
+            .take(WALL_INFO_MAX_QUALITY_LINES)
+            .map(|(label, count)| format!("{label} × {count}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let quality_overflow = quality_counts
+            .len()
+            .saturating_sub(WALL_INFO_MAX_QUALITY_LINES);
+        let artist = if group.artist.trim().is_empty() {
+            "未知艺术家"
+        } else {
+            group.artist.as_str()
+        };
+        let total_duration = format_ms(self.album_duration_ms(group));
+        let [active_references, invalid_references] = self.album_reference_counts(group);
 
-        let content = column![
+        let mut content = column![
             text(group.album.as_str())
                 .font(typography::ui_font())
                 .size(self.px(typography::CALLOUT))
                 .color(text_color)
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            text(artist)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             text(format!(
-                "人声 {vocal} 首 · 纯音乐 {instrumental} 首 · 未判定 {unknown} 首"
+                "{} 首歌曲 · {} 个文件 · {total_duration}",
+                group.songs.len(),
+                group.indices.len(),
             ))
             .font(typography::ui_font())
             .size(self.px(typography::LABEL))
             .color(muted)
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            text("音质情况")
+            text("歌曲分类")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(accent),
-            column(quality_lines).spacing(2).width(Length::Fill),
-        ]
-        .spacing(4)
-        .width(Length::Fill);
+            text(format!(
+                "人声 {} · 纯音乐 {} · 未判定 {} · 未分类 {}",
+                vocal_counts.vocal,
+                vocal_counts.instrumental,
+                vocal_counts.unknown,
+                vocal_counts.unclassified,
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::LABEL))
+            .color(muted)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            text(format!("文件规格（{} 个文件）", group.indices.len()))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(accent),
+        ];
+
+        if quality_counts.is_empty() {
+            content = content.push(
+                text("暂无规格信息")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            );
+        } else {
+            content = content.push(
+                text(quality_summary)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(muted),
+            );
+            if quality_overflow > 0 {
+                content = content.push(
+                    text(format!("还有 {quality_overflow} 种规格"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::LABEL))
+                        .color(muted),
+                );
+            }
+        }
+
+        if active_references > 0 || invalid_references > 0 {
+            let reference_text = match (active_references, invalid_references) {
+                (active, 0) => format!("含 {active} 首专辑引用"),
+                (0, invalid) => format!("含 {invalid} 首失效专辑引用"),
+                (active, invalid) => {
+                    format!("专辑引用 {active} 首，失效 {invalid} 首")
+                }
+            };
+            content = content.push(
+                text(reference_text)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(if invalid_references > 0 {
+                        Color::from_rgb(1.0, 0.62, 0.35)
+                    } else {
+                        muted
+                    })
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            );
+        }
+
+        let content = content.spacing(4).width(Length::Fill);
 
         let (base, alpha) = self.panel_fill();
-        let card = container(
-            iced::widget::scrollable(content)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fixed(WALL_INFO_WIDTH))
-        .height(Length::Fixed(WALL_INFO_HEIGHT))
-        .padding(12)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: alpha, ..base })),
-            border: Border {
-                radius: 10.0.into(),
-                color: Color { a: 0.45, ..accent },
-                width: 1.0,
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
-            ..container::Style::default()
-        });
+        let card = container(content.width(Length::Fill).height(Length::Fill))
+            .width(Length::Fixed(WALL_INFO_WIDTH))
+            .height(Length::Fixed(WALL_INFO_HEIGHT))
+            .padding(12)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: alpha, ..base })),
+                border: Border {
+                    radius: 10.0.into(),
+                    color: Color { a: 0.45, ..accent },
+                    width: 1.0,
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                ..container::Style::default()
+            });
 
         let origin = Self::wall_info_origin(info.anchor, [width, height]);
         Some(
@@ -529,7 +590,7 @@ mod tests {
         );
         assert_eq!(
             App::wall_info_origin([780.0, 590.0], [800.0, 600.0]),
-            Point::new(440.0, 458.0)
+            Point::new(440.0, 402.0)
         );
         // A viewport smaller than the card clamps it to the origin.
         assert_eq!(
