@@ -7,7 +7,7 @@
 （见第 12、15、16、17、18 节）。跨专辑移除后保留专辑条目的隐藏引用清单已完成 R0–R4，
 见[专辑引用实施记录](library-slim-album-references-impl-plan.md)。
 
-后续提案：[音频测试与缩减音频大小](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
+后续提案：[音频测试与缩减音频大小](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md) · [原型测试方案](audio-test-prototype-plan.md)。
 该提案单独评估原采样率频谱与降采样，现有去重、保留项推荐和隔离清空行为不变。
 
 定位：本地曲库管理的最后一块拼图——找出重复文件、同曲不同音质变体和跨专辑重复录音，
