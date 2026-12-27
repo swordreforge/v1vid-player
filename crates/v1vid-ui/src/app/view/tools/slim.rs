@@ -7,6 +7,52 @@ use crate::app::format_ms;
 /// complete result is still available through `v1vid ctl slim result`.
 const SLIM_GROUPS_PER_KIND_SHOWN: usize = 40;
 
+fn slim_checkbox_style(
+    accent: Color,
+    text_color: Color,
+    muted: Color,
+) -> impl Fn(&iced::Theme, iced::widget::checkbox::Status) -> iced::widget::checkbox::Style {
+    use iced::widget::checkbox;
+
+    move |_theme, status| {
+        let (checked, disabled, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, false, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, true, false),
+        };
+        let background = if checked {
+            iced::Background::Color(Color { a: 0.32, ..accent })
+        } else if hovered {
+            iced::Background::Color(Color { a: 0.14, ..accent })
+        } else {
+            iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+        };
+        let border_color = if disabled {
+            Color { a: 0.16, ..accent }
+        } else if checked || hovered {
+            accent
+        } else {
+            Color { a: 0.50, ..accent }
+        };
+        checkbox::Style {
+            background,
+            icon_color: Color::WHITE,
+            border: iced::Border {
+                radius: 3.0.into(),
+                width: 1.5,
+                color: border_color,
+            },
+            text_color: Some(if disabled {
+                muted
+            } else if checked {
+                text_color
+            } else {
+                muted
+            }),
+        }
+    }
+}
+
 impl App {
     pub(super) fn slim_tool_panel(&self, accent: Color, muted: Color) -> Element<'static, Message> {
         let text_color = self.text_color();
@@ -492,6 +538,26 @@ impl App {
         }
     }
 
+    fn slim_checkbox(
+        &self,
+        checked: bool,
+        label: String,
+        message: Option<Message>,
+        accent: Color,
+        text_color: Color,
+        muted: Color,
+    ) -> Element<'static, Message> {
+        iced::widget::checkbox(checked)
+            .label(label)
+            .on_toggle_maybe(message.map(|message| move |_checked: bool| message.clone()))
+            .size(16.0)
+            .spacing(6.0)
+            .text_size(self.px(typography::LABEL))
+            .font(typography::ui_font())
+            .style(slim_checkbox_style(accent, text_color, muted))
+            .into()
+    }
+
     fn slim_toggle_button(
         &self,
         label: String,
@@ -787,6 +853,7 @@ impl App {
         muted: Color,
         text_color: Color,
     ) {
+        let busy = self.slim_busy();
         let summary = &result.summary;
         card.push(
             text(format!(
@@ -845,7 +912,7 @@ impl App {
             return;
         }
         card.push(
-            text("按分类折叠：点击分类展开/收起分组，默认只显示分类汇总与已选数量。")
+            text("按分类折叠：点击分类展开/收起分组；分类右侧复选框可全选该类可移出项（保留项不会被勾选）。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
@@ -889,6 +956,23 @@ impl App {
                 .fold((0usize, 0u64), |(count, bytes), entry| {
                     (count.saturating_add(1), bytes.saturating_add(entry.size))
                 });
+            let selectable_paths: Vec<&str> = groups
+                .iter()
+                .flat_map(|group| {
+                    group
+                        .entries
+                        .iter()
+                        .filter(|entry| self.slim_entry_selectable(group, &entry.path))
+                        .map(|entry| entry.path.as_str())
+                })
+                .collect();
+            let selectable_total = selectable_paths.len();
+            let selectable_selected = selectable_paths
+                .iter()
+                .filter(|path| self.slim_selected.contains(**path))
+                .count();
+            let all_selectable_selected =
+                selectable_total > 0 && selectable_selected == selectable_total;
             let mut summary = format!("{} · {} 组", slim_kind_label(kind), groups.len());
             match kind {
                 SlimKind::ExactFile | SlimKind::AudioIdentical | SlimKind::SameSongVariant => {
@@ -926,17 +1010,43 @@ impl App {
             } else {
                 accent
             };
+            let category_checkbox_label = if selectable_total == 0 {
+                match kind {
+                    SlimKind::CrossAlbum => "全选本类（先设保留）".to_string(),
+                    SlimKind::Review | SlimKind::Hardlink => "本类不可移出".to_string(),
+                    _ => "暂无可移出项".to_string(),
+                }
+            } else if all_selectable_selected {
+                format!("取消全选本类（{selectable_total}）")
+            } else if selectable_selected > 0 {
+                format!("全选本类其余（{selectable_selected}/{selectable_total}）")
+            } else {
+                format!("全选本类（{selectable_total}）")
+            };
+            let category_checkbox = self.slim_checkbox(
+                all_selectable_selected,
+                category_checkbox_label,
+                (!busy && selectable_total > 0).then_some(Message::SlimSelectKind(kind)),
+                accent,
+                text_color,
+                muted,
+            );
             card.push(
-                button(
-                    text(label)
-                        .font(typography::ui_font())
-                        .size(self.px(typography::SUBTITLE))
-                        .color(label_color),
-                )
-                .width(Length::Fill)
-                .padding([8, 12])
-                .style(crate::glass::glass_selected(accent, text_color, 8.0, open))
-                .on_press(Message::SlimToggleCategory(kind))
+                row![
+                    button(
+                        text(label)
+                            .font(typography::ui_font())
+                            .size(self.px(typography::SUBTITLE))
+                            .color(label_color),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(crate::glass::glass_selected(accent, text_color, 8.0, open))
+                    .on_press(Message::SlimToggleCategory(kind)),
+                    category_checkbox,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
                 .into(),
             );
             if !open {
@@ -1460,19 +1570,19 @@ impl App {
                         .iter()
                         .all(|path| self.slim_selected.contains(*path));
                     let bulk_label = if all_selected {
-                        "取消本组选择"
+                        format!("取消本组其余项（{}）", selectable.len())
                     } else {
-                        "选择本组其余项"
+                        format!("选择本组其余项（{}）", selectable.len())
                     };
-                    rows.push(self.slim_toggle_button(
-                        bulk_label.into(),
+                    rows.push(self.slim_checkbox(
+                        all_selected,
+                        bulk_label,
                         (!busy).then_some(Message::SlimSelectGroup {
                             group_id: group.id.clone(),
                         }),
                         accent,
                         text_color,
                         muted,
-                        all_selected,
                     ));
                 }
             }
@@ -1595,11 +1705,12 @@ impl App {
                 }
                 if self.slim_entry_selectable(group, &entry.path) {
                     let selected = self.slim_selected.contains(&entry.path);
-                    controls.push(self.slim_toggle_button(
+                    controls.push(self.slim_checkbox(
+                        selected,
                         if selected {
-                            "移出：已选".into()
+                            "已选移出此文件".into()
                         } else {
-                            "选为移出".into()
+                            "移出此文件".into()
                         },
                         (!busy).then_some(Message::SlimToggleRemove {
                             group_id: group.id.clone(),
@@ -1608,7 +1719,6 @@ impl App {
                         accent,
                         text_color,
                         muted,
-                        selected,
                     ));
                 }
             }

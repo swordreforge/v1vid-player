@@ -574,6 +574,8 @@ pub enum Message {
     SlimRefresh,
     /// Explicit remove/keeper selection changes within one analyzed group.
     SlimToggleCategory(SlimKind),
+    /// Select or clear every currently selectable item in one result category.
+    SlimSelectKind(SlimKind),
     SlimToggleRemove {
         group_id: String,
         path: String,

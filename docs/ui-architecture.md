@@ -46,10 +46,15 @@ with per-entry title/artist/album/duration/size/`quality_label`/spectral hint/pa
 evidence and conflict lines, keeper highlight and estimated bytes. Categories are
 collapsed by default with group count, suggested removals/bytes and selected count;
 clicking one category expands its groups and collapses the previously open category
-(session-only `slim_open_category`). Removal candidates default unchecked and only 40
-groups per category render with a CLI pointer for the full report. E1–E3 use the recommended keeper; E4 cross-album groups require an explicit
-`设为保留` choice before other entries can be selected; `Review`, `Hardlink` and groups
-with conflicts have no selection controls. Explicit remove/keeper pairs go to
+(session-only `slim_open_category`). Each category header carries a real glass-styled
+checkbox that selects/clears all currently selectable non-keeper entries in that category
+(other categories stay untouched; disabled for Review/Hardlink and cross-album before a
+keeper is chosen); the per-group `选择本组其余项（N）` checkbox and each selectable entry's
+`移出此文件` checkbox use the same native iced checkbox with a checkmark, while keepers stay
+unchecked. Removal candidates default unchecked and only 40 groups per category render with a
+CLI pointer for the full report. E1–E3 use the recommended keeper; E4 cross-album groups
+require an explicit `设为保留` choice before other entries can be selected; `Review`,
+`Hardlink` and groups with conflicts have no selection controls. Explicit remove/keeper pairs go to
 `library.slim.plan` on a worker (token/conflict/quarantine preview, playlist impact);
 `确认移出` requires stopped playback + valid conflict-free token and polls
 `library.slim.status`; `取消并回滚` cancels an apply; `回滚上次移出` is two-click armed

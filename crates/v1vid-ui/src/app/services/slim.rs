@@ -715,6 +715,45 @@ impl App {
         keeper != path && group.entries.iter().any(|entry| entry.path == path)
     }
 
+    /// Selects (or clears) every currently selectable non-keeper entry in one
+    /// result category. Other categories' selections are left untouched.
+    pub(crate) fn select_slim_kind(&mut self, kind: SlimKind) -> Task<Message> {
+        if self.slim_busy() {
+            return Task::none();
+        }
+        let paths: Vec<String> = {
+            let Some(result) = self.slim_result.as_ref() else {
+                return Task::none();
+            };
+            result
+                .groups
+                .iter()
+                .filter(|group| group.kind == kind)
+                .flat_map(|group| {
+                    group
+                        .entries
+                        .iter()
+                        .filter(|entry| self.slim_entry_selectable(group, &entry.path))
+                        .map(|entry| entry.path.clone())
+                })
+                .collect()
+        };
+        if paths.is_empty() {
+            return Task::none();
+        }
+        let all_selected = paths.iter().all(|path| self.slim_selected.contains(path));
+        if all_selected {
+            for path in paths {
+                self.slim_selected.remove(&path);
+            }
+        } else {
+            self.slim_selected.extend(paths);
+        }
+        self.slim_plan = None;
+        self.slim_error = None;
+        Task::none()
+    }
+
     pub(crate) fn toggle_slim_remove(&mut self, group_id: &str, path: &str) -> Task<Message> {
         if self.slim_busy() {
             return Task::none();
@@ -1277,6 +1316,90 @@ mod tests {
         let _ = app.clear_slim_selection();
         assert!(app.slim_plan_request().removals.is_empty());
         assert!(app.slim_plan.is_none());
+    }
+
+    #[test]
+    fn category_select_all_toggles_only_that_kinds_selectable_entries() {
+        let mut app = App {
+            slim_result: Some(result_with_groups(vec![
+                group(
+                    "exact_file-001",
+                    SlimKind::ExactFile,
+                    Some("/music/a.flac"),
+                    &["/music/a.flac", "/music/b.flac"],
+                ),
+                group(
+                    "exact_file-002",
+                    SlimKind::ExactFile,
+                    Some("/music/c.flac"),
+                    &["/music/c.flac", "/music/d.flac", "/music/e.flac"],
+                ),
+                group(
+                    "audio_identical-001",
+                    SlimKind::AudioIdentical,
+                    Some("/music/f.flac"),
+                    &["/music/f.flac", "/music/g.flac"],
+                ),
+                group(
+                    "cross_album-001",
+                    SlimKind::CrossAlbum,
+                    None,
+                    &["/music/Album A/h.flac", "/music/Album B/i.flac"],
+                ),
+                group(
+                    "review-001",
+                    SlimKind::Review,
+                    None,
+                    &["/music/j.flac", "/music/k.flac"],
+                ),
+            ])),
+            ..App::default()
+        };
+
+        // No keeper for cross-album: only E1/E2 groups are category-selectable.
+        let _ = app.select_slim_kind(SlimKind::CrossAlbum);
+        assert!(app.slim_plan_request().removals.is_empty());
+        let _ = app.select_slim_kind(SlimKind::ExactFile);
+        let removals = app.slim_plan_request().removals;
+        let paths: Vec<&str> = removals.iter().map(|item| item.remove.as_str()).collect();
+        assert_eq!(paths, ["/music/b.flac", "/music/d.flac", "/music/e.flac"]);
+        assert!(
+            removals
+                .iter()
+                .all(|item| item.keeper == "/music/a.flac" || item.keeper == "/music/c.flac")
+        );
+
+        // Selecting another category adds to it without disturbing the first.
+        let _ = app.select_slim_kind(SlimKind::AudioIdentical);
+        let paths: Vec<String> = app
+            .slim_plan_request()
+            .removals
+            .into_iter()
+            .map(|item| item.remove)
+            .collect();
+        assert_eq!(paths.len(), 4);
+        assert!(paths.iter().any(|path| path == "/music/g.flac"));
+
+        // Second click clears only that category's selection.
+        let _ = app.select_slim_kind(SlimKind::ExactFile);
+        let paths: Vec<String> = app
+            .slim_plan_request()
+            .removals
+            .into_iter()
+            .map(|item| item.remove)
+            .collect();
+        assert_eq!(paths, ["/music/g.flac"]);
+        let _ = app.select_slim_kind(SlimKind::AudioIdentical);
+        assert!(app.slim_plan_request().removals.is_empty());
+
+        // Review and hardlink categories never select anything.
+        let _ = app.select_slim_kind(SlimKind::Review);
+        assert!(app.slim_plan_request().removals.is_empty());
+
+        // Busy state ignores category selection changes.
+        app.slim_running = true;
+        let _ = app.select_slim_kind(SlimKind::ExactFile);
+        assert!(app.slim_plan_request().removals.is_empty());
     }
 
     #[test]
