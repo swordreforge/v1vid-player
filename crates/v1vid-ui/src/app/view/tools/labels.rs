@@ -158,14 +158,6 @@ pub(super) fn slim_kind_label(kind: SlimKind) -> &'static str {
     }
 }
 
-pub(super) fn slim_confidence_label(confidence: SlimConfidence) -> &'static str {
-    match confidence {
-        SlimConfidence::Strong => "强",
-        SlimConfidence::Medium => "中",
-        SlimConfidence::Low => "低",
-    }
-}
-
 pub(super) fn slim_stage_label(status: &SlimStatus) -> &'static str {
     match status.operation.as_deref() {
         Some("analyze") => match status.stage.as_deref() {

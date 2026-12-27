@@ -71,7 +71,7 @@ impl App {
                     .font(typography::ui_font())
                     .size(self.px(typography::TITLE))
                     .color(accent),
-                text("本地只读分析 · 移出先隔离 · 可回滚/恢复")
+                text("只读分析 · 移出先隔离 · 可回滚")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted),
@@ -126,7 +126,7 @@ impl App {
         }
         if !stopped {
             card.push(
-                text("播放中：只读分析/预览可继续；确认移出或回滚前需先停止播放。")
+                text("播放中：移出/回滚前需停止播放。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -145,7 +145,7 @@ impl App {
             "音质偏好：无损优先".to_string()
         };
         let preserve_label = if self.slim_preserve_album_entry {
-            "保留专辑条目：开（引用清单）".to_string()
+            "保留专辑条目：开".to_string()
         } else {
             "保留专辑条目：关".to_string()
         };
@@ -183,7 +183,7 @@ impl App {
         );
         if self.slim_preserve_album_entry {
             card.push(
-                text("跨专辑移出可保留原专辑虚拟条目（.v1vid-album-refs.bin 隐藏引用清单）；同专辑重复不生成引用，默认关闭。")
+                text("跨专辑移出可保留原专辑条目（隐藏引用清单）；同专辑不生成。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)
@@ -191,7 +191,7 @@ impl App {
             );
         }
         card.push(
-            text("只读分析不删除、不移动、不改标签；移出候选默认不勾选，需先生成计划再显式确认。")
+            text("只读，不改文件；移出前需生成计划并确认。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
@@ -324,7 +324,7 @@ impl App {
         );
 
         let (readiness, readiness_color) = if self.slim_starting {
-            ("正在启动只读分析：不会移动或修改文件。".to_string(), muted)
+            ("正在启动只读分析…".to_string(), muted)
         } else if self.slim_running {
             let operation = self
                 .slim_status
@@ -332,41 +332,32 @@ impl App {
                 .as_deref()
                 .or(self.slim_active_operation.as_deref());
             let text = match operation {
-                Some("analyze") => "只读分析进行中：请查看下方进度；不会改动曲库文件或数据库。",
-                Some("apply") => "正在将选中的文件移入隔离区：请查看下方进度。",
-                Some("rollback") => "正在回滚曲库瘦身日志：请查看下方进度。",
-                Some("purge") => "正在永久删除隔离文件：清空后不可回滚，请查看下方进度。",
-                Some("recovery") => "正在恢复上次未完成的曲库瘦身日志。",
-                _ => "曲库瘦身任务进行中：请查看下方进度。",
+                Some("analyze") => "只读分析中…",
+                Some("apply") => "正在移出到隔离区…",
+                Some("rollback") => "正在回滚…",
+                Some("purge") => "正在永久删除隔离文件（不可回滚）…",
+                Some("recovery") => "正在恢复未完成日志…",
+                _ => "任务进行中…",
             };
             (text.to_string(), muted)
         } else if self.slim_planning {
-            (
-                "正在校验所选文件并生成移出计划与确认令牌…".to_string(),
-                muted,
-            )
+            ("正在生成移出计划…".to_string(), muted)
         } else if self.slim_action_in_flight {
-            ("正在提交曲库瘦身操作…".to_string(), muted)
+            ("正在提交…".to_string(), muted)
         } else if self.slim_result_in_flight {
-            ("正在读取分析结果…".to_string(), muted)
+            ("正在读取结果…".to_string(), muted)
         } else if let Some(plan) = plan {
             if plan.summary.conflicts > 0 || plan.token.is_empty() {
                 (
-                    format!(
-                        "计划存在 {} 个冲突，未生成可应用令牌；请按下方冲突处理后重新生成计划。",
-                        plan.summary.conflicts
-                    ),
+                    format!("计划有 {} 个冲突，处理后重新生成。", plan.summary.conflicts),
                     ERROR_TEXT,
                 )
             } else if !stopped {
-                (
-                    "计划已就绪，但正在播放：停止播放后才能点击「确认移出」。".to_string(),
-                    WARNING,
-                )
+                ("计划就绪；停止播放后可确认移出。".to_string(), WARNING)
             } else {
                 (
                     format!(
-                        "计划已就绪：{} 个文件（{}）；确认后移入隔离区。",
+                        "计划就绪：{} 项 / {}；确认后移入隔离区。",
                         plan.summary.files,
                         format_bytes(plan.summary.bytes)
                     ),
@@ -380,20 +371,20 @@ impl App {
             if stale {
                 (
                     format!(
-                        "分析结果已过期：分析版本 {}，当前曲库版本 {}；请重新分析（生成计划会被拒绝）。",
+                        "分析已过期（{} → {}），请重新分析。",
                         result.revision, self.library_revision
                     ),
                     WARNING,
                 )
             } else if selection_count == 0 {
                 (
-                    "分析结果只读：在下方逐组选择要移出的文件；默认不勾选，跨专辑重复需手动指定保留项。".to_string(),
+                    "只读结果：选择要移出的条目（默认不勾选）。".to_string(),
                     text_color,
                 )
             } else {
                 (
                     format!(
-                        "已选择 {} 个文件（约 {}）：点击「生成移出计划」校验冲突并生成确认令牌。",
+                        "已选 {} 项 / {}，可生成移出计划。",
                         selection_count,
                         format_bytes(selection_bytes)
                     ),
@@ -401,15 +392,9 @@ impl App {
                 )
             }
         } else if self.slim_error.is_some() {
-            (
-                "上次操作失败：查看上方错误后重试；如涉及分析结果请重新分析。".to_string(),
-                ERROR_TEXT,
-            )
+            ("上次操作失败，请查看错误后重试。".to_string(), ERROR_TEXT)
         } else {
-            (
-                "还没有分析结果：点击「开始分析」执行只读扫描；进入本页不会自动开始。".to_string(),
-                muted,
-            )
+            ("未分析：点击「开始分析」。".to_string(), muted)
         };
         card.push(
             text(readiness)
@@ -442,7 +427,7 @@ impl App {
         if let Some(journal) = &status.last_journal {
             card.push(
                 text(format!(
-                    "最近日志：{} · {} 个文件 · 已移出 {} 项 · {} · {}",
+                    "最近：{} · {} 文件 · 已移出 {} · {} · {}",
                     journal.id,
                     journal.files,
                     journal.moved,
@@ -472,7 +457,7 @@ impl App {
         {
             card.push(
                 text(format!(
-                    "可回滚日志：{} · {} 个文件 · {} · {}",
+                    "可回滚：{} · {} 文件 · {} · {}",
                     journal.id,
                     journal.files,
                     format_bytes(journal.bytes),
@@ -486,9 +471,9 @@ impl App {
         }
         card.push(
             text(format!(
-                "移出文件先进入隔离区，仍占用磁盘空间；需在「隔离区清空」中预览并二次确认后才会永久删除（不可回滚）。日志与隔离区：{} / {}；确认移出/回滚/清空前需停止播放。",
-                self.data_dir.join("quarantine").join("slimming").display(),
+                "移出先入隔离区（清空不可回滚）· 日志：{} · 隔离区：{}",
                 self.data_dir.join("slim").display(),
+                self.data_dir.join("quarantine").join("slimming").display(),
             ))
             .font(typography::ui_font())
             .size(self.px(typography::CAPTION))
@@ -594,8 +579,6 @@ impl App {
             || self.slim_starting
             || self.slim_cancel_in_flight
             || self.slim_action_in_flight
-            || status.total > 0
-            || status.done > 0
             || status.last_error.is_some()
             || status.cancelled;
         if !show_progress {
@@ -877,41 +860,46 @@ impl App {
         let summary = &result.summary;
         card.push(
             text(format!(
-                "分析：扫描曲库 {} 首 · 分组 {} · 可建议移出 {}（约 {}）· 完全相同 {} · PCM 相同 {} · 同曲不同音质 {} · 跨专辑 {} · 硬链接 {} · 人工复核 {}",
+                "扫描 {} 首 · {} 组 · 建议移出 {} 项 / {} · 版本 {}",
                 summary.tracks_scanned,
                 summary.groups,
                 summary.exact_files + summary.audio_identical + summary.same_song_variants,
                 format_bytes(summary.bytes_reclaimable),
-                summary.exact_files,
-                summary.audio_identical,
-                summary.same_song_variants,
-                summary.cross_album,
-                summary.hardlinks,
-                summary.review,
+                result.revision,
             ))
             .font(typography::ui_font())
             .size(self.px(typography::BODY))
             .color(text_color)
             .into(),
         );
-        card.push(
-            text(format!(
-                "跳过：引用 {} · CUE {} · 缺失 {} · 符号链接 {} · 无效 {} · 错误 {} · 指纹新计算 {} / 缓存命中 {} · 分析版本 {}",
-                summary.skipped_reference,
-                summary.skipped_cue,
-                summary.skipped_missing,
-                summary.skipped_symlink,
-                summary.skipped_invalid,
-                summary.errors,
-                summary.fingerprints_computed,
-                summary.fingerprints_cached,
-                result.revision,
-            ))
-            .font(typography::ui_font())
-            .size(self.px(typography::CAPTION))
-            .color(muted)
-            .into(),
-        );
+        let mut skip_parts: Vec<String> = Vec::new();
+        for (label, count) in [
+            ("引用", summary.skipped_reference),
+            ("CUE", summary.skipped_cue),
+            ("缺失", summary.skipped_missing),
+            ("链接", summary.skipped_symlink),
+            ("无效", summary.skipped_invalid),
+            ("错误", summary.errors),
+        ] {
+            if count > 0 {
+                skip_parts.push(format!("{label} {count}"));
+            }
+        }
+        if summary.fingerprints_computed > 0 {
+            skip_parts.push(format!("指纹新算 {}", summary.fingerprints_computed));
+        }
+        if summary.fingerprints_cached > 0 {
+            skip_parts.push(format!("缓存命中 {}", summary.fingerprints_cached));
+        }
+        if !skip_parts.is_empty() {
+            card.push(
+                text(format!("跳过：{}", skip_parts.join(" · ")))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
         for warning in result.warnings.iter().take(3) {
             card.push(
                 text(format!("分析警告：{warning}"))
@@ -932,7 +920,7 @@ impl App {
             return;
         }
         card.push(
-            text("按分类折叠：点击分类展开/收起分组；分类右侧复选框可全选该类可移出项（保留项不会被勾选）。")
+            text("点击分类展开；右侧复选框全选可移出项。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
@@ -1005,21 +993,16 @@ impl App {
             let all_selectable_selected =
                 selectable_total > 0 && selectable_selected == selectable_total;
             let mut summary = format!("{} · {} 组", slim_kind_label(kind), groups.len());
-            match kind {
-                SlimKind::ExactFile | SlimKind::AudioIdentical | SlimKind::SameSongVariant => {
-                    if suggested_files > 0 {
-                        summary.push_str(&format!(
-                            " · 建议可移出 {} 项 / {}",
-                            suggested_files,
-                            format_bytes(suggested_bytes)
-                        ));
-                    } else {
-                        summary.push_str(" · 暂无可移出项");
-                    }
-                }
-                SlimKind::CrossAlbum => summary.push_str(" · 仅报告，需手动选边"),
-                SlimKind::Review => summary.push_str(" · 仅人工复核"),
-                SlimKind::Hardlink => summary.push_str(" · 不占额外空间"),
+            if matches!(
+                kind,
+                SlimKind::ExactFile | SlimKind::AudioIdentical | SlimKind::SameSongVariant
+            ) && suggested_files > 0
+            {
+                summary.push_str(&format!(
+                    " · 可移出 {} 项 / {}",
+                    suggested_files,
+                    format_bytes(suggested_bytes)
+                ));
             }
             if selected_count > 0 {
                 summary.push_str(&format!(
@@ -1029,11 +1012,7 @@ impl App {
                 ));
             }
             let open = self.slim_open_category == Some(kind);
-            let label = format!(
-                "{} {summary} · {}",
-                if open { "▾" } else { "▸" },
-                if open { "收起" } else { "展开" }
-            );
+            let label = format!("{} {summary}", if open { "▾" } else { "▸" });
             let label_color = if matches!(kind, SlimKind::Review | SlimKind::Hardlink) {
                 muted
             } else if open {
@@ -1043,9 +1022,8 @@ impl App {
             };
             let category_checkbox_label = if selectable_total == 0 {
                 match kind {
-                    SlimKind::CrossAlbum => "全选本类（先设保留）".to_string(),
-                    SlimKind::Review | SlimKind::Hardlink => "本类不可移出".to_string(),
-                    _ => "暂无可移出项".to_string(),
+                    SlimKind::CrossAlbum => "先设保留".to_string(),
+                    _ => "不可选".to_string(),
                 }
             } else if all_selectable_selected {
                 format!("取消全选本类（{selectable_total}）")
@@ -1111,7 +1089,7 @@ impl App {
         let busy = self.slim_busy();
         let stopped = self.player.status == PlaybackStatus::Stopped;
         card.push(
-            text("隔离区清空（永久删除，不可回滚）")
+            text("隔离区（永久删除，不可回滚）")
                 .font(typography::ui_font())
                 .size(self.px(typography::SUBTITLE))
                 .color(accent)
@@ -1140,7 +1118,7 @@ impl App {
         if let Some(list) = &self.slim_quarantine {
             card.push(
                 text(format!(
-                    "隔离区占用：{} 个操作 · {} 个隔离文件 / {}（可清空 {} 个 / {}）",
+                    "隔离区：{} 操作 · {} 文件 / {} · 可清空 {} / {}",
                     list.operations.len(),
                     list.total_files,
                     format_bytes(list.total_bytes),
@@ -1162,33 +1140,31 @@ impl App {
                 "生成清空计划中…".to_string()
             } else {
                 format!(
-                    "预览清空全部可清空项（{} 文件 / {}）",
+                    "预览清空全部（{} / {}）",
                     list.purgeable_files,
                     format_bytes(list.purgeable_bytes)
                 )
             };
-            card.push(
-                row![
-                    self.slim_action_button(
-                        "刷新隔离区".into(),
-                        can_refresh.then_some(Message::SlimQuarantineRefresh),
-                        accent,
-                        text_color,
-                        muted,
-                    ),
-                    self.slim_toggle_button(
-                        all_label,
-                        can_all.then_some(Message::SlimPurgeAll),
-                        accent,
-                        text_color,
-                        muted,
-                        false,
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .into(),
-            );
+            let mut quarantine_actions = row![self.slim_action_button(
+                "刷新隔离区".into(),
+                can_refresh.then_some(Message::SlimQuarantineRefresh),
+                accent,
+                text_color,
+                muted,
+            )]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if list.purgeable_files > 0 || self.slim_purge_planning {
+                quarantine_actions = quarantine_actions.push(self.slim_toggle_button(
+                    all_label,
+                    can_all.then_some(Message::SlimPurgeAll),
+                    accent,
+                    text_color,
+                    muted,
+                    false,
+                ));
+            }
+            card.push(quarantine_actions.into());
 
             let visible: Vec<&v1vid_core::api::SlimQuarantineOperation> = list
                 .operations
@@ -1199,24 +1175,14 @@ impl App {
                 })
                 .take(20)
                 .collect();
-            if visible.is_empty() {
-                card.push(
-                    text("隔离区没有待清空的隔离文件。")
-                        .font(typography::ui_font())
-                        .size(self.px(typography::CAPTION))
-                        .color(muted)
-                        .into(),
-                );
-            }
             for operation in &visible {
                 let mut rows: Vec<Element<'static, Message>> = vec![
                     text(format!(
-                        "{} · {} · 隔离文件 {} 个 / {} · 日志 {} 字节",
+                        "{} · {} · 待清空 {} / {}",
                         operation.id,
                         slim_quarantine_state_label(operation),
                         operation.quarantined_files,
                         format_bytes(operation.quarantined_bytes),
-                        operation.bytes,
                     ))
                     .font(typography::ui_font())
                     .size(self.px(typography::LABEL))
@@ -1235,7 +1201,7 @@ impl App {
                 for entry in operation.entries.iter().take(3) {
                     rows.push(
                         text(format!(
-                            "隔离：{} · 原路径：{} · {} · {}",
+                            "隔离：{} · 原：{} · {} · {}",
                             entry.quarantine_path,
                             entry.remove_path,
                             format_bytes(entry.size),
@@ -1318,7 +1284,7 @@ impl App {
             if list.operations.len() > visible.len() {
                 card.push(
                     text(format!(
-                        "…另有 {} 个历史日志未显示；完整列表请用 `v1vid ctl slim quarantine list` 查看。",
+                        "…另有 {} 个历史日志（`ctl slim quarantine list`）",
                         list.operations.len().saturating_sub(visible.len())
                     ))
                     .font(typography::ui_font())
@@ -1531,7 +1497,7 @@ impl App {
             );
         }
         card.push(
-            text("永久清空只删除隔离区中的原样副本，不影响保留曲目与曲库记录；确认前会逐项校验路径、大小与 SHA-256，文件变化会被拒绝。")
+            text("永久清空只删隔离副本；删除前校验路径、大小与 SHA-256。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
@@ -1551,16 +1517,14 @@ impl App {
         let keeper = self.slim_group_keeper(group);
         let mut rows: Vec<Element<'static, Message>> = Vec::new();
         let estimate = if group.bytes_reclaimable > 0 {
-            format!("预计可移出 {}", format_bytes(group.bytes_reclaimable))
+            format!(" · 可移出 {}", format_bytes(group.bytes_reclaimable))
         } else {
-            "仅报告/不可移出".to_string()
+            String::new()
         };
         rows.push(
             text(format!(
-                "{} · {} · 置信度 {} · {} 项 · {}",
-                group.id,
+                "{} · {} 项{}",
                 slim_kind_label(group.kind),
-                slim_confidence_label(group.confidence),
                 group.entries.len(),
                 estimate,
             ))
@@ -1599,7 +1563,7 @@ impl App {
                 conflict.detail.as_str()
             };
             rows.push(
-                text(format!("冲突/警告：{detail}"))
+                text(format!("冲突：{detail}"))
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1622,7 +1586,7 @@ impl App {
         if actionable {
             if group.kind == SlimKind::CrossAlbum && keeper.is_none() {
                 rows.push(
-                    text("跨专辑重复默认只报告：请先手动指定保留项，再选择要移出的其他文件。")
+                    text("先指定保留项，再选择移出文件。")
                         .font(typography::ui_font())
                         .size(self.px(typography::CAPTION))
                         .color(WARNING)
@@ -1659,7 +1623,7 @@ impl App {
             }
         } else if !group.conflicts.is_empty() {
             rows.push(
-                text("存在冲突证据：整组仅展示，不可移出。")
+                text("有冲突，仅展示。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1667,7 +1631,7 @@ impl App {
             );
         } else if group.kind == SlimKind::Hardlink {
             rows.push(
-                text("硬链接指向同一文件，不占用额外空间，不按重复副本处理。")
+                text("硬链接，不占额外空间。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)
@@ -1675,7 +1639,7 @@ impl App {
             );
         } else if group.kind == SlimKind::Review {
             rows.push(
-                text("需人工复核：仅只读展示，本工具不允许移出该组。")
+                text("仅人工复核。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)

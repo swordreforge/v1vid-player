@@ -9,7 +9,7 @@ use iced::{Alignment, Color, Element, Length};
 
 use v1vid_core::api::{
     MetadataAction, MetadataFilePlan, MetadataInventory, MetadataJournalSummary, MetadataPlan,
-    MetadataSource, OrganizeAction, OrganizeJournalSummary, SlimConfidence, SlimEntry, SlimGroup,
+    MetadataSource, OrganizeAction, OrganizeJournalSummary, SlimEntry, SlimGroup,
     SlimJournalSummary, SlimKind, SlimQuarantineOperation, SlimStatus, VocalClass,
 };
 use v1vid_core::model::PlaybackStatus;

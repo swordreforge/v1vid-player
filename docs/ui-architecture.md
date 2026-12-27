@@ -51,7 +51,11 @@ checkbox that selects/clears all currently selectable non-keeper entries in that
 (other categories stay untouched; disabled for Review/Hardlink and cross-album before a
 keeper is chosen); the per-group `选择本组其余项（N）` checkbox and each selectable entry's
 `移出此文件` checkbox use the same native iced checkbox with a checkmark, while keepers stay
-unchecked. Every slim result entry path now has a `复制路径` button, and plan/quarantine/purge
+unchecked. The panel keeps copy compact: result summary counts live in one scan line plus
+nonzero skip counters, category headers show only label/group count/selectable-or-selected
+totals without `展开/收起` words, group cards omit debug ids/confidence and report-only notes,
+completed idle progress bars are hidden, disabled zero-file purge buttons are omitted, and long
+safety hints collapse to one caption line. Every slim result entry path now has a `复制路径` button, and plan/quarantine/purge
 entry rows have `复制移出路径`/`复制保留路径`/`复制隔离路径`/`复制原路径` buttons wired to
 `Message::CopyPath` (`app/services/clipboard.rs`: `iced::clipboard::write` + status confirmation,
 also used on the correction overlay path). Selection also skips any path that is the effective keeper of another actionable
