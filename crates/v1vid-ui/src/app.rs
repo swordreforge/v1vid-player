@@ -9,7 +9,7 @@ use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
     LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, SinkInfo, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
+    PlaylistSnapshot, SinkInfo, SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
     SlimStatus, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
@@ -533,6 +533,7 @@ impl Default for App {
             slim_quality_preference: "lossless".into(),
             slim_result: None,
             slim_result_in_flight: false,
+            slim_open_category: None,
             slim_plan: None,
             slim_status: SlimStatus::default(),
             slim_supported: None,
@@ -941,6 +942,8 @@ pub struct App {
     /// Latest read-only analysis result and explicit remove/keeper selections.
     slim_result: Option<SlimResult>,
     slim_result_in_flight: bool,
+    /// One result category expanded at a time (session-only accordion).
+    slim_open_category: Option<SlimKind>,
     slim_plan: Option<SlimPlan>,
     slim_status: SlimStatus,
     slim_supported: Option<bool>,

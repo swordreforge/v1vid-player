@@ -385,8 +385,15 @@ fn slim_tab_builds_in_loading_running_result_plan_and_old_daemon_states() {
         }),
         ..Default::default()
     };
-    // Default: nothing selected, E4 has no keeper yet, result renders all
-    // categories.
+    // Default: all categories collapsed, nothing selected, E4 has no keeper
+    // yet. Clicking a category expands its groups; switching categories keeps
+    // only one expanded at a time.
+    let _ = app.tools_page_owned();
+    app.toggle_slim_category(SlimKind::ExactFile);
+    assert_eq!(app.slim_open_category, Some(SlimKind::ExactFile));
+    let _ = app.tools_page_owned();
+    app.toggle_slim_category(SlimKind::CrossAlbum);
+    assert_eq!(app.slim_open_category, Some(SlimKind::CrossAlbum));
     let _ = app.tools_page_owned();
 
     // Running analysis and apply progress/cancel states.
@@ -423,6 +430,17 @@ fn slim_tab_builds_in_loading_running_result_plan_and_old_daemon_states() {
     app.slim_group_keepers
         .insert("cross_album-001".into(), "/music/cross/a.flac".into());
     let _ = app.tools_page_owned();
+    for kind in [
+        SlimKind::ExactFile,
+        SlimKind::AudioIdentical,
+        SlimKind::SameSongVariant,
+        SlimKind::CrossAlbum,
+        SlimKind::Review,
+        SlimKind::Hardlink,
+    ] {
+        app.slim_open_category = Some(kind);
+        let _ = app.tools_page_owned();
+    }
 
     // Plan conflicts and ready plan both render.
     app.slim_plan = Some(SlimPlan {

@@ -160,6 +160,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::SlimAnalyze
         | Message::SlimCancel
         | Message::SlimRefresh
+        | Message::SlimToggleCategory(..)
         | Message::SlimToggleRemove { .. }
         | Message::SlimSelectGroup { .. }
         | Message::SlimChooseKeeper { .. }

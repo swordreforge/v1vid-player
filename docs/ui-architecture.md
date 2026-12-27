@@ -43,9 +43,11 @@ toggles, and starts read-only `library.slim.analyze` only on click (polling stat
 250 ms while running, cancelable via `library.slim.cancel`). Results are grouped into
 `完全相同` / `解码 PCM 相同` / `同曲不同音质` / `跨专辑重复` / `需人工复核` / `硬链接`
 with per-entry title/artist/album/duration/size/`quality_label`/spectral hint/path,
-evidence and conflict lines, keeper highlight and estimated bytes; removal candidates
-default unchecked and only 40 groups per category render with a CLI pointer for the
-full report. E1–E3 use the recommended keeper; E4 cross-album groups require an explicit
+evidence and conflict lines, keeper highlight and estimated bytes. Categories are
+collapsed by default with group count, suggested removals/bytes and selected count;
+clicking one category expands its groups and collapses the previously open category
+(session-only `slim_open_category`). Removal candidates default unchecked and only 40
+groups per category render with a CLI pointer for the full report. E1–E3 use the recommended keeper; E4 cross-album groups require an explicit
 `设为保留` choice before other entries can be selected; `Review`, `Hardlink` and groups
 with conflicts have no selection controls. Explicit remove/keeper pairs go to
 `library.slim.plan` on a worker (token/conflict/quarantine preview, playlist impact);

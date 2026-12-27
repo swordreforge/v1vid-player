@@ -369,24 +369,6 @@ impl App {
             );
         }
 
-        self.push_slim_progress(&mut card, muted, text_color);
-
-        if let Some(plan) = plan {
-            card.push(self.slim_plan_panel(plan, accent, muted, text_color));
-        }
-
-        if let Some(result) = result {
-            self.push_slim_result(&mut card, result, accent, muted, text_color);
-        } else if self.slim_result_in_flight {
-            card.push(
-                text("正在读取分析结果…")
-                    .font(typography::ui_font())
-                    .size(self.px(typography::BODY))
-                    .color(muted)
-                    .into(),
-            );
-        }
-
         self.push_slim_quarantine(&mut card, accent, muted, text_color);
 
         if let Some(journal) = &status.last_journal {
@@ -822,6 +804,13 @@ impl App {
             );
             return;
         }
+        card.push(
+            text("按分类折叠：点击分类展开/收起分组，默认只显示分类汇总与已选数量。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        );
         let kinds = [
             SlimKind::ExactFile,
             SlimKind::AudioIdentical,
@@ -839,17 +828,80 @@ impl App {
             if groups.is_empty() {
                 continue;
             }
-            card.push(
-                text(format!("{}（{} 组）", slim_kind_label(kind), groups.len()))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::SUBTITLE))
-                    .color(if matches!(kind, SlimKind::Review | SlimKind::Hardlink) {
-                        muted
+            let suggested_files: usize = groups
+                .iter()
+                .filter(|group| {
+                    self.slim_group_actionable(group) && self.slim_group_keeper(group).is_some()
+                })
+                .map(|group| group.entries.len().saturating_sub(1))
+                .sum();
+            let suggested_bytes: u64 = groups
+                .iter()
+                .filter(|group| {
+                    self.slim_group_actionable(group) && self.slim_group_keeper(group).is_some()
+                })
+                .map(|group| group.bytes_reclaimable)
+                .sum();
+            let (selected_count, selected_bytes) = groups
+                .iter()
+                .flat_map(|group| group.entries.iter())
+                .filter(|entry| self.slim_selected.contains(&entry.path))
+                .fold((0usize, 0u64), |(count, bytes), entry| {
+                    (count.saturating_add(1), bytes.saturating_add(entry.size))
+                });
+            let mut summary = format!("{} · {} 组", slim_kind_label(kind), groups.len());
+            match kind {
+                SlimKind::ExactFile | SlimKind::AudioIdentical | SlimKind::SameSongVariant => {
+                    if suggested_files > 0 {
+                        summary.push_str(&format!(
+                            " · 建议可移出 {} 项 / {}",
+                            suggested_files,
+                            format_bytes(suggested_bytes)
+                        ));
                     } else {
-                        accent
-                    })
-                    .into(),
+                        summary.push_str(" · 暂无可移出项");
+                    }
+                }
+                SlimKind::CrossAlbum => summary.push_str(" · 仅报告，需手动选边"),
+                SlimKind::Review => summary.push_str(" · 仅人工复核"),
+                SlimKind::Hardlink => summary.push_str(" · 不占额外空间"),
+            }
+            if selected_count > 0 {
+                summary.push_str(&format!(
+                    " · 已选 {} 项 / {}",
+                    selected_count,
+                    format_bytes(selected_bytes)
+                ));
+            }
+            let open = self.slim_open_category == Some(kind);
+            let label = format!(
+                "{} {summary} · {}",
+                if open { "▾" } else { "▸" },
+                if open { "收起" } else { "展开" }
             );
+            let label_color = if matches!(kind, SlimKind::Review | SlimKind::Hardlink) {
+                muted
+            } else if open {
+                text_color
+            } else {
+                accent
+            };
+            card.push(
+                button(
+                    text(label)
+                        .font(typography::ui_font())
+                        .size(self.px(typography::SUBTITLE))
+                        .color(label_color),
+                )
+                .width(Length::Fill)
+                .padding([8, 12])
+                .style(crate::glass::glass_selected(accent, text_color, 8.0, open))
+                .on_press(Message::SlimToggleCategory(kind))
+                .into(),
+            );
+            if !open {
+                continue;
+            }
             for group in groups.iter().take(SLIM_GROUPS_PER_KIND_SHOWN) {
                 card.push(self.slim_group_card(group, accent, muted, text_color));
             }

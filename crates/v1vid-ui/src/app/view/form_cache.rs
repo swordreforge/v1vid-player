@@ -210,6 +210,10 @@ impl App {
         fingerprint.raw(self.slim_planning);
         fingerprint.raw(self.slim_action_in_flight);
         fingerprint.raw(self.slim_result_in_flight);
+        fingerprint.raw(
+            self.slim_open_category
+                .map(v1vid_core::api::SlimKind::as_str),
+        );
         fingerprint.raw(self.slim_running);
         fingerprint.raw(self.slim_cancel_in_flight);
         fingerprint.raw(self.slim_rollback_armed);
@@ -619,6 +623,11 @@ mod tests {
         app.slim_purge_armed = true;
         app.sync_form_revision();
         assert_ne!(app.form_revision, after_quarantine);
+
+        let after_arm = app.form_revision;
+        app.slim_open_category = Some(v1vid_core::api::SlimKind::ExactFile);
+        app.sync_form_revision();
+        assert_ne!(app.form_revision, after_arm);
     }
 
     #[test]

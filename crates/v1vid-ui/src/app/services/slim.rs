@@ -156,6 +156,7 @@ impl App {
             match operation.as_deref() {
                 Some("analyze") => {
                     self.slim_result = None;
+                    self.slim_open_category = None;
                     self.slim_plan = None;
                     self.slim_selected.clear();
                     self.slim_group_keepers.clear();
@@ -176,6 +177,7 @@ impl App {
                 }
                 Some("apply") => {
                     self.slim_result = None;
+                    self.slim_open_category = None;
                     self.slim_plan = None;
                     self.slim_selected.clear();
                     self.slim_group_keepers.clear();
@@ -195,6 +197,7 @@ impl App {
                 }
                 Some("rollback") => {
                     self.slim_result = None;
+                    self.slim_open_category = None;
                     self.slim_plan = None;
                     self.slim_selected.clear();
                     self.slim_group_keepers.clear();
@@ -226,6 +229,7 @@ impl App {
                 }
                 Some("recovery") => {
                     self.slim_result = None;
+                    self.slim_open_category = None;
                     self.slim_plan = None;
                     self.slim_selected.clear();
                     self.slim_group_keepers.clear();
@@ -276,6 +280,7 @@ impl App {
             {
                 // Daemon restarted or the result was cleared elsewhere.
                 self.slim_result = None;
+                self.slim_open_category = None;
                 self.slim_plan = None;
                 self.slim_selected.clear();
                 self.slim_group_keepers.clear();
@@ -313,6 +318,7 @@ impl App {
                 let groups = result.summary.groups;
                 let bytes = result.summary.bytes_reclaimable;
                 self.slim_result = Some(result);
+                self.slim_open_category = None;
                 self.slim_plan = None;
                 self.slim_selected.clear();
                 self.slim_group_keepers.clear();
@@ -384,6 +390,7 @@ impl App {
                 self.slim_supported = Some(true);
                 self.slim_error = None;
                 self.slim_result = None;
+                self.slim_open_category = None;
                 self.slim_plan = None;
                 self.slim_selected.clear();
                 self.slim_group_keepers.clear();
@@ -651,6 +658,21 @@ impl App {
         }
     }
 
+    pub(crate) fn toggle_slim_category(&mut self, kind: SlimKind) {
+        let has_category = self
+            .slim_result
+            .as_ref()
+            .is_some_and(|result| result.groups.iter().any(|group| group.kind == kind));
+        if !has_category {
+            return;
+        }
+        self.slim_open_category = if self.slim_open_category == Some(kind) {
+            None
+        } else {
+            Some(kind)
+        };
+    }
+
     pub(crate) fn slim_group_actionable(&self, group: &SlimGroup) -> bool {
         is_slim_actionable_kind(group.kind)
             && group.conflicts.is_empty()
@@ -911,6 +933,7 @@ impl App {
                 self.slim_status_error = None;
                 self.slim_plan = None;
                 self.slim_result = None;
+                self.slim_open_category = None;
                 self.slim_selected.clear();
                 self.slim_group_keepers.clear();
                 self.slim_active_operation = Some("apply".into());
@@ -977,6 +1000,7 @@ impl App {
                 self.slim_status_error = None;
                 self.slim_plan = None;
                 self.slim_result = None;
+                self.slim_open_category = None;
                 self.slim_selected.clear();
                 self.slim_group_keepers.clear();
                 self.slim_active_operation = Some("rollback".into());
@@ -1567,6 +1591,36 @@ mod tests {
         assert_eq!(app.slim_error.as_deref(), Some("权限不足"));
         assert!(app.status.contains("权限不足"));
         assert!(app.slim_quarantine_in_flight);
+    }
+
+    #[test]
+    fn category_accordion_opens_one_category_at_a_time() {
+        let mut app = App {
+            slim_result: Some(result_with_groups(vec![
+                group(
+                    "exact_file-001",
+                    SlimKind::ExactFile,
+                    Some("/music/a.flac"),
+                    &["/music/a.flac", "/music/b.flac"],
+                ),
+                group(
+                    "audio_identical-001",
+                    SlimKind::AudioIdentical,
+                    Some("/music/c.wav"),
+                    &["/music/c.wav", "/music/d.flac"],
+                ),
+            ])),
+            ..App::default()
+        };
+        assert_eq!(app.slim_open_category, None);
+        app.toggle_slim_category(SlimKind::ExactFile);
+        assert_eq!(app.slim_open_category, Some(SlimKind::ExactFile));
+        app.toggle_slim_category(SlimKind::ExactFile);
+        assert_eq!(app.slim_open_category, None);
+        app.toggle_slim_category(SlimKind::AudioIdentical);
+        assert_eq!(app.slim_open_category, Some(SlimKind::AudioIdentical));
+        app.toggle_slim_category(SlimKind::Review);
+        assert_eq!(app.slim_open_category, Some(SlimKind::AudioIdentical));
     }
 
     #[test]

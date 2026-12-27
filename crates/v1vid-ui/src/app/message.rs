@@ -8,8 +8,8 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
     LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus,
-    VocalClass,
+    PlaylistSnapshot, SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
+    SlimStatus, VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -564,6 +564,7 @@ pub enum Message {
     SlimCancel,
     SlimRefresh,
     /// Explicit remove/keeper selection changes within one analyzed group.
+    SlimToggleCategory(SlimKind),
     SlimToggleRemove {
         group_id: String,
         path: String,

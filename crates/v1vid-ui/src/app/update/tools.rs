@@ -52,6 +52,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::SlimAnalyze => return state.request_slim_analysis(),
         Message::SlimCancel => return state.request_slim_cancel(),
         Message::SlimRefresh => return state.request_slim_status(),
+        Message::SlimToggleCategory(kind) => state.toggle_slim_category(kind),
         Message::SlimToggleRemove { group_id, path } => {
             return state.toggle_slim_remove(&group_id, &path);
         }
