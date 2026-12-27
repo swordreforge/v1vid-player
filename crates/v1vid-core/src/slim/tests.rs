@@ -1142,6 +1142,7 @@ fn plan_for_remove(
         removals: vec![SlimRemoval {
             remove: fixture.track_b.path.clone(),
             keeper: fixture.track_a.path.clone(),
+            preserve_album_entry: false,
         }],
     };
     let plan = job.plan(&fixture.db, &fixture.roots, &request).unwrap();
@@ -1399,6 +1400,7 @@ fn plan_blocks_root_overlap_invalid_selection_and_cross_module_journals() {
         removals: vec![SlimRemoval {
             remove: path.to_string_lossy().into_owned(),
             keeper: keep.to_string_lossy().into_owned(),
+            preserve_album_entry: false,
         }],
     };
 
@@ -1479,10 +1481,12 @@ fn plan_blocks_root_overlap_invalid_selection_and_cross_module_journals() {
                     SlimRemoval {
                         remove: fixture.track_a.path.clone(),
                         keeper: fixture.track_a.path.clone(),
+                        preserve_album_entry: false,
                     },
                     SlimRemoval {
                         remove: fixture.track_b.path.clone(),
                         keeper: fixture.track_c.path.clone(),
+                        preserve_album_entry: false,
                     },
                 ],
             },
@@ -1576,10 +1580,12 @@ fn recovery_restores_partial_move_interrupted_before_db_commit() {
             SlimRemoval {
                 remove: fixture.track_b.path.clone(),
                 keeper: fixture.track_a.path.clone(),
+                preserve_album_entry: false,
             },
             SlimRemoval {
                 remove: track_d.path.clone(),
                 keeper: fixture.track_c.path.clone(),
+                preserve_album_entry: false,
             },
         ],
     };
@@ -1611,6 +1617,7 @@ fn recovery_restores_partial_move_interrupted_before_db_commit() {
                 .unwrap()
                 .unwrap(),
             vocal: fixture.db.slim_vocal_snapshot(&entry.remove).unwrap(),
+            preserve: None,
         });
     }
     let bytes = entries.iter().map(|entry| entry.size).sum();
@@ -1629,6 +1636,8 @@ fn recovery_restores_partial_move_interrupted_before_db_commit() {
         playlists,
         player_queue: None,
         bytes,
+        manifests: Vec::new(),
+        repoints: Vec::new(),
     };
     write_journal(&fixture.paths.journal_dir, &journal).unwrap();
     let first_quarantine = PathBuf::from(&built.public.entries[0].quarantine_path);
@@ -2086,4 +2095,808 @@ fn start_purge_runs_in_background_and_records_status() {
             .unwrap()
             .is_none()
     );
+}
+
+struct CrossAlbumFixture {
+    db: Arc<Db>,
+    paths: SlimPaths,
+    roots: Vec<PathBuf>,
+    album_a: PathBuf,
+    album_b: PathBuf,
+    remove_path: PathBuf,
+    keeper_path: PathBuf,
+    remove_track: Track,
+    keeper_track: Track,
+    playlist_id: i64,
+}
+
+fn cross_album_fixture(temp: &TempDir) -> CrossAlbumFixture {
+    let music = temp.path().join("music");
+    let album_a = music.join("Album A");
+    let album_b = music.join("Album B");
+    fs::create_dir_all(&album_a).unwrap();
+    fs::create_dir_all(&album_b).unwrap();
+    let rate = 44_100;
+    let samples = signal(rate, 10.0, 0);
+    let remove_path = album_a.join("02 - Song.wav");
+    let keeper_path = album_b.join("01 - Song.wav");
+    write_wav(&remove_path, rate, &samples, false);
+    write_wav(&keeper_path, rate, &samples, true);
+    let db = Arc::new(Db::open(&temp.path().join("db.sqlite")).unwrap());
+    let mut remove_track = complete_track(wav_track(
+        &remove_path,
+        rate,
+        samples.len(),
+        "Song",
+        "Artist",
+        "Album A",
+    ));
+    remove_track.track_no = Some(2);
+    let mut keeper_track = complete_track(wav_track(
+        &keeper_path,
+        rate,
+        samples.len(),
+        "Song",
+        "Artist",
+        "Album B",
+    ));
+    keeper_track.track_no = Some(1);
+    db.upsert_track(&remove_track).unwrap();
+    db.upsert_track(&keeper_track).unwrap();
+    db.set_vocal_manual(&remove_track.path, VocalClass::Instrumental)
+        .unwrap();
+    let missing_path = temp
+        .path()
+        .join("missing.flac")
+        .to_string_lossy()
+        .into_owned();
+    let playlist_id = db.create_playlist("List").unwrap();
+    db.set_playlist_items(
+        playlist_id,
+        &[
+            remove_track.path.clone(),
+            missing_path.clone(),
+            keeper_track.path.clone(),
+        ],
+    )
+    .unwrap();
+    let paths = test_paths(temp);
+    CrossAlbumFixture {
+        db,
+        paths,
+        roots: vec![music],
+        album_a,
+        album_b,
+        remove_path,
+        keeper_path,
+        remove_track,
+        keeper_track,
+        playlist_id,
+    }
+}
+
+fn preserve_request(fixture: &CrossAlbumFixture) -> SlimPlanRequest {
+    SlimPlanRequest {
+        removals: vec![SlimRemoval {
+            remove: fixture.remove_track.path.clone(),
+            keeper: fixture.keeper_track.path.clone(),
+            preserve_album_entry: true,
+        }],
+    }
+}
+
+fn preserve_plan_and_apply(
+    fixture: &CrossAlbumFixture,
+    job: &Arc<SlimJob>,
+) -> (SlimResult, super::plan::BuiltSlimPlan, String) {
+    let result = run_job_analysis(job, &fixture.db);
+    let plan = job
+        .plan(&fixture.db, &fixture.roots, &preserve_request(fixture))
+        .unwrap();
+    assert!(plan.conflicts.is_empty(), "conflicts: {:?}", plan.conflicts);
+    assert_eq!(plan.summary.preserve_entries, 1);
+    assert_eq!(plan.summary.manifest_updates, 1);
+    assert!(plan.entries[0].preserve_album_entry);
+    assert_eq!(
+        plan.entries[0].album_manifest.as_deref(),
+        Some(
+            fixture
+                .album_a
+                .join(".v1vid-album-refs.bin")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    let reference_id = plan.entries[0].reference_id.clone().unwrap();
+    assert_eq!(reference_id.len(), 32);
+    let token = plan.token.clone();
+    let built = job.take_plan_for_token(&token).expect("stored plan");
+    run_apply(
+        &fixture.paths,
+        &fixture.db,
+        None,
+        &fixture.roots,
+        built.clone(),
+        &token,
+        job,
+    )
+    .unwrap();
+    (result, built, token)
+}
+
+#[test]
+fn preserve_album_entry_apply_writes_manifest_and_rollback_restores_everything() {
+    let temp = TempDir::new("preserve-apply");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    let remove_hash = sha256_file(&fixture.remove_path, &|| false)
+        .unwrap()
+        .unwrap();
+    let playlist_before = path_items(&fixture.db, fixture.playlist_id);
+    let vocal_before = fixture
+        .db
+        .slim_vocal_snapshot(&fixture.remove_track.path)
+        .unwrap();
+    let (_, built, _) = preserve_plan_and_apply(&fixture, &job);
+    let quarantine_path = PathBuf::from(&built.public.entries[0].quarantine_path);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+
+    assert!(!fixture.remove_path.exists());
+    assert!(fixture.keeper_path.is_file());
+    assert!(quarantine_path.is_file());
+    assert_eq!(
+        sha256_file(&quarantine_path, &|| false).unwrap().unwrap(),
+        remove_hash
+    );
+    let manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    let entry = &manifest.entries[0];
+    assert_eq!(entry.path, "02 - Song.wav");
+    assert_eq!(entry.keeper, "../Album B/01 - Song.wav");
+    assert_eq!(
+        entry.identity.kind,
+        crate::references::ReferenceIdentityKind::Fingerprint
+    );
+    assert_eq!(entry.metadata.title, "Song");
+    assert_eq!(entry.metadata.artist, "Artist");
+    assert_eq!(entry.metadata.album, "Album A");
+    assert_eq!(entry.metadata.track_no, Some(2));
+    assert_eq!(entry.metadata.year, Some(2020));
+    assert_eq!(entry.metadata.genre.as_deref(), Some("Pop"));
+
+    let virtual_track = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .expect("virtual row");
+    assert!(virtual_track.is_reference_active());
+    assert_eq!(virtual_track.media(), fixture.keeper_track.path);
+    assert_eq!(virtual_track.size, 0);
+    assert_eq!(virtual_track.mtime, 0);
+    assert_eq!(virtual_track.album, "Album A");
+    assert_eq!(virtual_track.track_no, Some(2));
+    assert_eq!(virtual_track.sample_rate, fixture.keeper_track.sample_rate);
+    let reference = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .expect("track_refs row");
+    assert_eq!(reference.keeper_path, fixture.keeper_track.path);
+    assert_eq!(reference.album_manifest, manifest_file.to_string_lossy());
+    assert_eq!(reference.identity, entry.identity);
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    assert!(
+        fixture
+            .db
+            .slim_vocal_snapshot(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    // Preserved entries keep the virtual path stable in playlists instead of
+    // remapping to the keeper like default (non-preserve) removals do.
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        playlist_before
+    );
+    let journals = scan_journals(&fixture.paths.journal_dir);
+    assert_eq!(journals.len(), 1);
+    let journal = &journals[0].1;
+    assert_eq!(journal.version, super::journal::SLIM_JOURNAL_VERSION);
+    assert_eq!(journal.state, "applied");
+    assert_eq!(
+        journal.entries[0]
+            .preserve
+            .as_ref()
+            .unwrap()
+            .reference_id
+            .len(),
+        32
+    );
+    assert_eq!(journal.manifests.len(), 1);
+    assert_eq!(journal.manifests[0].state, "written");
+    assert!(journal.manifests[0].before.is_none());
+    assert!(journal.manifests[0].after.is_some());
+
+    let journal_id = journal.id.clone();
+    run_rollback(&fixture.paths, &fixture.db, None, Some(journal_id), &job).unwrap();
+    assert!(fixture.remove_path.is_file());
+    assert!(!quarantine_path.exists());
+    assert!(!manifest_file.exists());
+    assert_eq!(
+        sha256_file(&fixture.remove_path, &|| false)
+            .unwrap()
+            .unwrap(),
+        remove_hash
+    );
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    let restored = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert!(!restored.is_reference());
+    assert_eq!(restored.size, fixture.remove_track.size);
+    assert_eq!(
+        fixture
+            .db
+            .slim_vocal_snapshot(&fixture.remove_track.path)
+            .unwrap(),
+        vocal_before
+    );
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        playlist_before
+    );
+    let journals = scan_journals(&fixture.paths.journal_dir);
+    assert_eq!(journals[0].1.state, "rolled_back");
+    assert!(journals[0].1.manifests[0].state == "restored");
+}
+
+#[test]
+fn preserve_merges_into_existing_manifest_and_rollback_restores_original_bytes() {
+    let temp = TempDir::new("preserve-merge");
+    let fixture = cross_album_fixture(&temp);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    // Create an existing manifest with an unrelated valid entry first.
+    let existing = crate::references::AlbumReferenceManifest {
+        updated_at: 1,
+        entries: vec![crate::references::AlbumReferenceEntry {
+            id: [7u8; 16],
+            path: "existing.flac".into(),
+            keeper: "../Album B/01 - Song.wav".into(),
+            identity: crate::references::ReferenceIdentity::fingerprint([9u8; 32], 120_000),
+            metadata: crate::references::ReferenceMetadata {
+                title: "Existing".into(),
+                ..Default::default()
+            },
+            created_at: 1,
+            source_journal: None,
+        }],
+    };
+    crate::references::write_manifest(&manifest_file, &existing).unwrap();
+    let original_bytes = fs::read(&manifest_file).unwrap();
+
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    preserve_plan_and_apply(&fixture, &job);
+    let merged = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(merged.entries.len(), 2);
+    assert!(
+        merged
+            .entries
+            .iter()
+            .any(|entry| entry.path == "existing.flac")
+    );
+    assert!(
+        merged
+            .entries
+            .iter()
+            .any(|entry| entry.path == "02 - Song.wav")
+    );
+
+    run_rollback(&fixture.paths, &fixture.db, None, None, &job).unwrap();
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_bytes);
+    assert!(fixture.remove_path.is_file());
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn preserve_manifest_external_change_conflicts_without_overwriting() {
+    let temp = TempDir::new("preserve-manifest-conflict");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    let (_, built, _) = preserve_plan_and_apply(&fixture, &job);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    let quarantine_path = PathBuf::from(&built.public.entries[0].quarantine_path);
+    fs::write(&manifest_file, b"external manifest bytes").unwrap();
+
+    let error = run_rollback(&fixture.paths, &fixture.db, None, None, &job).unwrap_err();
+    assert!(error.to_string().contains("清单"), "{error}");
+    assert_eq!(
+        fs::read(&manifest_file).unwrap(),
+        b"external manifest bytes"
+    );
+    assert!(!fixture.remove_path.exists());
+    assert!(quarantine_path.is_file());
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_some()
+    );
+    let journals = scan_journals(&fixture.paths.journal_dir);
+    assert_eq!(journals[0].1.state, "rolled_back");
+    assert_eq!(journals[0].1.phase.as_deref(), Some("rollback_conflict"));
+    assert_eq!(journals[0].1.manifests[0].state, "conflict");
+}
+
+#[test]
+fn preserve_cancel_and_interrupted_apply_restore_cleanly() {
+    let temp = TempDir::new("preserve-cancel");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    run_job_analysis(&job, &fixture.db);
+    let plan = job
+        .plan(&fixture.db, &fixture.roots, &preserve_request(&fixture))
+        .unwrap();
+    let token = plan.token.clone();
+    let built = job.take_plan_for_token(&token).unwrap();
+    job.request_cancel();
+    let error = run_apply(
+        &fixture.paths,
+        &fixture.db,
+        None,
+        &fixture.roots,
+        built,
+        &token,
+        &job,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("取消"), "{error}");
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    assert!(!manifest_file.exists());
+    assert!(fixture.remove_path.is_file());
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+
+    // Full apply, then simulate a crash after DB conversion before the journal
+    // became applied; startup recovery rolls the manifest/files/DB back.
+    let temp = TempDir::new("preserve-recover");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    let (_, _, _) = preserve_plan_and_apply(&fixture, &job);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    let journal_file = scan_journals(&fixture.paths.journal_dir)[0].0.clone();
+    let mut journal = load_journal(&journal_file).unwrap();
+    journal.state = "applying".into();
+    journal.phase = Some("db_applied".into());
+    journal.error = None;
+    write_journal(&fixture.paths.journal_dir, &journal).unwrap();
+    let errors = recover_interrupted(&fixture.paths, &fixture.db, None, &job);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!manifest_file.exists());
+    assert!(fixture.remove_path.is_file());
+    assert!(
+        fixture
+            .db
+            .track_reference_by_virtual_path(&fixture.remove_track.path)
+            .unwrap()
+            .is_none()
+    );
+    let restored = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert!(!restored.is_reference());
+    assert_eq!(
+        scan_journals(&fixture.paths.journal_dir)[0].1.state,
+        "rolled_back"
+    );
+    // Recovery is idempotent after no recoverable journal remains.
+    assert!(recover_interrupted(&fixture.paths, &fixture.db, None, &job).is_empty());
+}
+
+#[test]
+fn preserve_plan_rejects_same_album_corrupt_manifest_and_path_collision() {
+    let temp = TempDir::new("preserve-plan-guards");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    run_job_analysis(&job, &fixture.db);
+
+    // Same-album duplicate cannot become an album reference.
+    let same_album = fixture.album_a.join("copy.wav");
+    fs::copy(&fixture.remove_path, &same_album).unwrap();
+    let same_track = wav_track(
+        &same_album,
+        44_100,
+        fixture.remove_track.duration_ms as usize,
+        "Song",
+        "Artist",
+        "Album A",
+    );
+    fixture.db.upsert_track(&same_track).unwrap();
+    run_job_analysis(&job, &fixture.db);
+    let request = SlimPlanRequest {
+        removals: vec![SlimRemoval {
+            remove: fixture.remove_track.path.clone(),
+            keeper: same_track.path.clone(),
+            preserve_album_entry: true,
+        }],
+    };
+    let plan = job.plan(&fixture.db, &fixture.roots, &request).unwrap();
+    assert!(
+        plan.conflicts
+            .iter()
+            .any(|conflict| conflict.code == "preserve_same_album"),
+        "{:?}",
+        plan.conflicts
+    );
+
+    // Corrupt manifest blocks preserve without overwriting it.
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    fs::write(&manifest_file, b"not a manifest").unwrap();
+    run_job_analysis(&job, &fixture.db);
+    let plan = job
+        .plan(&fixture.db, &fixture.roots, &preserve_request(&fixture))
+        .unwrap();
+    assert!(
+        plan.conflicts
+            .iter()
+            .any(|conflict| conflict.code == "preserve_manifest_invalid"),
+        "{:?}",
+        plan.conflicts
+    );
+    assert_eq!(fs::read(&manifest_file).unwrap(), b"not a manifest");
+    fs::remove_file(&manifest_file).unwrap();
+
+    // Existing virtual path collision blocks instead of replacing the entry.
+    let existing = crate::references::AlbumReferenceManifest {
+        updated_at: 1,
+        entries: vec![crate::references::AlbumReferenceEntry {
+            id: [5u8; 16],
+            path: "02 - Song.wav".into(),
+            keeper: "../Album B/01 - Song.wav".into(),
+            identity: crate::references::ReferenceIdentity::fingerprint([3u8; 32], 10_000),
+            metadata: crate::references::ReferenceMetadata {
+                title: "Other".into(),
+                ..Default::default()
+            },
+            created_at: 1,
+            source_journal: None,
+        }],
+    };
+    crate::references::write_manifest(&manifest_file, &existing).unwrap();
+    let bytes = fs::read(&manifest_file).unwrap();
+    run_job_analysis(&job, &fixture.db);
+    let plan = job
+        .plan(&fixture.db, &fixture.roots, &preserve_request(&fixture))
+        .unwrap();
+    assert!(
+        plan.conflicts
+            .iter()
+            .any(|conflict| conflict.code == "preserve_virtual_collision"),
+        "{:?}",
+        plan.conflicts
+    );
+    assert_eq!(fs::read(&manifest_file).unwrap(), bytes);
+}
+
+#[test]
+fn slim_analysis_skips_reference_virtual_rows() {
+    let temp = TempDir::new("preserve-analysis-skip");
+    let fixture = cross_album_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    preserve_plan_and_apply(&fixture, &job);
+
+    // Add another distinct physical duplicate pair so grouping still runs.
+    let rate = 44_100;
+    let samples = signal(rate, 8.0, 3);
+    let a = fixture.album_b.join("other-a.wav");
+    let b = fixture.album_b.join("other-b.wav");
+    write_wav(&a, rate, &samples, false);
+    write_wav(&b, rate, &samples, false);
+    let track_a = wav_track(&a, rate, samples.len(), "Other", "Artist", "Album B");
+    let track_b = wav_track(&b, rate, samples.len(), "Other", "Artist", "Album B");
+    fixture.db.upsert_track(&track_a).unwrap();
+    fixture.db.upsert_track(&track_b).unwrap();
+    let result = run_job_analysis(&job, &fixture.db);
+    assert_eq!(result.summary.skipped_reference, 1);
+    assert!(
+        result
+            .groups
+            .iter()
+            .flat_map(|group| group.entries.iter())
+            .all(|entry| entry.path != fixture.remove_track.path)
+    );
+    assert!(
+        result
+            .groups
+            .iter()
+            .any(|group| group.entries.iter().any(|entry| entry.path == track_a.path))
+    );
+}
+
+#[test]
+fn referenced_keeper_is_protected_or_repointed_within_same_plan() {
+    let temp = TempDir::new("preserve-keeper-repoint");
+    let fixture = cross_album_fixture(&temp);
+    // Third identical physical copy in another album can serve as alternative.
+    let album_c = temp.path().join("music").join("Album C");
+    fs::create_dir_all(&album_c).unwrap();
+    let alt_path = album_c.join("alt.wav");
+    fs::copy(&fixture.keeper_path, &alt_path).unwrap();
+    let mut alt_track = fixture.keeper_track.clone();
+    alt_track.id = 0;
+    alt_track.path = alt_path.to_string_lossy().into_owned();
+    alt_track.album = "Album C".into();
+    alt_track.album_artist = Some("Artist".into());
+    alt_track.size = fs::metadata(&alt_path).unwrap().len();
+    fixture.db.upsert_track(&alt_track).unwrap();
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    preserve_plan_and_apply(&fixture, &job);
+    let manifest_file = fixture
+        .album_a
+        .join(crate::references::ALBUM_REFS_FILE_NAME);
+    let original_manifest = fs::read(&manifest_file).unwrap();
+
+    // Removing the referenced keeper is allowed only via the same-plan
+    // alternative-keeper cascade (manifest + track_refs + files in one op).
+    let result = run_job_analysis(&job, &fixture.db);
+    let _ = result;
+    let remove_keeper_request = SlimPlanRequest {
+        removals: vec![SlimRemoval {
+            remove: fixture.keeper_track.path.clone(),
+            keeper: alt_track.path.clone(),
+            preserve_album_entry: false,
+        }],
+    };
+    let plan = job
+        .plan(&fixture.db, &fixture.roots, &remove_keeper_request)
+        .unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    let token = plan.token.clone();
+    let built = job.take_plan_for_token(&token).unwrap();
+    run_apply(
+        &fixture.paths,
+        &fixture.db,
+        None,
+        &fixture.roots,
+        built,
+        &token,
+        &job,
+    )
+    .unwrap();
+    assert!(!fixture.keeper_path.exists());
+    let repointed_manifest = crate::references::read_manifest(&manifest_file).unwrap();
+    assert_eq!(repointed_manifest.entries.len(), 1);
+    assert_eq!(repointed_manifest.entries[0].path, "02 - Song.wav");
+    assert_eq!(repointed_manifest.entries[0].keeper, "../Album C/alt.wav");
+    let reference = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reference.keeper_path, alt_track.path);
+    assert_eq!(reference.state, crate::references::ReferenceState::Active);
+    let virtual_track = fixture
+        .db
+        .get_track_by_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert!(virtual_track.is_reference_active());
+    assert_eq!(virtual_track.media(), alt_track.path);
+    // Rollback restores old keeper file, manifest bytes and track_refs keeper.
+    run_rollback(&fixture.paths, &fixture.db, None, None, &job).unwrap();
+    assert!(fixture.keeper_path.is_file());
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest);
+    let reference = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reference.keeper_path, fixture.keeper_track.path);
+    assert!(
+        fixture
+            .db
+            .get_track_by_path(&fixture.keeper_track.path)
+            .unwrap()
+            .is_some()
+    );
+
+    // If the reference identity cannot match the only same-plan candidate,
+    // the plan blocks with keeper_referenced instead of orphaning the ref.
+    let mut mismatched = fixture
+        .db
+        .track_reference_by_virtual_path(&fixture.remove_track.path)
+        .unwrap()
+        .unwrap();
+    mismatched.identity = crate::references::ReferenceIdentity::fingerprint([9u8; 32], 44_000);
+    fixture.db.upsert_track_reference(&mismatched).unwrap();
+    run_job_analysis(&job, &fixture.db);
+    let blocked = job
+        .plan(&fixture.db, &fixture.roots, &remove_keeper_request)
+        .unwrap();
+    assert!(blocked.token.is_empty());
+    assert!(
+        blocked
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.code == "keeper_referenced"),
+        "{:?}",
+        blocked.conflicts
+    );
+    assert!(fixture.keeper_path.is_file());
+    assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest);
+}
+
+#[test]
+fn journal_v1_from_before_references_still_loads_and_rolls_back() {
+    use super::journal::{SLIM_JOURNAL_FORMAT, SlimJournal, SlimJournalEntry};
+    let temp = TempDir::new("journal-v1");
+    let dir = temp.path();
+    fs::create_dir_all(dir).unwrap();
+    let track = Track {
+        path: "/music/a.wav".into(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        duration_ms: 10_000,
+        size: 1,
+        ..Track::default()
+    };
+    let journal = SlimJournal {
+        format: SLIM_JOURNAL_FORMAT.into(),
+        version: 1,
+        checksum: String::new(),
+        id: "slim-v1".into(),
+        created_at: 1,
+        updated_at: 1,
+        state: "applied".into(),
+        phase: Some("applied".into()),
+        error: None,
+        warnings: Vec::new(),
+        entries: vec![SlimJournalEntry {
+            remove_path: track.path.clone(),
+            keeper_path: "/music/b.wav".into(),
+            quarantine_path: "/q/a.wav".into(),
+            size: 1,
+            remove_hash: "aa".into(),
+            keeper_hash: "bb".into(),
+            state: "db_done".into(),
+            track,
+            vocal: None,
+            preserve: None,
+        }],
+        playlists: Vec::new(),
+        player_queue: None,
+        bytes: 1,
+        manifests: Vec::new(),
+        repoints: Vec::new(),
+    };
+    // Emulate the pre-reference v1 checksum (version=1, no new fields).
+    let mut legacy = journal.clone();
+    legacy.version = 1;
+    let checksum = super::journal::legacy_v1_checksum_for_test(&legacy).unwrap();
+    legacy.checksum = checksum;
+    fs::write(
+        super::journal::journal_path(dir, &legacy.id),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let loaded = load_journal(&super::journal::journal_path(dir, &legacy.id)).unwrap();
+    assert_eq!(loaded.version, super::journal::SLIM_JOURNAL_VERSION);
+    assert_eq!(loaded.id, "slim-v1");
+    assert!(loaded.manifests.is_empty());
+    assert!(loaded.entries[0].preserve.is_none());
+}
+
+#[test]
+fn journal_v1_legacy_partial_move_recovers_after_upgrade() {
+    use super::journal::SlimJournal;
+    let temp = TempDir::new("journal-v1-recover");
+    let fixture = duplicate_fixture(&temp);
+    let job = SlimJob::with_paths(fixture.paths.clone());
+    run_job_analysis(&job, &fixture.db);
+    let (built, _token) = plan_for_remove(&job, &fixture);
+    let entry = &built.public.entries[0];
+    let track = fixture
+        .db
+        .get_track_by_path(&entry.remove)
+        .unwrap()
+        .unwrap();
+    let vocal = fixture.db.slim_vocal_snapshot(&entry.remove).unwrap();
+    let mut mapping = HashMap::new();
+    mapping.insert(entry.remove.clone(), entry.keeper.clone());
+    let playlists = fixture.db.slim_playlist_changes(&mapping).unwrap();
+    let journal_id = built.operation_id.clone();
+    let legacy = SlimJournal {
+        format: super::journal::SLIM_JOURNAL_FORMAT.into(),
+        version: 1,
+        checksum: String::new(),
+        id: journal_id.clone(),
+        created_at: 1,
+        updated_at: 1,
+        state: "applying".into(),
+        phase: Some("files_moved".into()),
+        error: None,
+        warnings: Vec::new(),
+        entries: vec![SlimJournalEntry {
+            remove_path: entry.remove.clone(),
+            keeper_path: entry.keeper.clone(),
+            quarantine_path: entry.quarantine_path.clone(),
+            size: entry.size,
+            remove_hash: entry.hash.clone(),
+            keeper_hash: entry.keeper_hash.clone(),
+            state: "moved".into(),
+            track,
+            vocal,
+            preserve: None,
+        }],
+        playlists,
+        player_queue: None,
+        bytes: entry.size,
+        manifests: Vec::new(),
+        repoints: Vec::new(),
+    };
+    let mut legacy = legacy;
+    legacy.checksum = super::journal::legacy_v1_checksum_for_test(&legacy).unwrap();
+    let journal_file = super::journal::journal_path(&fixture.paths.journal_dir, &journal_id);
+    fs::create_dir_all(&fixture.paths.journal_dir).unwrap();
+    fs::write(&journal_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let quarantine = PathBuf::from(&entry.quarantine_path);
+    fs::create_dir_all(quarantine.parent().unwrap()).unwrap();
+    fs::rename(&entry.remove, &quarantine).unwrap();
+
+    let errors = recover_interrupted(&fixture.paths, &fixture.db, None, &job);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(Path::new(&entry.remove).is_file());
+    assert!(!quarantine.exists());
+    assert!(
+        fixture
+            .db
+            .get_track_by_path(&entry.remove)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        path_items(&fixture.db, fixture.playlist_id),
+        vec![
+            fixture.track_b.path.clone(),
+            fixture.missing_path.clone(),
+            fixture.track_c.path.clone()
+        ]
+    );
+    let journal = load_journal(&journal_file).unwrap();
+    assert_eq!(journal.version, super::journal::SLIM_JOURNAL_VERSION);
+    assert_eq!(journal.state, "rolled_back");
 }

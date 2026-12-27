@@ -6,17 +6,26 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::db::Db;
-use crate::db::slim::{SlimPlaylistChange, SlimVocalSnapshot};
+use crate::db::TrackReferenceRow;
+use crate::db::slim::{
+    SlimPlaylistChange, SlimPreserveDb, SlimRepointDb, SlimRestoreEntry, SlimRestorePreserve,
+    SlimVocalSnapshot,
+};
 use crate::error::{Error, Result};
 use crate::model::{PlaybackStatus, Track};
 use crate::player::Player;
+use crate::references::ReferenceState;
+use crate::references::manifest::{
+    read_manifest_raw, remove_manifest_file, write_manifest_bytes_atomic,
+};
 
 use super::SlimPaths;
 use super::hash::sha256_file;
 use super::job::SlimJob;
 use super::journal::{
-    self, SlimJournal, SlimJournalEntry, is_rollback_recoverable, now_secs, prune_journals,
-    scan_journals, write_journal,
+    self, SlimJournal, SlimJournalEntry, SlimJournalManifest, SlimJournalPreserve,
+    SlimJournalRepoint, is_rollback_recoverable, now_secs, prune_journals, scan_journals,
+    write_journal,
 };
 use super::plan::{BuiltSlimPlan, validate_revalidated_plan};
 use super::purge;
@@ -385,6 +394,72 @@ fn progress(
     job.operation_progress(stage, total, done, moved, current);
 }
 
+/// Builds the virtual `tracks` row written when a removed file is preserved
+/// as an album reference. Display metadata comes from the removed-duration
+/// snapshot; technical fields refresh from the keeper; the row itself stores
+/// no reference columns (`track_refs` owns runtime state).
+pub(crate) fn build_virtual_track(original: &Track, keeper: &Track) -> Track {
+    let mut virtual_track = original.clone();
+    virtual_track.id = 0;
+    virtual_track.duration_ms = keeper.duration_ms;
+    virtual_track.bitrate = keeper.bitrate;
+    virtual_track.sample_rate = keeper.sample_rate;
+    virtual_track.channels = keeper.channels;
+    virtual_track.codec = keeper.codec.clone();
+    virtual_track.replaygain_track_gain = None;
+    virtual_track.replaygain_track_peak = None;
+    virtual_track.replaygain_album_gain = None;
+    virtual_track.replaygain_album_peak = None;
+    virtual_track.lufs = None;
+    virtual_track.lufs_peak = None;
+    virtual_track.album_lufs = None;
+    virtual_track.album_lufs_peak = None;
+    virtual_track.size = 0;
+    virtual_track.mtime = 0;
+    virtual_track.media_path = None;
+    virtual_track.reference = None;
+    virtual_track.cue_start_ms = None;
+    virtual_track.cue_end_ms = None;
+    virtual_track
+}
+
+fn restore_manifest_checkpoint(
+    path: &str,
+    before: &Option<Vec<u8>>,
+    after: &Option<Vec<u8>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<()> {
+    let manifest_path = Path::new(path);
+    let current = read_manifest_raw(manifest_path)?;
+    if current == *before {
+        return Ok(());
+    }
+    if current != *after {
+        return Err(Error::Other(format!(
+            "专辑引用清单已被外部修改或损坏，保留现场：{path}"
+        )));
+    }
+    if cancel() {
+        return Err(cancelled());
+    }
+    match before {
+        Some(bytes) => write_manifest_bytes_atomic(manifest_path, bytes)?,
+        None => remove_manifest_file(manifest_path)?,
+    }
+    Ok(())
+}
+
+fn manifest_conflict(
+    journal: &mut SlimJournal,
+    conflicts: &mut Vec<String>,
+    path: &str,
+    detail: String,
+) {
+    let message = format!("专辑引用清单回滚冲突 {path}：{detail}");
+    journal.warnings.push(message.clone());
+    conflicts.push(message);
+}
+
 fn apply_failure_rollback(
     paths: &SlimPaths,
     db: &Db,
@@ -475,19 +550,57 @@ pub(crate) fn run_apply(
 
     // Snapshot all DB state needed for rollback before any file moves.
     let mut entries = Vec::with_capacity(total);
+    let mut preserve_db: Vec<SlimPreserveDb> = Vec::new();
     let mut playlist_mapping: HashMap<String, String> = HashMap::new();
+    let created_at = now_secs();
     for entry in &plan.entries {
         let track = db
             .get_track_by_path(&entry.remove)?
             .ok_or_else(|| Error::Other(format!("曲目已不在曲库中：{}", entry.remove)))?;
-        if db.get_track_by_path(&entry.keeper)?.is_none() {
+        let keeper_track = db
+            .get_track_by_path(&entry.keeper)?
+            .ok_or_else(|| Error::Other(format!("保留文件已不在曲库中：{}", entry.keeper)))?;
+        if track.is_reference() || keeper_track.is_reference() {
             return Err(Error::Other(format!(
-                "保留文件已不在曲库中：{}",
-                entry.keeper
+                "专辑引用曲目不能参与移出：{}",
+                entry.remove
             )));
         }
         let vocal: Option<SlimVocalSnapshot> = db.slim_vocal_snapshot(&entry.remove)?;
-        playlist_mapping.insert(entry.remove.clone(), entry.keeper.clone());
+        let mut journal_preserve = None;
+        if let Some(preserve) = &entry.preserve {
+            let virtual_track = build_virtual_track(&track, &keeper_track);
+            let timestamp = created_at as i64;
+            let reference_row = TrackReferenceRow {
+                id: preserve.reference_id.clone(),
+                virtual_path: entry.remove.clone(),
+                album_manifest: preserve.manifest_path.to_string_lossy().into_owned(),
+                album_dir: preserve.album_dir.to_string_lossy().into_owned(),
+                keeper_path: preserve.keeper_path.clone(),
+                identity: preserve.reference.identity,
+                state: ReferenceState::Active,
+                invalid_code: None,
+                invalid_detail: None,
+                checked_at: timestamp,
+                created_at: timestamp,
+                updated_at: timestamp,
+            };
+            journal_preserve = Some(SlimJournalPreserve {
+                manifest_path: preserve.manifest_path.to_string_lossy().into_owned(),
+                reference_id: preserve.reference_id.clone(),
+                virtual_path: entry.remove.clone(),
+                keeper_path: preserve.keeper_path.clone(),
+                manifest_keeper: preserve.reference.keeper.clone(),
+                virtual_track: virtual_track.clone(),
+            });
+            preserve_db.push(SlimPreserveDb {
+                original: track.clone(),
+                virtual_track,
+                reference: reference_row,
+            });
+        } else {
+            playlist_mapping.insert(entry.remove.clone(), entry.keeper.clone());
+        }
         entries.push(SlimJournalEntry {
             remove_path: entry.remove.clone(),
             keeper_path: entry.keeper.clone(),
@@ -498,6 +611,7 @@ pub(crate) fn run_apply(
             state: "planned".into(),
             track,
             vocal,
+            preserve: journal_preserve,
         });
     }
     let playlists = db.slim_playlist_changes(&playlist_mapping)?;
@@ -505,7 +619,26 @@ pub(crate) fn run_apply(
         Some(player) => Some(player.queue_snapshot()?),
         None => None,
     };
-    let created_at = now_secs();
+    let manifests: Vec<SlimJournalManifest> = plan
+        .manifests
+        .iter()
+        .map(|manifest| SlimJournalManifest {
+            path: manifest.path.to_string_lossy().into_owned(),
+            before: manifest.before.clone(),
+            after: Some(manifest.after.clone()),
+            state: "planned".into(),
+        })
+        .collect();
+    let repoints: Vec<SlimJournalRepoint> = plan
+        .repoints
+        .iter()
+        .map(|repoint| SlimJournalRepoint {
+            manifest_path: repoint.manifest_path.to_string_lossy().into_owned(),
+            reference_id: repoint.reference_id.clone(),
+            old_keeper: repoint.old_keeper.clone(),
+            new_keeper: repoint.new_keeper.clone(),
+        })
+        .collect();
     let mut journal = SlimJournal {
         format: journal::SLIM_JOURNAL_FORMAT.into(),
         version: journal::SLIM_JOURNAL_VERSION,
@@ -521,6 +654,8 @@ pub(crate) fn run_apply(
         playlists,
         player_queue,
         bytes: total_bytes,
+        manifests,
+        repoints,
     };
     if let Err(error) = write_journal(&paths.journal_dir, &journal) {
         return Err(Error::Other(format!("写入瘦身日志失败：{error}")));
@@ -585,12 +720,79 @@ pub(crate) fn run_apply(
         return Err(rolled);
     }
 
-    // DB transaction: tombstones/revision, track_vocal snapshot deletion,
-    // playlist remap and keepers preserved.
-    let remove_paths: Vec<String> = journal
+    // Album reference manifests are written atomically before DB conversion;
+    // the journal holds exact before/after bytes so rollback/recovery can
+    // restore or delete them without parsing.
+    journal.phase = Some("manifests_writing".into());
+    journal.updated_at = now_secs();
+    if let Err(error) = write_journal(&paths.journal_dir, &journal) {
+        journal.error = Some(error.to_string());
+        let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+        return Err(rolled);
+    }
+    for index in 0..journal.manifests.len() {
+        if cancel() {
+            let error = cancelled();
+            journal.error = Some(error.to_string());
+            let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+            return Err(rolled);
+        }
+        let manifest_path = journal.manifests[index].path.clone();
+        let expected_before = journal.manifests[index].before.clone();
+        let Some(after) = journal.manifests[index].after.clone() else {
+            let error = Error::Other(format!("引用清单缺少写入目标：{manifest_path}"));
+            journal.error = Some(error.to_string());
+            let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+            return Err(rolled);
+        };
+        let current = match read_manifest_raw(Path::new(&manifest_path)) {
+            Ok(value) => value,
+            Err(error) => {
+                journal.error = Some(error.to_string());
+                let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+                return Err(rolled);
+            }
+        };
+        if current != expected_before {
+            let error = Error::Other(format!(
+                "专辑引用清单在计划后发生变化，请重新生成计划：{manifest_path}"
+            ));
+            journal.error = Some(error.to_string());
+            let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+            return Err(rolled);
+        }
+        if let Err(error) = write_manifest_bytes_atomic(Path::new(&manifest_path), &after) {
+            journal.error = Some(error.to_string());
+            let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+            return Err(rolled);
+        }
+        journal.manifests[index].state = "written".into();
+    }
+    journal.phase = Some("manifests_written".into());
+    journal.updated_at = now_secs();
+    if let Err(error) = write_journal(&paths.journal_dir, &journal) {
+        journal.error = Some(error.to_string());
+        let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
+        return Err(rolled);
+    }
+
+    // DB transaction: tombstones/revision for removed entries, playlist remap,
+    // preserved tracks converted to virtual rows + track_refs, keeper repoints,
+    // and track_vocal snapshot deletion.
+    let delete_paths: Vec<String> = journal
         .entries
         .iter()
+        .filter(|entry| entry.preserve.is_none())
         .map(|entry| entry.remove_path.clone())
+        .collect();
+    let repoint_db: Vec<SlimRepointDb> = journal
+        .repoints
+        .iter()
+        .map(|repoint| SlimRepointDb {
+            reference_id: repoint.reference_id.clone(),
+            old_keeper: repoint.old_keeper.clone(),
+            new_keeper: repoint.new_keeper.clone(),
+        })
         .collect();
     journal.phase = Some("db_applying".into());
     journal.updated_at = now_secs();
@@ -599,7 +801,9 @@ pub(crate) fn run_apply(
         let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
         return Err(rolled);
     }
-    if let Err(error) = db.slim_apply_db(&remove_paths, &journal.playlists) {
+    if let Err(error) =
+        db.slim_apply_db(&delete_paths, &journal.playlists, &preserve_db, &repoint_db)
+    {
         journal.error = Some(error.to_string());
         let rolled = apply_failure_rollback(paths, db, player, journal, job, error);
         return Err(rolled);
@@ -616,6 +820,11 @@ pub(crate) fn run_apply(
     if let Some(player) = player {
         let mut replacements: HashMap<String, Track> = HashMap::new();
         for entry in &journal.entries {
+            if entry.preserve.is_some() {
+                // Preserved reference keeps its stable virtual path; playback
+                // resolves through the reference keeper in R3.
+                continue;
+            }
             let keeper = db
                 .get_track_by_path(&entry.keeper_path)?
                 .unwrap_or_else(|| entry.track.clone());
@@ -664,7 +873,26 @@ pub(crate) fn rollback_journal(
     let total = journal.entries.len();
     job.begin_operation("rollback", total, journal.bytes);
 
-    let mut restored_pairs: Vec<(Track, Option<SlimVocalSnapshot>)> = Vec::new();
+    #[derive(Clone, PartialEq, Eq)]
+    enum ManifestRollbackState {
+        AlreadyRestored,
+        Restore,
+        Conflict,
+    }
+
+    let mut manifest_states: HashMap<String, ManifestRollbackState> = HashMap::new();
+    for manifest in &journal.manifests {
+        let state = match read_manifest_raw(Path::new(&manifest.path)) {
+            Ok(current) if current == manifest.before => ManifestRollbackState::AlreadyRestored,
+            Ok(current) if current == manifest.after => ManifestRollbackState::Restore,
+            Ok(_) => ManifestRollbackState::Conflict,
+            Err(_) => ManifestRollbackState::Conflict,
+        };
+        manifest_states.insert(manifest.path.clone(), state);
+    }
+
+    let mut restored_pairs: Vec<SlimRestoreEntry> = Vec::new();
+    let mut file_conflict_paths: HashSet<String> = HashSet::new();
     let mut conflicts: Vec<String> = Vec::new();
     let mut moved = 0usize;
     for index in (0..journal.entries.len()).rev() {
@@ -675,11 +903,29 @@ pub(crate) fn rollback_journal(
             total,
             total.saturating_sub(index + 1),
             moved,
-            Some(entry_path),
+            Some(entry_path.clone()),
         );
-        let (track, vocal) = {
+        let preserved_manifest = journal.entries[index]
+            .preserve
+            .as_ref()
+            .map(|preserve| preserve.manifest_path.clone());
+        if let Some(manifest_path) = preserved_manifest
+            && manifest_states.get(&manifest_path) == Some(&ManifestRollbackState::Conflict)
+        {
+            journal.entries[index].state = "conflict".into();
+            file_conflict_paths.insert(entry_path);
+            continue;
+        }
+        let (track, vocal, preserve) = {
             let entry = &journal.entries[index];
-            (entry.track.clone(), entry.vocal.clone())
+            (
+                entry.track.clone(),
+                entry.vocal.clone(),
+                entry.preserve.as_ref().map(|preserve| SlimRestorePreserve {
+                    reference_id: preserve.reference_id.clone(),
+                    virtual_track: preserve.virtual_track.clone(),
+                }),
+            )
         };
         match restore_from_quarantine(
             Path::new(&journal.entries[index].remove_path),
@@ -693,28 +939,109 @@ pub(crate) fn rollback_journal(
                     moved += 1;
                 }
                 journal.entries[index].state = "restored".into();
-                restored_pairs.push((track, vocal));
+                restored_pairs.push(SlimRestoreEntry {
+                    track,
+                    vocal,
+                    preserve,
+                });
             }
             Err(error) => {
                 journal.entries[index].state = "conflict".into();
                 journal.warnings.push(error.to_string());
                 conflicts.push(error.to_string());
+                file_conflict_paths.insert(entry_path);
             }
         }
     }
     // Restore in original application order for readability.
     restored_pairs.reverse();
 
+    for index in 0..journal.manifests.len() {
+        let manifest_path = journal.manifests[index].path.clone();
+        let mut state = manifest_states
+            .get(&manifest_path)
+            .cloned()
+            .unwrap_or(ManifestRollbackState::Conflict);
+        if state == ManifestRollbackState::Restore {
+            let dragged_conflict = journal.entries.iter().any(|entry| {
+                file_conflict_paths.contains(&entry.remove_path)
+                    && (entry
+                        .preserve
+                        .as_ref()
+                        .is_some_and(|preserve| preserve.manifest_path == manifest_path)
+                        || journal.repoints.iter().any(|repoint| {
+                            repoint.manifest_path == manifest_path
+                                && repoint.old_keeper == entry.remove_path
+                        }))
+            });
+            if dragged_conflict {
+                state = ManifestRollbackState::Conflict;
+            } else {
+                let before = journal.manifests[index].before.clone();
+                let after = journal.manifests[index].after.clone();
+                if restore_manifest_checkpoint(&manifest_path, &before, &after, &cancel).is_err() {
+                    state = ManifestRollbackState::Conflict;
+                }
+            }
+            manifest_states.insert(manifest_path.clone(), state.clone());
+        }
+        match state {
+            ManifestRollbackState::AlreadyRestored | ManifestRollbackState::Restore => {
+                journal.manifests[index].state = "restored".into();
+            }
+            ManifestRollbackState::Conflict => {
+                journal.manifests[index].state = "conflict".into();
+                let detail = if file_conflict_paths.is_empty() {
+                    "清单已被外部修改、损坏或无法恢复".to_string()
+                } else {
+                    "清单关联文件回滚冲突或清单无法恢复".to_string()
+                };
+                manifest_conflict(journal, &mut conflicts, &manifest_path, detail);
+            }
+        }
+    }
+
+    // Entries whose preserve manifest could not be restored must not have
+    // their DB rows reverted to physical tracks while the manifest still
+    // declares the virtual entry.
+    restored_pairs.retain(|entry| {
+        let Some(preserve) = &entry.preserve else {
+            return true;
+        };
+        let manifest_path = journal
+            .entries
+            .iter()
+            .find(|item| item.remove_path == entry.track.path)
+            .and_then(|item| item.preserve.as_ref())
+            .map(|preserve| preserve.manifest_path.as_str());
+        let _ = preserve;
+        manifest_path
+            .is_some_and(|path| manifest_states.get(path) != Some(&ManifestRollbackState::Conflict))
+    });
+
+    let repoint_reverts: Vec<SlimRepointDb> = journal
+        .repoints
+        .iter()
+        .filter(|repoint| {
+            manifest_states.get(&repoint.manifest_path) != Some(&ManifestRollbackState::Conflict)
+        })
+        .map(|repoint| SlimRepointDb {
+            reference_id: repoint.reference_id.clone(),
+            old_keeper: repoint.old_keeper.clone(),
+            new_keeper: repoint.new_keeper.clone(),
+        })
+        .collect();
+
     let playlists: &[SlimPlaylistChange] = if conflicts.is_empty() {
         &journal.playlists
     } else {
         journal
             .warnings
-            .push("存在文件回滚冲突，跳过歌单恢复以避免覆盖当前状态".into());
+            .push("存在文件/清单回滚冲突，跳过歌单恢复以避免覆盖当前状态".into());
         &[]
     };
-    if !restored_pairs.is_empty() || !playlists.is_empty() {
-        let (_, warnings) = db.slim_restore_db(&restored_pairs, playlists)?;
+    if !restored_pairs.is_empty() || !playlists.is_empty() || !repoint_reverts.is_empty() {
+        let (_, warnings) = db.slim_restore_db(&restored_pairs, playlists, &repoint_reverts)?;
         journal.warnings.extend(warnings);
     }
     if let Some(player) = player

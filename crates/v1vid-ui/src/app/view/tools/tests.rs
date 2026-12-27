@@ -473,6 +473,10 @@ fn slim_tab_builds_in_loading_running_result_plan_and_old_daemon_states() {
             keeper_hash: "abc".into(),
             quarantine_path: "/data/quarantine/slimming/slim-1/b.flac".into(),
             playlist_items: 1,
+            preserve_album_entry: false,
+            album_manifest: None,
+            reference_id: None,
+            manifest_exists: false,
         }],
         conflicts: Vec::new(),
         summary: SlimPlanSummary {
@@ -480,6 +484,7 @@ fn slim_tab_builds_in_loading_running_result_plan_and_old_daemon_states() {
             bytes: 4096,
             conflicts: 0,
             playlist_items: 1,
+            ..Default::default()
         },
         quarantine_root: "/data/quarantine/slimming".into(),
     });

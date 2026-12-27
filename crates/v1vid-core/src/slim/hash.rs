@@ -55,6 +55,37 @@ pub(crate) fn sha256_str(text: &str) -> String {
     hex_digest(&context.finish())
 }
 
+/// Raw SHA-256 bytes of a short UTF-8 string.
+pub(crate) fn sha256_bytes(text: &str) -> [u8; 32] {
+    let mut context = Context::new(&SHA256);
+    context.update(text.as_bytes());
+    let digest = context.finish();
+    let mut output = [0u8; 32];
+    output.copy_from_slice(digest.as_ref());
+    output
+}
+
+/// SHA-256 hex digest of arbitrary bytes.
+pub(crate) fn sha256_raw(bytes: &[u8]) -> String {
+    let mut context = Context::new(&SHA256);
+    context.update(bytes);
+    hex_digest(&context.finish())
+}
+
+pub(crate) fn decode_hex_32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut output = [0u8; 32];
+    let bytes = text.as_bytes();
+    for index in 0..32 {
+        let high = (bytes[index * 2] as char).to_digit(16)?;
+        let low = (bytes[index * 2 + 1] as char).to_digit(16)?;
+        output[index] = ((high << 4) | low) as u8;
+    }
+    Some(output)
+}
+
 /// SHA-256 of the whole file; `Ok(None)` means cancellation was requested.
 pub(crate) fn sha256_file(
     path: &Path,

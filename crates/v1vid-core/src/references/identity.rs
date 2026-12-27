@@ -78,6 +78,28 @@ pub struct ReferenceIdentity {
     pub duration_ms: u64,
 }
 
+/// Digest of an ordered local-fingerprint descriptor sequence. This is the
+/// audio identity stored in album reference manifests (never whole-file
+/// SHA-256): metadata/tag rewrites of the keeper must keep it valid. The
+/// algorithm id is part of the hashed domain so future versions cannot be
+/// silently compared with v1 values.
+pub fn fingerprint_descriptor_digest(
+    rate: u32,
+    descriptors: impl IntoIterator<Item = u32>,
+) -> [u8; 32] {
+    use ring::digest::{Context, SHA256};
+    let mut context = Context::new(&SHA256);
+    context.update(b"v1vid-slim-fp-v1\0");
+    context.update(&rate.to_le_bytes());
+    for descriptor in descriptors {
+        context.update(&descriptor.to_le_bytes());
+    }
+    let digest = context.finish();
+    let mut value = [0u8; 32];
+    value.copy_from_slice(digest.as_ref());
+    value
+}
+
 impl ReferenceIdentity {
     pub fn fingerprint(value: [u8; 32], duration_ms: u64) -> Self {
         Self {

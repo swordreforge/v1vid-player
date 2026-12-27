@@ -337,6 +337,7 @@ impl Db {
         for row in rows {
             tracks.push(row?);
         }
+        super::references::attach_track_references_on(&conn, &mut tracks)?;
         Ok(tracks)
     }
 
@@ -349,20 +350,28 @@ impl Db {
         for row in rows {
             tracks.push(row?);
         }
+        super::references::attach_track_references_on(&conn, &mut tracks)?;
         Ok(tracks)
     }
 
     pub fn get_track(&self, id: i64) -> Result<Option<Track>> {
         let conn = self.lock()?;
-        let track = conn
+        let mut track = conn
             .query_row(GET_TRACK_SQL, [id], row_to_track)
             .optional()?;
+        if let Some(track) = track.as_mut() {
+            super::references::attach_track_references_on(&conn, std::slice::from_mut(track))?;
+        }
         Ok(track)
     }
 
     pub fn get_track_by_path(&self, path: &str) -> Result<Option<Track>> {
         let conn = self.lock()?;
-        track_by_path_on(&conn, path)
+        let mut track = track_by_path_on(&conn, path)?;
+        if let Some(track) = track.as_mut() {
+            super::references::attach_track_references_on(&conn, std::slice::from_mut(track))?;
+        }
+        Ok(track)
     }
 
     /// Looks up several stored paths under one connection and one prepared
@@ -380,6 +389,13 @@ impl Db {
                 .optional()?
             {
                 found.insert(path.clone(), track);
+            }
+        }
+        if !found.is_empty() {
+            let mut tracks: Vec<Track> = found.drain().map(|(_, track)| track).collect();
+            super::references::attach_track_references_on(&conn, &mut tracks)?;
+            for track in tracks {
+                found.insert(track.path.clone(), track);
             }
         }
         Ok(found)
@@ -479,6 +495,7 @@ impl Db {
         for row in rows {
             tracks.push(row?);
         }
+        super::references::attach_track_references_on(&conn, &mut tracks)?;
         Ok(tracks)
     }
 

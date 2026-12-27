@@ -129,6 +129,10 @@ fn snapshot_tracks(
 
     let mut result = Vec::with_capacity(tracks.len());
     for mut track in tracks {
+        if track.is_reference() {
+            summary.skipped_reference += 1;
+            continue;
+        }
         if track.cue_span().is_some() || track.media_path.is_some() {
             summary.skipped_cue += 1;
             continue;

@@ -359,6 +359,15 @@ impl App {
         self.slim_error = None;
     }
 
+    pub(crate) fn toggle_slim_preserve_album_entry(&mut self) {
+        if self.slim_busy() || self.slim_supported == Some(false) {
+            return;
+        }
+        self.slim_preserve_album_entry = !self.slim_preserve_album_entry;
+        self.slim_plan = None;
+        self.slim_error = None;
+    }
+
     pub(crate) fn request_slim_analysis(&mut self) -> Task<Message> {
         if self.slim_busy() || self.slim_supported == Some(false) {
             return Task::none();
@@ -812,9 +821,12 @@ impl App {
             }
             for entry in &group.entries {
                 if entry.path != keeper && self.slim_selected.contains(&entry.path) {
+                    let cross_album = std::path::Path::new(&entry.path).parent()
+                        != std::path::Path::new(&keeper).parent();
                     removals.push(SlimRemoval {
                         remove: entry.path.clone(),
                         keeper: keeper.clone(),
+                        preserve_album_entry: self.slim_preserve_album_entry && cross_album,
                     });
                 }
             }
@@ -1199,6 +1211,44 @@ mod tests {
         let request = app.slim_plan_request();
         assert_eq!(request.removals.len(), 1);
         assert_eq!(request.removals[0].remove, "/music/b.flac");
+    }
+
+    #[test]
+    fn preserve_toggle_only_opts_in_cross_album_removals() {
+        let groups = vec![
+            group(
+                "exact_file-001",
+                SlimKind::ExactFile,
+                Some("/music/Album A/a.flac"),
+                &["/music/Album A/a.flac", "/music/Album A/b.flac"],
+            ),
+            group(
+                "cross_album-001",
+                SlimKind::CrossAlbum,
+                None,
+                &["/music/Album B/c.flac", "/music/Album C/d.flac"],
+            ),
+        ];
+        let mut app = App {
+            slim_result: Some(result_with_groups(groups)),
+            ..App::default()
+        };
+        assert!(!app.slim_preserve_album_entry);
+        let _ = app.choose_slim_keeper("cross_album-001", "/music/Album B/c.flac");
+        let _ = app.toggle_slim_remove("cross_album-001", "/music/Album C/d.flac");
+        assert!(!app.slim_plan_request().removals[0].preserve_album_entry);
+        app.toggle_slim_preserve_album_entry();
+        assert!(app.slim_preserve_album_entry);
+        assert!(app.slim_plan_request().removals[0].preserve_album_entry);
+        // Same-album group stays false even when the cross-album toggle is on.
+        let _ = app.toggle_slim_remove("exact_file-001", "/music/Album A/b.flac");
+        let request = app.slim_plan_request();
+        let same_album = request
+            .removals
+            .iter()
+            .find(|removal| removal.remove == "/music/Album A/b.flac")
+            .unwrap();
+        assert!(!same_album.preserve_album_entry);
     }
 
     #[test]

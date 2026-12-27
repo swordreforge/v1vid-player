@@ -49,6 +49,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         Message::MetadataPolled(result) => return state.apply_metadata_status(result, true),
         Message::SlimToggleFingerprint => state.toggle_slim_fingerprint(),
         Message::SlimToggleQuality => state.toggle_slim_quality(),
+        Message::SlimTogglePreserveAlbumEntry => state.toggle_slim_preserve_album_entry(),
         Message::SlimAnalyze => return state.request_slim_analysis(),
         Message::SlimCancel => return state.request_slim_cancel(),
         Message::SlimRefresh => return state.request_slim_status(),

@@ -157,6 +157,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::MetadataPolled(..)
         | Message::SlimToggleFingerprint
         | Message::SlimToggleQuality
+        | Message::SlimTogglePreserveAlbumEntry
         | Message::SlimAnalyze
         | Message::SlimCancel
         | Message::SlimRefresh

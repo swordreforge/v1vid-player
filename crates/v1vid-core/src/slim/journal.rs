@@ -16,10 +16,101 @@ use crate::player::PlayerQueueSnapshot;
 use super::hash::sha256_str;
 
 pub(crate) const SLIM_JOURNAL_FORMAT: &str = "v1vid-slim-journal";
-pub(crate) const SLIM_JOURNAL_VERSION: u32 = 1;
+/// v2 records album-reference manifest checkpoints/repoints; v1 journals from
+/// before album references remain loadable and roll back normally.
+pub(crate) const SLIM_JOURNAL_VERSION: u32 = 2;
+const SLIM_JOURNAL_MIN_VERSION: u32 = 1;
 const ROLLED_BACK_JOURNAL_KEEP: usize = 50;
 const PURGED_JOURNAL_KEEP: usize = 50;
 const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
+
+mod hex_option {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    fn encode(bytes: &[u8]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut output = String::with_capacity(bytes.len() * 2);
+        for &byte in bytes {
+            output.push(HEX[(byte >> 4) as usize] as char);
+            output.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        output
+    }
+
+    fn decode(text: &str) -> Result<Vec<u8>, String> {
+        if text.len() % 2 != 0 {
+            return Err("odd hex length".into());
+        }
+        let bytes = text.as_bytes();
+        let mut output = Vec::with_capacity(bytes.len() / 2);
+        for pair in bytes.as_chunks::<2>().0 {
+            let high = (pair[0] as char)
+                .to_digit(16)
+                .ok_or_else(|| "invalid hex digit".to_string())?;
+            let low = (pair[1] as char)
+                .to_digit(16)
+                .ok_or_else(|| "invalid hex digit".to_string())?;
+            output.push(((high << 4) | low) as u8);
+        }
+        Ok(output)
+    }
+
+    pub(super) fn serialize<S>(value: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(bytes) => serializer.serialize_some(&encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Option::<String>::deserialize(deserializer)?;
+        value
+            .map(|text| decode(&text).map_err(serde::de::Error::custom))
+            .transpose()
+    }
+}
+
+/// Manifest checkpoint on disk: exact bytes before/after and restore state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SlimJournalManifest {
+    pub path: String,
+    #[serde(default, with = "hex_option")]
+    pub before: Option<Vec<u8>>,
+    #[serde(default, with = "hex_option")]
+    pub after: Option<Vec<u8>>,
+    /// `planned`, `written`, `restored` or `conflict`.
+    #[serde(default)]
+    pub state: String,
+}
+
+/// Journal record for one preserved removed file converted to a virtual row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SlimJournalPreserve {
+    pub manifest_path: String,
+    pub reference_id: String,
+    pub virtual_path: String,
+    pub keeper_path: String,
+    pub manifest_keeper: String,
+    /// Virtual `tracks` row written by apply (no `reference` field; state is
+    /// stored in `track_refs`). Used to detect external edits on rollback.
+    pub virtual_track: Track,
+}
+
+/// Journal record for repointing an existing reference to an alternative
+/// keeper in the same plan; rollback restores the old keeper path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SlimJournalRepoint {
+    pub manifest_path: String,
+    pub reference_id: String,
+    pub old_keeper: String,
+    pub new_keeper: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SlimJournalEntry {
@@ -38,6 +129,9 @@ pub(crate) struct SlimJournalEntry {
     /// Exact `track_vocal` row (if any) before the FK cascade deleted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocal: Option<SlimVocalSnapshot>,
+    /// Present when this entry opts into preserving an album reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve: Option<SlimJournalPreserve>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,16 +160,20 @@ pub(crate) struct SlimJournal {
     pub player_queue: Option<PlayerQueueSnapshot>,
     #[serde(default)]
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manifests: Vec<SlimJournalManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repoints: Vec<SlimJournalRepoint>,
 }
 
 pub(crate) fn journal_path(directory: &Path, id: &str) -> PathBuf {
     directory.join(format!("{id}.json"))
 }
 
-fn journal_checksum(journal: &SlimJournal) -> Result<String> {
+fn journal_checksum(journal: &SlimJournal, version: u32) -> Result<String> {
     let mut copy = journal.clone();
     copy.format = SLIM_JOURNAL_FORMAT.into();
-    copy.version = SLIM_JOURNAL_VERSION;
+    copy.version = version;
     copy.checksum.clear();
     let bytes = serde_json::to_vec(&copy)?;
     let text = std::str::from_utf8(&bytes)
@@ -83,11 +181,16 @@ fn journal_checksum(journal: &SlimJournal) -> Result<String> {
     Ok(sha256_str(text))
 }
 
+#[cfg(test)]
+pub(crate) fn legacy_v1_checksum_for_test(journal: &SlimJournal) -> Result<String> {
+    journal_checksum(journal, 1)
+}
+
 pub(crate) fn write_journal(directory: &Path, journal: &SlimJournal) -> Result<()> {
     let mut normalized = journal.clone();
     normalized.format = SLIM_JOURNAL_FORMAT.into();
     normalized.version = SLIM_JOURNAL_VERSION;
-    normalized.checksum = journal_checksum(&normalized)?;
+    normalized.checksum = journal_checksum(&normalized, SLIM_JOURNAL_VERSION)?;
     let bytes = serde_json::to_vec(&normalized)?;
     atomic_write(&journal_path(directory, &journal.id), &bytes)
 }
@@ -101,14 +204,14 @@ pub(crate) fn load_journal(path: &Path) -> Result<SlimJournal> {
         )));
     }
     let bytes = fs::read(path)?;
-    let journal: SlimJournal = serde_json::from_slice(&bytes)?;
+    let mut journal: SlimJournal = serde_json::from_slice(&bytes)?;
     if journal.format != SLIM_JOURNAL_FORMAT {
         return Err(Error::Other(format!(
             "slim journal {}: 格式标识无效",
             path.display()
         )));
     }
-    if journal.version != SLIM_JOURNAL_VERSION {
+    if !(SLIM_JOURNAL_MIN_VERSION..=SLIM_JOURNAL_VERSION).contains(&journal.version) {
         return Err(Error::Other(format!(
             "slim journal {}: 不支持的版本 {}",
             path.display(),
@@ -121,13 +224,17 @@ pub(crate) fn load_journal(path: &Path) -> Result<SlimJournal> {
             path.display()
         )));
     }
-    let expected = journal_checksum(&journal)?;
+    let expected = journal_checksum(&journal, journal.version)?;
     if expected != journal.checksum {
         return Err(Error::Other(format!(
             "slim journal {}: 校验和不匹配",
             path.display()
         )));
     }
+    // v1 journals have no manifest/repoint fields; the serde defaults above
+    // already represent that state, and rollback treats empty manifests as a
+    // no-op. Normalize the in-memory version to the current writer version.
+    journal.version = SLIM_JOURNAL_VERSION;
     Ok(journal)
 }
 

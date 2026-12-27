@@ -83,7 +83,8 @@
   `purging` journals at startup, and retains bounded rolled-back/purged journals. Real-library
   threshold calibration and manual acceptance remain future work; see
   `docs/library-slimming-plan.md`. Album-completeness reference manifests are proposed
-  (R0/R1 base module and DB migration implemented; scan/player/slim integration R2-R4 not wired)
+  (R0/R1 base module and R2 slim opt-in apply/rollback/manifest journal plus CLI/UI preserve toggle
+  and preview implemented; scan projection/player/organize/metadata/vocal cascade R3-R4 not wired)
   in `docs/library-slim-album-references-plan.md` with staged
   implementation tasks in `docs/library-slim-album-references-impl-plan.md`; defaults confirmed
   and R0 call-site audit complete (2026-12-27): opt-in hidden

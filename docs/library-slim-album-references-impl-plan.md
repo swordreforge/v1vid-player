@@ -1,6 +1,6 @@
 # 专辑引用清单实施计划（Album References Impl Plan）
 
-状态：**R0 审查与 R1 基础模块完成，待进入 R2（2026-12-27；R2-R4 集成/入口未实现）**。
+状态：**R0 审查、R1 基础模块与 R2 slim opt-in 集成完成，待进入 R3（2026-12-27；扫描投影/播放/整理级联与 R4 UI/CLI 诊断未实现）**。
 设计依据：@docs/library-slim-album-references-plan.md（二进制清单、自动重指向/失效/级联规则）。
 本文只把设计拆成可执行任务、代码落点、契约、测试门槛和提交顺序，不重复完整设计论证；
 R0 默认策略已确认，代码调用点/夹具审查见第 7 节。
@@ -168,21 +168,25 @@ CREATE INDEX IF NOT EXISTS idx_track_refs_identity
 
 ### R2：slim opt-in 生成/回滚引用（先不接自动重指向/扫描器投影）
 
-- [ ] `slim::analysis` 跳过 DB 中 `reference` 虚拟行（不参与 E1/E2/E3/E4/硬链接），并增加
-      跳过统计/测试（若有 UI 统计同步 fingerprint）。
-- [ ] `SlimRemoval.preserve_album_entry`：计划校验跨专辑/非 CUE/普通文件、identity 可用、
-      清单格式/路径安全/写入权限、虚拟路径无碰撞；token 绑定清单 before/ref id/identity。
-- [ ] `slim::apply`：journal 记录清单 before/after/ref/checkpoint；移动完成后原子写清单、
-      单事务转换原 Track 为虚拟行并插入 `track_refs`、按策略处理歌单/队列；失败/取消回滚
-      恢复清单原字节/文件/DB；取消与崩溃点测试。
-- [ ] `slim::rollback`/启动恢复：恢复清单字节/删除新清单；恢复真实文件/Track/vocal/歌单/
-      队列；清单被外部修改/损坏时冲突保留现场不覆盖；journal 版本兼容/升级测试。
-- [ ] 旧默认测试：不勾选 preserve 的现有 slim 测试全部保持原行为；`SlimPlan`/CLI/UI 显示
-      引用选项与清单预览；`ctl slim plan/apply` 支持显式 flag（语法按实现定稿）。
-- [ ] 引用 keeper 保护：slim plan 发现 remove/keeper 影响被引用 keeper 时冲突
-      `keeper_referenced`，除非同计划有 identity 相同的替代 keeper 并完成级联改写；测试。
+- [x] `slim::analysis` 跳过 DB 中 `reference` 虚拟行（`list_tracks` 投影 `track_refs` 引用状态），
+      不参与 E1/E2/E3/E4/硬链接，并新增 `skipped_reference` 跳过统计/测试（UI 同步展示）。
+- [x] `SlimRemoval.preserve_album_entry`：计划校验跨专辑/非 CUE/DSD/普通文件、音频 identity 可用、
+      清单格式/路径安全/写入权限、虚拟路径无碰撞；token 绑定 preserve 标记、清单 before/after/
+      ref id/keeper identity/metadata。
+- [x] `slim::apply`：journal v2 记录清单 before/after/ref/checkpoint/重指向；移动完成后原子写清单、
+      单事务转换原 Track 为虚拟行并插入 `track_refs`、preserve 保留歌单/队列虚拟 path、非 preserve
+      维持原 remap 策略；失败/取消回滚恢复清单原字节/文件/DB；取消与崩溃恢复测试通过。
+- [x] `slim::rollback`/启动恢复：恢复清单字节/删除新清单；恢复真实文件/Track/vocal/歌单/队列；
+      清单被外部修改/损坏或关联文件冲突时冲突保留现场不覆盖；journal v1 兼容读取并恢复历史操作、
+      v2 写入与校验测试。
+- [x] 旧默认测试：不勾选 preserve 的现有 slim 测试全部保持原行为；`SlimPlan` 条目/摘要、CLI、UI
+      显示引用 token 选项、清单路径/id/新建合并预览；`ctl slim plan --remove ... --keeper ...
+      --preserve-album-entry` 显式 flag（apply 仍走计划 token + `--confirm`）。
+- [x] 引用 keeper 保护：slim plan 发现被移出的 keeper 被 `track_refs` 引用时冲突
+      `keeper_referenced`，除非同计划存在 identity 完全相同的替代 keeper 并完成清单+DB 级联
+      重指向；apply/rollback 及冲突测试通过。
 - 退出条件：完整创建→回滚/崩溃恢复/取消/keeper 冲突测试；cross-module journal 预检仍通过；
-      不勾选时现有 slim 34/39 测试零回归；二进制清单/DB/文件三方一致性测试。
+      不勾选时现有 slim 测试零回归；二进制清单/DB/文件三方一致性测试通过（见 §9）。
 
 ### R3：扫描投影、失效状态、自动重指向、级联
 
@@ -341,3 +345,43 @@ R0 退出确认：默认策略已定、调用点审计完成、夹具矩阵已�
   `cargo check --manifest-path fuzz/Cargo.toml --bin album_refs`、`git diff --check`。
 - **未做/后续**：R2 slim opt-in apply/rollback 与清单 journal 集成；R3 扫描投影/remove_missing
   保护/自动重指向/级联、调用点引用谓词替换；R4 UI/CLI；fuzz 实跑（release harness）留待允许时。
+
+## 9. R2 实现记录（2026-12-27）
+
+R2 在 R1 基础上把 slim 的显式 opt-in 引用生成/回滚/恢复完整接入；扫描投影、播放、整理/元数据
+级联与 R4 诊断入口仍未接入（R3/R4）：
+
+- **分析跳过与投影**：`db::list_tracks`/`search`/`get_track*`/`tracks_by_paths`/`spans_for_media`
+  统一附加 `track_refs` 投影的 `Track.reference`；`slim::analysis::snapshot_tracks` 跳过
+  `track.is_reference()` 计入 `SlimSummary.skipped_reference`，不参与候选/硬链接/字节统计。
+- **计划与 token**：`SlimRemoval.preserve_album_entry`（默认 `false`）；`SlimPlanEntry`/
+  `SlimPlanSummary` 增加引用预览字段（`preserve_album_entry`/`album_manifest`/`reference_id`/
+  `manifest_exists`/`preserve_entries`/`manifest_updates`）；计划校验跨专辑、非 CUE/DSD、
+  普通文件、指纹 identity、已有清单格式、目录/清单可写、虚拟路径碰撞；清单合并按路径分组，
+  同计划替换 keeper 的级联重指向与新增引用合并为最终 after 字节；plan token v2 绑定 preserve
+  标记/清单 before/after 摘要/ref id/identity/metadata/重指向。
+- **身份与路径**：`references::fingerprint_descriptor_digest` + `slim/identity.rs`
+  （`v1vid-slim-fp-v1` 指纹描述子摘要，PCM kind 验证辅助）保证引用身份不是整文件 SHA-256；
+  相对 keeper 路径由 `references::relative_path` 生成并经清单校验。
+- **apply/journal**：slim journal 升级到 v2（hex 编码清单 before/after 字节、preserve 记录含
+  virtual row 快照、repoint 记录、manifest checkpoint 状态）；v1 journal 仍可校验加载并回滚，
+  v2 写入拒绝未知版本。apply 顺序：快照/日志→移动文件→校验并原子写清单→单事务 tombstone/
+  `track_vocal` 删除/`tracks` 转虚拟行/`track_refs` 插入或 keeper 更新→歌单/队列（preserve
+  保持虚拟 path，非 preserve 原 remap 行为）；失败/取消调用回滚。
+- **rollback/恢复**：先按 before/after 字节分类清单（已恢复/可恢复/冲突），可恢复清单在文件
+  恢复后原子回写或删除新清单（原本不存在）；外部修改/损坏清单或关联文件冲突时保留现场并报错，
+  不覆盖清单、不恢复该虚拟条目的物理文件/DB；成功时删除引用行、恢复原物理 Track/vocal/
+  歌单/队列与 repoint keeper；启动恢复复用同一路径且幂等。
+- **UI/CLI**：Tools 页 `曲库瘦身` 增加“保留专辑条目”开关（默认关，仅跨专辑请求启用）与计划
+  摘要/清单预览；分析摘要展示引用跳过数；`ctl slim plan ... --preserve-album-entry` 按组显式
+  开启（`apply` 仍用 token+`--confirm`）。
+- **测试**：新增 9 项 slim/DB 集成测试：跨专辑 preserve apply→manifest/虚拟行/`track_refs`/
+  vocal/歌单/文件哈希三方一致→rollback、合并已有清单并精确恢复原字节、外部改清单冲突保留、
+  取消/崩溃恢复、同专辑/损坏清单/路径碰撞计划冲突、分析跳过引用、keeper 保护/替代 keeper
+  重指向与回滚、v1 journal 加载与历史部分移动恢复；另更新 UI 开关测试。验证：`cargo fmt --all
+  --check`、`cargo test --workspace --no-fail-fast`（core 609 项/UI 476 项）、
+  `cargo clippy --workspace --all-targets -- -D warnings`、`git diff --check`。fuzz 实跑仍留待
+  允许 release/fuzz harness 时执行。
+- **后续风险**：R3 扫描投影必须按清单声明保护虚拟行（否则 `remove_missing` 会删除虚拟 Track）；
+  metadata 改写 keeper 标签仍须以指纹 identity 判 active；organize 目录移动/截断等需要复用
+  journal manifest checkpoint 并保持虚拟 path 重写；UI/CLI 失效管理与真实 Mili 样本验收在 R4。

@@ -14,9 +14,11 @@ mod resolve;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use cascade::relative_path;
 pub use identity::{
     IDENTITY_ALGORITHM_FINGERPRINT_V1, IDENTITY_ALGORITHM_PCM_V1, IDENTITY_KIND_FINGERPRINT,
     IDENTITY_KIND_PCM, ReferenceIdentity, ReferenceIdentityAlgorithm, ReferenceIdentityKind,
+    fingerprint_descriptor_digest,
 };
 pub use manifest::{
     ALBUM_REFS_FILE_NAME, ALBUM_REFS_FORMAT, ALBUM_REFS_HEADER_LEN, ALBUM_REFS_MAGIC,
@@ -24,6 +26,7 @@ pub use manifest::{
     MAX_REFERENCES, REFERENCE_RECORD_SIZE, ReferenceMetadata, manifest_path, read_manifest,
     write_manifest,
 };
+pub(crate) use resolve::validate_virtual_path;
 pub use resolve::{
     INVALID_ALGORITHM_UNAVAILABLE, INVALID_AMBIGUOUS, INVALID_CHAIN, INVALID_INVALID_PATH,
     INVALID_KEEPER_CHANGED, INVALID_KEEPER_MISSING, INVALID_KEEPER_NOT_REGULAR,

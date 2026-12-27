@@ -16,6 +16,7 @@ mod tracks;
 mod vocal;
 
 pub(crate) use organize::{AlbumKeyDelete, AlbumKeyMove, OrganizeProbeRow, TrackPathMove};
+pub(crate) use references::TrackReferenceRow;
 pub(crate) use tracks::LibrarySyncData;
 pub(crate) use vocal::StoredAlbumVocal;
 

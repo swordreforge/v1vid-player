@@ -98,6 +98,11 @@ impl App {
         } else {
             "音质偏好：无损优先".to_string()
         };
+        let preserve_label = if self.slim_preserve_album_entry {
+            "保留专辑条目：开（引用清单）".to_string()
+        } else {
+            "保留专辑条目：关".to_string()
+        };
         let options_enabled = !busy;
         card.push(
             row![
@@ -117,11 +122,28 @@ impl App {
                     muted,
                     self.slim_quality_preference == "bitrate",
                 ),
+                self.slim_toggle_button(
+                    preserve_label,
+                    options_enabled.then_some(Message::SlimTogglePreserveAlbumEntry),
+                    accent,
+                    text_color,
+                    muted,
+                    self.slim_preserve_album_entry,
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
         );
+        if self.slim_preserve_album_entry {
+            card.push(
+                text("跨专辑移出可保留原专辑虚拟条目（.v1vid-album-refs.bin 隐藏引用清单）；同专辑重复不生成引用，默认关闭。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
         card.push(
             text("只读分析不删除、不移动、不改标签；移出候选默认不勾选，需先生成计划再显式确认。")
                 .font(typography::ui_font())
@@ -653,10 +675,12 @@ impl App {
         };
         rows.push(
             text(format!(
-                "移出计划：{} 个文件（{}）· 影响歌单条目 {} · 冲突 {} · 计划令牌 {}",
+                "移出计划：{} 个文件（{}）· 影响歌单条目 {} · 保留专辑条目 {}（清单更新 {}）· 冲突 {} · 计划令牌 {}",
                 plan.summary.files,
                 format_bytes(plan.summary.bytes),
                 plan.summary.playlist_items,
+                plan.summary.preserve_entries,
+                plan.summary.manifest_updates,
                 plan.summary.conflicts,
                 token,
             ))
@@ -673,13 +697,28 @@ impl App {
                 .into(),
         );
         for entry in plan.entries.iter().take(8) {
+            let reference = if let Some(manifest) = &entry.album_manifest {
+                format!(
+                    " · 引用清单：{}（{}，id={}）",
+                    manifest,
+                    if entry.manifest_exists {
+                        "合并"
+                    } else {
+                        "新建"
+                    },
+                    entry.reference_id.as_deref().unwrap_or("—"),
+                )
+            } else {
+                String::new()
+            };
             rows.push(
                 text(format!(
-                    "移出：{} → 保留：{} · {} · 影响歌单 {} 条",
+                    "移出：{} → 保留：{} · {} · 影响歌单 {} 条{}",
                     entry.remove,
                     entry.keeper,
                     format_bytes(entry.size),
                     entry.playlist_items,
+                    reference,
                 ))
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
@@ -770,7 +809,8 @@ impl App {
         );
         card.push(
             text(format!(
-                "跳过：CUE {} · 缺失 {} · 符号链接 {} · 无效 {} · 错误 {} · 指纹新计算 {} / 缓存命中 {} · 分析版本 {}",
+                "跳过：引用 {} · CUE {} · 缺失 {} · 符号链接 {} · 无效 {} · 错误 {} · 指纹新计算 {} / 缓存命中 {} · 分析版本 {}",
+                summary.skipped_reference,
                 summary.skipped_cue,
                 summary.skipped_missing,
                 summary.skipped_symlink,

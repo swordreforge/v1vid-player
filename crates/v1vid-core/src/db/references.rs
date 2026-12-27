@@ -6,11 +6,13 @@
 // R2/R3 wire this staged DB projection into scan/tracks/cascade.
 #![allow(dead_code)]
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::error::{Error, Result};
+use crate::model::Track;
 use crate::references::{
     ReferenceIdentity, ReferenceIdentityAlgorithm, ReferenceIdentityKind, ReferenceState,
+    TrackReference,
 };
 
 use super::Db;
@@ -113,51 +115,136 @@ fn convert_raw(raw: RawTrackReference) -> Result<TrackReferenceRow> {
     })
 }
 
+pub(super) fn upsert_track_reference_on(
+    conn: &Connection,
+    reference: &TrackReferenceRow,
+) -> Result<()> {
+    reference.identity.validate()?;
+    conn.execute(
+        "INSERT INTO track_refs (
+            id, virtual_path, album_manifest, album_dir, keeper_path,
+            identity_kind, identity_algorithm, identity_value, duration_ms,
+            state, invalid_code, invalid_detail, checked_at, created_at, updated_at
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+         )
+         ON CONFLICT(id) DO UPDATE SET
+            virtual_path = excluded.virtual_path,
+            album_manifest = excluded.album_manifest,
+            album_dir = excluded.album_dir,
+            keeper_path = excluded.keeper_path,
+            identity_kind = excluded.identity_kind,
+            identity_algorithm = excluded.identity_algorithm,
+            identity_value = excluded.identity_value,
+            duration_ms = excluded.duration_ms,
+            state = excluded.state,
+            invalid_code = excluded.invalid_code,
+            invalid_detail = excluded.invalid_detail,
+            checked_at = excluded.checked_at,
+            updated_at = excluded.updated_at",
+        params![
+            reference.id,
+            reference.virtual_path,
+            reference.album_manifest,
+            reference.album_dir,
+            reference.keeper_path,
+            reference.identity.kind.as_u8(),
+            reference.identity.algorithm.id(),
+            reference.identity.value.as_slice(),
+            reference.identity.duration_ms as i64,
+            reference.state.as_str(),
+            reference.invalid_code,
+            reference.invalid_detail,
+            reference.checked_at,
+            reference.created_at,
+            reference.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn update_track_reference_keeper_on(
+    conn: &Connection,
+    id: &str,
+    expected_keeper: &str,
+    new_keeper: &str,
+    updated_at: i64,
+) -> Result<usize> {
+    let changed = conn.execute(
+        "UPDATE track_refs
+         SET keeper_path = ?3, updated_at = ?4
+         WHERE id = ?1 AND keeper_path = ?2",
+        params![id, expected_keeper, new_keeper, updated_at],
+    )?;
+    Ok(changed)
+}
+
+pub(super) fn delete_track_reference_on(conn: &Connection, id: &str) -> Result<usize> {
+    let changed = conn.execute("DELETE FROM track_refs WHERE id = ?1", [id])?;
+    Ok(changed)
+}
+
+pub(super) fn track_reference_row_by_virtual_path_on(
+    conn: &Connection,
+    path: &str,
+) -> Result<Option<TrackReferenceRow>> {
+    let raw = conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM track_refs WHERE virtual_path = ?1"),
+            [path],
+            raw_from_row,
+        )
+        .optional()?;
+    raw.map(convert_raw).transpose()
+}
+
+pub(super) fn track_reference_row_by_id_on(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<TrackReferenceRow>> {
+    let raw = conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM track_refs WHERE id = ?1"),
+            [id],
+            raw_from_row,
+        )
+        .optional()?;
+    raw.map(convert_raw).transpose()
+}
+
+/// Attaches projected `track_refs` state onto raw `tracks` rows using one
+/// connection/query. Rows without a reference remain untouched.
+pub(super) fn attach_track_references_on(conn: &Connection, tracks: &mut [Track]) -> Result<()> {
+    if tracks.is_empty() {
+        return Ok(());
+    }
+    let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM track_refs"))?;
+    let rows = statement.query_map([], raw_from_row)?;
+    let mut references = std::collections::HashMap::new();
+    for row in rows {
+        let row = convert_raw(row?)?;
+        let active = row.state == ReferenceState::Active;
+        let projected = TrackReference {
+            id: row.id.clone(),
+            state: row.state,
+            keeper_path: active.then(|| row.keeper_path.clone()),
+            invalid_code: row.invalid_code.clone(),
+            invalid_detail: row.invalid_detail.clone(),
+        };
+        references.insert(row.virtual_path, projected);
+    }
+    for track in tracks {
+        if let Some(reference) = references.get(&track.path) {
+            track.reference = Some(reference.clone());
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     pub(crate) fn upsert_track_reference(&self, reference: &TrackReferenceRow) -> Result<()> {
-        reference.identity.validate()?;
         let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO track_refs (
-                id, virtual_path, album_manifest, album_dir, keeper_path,
-                identity_kind, identity_algorithm, identity_value, duration_ms,
-                state, invalid_code, invalid_detail, checked_at, created_at, updated_at
-             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
-             )
-             ON CONFLICT(id) DO UPDATE SET
-                virtual_path = excluded.virtual_path,
-                album_manifest = excluded.album_manifest,
-                album_dir = excluded.album_dir,
-                keeper_path = excluded.keeper_path,
-                identity_kind = excluded.identity_kind,
-                identity_algorithm = excluded.identity_algorithm,
-                identity_value = excluded.identity_value,
-                duration_ms = excluded.duration_ms,
-                state = excluded.state,
-                invalid_code = excluded.invalid_code,
-                invalid_detail = excluded.invalid_detail,
-                checked_at = excluded.checked_at,
-                updated_at = excluded.updated_at",
-            params![
-                reference.id,
-                reference.virtual_path,
-                reference.album_manifest,
-                reference.album_dir,
-                reference.keeper_path,
-                reference.identity.kind.as_u8(),
-                reference.identity.algorithm.id(),
-                reference.identity.value.as_slice(),
-                reference.identity.duration_ms as i64,
-                reference.state.as_str(),
-                reference.invalid_code,
-                reference.invalid_detail,
-                reference.checked_at,
-                reference.created_at,
-                reference.updated_at,
-            ],
-        )?;
-        Ok(())
+        upsert_track_reference_on(&conn, reference)
     }
 
     pub(crate) fn track_reference_by_virtual_path(
@@ -165,26 +252,12 @@ impl Db {
         path: &str,
     ) -> Result<Option<TrackReferenceRow>> {
         let conn = self.lock()?;
-        let raw = conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM track_refs WHERE virtual_path = ?1"),
-                [path],
-                raw_from_row,
-            )
-            .optional()?;
-        raw.map(convert_raw).transpose()
+        track_reference_row_by_virtual_path_on(&conn, path)
     }
 
     pub(crate) fn track_reference_by_id(&self, id: &str) -> Result<Option<TrackReferenceRow>> {
         let conn = self.lock()?;
-        let raw = conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM track_refs WHERE id = ?1"),
-                [id],
-                raw_from_row,
-            )
-            .optional()?;
-        raw.map(convert_raw).transpose()
+        track_reference_row_by_id_on(&conn, id)
     }
 
     pub(crate) fn list_track_references(&self) -> Result<Vec<TrackReferenceRow>> {

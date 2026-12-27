@@ -531,6 +531,7 @@ impl Default for App {
             metadata_rollback_armed: false,
             slim_fingerprint: true,
             slim_quality_preference: "lossless".into(),
+            slim_preserve_album_entry: false,
             slim_result: None,
             slim_result_in_flight: false,
             slim_open_category: None,
@@ -939,6 +940,8 @@ pub struct App {
     /// Library slimming analysis options for the next run.
     slim_fingerprint: bool,
     slim_quality_preference: String,
+    /// Opt-in: preserve cross-album removed entries as v1vid album references.
+    slim_preserve_album_entry: bool,
     /// Latest read-only analysis result and explicit remove/keeper selections.
     slim_result: Option<SlimResult>,
     slim_result_in_flight: bool,

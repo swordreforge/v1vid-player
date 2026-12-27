@@ -92,6 +92,7 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
         Some("plan") => {
             let mut removals = Vec::new();
             let mut pending_remove: Option<String> = None;
+            let mut current: Option<v1vid_core::api::SlimRemoval> = None;
             let mut index = 2usize;
             while index < args.len() {
                 match args[index].as_str() {
@@ -99,24 +100,43 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
                         if pending_remove.is_some() {
                             return Err(anyhow::anyhow!("--remove 缺少对应的 --keeper"));
                         }
+                        if let Some(group) = current.take() {
+                            removals.push(group);
+                        }
                         let value = args.get(index + 1).ok_or_else(|| {
-                            anyhow::anyhow!("usage: slim plan --remove <path> --keeper <path>")
+                            anyhow::anyhow!(
+                                "usage: slim plan --remove <path> --keeper <path> [--preserve-album-entry]"
+                            )
                         })?;
                         pending_remove = Some(value.clone());
                         index += 1;
                     }
                     "--keeper" => {
+                        if current.is_some() {
+                            return Err(anyhow::anyhow!("--keeper 前需要 --remove <path>"));
+                        }
                         let remove = pending_remove
                             .take()
                             .ok_or_else(|| anyhow::anyhow!("--keeper 前需要 --remove <path>"))?;
                         let keeper = args.get(index + 1).ok_or_else(|| {
-                            anyhow::anyhow!("usage: slim plan --remove <path> --keeper <path>")
+                            anyhow::anyhow!(
+                                "usage: slim plan --remove <path> --keeper <path> [--preserve-album-entry]"
+                            )
                         })?;
-                        removals.push(v1vid_core::api::SlimRemoval {
+                        current = Some(v1vid_core::api::SlimRemoval {
                             remove,
                             keeper: keeper.clone(),
+                            preserve_album_entry: false,
                         });
                         index += 1;
+                    }
+                    "--preserve-album-entry" => {
+                        let group = current.as_mut().ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "--preserve-album-entry 需跟在 --remove <path> --keeper <path> 之后"
+                            )
+                        })?;
+                        group.preserve_album_entry = true;
                     }
                     other => {
                         return Err(anyhow::anyhow!("unknown slim plan option: {other}"));
@@ -127,9 +147,12 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
             if pending_remove.is_some() {
                 return Err(anyhow::anyhow!("--remove 缺少对应的 --keeper"));
             }
+            if let Some(group) = current.take() {
+                removals.push(group);
+            }
             if removals.is_empty() {
                 return Err(anyhow::anyhow!(
-                    "usage: v1vid ctl slim plan --remove <path> --keeper <path> [...]"
+                    "usage: v1vid ctl slim plan --remove <path> --keeper <path> [--preserve-album-entry] [...]"
                 ));
             }
             let request = v1vid_core::api::SlimPlanRequest { removals };

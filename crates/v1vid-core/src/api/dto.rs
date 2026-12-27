@@ -1418,6 +1418,9 @@ pub struct SlimSummary {
     pub fingerprints_computed: usize,
     pub fingerprints_cached: usize,
     pub skipped_cue: usize,
+    /// Virtual album-reference rows skipped by read-only analysis.
+    #[serde(default)]
+    pub skipped_reference: usize,
     pub skipped_missing: usize,
     pub skipped_symlink: usize,
     pub skipped_invalid: usize,
@@ -1499,10 +1502,14 @@ pub struct SlimJournalSummary {
 }
 
 /// One explicitly selected removal: `remove` is quarantined, `keeper` stays.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlimRemoval {
     pub remove: String,
     pub keeper: String,
+    /// Opt in to keeping the removed album entry as a v1vid-only album
+    /// reference virtual track backed by `keeper`. Defaults to off.
+    #[serde(default)]
+    pub preserve_album_entry: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1523,6 +1530,16 @@ pub struct SlimPlanEntry {
     pub keeper_hash: String,
     pub quarantine_path: String,
     pub playlist_items: usize,
+    /// Whether this entry will add an album reference manifest declaration
+    /// instead of simply disappearing from the library.
+    #[serde(default)]
+    pub preserve_album_entry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_manifest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_id: Option<String>,
+    #[serde(default)]
+    pub manifest_exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1538,6 +1555,12 @@ pub struct SlimPlanSummary {
     pub bytes: u64,
     pub conflicts: usize,
     pub playlist_items: usize,
+    /// Entries opting into album-entry preservation via reference manifests.
+    #[serde(default)]
+    pub preserve_entries: usize,
+    /// Distinct album manifests to be created/updated by this plan.
+    #[serde(default)]
+    pub manifest_updates: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

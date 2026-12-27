@@ -558,6 +558,8 @@ pub enum Message {
     /// Toggle the read-only slimming analysis options for the next run.
     SlimToggleFingerprint,
     SlimToggleQuality,
+    /// Opt in to preserving cross-album removed entries as album references.
+    SlimTogglePreserveAlbumEntry,
     /// Start the read-only slimming analysis, cancel the running job, or
     /// reload the status/journal summaries.
     SlimAnalyze,
