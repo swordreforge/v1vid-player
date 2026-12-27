@@ -26,6 +26,13 @@ fn joined(parts: &[&str]) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn canonical_text(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn write_test_flac(path: &Path) {
     fs::write(path, include_bytes!("../../tests/fixtures/tag_test.flac")).unwrap();
 }
@@ -2822,7 +2829,7 @@ fn organizer_keeper_file_move_rewrites_manifest_and_rolls_back() {
         "../纯音乐/Album Keeper/01.flac"
     );
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, target.to_string_lossy());
+    assert_eq!(reference.keeper_path, canonical_text(&target));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
@@ -2843,7 +2850,7 @@ fn organizer_keeper_file_move_rewrites_manifest_and_rolls_back() {
     assert!(!target.exists());
     assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest_bytes);
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    assert_eq!(reference.keeper_path, canonical_text(&keeper));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
@@ -2949,7 +2956,7 @@ fn organizer_album_directory_move_carries_manifest_and_virtual_paths() {
     assert_eq!(reference.album_dir, target_ref.to_string_lossy());
     assert_eq!(
         reference.keeper_path,
-        target_keeper.join("01.flac").to_string_lossy()
+        canonical_text(&target_keeper.join("01.flac"))
     );
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
     let moved_virtual = db
@@ -2975,7 +2982,7 @@ fn organizer_album_directory_move_carries_manifest_and_virtual_paths() {
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
     assert_eq!(reference.virtual_path, virtual_path.to_string_lossy());
     assert_eq!(reference.album_manifest, manifest_file.to_string_lossy());
-    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    assert_eq!(reference.keeper_path, canonical_text(&keeper));
     let virtual_track = db
         .get_track_by_path(&virtual_path.to_string_lossy())
         .unwrap()
@@ -3035,7 +3042,7 @@ fn organizer_reference_manifest_recovery_and_external_modification_conflict() {
     assert!(keeper.is_file());
     assert_eq!(fs::read(&manifest_file).unwrap(), original_manifest);
     let reference = db.track_reference_by_id(&"07".repeat(16)).unwrap().unwrap();
-    assert_eq!(reference.keeper_path, keeper.to_string_lossy());
+    assert_eq!(reference.keeper_path, canonical_text(&keeper));
     assert_eq!(reference.state, crate::references::ReferenceState::Active);
 
     // A later apply whose manifest is modified externally must not overwrite

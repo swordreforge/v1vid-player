@@ -56,6 +56,13 @@ fn audio_identity(path: &Path) -> ReferenceIdentity {
         .expect("fingerprint")
 }
 
+fn canonical_text(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn entry(
     id: u8,
     path: &str,
@@ -501,7 +508,7 @@ fn reference_tracks_are_skipped_by_vocal_and_metadata_inventory() {
     let keeper_row = snapshot
         .entries
         .iter()
-        .find(|item| item.path == keeper.to_string_lossy())
+        .find(|item| item.path == canonical_text(&keeper))
         .expect("keeper vocal row");
     assert_eq!(keeper_row.class, VocalClass::Instrumental);
     assert_eq!(
