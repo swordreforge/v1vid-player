@@ -52,6 +52,56 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
         }
         Message::MetadataPolled(result) => return state.apply_metadata_status(result, true),
         Message::AudioTestStart(scope) => return state.start_audio_test(scope),
+        Message::AudioTestStartPaths(paths) => return state.start_audio_test_paths(paths),
+        Message::AudioTestPickerOpen(mode) => {
+            state.audio_test_picker = match (state.audio_test_picker, mode) {
+                (Some(current), Some(next)) if current == next => None,
+                (_, next) => next,
+            };
+            return Task::none();
+        }
+        Message::AudioTestPickerQuery(query) => {
+            state.audio_test_picker_query = query;
+            return Task::none();
+        }
+        Message::AudioTestPickerToggleHighRateOnly => {
+            state.audio_test_picker_high_rate_only = !state.audio_test_picker_high_rate_only;
+            return Task::none();
+        }
+        Message::AudioTestSelectPath { path, selected } => {
+            if selected {
+                state.audio_test_selected_paths.insert(path);
+            } else {
+                state.audio_test_selected_paths.remove(&path);
+            }
+            return Task::none();
+        }
+        Message::AudioTestSelectAlbum {
+            album_key,
+            selected,
+        } => {
+            if selected {
+                state.audio_test_selected_albums.insert(album_key);
+            } else {
+                state.audio_test_selected_albums.remove(&album_key);
+            }
+            return Task::none();
+        }
+        Message::AudioTestPickerClear => {
+            match state.audio_test_picker {
+                Some(crate::app::AudioTestPickerMode::Files) => {
+                    state.audio_test_selected_paths.clear();
+                }
+                Some(crate::app::AudioTestPickerMode::Albums) => {
+                    state.audio_test_selected_albums.clear();
+                }
+                None => {
+                    state.audio_test_selected_paths.clear();
+                    state.audio_test_selected_albums.clear();
+                }
+            }
+            return Task::none();
+        }
         Message::AudioTestCancel => return state.cancel_audio_test(),
         Message::AudioTestRefresh => return state.refresh_audio_test(),
         Message::AudioTestPage(cursor) => {

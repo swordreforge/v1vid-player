@@ -1,12 +1,13 @@
 //! Read-only audio-test tool panel.
 
 use super::*;
-use iced::widget::canvas;
+use iced::widget::{canvas, checkbox, text_input};
 use v1vid_core::api::{
     AudioTestEntry, AudioTestEntryStatus, AudioTestMode, AudioTestReportPage, AudioTestScope,
 };
 
 use super::audio_test_chart::{self, ChartStyle};
+use crate::app::AudioTestPickerMode;
 
 pub(super) fn audio_test_stage_label(stage: Option<&str>) -> &'static str {
     match stage {
@@ -79,6 +80,88 @@ fn audio_test_has_chart(entry: &AudioTestEntry) -> bool {
             .iter()
             .any(|channel| channel.spectrum_curve_dbfs.len() >= 2)
     })
+}
+
+fn audio_test_checkbox_style(
+    accent: Color,
+    text_color: Color,
+    muted: Color,
+) -> impl Fn(&iced::Theme, checkbox::Status) -> checkbox::Style {
+    move |_theme, status| {
+        let (checked, disabled, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, false, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, true, false),
+        };
+        let background = if checked {
+            iced::Background::Color(Color { a: 0.32, ..accent })
+        } else if hovered {
+            iced::Background::Color(Color { a: 0.14, ..accent })
+        } else {
+            iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+        };
+        let border_color = if disabled {
+            Color { a: 0.16, ..accent }
+        } else if checked || hovered {
+            accent
+        } else {
+            Color { a: 0.50, ..accent }
+        };
+        checkbox::Style {
+            background,
+            icon_color: Color::WHITE,
+            border: iced::Border {
+                radius: 3.0.into(),
+                width: 1.5,
+                color: border_color,
+            },
+            text_color: Some(if disabled {
+                muted
+            } else if checked {
+                text_color
+            } else {
+                muted
+            }),
+        }
+    }
+}
+
+fn audio_test_track_label(row: v1vid_core::api::LibraryRow<'_>) -> String {
+    let title = if row.title().trim().is_empty() {
+        row.path()
+    } else {
+        row.title()
+    };
+    let artist = row.artist_or_album_artist();
+    let album = row.album();
+    match (artist.trim().is_empty(), album.trim().is_empty()) {
+        (true, true) => title.to_string(),
+        (false, true) => format!("{title} · {artist}"),
+        (true, false) => format!("{title} · {album}"),
+        (false, false) => format!("{title} · {artist} · {album}"),
+    }
+}
+
+fn audio_test_row_spec(row: v1vid_core::api::LibraryRow<'_>) -> String {
+    let mut parts = Vec::new();
+    if let Some(rate) = row.sample_rate() {
+        parts.push(audio_test_rate_label(rate));
+    }
+    if let Some(channels) = row.channels() {
+        parts.push(format!("{channels} 声道"));
+    }
+    if let Some(codec) = row.codec() {
+        parts.push(codec.to_ascii_uppercase());
+    }
+    if parts.is_empty() {
+        "规格未知".into()
+    } else {
+        parts.join(" / ")
+    }
+}
+
+fn audio_test_query_matches(text: &str, query: &str) -> bool {
+    query.is_empty() || text.to_lowercase().contains(query)
 }
 
 fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
@@ -366,6 +449,37 @@ impl App {
                 muted,
             ),
         ];
+        let picker_available = available && !busy;
+        let files_label = if self.audio_test_selected_paths.is_empty() {
+            "选择文件…".to_string()
+        } else {
+            format!("选择文件… ({})", self.audio_test_selected_paths.len())
+        };
+        let albums_label = if self.audio_test_selected_albums.is_empty() {
+            "专辑范围…".to_string()
+        } else {
+            format!("专辑范围… ({})", self.audio_test_selected_albums.len())
+        };
+        actions.push(self.audio_test_toggle_button(
+            files_label,
+            picker_available.then_some(Message::AudioTestPickerOpen(Some(
+                AudioTestPickerMode::Files,
+            ))),
+            accent,
+            text_color,
+            muted,
+            self.audio_test_picker == Some(AudioTestPickerMode::Files),
+        ));
+        actions.push(self.audio_test_toggle_button(
+            albums_label,
+            picker_available.then_some(Message::AudioTestPickerOpen(Some(
+                AudioTestPickerMode::Albums,
+            ))),
+            accent,
+            text_color,
+            muted,
+            self.audio_test_picker == Some(AudioTestPickerMode::Albums),
+        ));
         if self.audio_test_running {
             let cancel_label = if self.audio_test_cancelling || status.cancelled {
                 "取消中…"
@@ -388,6 +502,9 @@ impl App {
             muted,
         ));
         card.push(row(actions).spacing(8).align_y(Alignment::Center).into());
+        if let Some(mode) = self.audio_test_picker {
+            card.push(self.audio_test_picker_panel(mode, can_start, accent, muted, text_color));
+        }
 
         let show_progress = self.audio_test_running
             || self.audio_test_starting
@@ -480,6 +597,274 @@ impl App {
         }
 
         self.audio_test_panel_container(card, accent)
+    }
+
+    fn audio_test_picker_panel(
+        &self,
+        mode: AudioTestPickerMode,
+        can_start: bool,
+        accent: Color,
+        muted: Color,
+        text_color: Color,
+    ) -> Element<'static, Message> {
+        let query = self.audio_test_picker_query.trim().to_lowercase();
+        let mut rows: Vec<Element<'static, Message>> = vec![
+            row![
+                text(mode.label())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+                    .color(accent),
+                self.audio_test_toggle_button(
+                    "文件".into(),
+                    Some(Message::AudioTestPickerOpen(Some(
+                        AudioTestPickerMode::Files
+                    ))),
+                    accent,
+                    text_color,
+                    muted,
+                    mode == AudioTestPickerMode::Files,
+                ),
+                self.audio_test_toggle_button(
+                    "专辑".into(),
+                    Some(Message::AudioTestPickerOpen(Some(
+                        AudioTestPickerMode::Albums
+                    ))),
+                    accent,
+                    text_color,
+                    muted,
+                    mode == AudioTestPickerMode::Albums,
+                ),
+                self.audio_test_action_button(
+                    "关闭".into(),
+                    Some(Message::AudioTestPickerOpen(None)),
+                    accent,
+                    text_color,
+                    muted,
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            text_input(
+                "搜索标题 / 艺术家 / 专辑 / 路径",
+                &self.audio_test_picker_query,
+            )
+            .font(typography::ui_font())
+            .size(self.px(typography::BODY))
+            .padding([5, 8])
+            .on_input(Message::AudioTestPickerQuery)
+            .width(Length::Fill)
+            .into(),
+        ];
+
+        match mode {
+            AudioTestPickerMode::Files => {
+                rows.push(
+                    row![
+                        self.audio_test_toggle_button(
+                            "仅高采样率 (>48 kHz)".into(),
+                            Some(Message::AudioTestPickerToggleHighRateOnly),
+                            accent,
+                            text_color,
+                            muted,
+                            self.audio_test_picker_high_rate_only,
+                        ),
+                        text(format!("已选 {} 首", self.audio_test_selected_paths.len()))
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                let mut matched = Vec::new();
+                for row in self.tracks.rows() {
+                    if self.audio_test_picker_high_rate_only
+                        && !row.sample_rate().is_some_and(|rate| rate > 48_000)
+                    {
+                        continue;
+                    }
+                    let label = audio_test_track_label(row);
+                    if !audio_test_query_matches(&label, &query)
+                        && !audio_test_query_matches(row.path(), &query)
+                    {
+                        continue;
+                    }
+                    matched.push((row.path().to_string(), label, audio_test_row_spec(row)));
+                }
+                let total = matched.len();
+                rows.push(
+                    text(format!(
+                        "匹配 {total} 首，显示前 {} 首（列表上限 50；可用搜索缩小范围）",
+                        total.min(50)
+                    ))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+                );
+                if total == 0 {
+                    rows.push(
+                        text("没有匹配的曲库文件。")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted)
+                            .into(),
+                    );
+                }
+                for (path, label, spec) in matched.into_iter().take(50) {
+                    let selected = self.audio_test_selected_paths.contains(&path);
+                    let checkbox: Element<'static, Message> = self.audio_test_checkbox(
+                        selected,
+                        label,
+                        Some(Message::AudioTestSelectPath {
+                            path: path.clone(),
+                            selected: !selected,
+                        }),
+                        accent,
+                        text_color,
+                        muted,
+                    );
+                    let details: Element<'static, Message> = text(format!("{path} · {spec}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                        .into();
+                    rows.push(column(vec![checkbox, details]).spacing(2).into());
+                }
+                let start_message =
+                    (can_start && !self.audio_test_selected_paths.is_empty()).then(|| {
+                        Message::AudioTestStartPaths(
+                            self.audio_test_selected_paths.iter().cloned().collect(),
+                        )
+                    });
+                let clear_message = (!self.audio_test_selected_paths.is_empty())
+                    .then_some(Message::AudioTestPickerClear);
+                rows.push(
+                    row![
+                        self.audio_test_action_button(
+                            format!("检查所选文件 ({})", self.audio_test_selected_paths.len()),
+                            start_message,
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                        self.audio_test_action_button(
+                            "清空已选".into(),
+                            clear_message,
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+            AudioTestPickerMode::Albums => {
+                let mut albums: Vec<&crate::library::AlbumGroup> = self
+                    .wall_groups
+                    .iter()
+                    .filter(|group| {
+                        audio_test_query_matches(&group.album, &query)
+                            || audio_test_query_matches(&group.artist, &query)
+                    })
+                    .collect();
+                albums.sort_by(|left, right| {
+                    left.album_lower
+                        .cmp(&right.album_lower)
+                        .then_with(|| left.artist_lower.cmp(&right.artist_lower))
+                });
+                let total = albums.len();
+                rows.push(
+                    row![
+                        text(format!(
+                            "已选 {} 张专辑",
+                            self.audio_test_selected_albums.len()
+                        ))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
+                        text(format!(
+                            "匹配 {total} 张，显示前 {} 张（列表上限 50）",
+                            total.min(50)
+                        ))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(muted),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                if total == 0 {
+                    rows.push(
+                        text("没有匹配的专辑（曲库尚未加载或搜索无结果）。")
+                            .font(typography::ui_font())
+                            .size(self.px(typography::CAPTION))
+                            .color(muted)
+                            .into(),
+                    );
+                }
+                for group in albums.into_iter().take(50) {
+                    let selected = self.audio_test_selected_albums.contains(&group.key);
+                    let artist = if group.artist.trim().is_empty() {
+                        "未知艺术家"
+                    } else {
+                        group.artist.as_str()
+                    };
+                    let label =
+                        format!("{} · {} · {} 首", group.album, artist, group.indices.len());
+                    rows.push(self.audio_test_checkbox(
+                        selected,
+                        label,
+                        Some(Message::AudioTestSelectAlbum {
+                            album_key: group.key.clone(),
+                            selected: !selected,
+                        }),
+                        accent,
+                        text_color,
+                        muted,
+                    ));
+                }
+                let album_paths = self.audio_test_selected_album_paths();
+                let start_message = (can_start && !album_paths.is_empty())
+                    .then_some(Message::AudioTestStartPaths(album_paths.clone()));
+                let clear_message = (!self.audio_test_selected_albums.is_empty())
+                    .then_some(Message::AudioTestPickerClear);
+                rows.push(
+                    row![
+                        self.audio_test_action_button(
+                            format!("检查所选专辑（{} 首）", album_paths.len()),
+                            start_message,
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                        self.audio_test_action_button(
+                            "清空已选".into(),
+                            clear_message,
+                            accent,
+                            text_color,
+                            muted,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+        }
+
+        let (base, alpha) = self.panel_fill();
+        container(column(rows).spacing(6))
+            .width(Length::Fill)
+            .padding(10)
+            .style(crate::glass::glass_panel(base, accent, 10.0, alpha * 0.6))
+            .into()
     }
 
     fn audio_test_report_panel(
@@ -846,6 +1231,26 @@ impl App {
             .width(Length::Fill)
             .padding(16)
             .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+            .into()
+    }
+
+    fn audio_test_checkbox(
+        &self,
+        checked: bool,
+        label: String,
+        message: Option<Message>,
+        accent: Color,
+        text_color: Color,
+        muted: Color,
+    ) -> Element<'static, Message> {
+        checkbox(checked)
+            .label(label)
+            .on_toggle_maybe(message.map(|message| move |_checked: bool| message.clone()))
+            .size(15.0)
+            .spacing(6.0)
+            .text_size(self.px(typography::LABEL))
+            .font(typography::ui_font())
+            .style(audio_test_checkbox_style(accent, text_color, muted))
             .into()
     }
 

@@ -157,11 +157,18 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::MetadataStatusLoaded(..)
         | Message::MetadataPolled(..)
         | Message::AudioTestStart(..)
+        | Message::AudioTestStartPaths(..)
         | Message::AudioTestCancel
         | Message::AudioTestRefresh
         | Message::AudioTestPage(..)
         | Message::AudioTestChartEntry(..)
         | Message::AudioTestChartChannel(..)
+        | Message::AudioTestPickerOpen(..)
+        | Message::AudioTestPickerQuery(..)
+        | Message::AudioTestPickerToggleHighRateOnly
+        | Message::AudioTestSelectPath { .. }
+        | Message::AudioTestSelectAlbum { .. }
+        | Message::AudioTestPickerClear
         | Message::AudioTestStatusLoaded(..)
         | Message::AudioTestPolled(..)
         | Message::AudioTestStarted(..)

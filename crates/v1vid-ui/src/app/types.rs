@@ -125,6 +125,22 @@ impl ToolsTab {
     }
 }
 
+/// Inline selection mode inside the audio-test tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioTestPickerMode {
+    Files,
+    Albums,
+}
+
+impl AudioTestPickerMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Files => "多路径选择",
+            Self::Albums => "专辑范围选择",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]

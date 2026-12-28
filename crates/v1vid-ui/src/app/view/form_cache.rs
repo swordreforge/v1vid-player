@@ -17,7 +17,7 @@ use iced::Color;
 use v1vid_core::dac::DacStatus;
 use v1vid_core::sink::SinkInfo;
 
-use crate::app::{App, View};
+use crate::app::{App, AudioTestPickerMode, View};
 use crate::watermark::{WatermarkConfig, WatermarkKind};
 
 /// Pages rendered through `iced::widget::lazy`.
@@ -376,6 +376,15 @@ impl App {
         fingerprint.raw(self.audio_test_cursor);
         fingerprint.raw(self.audio_test_chart_entry.as_deref());
         fingerprint.raw(self.audio_test_chart_channel);
+        fingerprint.raw(self.audio_test_picker.map(AudioTestPickerMode::label));
+        fingerprint.raw(self.audio_test_picker_query.as_str());
+        fingerprint.raw(self.audio_test_picker_high_rate_only);
+        for path in &self.audio_test_selected_paths {
+            fingerprint.raw(path.as_str());
+        }
+        for album in &self.audio_test_selected_albums {
+            fingerprint.raw(album.as_str());
+        }
         fingerprint.raw(self.audio_test_status.running);
         fingerprint.raw(self.audio_test_status.cancelled);
         fingerprint.raw(self.audio_test_status.job_id.as_deref());

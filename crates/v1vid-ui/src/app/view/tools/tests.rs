@@ -1016,6 +1016,63 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert_eq!(super::audio_test::audio_test_rate_label(96_000), "96 kHz");
     assert_eq!(super::audio_test::audio_test_rate_label(44_100), "44.1 kHz");
 
+    // Multi-path and album-range picker states build and resolve album tracks.
+    app.tracks = std::sync::Arc::new(v1vid_core::api::LibrarySnapshot::from_tracks(vec![
+        v1vid_core::model::Track {
+            path: "/music/Artist/Album A/01.flac".into(),
+            title: "First".into(),
+            artist: "Artist".into(),
+            album: "Album A".into(),
+            sample_rate: Some(96_000),
+            channels: Some(2),
+            codec: Some("flac".into()),
+            ..Default::default()
+        },
+        v1vid_core::model::Track {
+            path: "/music/Artist/Album A/02.flac".into(),
+            title: "Second".into(),
+            artist: "Artist".into(),
+            album: "Album A".into(),
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            codec: Some("flac".into()),
+            ..Default::default()
+        },
+        v1vid_core::model::Track {
+            path: "/music/Artist/Album B/01.flac".into(),
+            title: "Other".into(),
+            artist: "Other Artist".into(),
+            album: "Album B".into(),
+            sample_rate: Some(192_000),
+            channels: Some(2),
+            codec: Some("flac".into()),
+            ..Default::default()
+        },
+    ]));
+    app.wall_groups = crate::library::album_groups(&app.tracks);
+    app.audio_test_picker = Some(crate::app::AudioTestPickerMode::Files);
+    app.audio_test_picker_high_rate_only = true;
+    app.audio_test_picker_query = String::new();
+    let _ = app.tools_page_owned();
+    app.audio_test_picker_high_rate_only = false;
+    app.audio_test_selected_paths
+        .insert("/music/Artist/Album A/02.flac".into());
+    let _ = app.tools_page_owned();
+    app.audio_test_picker = Some(crate::app::AudioTestPickerMode::Albums);
+    app.audio_test_selected_albums.insert("Album A".into());
+    app.audio_test_picker_query = "album a".into();
+    let _ = app.tools_page_owned();
+    assert_eq!(
+        app.audio_test_selected_album_paths(),
+        vec![
+            "/music/Artist/Album A/01.flac".to_string(),
+            "/music/Artist/Album A/02.flac".to_string(),
+        ]
+    );
+    app.audio_test_picker_query = "no-such-album".into();
+    let _ = app.tools_page_owned();
+    assert_eq!(crate::app::AudioTestPickerMode::Files.label(), "多路径选择");
+
     // Second page (cursor 50) has a previous-page control.
     app.audio_test_page = Some(AudioTestReportPage {
         report: AudioTestReportSummary {

@@ -194,6 +194,25 @@ impl App {
                 paths: Vec::new(),
             },
         };
+        self.begin_audio_test(request)
+    }
+
+    pub(crate) fn start_audio_test_paths(&mut self, paths: Vec<String>) -> Task<Message> {
+        if self.audio_test_supported == Some(false) {
+            return Task::none();
+        }
+        if paths.is_empty() {
+            self.audio_test_error = Some("请先选择至少一个曲库文件或专辑".into());
+            return Task::none();
+        }
+        self.begin_audio_test(AudioTestAnalyzeRequest {
+            scope: AudioTestScope::Paths,
+            mode: AudioTestMode::Full,
+            paths,
+        })
+    }
+
+    fn begin_audio_test(&mut self, request: AudioTestAnalyzeRequest) -> Task<Message> {
         self.audio_test_starting = true;
         self.audio_test_cancelling = false;
         self.audio_test_error = None;
@@ -202,6 +221,7 @@ impl App {
         self.audio_test_cursor = 0;
         self.audio_test_chart_entry = None;
         self.audio_test_chart_channel = Some(0);
+        self.audio_test_picker = None;
         if self.audio_test_status_in_flight {
             self.audio_test_discard_status_read = true;
         }
@@ -209,6 +229,24 @@ impl App {
             move || api::library_audio_test_analyze(&request).map_err(|error| error.to_string()),
             Message::AudioTestStarted,
         )
+    }
+
+    pub(crate) fn audio_test_selected_album_paths(&self) -> Vec<String> {
+        if self.audio_test_selected_albums.is_empty() {
+            return Vec::new();
+        }
+        let mut paths = std::collections::BTreeSet::new();
+        for group in &self.wall_groups {
+            if !self.audio_test_selected_albums.contains(&group.key) {
+                continue;
+            }
+            for &index in &group.indices {
+                if let Some(row) = self.tracks.row(index) {
+                    paths.insert(row.path().to_string());
+                }
+            }
+        }
+        paths.into_iter().collect()
     }
 
     pub(crate) fn apply_audio_test_started(
@@ -365,6 +403,20 @@ mod tests {
             entries: Vec::new(),
             next_cursor: None,
         }
+    }
+
+    #[test]
+    fn empty_explicit_paths_are_rejected_inline() {
+        let mut app = App {
+            audio_test_supported: Some(true),
+            ..App::default()
+        };
+        let _ = app.start_audio_test_paths(Vec::new());
+        assert_eq!(
+            app.audio_test_error.as_deref(),
+            Some("请先选择至少一个曲库文件或专辑")
+        );
+        assert!(!app.audio_test_starting);
     }
 
     #[test]

@@ -63,11 +63,11 @@ use crate::app::services::VocalDerived;
 pub(crate) use prefs::{PrefsStamp, load_text_scale, ui_stamp};
 pub(crate) use shader_edit::{ShaderEditor, ShaderPass};
 pub(crate) use spatial::SpatialEditor;
-pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use types::{
-    BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot, ToolsTab, View,
-    WallArt, WallInfo, WindowMode,
+    AudioTestPickerMode, BarSide, DacField, DeviceUpdate, DrawerTab, EqSection, SettingsSnapshot,
+    ToolsTab, View, WallArt, WallInfo, WindowMode,
 };
+pub use types::{BackgroundDraft, StageNumberDraft};
 pub(crate) use v1vid_core::api::PlaylistSummary;
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -578,6 +578,11 @@ impl Default for App {
             audio_test_cursor: 0,
             audio_test_chart_entry: None,
             audio_test_chart_channel: Some(0),
+            audio_test_picker: None,
+            audio_test_picker_query: String::new(),
+            audio_test_picker_high_rate_only: true,
+            audio_test_selected_paths: BTreeSet::new(),
+            audio_test_selected_albums: BTreeSet::new(),
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -1021,6 +1026,12 @@ pub struct App {
     audio_test_chart_entry: Option<String>,
     /// `None` overlays multiple channels; `Some(index)` shows one channel.
     audio_test_chart_channel: Option<usize>,
+    /// Session-only multi-path / album selection for explicit audio-test scopes.
+    audio_test_picker: Option<AudioTestPickerMode>,
+    audio_test_picker_query: String,
+    audio_test_picker_high_rate_only: bool,
+    audio_test_selected_paths: BTreeSet<String>,
+    audio_test_selected_albums: BTreeSet<String>,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,
