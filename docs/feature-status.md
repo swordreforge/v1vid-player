@@ -440,11 +440,13 @@
   `audio_test` fuzz corpus and long-file stress scripts under `scripts/audio_test_proto/`
   and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
   independent user-authorized model-generated groups found 1/3 false-positive
-  `suspected_upsample` and 0/2 derived 48→96 kHz source matches; calibration did not
-  pass, so production suspected classification remains disabled. There is no
-  daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production threshold
-  calibration; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
-  See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+  `suspected_upsample` and 0/2 derived 48→96 kHz source matches; an anonymous 40-group
+  local-library observation pilot (37 wideband, 3 insufficient, 0 suspected, 0 targets,
+  unknown provenance) has no positive ground truth. Calibration did not pass, so
+  production suspected classification remains disabled. There is no daemon/IPC/UI/DB
+  wiring, no encoder or replacement path, and no production threshold calibration;
+  playback `decode::Reader`, `player.spectrum` and `slim` are unchanged. See
+  `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 

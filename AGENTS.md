@@ -138,10 +138,12 @@ must-follow rules and pointers.
   check. It does not touch daemon/IPC/UI/DB, does not change playback `decode::Reader`,
   `player.spectrum` or `slim`, and has no encoder/replacement path. The `audio_test`
   libFuzzer target/corpus and bad-fixture/long-file stress scripts under
-  `scripts/audio_test_proto/` cover this layer. The P1 model-artifact pilot script
-  (`p1_pilot.py` + `p1_artifacts_manifest.json`) is observation-only and did not pass
-  calibration: 3 independent model-output groups showed 1/3 false-positive
-  `suspected_upsample` and 0/2 derived 48→96 kHz source matches, so production
+  `scripts/audio_test_proto/` cover this layer. The P1 pilot scripts
+  (`p1_pilot.py` + `p1_artifacts_manifest.json`, and `p1_library_pilot.py`) are
+  observation-only and did not pass calibration: 3 model-output groups showed 1/3
+  false-positive `suspected_upsample` and 0/2 derived 48→96 kHz source matches; the
+  anonymous 40-group local-library observation pilot (37 wideband, 3 insufficient,
+  0 suspected, 0 targets) has unknown provenance/no positive ground truth. Production
   suspected classification/targets stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
