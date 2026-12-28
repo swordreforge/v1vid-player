@@ -1,8 +1,8 @@
 # 音频测试与降采样：原型测试结果
 
-对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**和
-**P2 离线滤波/编码器原型台架**已完成（P0 32 夹具 / 56 断言；P2 filter 33 + encoder 29 断言）；
-真实样本 pilot、严格解码和故障注入尚未开始。
+对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**、
+**P2 离线滤波/编码器原型台架**和 **P3 逻辑层核心首版**已完成（P0 32 夹具 / 56 断言；P2 filter 33 +
+encoder 29 断言；P3 11 个逻辑单测）；真实样本 pilot、Windows 实机与替换故障注入尚未完成。
 
 ## 1. P0 运行记录
 
@@ -128,8 +128,57 @@ Rust 解码器的内存实测；CUE 17 个独立 span 的边界/逐轨分析留�
 - 使用的是合成混合信号与合成压缩比，不能外推到用户曲库；黑盒文件系统空间/备份/COW 行为未测。
 - 真实 WavPack 只读测试未修改音频、标签或 CUE；仍未触碰 DB、daemon、UI 或替换日志。
 
-## 4. 下一步
+## 4. P3：只读逻辑层核心首版
 
-1. 进入 P3：严格解码、坏容器/路径/平台文件身份 harness；
+- 日期：2026-12-28
+- 位置：`crates/v1vid-core/src/audio_test/{mod,error,identity,strict,source,job}.rs`
+- 测试夹具：新增 `crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac`（11,161 B，96 kHz、
+  24-bit、双声道、9,600 帧）；16-bit/44.1 kHz 使用既有 `tag_test.flac`；WAV 在测试内临时生成。
+- 生态决策（调研记录）：FLAC 读取复用项目已有的 Symphonia 0.6.1（MPL-2.0，已在依赖树/声明中）
+  并加严格包装；WAV 自写窄范围 RIFF/PCM 解析器；不新增 `claxon`/`hound` 依赖；`flacenc 0.5.1`
+  （Apache-2.0）留作 A3 编码候选。外部 `flac`/`metaflac` 仅是测试 oracle。
+
+实现内容：
+
+- **严格 FLAC 读取**：要求单个 FLAC 音轨、支持采样率白名单、单/双声道、16/24-bit；要求非零
+  STREAMINFO MD5；`gapless=false`、`verify=true`；校验每个 packet 时间戳连续无缺口、总帧数等于
+  声明值、最终 `verify_ok == Some(true)`；拒绝损坏/截断/缺 MD5/元数据超界/非 FLAC；元数据块
+  先以有界扫描检查 32 MiB/4096 块上限并记录块类型。
+- **严格 WAV 读取**：只接受 RIFF/WAVE PCM 或 `WAVE_FORMAT_EXTENSIBLE` PCM 16/24-bit 单/双声道；
+  校验 fmt 参数（byte rate、block align、valid bits、支持采样率）、data 对齐/重复/截断、RIFF/chunk
+  越界、chunk 数量上限；按块流式输出整数样本，支持按帧范围精确 seek。
+- **CUE span**：WAV 直接按 sample frame seek；FLAC 暂按全文件顺序解码并只输出 span（同时保留
+  全文件 MD5 校验），内存有界但延迟未优化。
+- **文件身份/快照**：Unix `dev+ino+nlink`；Windows 用已有 `windows 0.62` 的
+  `GetFileInformationByHandle` 取卷序列号+文件 ID；`OpenFile` 只读打开，校验 handle/path
+  size/mtime/identity 变化，SHA-256 使用位置读取不扰动解码器 clone 的文件偏移。
+- **源解析**：先拒绝失效引用；活跃引用经 `Track::media()` 使用 keeper 并保留引用来源；CUE
+  `cue_span()` 转 span ms；拒绝根外/目录/缺失/相对路径/符号链接或 reparse component；暴露
+  hardlink 数量供后续写策略判断。
+- **有界任务 helper**：分块流式回调、取消检查、frame/chunk 上限、源帧数核对，以及 handle/path/
+  SHA 未变校验。
+
+首版测试结果（`cargo test -p v1vid-core --lib audio_test`）：**11/11 通过**。覆盖：
+
+- WAV 16-bit 双声道流式、CUE ms span 精确帧切片、归一化；24-bit 符号扩展极值；
+  `WAVE_FORMAT_EXTENSIBLE` 24-bit；拒绝浮点 WAV、多声道、错误 block align/byte rate/采样率、
+  截断、未对齐 data、重复 data、非法 span；
+- FLAC 16-bit mono 44.1 kHz 与 24-bit stereo 96 kHz 全量/分块解码、FLAC CUE span 与整文件切片
+  比对；拒绝中间损坏、截断、零 MD5、超界 metadata、非音频容器；
+- 源解析 physical/CUE/active reference/keeper；拒绝失效引用、根外、缺失、目录、相对路径、
+  Unix 符号链接；识别 hardlink 计数；
+- job 8 分块流式、取消、chunk/frame 限额、文件变化检测；Unix 身份/路径变化/符号链接/hardlink。
+
+P3 剩余事项：
+
+1. Windows 实机运行上述测试与卷/文件 ID、共享冲突、reparse point 行为（当前仅完成 GNU 目标
+   交叉 `cargo check`）；
+2. 扩展坏夹具生成器（坏 CRC/坏头/中途变规格/超长标签封面/多 CUE span）与 fuzz corpus 回归；
+3. FLAC CUE span 的 seek 优化（当前为了避免破坏 MD5 完整校验会顺序解码全文件）；
+4. 长文件严格原生解码内存/取消延迟压力测试、真实样本 pilot 授权、最后进入 P4 故障注入。
+
+## 5. 下一步
+
+1. 完成 P3 剩余事项（Windows 实机、坏夹具/长文件压力、CUE seek 优化）；
 2. P1 小规模真实样本 pilot 需要明确授权、可只读样本路径与来源分层；在此之前不触碰真实曲库；
-3. 在 P3 与 P1 后，才进入 A1–A3 实现评审；任何后续算法/阈值变化都重新跑 P0/P2 断言并记录报告。
+3. 在 P3 与 P1 后，才进入 A1–A3 实现评审；任何后续算法/阈值变化都重新跑 P0/P2/P3 断言并记录报告。

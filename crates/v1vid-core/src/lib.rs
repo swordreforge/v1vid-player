@@ -3,6 +3,7 @@ pub mod album;
 mod alsa_log;
 pub mod analysis;
 pub mod api;
+pub mod audio_test;
 pub mod config;
 pub mod cue;
 pub mod dac;
