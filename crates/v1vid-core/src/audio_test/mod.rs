@@ -14,7 +14,9 @@ pub use error::{AudioTestError, ErrorCode, Result};
 pub use identity::{FileIdentity, FileSnapshot, OpenFile};
 pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_unchanged};
 pub use source::{ResolvedSource, SourceProvenance, resolve_track};
-pub use strict::{AudioChunk, AudioProbe, CodecKind, ContainerKind, FrameSpan, StrictReader};
+pub use strict::{
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, StrictReader,
+};
 
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,8 @@
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::model::Track;
 use crate::references::ReferenceState;
@@ -10,7 +12,7 @@ use super::error::ErrorCode;
 use super::identity::OpenFile;
 use super::job::{CancelFlag, StreamLimits, stream_chunks, verify_file_unchanged};
 use super::source::{SourceProvenance, resolve_track};
-use super::strict::{AudioChunk, CodecKind, ContainerKind, FrameSpan, StrictReader};
+use super::strict::{AudioChunk, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, StrictReader};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -45,7 +47,7 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn write_wav(path: &Path, channels: u16, rate: u32, bits: u16, planes: &[Vec<i32>]) -> Vec<u8> {
+fn build_wav(channels: u16, rate: u32, bits: u16, planes: &[Vec<i32>]) -> Vec<u8> {
     assert_eq!(usize::from(channels), planes.len());
     let frames = planes[0].len();
     let block_align = (bits / 8) * channels;
@@ -63,22 +65,58 @@ fn write_wav(path: &Path, channels: u16, rate: u32, bits: u16, planes: &[Vec<i32
             }
         }
     }
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&rate.to_le_bytes());
-    bytes.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
-    bytes.extend_from_slice(&block_align.to_le_bytes());
-    bytes.extend_from_slice(&bits.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&data);
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&channels.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    fmt.extend_from_slice(&block_align.to_le_bytes());
+    fmt.extend_from_slice(&bits.to_le_bytes());
+    riff_wave(&[(b"fmt ", fmt.as_slice()), (b"data", data.as_slice())])
+}
+
+fn write_wav(path: &Path, channels: u16, rate: u32, bits: u16, planes: &[Vec<i32>]) -> Vec<u8> {
+    let bytes = build_wav(channels, rate, bits, planes);
     fs::write(path, &bytes).unwrap();
     bytes
+}
+
+fn riff_wave(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (id, payload) in chunks {
+        body.extend_from_slice(*id);
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(payload);
+        if payload.len() & 1 != 0 {
+            body.push(0);
+        }
+    }
+    let mut bytes = Vec::with_capacity(12 + body.len());
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(4 + body.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+fn fmt_chunk(channels: u16, rate: u32, bits: u16) -> Vec<u8> {
+    let block_align = (bits / 8) * channels;
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&channels.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    fmt.extend_from_slice(&block_align.to_le_bytes());
+    fmt.extend_from_slice(&bits.to_le_bytes());
+    fmt
+}
+
+fn flac_streaminfo_word(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes[18..22].try_into().unwrap())
+}
+
+fn set_flac_streaminfo_word(bytes: &mut [u8], word: u32) {
+    bytes[18..22].copy_from_slice(&word.to_be_bytes());
 }
 
 fn read_all(mut reader: StrictReader) -> super::Result<(Vec<Vec<i32>>, usize)> {
@@ -108,6 +146,40 @@ fn flac_audio_offset(bytes: &[u8]) -> usize {
             return position;
         }
     }
+}
+
+fn flac_streaminfo_payload_range(bytes: &[u8]) -> std::ops::Range<usize> {
+    let audio_offset = flac_audio_offset(bytes);
+    assert!(audio_offset >= 4 + 4 + 34);
+    assert_eq!(bytes[4] & 0x7f, 0);
+    assert_eq!(&bytes[5..8], &[0, 0, 34]);
+    8..42
+}
+
+fn flac_crc8(bytes: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in bytes {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn second_flac_frame_offset(bytes: &[u8]) -> usize {
+    let audio_offset = flac_audio_offset(bytes);
+    let first = (audio_offset..bytes.len() - 1)
+        .find(|&index| bytes[index] == 0xff && bytes[index + 1] & 0xfc == 0xf8)
+        .unwrap();
+    assert_eq!(first, audio_offset);
+    (first + 2..bytes.len() - 1)
+        .find(|&index| bytes[index] == 0xff && bytes[index + 1] & 0xfc == 0xf8)
+        .unwrap()
 }
 
 #[test]
@@ -249,6 +321,149 @@ fn wav_24bit_sign_extension_and_rejections() {
 }
 
 #[test]
+fn wav_rejects_malformed_headers_metadata_and_limits() {
+    let temp = TempDir::new("wav-malformed");
+    let fmt = fmt_chunk(1, 48_000, 16);
+    let data = [0u8; 8];
+
+    let no_fmt = riff_wave(&[(b"data", &data)]);
+    fs::write(temp.path().join("no-fmt.wav"), no_fmt).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("no-fmt.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let no_data = riff_wave(&[(b"fmt ", &fmt)]);
+    fs::write(temp.path().join("no-data.wav"), no_data).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("no-data.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let zero_data = riff_wave(&[(b"fmt ", &fmt), (b"data", &[])]);
+    fs::write(temp.path().join("zero-data.wav"), zero_data).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("zero-data.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let duplicate_fmt = riff_wave(&[(b"fmt ", &fmt), (b"fmt ", &fmt), (b"data", &data)]);
+    fs::write(temp.path().join("duplicate-fmt.wav"), duplicate_fmt).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("duplicate-fmt.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut bad_rate_fmt = fmt.clone();
+    bad_rate_fmt[8..12].copy_from_slice(&(48_000u32 * 2 + 1).to_le_bytes());
+    let bad_byte_rate = riff_wave(&[(b"fmt ", &bad_rate_fmt), (b"data", &data)]);
+    fs::write(temp.path().join("bad-byte-rate.wav"), bad_byte_rate).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("bad-byte-rate.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::SpecMismatch
+    );
+
+    let mut short_fmt = vec![0u8; 15];
+    short_fmt.copy_from_slice(&fmt[..15]);
+    let short_fmt_wav = riff_wave(&[(b"fmt ", &short_fmt), (b"data", &data)]);
+    fs::write(temp.path().join("short-fmt.wav"), short_fmt_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("short-fmt.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut huge_fmt = vec![0u8; 4097];
+    huge_fmt[..16].copy_from_slice(&fmt);
+    let huge_fmt_wav = riff_wave(&[(b"fmt ", &huge_fmt), (b"data", &data)]);
+    fs::write(temp.path().join("huge-fmt.wav"), huge_fmt_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("huge-fmt.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut truncated_chunk_header = build_wav(1, 48_000, 16, &[vec![0, 1, 2, 3]]);
+    truncated_chunk_header.extend_from_slice(b"LIST");
+    let riff_size = u32::from_le_bytes(truncated_chunk_header[4..8].try_into().unwrap()) + 4;
+    truncated_chunk_header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    fs::write(
+        temp.path().join("truncated-chunk.wav"),
+        truncated_chunk_header,
+    )
+    .unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("truncated-chunk.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
+
+    let mut chunk_past_riff = build_wav(1, 48_000, 16, &[vec![0, 1, 2, 3]]);
+    chunk_past_riff[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(temp.path().join("chunk-past-riff.wav"), chunk_past_riff).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("chunk-past-riff.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
+
+    let tiny_riff = b"RIFF\0\0\0\0WAVE".to_vec();
+    fs::write(temp.path().join("tiny-riff.wav"), tiny_riff).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("tiny-riff.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let unsupported_bits = fmt_chunk(1, 48_000, 8);
+    let unsupported_bits_wav = riff_wave(&[(b"fmt ", &unsupported_bits), (b"data", &data)]);
+    fs::write(temp.path().join("8bit.wav"), unsupported_bits_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("8bit.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let odd_junk = riff_wave(&[
+        (b"JUNK", &[1, 2, 3]),
+        (b"fmt ", &fmt),
+        (b"data", &[0, 0, 1, 0, 2, 0, 3, 0]),
+    ]);
+    let odd_junk_path = temp.path().join("odd-junk.wav");
+    fs::write(&odd_junk_path, odd_junk).unwrap();
+    let reader = StrictReader::open(&odd_junk_path).unwrap();
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], vec![0, 1, 2, 3]);
+
+    let empty: &[u8] = &[];
+    let many_chunks = vec![(b"JUNK", empty); 4097];
+    let many_chunks_wav = riff_wave(&many_chunks);
+    fs::write(temp.path().join("many-chunks.wav"), many_chunks_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("many-chunks.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+}
+
+#[test]
 fn wav_extensible_pcm_and_duplicate_data_rejected() {
     let temp = TempDir::new("wav-extensible");
     let path = temp.path().join("extensible24.wav");
@@ -270,9 +485,10 @@ fn wav_extensible_pcm_and_duplicate_data_rejected() {
     fmt.extend_from_slice(&22u16.to_le_bytes());
     fmt.extend_from_slice(&24u16.to_le_bytes());
     fmt.extend_from_slice(&4u32.to_le_bytes());
-    let mut guid = [0u8; 16];
-    guid[..2].copy_from_slice(&1u16.to_le_bytes());
-    fmt.extend_from_slice(&guid);
+    fmt.extend_from_slice(&[
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+        0x71,
+    ]);
     let mut wav = Vec::new();
     wav.extend_from_slice(b"RIFF");
     let riff_size = 4 + 8 + fmt.len() as u32 + 8 + data.len() as u32;
@@ -288,6 +504,61 @@ fn wav_extensible_pcm_and_duplicate_data_rejected() {
     assert_eq!(reader.probe().bits_per_sample, 24);
     let (decoded, _) = read_all(reader).unwrap();
     assert_eq!(decoded[0], values);
+
+    let mut bad_cb = fmt.clone();
+    bad_cb[16..18].copy_from_slice(&12u16.to_le_bytes());
+    let bad_cb_wav = riff_wave(&[(b"fmt ", &bad_cb), (b"data", &data)]);
+    fs::write(temp.path().join("bad-cb.wav"), bad_cb_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("bad-cb.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut oversized_cb = fmt.clone();
+    oversized_cb[16..18].copy_from_slice(&24u16.to_le_bytes());
+    let oversized_cb_wav = riff_wave(&[(b"fmt ", &oversized_cb), (b"data", &data)]);
+    fs::write(temp.path().join("oversized-cb.wav"), oversized_cb_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("oversized-cb.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut bad_valid_bits = fmt.clone();
+    bad_valid_bits[18..20].copy_from_slice(&16u16.to_le_bytes());
+    let bad_valid_bits_wav = riff_wave(&[(b"fmt ", &bad_valid_bits), (b"data", &data)]);
+    fs::write(temp.path().join("bad-valid-bits.wav"), bad_valid_bits_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("bad-valid-bits.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let mut float_subformat = fmt.clone();
+    float_subformat[24..26].copy_from_slice(&3u16.to_le_bytes());
+    let float_subformat_wav = riff_wave(&[(b"fmt ", &float_subformat), (b"data", &data)]);
+    fs::write(temp.path().join("float-subformat.wav"), float_subformat_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("float-subformat.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let mut bad_guid = fmt.clone();
+    bad_guid[26] ^= 1;
+    let bad_guid_wav = riff_wave(&[(b"fmt ", &bad_guid), (b"data", &data)]);
+    fs::write(temp.path().join("bad-guid.wav"), bad_guid_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&temp.path().join("bad-guid.wav"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
 
     let simple_path = temp.path().join("simple.wav");
     let base = write_wav(&simple_path, 1, 48_000, 16, &[vec![0, 1, 2, 3]]);
@@ -422,8 +693,7 @@ fn flac_rejects_corruption_truncation_and_bad_metadata() {
     let huge_padding_path = temp.path().join("huge-padding.flac");
     let mut huge = Vec::new();
     huge.extend_from_slice(b"fLaC");
-    huge.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]);
-    huge.extend_from_slice(&[0u8; 34]);
+    huge.extend_from_slice(&bytes[4..42]);
     huge.extend_from_slice(&[0x81, 0xFF, 0xFF, 0xFF]);
     fs::write(&huge_padding_path, &huge).unwrap();
     assert_eq!(
@@ -436,6 +706,243 @@ fn flac_rejects_corruption_truncation_and_bad_metadata() {
     assert_eq!(
         StrictReader::open(&garbage_path).unwrap_err().code(),
         ErrorCode::UnsupportedContainer
+    );
+}
+
+#[test]
+fn flac_rejects_malformed_metadata_and_bad_streaminfo_specs() {
+    let temp = TempDir::new("flac-meta");
+    let fixture = fixture_path("audio_test/stereo_96k_24b.flac");
+    let bytes = fs::read(&fixture).unwrap();
+    let payload = flac_streaminfo_payload_range(&bytes);
+    assert_eq!(payload.end - payload.start, 34);
+
+    let write_case = |name: &str, data: &[u8]| {
+        let path = temp.path().join(name);
+        fs::write(&path, data).unwrap();
+        path
+    };
+
+    let mut bad_rate = bytes.clone();
+    let word = flac_streaminfo_word(&bad_rate);
+    set_flac_streaminfo_word(&mut bad_rate, (12_345u32 << 12) | (word & 0x0fff));
+    let bad_rate_error = StrictReader::open(&write_case("bad-rate.flac", &bad_rate)).unwrap_err();
+    assert_eq!(
+        bad_rate_error.code(),
+        ErrorCode::UnsupportedSampleRate,
+        "{bad_rate_error:?}"
+    );
+
+    let mut bad_bps = bytes.clone();
+    let word = flac_streaminfo_word(&bad_bps);
+    set_flac_streaminfo_word(&mut bad_bps, (word & !(0x1f << 4)) | ((20 - 1) << 4));
+    assert_eq!(
+        StrictReader::open(&write_case("bad-bps.flac", &bad_bps))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let mut bad_channels = bytes.clone();
+    let word = flac_streaminfo_word(&bad_channels);
+    set_flac_streaminfo_word(&mut bad_channels, (word & !(0b111 << 9)) | ((6 - 1) << 9));
+    assert_eq!(
+        StrictReader::open(&write_case("bad-channels.flac", &bad_channels))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let mut not_first = bytes.clone();
+    not_first[4] = (not_first[4] & 0x80) | 1;
+    assert_eq!(
+        StrictReader::open(&write_case("not-first.flac", &not_first))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut wrong_streaminfo_len = bytes.clone();
+    wrong_streaminfo_len[7] = 33;
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "wrong-streaminfo-len.flac",
+            &wrong_streaminfo_len
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut invalid_block_type = bytes.clone();
+    invalid_block_type[4] = (invalid_block_type[4] & 0x80) | 127;
+    assert_eq!(
+        StrictReader::open(&write_case("invalid-block-type.flac", &invalid_block_type))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut many_blocks = Vec::new();
+    many_blocks.extend_from_slice(b"fLaC");
+    let mut first_block = bytes[4..42].to_vec();
+    first_block[0] &= 0x7f;
+    many_blocks.extend_from_slice(&first_block);
+    for _ in 0..4096 {
+        many_blocks.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+    }
+    assert_eq!(
+        StrictReader::open(&write_case("many-blocks.flac", &many_blocks))
+            .unwrap_err()
+            .code(),
+        ErrorCode::LimitExceeded
+    );
+
+    let huge_path = temp.path().join("oversized-metadata.flac");
+    let mut huge_file = fs::File::create(&huge_path).unwrap();
+    let mut prefix = Vec::new();
+    prefix.extend_from_slice(b"fLaC");
+    prefix.extend_from_slice(&bytes[4..42]);
+    prefix[4] &= 0x7f;
+    prefix.extend_from_slice(&[0x01, 0xff, 0xff, 0xff]);
+    huge_file.write_all(&prefix).unwrap();
+    let second_header_offset = 42u64 + 4 + 0x00ff_ffff;
+    huge_file
+        .seek(SeekFrom::Start(second_header_offset))
+        .unwrap();
+    huge_file.write_all(&[0x81, 0xff, 0xff, 0xff]).unwrap();
+    huge_file
+        .set_len(second_header_offset + 4 + 0x00ff_ffff)
+        .unwrap();
+    drop(huge_file);
+    assert_eq!(
+        StrictReader::open(&huge_path).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+}
+
+#[test]
+fn flac_rejects_mid_stream_spec_changes_even_with_valid_header_crc() {
+    let temp = TempDir::new("flac-midstream");
+    let fixture = fixture_path("audio_test/stereo_96k_24b.flac");
+    let bytes = fs::read(&fixture).unwrap();
+    let frame = second_flac_frame_offset(&bytes);
+
+    let write_mutated = |name: &str, mutate: fn(&mut [u8], usize)| {
+        let mut mutated = bytes.clone();
+        mutate(&mut mutated, frame);
+        let crc_offset = frame + 5;
+        let crc = flac_crc8(&mutated[frame..crc_offset]);
+        mutated[crc_offset] = crc;
+        let path = temp.path().join(name);
+        fs::write(&path, &mutated).unwrap();
+        path
+    };
+
+    let rate_change = bytes.clone();
+    let original_rate_code = rate_change[frame + 2] & 0x0f;
+    assert_eq!(original_rate_code, 0x0b);
+    let rate_path = write_mutated("midstream-rate.flac", |data, frame| {
+        data[frame + 2] = (data[frame + 2] & 0xf0) | 0x0a; // 96 kHz -> 48 kHz
+    });
+    let error = StrictReader::open(&rate_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::FrameGap | ErrorCode::DecodeFailed | ErrorCode::Truncated
+        ),
+        "{error:?}"
+    );
+
+    let channels_path = write_mutated("midstream-channels.flac", |data, frame| {
+        data[frame + 3] &= 0x0f; // stereo side coding -> independent mono
+    });
+    let error = StrictReader::open(&channels_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::FrameGap | ErrorCode::DecodeFailed | ErrorCode::Truncated
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn flac_span_seek_mode_matches_full_decode_and_stops_at_span_end() {
+    let temp = TempDir::new("flac-seek");
+    let fixture = fixture_path("audio_test/stereo_96k_24b.flac");
+    let bytes = fs::read(&fixture).unwrap();
+    let (whole, _) = read_all(StrictReader::open(&fixture).unwrap()).unwrap();
+
+    for (start_ms, end_ms) in [(0u64, 10u64), (44, 50), (50, 100)] {
+        let full = StrictReader::open_file(
+            OpenFile::open_read_only(&fixture).unwrap(),
+            Some((start_ms, end_ms)),
+            128,
+        )
+        .unwrap();
+        let (full_decoded, _) = read_all(full).unwrap();
+        let seek = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&fixture).unwrap(),
+            Some((start_ms, end_ms)),
+            128,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap();
+        assert_eq!(seek.probe().source_frames, full_decoded[0].len() as u64);
+        let (seek_decoded, _) = read_all(seek).unwrap();
+        assert_eq!(seek_decoded, full_decoded, "span {start_ms}..{end_ms}ms");
+    }
+
+    let tail_corrupt = temp.path().join("tail-corrupt.flac");
+    let mut corrupt = bytes.clone();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    fs::write(&tail_corrupt, &corrupt).unwrap();
+
+    let full_error = StrictReader::open_file(
+        OpenFile::open_read_only(&tail_corrupt).unwrap(),
+        Some((44, 50)),
+        128,
+    )
+    .and_then(read_all)
+    .unwrap_err();
+    assert!(
+        matches!(
+            full_error.code(),
+            ErrorCode::FrameGap
+                | ErrorCode::BadChecksum
+                | ErrorCode::DecodeFailed
+                | ErrorCode::Truncated
+        ),
+        "{full_error:?}"
+    );
+
+    let seek_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&tail_corrupt).unwrap(),
+        Some((44, 50)),
+        128,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let (seek_decoded, _) = read_all(seek_reader).unwrap();
+    assert_eq!(seek_decoded[0], whole[0][4_224..4_800]);
+    assert_eq!(seek_decoded[1], whole[1][4_224..4_800]);
+
+    assert_eq!(
+        StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&tail_corrupt).unwrap(),
+            None,
+            128,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::SpecMismatch
     );
 }
 
@@ -452,7 +959,8 @@ fn source_resolves_physical_cue_and_active_reference() {
     let root = temp.path().join("music");
     fs::create_dir_all(&root).unwrap();
     let audio = root.join("song.wav");
-    write_wav(&audio, 1, 48_000, 16, &[vec![0i32; 1000]]);
+    let values: Vec<i32> = (0..1000).collect();
+    write_wav(&audio, 1, 48_000, 16, std::slice::from_ref(&values));
 
     let physical = resolve_track(&track_for(&audio), std::slice::from_ref(&root)).unwrap();
     assert_eq!(physical.provenance, SourceProvenance::Physical);
@@ -477,6 +985,42 @@ fn source_resolves_physical_cue_and_active_reference() {
             end_frame: 960
         })
     );
+    let (cue_decoded, _) = read_all(cue_reader).unwrap();
+    assert_eq!(cue_decoded[0].len(), 480);
+
+    let first_cue_track = Track {
+        path: format!("{}#cue0", audio.to_string_lossy()),
+        media_path: Some(audio.to_string_lossy().into_owned()),
+        cue_start_ms: Some(0),
+        cue_end_ms: Some(10),
+        ..Track::default()
+    };
+    let first_cue = resolve_track(&first_cue_track, std::slice::from_ref(&root)).unwrap();
+    let first_reader = first_cue.open_strict_with_chunk_frames(128).unwrap();
+    let (first_decoded, _) = read_all(first_reader).unwrap();
+    assert_eq!(first_decoded[0], values[0..480]);
+    assert_eq!(cue_decoded[0], values[480..960]);
+
+    for (cue_start_ms, cue_end_ms) in [
+        (Some(10), Some(10)),
+        (Some(20), Some(10)),
+        (Some(10), None),
+        (None, Some(10)),
+    ] {
+        let bad_cue = Track {
+            path: format!("{}#cue-bad", audio.to_string_lossy()),
+            media_path: Some(audio.to_string_lossy().into_owned()),
+            cue_start_ms,
+            cue_end_ms,
+            ..Track::default()
+        };
+        assert_eq!(
+            resolve_track(&bad_cue, std::slice::from_ref(&root))
+                .unwrap_err()
+                .code(),
+            ErrorCode::CueSpanInvalid
+        );
+    }
 
     let virtual_path = root.join("album").join("virtual.wav");
     let reference_track = Track {
@@ -633,4 +1177,169 @@ fn job_streams_with_limits_cancel_and_change_detection() {
     fs::write(&path, b"changed content").unwrap();
     let changed = verify_file_unchanged(&reader, &before).unwrap_err();
     assert_eq!(changed.code(), ErrorCode::FileChanged);
+}
+
+#[test]
+fn fuzz_corpus_audio_test_is_handled_without_panics() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/audio_test");
+    let entries = fs::read_dir(&corpus).expect("audio_test fuzz corpus exists");
+    let mut count = 0usize;
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        count += 1;
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = (|| -> super::Result<()> {
+            let mut reader = StrictReader::open_file(OpenFile::open_read_only(&path)?, None, 4096)?;
+            for _ in 0..64 {
+                if reader.next_chunk()?.is_none() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        if name.contains("valid") {
+            assert!(result.is_ok(), "{name}: {result:?}");
+        }
+        let _ = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&path).unwrap(),
+            Some((0, 1)),
+            4096,
+            FlacSpanMode::SeekSpan,
+        )
+        .and_then(|mut reader| {
+            for _ in 0..8 {
+                if reader.next_chunk()?.is_none() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+    }
+    assert!(count >= 5, "expected tracked corpus seeds, got {count}");
+}
+
+fn linux_status_kib(key: &str) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix(key) {
+                return rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|value| value.parse().ok());
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+#[test]
+#[ignore = "requires V1VID_AUDIO_TEST_LONG_FLAC generated by scripts/audio_test_proto/p3_long_stress.py"]
+fn long_file_flac_stream_cancel_stress() {
+    let path = std::env::var_os("V1VID_AUDIO_TEST_LONG_FLAC")
+        .map(PathBuf::from)
+        .expect("set V1VID_AUDIO_TEST_LONG_FLAC to a long strict FLAC sample");
+    let hwm_before = linux_status_kib("VmHWM:").unwrap_or(0);
+
+    let mut reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 16_384).unwrap();
+    let source_frames = reader.probe().source_frames;
+    let sample_rate = reader.probe().sample_rate;
+    let before_hash = reader.file().sha256().unwrap();
+    let started = Instant::now();
+    let stats = stream_chunks(
+        &mut reader,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let full_elapsed = started.elapsed();
+    assert_eq!(stats.source_frames, source_frames);
+    assert_eq!(stats.frames_read, source_frames);
+    verify_file_unchanged(&reader, &before_hash).unwrap();
+    let hwm_after = linux_status_kib("VmHWM:").unwrap_or(0);
+    if hwm_before > 0 && hwm_after > 0 {
+        assert!(
+            hwm_after.saturating_sub(hwm_before) <= 128 * 1024,
+            "RSS grew by {} KiB",
+            hwm_after.saturating_sub(hwm_before)
+        );
+    }
+
+    let span_start_ms = (source_frames * 900) / u64::from(sample_rate);
+    let span_end_ms = span_start_ms + 500;
+    let mut span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&path).unwrap(),
+        Some((span_start_ms, span_end_ms)),
+        16_384,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let span_frames = span_reader.probe().source_frames;
+    let span_started = Instant::now();
+    let span_stats = stream_chunks(
+        &mut span_reader,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let span_elapsed = span_started.elapsed();
+    assert_eq!(span_stats.frames_read, span_frames);
+    assert!(
+        span_elapsed < full_elapsed,
+        "seek span {span_elapsed:?} was not faster than full {full_elapsed:?}"
+    );
+
+    let cancel_flag = CancelFlag::new();
+    let cancel_flag_for_thread = cancel_flag.clone();
+    let cancelled_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cancelled_at_for_thread = cancelled_at.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        let now = Instant::now();
+        cancel_flag_for_thread.cancel();
+        *cancelled_at_for_thread.lock().unwrap() = Some(now);
+    });
+    let mut cancel_reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 16_384).unwrap();
+    let cancelled = stream_chunks(
+        &mut cancel_reader,
+        &cancel_flag,
+        StreamLimits::default(),
+        |_| Ok(()),
+    );
+    thread.join().unwrap();
+    let error = cancelled.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Cancelled);
+    let cancel_latency = cancelled_at
+        .lock()
+        .unwrap()
+        .map(|when| when.elapsed())
+        .unwrap_or_default();
+    assert!(
+        cancel_latency < Duration::from_secs(2),
+        "cancel latency {cancel_latency:?}"
+    );
+    verify_file_unchanged(&cancel_reader, &before_hash).unwrap();
+
+    println!(
+        "P3_LONG_STRESS frames={source_frames} rate={sample_rate} chunks={} full_ms={} hwm_delta_kib={} span_frames={span_frames} span_ms={} cancel_latency_ms={}",
+        stats.chunks,
+        full_elapsed.as_millis(),
+        hwm_after.saturating_sub(hwm_before),
+        span_elapsed.as_millis(),
+        cancel_latency.as_millis()
+    );
 }

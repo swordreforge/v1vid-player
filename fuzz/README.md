@@ -55,6 +55,7 @@ binary:
 | `rkyv_ipc` | `LibrarySnapshot` / `LibrarySync` / `PlaylistSnapshot` rkyv decoding, re-encoding and `merge_delta` | hostile archived bytes, string-table indices, duplicate paths and tombstones; seeded with valid payloads. |
 | `album_refs` | `references::AlbumReferenceManifest::from_bytes` / `to_bytes` | custom v1 binary album-reference manifest: magic/header/flags/string-table/record/checksum/limits/path validation; accepted input must re-encode deterministically and round-trip. |
 | `metadata_text` | `metadata::normalize` and `metadata::matching` | arbitrary UTF-8 text through normalization/bracket scanners/query building/album context, plus finite duration scoring/alignment; asserts score range and bounded pair indices. |
+| `audio_test` | `audio_test::StrictReader` | strict native FLAC/WAV input layer: bounded metadata scan, strict RIFF/WAVE parser, integer streaming and FLAC `SeekSpan` path; seeded with valid and malformed small FLAC/WAV files. |
 
 `dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
 `&Path`, so the targets write the input to a file first (`fuzz_targets/common.rs`).

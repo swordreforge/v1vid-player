@@ -125,3 +125,10 @@ path = "fuzz_targets/metadata_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "audio_test"
+path = "fuzz_targets/audio_test.rs"
+test = false
+doc = false
+bench = false

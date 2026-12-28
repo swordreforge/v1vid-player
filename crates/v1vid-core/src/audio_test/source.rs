@@ -7,7 +7,7 @@ use crate::model::Track;
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::{OpenFile, is_symlink_or_reparse};
-use super::strict::{DEFAULT_CHUNK_FRAMES, StrictReader};
+use super::strict::{DEFAULT_CHUNK_FRAMES, FlacSpanMode, StrictReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceProvenance {
@@ -34,8 +34,23 @@ impl ResolvedSource {
     }
 
     pub fn open_strict_with_chunk_frames(self, chunk_frames: usize) -> Result<StrictReader> {
+        self.open_strict_with_chunk_frames_and_flac_span_mode(chunk_frames, FlacSpanMode::FullFile)
+    }
+
+    /// Opens the resolved source with a bounded chunk size and explicit FLAC
+    /// span verification policy.
+    pub fn open_strict_with_chunk_frames_and_flac_span_mode(
+        self,
+        chunk_frames: usize,
+        flac_span_mode: FlacSpanMode,
+    ) -> Result<StrictReader> {
         let span_ms = self.span_ms;
-        StrictReader::open_file(self.file, span_ms, chunk_frames)
+        StrictReader::open_file_with_flac_span_mode(
+            self.file,
+            span_ms,
+            chunk_frames,
+            flac_span_mode,
+        )
     }
 }
 
@@ -78,6 +93,23 @@ pub fn resolve_track(track: &Track, roots: &[PathBuf]) -> Result<ResolvedSource>
         SourceProvenance::Physical
     };
 
+    let span_ms = match (track.cue_start_ms, track.cue_end_ms) {
+        (None, None) => None,
+        (Some(start), Some(end)) if end > start => Some((start, end)),
+        (Some(start), Some(end)) => {
+            return Err(AudioTestError::new(
+                ErrorCode::CueSpanInvalid,
+                format!("invalid CUE span [{start}, {end})"),
+            ));
+        }
+        _ => {
+            return Err(AudioTestError::new(
+                ErrorCode::CueSpanInvalid,
+                "CUE span has only one endpoint",
+            ));
+        }
+    };
+
     validate_media_path(&media_path, roots)?;
     let file = OpenFile::open_read_only(&media_path)?;
     // The path must still resolve to the same file that was opened.
@@ -86,7 +118,7 @@ pub fn resolve_track(track: &Track, roots: &[PathBuf]) -> Result<ResolvedSource>
         track_path: track.path.clone(),
         media_path: media_path.clone(),
         provenance,
-        span_ms: track.cue_span(),
+        span_ms,
         file,
     })
 }

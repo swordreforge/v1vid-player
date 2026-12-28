@@ -15,9 +15,10 @@ use symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions, VerificationCheck};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Timestamp;
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
@@ -28,6 +29,9 @@ const MAX_FLAC_METADATA_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FLAC_METADATA_BLOCKS: usize = 4_096;
 const MAX_WAV_CHUNKS: usize = 4_096;
 const MAX_WAV_FMT_BYTES: u64 = 4096;
+const PCM_SUBFORMAT_GUID: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
 
 const SUPPORTED_SAMPLE_RATES: &[u32] = &[
     22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
@@ -37,6 +41,19 @@ const SUPPORTED_SAMPLE_RATES: &[u32] = &[
 pub enum ContainerKind {
     Flac,
     Wav,
+}
+
+/// Verification policy for a FLAC CUE span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlacSpanMode {
+    /// Decode the whole FLAC stream and verify STREAMINFO MD5 before returning
+    /// the requested span. This is the safe default.
+    #[default]
+    FullFile,
+    /// Seek near the span start and stop after the span end. Frame headers,
+    /// frame CRCs and the exact span frame count are checked, but STREAMINFO
+    /// MD5 and corruption outside the span are not verified.
+    SeekSpan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,13 +190,16 @@ struct FlacState {
     track_id: u32,
     expected_ts: u64,
     decoded_frames: u64,
+    emitted_frames: u64,
     total_frames: u64,
     span: Option<FrameSpan>,
+    span_mode: FlacSpanMode,
     sample_rate: u32,
     channels: u16,
     bits_per_sample: u16,
     chunk_frames: usize,
     pending: VecDeque<AudioChunk>,
+    stop_after_pending: bool,
     finished: bool,
 }
 
@@ -218,9 +238,26 @@ impl StrictReader {
     }
 
     pub fn open_file(
+        open_file: OpenFile,
+        span_ms: Option<(u64, u64)>,
+        chunk_frames: usize,
+    ) -> Result<Self> {
+        Self::open_file_with_flac_span_mode(
+            open_file,
+            span_ms,
+            chunk_frames,
+            FlacSpanMode::FullFile,
+        )
+    }
+
+    /// Opens a native FLAC/WAV file with an explicit FLAC span verification
+    /// policy. WAV spans always seek directly; `flac_span_mode` only affects
+    /// FLAC.
+    pub fn open_file_with_flac_span_mode(
         mut open_file: OpenFile,
         span_ms: Option<(u64, u64)>,
         chunk_frames: usize,
+        flac_span_mode: FlacSpanMode,
     ) -> Result<Self> {
         if chunk_frames == 0 || chunk_frames > MAX_CHUNK_FRAMES {
             return Err(AudioTestError::new(
@@ -234,7 +271,7 @@ impl StrictReader {
         let header_len = read_up_to(open_file.file_mut(), &mut header)?;
         open_file.file_mut().seek(SeekFrom::Start(0))?;
         if header_len >= 4 && header[..4] == *b"fLaC" {
-            return Self::open_flac(open_file, span_ms, chunk_frames, file_len);
+            return Self::open_flac(open_file, span_ms, chunk_frames, file_len, flac_span_mode);
         }
         if header_len >= 12 && header[..4] == *b"RIFF" && header[8..12] == *b"WAVE" {
             return Self::open_wav(open_file, span_ms, chunk_frames, file_len);
@@ -297,6 +334,7 @@ impl StrictReader {
         span_ms: Option<(u64, u64)>,
         chunk_frames: usize,
         file_len: u64,
+        flac_span_mode: FlacSpanMode,
     ) -> Result<Self> {
         let block_types = scan_flac_metadata(&mut open_file, file_len)?;
         open_file.file_mut().seek(SeekFrom::Start(0))?;
@@ -304,7 +342,7 @@ impl StrictReader {
         let source = MediaSourceStream::new(Box::new(decoder_file), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("flac");
-        let format = symphonia::default::get_probe()
+        let mut format = symphonia::default::get_probe()
             .probe(
                 &hint,
                 source,
@@ -401,8 +439,45 @@ impl StrictReader {
             }
             None => None,
         };
+        if flac_span_mode == FlacSpanMode::SeekSpan && span.is_none() {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "FLAC SeekSpan mode requires a finite span",
+            ));
+        }
         let source_frames = span.map_or(total_frames, |span| span.frames());
-        let options = AudioDecoderOptions::default().gapless(false).verify(true);
+        let mut expected_ts = start_ts as u64;
+        if flac_span_mode == FlacSpanMode::SeekSpan {
+            let span = span.expect("checked above");
+            if span.start_frame > expected_ts {
+                let requested = i64::try_from(span.start_frame).map_err(|_| {
+                    AudioTestError::new(ErrorCode::CueSpanInvalid, "FLAC span timestamp overflow")
+                })?;
+                let seeked = format
+                    .seek(
+                        SeekMode::Accurate,
+                        SeekTo::Timestamp {
+                            ts: Timestamp::new(requested),
+                            track_id,
+                        },
+                    )
+                    .map_err(|error| map_symphonia_error("flac seek", error))?;
+                let actual = seeked.actual_ts.get();
+                if actual < 0 || actual as u64 > span.start_frame {
+                    return Err(AudioTestError::new(
+                        ErrorCode::DecodeFailed,
+                        format!(
+                            "FLAC seek returned invalid timestamp {actual} for span start {}",
+                            span.start_frame
+                        ),
+                    ));
+                }
+                expected_ts = actual as u64;
+            }
+        }
+        let options = AudioDecoderOptions::default()
+            .gapless(false)
+            .verify(flac_span_mode == FlacSpanMode::FullFile);
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &options)
             .map_err(|error| map_symphonia_error("flac decoder", error))?;
@@ -424,15 +499,18 @@ impl StrictReader {
             format,
             decoder,
             track_id,
-            expected_ts: start_ts as u64,
+            expected_ts,
             decoded_frames: 0,
+            emitted_frames: 0,
             total_frames,
             span,
+            span_mode: flac_span_mode,
             sample_rate,
             channels: channels as u16,
             bits_per_sample: bits_per_sample as u16,
             chunk_frames,
             pending: VecDeque::new(),
+            stop_after_pending: false,
             finished: false,
         };
         Ok(Self {
@@ -544,6 +622,9 @@ fn next_flac_chunk(state: &mut FlacState) -> Result<Option<AudioChunk>> {
     if state.finished {
         return Ok(None);
     }
+    if state.stop_after_pending {
+        return finish_flac(state);
+    }
     loop {
         let packet = match state.format.next_packet() {
             Ok(Some(packet)) => packet,
@@ -647,8 +728,22 @@ fn next_flac_chunk(state: &mut FlacState) -> Result<Option<AudioChunk>> {
                 });
                 cursor += take;
             }
+            state.emitted_frames = state
+                .emitted_frames
+                .checked_add(segment_end - segment_start)
+                .ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::SpecMismatch, "FLAC frame overflow")
+                })?;
+            if state.span_mode == FlacSpanMode::SeekSpan
+                && state.emitted_frames >= output_span.frames()
+            {
+                state.stop_after_pending = true;
+            }
             if let Some(chunk) = state.pending.pop_front() {
                 return Ok(Some(chunk));
+            }
+            if state.stop_after_pending {
+                return finish_flac(state);
             }
         }
     }
@@ -656,21 +751,37 @@ fn next_flac_chunk(state: &mut FlacState) -> Result<Option<AudioChunk>> {
 
 fn finish_flac(state: &mut FlacState) -> Result<Option<AudioChunk>> {
     state.finished = true;
-    if state.decoded_frames != state.total_frames {
+    let output_span = state.span.unwrap_or(FrameSpan {
+        start_frame: 0,
+        end_frame: state.total_frames,
+    });
+    if state.emitted_frames != output_span.frames() {
         return Err(AudioTestError::new(
             ErrorCode::FrameGap,
             format!(
-                "FLAC decoded {} frames, declared {}",
-                state.decoded_frames, state.total_frames
+                "FLAC emitted {} frames, expected {}",
+                state.emitted_frames,
+                output_span.frames()
             ),
         ));
     }
-    let finalized = state.decoder.finalize();
-    if finalized.verify_ok != Some(true) {
-        return Err(AudioTestError::new(
-            ErrorCode::BadChecksum,
-            "FLAC STREAMINFO MD5 verification failed",
-        ));
+    if state.span_mode == FlacSpanMode::FullFile {
+        if state.decoded_frames != state.total_frames {
+            return Err(AudioTestError::new(
+                ErrorCode::FrameGap,
+                format!(
+                    "FLAC decoded {} frames, declared {}",
+                    state.decoded_frames, state.total_frames
+                ),
+            ));
+        }
+        let finalized = state.decoder.finalize();
+        if finalized.verify_ok != Some(true) {
+            return Err(AudioTestError::new(
+                ErrorCode::BadChecksum,
+                "FLAC STREAMINFO MD5 verification failed",
+            ));
+        }
     }
     Ok(None)
 }
@@ -740,18 +851,24 @@ fn scan_flac_metadata(open_file: &mut OpenFile, file_len: u64) -> Result<Vec<u8>
                 "FLAC STREAMINFO must be the first metadata block",
             ));
         }
+        if !blocks.is_empty() && kind == 0 {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "FLAC has multiple STREAMINFO blocks",
+            ));
+        }
         if kind == 0 && length != 34 {
             return Err(AudioTestError::new(
                 ErrorCode::InvalidMetadata,
                 format!("FLAC STREAMINFO has invalid length {length}"),
             ));
         }
-        position = position
-            .checked_add(4)
-            .and_then(|value| value.checked_add(length))
-            .ok_or_else(|| {
-                AudioTestError::new(ErrorCode::InvalidMetadata, "FLAC metadata size overflow")
-            })?;
+        let block_data_start = position.checked_add(4).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::InvalidMetadata, "FLAC offset overflow")
+        })?;
+        position = block_data_start.checked_add(length).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::InvalidMetadata, "FLAC metadata size overflow")
+        })?;
         if position > file_len {
             return Err(AudioTestError::new(
                 ErrorCode::Truncated,
@@ -764,9 +881,63 @@ fn scan_flac_metadata(open_file: &mut OpenFile, file_len: u64) -> Result<Vec<u8>
                 "FLAC metadata exceeds prototype size bound",
             ));
         }
+        if kind == 0 {
+            let mut streaminfo = [0u8; 34];
+            open_file
+                .file_mut()
+                .seek(SeekFrom::Start(block_data_start))?;
+            open_file.file_mut().read_exact(&mut streaminfo)?;
+            validate_flac_streaminfo(&streaminfo)?;
+        }
         blocks.push(kind);
     }
     Ok(blocks)
+}
+
+fn validate_flac_streaminfo(payload: &[u8]) -> Result<()> {
+    if payload.len() != 34 {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "FLAC STREAMINFO payload is not 34 bytes",
+        ));
+    }
+    let word = u32::from_be_bytes(payload[10..14].try_into().unwrap());
+    let sample_rate = word >> 12;
+    if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleRate,
+            format!("unsupported FLAC sample rate {sample_rate}"),
+        ));
+    }
+    let channels = ((word >> 9) & 0x7) + 1;
+    if !matches!(channels, 1 | 2) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported FLAC channel count {channels}"),
+        ));
+    }
+    let bits_per_sample = ((word >> 4) & 0x1f) + 1;
+    if !matches!(bits_per_sample, 16 | 24) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported FLAC bits per sample {bits_per_sample}"),
+        ));
+    }
+    let total_frames = (u64::from(word & 0xf) << 32)
+        | u64::from(u32::from_be_bytes(payload[14..18].try_into().unwrap()));
+    if total_frames == 0 {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "FLAC STREAMINFO has no declared total sample count",
+        ));
+    }
+    if payload[18..34].iter().all(|&byte| byte == 0) {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "FLAC STREAMINFO has no usable MD5",
+        ));
+    }
+    Ok(())
 }
 
 fn flac_block_name(kind: u8) -> &'static str {
@@ -946,10 +1117,10 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
             ));
         }
         let cb_size = u16::from_le_bytes([bytes[16], bytes[17]]);
-        if cb_size < 22 {
+        if cb_size < 22 || 18 + usize::from(cb_size) > bytes.len() {
             return Err(AudioTestError::new(
                 ErrorCode::InvalidMetadata,
-                "WAVE_FORMAT_EXTENSIBLE cbSize is too small",
+                "WAVE_FORMAT_EXTENSIBLE cbSize is invalid or truncated",
             ));
         }
         let valid_bits = u16::from_le_bytes([bytes[18], bytes[19]]);
@@ -962,6 +1133,12 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
                     ErrorCode::UnsupportedCodec
                 },
                 format!("unsupported WAVE_FORMAT_EXTENSIBLE subformat {subformat}"),
+            ));
+        }
+        if bytes[24..40] != PCM_SUBFORMAT_GUID {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "malformed WAVE_FORMAT_EXTENSIBLE PCM subformat GUID",
             ));
         }
         if valid_bits != bits_per_sample {

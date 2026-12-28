@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Deterministic malformed container fixtures for the P3 strict harness.
+
+The script derives bad FLAC/WAV cases from repository fixtures and synthetic
+PCM without reading any user music. It writes a manifest with SHA-256 hashes
+and can copy a curated subset into the tracked libFuzzer corpus.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import struct
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FLAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/tag_test.flac"
+FLAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac"
+PCM_GUID = bytes(
+    [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
+)
+
+
+def flac_audio_offset(data: bytes) -> int:
+    assert data[:4] == b"fLaC"
+    position = 4
+    while True:
+        header = data[position : position + 4]
+        last = bool(header[0] & 0x80)
+        length = int.from_bytes(header[1:4], "big")
+        position += 4 + length
+        if last:
+            return position
+
+
+def mutate_streaminfo(data: bytes, mutate) -> bytes:
+    mutated = bytearray(data)
+    word = int.from_bytes(mutated[18:22], "big")
+    mutated[18:22] = mutate(word).to_bytes(4, "big")
+    return bytes(mutated)
+
+
+def flac_crc8(payload: bytes) -> int:
+    crc = 0
+    for byte in payload:
+        crc ^= byte
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+def second_flac_frame_offset(data: bytes) -> int:
+    start = flac_audio_offset(data)
+    first = next(
+        index
+        for index in range(start, len(data) - 1)
+        if data[index] == 0xFF and data[index + 1] & 0xFC == 0xF8
+    )
+    assert first == start
+    return next(
+        index
+        for index in range(first + 2, len(data) - 1)
+        if data[index] == 0xFF and data[index + 1] & 0xFC == 0xF8
+    )
+
+
+def mutate_frame_header(data: bytes, mutate) -> bytes:
+    mutated = bytearray(data)
+    frame = second_flac_frame_offset(mutated)
+    mutate(mutated, frame)
+    mutated[frame + 5] = flac_crc8(bytes(mutated[frame : frame + 5]))
+    return bytes(mutated)
+
+
+def riff_wave(chunks: list[tuple[bytes, bytes]], riff_size_override: int | None = None) -> bytes:
+    body = bytearray()
+    for ident, payload in chunks:
+        assert len(ident) == 4
+        body += ident
+        body += struct.pack("<I", len(payload))
+        body += payload
+        if len(payload) & 1:
+            body += b"\0"
+    riff_size = 4 + len(body) if riff_size_override is None else riff_size_override
+    return b"RIFF" + struct.pack("<I", riff_size) + b"WAVE" + bytes(body)
+
+
+def fmt_pcm(channels: int, rate: int, bits: int, tag: int = 1) -> bytes:
+    block_align = (bits // 8) * channels
+    return struct.pack(
+        "<HHIIHH",
+        tag,
+        channels,
+        rate,
+        rate * block_align,
+        block_align,
+        bits,
+    )
+
+
+def fmt_extensible(channels: int, rate: int, bits: int) -> bytes:
+    block_align = (bits // 8) * channels
+    return (
+        struct.pack(
+            "<HHIIHHHHI",
+            0xFFFE,
+            channels,
+            rate,
+            rate * block_align,
+            block_align,
+            bits,
+            22,
+            bits,
+            4,
+        )
+        + PCM_GUID
+    )
+
+
+def pcm_bytes(channels: int, bits: int, frames: int = 240) -> bytes:
+    output = bytearray()
+    for frame in range(frames):
+        for channel in range(channels):
+            value = int(
+                round(
+                    12000
+                    * math.sin(2 * math.pi * (440 + 110 * channel) * frame / 48000)
+                    + 700 * math.sin(2 * math.pi * 37 * frame / 48000)
+                )
+            )
+            if bits == 16:
+                output += struct.pack("<h", value)
+            elif bits == 24:
+                output += (value & 0xFFFFFF).to_bytes(3, "little")
+            else:
+                raise ValueError(bits)
+    return bytes(output)
+
+
+def build_cases() -> dict[str, tuple[bytes, str]]:
+    cases: dict[str, tuple[bytes, str]] = {}
+    flac16 = FLAC_16.read_bytes()
+    flac24 = FLAC_24.read_bytes()
+    audio24 = flac_audio_offset(flac24)
+
+    cases["valid_16b_mono.flac"] = (flac16, "16-bit mono 44.1 kHz valid FLAC")
+    cases["valid_96k_24b_stereo.flac"] = (flac24, "24-bit stereo 96 kHz valid FLAC")
+
+    corrupt = bytearray(flac24)
+    corrupt[audio24 + (len(corrupt) - audio24) // 2] ^= 0xFF
+    cases["flac-corrupt-audio.flac"] = (bytes(corrupt), "flipped audio byte")
+    cases["flac-truncated.flac"] = (flac24[:-100], "truncated FLAC tail")
+    zero_md5 = bytearray(flac24)
+    zero_md5[8 + 18 : 8 + 34] = b"\0" * 16
+    cases["flac-zero-md5.flac"] = (bytes(zero_md5), "STREAMINFO MD5 cleared")
+    cases["flac-bad-streaminfo-rate.flac"] = (
+        mutate_streaminfo(flac24, lambda word: (12345 << 12) | (word & 0x0FFF)),
+        "STREAMINFO sample rate 12345 Hz",
+    )
+    cases["flac-bad-streaminfo-bps.flac"] = (
+        mutate_streaminfo(flac24, lambda word: (word & ~(0x1F << 4)) | ((20 - 1) << 4)),
+        "STREAMINFO bits per sample 20",
+    )
+    cases["flac-bad-streaminfo-channels.flac"] = (
+        mutate_streaminfo(flac24, lambda word: (word & ~(0x7 << 9)) | ((6 - 1) << 9)),
+        "STREAMINFO channels 6",
+    )
+    huge_header = bytearray(b"fLaC")
+    first_block = bytearray(flac24[4:42])
+    first_block[0] &= 0x7F
+    huge_header += first_block
+    huge_header += bytes([0x01, 0xFF, 0xFF, 0xFF])
+    cases["flac-huge-metadata-header.flac"] = (
+        bytes(huge_header),
+        "padding block declares 16 MiB but file ends",
+    )
+    many = bytearray(b"fLaC")
+    many += first_block
+    for _ in range(4096):
+        many += bytes([0x01, 0, 0, 0])
+    cases["flac-many-metadata-blocks.flac"] = (bytes(many), "more than 4096 metadata blocks")
+    def set_midstream_rate(data: bytearray, frame: int) -> None:
+        data[frame + 2] = (data[frame + 2] & 0xF0) | 0x0A
+
+    def set_midstream_channels(data: bytearray, frame: int) -> None:
+        data[frame + 3] &= 0x0F
+
+    cases["flac-midstream-rate.flac"] = (
+        mutate_frame_header(flac24, set_midstream_rate),
+        "second frame declares 48 kHz in a 96 kHz stream (CRC8 repaired)",
+    )
+    cases["flac-midstream-channels.flac"] = (
+        mutate_frame_header(flac24, set_midstream_channels),
+        "second frame declares mono in a stereo stream (CRC8 repaired)",
+    )
+
+    fmt48 = fmt_pcm(2, 48000, 16)
+    data48 = pcm_bytes(2, 16)
+    cases["valid_48k_16b_stereo.wav"] = (
+        riff_wave([(b"fmt ", fmt48), (b"data", data48)]),
+        "16-bit stereo 48 kHz valid WAV",
+    )
+    cases["wav-float.wav"] = (
+        riff_wave([(b"fmt ", fmt_pcm(2, 48000, 32, tag=3)), (b"data", data48)]),
+        "IEEE float WAV format tag",
+    )
+    cases["wav-5_1.wav"] = (
+        riff_wave([(b"fmt ", fmt_pcm(6, 48000, 16)), (b"data", data48)]),
+        "6-channel WAV",
+    )
+    valid = riff_wave([(b"fmt ", fmt48), (b"data", data48)])
+    cases["wav-truncated.wav"] = (valid[:-1], "truncated WAV data/RIFF")
+    huge_fmt = b"\0" * 4097
+    cases["wav-huge-fmt.wav"] = (
+        riff_wave([(b"fmt ", huge_fmt), (b"data", data48)]),
+        "4097-byte fmt chunk over bound",
+    )
+    cases["wav-duplicate-data.wav"] = (
+        riff_wave([(b"fmt ", fmt48), (b"data", data48), (b"data", data48)]),
+        "two data chunks",
+    )
+    cases["wav-no-fmt.wav"] = (
+        riff_wave([(b"data", data48)]),
+        "data without fmt",
+    )
+    cases["wav-no-data.wav"] = (
+        riff_wave([(b"fmt ", fmt48)]),
+        "fmt without data",
+    )
+    cases["wav-unaligned-data.wav"] = (
+        riff_wave([(b"fmt ", fmt48), (b"data", data48[:-1])]),
+        "odd byte count for 16-bit stereo block align",
+    )
+    cases["wav-bad-rate.wav"] = (
+        riff_wave([(b"fmt ", fmt_pcm(2, 12345, 16)), (b"data", data48)]),
+        "unsupported 12345 Hz sample rate",
+    )
+    cases["wav-float-extensible.wav"] = (
+        riff_wave(
+            [
+                (b"fmt ", fmt_extensible(2, 48000, 16)[:24] + struct.pack("<H", 3) + fmt_extensible(2, 48000, 16)[26:]),
+                (b"data", data48),
+            ]
+        ),
+        "WAVE_FORMAT_EXTENSIBLE float subformat",
+    )
+    bad_guid = bytearray(fmt_extensible(2, 48000, 16))
+    bad_guid[26] ^= 1
+    cases["wav-extensible-bad-guid.wav"] = (
+        riff_wave([(b"fmt ", bytes(bad_guid)), (b"data", data48)]),
+        "corrupt extensible PCM GUID tail",
+    )
+    cases["wav-odd-junk-padded.wav"] = (
+        riff_wave(
+            [
+                (b"JUNK", b"\x01\x02\x03"),
+                (b"fmt ", fmt48),
+                (b"data", data48[: 24 * 8]),
+            ]
+        ),
+        "odd-sized JUNK chunk with RIFF padding",
+    )
+
+    for name, (payload, _description) in cases.items():
+        assert payload is not None and name
+    return cases
+
+
+CORPUS_SEEDS = [
+    "valid_16b_mono.flac",
+    "valid_96k_24b_stereo.flac",
+    "valid_48k_16b_stereo.wav",
+    "flac-corrupt-audio.flac",
+    "flac-truncated.flac",
+    "flac-zero-md5.flac",
+    "flac-bad-streaminfo-rate.flac",
+    "flac-many-metadata-blocks.flac",
+    "flac-midstream-rate.flac",
+    "wav-float.wav",
+    "wav-truncated.wav",
+    "wav-duplicate-data.wav",
+    "wav-extensible-bad-guid.wav",
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--corpus-dir", type=Path)
+    args = parser.parse_args()
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    cases = build_cases()
+    manifest = {
+        "generator": "p3_bad_fixtures.py",
+        "sources": {
+            "flac16": str(FLAC_16.relative_to(ROOT)),
+            "flac24": str(FLAC_24.relative_to(ROOT)),
+        },
+        "cases": [],
+    }
+    for name, (payload, description) in sorted(cases.items()):
+        path = args.output / name
+        path.write_bytes(payload)
+        manifest["cases"].append(
+            {
+                "name": name,
+                "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "description": description,
+            }
+        )
+        if args.corpus_dir is not None and name in CORPUS_SEEDS:
+            args.corpus_dir.mkdir(parents=True, exist_ok=True)
+            (args.corpus_dir / name).write_bytes(payload)
+    (args.output / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print(f"wrote {len(cases)} fixtures to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
