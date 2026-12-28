@@ -2602,6 +2602,175 @@ fn pcm_float_evidence_and_quick_report_sample_format() {
     assert!(quick.coverage.is_some());
 }
 
+fn lossy_fixture_path(name: &str) -> PathBuf {
+    fixture_path("slim").join(name)
+}
+
+fn pipeline_fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/pipeline")
+        .join(name)
+}
+
+#[test]
+fn lossy_mp3_aac_opus_probe_stream_and_span() {
+    let cases = [
+        (
+            "song_mp3_128.mp3",
+            ContainerKind::Mp3,
+            CodecKind::Mp3Float,
+            44_100u32,
+            374_850u64,
+        ),
+        (
+            "song_aac_128.m4a",
+            ContainerKind::Aac,
+            CodecKind::AacFloat,
+            44_100,
+            376_832,
+        ),
+        (
+            "song_opus_128.opus",
+            ContainerKind::Opus,
+            CodecKind::OpusFloat,
+            48_000,
+            408_312,
+        ),
+    ];
+    for (name, container, codec, rate, total_frames) in cases {
+        let path = lossy_fixture_path(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 4_096).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, container, "{name}");
+        assert_eq!(probe.codec, codec, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Float, "{name}");
+        assert!(probe.lossy, "{name}");
+        assert_eq!(probe.sample_rate, rate, "{name}");
+        assert_eq!(probe.channels, 1, "{name}");
+        assert_eq!(probe.bits_per_sample, 32, "{name}");
+        assert_eq!(probe.total_frames, total_frames, "{name}");
+        assert_eq!(probe.source_frames, total_frames, "{name}");
+        let (whole, _) = read_all_float(reader).unwrap();
+        assert_eq!(whole.len(), 1, "{name}");
+        assert_eq!(whole[0].len(), total_frames as usize, "{name}");
+        assert!(whole[0].iter().all(|sample| sample.is_finite()), "{name}");
+        let energy: f64 = whole[0].iter().map(|sample| sample * sample).sum();
+        assert!(energy > 1.0, "{name}: decoded audio is silent ({energy})");
+
+        for (start_ms, end_ms) in [(0u64, 100u64), (1_000, 2_000), (5_000, 6_000)] {
+            let expected_start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+            let expected_end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+            for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+                let span_reader = StrictReader::open_file_with_flac_span_mode(
+                    OpenFile::open_read_only(&path).unwrap(),
+                    Some((start_ms, end_ms)),
+                    4_096,
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(
+                    span_reader.probe().source_frames,
+                    (expected_end - expected_start) as u64,
+                    "{name} span {start_ms}..{end_ms} {mode:?}"
+                );
+                let (span, _) = read_all_float(span_reader).unwrap();
+                assert_eq!(
+                    span[0],
+                    whole[0][expected_start..expected_end],
+                    "{name} span {start_ms}..{end_ms} {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn lossy_cue_quick_and_unsupported_cases() {
+    let temp = TempDir::new("lossy-cue");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let media = root.join("song.mp3");
+    fs::copy(lossy_fixture_path("song_mp3_128.mp3"), &media).unwrap();
+    let (whole, _) = read_all_float(StrictReader::open(&media).unwrap()).unwrap();
+    for (index, (start_ms, end_ms)) in [(0u64, 1_000u64), (1_000, 2_000), (7_500, 8_500)]
+        .into_iter()
+        .enumerate()
+    {
+        let track = Track {
+            path: format!("{}#cue{}", media.to_string_lossy(), index + 1),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            cue_start_ms: Some(start_ms),
+            cue_end_ms: Some(end_ms),
+            ..Track::default()
+        };
+        let source = resolve_track(&track, std::slice::from_ref(&root)).unwrap();
+        let reader = source.open_strict_with_chunk_frames(2_000).unwrap();
+        let (decoded, _) = read_all_float(reader).unwrap();
+        let start = crate::decode::ms_to_frames(start_ms, 44_100) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, 44_100) as usize;
+        assert_eq!(
+            decoded[0],
+            whole[0][start..end],
+            "cue {index} {start_ms}..{end_ms}"
+        );
+    }
+
+    let quick =
+        super::analyze_file_quick(&media, None, &CancelFlag::new(), StreamLimits::default())
+            .unwrap();
+    assert_eq!(quick.container, ContainerKind::Mp3);
+    assert_eq!(quick.sample_format, super::SampleFormat::Float);
+    assert!(quick.lossy);
+    assert_eq!(quick.sample_rate, 44_100);
+    assert_eq!(quick.source_frames, 374_850);
+    assert!(quick.coverage.is_some());
+
+    let full = super::analyze_file(
+        &pipeline_fixture_path("tone.m4a"),
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(full.container, ContainerKind::Aac);
+    assert!(full.lossy);
+    assert_eq!(full.sample_format, super::SampleFormat::Float);
+
+    assert_eq!(
+        StrictReader::open(&pipeline_fixture_path("tone.ogg"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedCodec
+    );
+    assert_eq!(
+        StrictReader::open(&fixture_path("opus_5_1.opus"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let garbage = temp.path().join("garbage.bin");
+    fs::write(&garbage, b"not an audio stream").unwrap();
+    assert_eq!(
+        StrictReader::open(&garbage).unwrap_err().code(),
+        ErrorCode::UnsupportedContainer
+    );
+
+    for (name, expected) in [
+        ("song_mp3_128.mp3", ContainerKind::Mp3),
+        ("song_aac_128.m4a", ContainerKind::Aac),
+        ("song_opus_128.opus", ContainerKind::Opus),
+    ] {
+        let bytes = fs::read(lossy_fixture_path(name)).unwrap();
+        let truncated = temp.path().join(format!("truncated-{name}"));
+        fs::write(&truncated, &bytes[..bytes.len() * 2 / 3]).unwrap();
+        let result = StrictReader::open(&truncated).and_then(read_all_float);
+        assert!(result.is_err(), "{name} truncated must fail");
+        let _ = expected;
+    }
+}
+
 #[test]
 fn fuzz_corpus_audio_test_is_handled_without_panics() {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/audio_test");

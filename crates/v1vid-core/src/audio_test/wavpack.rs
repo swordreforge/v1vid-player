@@ -127,6 +127,7 @@ pub(super) fn open(
         container: ContainerKind::WavPack,
         codec: CodecKind::WavPackInteger,
         sample_format: SampleFormat::Integer,
+        lossy: false,
         sample_rate,
         channels,
         bits_per_sample,

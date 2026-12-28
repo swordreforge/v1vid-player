@@ -11,6 +11,7 @@ pub mod error;
 pub mod evidence;
 pub mod identity;
 pub mod job;
+mod lossy;
 pub mod source;
 pub mod spectrum;
 pub mod strict;

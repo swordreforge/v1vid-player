@@ -165,7 +165,7 @@ fn audio_test_query_matches(text: &str, query: &str) -> bool {
     query.is_empty() || text.to_lowercase().contains(query)
 }
 
-fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
+pub(super) fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
     let mut parts = Vec::new();
     if let Some(rate) = entry.declared_sample_rate {
         parts.push(format!("标称 {} Hz", rate));
@@ -174,8 +174,9 @@ fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
         parts.push(format!("标称 {channels} 声道"));
     }
     if let Some(evidence) = &entry.evidence {
-        let mut actual = vec![
-            format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
+        let sample_label = if evidence.lossy {
+            "有损解码浮点（非原始规格）".to_string()
+        } else {
             match evidence.sample_format {
                 v1vid_core::audio_test::SampleFormat::Integer => {
                     format!("{} bit 整数", evidence.bits_per_sample)
@@ -183,7 +184,11 @@ fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
                 v1vid_core::audio_test::SampleFormat::Float => {
                     format!("{}-bit 浮点", evidence.bits_per_sample)
                 }
-            },
+            }
+        };
+        let mut actual = vec![
+            format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
+            sample_label,
             format!("{} 声道", evidence.channels.len()),
             format!("{:?}", evidence.container).to_lowercase(),
             format!("{} 帧", evidence.source_frames),
@@ -213,6 +218,12 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
         return Vec::new();
     };
     let mut lines = Vec::new();
+    if evidence.lossy {
+        lines.push(
+            "有损格式只读对照：仅分析解码输出；采样率/位深不代表原始无损规格，不进入目标或替换链路。"
+                .into(),
+        );
+    }
     if let Some(coverage) = &evidence.coverage {
         let ranges = coverage
             .ranges

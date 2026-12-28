@@ -914,6 +914,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         analyzer: "cliff-v2-a1".into(),
         container: ContainerKind::Flac,
         sample_format: v1vid_core::audio_test::SampleFormat::Integer,
+        lossy: false,
         sample_rate: 96_000,
         bits_per_sample: 24,
         source_frames: 192_000,
@@ -1006,6 +1007,18 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
             .iter()
             .any(|line| line.contains("证据不足：活跃时长不足"))
     );
+    let mut lossy_entry = ok_entry.clone();
+    if let Some(evidence) = &mut lossy_entry.evidence {
+        evidence.lossy = true;
+        evidence.container = ContainerKind::Mp3;
+        evidence.bits_per_sample = 32;
+    }
+    let lossy_spec = super::audio_test::audio_test_entry_spec_line(&lossy_entry);
+    assert!(lossy_spec.contains("有损解码浮点"));
+    assert!(!lossy_spec.contains("32 bit"));
+    let lossy_lines = super::audio_test::audio_test_entry_evidence_lines(&lossy_entry);
+    assert!(lossy_lines[0].contains("有损格式只读对照"));
+
     assert_eq!(
         super::audio_test::audio_test_stage_label(Some("analyze")),
         "分析"

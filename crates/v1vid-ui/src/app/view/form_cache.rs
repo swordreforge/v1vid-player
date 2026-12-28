@@ -431,6 +431,7 @@ impl App {
                     fingerprint.raw(evidence.analyzer.as_str());
                     fingerprint.raw(evidence.sample_rate);
                     fingerprint.raw(evidence.sample_format);
+                    fingerprint.raw(evidence.lossy);
                     fingerprint.raw(evidence.bits_per_sample);
                     fingerprint.raw(evidence.source_frames);
                     fingerprint.raw(evidence.insufficient);

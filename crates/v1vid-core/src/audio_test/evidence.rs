@@ -146,6 +146,8 @@ pub struct EvidenceReport {
     pub container: ContainerKind,
     #[serde(default)]
     pub sample_format: SampleFormat,
+    #[serde(default)]
+    pub lossy: bool,
     pub sample_rate: u32,
     pub bits_per_sample: u16,
     pub source_frames: u64,
@@ -688,6 +690,7 @@ fn analyze_file_with_snapshot(
         analyzer: ANALYZER_NAME.to_string(),
         container: probe.container,
         sample_format: probe.sample_format,
+        lossy: probe.lossy,
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
@@ -820,6 +823,7 @@ fn open_quick_segment(
     let current = reader.probe();
     if current.container != probe.container
         || current.sample_format != probe.sample_format
+        || current.lossy != probe.lossy
         || current.sample_rate != probe.sample_rate
         || current.channels != probe.channels
         || current.bits_per_sample != probe.bits_per_sample
@@ -1038,6 +1042,7 @@ fn analyze_file_with_snapshot_quick(
         analyzer: ANALYZER_NAME.to_string(),
         container: probe.container,
         sample_format: probe.sample_format,
+        lossy: probe.lossy,
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,

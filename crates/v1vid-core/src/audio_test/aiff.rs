@@ -79,6 +79,7 @@ pub(super) fn open(
             SampleFormat::Float => CodecKind::PcmFloat,
         },
         sample_format: parsed.sample_format,
+        lossy: false,
         sample_rate: parsed.sample_rate,
         channels: parsed.channels,
         bits_per_sample: parsed.bits_per_sample,

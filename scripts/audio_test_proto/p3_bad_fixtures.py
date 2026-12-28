@@ -24,6 +24,9 @@ WAVPACK_16 = ROOT / "fuzz/corpus/wavpack/tone.wv"
 WAVPACK_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.wv"
 APE_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_48k_16b.ape"
 APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
+LOSSY_MP3 = ROOT / "fuzz/corpus/pipeline/tone.mp3"
+LOSSY_AAC = ROOT / "fuzz/corpus/pipeline/tone.m4a"
+LOSSY_OPUS = ROOT / "fuzz/corpus/pipeline/tone.opus"
 PCM_GUID = bytes(
     [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
 )
@@ -578,6 +581,25 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "garbage after an APE payload",
     )
 
+    lossy_mp3 = LOSSY_MP3.read_bytes()
+    lossy_aac = LOSSY_AAC.read_bytes()
+    lossy_opus = LOSSY_OPUS.read_bytes()
+    cases["valid_lossy_tone.mp3"] = (lossy_mp3, "short valid MP3 read-only comparison stream")
+    cases["valid_lossy_tone.m4a"] = (lossy_aac, "short valid AAC-LC M4A read-only comparison stream")
+    cases["valid_lossy_tone.opus"] = (lossy_opus, "short valid Opus read-only comparison stream")
+    cases["lossy-mp3-truncated.mp3"] = (
+        lossy_mp3[: len(lossy_mp3) * 2 // 3],
+        "truncated MP3 stream",
+    )
+    cases["lossy-aac-truncated.m4a"] = (
+        lossy_aac[: len(lossy_aac) * 2 // 3],
+        "truncated AAC M4A stream",
+    )
+    cases["lossy-opus-truncated.opus"] = (
+        lossy_opus[: len(lossy_opus) * 2 // 3],
+        "truncated Opus stream",
+    )
+
     for name, (payload, _description) in cases.items():
         assert payload is not None and name
     return cases
@@ -616,6 +638,12 @@ CORPUS_SEEDS = [
     "valid_aifc_fl32.aifc",
     "wav-float-nan.wav",
     "aiff-bad-compression.aifc",
+    "valid_lossy_tone.mp3",
+    "valid_lossy_tone.m4a",
+    "valid_lossy_tone.opus",
+    "lossy-mp3-truncated.mp3",
+    "lossy-aac-truncated.m4a",
+    "lossy-opus-truncated.opus",
 ]
 
 
@@ -636,6 +664,9 @@ def main() -> int:
             "wavpack24": str(WAVPACK_24.relative_to(ROOT)),
             "ape16": str(APE_16.relative_to(ROOT)),
             "ape24": str(APE_24.relative_to(ROOT)),
+            "lossy_mp3": str(LOSSY_MP3.relative_to(ROOT)),
+            "lossy_aac": str(LOSSY_AAC.relative_to(ROOT)),
+            "lossy_opus": str(LOSSY_OPUS.relative_to(ROOT)),
         },
         "cases": [],
     }

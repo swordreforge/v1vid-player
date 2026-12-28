@@ -1,6 +1,6 @@
 //! Strict read-only FLAC / WAV (RIFF, RF64/BW64, integer or IEEE float) /
-//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio input for the audio-test
-//! layer.
+//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / lossy MP3, AAC and
+//! Opus comparison input for the audio-test layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, mono/stereo layout and native
@@ -57,6 +57,12 @@ pub enum ContainerKind {
     WavPack,
     #[serde(rename = "ape")]
     Ape,
+    #[serde(rename = "mp3")]
+    Mp3,
+    #[serde(rename = "aac")]
+    Aac,
+    #[serde(rename = "opus")]
+    Opus,
 }
 
 /// Native sample representation of the input stream.
@@ -89,6 +95,9 @@ pub enum CodecKind {
     PcmFloat,
     WavPackInteger,
     ApeInteger,
+    Mp3Float,
+    AacFloat,
+    OpusFloat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +155,7 @@ pub struct AudioProbe {
     pub container: ContainerKind,
     pub codec: CodecKind,
     pub sample_format: SampleFormat,
+    pub lossy: bool,
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: u16,
@@ -306,6 +316,7 @@ enum ReaderState {
     Flac(Box<FlacState>),
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
+    Lossy(Box<super::lossy::LossyState>),
 }
 
 pub struct StrictReader {
@@ -408,10 +419,24 @@ impl StrictReader {
                 state: ReaderState::Ape(Box::new(state)),
             });
         }
-        Err(AudioTestError::new(
-            ErrorCode::UnsupportedContainer,
-            "input is neither native FLAC, WAV/RF64/AIFF PCM, WavPack nor Monkey's Audio",
-        ))
+        let (probe, state) =
+            super::lossy::open(&mut open_file, span_ms, chunk_frames, flac_span_mode).map_err(
+                |error| {
+                    if error.code() == ErrorCode::UnsupportedContainer {
+                        AudioTestError::new(
+                            ErrorCode::UnsupportedContainer,
+                            "input is not a supported FLAC/WAV/RF64/AIFF/WavPack/APE or MP3/AAC/Opus stream",
+                        )
+                    } else {
+                        error
+                    }
+                },
+            )?;
+        Ok(Self {
+            probe,
+            open_file,
+            state: ReaderState::Lossy(Box::new(state)),
+        })
     }
 
     fn open_wav(
@@ -441,6 +466,7 @@ impl StrictReader {
                 SampleFormat::Float => CodecKind::PcmFloat,
             },
             sample_format: parsed.sample_format,
+            lossy: false,
             sample_rate: parsed.sample_rate,
             channels: parsed.channels,
             bits_per_sample: parsed.bits_per_sample,
@@ -622,6 +648,7 @@ impl StrictReader {
             container: ContainerKind::Flac,
             codec: CodecKind::FlacInteger,
             sample_format: SampleFormat::Integer,
+            lossy: false,
             sample_rate,
             channels: channels as u16,
             bits_per_sample: bits_per_sample as u16,
@@ -677,6 +704,7 @@ impl StrictReader {
             ReaderState::Flac(state) => next_flac_chunk(state),
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
+            ReaderState::Lossy(state) => super::lossy::next_chunk(&mut self.open_file, state),
         }
     }
 }

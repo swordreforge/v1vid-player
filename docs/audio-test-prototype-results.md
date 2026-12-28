@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 39 通过/6 ignored（含 WavPack/APE/PCM
-变体扩展，见 §5.7–§5.8、§5.10、§5.12–§5.14），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实
-文件 0 差异；A2 新增 4 个
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 41 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照扩展，见 §5.7–§5.8、§5.10、§5.12–§5.15），`a1_align.py` 7/7 合成夹具并抽检 2 个
+授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
@@ -628,6 +628,45 @@ P3 剩余事项：
 - **边界**：未跑真实曲库/真实显示测试（按用户要求本轮跳过）；不支持 8-bit WAV/16-bit 浮点、
   RIFX（大端 RIFF）、WAVE64、AIFF 8-bit/4-bit/压缩、非有限浮点以外的部分有效位/ADPCM 等；
   无目标/试算/写入/生产分类变更，P1 校准门槛继续关闭。
+
+### 5.15 格式扩展：有损格式只读对照（MP3 / AAC / Opus）（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/lossy.rs`、`strict.rs`、`evidence.rs`、`tests.rs`；
+  UI 规格/跳过/对照提示（`view/tools/audio_test.rs`、`form_cache.rs`）；
+  `scripts/audio_test_proto/p3_bad_fixtures.py`；fuzz 语料。
+- **定位与标记**：仅作只读对照/观察，不声称原始无损位深或原始采样率，不输出目标/试算/替换
+  路径。`AudioProbe`/`EvidenceReport` 增加 `lossy: bool`（旧 JSON 默认 false）；MP3/AAC/Opus
+  使用 `ContainerKind::{Mp3,Aac,Opus}`（JSON `mp3`/`aac`/`opus`）、`CodecKind::{Mp3Float,
+  AacFloat,OpusFloat}`、`SampleFormat::Float`、`bits_per_sample=32`（声明为解码输出，不作
+  原始位深）。UI 观测规格显示“有损解码浮点（非原始规格）”，证据首行提示“有损格式只读对照：
+  仅分析解码输出；采样率/位深不代表原始无损规格，不进入目标或替换链路”，form_cache 纳入
+  `lossy`。
+- **解码路径**：不经过播放 `decode::Reader`（其重采样/混音/容错不进入证据）。MP3 用
+  Symphonia 容器探测 + 默认 MP3 解码器（`gapless=true`，应用 packet trim）；AAC 用 Symphonia
+  容器探测/读取 ASC、以 `fdk-aac-rs` 直接解码并核对每个 packet 全部被接收、拒绝 concealed
+  decode error、应用 packet delay/padding trim；Opus 用 Symphonia Ogg 读取 OpusHead
+  （要求头完整、mapping family 0、1/2 声道、48 kHz 输出）和 `rusty-opus` 直接解码并应用
+  packet trim；所有路径输出原生解码采样率、原生单/双声道（>2 声道拒绝）的 `f64` 浮点平面，
+  非有限浮点拒绝。容器必须声明有限 `num_frames > 0`；解码帧累计不得超过声明值，FullFile
+  结束时必须等于声明值；帧规格中途变化、截断/解码错误/多声道均拒绝。
+- **Span/quick**：有损流没有校验和；`FullFile` 全量解码后输出 span 并核对声明帧数，
+  `SeekSpan`/quick 为保证有损 codec 状态与完整解码一致，从文件头顺序解码、丢弃 span 前缀、
+  在 span 末尾提前停止（不依赖有损帧级 seek），精确裁剪并与整段切片逐样本一致。保留
+  `FlacSpanMode` API 与 WAV/PCM 直接 seek、无损全文件校验语义。
+- **验证**：使用 tracked `tests/fixtures/slim/` 的 MP3（44.1 kHz/8.5 s/374,850 帧）、AAC M4A
+  （44.1 kHz/376,832 帧）、Opus（48 kHz/408,312 帧）及小型 pipeline 夹具；2 个新增常规单测
+  覆盖三格式 probe/流式帧数/非静音/有限浮点、3 组 ms span 的 FullFile 与 SeekSpan 逐样本一致、
+  MP3 CUE 相邻轨隔离、quick 记录 `lossy=true`/覆盖率、AAC 全曲证据、Ogg Vorbis 为
+  `unsupported_codec`、5.1 Opus 为 `unsupported_sample_format`、垃圾输入为
+  `unsupported_container`、三格式 2/3 截断均失败；`audio_test` 共 **41 通过 / 6 ignored**，
+  UI lib 490 通过/2 ignored（另 4 个音频测试），CLI 14 通过；clippy/fmt 通过。
+  `p3_bad_fixtures.py` 现生成 **64** 个确定性夹具（新增三格式有效/截断种子），fuzz 语料
+  **38** 个种子（约 459 KiB），`fuzz_corpus_audio_test_is_handled_without_panics` 与 fuzz
+  check 通过。
+- **边界**：按用户要求本轮不做真实曲库/真实显示测试；有损解码器的 PCM 输出依赖 fdk-aac/
+  rusty-opus/Symphonia 版本，不作为独立编码真值；不支持 Vorbis/其他有损 codec、多声道有损、
+  Ogg/容器无有限帧数的流、无 OpusHead 的 Opus、编码器 delay 由容器未声明且无法从 packet 推导
+  的流；未新增有损长文件压力/取消脚本（现有取消框架与只读流式验证可覆盖基础路径）。
 
 ## 6. 下一步（已落盘路线）
 
