@@ -431,6 +431,16 @@
 - iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.
 - Tray `ksni` registration; supervisor spawns/kills UI and lyrics; clean `ctl quit`.
 
+## Prototype / not yet wired
+
+- Audio-test and safe library downsampling remain a proposal: P0/P2 prototype benches and
+  the P3 read-only logic layer live in `v1vid-core::audio_test` (strict FLAC/WAV native
+  read, file identity, CUE/reference source resolution, bounded cancel/limit helpers),
+  with tests in `scripts/audio_test_proto/` and `docs/audio-test-prototype-results.md`.
+  There is no daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production
+  threshold calibration yet; playback `decode::Reader`, `player.spectrum` and `slim` are
+  unchanged. See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+
 ## Known limitations / next steps
 
 - UI themes cover the palette and the panel/frost/wall alphas; glass button

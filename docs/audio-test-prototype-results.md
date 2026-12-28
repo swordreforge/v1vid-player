@@ -55,6 +55,7 @@ encoder 29 断言；P3 11 个逻辑单测）；真实样本 pilot、Windows 实�
 
 ## 3. P2：离线滤波与 FLAC 编码器台架
 
+- 提交：`eb351ac`（P2 台架；长文件流式补测 `0d5df56`）
 - 日期：2026-12-27
 - 平台：Linux x86_64；Python 3.14.10，NumPy 2.5.5；`flac 1.5.0`/`metaflac 1.5.0`
 - 脚本：`scripts/audio_test_proto/filter_bench.py`、`scripts/audio_test_proto/encoder_bench.py`
@@ -130,6 +131,7 @@ Rust 解码器的内存实测；CUE 17 个独立 span 的边界/逐轨分析留�
 
 ## 4. P3：只读逻辑层核心首版
 
+- 提交：`a7ccb34`
 - 日期：2026-12-28
 - 位置：`crates/v1vid-core/src/audio_test/{mod,error,identity,strict,source,job}.rs`
 - 测试夹具：新增 `crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac`（11,161 B，96 kHz、

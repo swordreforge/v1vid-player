@@ -45,6 +45,8 @@ The workspace has five crates:
     @docs/metadata-completion-impl-plan.md, @docs/library-slimming-plan.md,
     @docs/library-slim-album-references-plan.md,
     @docs/library-slim-album-references-impl-plan.md, @docs/organize-path-audit-2026-12.md,
+    @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
+    @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
 
@@ -126,6 +128,17 @@ must-follow rules and pointers.
   `taut::channel` wakeups, and 曲库/队列/歌单/歌词 tabs. On cold start with no daemon it clears supervised full-UI state in
   `state.json` and spawns the sibling `v1vid daemon` detached (or `V1VID_DAEMON`);
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
+- **Audio-test / safe downsampling (P3 prototype)**: `crates/v1vid-core/src/audio_test/`
+  is a read-only logic prototype: strict native-rate/bit-depth FLAC (`symphonia` with
+  MD5/timestamp/frame checks) and narrow RIFF/WAV PCM reading, CUE span resolution,
+  cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
+  bounded cancel/limit helpers. It does not touch daemon/IPC/UI/DB, does not change
+  playback `decode::Reader`, `player.spectrum` or `slim`, and has no encoder/replacement
+  path. Product design and results: @docs/audio-test-plan.md,
+  @docs/audio-test-risks-and-tests.md, @docs/audio-test-prototype-plan.md,
+  @docs/audio-test-prototype-results.md. `flacenc` is only an A3 candidate pending license
+  and determinism review; external flac/metaflac/ffmpeg are test oracles, never runtime
+  dependencies.
 - **Vocal classification**: pure Rust logic lives in the leaf crate `crates/v1vid-tool`
   (no binary, no core dependency, embedded 3.1 MB MusicNN MTT weight); core integration
   in `crates/v1vid-core/src/vocal.rs` runs user-initiated `VocalJob` over sampled 3 s
