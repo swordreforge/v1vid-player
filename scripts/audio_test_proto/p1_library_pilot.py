@@ -32,6 +32,7 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import analyze_proto  # noqa: E402
+import analyze_v2  # noqa: E402
 from p1_pilot import (  # noqa: E402
     compact_evidence,
     decode_flac,
@@ -250,7 +251,9 @@ def main() -> int:
         type=Path,
         help="optional local-only list of selected paths (for strict-reader validation)",
     )
+    parser.add_argument("--analyzer", choices=("v1", "v2"), default="v2")
     args = parser.parse_args()
+    analyzer = analyze_proto if args.analyzer == "v1" else analyze_v2
 
     root = args.library_root.resolve()
     if not root.is_dir():
@@ -291,6 +294,7 @@ def main() -> int:
 
     report = {
         "generator": "p1_library_pilot.py",
+        "analyzer": args.analyzer,
         "platform": platform.platform(),
         "python": platform.python_version(),
         "numpy": np.__version__,
@@ -354,7 +358,7 @@ def main() -> int:
                     pcm, pcm_sha = decode_wav(path, spec)
                 decode_seconds = time.perf_counter() - decode_started
                 analyze_started = time.perf_counter()
-                evidence = analyze_proto.analyze_fixture(pcm, int(spec["sample_rate"]))
+                evidence = analyzer.analyze_fixture(pcm, int(spec["sample_rate"]))
                 analyze_seconds = time.perf_counter() - analyze_started
             except Exception as error:  # keep the library observation robust
                 failure_counts.setdefault(stratum, Counter())[

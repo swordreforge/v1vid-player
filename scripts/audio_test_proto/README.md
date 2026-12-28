@@ -14,6 +14,10 @@ python3 scripts/audio_test_proto/analyze_proto.py \
 
 - `generate_fixtures.py`: deterministic synthetic 24-bit PCM arrays + manifest
   (fixed seed `20261227`).
+- `cliff_v2_bench.py`: deterministic synthetic checks for the cliff-first v2
+  detector (cliffs, mirror images, fixed conversion tones, insufficient clips).
+- `analyze_v2.py`: cliff-first detector used by the P1 pilots by default
+  (`--analyzer v1` selects the frozen P0 prototype).
 - `analyze_proto.py`: native-rate per-channel STFT summary, coarse cutoff
   candidate scan, and 10 ms short-window peak-hold high-frequency veto.
 
@@ -83,10 +87,13 @@ python3 scripts/audio_test_proto/p1_pilot.py \
 ```
 
 The manifest groups decoder variants and slices of the same model run so they
-count as one observation. The pilot reports the current frozen P0 analyzer's
-results and records why this small artifact set cannot release production
-thresholds. Derived ideal 48→96 kHz copies are analyzed in memory only and
-reported separately from direct files.
+count as one observation. The pilot records why this small artifact set cannot
+release production thresholds. Both pilots default to the cliff-first v2
+detector (`analyze_v2.py`: steep band-limit cliffs, mirror images, fixed
+conversion tones; no "HF presence" decision); pass `--analyzer v1` to reproduce
+the frozen P0 analyzer results in the historical report. Derived ideal 48→96
+kHz copies are analyzed in memory only and reported separately from direct
+files.
 
 P1 local library observation pilot (read-only, anonymized report):
 
@@ -99,11 +106,12 @@ python3 scripts/audio_test_proto/p1_library_pilot.py \
 
 The scan probes FLAC/WAV headers only, deterministically selects one file per
 parent directory across supported sample-rate/bit-depth strata (60–360 s,
-≤18M frames), decodes with external `flac`/WAV oracles, and runs the frozen P0
-analyzer. The report records anonymized IDs, hashes and aggregates, never file
-names or full paths. Library provenance is unknown, so this is observation-only
-and cannot release production thresholds. The optional path list is local-only
-for the ignored strict-reader test:
+≤18M frames), decodes with external `flac`/WAV oracles, and runs the selected
+analyzer (v2 cliff-first by default, `--analyzer v1` for the frozen P0 one).
+The report records anonymized IDs, hashes and aggregates, never file names or
+full paths. Library provenance is unknown, so this is observation-only and
+cannot release production thresholds. The optional path list is local-only for
+the ignored strict-reader test:
 
 ```sh
 V1VID_AUDIO_TEST_REAL_LIST=/tmp/opencode/audio-test-proto-p1-library/selected-paths.txt \
@@ -121,4 +129,6 @@ python3 scripts/audio_test_proto/p1_pilot.py \
 ```
 
 The manifest groups all 13 tracks of the user-confirmed upsampled 192 kHz/24-bit
-album as one release cluster while still carrying per-track rows.
+album as one release cluster while still carrying per-track rows. The v2
+detector identifies the album via fixed 48/72 kHz converter tones; its average
+spectrum has no qualifying steep cliff (reported as `cliffs=[]`).

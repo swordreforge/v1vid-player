@@ -26,6 +26,7 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import analyze_proto  # noqa: E402
+import analyze_v2  # noqa: E402
 import generate_fixtures  # noqa: E402
 
 
@@ -136,7 +137,7 @@ def wilson_interval(successes: int, total: int, z: float = 1.96) -> list[float]:
 
 
 def compact_evidence(evidence: dict) -> dict:
-    return {
+    compact = {
         "classification": evidence["classification"],
         "cutoff_compatible_sources": evidence["cutoff_compatible_sources"],
         "allowed_targets": evidence["allowed_targets"],
@@ -148,10 +149,26 @@ def compact_evidence(evidence: dict) -> dict:
                 "estimated_edge_hz": channel["estimated_edge_hz"],
                 "cutoff_candidates": channel["cutoff_candidates"],
                 "oob_max_db_by_target": channel["oob_max_db_by_target"],
+                **{
+                    key: channel[key]
+                    for key in (
+                        "cliffs",
+                        "mirrors",
+                        "fixed_tones",
+                        "above_24khz_rms_dbfs",
+                        "above_24khz_relative_db",
+                        "reasons",
+                    )
+                    if key in channel
+                },
             }
             for channel in evidence["channels"]
         ],
     }
+    for key in ("analyzer", "reasons", "fixed_tones"):
+        if key in evidence:
+            compact[key] = evidence[key]
+    return compact
 
 
 def main() -> int:
@@ -159,7 +176,9 @@ def main() -> int:
     parser.add_argument("--samples-dir", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--analyzer", choices=("v1", "v2"), default="v2")
     args = parser.parse_args()
+    analyzer = analyze_proto if args.analyzer == "v1" else analyze_v2
 
     samples_dir = args.samples_dir.resolve()
     manifest_path = args.manifest.resolve()
@@ -184,6 +203,7 @@ def main() -> int:
 
     report = {
         "generator": "p1_pilot.py",
+        "analyzer": args.analyzer,
         "platform": platform.platform(),
         "python": platform.python_version(),
         "numpy": np.__version__,
@@ -197,6 +217,7 @@ def main() -> int:
         "provenance": manifest.get("provenance"),
         "authorization": manifest.get("authorization"),
         "prototype_parameters": {
+            "analyzer": args.analyzer,
             "EDGE_DROP_DB": analyze_proto.EDGE_DROP_DB,
             "PASS_FLOOR_DBFS": analyze_proto.PASS_FLOOR_DBFS,
             "MIN_ACTIVE_DBFS": analyze_proto.MIN_ACTIVE_DBFS,
@@ -225,7 +246,7 @@ def main() -> int:
         pcm, pcm_sha = decode_flac(path, spec)
         decode_seconds = time.perf_counter() - started
         analyze_started = time.perf_counter()
-        evidence = analyze_proto.analyze_fixture(pcm, spec["sample_rate"])
+        evidence = analyzer.analyze_fixture(pcm, spec["sample_rate"])
         analyze_seconds = time.perf_counter() - analyze_started
         report["direct_samples"].append(
             {
@@ -263,7 +284,7 @@ def main() -> int:
         ).astype(np.float32)
         transform_seconds = time.perf_counter() - started
         analyze_started = time.perf_counter()
-        evidence = analyze_proto.analyze_fixture(upsampled, 96000)
+        evidence = analyzer.analyze_fixture(upsampled, 96000)
         analyze_seconds = time.perf_counter() - analyze_started
         report["derived_samples"].append(
             {
