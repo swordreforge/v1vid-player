@@ -151,7 +151,8 @@ must-follow rules and pointers.
   reports, rejects stale status/page replies, degrades on old daemons, and renders
   per-channel text evidence + 256-point `spectrum_curve_dbfs` canvas chart (left/right/overlay,
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
-  with `calibrated=false`/stale-revision warnings; quick mode is deferred. No DB/config/audio
+  + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
+  metadata, `complete=false`) with `calibrated=false`/stale-revision warnings. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
   playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
   target/corpus and bad-fixture/long-file stress/alignment scripts under
@@ -163,12 +164,12 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC: 23 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures
+  core/IPC: 25 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures
   matched Python v2 plus 2 authorized real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
-  prototype plan §8 / results §6: finish A2 quick mode, expand labelled
-  calibration/holdout sets, and Windows real-machine validation. Production
-  suspected classification, targets and write paths stay disabled. Product design and results:
+  prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled
+  calibration/holdout sets, and Windows real-machine validation. Production suspected
+  classification, targets and write paths stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external

@@ -155,5 +155,6 @@ using `V1VID_AUDIO_TEST_EVIDENCE_LIST` (one path per line) or
 Long-file stress uses `V1VID_AUDIO_TEST_LONG_FLAC` and prints peaks/cancel
 latency without writing decoded PCM. The same read-only core is wired to the
 daemon as `library.audio_test.{analyze,status,result,detail,cancel}` and
-`v1vid ctl audio-test {analyze,status,result,detail,cancel}` (full mode,
-`paths`/`high_rate`/`library` scopes, 50-entry pages; no targets or writes).
+`v1vid ctl audio-test {analyze,status,result,detail,cancel}` (`--full`/`--quick`
+modes, `paths`/`high_rate`/`library` scopes, 50-entry pages; quick samples at most
+12 × 4 s ranges with coverage metadata and uses span seeks; no targets or writes).

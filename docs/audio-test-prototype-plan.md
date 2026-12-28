@@ -1,6 +1,6 @@
 # 音频测试与降采样：原型测试方案
 
-状态：**P0/P2/P3、A1 只读引擎（核心 + 任务/IPC/CLI）与 A2 基础只读页（含频谱曲线图、多路径/专辑范围选择）已完成；A2 quick 模式待补；P1 观察/复核与 v2 断崖优先检测器已实现，但校准放行仍关闭（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
+状态：**P0/P2/P3、A1 只读引擎（核心 + 任务/IPC/CLI）与 A2 只读页（含频谱曲线图、多路径/专辑范围选择、quick 抽样）已完成；A2 真实显示环境验收待做；P1 观察/复核与 v2 断崖优先检测器已实现，但校准放行仍关闭（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
 原型基线：`e0802f9`。结果见[原型测试结果](audio-test-prototype-results.md)。
 
 ## 1. 目的与边界
@@ -156,14 +156,17 @@
   `read_only`/`calibrated=false`/曲库版本过期提示；旧 daemon 显示页签内不支持说明。无目标、试算、
   替换或写入控件；可搜索的多路径选择（默认仅高采样率、50 行上限、可清空）与专辑范围选择
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
-  `form_revision`；quick 模式待补。4 个新增 UI 服务/视图测试；
-  `cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt 通过。
+  `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
+  合并重叠区间、分段 span 读取（FLAC `SeekSpan`，不校验全文件 MD5）、输出采样段数/覆盖率/帧数/
+  有效秒/静音占比/实际区间，报告 `complete=false` 并显示警告；`ctl audio-test analyze --quick`
+  可用。4 个新增 UI 服务/视图测试；`cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个
+  headless 通过），workspace clippy/fmt 通过。
 - **P4**：替换/回滚故障注入；为 A4/A5 提供实测基线。
 
 每个阶段的结果都记录：提交、平台、工具版本、种子/参数、夹具或样本数量、预期与实测、
 前后哈希、失败复现、内存/耗时和未测项。只有通过相应放行条件，才进入下一阶段。
 
-## 8. v2 证据拆分与后续接入路线（A1 与 A2 基础页/频谱图/范围选择已实现；quick 模式待补）
+## 8. v2 证据拆分与后续接入路线（A1 与 A2 只读页已实现；显示环境验收待做）
 
 v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`analyze_v2.py` 仍保留旧的
 `suspected_upsample` 字段仅供既有 pilot 对照；Rust A1 核心已按下列证据拆分输出，禁止把不同证据
@@ -205,6 +208,6 @@ v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`a
 3. **已完成（`02400d9`、`714d1df`）**：只读任务/IPC/CLI（`AudioTestJob`、`library.audio_test.*`、
    `ctl audio-test`、报告分页/过期/取消及双向互斥）与 A2 基础只读页（第五页签、逐声道文字证据、
    分页、取消、旧 daemon 降级、未校准/过期提示、256 点频谱曲线及左/右/叠加切换）；**待补**：
-   多路径/专辑范围选择；quick 模式待补；不提供目标试算按钮。
+   多路径/专辑范围选择与 quick/全曲模式；不提供目标试算按钮。A2 真实显示环境验收待做。
 4. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
    写入阶段在校准与单独评审之后再进入。

@@ -3,12 +3,12 @@
 对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**、
 **P2 离线滤波/编码器原型台架**、**P3 只读逻辑层核心与收尾**、**P1 模型生成音频 pilot**、
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
-**A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 基础只读工具页** 已完成（P0 32 夹具 /
+**A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1 7 个新常规单测，`audio_test` 共 23 通过/4 ignored，`a1_align.py` 7/7 合成夹具并
-抽检 2 个授权真实文件 0 差异，见 §5.7–§5.8；A2 新增 4 个 UI 服务/视图测试，UI lib 490 通过 /
-2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见 §5.6；
-均未达校准放行门槛）；A2 quick 模式、Windows 实机、正式有真值分层校准与替换故障
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 25 通过/4 ignored，`a1_align.py` 7/7 合成夹具并
+抽检 2 个授权真实文件 0 差异，见 §5.7–§5.8、§5.10；A2 新增 4 个 UI 服务/视图测试，UI lib 490
+通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
+§5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
 
 ## 1. P0 运行记录
@@ -474,6 +474,28 @@ P3 剩余事项：
   尚未实现，未做真实显示环境截图/交互验收；仍无 `allowed_targets`/试算/写入/替换、无生产分类；
   校准未放行；Windows 实机待测。
 
+### 5.10 A2 快速抽检模式（`0774a55`）
+
+- **抽样规则**：`AudioTestMode::Quick` 按全曲/span 时长规划最多 12 段 × 4 s（`QUICK_SEGMENT_MS=4000`,
+  `QUICK_MAX_SEGMENTS=12`），首尾包含，均匀分布；短于/等于 48 s 的重叠/相接区间合并为一个范围，
+  长于 48 s 时保持 12 个非重叠窗口。每段相对原 track/span 起点记录实际区间。
+- **流式计算**：每个采样区间以绝对媒体时间 span 打开 `StrictReader`（FLAC 用
+  `FlacSpanMode::SeekSpan` 并提前停止，不校验全文件 MD5；WAV 直接 seek），两遍分别累计全局最大
+  窗 RMS 与按活跃窗数加权合并的 PSD；段间核对文件快照/身份/路径，支持取消与 `StreamLimits`。
+  `EvidenceReport` 新增 `coverage: Option<SampledCoverage>`（仅 quick 有）：`source_ms`、
+  `sampled_ms`、`analyzed_frames`、`coverage_fraction`、`sampled_segments`、`effective_seconds`、
+  `silence_fraction`、`ranges`；quick 报告 `complete=false`。
+- **UI/CLI**：第五页签增加 `模式：全曲复核 / 快速抽检` 切换；quick 报告头显示“仅抽样区间 / FLAC
+  不校验全文件 MD5 / 完整复核请切全曲”的警告；逐项证据首行显示采样段数、覆盖秒/总秒、帧覆盖率、
+  有效秒、静音占比和实际区间。`ctl audio-test analyze ... --quick` 或 `--mode quick` 已支持。
+- **验证**：新增范围规划测试（短/10 s/48 s/60 s）、50 s WAV quick 集成测试（12 段、采样覆盖
+  约 0.96、区间首尾、span 限界、源 SHA 不变）、job quick 测试（`mode=quick`、
+  `complete=false`、coverage）、UI quick 覆盖/警告构建测试和 CLI `--quick/--mode` 解析测试；
+  `audio_test` 25 通过 / 4 ignored，UI lib 490 通过 / 2 ignored，CLI 单测通过；`a1_align.py`
+  7/7 仍通过；workspace clippy/fmt 通过。
+- **边界**：quick 结果是部分覆盖观测，不替代全曲复核；FLAC quick 不做全文件 MD5/区间外完整性
+  校验；仍无招标/试算/写入/生产分类；真实显示环境、校准和 Windows 实机未做。
+
 ## 6. 下一步（已落盘路线）
 
 1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、
@@ -483,9 +505,10 @@ P3 剩余事项：
 2. **扩充有真值的校准集**：补充独立原生高解析/老母带/模拟转录/DSD 阴性，以及断崖、镜像、
    固定尖峰等不同类型正例；按发行簇分组、匿名 manifest 入库，先校准后冻结再跑留出集。当前
    1 个已知升频发行簇和 3 个模型负例簇不足以放行。
-3. **A1 只读任务/IPC/CLI 与 A2 基础只读页/频谱图/范围选择已完成**：核心计算（§5.7）、任务/
-   分页/过期/取消与 CLI（§5.8）、第五页签文字证据/256 点频谱曲线图与声道切换/多路径与专辑
-   范围/分页/取消/旧 daemon 降级（§5.9）已接入；下一步补 quick 模式，不接目标/试算。
+3. **A1 只读任务/IPC/CLI 与 A2 只读页已完成**：核心计算（§5.7）、任务/分页/过期/取消与 CLI
+   （§5.8）、第五页签文字证据/256 点频谱曲线图与声道切换/多路径与专辑范围/分页/取消/旧 daemon
+   降级（§5.9）、quick 抽样模式与覆盖率提示（§5.10）已接入；下一步做真实显示环境验收，不接
+   目标/试算。
 4. **平台与后续阶段**：Windows 实机验证文件身份/共享冲突/reparse point；可选在允许 release/fuzz
    构建后运行 `audio_test` campaign；校准评审通过后才讨论生产分类/目标与 A3 试编码，P4 故障
    注入继续独立进行。任何阈值/算法变更重跑 P0/P2/P3/v2 bench 与相关 pilot 记录。

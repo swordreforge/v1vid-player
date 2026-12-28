@@ -1,6 +1,6 @@
 # 音频测试与曲库瘦身联动：需求审查与实施计划
 
-状态：**A1 只读引擎（核心 + 任务/IPC/CLI）与 A2 基础只读页（第五页签、文字证据、频谱曲线图、多路径/专辑范围、分页、取消、旧 daemon 降级）已接入 daemon/IPC/CLI/UI；A2 quick 模式与 A3–A5 试算/替换写入尚未实现**。审查基线：`e6758d9`（2026-12-27）。配套：[风险与边界测试](audio-test-risks-and-tests.md) · [原型测试方案](audio-test-prototype-plan.md) · [原型测试结果](audio-test-prototype-results.md)。
+状态：**A1 只读引擎（核心 + 任务/IPC/CLI）与 A2 只读页（第五页签、文字证据、频谱曲线图、多路径/专辑范围、quick 抽样、分页、取消、旧 daemon 降级）已接入 daemon/IPC/CLI/UI；A2 真实显示环境验收与 A3–A5 试算/替换写入尚未完成**。审查基线：`e6758d9`（2026-12-27）。配套：[风险与边界测试](audio-test-risks-and-tests.md) · [原型测试方案](audio-test-prototype-plan.md) · [原型测试结果](audio-test-prototype-results.md)。
 原型进展：P0 频谱原型、P2 滤波/编码器台架、P3 只读逻辑层核心及收尾加固、A1 只读引擎已完成：
 `audio_test/{spectrum,evidence}.rs` 两遍有界流式输出拆分证据（不输出生产分类/目标），
 `audio_test/task.rs` 提供单 worker `AudioTestJob` 与单一完成报告；`library.audio_test.
@@ -13,8 +13,9 @@
 已知专辑 13/13 依赖固定 48/72 kHz 尖峰检出（其平均谱无合格断崖，断崖单独仍会漏检），本地
 40 组为 37 wideband + 3 bandlimited，0 疑似。仍缺独立原生高解析阴性/留出集，校准未放行。
 A2 基础只读页已完成（`ToolsTab::AudioTest` 第五页签、当前曲目/高采样率/全部曲库与可搜索的
-多路径/专辑范围选择、逐声道文字证据、频谱曲线图与左/右/叠加切换、分页、取消、旧 daemon 降级与
-过期报告提示；见[原型测试结果](audio-test-prototype-results.md) §5.9）；quick/抽样模式仍未做。
+多路径/专辑范围选择、逐声道文字证据、频谱曲线图与左/右/叠加切换、quick 抽样模式（最多
+12×4 s、短曲合并、覆盖率/区间/静音占比提示）、分页、取消、旧 daemon 降级与过期报告提示；见
+[原型测试结果](audio-test-prototype-results.md) §5.9–§5.10）。A2 尚缺真实显示环境交互/截图验收；
 A3–A5 产品实现仍未开始，生产「疑似升频」分类、目标联动与写路径保持关闭。后续证据拆分、校准集
 与 A1/A2 剩余接入顺序见 [原型方案 §8](audio-test-prototype-plan.md)。
 下文中的界面、方法名、支持范围和门槛均为建议。此次审查没有扫描或改写用户曲库。
@@ -32,18 +33,19 @@ A3–A5 产品实现仍未开始，生产「疑似升频」分类、目标联动
 | 原本应该是多少 kHz？ | 展示与观测相容的低采样率及不确定性；另列满足滤波条件的试算目标 | 一段信号可能有多种制作历史。禁止把截止频率乘二当作确定原率 |
 | 能省多少空间？ | 在确定输出格式、滤波器和保留字段后，以试编码前后字节数计算 | 降采样会改变 PCM。即便仍存成 FLAC，也无法逆推回原始样点。恢复依赖原件 |
 
-**决策建议**：A1 只读引擎（核心 + 任务/IPC/CLI）与 A2 基础只读页/频谱图/范围选择已可用，可继续补 A2 quick 模式并推进校准。A3 需要校准和编码器评审；A4、A5 各自单独审批。
+**决策建议**：A1 只读引擎与 A2 只读页（含频谱图、范围选择、quick 抽样）已可用，可继续做显示环境验收并推进校准。A3 需要校准和编码器评审；A4、A5 各自单独审批。
 阈值未校准时只显示观测和局限，关闭「疑似升频」自动分类及联动资格。没有自动降采样、自动删除或后台定时扫描。
 A1/A2 当前仅实现 `library.audio_test.*`、`ctl audio-test` 与 `ToolsTab::AudioTest` 的只读 `full`
 模式（`scope=paths|high_rate|library`，每页最多 50 条，只保留 1 份完成报告）；UI 已有逐声道文字
 证据、分页、取消、旧 daemon 降级和未校准/过期提示；频谱曲线图、多路径/专辑范围选择与 quick 模式
-待补；频谱曲线格与多路径/专辑范围选择已包含在当前报告页面；无试算、写入或生产分类/目标。
+待补；频谱曲线格、多路径/专辑范围选择与 quick/全曲模式切换已包含在当前报告页面；无试算、
+写入或生产分类/目标。
 
 ## 2. 现有实现审查
 
 | 代码落点 | 现状及对设计的影响 |
 |---|---|
-| [ToolsTab](../crates/v1vid-ui/src/app/types.rs)、[工具页](../crates/v1vid-ui/src/app/view/tools/mod.rs)、[瘦身面板](../crates/v1vid-ui/src/app/view/tools/slim.rs)、[音频测试面板](../crates/v1vid-ui/src/app/view/tools/audio_test.rs) | `Overview / Manual / Metadata / Slim / AudioTest` 五项，会话内选中，默认「分类与整理」。现为单行按钮加共用滚动区；音频测试页只读、不自动开工，显示逐声道文字证据/频谱曲线图/多路径与专辑范围选择/分页/取消/旧 daemon 降级（quick 模式待补） |
+| [ToolsTab](../crates/v1vid-ui/src/app/types.rs)、[工具页](../crates/v1vid-ui/src/app/view/tools/mod.rs)、[瘦身面板](../crates/v1vid-ui/src/app/view/tools/slim.rs)、[音频测试面板](../crates/v1vid-ui/src/app/view/tools/audio_test.rs) | `Overview / Manual / Metadata / Slim / AudioTest` 五项，会话内选中，默认「分类与整理」。现为单行按钮加共用滚动区；音频测试页只读、不自动开工，显示逐声道文字证据/频谱曲线图/多路径与专辑范围选择/quick 与全曲模式切换/分页/取消/旧 daemon 降级 |
 | [EQ 静态频谱](../crates/v1vid-core/src/spectrum.rs) | `player.spectrum` 取当前曲目，独立 Reader，48 kHz、左右平均、20 Hz–20 kHz、最多取 96 s。可参考后台任务和片段定位，不能据此观察 24 kHz 以上信号 |
 | [瘦身指纹](../crates/v1vid-core/src/slim/fingerprint.rs)、[质量提示](../crates/v1vid-core/src/slim/evidence.rs) | 48 kHz 单声道支路以 2048 点窗、16384 点步长估计上限，最高统计到 22 kHz；无损且低于 16.5 kHz 给提示。8 kHz 指纹用于匹配录音。二者都会丢失本次需要的信息，且指纹只覆盖部分候选 |
 | [解码器](../crates/v1vid-core/src/decode/mod.rs)、[PCM 哈希](../crates/v1vid-core/src/slim/hash.rs) | `pcm_digest` 已有 `rate()` + `set_target_rate(rate)` 范式。但 `rate()` 可回退 48 kHz，`output_bits()` 可回退 16；`Pipeline::convert` 会变成立体声并可能重采样。播放路径会跳过某些坏包、接受部分意外 EOF。需在转换前核对块规格，增加严格读取模式 |
@@ -273,7 +275,7 @@ A1/A2 当前仅实现 `library.audio_test.*`、`ctl audio-test` 与 `ToolsTab::A
 |---|---|---|
 | A0 审查 | 本计划、风险矩阵、合成信号反例 | 本次范围；无功能实现或真实曲库结论 |
 | A1 只读引擎 | 严格输入、原率频谱、任务与分页 IPC/CLI | F、S、I 组相关用例通过，原件、DB、配置无变化 |
-| A2 主窗口 | 第五页签、文字证据、频谱曲线图、多路径/专辑范围、分页、取消、旧 daemon 降级（基础页已完成）；quick 模式待补 | U 组只读用例通过；按测试文档 §3 的来源校准结果决定能否展示疑似分类，未通过只展示观测 |
+| A2 主窗口 | 第五页签、文字证据、频谱曲线图、多路径/专辑范围、quick 抽样、分页、取消、旧 daemon 降级（已实现）；真实显示环境验收待做 | U 组只读用例通过；按测试文档 §3 的来源校准结果决定能否展示疑似分类，未通过只展示观测 |
 | A3 试算 | 「缩减音频大小」独立卡片、目标筛选、试编码实测 | 转换风险校准与编码选型过审；D 组及 U 组联动用例通过。禁止正式替换 |
 | A4 单文件替换 | 显式确认、原件备份、回滚、恢复 | W 组和跨工具故障注入通过；用户单独批准写路径 |
 | A5 释放空间 | 仅针对选定原件的独立永久清除 | P 组通过、不可逆提示验收；用户单独批准清除功能 |

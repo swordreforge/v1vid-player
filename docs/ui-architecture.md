@@ -153,7 +153,12 @@ stereo plus `查看频谱` entry selection. The inline picker (`选择文件…`
 file rows (default `仅高采样率 (>48 kHz)`, 50 visible rows, per-path checkboxes and clear) and
 searchable album rows (50 visible, per-album checkboxes), starting `scope=paths` with the
 selected paths or the union of tracks in selected albums; picker/selection state is session-only
-and fingerprinted in `form_revision`. Quick/sampled mode remains deferred.
+and fingerprinted in `form_revision`. The `模式：全曲复核 / 快速抽检` toggle switches between
+full-file review and quick sampled review (at most 12 × 4 s ranges evenly spread including both
+ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and for
+FLAC `SeekSpan`, so it does not verify the whole-file MD5). Quick report pages carry a warning and
+`SampledCoverage` lines (segment count, sampled/source ms, analyzed frames/coverage %, effective
+seconds, silence %, sampled ranges); quick summary sets `complete=false`.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).
