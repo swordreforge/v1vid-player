@@ -442,11 +442,14 @@
   independent user-authorized model-generated groups found 1/3 false-positive
   `suspected_upsample` and 0/2 derived 48→96 kHz source matches; an anonymous 40-group
   local-library observation pilot (37 wideband, 3 insufficient, 0 suspected, 0 targets,
-  unknown provenance) has no positive ground truth. Calibration did not pass, so
-  production suspected classification remains disabled. There is no daemon/IPC/UI/DB
-  wiring, no encoder or replacement path, and no production threshold calibration;
-  playback `decode::Reader`, `player.spectrum` and `slim` are unchanged. See
-  `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+  unknown provenance) has no positive ground truth, and a user-provided confirmed
+  upsampled real 192 kHz album (13 tracks, one release cluster) was missed 0/13 by the
+  frozen P0 analyzer. Calibration did not pass, so production suspected classification
+  remains disabled; the detector needs feature/algorithm redesign rather than one
+  threshold tweak. There is no daemon/IPC/UI/DB wiring, no encoder or replacement path,
+  and no production threshold calibration; playback `decode::Reader`,
+  `player.spectrum` and `slim` are unchanged. See `docs/audio-test-plan.md` and
+  `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 
