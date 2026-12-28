@@ -252,7 +252,10 @@ must-follow rules and pointers.
   `vocal analyze force` or `library.vocal.set` changes classifications.** IPC is
   `library.vocal.snapshot/analyze/status/cancel/set` (JSON), CLI is `ctl vocal ...`;
   UI (`View::Tools` card, session-only library vocal filter, album-row manual
-  cycle) is wired via `app/services/vocal.rs`. Verdicts are
+  cycle) is wired via `app/services/vocal.rs`. Lyrics lookup skips online requests
+  for `VocalClass::Instrumental` tracks (including active album-reference keeper
+  verdicts) while still returning local/cached lyrics; the class is rechecked so
+  manual correction or re-analysis resumes online fetching. Verdicts are
   song-level only: `track_vocal` + `library.vocal.set`; there is **no album
   classification or album verdict** (`album_vocal` table consumed by old builds is
   dormant/ignored; no `library.album.vocal.*` / `ctl album-vocal`). `core/src/album.rs`

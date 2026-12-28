@@ -425,7 +425,10 @@
 - LRC sidecar parsing, encoding detection, `ctl lyric`.
 - Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
   local cache; the desktop lyric overlay can sit on the `overlay` or
-  `background` layer (`ctl lyrics overlay|background`).
+  `background` layer (`ctl lyrics overlay|background`). Tracks classified as
+  instrumental (including active album references inheriting the keeper verdict)
+  keep local/cached lyrics but skip online requests; reclassification resumes
+  fetching.
 - The PipeWire process callback pins itself to the kernel's isolated CPUs
   (`/sys/devices/system/cpu/isolated`) on its first run, when any are configured.
 - iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.

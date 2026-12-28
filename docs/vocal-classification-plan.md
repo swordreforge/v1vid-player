@@ -30,6 +30,11 @@ IPC、`ctl vocal` 与 UI（工具页卡片、曲库筛选、播放页纠错、�
   提示翻成器乐。手动标记仍永久优先。
 - **分类结果只写独立元数据，不改文件**：生产落 SQLite `track_vocal`，
   `LibrarySnapshot`/V1RK schema 不动；扫描、启动、播放都不自动触发，只有用户显式发起。
+- **与歌词查找联动**：`VocalClass::Instrumental`（含活动专辑引用继承的 keeper 判决）
+  跳过在线歌词请求（vkeys/Meting）；本地 `.lrc`/内嵌歌词和已有在线缓存仍会返回，
+  `unknown`/`vocal` 保持原联网行为。每次查找复核分类，人工改判或重跑分类后立即恢复
+  在线请求；`lyrics_lookup` 后台 worker 在联网前也会再次确认分类，避免排队期间完成分类
+  仍发出请求。
 - **文件按分类移动是独立一层**：`organize` 模块只读分类结果并单独执行，
   不塞进分类任务；计划/dry-run、确认令牌、冲突与空间检查、事务式路径更新、
   `data_dir/organize` 日志与回滚均已实现（见第 5 节）。

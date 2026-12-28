@@ -4,6 +4,8 @@
 //! are answered on the calling thread. A miss is handed to one background worker
 //! that asks the online source. While that is pending the track reports no
 //! lyrics straight away; callers ask again and pick up the result from memory.
+//! A track classified as instrumental still uses local and cached lyrics, but
+//! never sends an online request.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -11,6 +13,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::api::VocalClass;
 use crate::config::Config;
 use crate::db::Db;
 use crate::lyrics::{self, LyricDoc};
@@ -33,6 +36,10 @@ enum Slot {
     Found(Arc<LyricDoc>),
     Pending,
     Missing(Instant),
+    /// Local and cache misses for an instrumental-classified track. Re-checked
+    /// on every lookup so a manual correction or re-analysis can resume online
+    /// fetching.
+    Instrumental,
 }
 
 #[derive(Default)]
@@ -59,19 +66,24 @@ impl LyricsLookup {
     /// endpoint in the settings takes effect without restarting the daemon.
     pub fn new(db: Arc<Db>, config: Arc<Mutex<Config>>) -> Self {
         let fetch_db = db.clone();
-        let mut lookup = Self::with_fetcher(
+        Self::with_fetcher_and_db(
             Arc::new(move |path: &str| fetch_online(&fetch_db, &config, path)),
             MISSING_RETRY,
-        );
-        lookup.db = Some(db);
-        lookup
+            Some(db),
+        )
     }
 
+    #[cfg(test)]
     fn with_fetcher(fetcher: Fetcher, missing_retry: Duration) -> Self {
+        Self::with_fetcher_and_db(fetcher, missing_retry, None)
+    }
+
+    fn with_fetcher_and_db(fetcher: Fetcher, missing_retry: Duration, db: Option<Arc<Db>>) -> Self {
         let slots: Arc<Slots> = Arc::new(Mutex::new(SlotCache::default()));
         let (queue, receiver) = mpsc::channel::<Arc<str>>();
 
         let worker_slots = slots.clone();
+        let worker_db = db.clone();
         // If the thread cannot start, the receiver is dropped with the closure,
         // so `enqueue` sees the failed send and marks the track as missing.
         let _ = std::thread::Builder::new()
@@ -80,7 +92,17 @@ impl LyricsLookup {
                 for path in receiver {
                     let slot = match fetcher(&path) {
                         Some(doc) => Slot::Found(Arc::new(doc)),
-                        None => Slot::Missing(Instant::now()),
+                        None => {
+                            let instrumental = worker_db
+                                .as_deref()
+                                .and_then(|db| db.vocal_class(&path).ok().flatten())
+                                == Some(VocalClass::Instrumental);
+                            if instrumental {
+                                Slot::Instrumental
+                            } else {
+                                Slot::Missing(Instant::now())
+                            }
+                        }
                     };
                     // The key and the queue message share the same allocation.
                     put(&worker_slots, path, slot);
@@ -91,18 +113,26 @@ impl LyricsLookup {
             slots,
             queue,
             missing_retry,
-            db: None,
+            db,
         }
     }
 
     /// Lyrics for `path`, or `None` while they are unknown or being fetched.
     /// Never waits on the network.
     pub fn get(&self, path: &str) -> Option<Arc<LyricDoc>> {
-        match slot(&self.slots, path) {
-            Some(Slot::Found(doc)) => return Some(doc),
+        let cached = slot(&self.slots, path);
+        match &cached {
+            Some(Slot::Found(doc)) => return Some(doc.clone()),
             Some(Slot::Pending) => return None,
             Some(Slot::Missing(at)) if at.elapsed() < self.missing_retry => return None,
             _ => {}
+        }
+
+        let instrumental = self.db.as_deref().is_some_and(|db| {
+            db.vocal_class(path).ok().flatten() == Some(VocalClass::Instrumental)
+        });
+        if matches!(cached, Some(Slot::Instrumental)) && instrumental {
+            return None;
         }
 
         let tracked = self
@@ -122,6 +152,11 @@ impl LyricsLookup {
             let doc = Arc::new(doc);
             put(&self.slots, Arc::from(path), Slot::Found(doc.clone()));
             return Some(doc);
+        }
+
+        if instrumental {
+            put(&self.slots, Arc::from(path), Slot::Instrumental);
+            return None;
         }
 
         self.enqueue(path);
@@ -208,6 +243,10 @@ fn put(slots: &Slots, path: Arc<str>, slot: Slot) {
 fn fetch_online(db: &Db, config: &Mutex<Config>, path: &str) -> Option<LyricDoc> {
     let mut track = db.get_track_by_path(path).ok().flatten()?;
     if track.invalid_reference_error().is_some() {
+        return None;
+    }
+    if db.vocal_class(path).ok().flatten() == Some(VocalClass::Instrumental) {
+        tracing::debug!("online lyrics skipped for instrumental track");
         return None;
     }
     if track.is_reference_active() {
@@ -420,6 +459,100 @@ mod tests {
     }
 
     #[test]
+    fn instrumental_tracks_keep_local_lyrics_and_skip_online_fetch() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-instrumental-lyrics-{}-{}",
+            std::process::id(),
+            crate::metadata::util::now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = Arc::new(Db::open(&directory.join("db.sqlite")).unwrap());
+
+        let local = directory.join("local.flac");
+        let local_path = local.to_string_lossy().into_owned();
+        db.upsert_track(&crate::model::Track {
+            path: local_path.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.set_vocal_manual(&local_path, VocalClass::Instrumental)
+            .unwrap();
+        std::fs::write(local.with_extension("lrc"), "[00:01.00]local\n").unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetcher: Fetcher = Arc::new(move |_: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let mut lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        lookup.db = Some(db.clone());
+
+        let doc = lookup.get(&local_path).expect("local lyrics");
+        assert!(!doc.lines.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let remote = directory.join("remote.flac");
+        let remote_path = remote.to_string_lossy().into_owned();
+        db.upsert_track(&crate::model::Track {
+            path: remote_path.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.set_vocal_manual(&remote_path, VocalClass::Instrumental)
+            .unwrap();
+        assert!(lookup.get(&remote_path).is_none());
+        assert!(lookup.get(&remote_path).is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn reclassifying_instrumental_track_resumes_online_fetch() {
+        let directory = std::env::temp_dir().join(format!(
+            "v1vid-reclassified-lyrics-{}-{}",
+            std::process::id(),
+            crate::metadata::util::now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = Arc::new(Db::open(&directory.join("db.sqlite")).unwrap());
+        let audio = directory.join("track.flac");
+        let path = audio.to_string_lossy().into_owned();
+        db.upsert_track(&crate::model::Track {
+            path: path.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.set_vocal_manual(&path, VocalClass::Instrumental)
+            .unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let fetcher: Fetcher = Arc::new(move |_: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Some(doc())
+        });
+        let mut lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
+        lookup.db = Some(db.clone());
+
+        for _ in 0..3 {
+            assert!(lookup.get(&path).is_none());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        db.set_vocal_manual(&path, VocalClass::Vocal).unwrap();
+        assert!(wait_until(|| lookup.get(&path).is_some()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn cached_documents_are_bounded_fifo() {
         let fetcher: Fetcher = Arc::new(|_: &str| Some(doc()));
         let lookup = LyricsLookup::with_fetcher(fetcher, MISSING_RETRY);
@@ -521,6 +654,24 @@ mod tests {
         let mut miss = LyricsLookup::with_fetcher(Arc::new(|_: &str| None), MISSING_RETRY);
         miss.db = Some(db.clone());
         assert!(miss.get(&virtual_path.to_string_lossy()).is_none());
+
+        // An active reference inherits an instrumental keeper verdict and
+        // therefore must not trigger an online lookup either.
+        db.set_vocal_manual(&keeper_path.to_string_lossy(), VocalClass::Instrumental)
+            .unwrap();
+        let inherited_calls = Arc::new(AtomicUsize::new(0));
+        let inherited_counter = inherited_calls.clone();
+        let mut inherited = LyricsLookup::with_fetcher(
+            Arc::new(move |_: &str| {
+                inherited_counter.fetch_add(1, Ordering::SeqCst);
+                None
+            }),
+            MISSING_RETRY,
+        );
+        inherited.db = Some(db.clone());
+        assert!(inherited.get(&virtual_path.to_string_lossy()).is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(inherited_calls.load(Ordering::SeqCst), 0);
 
         // Invalid references return no lyrics and never trigger online fetch.
         db.set_track_reference_state(

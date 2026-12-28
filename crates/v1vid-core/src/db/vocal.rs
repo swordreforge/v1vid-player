@@ -267,6 +267,43 @@ fn effective_album_entry(
 }
 
 impl Db {
+    /// Stored classification for one track path, if any. Active album
+    /// references inherit their keeper's verdict, while CUE spans store their
+    /// own row under the `#cueN` path.
+    pub(crate) fn vocal_class(&self, path: &str) -> Result<Option<VocalClass>> {
+        let conn = self.lock()?;
+        let direct = conn
+            .query_row(
+                "SELECT class FROM track_vocal WHERE path = ?1",
+                [path],
+                |row| Ok(class_from_int(row.get(0)?)),
+            )
+            .optional()?;
+        if direct.is_some() {
+            return Ok(direct);
+        }
+
+        let keeper = conn
+            .query_row(
+                "SELECT keeper_path FROM track_refs
+                 WHERE virtual_path = ?1 AND state = 'active'",
+                [path],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(keeper) = keeper else {
+            return Ok(None);
+        };
+        let inherited = conn
+            .query_row(
+                "SELECT class FROM track_vocal WHERE path = ?1",
+                [keeper.as_str()],
+                |row| Ok(class_from_int(row.get(0)?)),
+            )
+            .optional()?;
+        Ok(inherited)
+    }
+
     /// Full vocal map. Revision changes only when `track_vocal` changes.
     pub fn vocal_snapshot(&self) -> Result<VocalSnapshot> {
         let conn = self.lock()?;
@@ -601,6 +638,35 @@ mod tests {
             size,
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn vocal_class_reads_direct_rows() {
+        let (db, file) = open_temp("class-direct");
+        db.upsert_track(&track("/music/a.flac", 10, 100)).unwrap();
+        assert_eq!(db.vocal_class("/music/a.flac").unwrap(), None);
+
+        db.set_vocal_model(
+            "/music/a.flac",
+            VocalClass::Vocal,
+            0.9,
+            "musicnn-mtt-v1",
+            10,
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            db.vocal_class("/music/a.flac").unwrap(),
+            Some(VocalClass::Vocal)
+        );
+
+        db.set_vocal_manual("/music/a.flac", VocalClass::Instrumental)
+            .unwrap();
+        assert_eq!(
+            db.vocal_class("/music/a.flac").unwrap(),
+            Some(VocalClass::Instrumental)
+        );
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
