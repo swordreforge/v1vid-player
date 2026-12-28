@@ -4923,6 +4923,444 @@ fn a1_job_parallel_workers_preserve_order_cache_and_match_single_worker() {
         serde_json::to_value(&single_page.entries).unwrap(),
         "parallel report entries must match the sequential report exactly"
     );
+
+    // Read-only report filters/sort operate over the complete report before pagination.
+    use crate::api::dto::{
+        AudioTestCategory, AudioTestDeclaredQuality, AudioTestQuery, AudioTestSort,
+    };
+    let report_id = parallel_status.report_id.as_deref().unwrap();
+    let cue_query = AudioTestQuery {
+        search: "cue".into(),
+        ..AudioTestQuery::default()
+    };
+    let cue_page = parallel_job
+        .result_with_query(report_id, 0, 1, &cue_query)
+        .unwrap();
+    assert_eq!(cue_page.matched, 2);
+    assert_eq!(cue_page.entries.len(), 1);
+    assert_eq!(cue_page.entries[0].path, request_paths[1]);
+    assert_eq!(cue_page.query, cue_query);
+    assert_eq!(cue_page.next_cursor, Some(1));
+    let cue_second = parallel_job
+        .result_with_query(report_id, 1, 1, &cue_query)
+        .unwrap();
+    assert_eq!(cue_second.entries[0].path, request_paths[4]);
+    assert_eq!(cue_second.next_cursor, None);
+    assert!(
+        parallel_job
+            .result_with_query(report_id, 3, 1, &cue_query)
+            .is_err()
+    );
+
+    let skipped_query = AudioTestQuery {
+        category: AudioTestCategory::Skipped,
+        ..AudioTestQuery::default()
+    };
+    let skipped_page = parallel_job
+        .result_with_query(report_id, 0, 50, &skipped_query)
+        .unwrap();
+    assert_eq!(skipped_page.matched, 1);
+    assert_eq!(skipped_page.entries[0].path, bad_string);
+    let standard_query = AudioTestQuery {
+        declared_quality: AudioTestDeclaredQuality::Standard,
+        ..AudioTestQuery::default()
+    };
+    assert_eq!(
+        parallel_job
+            .result_with_query(report_id, 0, 50, &standard_query)
+            .unwrap()
+            .matched,
+        8
+    );
+    let unknown_query = AudioTestQuery {
+        declared_quality: AudioTestDeclaredQuality::Unknown,
+        ..AudioTestQuery::default()
+    };
+    assert_eq!(
+        parallel_job
+            .result_with_query(report_id, 0, 50, &unknown_query)
+            .unwrap()
+            .matched,
+        1
+    );
+    let rate_sort = AudioTestQuery {
+        sort: AudioTestSort::DeclaredRate,
+        ..AudioTestQuery::default()
+    };
+    let sorted = parallel_job
+        .result_with_query(report_id, 0, 50, &rate_sort)
+        .unwrap();
+    assert_eq!(sorted.entries.len(), 9);
+    assert_eq!(sorted.entries[0].path, request_paths[0]);
+    assert_eq!(sorted.entries[8].path, missing);
+}
+
+#[test]
+fn audio_test_query_filter_sort_categories_and_quality() {
+    use super::{
+        BandLimitCliff, ChannelEvidence, ContainerKind, DsdObservation, EvidenceReport,
+        FixedConversionTone, FixedConversionTones, InsufficientReason, MirrorImage, SampleFormat,
+        UltrasonicContent,
+    };
+    use crate::api::dto::{
+        AudioTestCategory, AudioTestDeclaredQuality, AudioTestEntry, AudioTestEntryStatus,
+        AudioTestQuery, AudioTestSort,
+    };
+    use crate::audio_test::strict::DsdCompression;
+
+    fn evidence(
+        container: ContainerKind,
+        sample_rate: u32,
+        cliff_drop: Option<f64>,
+        mirror: bool,
+        tone: bool,
+        insufficient: bool,
+        dsd: bool,
+    ) -> EvidenceReport {
+        let cliffs = cliff_drop
+            .map(|drop_db| {
+                vec![BandLimitCliff {
+                    frequency_hz: 22_050.0,
+                    drop_db,
+                    slope_db_per_octave: 200.0,
+                    transition_window_hz: 1_500.0,
+                    source_rate_candidates: vec![44_100],
+                    non_standard: false,
+                }]
+            })
+            .unwrap_or_default();
+        let mirrors = if mirror {
+            vec![MirrorImage {
+                source_rate_hz: 44_100,
+                correlation: 0.95,
+                attenuation_db: 12.0,
+            }]
+        } else {
+            Vec::new()
+        };
+        let tones = FixedConversionTones {
+            present: tone,
+            tones: if tone {
+                vec![
+                    FixedConversionTone {
+                        frequency_hz: 48_000.0,
+                        prominence_db: 12.0,
+                        present: true,
+                    },
+                    FixedConversionTone {
+                        frequency_hz: 72_000.0,
+                        prominence_db: 11.0,
+                        present: true,
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
+        };
+        let channels = if dsd {
+            Vec::new()
+        } else {
+            vec![ChannelEvidence {
+                channel: 0,
+                max_rms_db: -10.0,
+                active_seconds: 2.0,
+                active_windows: 10,
+                excitation_fraction: 0.5,
+                insufficient,
+                insufficient_reasons: if insufficient {
+                    vec![InsufficientReason::LowExcitation]
+                } else {
+                    Vec::new()
+                },
+                band_limit_cliffs: cliffs,
+                mirror_images: mirrors,
+                fixed_conversion_tones: tones,
+                ultrasonic_content: UltrasonicContent {
+                    above_24khz_rms_dbfs: -80.0,
+                    above_24khz_relative_db: -60.0,
+                    above_24khz_flatness: Some(0.5),
+                },
+                spectrum_curve_dbfs: Vec::new(),
+            }]
+        };
+        EvidenceReport {
+            analyzer: "cliff-v2-a1".into(),
+            container,
+            sample_format: if dsd {
+                SampleFormat::Dsd
+            } else {
+                SampleFormat::Integer
+            },
+            lossy: false,
+            sample_rate,
+            bits_per_sample: if dsd { 1 } else { 24 },
+            source_frames: 100,
+            channels,
+            insufficient,
+            coverage: None,
+            dsd: dsd.then_some(DsdObservation {
+                dsd_multiple: 64,
+                channels: 2,
+                compression: DsdCompression::Raw,
+                spectral_analysis: false,
+            }),
+        }
+    }
+
+    let mk = |id: &str,
+              path: &str,
+              declared: Option<u32>,
+              status: AudioTestEntryStatus,
+              evidence: Option<EvidenceReport>| AudioTestEntry {
+        entry_id: id.into(),
+        path: path.into(),
+        title: None,
+        media_path: None,
+        reference_id: None,
+        span_ms: None,
+        declared_sample_rate: declared,
+        declared_channels: None,
+        status,
+        error_code: (status == AudioTestEntryStatus::Skipped).then(|| "unsupported".into()),
+        error: None,
+        evidence,
+    };
+    let entries = vec![
+        mk(
+            "000001",
+            "/music/A.flac",
+            Some(96_000),
+            AudioTestEntryStatus::Ok,
+            Some(evidence(
+                ContainerKind::Flac,
+                96_000,
+                Some(20.0),
+                false,
+                false,
+                false,
+                false,
+            )),
+        ),
+        mk(
+            "000002",
+            "/music/B.flac",
+            Some(48_000),
+            AudioTestEntryStatus::Ok,
+            Some(evidence(
+                ContainerKind::Flac,
+                48_000,
+                Some(60.0),
+                true,
+                true,
+                false,
+                false,
+            )),
+        ),
+        mk(
+            "000003",
+            "/music/C.dsf",
+            Some(2_822_400),
+            AudioTestEntryStatus::Ok,
+            Some(evidence(
+                ContainerKind::Dsf,
+                2_822_400,
+                None,
+                false,
+                false,
+                false,
+                true,
+            )),
+        ),
+        mk(
+            "000004",
+            "/music/D.ogg",
+            Some(44_100),
+            AudioTestEntryStatus::Skipped,
+            None,
+        ),
+        mk(
+            "000005",
+            "/music/E.wav",
+            None,
+            AudioTestEntryStatus::Error,
+            None,
+        ),
+        mk(
+            "000006",
+            "/music/F.wav",
+            Some(44_100),
+            AudioTestEntryStatus::Ok,
+            Some(evidence(
+                ContainerKind::Wav,
+                48_000,
+                None,
+                false,
+                false,
+                true,
+                false,
+            )),
+        ),
+    ];
+    let ids = |query: AudioTestQuery| -> Vec<String> {
+        super::task::audio_test_query_indices(&entries, &query)
+            .into_iter()
+            .map(|index| entries[index].entry_id.clone())
+            .collect()
+    };
+    let query = |category, declared_quality, sort, search: &str| AudioTestQuery {
+        category,
+        declared_quality,
+        sort,
+        search: search.into(),
+    };
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Cliff,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000001", "000002"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::MaxCliff,
+            ""
+        )),
+        vec!["000002", "000001", "000003", "000004", "000005", "000006"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Mirror,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000002"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Tone,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000002"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Insufficient,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000006"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Dsd,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000003"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Skipped,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000004"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Error,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000005"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::HighRate,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000001", "000003"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::Standard,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000002", "000004", "000006"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::Unknown,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000005"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::Mismatch,
+            AudioTestSort::ReportOrder,
+            ""
+        )),
+        vec!["000006"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::DeclaredRate,
+            ""
+        )),
+        vec!["000003", "000001", "000002", "000004", "000006", "000005"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::All,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            "  /MUSIC/f.WAV "
+        )),
+        vec!["000006"]
+    );
+    assert_eq!(
+        ids(query(
+            AudioTestCategory::Cliff,
+            AudioTestDeclaredQuality::Standard,
+            AudioTestSort::MaxCliff,
+            ""
+        )),
+        vec!["000002", "000001"]
+            .into_iter()
+            .filter(|id| *id == "000002")
+            .collect::<Vec<_>>()
+    );
+    assert!(AudioTestQuery::default().is_default());
+    assert!(
+        !query(
+            AudioTestCategory::Cliff,
+            AudioTestDeclaredQuality::All,
+            AudioTestSort::ReportOrder,
+            ""
+        )
+        .is_default()
+    );
 }
 
 #[test]

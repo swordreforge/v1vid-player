@@ -862,9 +862,28 @@ pub fn library_audio_test_result(
     cursor: usize,
     limit: usize,
 ) -> Result<AudioTestReportPage> {
+    library_audio_test_result_with_query(
+        report_id,
+        cursor,
+        limit,
+        &crate::api::dto::AudioTestQuery::default(),
+    )
+}
+
+pub fn library_audio_test_result_with_query(
+    report_id: &str,
+    cursor: usize,
+    limit: usize,
+    query: &crate::api::dto::AudioTestQuery,
+) -> Result<AudioTestReportPage> {
     request_with_timeout(
         "library.audio_test.result",
-        json!({ "report_id": report_id, "cursor": cursor, "limit": limit }),
+        json!({
+            "report_id": report_id,
+            "cursor": cursor,
+            "limit": limit,
+            "query": query,
+        }),
         request_timeout().max(AUDIO_TEST_RESULT_TIMEOUT),
     )
 }

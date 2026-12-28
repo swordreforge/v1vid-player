@@ -447,8 +447,10 @@
   resolution, bounded cancel/limit helpers, two-pass streaming
   split spectral evidence in `spectrum.rs`/`evidence.rs`, bounded core-counted parallel
   `AudioTestJob` worker pool (largest-first, single-flight media/span cache, ordered report)
-  with `paths`/`high_rate`/`library` scopes, one paginated complete report, stale report/job
-  rejection, cancellation and two-way mutual exclusion with other background jobs), with
+  with `paths`/`high_rate`/`library` scopes, one paginated complete report, report-level search/
+  category/declared-quality filters and max-cliff/declared-rate sorting applied before
+  pagination (`matched` + echoed `query`), stale report/job rejection, cancellation and
+  two-way mutual exclusion with other background jobs), with
   malformed fixtures, an `audio_test` fuzz corpus and long-file stress/alignment scripts under
   `scripts/audio_test_proto/` and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
   independent user-authorized model-generated groups found 1/3 false-positive

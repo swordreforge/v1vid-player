@@ -198,7 +198,12 @@ must-follow rules and pointers.
   entry/job completion refresh the library snapshot) with
   `calibrated=false`/stale-revision warnings. DSD entries show the native DSD64–DSD1024
   1-bit clock, raw/DST compression, mono/stereo channels and a “只读位流 / 频谱证据未启用 /
-  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference. No DB/config/audio
+  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference. The
+  report panel filters/sorts the full daemon report before pagination: search title/path/entry
+  ID/error code, category (all/cliff/mirror/fixed-tone/insufficient/DSD/skipped/error),
+  declared quality (high-rate/standard/unknown/mismatch), and sort by max cliff drop or
+  declared rate; `AudioTestReportPage` echoes `query` and reports `matched`; old daemons that
+  omit the echo fall back to the full report with a notice. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
   playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
   target/corpus and bad-fixture/long-file stress/alignment scripts under
@@ -211,7 +216,7 @@ must-follow rules and pointers.
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
   core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
-  job + lossy quick single-pass extension: 49 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  job + lossy quick single-pass extension: 50 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

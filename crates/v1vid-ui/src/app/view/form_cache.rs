@@ -399,6 +399,8 @@ impl App {
         fingerprint.raw(self.audio_test_status.errors);
         fingerprint.raw(self.audio_test_status.current.as_deref());
         fingerprint.raw(self.audio_test_status.last_error.as_deref());
+        fingerprint.raw(&self.audio_test_query);
+        fingerprint.raw(self.audio_test_search_draft.as_str());
         if let Some(page) = &self.audio_test_page {
             fingerprint.raw(page.report.report_id.as_str());
             fingerprint.raw(page.report.library_revision);
@@ -413,6 +415,8 @@ impl App {
             fingerprint.raw(page.report.skipped);
             fingerprint.raw(page.report.errors);
             fingerprint.raw(page.next_cursor);
+            fingerprint.raw(page.matched);
+            fingerprint.raw(&page.query);
             fingerprint.raw(page.entries.len());
             for entry in &page.entries {
                 fingerprint.raw(entry.entry_id.as_str());

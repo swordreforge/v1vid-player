@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use iced::Task;
 
 use v1vid_core::api::{
-    self, AudioTestAnalyzeRequest, AudioTestReportPage, AudioTestScope, AudioTestStatus,
+    self, AudioTestAnalyzeRequest, AudioTestCategory, AudioTestDeclaredQuality, AudioTestQuery,
+    AudioTestReportPage, AudioTestScope, AudioTestSort, AudioTestStatus,
 };
 
 use crate::app::{App, Message, ToolsTab, View};
@@ -44,6 +45,8 @@ impl App {
         self.audio_test_status = AudioTestStatus::default();
         self.audio_test_page = None;
         self.audio_test_cursor = 0;
+        self.audio_test_page_in_flight_query = None;
+        self.audio_test_page_reload_pending = false;
         self.audio_test_chart_entry = None;
         self.audio_test_chart_channel = Some(0);
     }
@@ -220,6 +223,7 @@ impl App {
         self.audio_test_status_error = None;
         self.audio_test_page = None;
         self.audio_test_cursor = 0;
+        self.audio_test_page_reload_pending = false;
         self.audio_test_chart_entry = None;
         self.audio_test_chart_channel = Some(0);
         self.audio_test_picker = None;
@@ -330,21 +334,75 @@ impl App {
         Task::batch([status, page])
     }
 
+    fn reload_audio_test_report(&mut self) -> Task<Message> {
+        self.audio_test_cursor = 0;
+        if self.audio_test_running
+            || self.audio_test_supported == Some(false)
+            || !self.audio_test_status.report_ready
+        {
+            return Task::none();
+        }
+        let Some(report_id) = self.audio_test_status.report_id.clone() else {
+            return Task::none();
+        };
+        self.audio_test_page_reload_pending = true;
+        self.request_audio_test_page(report_id, 0)
+    }
+
+    pub(crate) fn apply_audio_test_search(&mut self) -> Task<Message> {
+        let trimmed = self.audio_test_search_draft.trim().to_string();
+        self.audio_test_search_draft = trimmed.clone();
+        self.audio_test_query.search = trimmed;
+        self.reload_audio_test_report()
+    }
+
+    pub(crate) fn set_audio_test_category(&mut self, category: AudioTestCategory) -> Task<Message> {
+        self.audio_test_query.category = category;
+        self.reload_audio_test_report()
+    }
+
+    pub(crate) fn set_audio_test_declared_quality(
+        &mut self,
+        quality: AudioTestDeclaredQuality,
+    ) -> Task<Message> {
+        self.audio_test_query.declared_quality = quality;
+        self.reload_audio_test_report()
+    }
+
+    pub(crate) fn set_audio_test_sort(&mut self, sort: AudioTestSort) -> Task<Message> {
+        self.audio_test_query.sort = sort;
+        self.reload_audio_test_report()
+    }
+
+    pub(crate) fn clear_audio_test_filter(&mut self) -> Task<Message> {
+        self.audio_test_query = AudioTestQuery::default();
+        self.audio_test_search_draft.clear();
+        self.reload_audio_test_report()
+    }
+
     pub(crate) fn request_audio_test_page(
         &mut self,
         report_id: String,
         cursor: usize,
     ) -> Task<Message> {
-        if self.audio_test_page_in_flight || self.audio_test_supported == Some(false) {
+        if self.audio_test_supported == Some(false) {
+            return Task::none();
+        }
+        if self.audio_test_page_in_flight {
+            self.audio_test_page_reload_pending = true;
             return Task::none();
         }
         self.audio_test_page_in_flight = true;
+        self.audio_test_page_reload_pending = false;
+        let query = self.audio_test_query.clone();
+        self.audio_test_page_in_flight_query = Some(query.clone());
         background::task(
             move || {
-                api::library_audio_test_result(
+                api::library_audio_test_result_with_query(
                     &report_id,
                     cursor,
                     v1vid_core::audio_test::AUDIO_TEST_DEFAULT_PAGE_LIMIT,
+                    &query,
                 )
                 .map_err(|error| error.to_string())
             },
@@ -357,15 +415,42 @@ impl App {
         result: Result<AudioTestReportPage, String>,
     ) -> Task<Message> {
         self.audio_test_page_in_flight = false;
+        let requested = self.audio_test_page_in_flight_query.take();
+        let pending = std::mem::take(&mut self.audio_test_page_reload_pending);
+        let mut reload = false;
         match result {
             Ok(page) => {
                 let current = self.audio_test_status.report_id.as_deref()
                     == Some(page.report.report_id.as_str())
                     && !self.audio_test_running;
                 if current {
-                    self.audio_test_cursor = page.cursor;
-                    self.audio_test_page = Some(page);
-                    self.audio_test_error = None;
+                    let echo_matches = requested
+                        .as_ref()
+                        .is_none_or(|requested| requested == &page.query);
+                    if !echo_matches {
+                        if page.query == AudioTestQuery::default() {
+                            // Old daemon ignored the query and returned the full
+                            // report. Revert to the unfiltered view and explain.
+                            self.audio_test_query = AudioTestQuery::default();
+                            self.audio_test_search_draft.clear();
+                            self.audio_test_cursor = page.cursor;
+                            self.audio_test_page = Some(page);
+                            self.audio_test_error =
+                                Some("当前 daemon 不支持报告筛选，已显示全部条目".into());
+                        } else {
+                            reload = true;
+                        }
+                    } else if pending
+                        || requested
+                            .as_ref()
+                            .is_some_and(|requested| requested != &self.audio_test_query)
+                    {
+                        reload = true;
+                    } else {
+                        self.audio_test_cursor = page.cursor;
+                        self.audio_test_page = Some(page);
+                        self.audio_test_error = None;
+                    }
                 }
             }
             Err(error) => {
@@ -375,6 +460,12 @@ impl App {
                     self.audio_test_error = Some(format!("读取音频测试结果失败：{error}"));
                 }
             }
+        }
+        if reload && !self.audio_test_running && self.audio_test_supported != Some(false) {
+            let Some(report_id) = self.audio_test_status.report_id.clone() else {
+                return Task::none();
+            };
+            return self.request_audio_test_page(report_id, 0);
         }
         Task::none()
     }
@@ -404,6 +495,8 @@ mod tests {
             cursor: 0,
             entries: Vec::new(),
             next_cursor: None,
+            matched: 0,
+            query: AudioTestQuery::default(),
         }
     }
 
@@ -451,6 +544,74 @@ mod tests {
         assert_eq!(app.audio_test_supported, Some(false));
         assert!(app.audio_test_page.is_none());
         assert_eq!(app.audio_test_status.job_id, None);
+    }
+
+    #[test]
+    fn report_filter_queries_are_echoed_and_stale_or_old_daemon_pages_handled() {
+        let query = AudioTestQuery {
+            category: AudioTestCategory::Cliff,
+            ..AudioTestQuery::default()
+        };
+        let mut app = App {
+            view: View::Tools,
+            tools_tab: ToolsTab::AudioTest,
+            audio_test_supported: Some(true),
+            audio_test_status: AudioTestStatus {
+                report_id: Some("report-1".into()),
+                report_ready: true,
+                ..AudioTestStatus::default()
+            },
+            audio_test_query: query.clone(),
+            audio_test_page_in_flight: true,
+            audio_test_page_in_flight_query: Some(query.clone()),
+            ..App::default()
+        };
+        let mut filtered = page("report-1");
+        filtered.query = query.clone();
+        filtered.matched = 2;
+        let _ = app.apply_audio_test_page(Ok(filtered));
+        assert_eq!(
+            app.audio_test_page.as_ref().map(|page| page.matched),
+            Some(2)
+        );
+        assert_eq!(app.audio_test_error, None);
+
+        // An old daemon ignores the query and returns the default query echo.
+        app.audio_test_query = query.clone();
+        app.audio_test_search_draft = "x".into();
+        app.audio_test_page_in_flight = true;
+        app.audio_test_page_in_flight_query = Some(query.clone());
+        let _ = app.apply_audio_test_page(Ok(page("report-1")));
+        assert_eq!(app.audio_test_query, AudioTestQuery::default());
+        assert_eq!(app.audio_test_search_draft, "");
+        assert!(
+            app.audio_test_error
+                .as_deref()
+                .is_some_and(|error| error.contains("不支持报告筛选"))
+        );
+        assert!(app.audio_test_page.is_some());
+
+        // A stale response for an older query is discarded and reloaded.
+        let latest = AudioTestQuery {
+            category: AudioTestCategory::Mirror,
+            ..AudioTestQuery::default()
+        };
+        app.audio_test_query = latest.clone();
+        app.audio_test_page = None;
+        app.audio_test_page_in_flight = true;
+        app.audio_test_page_in_flight_query = Some(query.clone());
+        app.audio_test_page_reload_pending = false;
+        let mut stale = page("report-1");
+        stale.query = query;
+        let _ = app.apply_audio_test_page(Ok(stale));
+        assert!(app.audio_test_page.is_none());
+        assert!(app.audio_test_page_in_flight);
+        assert_eq!(
+            app.audio_test_page_in_flight_query
+                .as_ref()
+                .map(|query| query.category),
+            Some(AudioTestCategory::Mirror)
+        );
     }
 
     #[test]

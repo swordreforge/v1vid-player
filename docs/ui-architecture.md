@@ -171,9 +171,14 @@ separately; lossy entries show “有损解码浮点（非原始规格）” and
 instead of claiming an original bit depth/sample rate; DSD entries (`dsd` observation) show
 the native DSD64–DSD1024 1-bit clock, mono/stereo channels, raw/DST compression, container and
 bits-per-channel, with “DSD 只读位流 / 频谱证据未启用 / 无容器校验和” notes, status label
-“只读”, no chart and no cliff/mirror/tone/source-rate inference). Entering the tab and
-finishing a job trigger `refresh_library` so the report's
-`library_revision` stale warning tracks the current snapshot.
+“只读”, no chart and no cliff/mirror/tone/source-rate inference). The report panel keeps
+read-only filters/sort across the full daemon report before pagination: search by title/path/
+entry ID/error code, category chips (cliff/mirror/fixed-tone/insufficient/DSD/skipped/error),
+declared quality chips (>48k/≤48k/unknown/mismatch) and sort chips (report order/max cliff/
+declared rate), with an explicit “匹配 N / 全部 M 项” line and “当前筛选没有匹配条目” empty
+state; old daemons that ignore the query are detected by the missing echo and fall back to the
+full report with a notice. Entering the tab and finishing a job trigger `refresh_library` so
+the report's `library_revision` stale warning tracks the current snapshot.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).

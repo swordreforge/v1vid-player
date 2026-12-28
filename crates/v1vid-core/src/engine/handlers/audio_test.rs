@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::api::dto::{AudioTestAnalyzeRequest, AudioTestScope};
+use crate::api::dto::{AudioTestAnalyzeRequest, AudioTestQuery, AudioTestScope};
 use crate::audio_test::AUDIO_TEST_DEFAULT_PAGE_LIMIT;
 use crate::engine::Engine;
 use crate::engine::handlers::str_param;
@@ -80,7 +80,17 @@ impl Engine {
             .ok_or_else(|| Error::Ipc("library.audio_test.result: missing report_id".into()))?;
         let cursor = parse_index(&params, "cursor", 0)?;
         let limit = parse_index(&params, "limit", AUDIO_TEST_DEFAULT_PAGE_LIMIT)?;
-        Reply::typed(&self.audio_test.result(report_id, cursor, limit)?)
+        let query: AudioTestQuery = match params.get("query") {
+            None | Some(Value::Null) => AudioTestQuery::default(),
+            Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+                Error::Ipc(format!("library.audio_test.result: invalid query: {error}"))
+            })?,
+        };
+        Reply::typed(
+            &self
+                .audio_test
+                .result_with_query(report_id, cursor, limit, &query)?,
+        )
     }
 
     pub(crate) fn library_audio_test_detail(&self, params: Value) -> Result<Reply> {

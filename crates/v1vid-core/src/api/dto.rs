@@ -961,6 +961,72 @@ pub struct AudioTestReportSummary {
     pub errors: usize,
 }
 
+/// Read-only report filter category. Filters only narrow the displayed list;
+/// they never change stored evidence or enable targets/writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestCategory {
+    #[default]
+    All,
+    Cliff,
+    Mirror,
+    Tone,
+    Insufficient,
+    Dsd,
+    Skipped,
+    Error,
+}
+
+/// Filter by the library's declared sample-rate quality (not a truth claim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestDeclaredQuality {
+    #[default]
+    All,
+    /// Declared sample rate above 48 kHz (includes DSD bit clocks).
+    HighRate,
+    /// Declared sample rate at or below 48 kHz.
+    Standard,
+    Unknown,
+    /// Declared sample rate differs from the observed evidence rate.
+    Mismatch,
+}
+
+/// Client-side view ordering applied by the daemon before pagination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestSort {
+    #[default]
+    ReportOrder,
+    /// Largest maximum band-limit cliff drop first; entries without cliffs last.
+    MaxCliff,
+    /// Declared sample rate descending, unknown last.
+    DeclaredRate,
+}
+
+/// Read-only report view query. Empty/default means the complete report in
+/// original order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct AudioTestQuery {
+    #[serde(default)]
+    pub category: AudioTestCategory,
+    #[serde(default)]
+    pub declared_quality: AudioTestDeclaredQuality,
+    #[serde(default)]
+    pub sort: AudioTestSort,
+    #[serde(default)]
+    pub search: String,
+}
+
+impl AudioTestQuery {
+    pub fn is_default(&self) -> bool {
+        self.category == AudioTestCategory::All
+            && self.declared_quality == AudioTestDeclaredQuality::All
+            && self.sort == AudioTestSort::ReportOrder
+            && self.search.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioTestReportPage {
     pub report: AudioTestReportSummary,
@@ -968,6 +1034,13 @@ pub struct AudioTestReportPage {
     pub entries: Vec<AudioTestEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<usize>,
+    /// Entries matching `query` in the full report (before pagination).
+    #[serde(default)]
+    pub matched: usize,
+    /// Query echoed by the daemon; old daemons omit it (deserializes to the
+    /// default query), letting the UI detect unsupported filters.
+    #[serde(default)]
+    pub query: AudioTestQuery,
 }
 
 /// How `library.organize.*` builds a plan: one media file at a time or one

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
-    AudioTestReportPage, AudioTestScope, AudioTestStatus, LibrarySnapshot, MetadataInventory,
-    MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SlimKind,
-    SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
+    AudioTestCategory, AudioTestDeclaredQuality, AudioTestReportPage, AudioTestScope,
+    AudioTestSort, AudioTestStatus, LibrarySnapshot, MetadataInventory, MetadataPlan,
+    MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SlimKind, SlimPlan,
+    SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -574,6 +575,12 @@ pub enum Message {
     AudioTestCancel,
     AudioTestRefresh,
     AudioTestPage(usize),
+    AudioTestSearchDraft(String),
+    AudioTestSearchApply,
+    AudioTestSetCategory(AudioTestCategory),
+    AudioTestSetDeclaredQuality(AudioTestDeclaredQuality),
+    AudioTestSetSort(AudioTestSort),
+    AudioTestClearFilter,
     AudioTestChartEntry(String),
     AudioTestChartChannel(Option<usize>),
     AudioTestToggleMode,

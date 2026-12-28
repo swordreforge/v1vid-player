@@ -113,6 +113,19 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             return Task::none();
         }
+        Message::AudioTestSearchDraft(query) => {
+            state.audio_test_search_draft = query;
+            return Task::none();
+        }
+        Message::AudioTestSearchApply => return state.apply_audio_test_search(),
+        Message::AudioTestSetCategory(category) => {
+            return state.set_audio_test_category(category);
+        }
+        Message::AudioTestSetDeclaredQuality(quality) => {
+            return state.set_audio_test_declared_quality(quality);
+        }
+        Message::AudioTestSetSort(sort) => return state.set_audio_test_sort(sort),
+        Message::AudioTestClearFilter => return state.clear_audio_test_filter(),
         Message::AudioTestChartEntry(entry_id) => {
             state.audio_test_chart_entry = Some(entry_id);
             state.audio_test_chart_channel = Some(0);

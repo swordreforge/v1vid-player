@@ -8,9 +8,10 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
-    AudioTestMode, AudioTestReportPage, AudioTestStatus, LibrarySnapshot, MetadataInventory,
-    MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo,
-    SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalSnapshot,
+    AudioTestMode, AudioTestQuery, AudioTestReportPage, AudioTestStatus, LibrarySnapshot,
+    MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
+    PlaylistSnapshot, SinkInfo, SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
+    SlimStatus, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -565,6 +566,10 @@ impl Default for App {
             slim_purge_armed: false,
             audio_test_status: AudioTestStatus::default(),
             audio_test_page: None,
+            audio_test_query: AudioTestQuery::default(),
+            audio_test_search_draft: String::new(),
+            audio_test_page_in_flight_query: None,
+            audio_test_page_reload_pending: false,
             audio_test_supported: None,
             audio_test_error: None,
             audio_test_status_error: None,
@@ -1013,6 +1018,12 @@ pub struct App {
     /// page, request flags and poll timestamp; no persisted settings.
     audio_test_status: AudioTestStatus,
     audio_test_page: Option<AudioTestReportPage>,
+    /// Session-only report filtering/sorting state (sent to the new daemon
+    /// pagination query; never persisted or applied to stored evidence).
+    audio_test_query: AudioTestQuery,
+    audio_test_search_draft: String,
+    audio_test_page_in_flight_query: Option<AudioTestQuery>,
+    audio_test_page_reload_pending: bool,
     audio_test_supported: Option<bool>,
     audio_test_error: Option<String>,
     audio_test_status_error: Option<String>,

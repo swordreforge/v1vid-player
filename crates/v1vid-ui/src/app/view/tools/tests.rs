@@ -972,6 +972,8 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         cursor: 0,
         entries: vec![ok_entry.clone(), err_entry.clone()],
         next_cursor: Some(50),
+        matched: 51,
+        query: v1vid_core::api::AudioTestQuery::default(),
     });
     app.library_revision = 7;
     let _ = app.tools_page_owned();
@@ -1208,6 +1210,8 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         cursor: 0,
         entries: vec![quick_entry],
         next_cursor: None,
+        matched: 1,
+        query: v1vid_core::api::AudioTestQuery::default(),
     });
     let _ = app.tools_page_owned();
     assert_eq!(
@@ -1248,6 +1252,43 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
             evidence: None,
         }],
         next_cursor: None,
+        matched: 51,
+        query: v1vid_core::api::AudioTestQuery::default(),
     });
     let _ = app.tools_page_owned();
+
+    // Filter/sort controls and filtered page states build in the read-only panel.
+    app.audio_test_query = v1vid_core::api::AudioTestQuery {
+        category: v1vid_core::api::AudioTestCategory::Cliff,
+        declared_quality: v1vid_core::api::AudioTestDeclaredQuality::HighRate,
+        sort: v1vid_core::api::AudioTestSort::MaxCliff,
+        search: "album".into(),
+    };
+    app.audio_test_search_draft = "album".into();
+    if let Some(page) = &mut app.audio_test_page {
+        page.query = app.audio_test_query.clone();
+        page.matched = 1;
+        page.next_cursor = None;
+    }
+    let _ = app.tools_page_owned();
+    let _ = app.apply_audio_test_search();
+    let _ = app.set_audio_test_category(v1vid_core::api::AudioTestCategory::Dsd);
+    let _ =
+        app.set_audio_test_declared_quality(v1vid_core::api::AudioTestDeclaredQuality::Mismatch);
+    let _ = app.set_audio_test_sort(v1vid_core::api::AudioTestSort::DeclaredRate);
+    let _ = app.clear_audio_test_filter();
+    assert_eq!(
+        super::audio_test::audio_test_category_label(v1vid_core::api::AudioTestCategory::Cliff),
+        "有断崖"
+    );
+    assert_eq!(
+        super::audio_test::audio_test_declared_quality_label(
+            v1vid_core::api::AudioTestDeclaredQuality::HighRate
+        ),
+        "高采样率 >48k"
+    );
+    assert_eq!(
+        super::audio_test::audio_test_sort_label(v1vid_core::api::AudioTestSort::MaxCliff),
+        "最大断崖"
+    );
 }

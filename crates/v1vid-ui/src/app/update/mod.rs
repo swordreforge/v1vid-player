@@ -161,6 +161,12 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::AudioTestCancel
         | Message::AudioTestRefresh
         | Message::AudioTestPage(..)
+        | Message::AudioTestSearchDraft(..)
+        | Message::AudioTestSearchApply
+        | Message::AudioTestSetCategory(..)
+        | Message::AudioTestSetDeclaredQuality(..)
+        | Message::AudioTestSetSort(..)
+        | Message::AudioTestClearFilter
         | Message::AudioTestChartEntry(..)
         | Message::AudioTestChartChannel(..)
         | Message::AudioTestToggleMode

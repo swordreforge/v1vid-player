@@ -5,10 +5,10 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 49 通过/6 ignored（含 WavPack/APE/PCM
-变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍扩展，见 §5.7–§5.8、§5.10、§5.12–§5.19），`a1_align.py` 7/7 合成
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 50 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍/报告筛选扩展，见 §5.7–§5.8、§5.10、§5.12–§5.20），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
-UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
+UI 服务/视图测试，UI lib 491 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
 
@@ -799,6 +799,36 @@ P3 剩余事项：
   参考 `EvidenceReport` 完全相等（含浮点证据/coverage/ranges）；完整 `v1vid-core` 678 通过/
   16 ignored、UI lib 490/2 ignored、CLI 14 通过、fmt/clippy `-D warnings`、fuzz `audio_test`
   check 通过。长区间测试未跑真实曲库或 release 基准。
+
+### 5.20 只读报告 UI 筛选/排序（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/api/{dto,client,mod}.rs`、`engine/handlers/audio_test.rs`、
+  `audio_test/task.rs`、`crates/v1vid-ui/src/app/{app,message,update/tools,view/form_cache,
+  view/tools/audio_test,services/audio_test}.rs` 与测试。
+- **数据契约**：`AudioTestReportPage` 增加 `matched`（筛选后总数）与 `query`（daemon 回显，
+  旧 daemon 缺失时反序列化为默认 query）；新增 `AudioTestQuery { category, declared_quality,
+  sort, search }` 及枚举：
+  - `category`: all/cliff/mirror/tone/insufficient/dsd/skipped/error
+  - `declared_quality`: all/high_rate (>48 kHz)/standard (≤48 kHz)/unknown/mismatch（标称
+    采样率与证据观测采样率不一致）
+  - `sort`: report_order/max_cliff（按全报告最大断崖 `drop_db` 降序，无断崖最后且同值保持
+    原报告顺序）/declared_rate（标称采样率降序，未知最后）
+  - `search`: 标题/路径/media_path/条目 ID/错误码不区分大小写子串匹配
+- **daemon 端分页前过滤**：`AudioTestJob::result_with_query` 在完整报告上筛选/排序后再按
+  cursor/limit 分页，`next_cursor` 基于匹配数，`detail` 仍可按 entry ID 查完整报告；默认 query
+  保持原行为（`library_audio_test_result` 旧签名不变，新 `..._with_query` 供 UI/IPC 使用；
+  engine handler 解析可选 `query`，非法值报 IPC 错误）。只读、不改证据/报告存储/目标或写入。
+- **UI**：报告面板新增只读筛选栏：搜索输入 + 应用筛选/重置；类别两行 8 个 chips；标称规格
+  5 个 chips；排序 3 个 chips；显示“匹配 N / 全部 M 项（只读筛选，不改变证据、不启用目标）”，
+  空筛选显示“当前筛选没有匹配条目”，分页/本页计数按当前查询。搜索输入用草稿+应用/回车，
+  不会每击键发 IPC；筛选切换在页面请求中时以 pending/reload 合并，仅安装与当前 query 一致
+  的响应；旧 daemon 忽略 query 时通过回显缺失识别，回退默认 query 并提示“当前 daemon 不支持
+  报告筛选，已显示全部条目”。`form_cache` 纳入 query/draft/matched/page.query。
+- **验证**：新增 core 查询单测（类别/标称质量/搜索/最大断崖与标称采样率排序/默认 query 校验）
+  与并行 job 的分页查询匹配/回显/cursor 校验；UI 新增筛选栏构建、旧 daemon/过期 query 回显
+  测试和服务层 query 测试。`audio_test` 共 **50 通过 / 6 ignored**，完整 `v1vid-core` 679
+  通过/16 ignored，UI lib **491 通过/2 ignored**，CLI 14 通过；fmt/clippy `-D warnings`、
+  fuzz `audio_test` check 通过。未跑真实显示环境截图/交互验收。
 
 ## 6. 下一步（已落盘路线）
 

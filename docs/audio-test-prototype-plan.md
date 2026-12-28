@@ -181,9 +181,11 @@
   包络并只收集抽样区间（在内存做 RMS/PSD 两遍，避免每段从头重解码）；DSD 仅校验覆盖位流
   范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告
-  `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。4 个新增 UI 服务/视图测试；
-  `cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt
-  通过。
+  `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。只读报告支持按标题/路径/
+  条目 ID 搜索、按证据类别（断崖/镜像/固定尖峰/证据不足/DSD 只读/跳过/错误）、标称规格（高采样率
+  >48k/≤48k/未知/标称与观测不一致）筛选，并按最大断崖跌落或标称采样率排序；筛选在 daemon 端
+  全报告分页前完成，不改证据/目标/写入。`ctl audio-test analyze --quick` 可用；`cargo test
+  -p v1vid-ui` lib 491 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt 通过。
 - **P4**：替换/回滚故障注入；为 A4/A5 提供实测基线。
 
 每个阶段的结果都记录：提交、平台、工具版本、种子/参数、夹具或样本数量、预期与实测、

@@ -3,7 +3,8 @@
 use super::*;
 use iced::widget::{canvas, checkbox, text_input};
 use v1vid_core::api::{
-    AudioTestEntry, AudioTestEntryStatus, AudioTestMode, AudioTestReportPage, AudioTestScope,
+    AudioTestCategory, AudioTestDeclaredQuality, AudioTestEntry, AudioTestEntryStatus,
+    AudioTestMode, AudioTestReportPage, AudioTestScope, AudioTestSort,
 };
 
 use super::audio_test_chart::{self, ChartStyle};
@@ -30,6 +31,37 @@ pub(super) fn audio_test_scope_label(scope: AudioTestScope) -> &'static str {
         AudioTestScope::Paths => "当前曲目",
         AudioTestScope::HighRate => "高采样率 (>48 kHz)",
         AudioTestScope::Library => "全部曲库",
+    }
+}
+
+pub(super) fn audio_test_category_label(category: AudioTestCategory) -> &'static str {
+    match category {
+        AudioTestCategory::All => "全部",
+        AudioTestCategory::Cliff => "有断崖",
+        AudioTestCategory::Mirror => "有镜像",
+        AudioTestCategory::Tone => "有固定尖峰",
+        AudioTestCategory::Insufficient => "证据不足",
+        AudioTestCategory::Dsd => "DSD 只读",
+        AudioTestCategory::Skipped => "跳过",
+        AudioTestCategory::Error => "错误",
+    }
+}
+
+pub(super) fn audio_test_declared_quality_label(quality: AudioTestDeclaredQuality) -> &'static str {
+    match quality {
+        AudioTestDeclaredQuality::All => "全部",
+        AudioTestDeclaredQuality::HighRate => "高采样率 >48k",
+        AudioTestDeclaredQuality::Standard => "≤48k",
+        AudioTestDeclaredQuality::Unknown => "未知",
+        AudioTestDeclaredQuality::Mismatch => "不一致",
+    }
+}
+
+pub(super) fn audio_test_sort_label(sort: AudioTestSort) -> &'static str {
+    match sort {
+        AudioTestSort::ReportOrder => "默认顺序",
+        AudioTestSort::MaxCliff => "最大断崖",
+        AudioTestSort::DeclaredRate => "标称采样率",
     }
 }
 
@@ -1063,6 +1095,139 @@ impl App {
                     .into(),
             );
         }
+        let query_active =
+            !self.audio_test_query.is_default() || !self.audio_test_search_draft.trim().is_empty();
+        rows.push(
+            row![
+                text_input("筛选标题 / 路径 / 条目 ID", &self.audio_test_search_draft)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .padding([5, 8])
+                    .on_input(Message::AudioTestSearchDraft)
+                    .on_submit(Message::AudioTestSearchApply)
+                    .width(Length::Fill),
+                self.audio_test_action_button(
+                    "应用筛选".into(),
+                    Some(Message::AudioTestSearchApply),
+                    accent,
+                    text_color,
+                    muted,
+                ),
+                self.audio_test_action_button(
+                    "重置".into(),
+                    query_active.then_some(Message::AudioTestClearFilter),
+                    accent,
+                    text_color,
+                    muted,
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        let categories = [
+            AudioTestCategory::All,
+            AudioTestCategory::Cliff,
+            AudioTestCategory::Mirror,
+            AudioTestCategory::Tone,
+            AudioTestCategory::Insufficient,
+            AudioTestCategory::Dsd,
+            AudioTestCategory::Skipped,
+            AudioTestCategory::Error,
+        ];
+        for (line, chunk) in categories.chunks(4).enumerate() {
+            let mut buttons: Vec<Element<'static, Message>> = vec![
+                text(if line == 0 { "类别" } else { " " })
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fixed(52.0))
+                    .into(),
+            ];
+            for &category in chunk {
+                buttons.push(self.audio_test_toggle_button(
+                    audio_test_category_label(category).into(),
+                    Some(Message::AudioTestSetCategory(category)),
+                    accent,
+                    text_color,
+                    muted,
+                    self.audio_test_query.category == category,
+                ));
+            }
+            rows.push(row(buttons).spacing(6).align_y(Alignment::Center).into());
+        }
+        let mut declared_buttons: Vec<Element<'static, Message>> = vec![
+            text("标称规格")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(52.0))
+                .into(),
+        ];
+        for quality in [
+            AudioTestDeclaredQuality::All,
+            AudioTestDeclaredQuality::HighRate,
+            AudioTestDeclaredQuality::Standard,
+            AudioTestDeclaredQuality::Unknown,
+            AudioTestDeclaredQuality::Mismatch,
+        ] {
+            declared_buttons.push(self.audio_test_toggle_button(
+                audio_test_declared_quality_label(quality).into(),
+                Some(Message::AudioTestSetDeclaredQuality(quality)),
+                accent,
+                text_color,
+                muted,
+                self.audio_test_query.declared_quality == quality,
+            ));
+        }
+        rows.push(
+            row(declared_buttons)
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+        );
+        let mut sort_buttons: Vec<Element<'static, Message>> = vec![
+            text("排序")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .width(Length::Fixed(52.0))
+                .into(),
+        ];
+        for sort in [
+            AudioTestSort::ReportOrder,
+            AudioTestSort::MaxCliff,
+            AudioTestSort::DeclaredRate,
+        ] {
+            sort_buttons.push(self.audio_test_toggle_button(
+                audio_test_sort_label(sort).into(),
+                Some(Message::AudioTestSetSort(sort)),
+                accent,
+                text_color,
+                muted,
+                self.audio_test_query.sort == sort,
+            ));
+        }
+        let matched_display = if page.query.is_default() {
+            report.total
+        } else {
+            page.matched
+        };
+        rows.push(
+            row![
+                row(sort_buttons).spacing(6).align_y(Alignment::Center),
+                text(format!(
+                    "匹配 {} / 全部 {} 项（只读筛选，不改变证据、不启用目标）",
+                    matched_display, report.total
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        );
         rows.push(
             text(audio_test_evidence_counts(page))
                 .font(typography::ui_font())
@@ -1094,15 +1259,17 @@ impl App {
                 muted,
             ));
         }
+        let total_label = if page.query.is_default() {
+            format!("共 {} 项", report.total)
+        } else {
+            format!("筛选匹配 {} / 全部 {} 项", page.matched, report.total)
+        };
         pager.push(
-            text(format!(
-                "第 {page_start}–{page_end} 项 / 共 {} 项",
-                report.total
-            ))
-            .font(typography::ui_font())
-            .size(self.px(typography::CAPTION))
-            .color(muted)
-            .into(),
+            text(format!("第 {page_start}–{page_end} 项 / {total_label}"))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
         );
         if page.next_cursor.is_some() {
             pager.push(self.audio_test_action_button(
@@ -1120,8 +1287,13 @@ impl App {
         }
 
         if page.entries.is_empty() {
+            let empty_message = if report.total == 0 {
+                "报告没有条目。"
+            } else {
+                "当前筛选没有匹配条目。"
+            };
             rows.push(
-                text("报告没有条目。")
+                text(empty_message)
                     .font(typography::ui_font())
                     .size(self.px(typography::BODY))
                     .color(muted)

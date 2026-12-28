@@ -17,8 +17,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::dto::{
-    AudioTestAnalyzeRequest, AudioTestEntry, AudioTestEntryStatus, AudioTestReportPage,
-    AudioTestReportSummary, AudioTestScope, AudioTestSpan, AudioTestStatus,
+    AudioTestAnalyzeRequest, AudioTestCategory, AudioTestDeclaredQuality, AudioTestEntry,
+    AudioTestEntryStatus, AudioTestQuery, AudioTestReportPage, AudioTestReportSummary,
+    AudioTestScope, AudioTestSort, AudioTestSpan, AudioTestStatus,
 };
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -207,6 +208,16 @@ impl AudioTestJob {
         cursor: usize,
         limit: usize,
     ) -> Result<AudioTestReportPage> {
+        self.result_with_query(report_id, cursor, limit, &AudioTestQuery::default())
+    }
+
+    pub fn result_with_query(
+        &self,
+        report_id: &str,
+        cursor: usize,
+        limit: usize,
+        query: &AudioTestQuery,
+    ) -> Result<AudioTestReportPage> {
         if !(1..=AUDIO_TEST_MAX_PAGE_LIMIT).contains(&limit) {
             return Err(Error::Ipc(format!(
                 "library.audio_test.result: limit must be in 1..={AUDIO_TEST_MAX_PAGE_LIMIT}"
@@ -222,20 +233,26 @@ impl AudioTestJob {
         if report.summary.report_id != report_id {
             return Err(Error::Other("音频测试报告已过期或不存在".into()));
         }
-        if cursor > report.entries.len() {
+        let indices = audio_test_query_indices(&report.entries, query);
+        let matched = indices.len();
+        if cursor > matched {
             return Err(Error::Ipc(format!(
-                "library.audio_test.result: cursor {cursor} exceeds total {}",
-                report.entries.len()
+                "library.audio_test.result: cursor {cursor} exceeds matched {matched}"
             )));
         }
-        let end = cursor.saturating_add(limit).min(report.entries.len());
-        let entries = report.entries[cursor..end].to_vec();
-        let next_cursor = (end < report.entries.len()).then_some(end);
+        let end = cursor.saturating_add(limit).min(matched);
+        let entries = indices[cursor..end]
+            .iter()
+            .map(|&index| report.entries[index].clone())
+            .collect();
+        let next_cursor = (end < matched).then_some(end);
         Ok(AudioTestReportPage {
             report: report.summary.clone(),
             cursor,
             entries,
             next_cursor,
+            matched,
+            query: query.clone(),
         })
     }
 
@@ -300,6 +317,141 @@ fn finish_job(job: &AudioTestJob, outcome: Result<Option<StoredReport>>) {
             }
         }
     }
+}
+
+fn entry_has_cliff(entry: &AudioTestEntry) -> bool {
+    entry.evidence.as_ref().is_some_and(|evidence| {
+        evidence
+            .channels
+            .iter()
+            .any(|channel| !channel.band_limit_cliffs.is_empty())
+    })
+}
+
+fn entry_max_cliff_drop(entry: &AudioTestEntry) -> f64 {
+    entry
+        .evidence
+        .as_ref()
+        .map(|evidence| {
+            evidence
+                .channels
+                .iter()
+                .flat_map(|channel| channel.band_limit_cliffs.iter())
+                .map(|cliff| cliff.drop_db)
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+fn entry_matches_category(entry: &AudioTestEntry, category: AudioTestCategory) -> bool {
+    match category {
+        AudioTestCategory::All => true,
+        AudioTestCategory::Cliff => entry_has_cliff(entry),
+        AudioTestCategory::Mirror => entry.evidence.as_ref().is_some_and(|evidence| {
+            evidence
+                .channels
+                .iter()
+                .any(|channel| !channel.mirror_images.is_empty())
+        }),
+        AudioTestCategory::Tone => entry.evidence.as_ref().is_some_and(|evidence| {
+            evidence
+                .channels
+                .iter()
+                .any(|channel| channel.fixed_conversion_tones.present)
+        }),
+        AudioTestCategory::Insufficient => entry
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.insufficient),
+        AudioTestCategory::Dsd => entry
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.dsd.is_some()),
+        AudioTestCategory::Skipped => entry.status == AudioTestEntryStatus::Skipped,
+        AudioTestCategory::Error => entry.status == AudioTestEntryStatus::Error,
+    }
+}
+
+fn entry_matches_declared_quality(
+    entry: &AudioTestEntry,
+    quality: AudioTestDeclaredQuality,
+) -> bool {
+    match quality {
+        AudioTestDeclaredQuality::All => true,
+        AudioTestDeclaredQuality::HighRate => {
+            entry.declared_sample_rate.is_some_and(|rate| rate > 48_000)
+        }
+        AudioTestDeclaredQuality::Standard => entry
+            .declared_sample_rate
+            .is_some_and(|rate| rate <= 48_000),
+        AudioTestDeclaredQuality::Unknown => entry.declared_sample_rate.is_none(),
+        AudioTestDeclaredQuality::Mismatch => match (
+            entry.declared_sample_rate,
+            entry.evidence.as_ref().map(|evidence| evidence.sample_rate),
+        ) {
+            (Some(declared), Some(observed)) => declared != observed,
+            _ => false,
+        },
+    }
+}
+
+fn entry_matches_search(entry: &AudioTestEntry, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    [
+        Some(entry.path.as_str()),
+        entry.title.as_deref(),
+        entry.media_path.as_deref(),
+        Some(entry.entry_id.as_str()),
+        entry.error_code.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| text.to_lowercase().contains(needle_lower))
+}
+
+/// Applies report filtering/sorting without mutating stored entries. The
+/// returned indices preserve report order for equal sort keys.
+pub(super) fn audio_test_query_indices(
+    entries: &[AudioTestEntry],
+    query: &AudioTestQuery,
+) -> Vec<usize> {
+    let needle_lower = query.search.trim().to_lowercase();
+    let mut indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry_matches_category(entry, query.category)
+                && entry_matches_declared_quality(entry, query.declared_quality)
+                && entry_matches_search(entry, &needle_lower)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    match query.sort {
+        AudioTestSort::ReportOrder => {}
+        AudioTestSort::MaxCliff => {
+            indices.sort_by(|&left, &right| {
+                entry_max_cliff_drop(&entries[right])
+                    .total_cmp(&entry_max_cliff_drop(&entries[left]))
+                    .then_with(|| left.cmp(&right))
+            });
+        }
+        AudioTestSort::DeclaredRate => {
+            indices.sort_by(|&left, &right| {
+                let left_rate = entries[left].declared_sample_rate;
+                let right_rate = entries[right].declared_sample_rate;
+                let order = match (left_rate, right_rate) {
+                    (Some(left), Some(right)) => right.cmp(&left),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+                order.then_with(|| left.cmp(&right))
+            });
+        }
+    }
+    indices
 }
 
 fn selection_tracks(db: &Db, request: &AudioTestAnalyzeRequest) -> Result<(u64, Vec<Selection>)> {
