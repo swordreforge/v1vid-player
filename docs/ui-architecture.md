@@ -149,8 +149,11 @@ fingerprints status/page/error/chart state. Each report channel also carries a b
 linear peak-hold curve (`spectrum_curve_dbfs`, 0 Hz to Nyquist, dBFS); the selected entry renders a
 read-only canvas chart (`view/tools/audio_test_chart.rs`) with 0–Nyquist frequency grid,
 -140–0 dBFS scale, cliff and fixed-tone vertical markers, and `左声道/右声道/叠加` switching for
-stereo plus `查看频谱` entry selection. Multi-path/album range selection and quick/sampled mode remain
-deferred.
+stereo plus `查看频谱` entry selection. The inline picker (`选择文件…` / `专辑范围…`) offers searchable
+file rows (default `仅高采样率 (>48 kHz)`, 50 visible rows, per-path checkboxes and clear) and
+searchable album rows (50 visible, per-album checkboxes), starting `scope=paths` with the
+selected paths or the union of tracks in selected albums; picker/selection state is session-only
+and fingerprinted in `form_revision`. Quick/sampled mode remains deferred.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).

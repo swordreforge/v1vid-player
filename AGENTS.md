@@ -150,8 +150,8 @@ must-follow rules and pointers.
   `app/view/tools/audio_test.rs`) starts only on click, polls/cancels by job id, pages
   reports, rejects stale status/page replies, degrades on old daemons, and renders
   per-channel text evidence + 256-point `spectrum_curve_dbfs` canvas chart (left/right/overlay,
-  cliff/tone markers) with `calibrated=false`/stale-revision warnings; multi-path/album range
-  selection and quick mode are deferred. No DB/config/audio
+  cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
+  with `calibrated=false`/stale-revision warnings; quick mode is deferred. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
   playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
   target/corpus and bad-fixture/long-file stress/alignment scripts under
@@ -166,7 +166,7 @@ must-follow rules and pointers.
   core/IPC: 23 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures
   matched Python v2 plus 2 authorized real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
-  prototype plan §8 / results §6: finish A2 range selection/quick mode, expand labelled
+  prototype plan §8 / results §6: finish A2 quick mode, expand labelled
   calibration/holdout sets, and Windows real-machine validation. Production
   suspected classification, targets and write paths stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,

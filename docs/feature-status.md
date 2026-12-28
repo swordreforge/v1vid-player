@@ -463,8 +463,9 @@
   sub-tab `音频测试` (`ToolsTab::AudioTest`) adds explicit current-track/high-rate/library
   starts, status polling, job-id cancellation, paginated text evidence, old-daemon and
   stale-report handling, `calibrated=false` warnings, and a bounded 256-point peak-hold
-  spectrum curve chart with left/right/overlay channel switching and cliff/tone markers;
-  multi-path/album range selection and quick mode are deferred. A3–A5 trial/write UI, DB writes,
+  spectrum curve chart with left/right/overlay channel switching and cliff/tone markers,
+  plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs;
+  quick mode is deferred. A3–A5 trial/write UI, DB writes,
   encoder/replacement path, production classification/targets and threshold calibration
   remain disabled; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
   See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
