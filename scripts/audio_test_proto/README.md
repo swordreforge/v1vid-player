@@ -109,3 +109,16 @@ for the ignored strict-reader test:
 V1VID_AUDIO_TEST_REAL_LIST=/tmp/opencode/audio-test-proto-p1-library/selected-paths.txt \
   cargo test -p v1vid-core --lib audio_test::tests::p1_real_samples_strict_read -- --ignored --nocapture
 ```
+
+Known-positive real album check (user-provided archive, extract FLACs to a temp
+directory only; never commit the audio):
+
+```sh
+python3 scripts/audio_test_proto/p1_pilot.py \
+  --samples-dir /tmp/opencode/audio-test-proto-p1-known/extracted \
+  --manifest scripts/audio_test_proto/p1_known_upsample_manifest.json \
+  --report /tmp/opencode/audio-test-proto-p1-known/report-album.json
+```
+
+The manifest groups all 13 tracks of the user-confirmed upsampled 192 kHz/24-bit
+album as one release cluster while still carrying per-track rows.

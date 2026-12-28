@@ -1,0 +1,140 @@
+{
+  "manifest_version": 1,
+  "dataset": "known-upsample-faye-wong-192k-album",
+  "provenance": "User-provided real commercial album archive; user states it is a confirmed upsampled sample (non-generated).",
+  "authorization": "User authorized read-only local testing on 2026-12-28; extract only to a temporary directory, never commit audio files.",
+  "notes": "13 tracks from one album/release cluster. All count as one release cluster for conservative independence; track-level rows are reported for diagnosis only. Archive SHA-256: b0b1241fb58ec2e5c1cbbdd4b5564fced9cd093cf11aa460fac231577fe6b371.",
+  "samples": [
+    {
+      "id": "known-upsample-01",
+      "file": "1.世界赠予我的.flac",
+      "group": "known-upsample-track-01",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_01",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-02",
+      "file": "10.执迷不悔(国).flac",
+      "group": "known-upsample-track-02",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_02",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-03",
+      "file": "11.但愿人长久.flac",
+      "group": "known-upsample-track-03",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_03",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-04",
+      "file": "12.容易受伤的女人(国).flac",
+      "group": "known-upsample-track-04",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_04",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-05",
+      "file": "13.因为爱情.flac",
+      "group": "known-upsample-track-05",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_05",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-06",
+      "file": "2.如愿.flac",
+      "group": "known-upsample-track-06",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_06",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-07",
+      "file": "3.传奇.flac",
+      "group": "known-upsample-track-07",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_07",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-08",
+      "file": "4.匆匆那年.flac",
+      "group": "known-upsample-track-08",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_08",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-09",
+      "file": "5.归途有风.flac",
+      "group": "known-upsample-track-09",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_09",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-10",
+      "file": "6.致青春.flac",
+      "group": "known-upsample-track-10",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_10",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-11",
+      "file": "7.你在终点等我.flac",
+      "group": "known-upsample-track-11",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_11",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-12",
+      "file": "8.人间.flac",
+      "group": "known-upsample-track-12",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_12",
+      "expected_suspected": true
+    },
+    {
+      "id": "known-upsample-13",
+      "file": "9.红豆.flac",
+      "group": "known-upsample-track-13",
+      "cluster": "faye-wong-gift-album-192k",
+      "role": "primary",
+      "source": "known_upsampled_real",
+      "variant": "album_track_13",
+      "expected_suspected": true
+    }
+  ],
+  "derived": []
+}

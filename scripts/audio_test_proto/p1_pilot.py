@@ -231,6 +231,7 @@ def main() -> int:
             {
                 "id": sample["id"],
                 "group": sample["group"],
+                "cluster": sample.get("cluster", sample["group"]),
                 "role": sample["role"],
                 "source": sample["source"],
                 "variant": sample["variant"],
@@ -290,18 +291,21 @@ def main() -> int:
         primary = next(item for item in items if item["role"] == "primary")
         observed = primary["evidence"]["classification"]
         expected = primary["expected_suspected"]
-        if observed == "insufficient":
-            outcome = "insufficient"
+        if expected:
+            outcome = "true_positive" if observed == "suspected_upsample" else "false_negative"
         elif observed == "suspected_upsample":
-            outcome = "false_positive" if not expected else "true_positive"
+            outcome = "false_positive"
+        elif observed == "insufficient":
+            outcome = "insufficient"
         else:
-            outcome = "false_negative" if expected else "true_negative"
+            outcome = "true_negative"
         variant_classes = {
             item["id"]: item["evidence"]["classification"] for item in items
         }
         group_summary[group] = {
             "independent_samples": 1,
             "files": [item["id"] for item in items],
+            "clusters": sorted({item.get("cluster", item["group"]) for item in items}),
             "primary": primary["id"],
             "expected_suspected": bool(expected),
             "primary_classification": observed,
@@ -317,9 +321,23 @@ def main() -> int:
 
     direct_outcomes = [item["outcome"] for item in group_summary.values()]
     direct_groups = len(group_summary)
+    independent_clusters = len(
+        {item.get("cluster", item["group"]) for item in report["direct_samples"]}
+    )
     false_positive_groups = direct_outcomes.count("false_positive")
+    false_negative_groups = direct_outcomes.count("false_negative")
+    true_positive_groups = direct_outcomes.count("true_positive")
     true_negative_groups = direct_outcomes.count("true_negative")
     insufficient_direct_groups = direct_outcomes.count("insufficient")
+    positive_groups = sum(
+        1 for item in group_summary.values() if item["expected_suspected"]
+    )
+    negative_groups = direct_groups - positive_groups
+    observed_insufficient_groups = sum(
+        1
+        for item in group_summary.values()
+        if item["primary_classification"] == "insufficient"
+    )
     direct_files = report["direct_samples"]
     direct_suspected_files = sum(
         1
@@ -344,25 +362,67 @@ def main() -> int:
         1 for item in derived_rows if item["evidence"]["allowed_targets"]
     )
 
+    direct_rates = sorted(
+        {item["spec"]["sample_rate"] for item in report["direct_samples"]}
+    )
+    direct_bits = sorted(
+        {item["spec"]["bits_per_sample"] for item in report["direct_samples"]}
+    )
+    blockers = []
+    if independent_clusters < 20:
+        blockers.append(
+            f"only {independent_clusters} independent source clusters (<20 minimum pilot target)"
+        )
+    if positive_groups == 0:
+        blockers.append("no independent known-upsampled positive recordings")
+    if negative_groups == 0:
+        blockers.append("no expected-negative control recordings")
+    blockers.extend(
+        [
+            f"direct sample rates={direct_rates}, bits={direct_bits}; formal stratified calibration still needs labelled native high-rate/low-pass/analog/lossy/DSD partitions",
+            "no holdout partition; thresholds remain prototype-only",
+        ]
+    )
+    if false_negative_groups:
+        blockers.append(
+            f"known-positive misses: {false_negative_groups}/{positive_groups} groups"
+        )
+    if false_positive_groups:
+        blockers.append(
+            f"prototype false-positive groups: {false_positive_groups}/{direct_groups}"
+        )
+    if derived_rows and derived_source_match < len(derived_rows):
+        blockers.append(
+            f"derived 48->96 source match failed: {derived_source_match}/{len(derived_rows)}"
+        )
     report["summary"] = {
         "direct_groups": direct_groups,
+        "independent_source_clusters": independent_clusters,
         "direct_files": len(direct_files),
         "direct_group_outcomes": {
             "false_positive": false_positive_groups,
             "true_negative": true_negative_groups,
             "insufficient": insufficient_direct_groups,
-            "true_positive": direct_outcomes.count("true_positive"),
-            "false_negative": direct_outcomes.count("false_negative"),
+            "true_positive": true_positive_groups,
+            "false_negative": false_negative_groups,
         },
+        "direct_positive_groups": positive_groups,
+        "direct_negative_groups": negative_groups,
+        "direct_observed_insufficient_groups": observed_insufficient_groups,
+        "direct_positive_recall": round(true_positive_groups / positive_groups, 4)
+        if positive_groups
+        else None,
         "direct_false_positive_groups": false_positive_groups,
         "direct_false_positive_rate": round(
-            false_positive_groups / direct_groups, 4
+            false_positive_groups / negative_groups, 4
         )
-        if direct_groups
-        else 0.0,
+        if negative_groups
+        else None,
         "direct_false_positive_rate_wilson_95": wilson_interval(
-            false_positive_groups, direct_groups
-        ),
+            false_positive_groups, negative_groups
+        )
+        if negative_groups
+        else None,
         "direct_suspected_files": direct_suspected_files,
         "direct_variant_consistency": all(
             item["variant_classes_consistent"] for item in group_summary.values()
@@ -374,14 +434,7 @@ def main() -> int:
         "threshold_tuning_performed": False,
         "p0_analyzer_frozen": True,
         "formal_calibration_gate_met": False,
-        "formal_calibration_blockers": [
-            f"only {direct_groups} independent direct recordings (<20 minimum pilot target)",
-            "no independent known-upsampled real recordings (derived copies reuse the same groups)",
-            "direct files are only 48 kHz/24-bit; no 88.2/96/176.4/192 kHz native or known low-pass/analog/DSD strata",
-            f"prototype false-positive groups: {false_positive_groups}/{direct_groups}",
-            f"derived 48->96 source match failed: {derived_source_match}/{len(derived_rows)}",
-            "no holdout partition; thresholds remain prototype-only",
-        ],
+        "formal_calibration_blockers": blockers,
     }
 
     source_checks = {}
@@ -429,8 +482,10 @@ def main() -> int:
         )
     print(
         "summary: "
-        f"direct groups={direct_groups} false_positives={false_positive_groups} "
-        f"true_negatives={true_negative_groups} "
+        f"direct groups={direct_groups} clusters={independent_clusters} "
+        f"false_positives={false_positive_groups} true_negatives={true_negative_groups} "
+        f"true_positives={true_positive_groups} false_negatives={false_negative_groups} "
+        f"insufficient={insufficient_direct_groups} "
         f"derived suspected={derived_any_suspected}/{len(derived_rows)} "
         f"source_match={derived_source_match}/{len(derived_rows)} "
         f"unchanged={unchanged} formal_gate=NOT_MET"
