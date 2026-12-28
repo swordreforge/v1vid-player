@@ -151,8 +151,10 @@
   块间检查取消/限额并在两遍核对帧数与文件快照/身份/路径；`analyze_file`/`analyze_source`
   输出拆分证据 `BandLimitCliff`（含 `source_rate_candidates`/`non_standard`）、`MirrorImage`、
   `FixedConversionTones`、`UltrasonicContent`、`InsufficientReason`，并附容器/位深/源帧数；
-  不输出生产分类或目标，不写 DB/配置/音频。`audio_test/task.rs` 的 `AudioTestJob` 单 worker
-  支持 `paths`/`high_rate`/`library` 范围与 `full` 模式，逐项错误隔离、同媒体同 span 复用结果；
+  不输出生产分类或目标，不写 DB/配置/音频。`audio_test/task.rs` 的 `AudioTestJob` 使用按核心数
+  配置的有界只读 worker 池（逻辑核数减 1、上限 32、不超过条目数；大文件优先调度；单飞缓存按
+  同媒体同 span 复用；保持报告顺序，取消会唤醒等待者并回收线程），支持 `paths`/`high_rate`/
+  `library` 范围与 `full`/`quick` 模式，逐项错误隔离；
   只保留 1 份完成报告，新任务立即作废旧 `job_id`/`report_id`，分页每页最多 50 条，取消绑定
   `job_id`。`library.audio_test.{analyze,status,result,detail,cancel}` 经 `Engine::dispatch` 注册，
   与扫描/响度/分类/整理/元数据/瘦身/引用变更双向互斥（只读检查可与播放共存），

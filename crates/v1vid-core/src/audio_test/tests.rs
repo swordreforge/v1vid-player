@@ -4653,6 +4653,190 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
 }
 
 #[test]
+fn a1_job_parallel_workers_preserve_order_cache_and_match_single_worker() {
+    use crate::api::dto::{
+        AudioTestAnalyzeRequest, AudioTestEntryStatus, AudioTestMode, AudioTestScope,
+    };
+    use crate::db::Db;
+    use crate::model::Track;
+
+    assert_eq!(super::task::audio_test_worker_count(0), 0);
+    assert_eq!(super::task::audio_test_worker_count(1), 1);
+    let workers_for_four = super::task::audio_test_worker_count(4);
+    assert!((1..=4).contains(&workers_for_four));
+
+    let temp = TempDir::new("job-parallel");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    let specs = [
+        ("a.wav", 48_000usize, 11u64),
+        ("b.wav", 72_000, 23),
+        ("c.wav", 96_000, 37),
+        ("d.wav", 60_000, 41),
+        ("e.wav", 84_000, 53),
+    ];
+    let mut music_paths = Vec::new();
+    for (name, frames, seed) in specs {
+        let path = root.join(name);
+        write_wav(&path, 1, 48_000, 24, &[a1_white_noise(frames, 0.05, seed)]);
+        let path_string = path.to_string_lossy().into_owned();
+        db.upsert_track(&Track {
+            path: path_string.clone(),
+            title: name.into(),
+            sample_rate: Some(48_000),
+            channels: Some(1),
+            size: fs::metadata(&path).unwrap().len(),
+            ..Track::default()
+        })
+        .unwrap();
+        music_paths.push(path_string);
+    }
+    let a_media = root.join("a.wav");
+    let mut cue_paths = Vec::new();
+    for suffix in 1..=2 {
+        let virtual_path = format!("{}#cue{suffix}", a_media.to_string_lossy());
+        db.upsert_track(&Track {
+            path: virtual_path.clone(),
+            title: format!("Cue {suffix}"),
+            media_path: Some(a_media.to_string_lossy().into_owned()),
+            cue_start_ms: Some(0),
+            cue_end_ms: Some(500),
+            sample_rate: Some(48_000),
+            channels: Some(1),
+            size: fs::metadata(&a_media).unwrap().len(),
+            ..Track::default()
+        })
+        .unwrap();
+        cue_paths.push(virtual_path);
+    }
+    let bad_path = root.join("bad.wav");
+    fs::write(&bad_path, b"not an audio stream").unwrap();
+    let bad_string = bad_path.to_string_lossy().into_owned();
+    db.upsert_track(&Track {
+        path: bad_string.clone(),
+        title: "Bad".into(),
+        sample_rate: Some(48_000),
+        channels: Some(1),
+        size: fs::metadata(&bad_path).unwrap().len(),
+        ..Track::default()
+    })
+    .unwrap();
+    let missing = root.join("missing.wav").to_string_lossy().into_owned();
+    let request_paths = vec![
+        music_paths[0].clone(),
+        cue_paths[0].clone(),
+        music_paths[1].clone(),
+        missing.clone(),
+        cue_paths[1].clone(),
+        bad_string.clone(),
+        music_paths[2].clone(),
+        music_paths[3].clone(),
+        music_paths[4].clone(),
+    ];
+
+    let single_request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: request_paths.clone(),
+    };
+    let single_job = super::AudioTestJob::new();
+    assert!(single_job.start_with_workers(db.clone(), vec![root.clone()], single_request, 1));
+    let single_status = wait_for_audio_test_job(&single_job);
+    assert_eq!(single_status.last_error, None, "{single_status:?}");
+    let single_page = single_job
+        .result(single_status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+
+    let parallel_request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: request_paths.clone(),
+    };
+    let parallel_job = super::AudioTestJob::new();
+    assert!(parallel_job.start_with_workers(db.clone(), vec![root.clone()], parallel_request, 4));
+    let parallel_status = wait_for_audio_test_job(&parallel_job);
+    assert_eq!(parallel_status.last_error, None, "{parallel_status:?}");
+    assert_eq!(parallel_status.current, None);
+    assert_eq!(parallel_status.total, 9);
+    assert_eq!(parallel_status.done, 9);
+    assert_eq!(parallel_status.analyzed, 7);
+    assert_eq!(parallel_status.skipped, 1);
+    assert_eq!(parallel_status.errors, 1);
+    let parallel_page = parallel_job
+        .result(parallel_status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+    let paths: Vec<&str> = parallel_page
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(paths, request_paths);
+    assert_eq!(
+        parallel_page.entries[1].evidence, parallel_page.entries[4].evidence,
+        "duplicate CUE media/span shares one analysis outcome"
+    );
+    assert_eq!(parallel_page.entries[3].status, AudioTestEntryStatus::Error);
+    assert_eq!(
+        parallel_page.entries[3].error_code.as_deref(),
+        Some("not_found")
+    );
+    assert_eq!(
+        parallel_page.entries[5].status,
+        AudioTestEntryStatus::Skipped
+    );
+    assert_eq!(
+        serde_json::to_value(&parallel_page.entries).unwrap(),
+        serde_json::to_value(&single_page.entries).unwrap(),
+        "parallel report entries must match the sequential report exactly"
+    );
+}
+
+#[test]
+fn a1_job_parallel_cancel_aborts_workers_and_discards_report() {
+    use crate::api::dto::{AudioTestAnalyzeRequest, AudioTestMode, AudioTestScope};
+    use crate::db::Db;
+    use crate::model::Track;
+
+    let temp = TempDir::new("job-parallel-cancel");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let source = fixture_path("slim/song_48k.flac");
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    let mut paths = Vec::new();
+    for index in 0..4 {
+        let path = root.join(format!("track-{index}.flac"));
+        fs::copy(&source, &path).unwrap();
+        let path_string = path.to_string_lossy().into_owned();
+        db.upsert_track(&Track {
+            path: path_string.clone(),
+            title: format!("Track {index}"),
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            size: fs::metadata(&path).unwrap().len(),
+            ..Track::default()
+        })
+        .unwrap();
+        paths.push(path_string);
+    }
+    let request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths,
+    };
+    let job = super::AudioTestJob::new();
+    assert!(job.start_with_workers(db, vec![root], request, 4));
+    let job_id = job.status().job_id.expect("running job id");
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(job.cancel(&job_id).is_ok());
+    let status = wait_for_audio_test_job(&job);
+    assert!(status.cancelled, "{status:?}");
+    assert!(!status.report_ready, "{status:?}");
+    assert_eq!(status.report_id, None);
+    assert_eq!(status.current, None);
+}
+
+#[test]
 fn a1_quick_sampled_ranges_are_bounded_and_include_ends() {
     use super::evidence::quick_sampled_ranges;
 

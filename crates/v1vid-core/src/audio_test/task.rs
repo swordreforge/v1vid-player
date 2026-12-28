@@ -1,16 +1,20 @@
 //! Background task and bounded report store for the read-only audio-test A1
 //! IPC/CLI surface.
 //!
-//! The worker streams selected library rows one at a time through the strict
-//! reader and publishes only one complete report. A new job clears the old
-//! report immediately, so stale report ids and late results can never be
-//! mistaken for the current run.
+//! The job streams selected library rows through the strict reader using a
+//! bounded worker pool sized from available CPU parallelism (one logical core
+//! is left for playback/UI, capped at [`MAX_AUDIO_TEST_WORKERS`]) and
+//! publishes only one complete report. A new job clears the old report
+//! immediately, so stale report ids and late results can never be mistaken
+//! for the current run. Report order, cache reuse and cancellation semantics
+//! are identical to the single-worker path.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::dto::{
     AudioTestAnalyzeRequest, AudioTestEntry, AudioTestEntryStatus, AudioTestReportPage,
@@ -28,6 +32,10 @@ use super::source::{SourceProvenance, resolve_track};
 pub const MAX_AUDIO_TEST_ENTRIES: usize = 20_000;
 pub const AUDIO_TEST_DEFAULT_PAGE_LIMIT: usize = 50;
 pub const AUDIO_TEST_MAX_PAGE_LIMIT: usize = 50;
+/// Upper bound on audio-test worker threads; typical desktop core counts are
+/// used directly (minus one core of headroom), this only protects very large
+/// servers from excessive concurrent disk/decoder memory.
+pub const MAX_AUDIO_TEST_WORKERS: usize = 32;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -111,6 +119,27 @@ impl AudioTestJob {
         roots: Vec<PathBuf>,
         request: AudioTestAnalyzeRequest,
     ) -> bool {
+        self.start_with_worker_limit(db, roots, request, None)
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_with_workers(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        roots: Vec<PathBuf>,
+        request: AudioTestAnalyzeRequest,
+        workers: usize,
+    ) -> bool {
+        self.start_with_worker_limit(db, roots, request, Some(workers))
+    }
+
+    fn start_with_worker_limit(
+        self: &Arc<Self>,
+        db: Arc<Db>,
+        roots: Vec<PathBuf>,
+        request: AudioTestAnalyzeRequest,
+        worker_limit: Option<usize>,
+    ) -> bool {
         if self
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -135,7 +164,8 @@ impl AudioTestJob {
         let spawned = std::thread::Builder::new()
             .name("v1vid-audio-test".into())
             .spawn(move || {
-                let outcome = run_audio_test(&db, &roots, &request, &job);
+                let outcome =
+                    run_audio_test_with_workers(&db, &roots, &request, &job, worker_limit);
                 finish_job(&job, outcome);
                 job.running.store(false, Ordering::Release);
             });
@@ -378,11 +408,241 @@ fn set_current(job: &AudioTestJob, path: &str) {
     }
 }
 
-fn run_audio_test(
+/// Worker count based on available logical parallelism. One core is left for
+/// playback/UI scheduling, capped at [`MAX_AUDIO_TEST_WORKERS`] and never more
+/// than the number of selected entries.
+pub(super) fn audio_test_worker_count(task_count: usize) -> usize {
+    if task_count == 0 {
+        return 0;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |value| value.get());
+    let workers = cores.saturating_sub(1).clamp(1, MAX_AUDIO_TEST_WORKERS);
+    workers.min(task_count).max(1)
+}
+
+type CacheKey = (PathBuf, Option<(u64, u64)>);
+
+enum CacheState {
+    InFlight,
+    Ready(CachedOutcome),
+}
+
+enum CacheAcquire {
+    Ready(CachedOutcome),
+    Compute,
+    Cancelled,
+}
+
+/// Single-flight cache for analysis outcomes keyed by physical media + span.
+/// Concurrent entries sharing one CUE/media span wait for the owner instead of
+/// decoding the same audio twice.
+struct AnalysisCache {
+    state: Mutex<HashMap<CacheKey, CacheState>>,
+    ready: Condvar,
+}
+
+impl AnalysisCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(HashMap::new()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, HashMap<CacheKey, CacheState>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn acquire(&self, key: &CacheKey, cancel: &CancelFlag) -> CacheAcquire {
+        let mut state = self.lock_state();
+        loop {
+            if cancel.is_cancelled() {
+                return CacheAcquire::Cancelled;
+            }
+            match state.get(key) {
+                Some(CacheState::Ready(outcome)) => {
+                    return CacheAcquire::Ready(outcome.clone());
+                }
+                Some(CacheState::InFlight) => {
+                    let (next, _) = self
+                        .ready
+                        .wait_timeout(state, Duration::from_millis(20))
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state = next;
+                }
+                None => {
+                    state.insert(key.clone(), CacheState::InFlight);
+                    return CacheAcquire::Compute;
+                }
+            }
+        }
+    }
+
+    fn finish(&self, key: &CacheKey, outcome: &CachedOutcome) {
+        let mut state = self.lock_state();
+        state.insert(key.clone(), CacheState::Ready(outcome.clone()));
+        self.ready.notify_all();
+    }
+
+    fn abort(&self, key: &CacheKey) {
+        let mut state = self.lock_state();
+        state.remove(key);
+        self.ready.notify_all();
+    }
+}
+
+fn process_selection(
+    index: usize,
+    selection: &Selection,
+    roots: &[PathBuf],
+    mode: crate::api::dto::AudioTestMode,
+    job: &AudioTestJob,
+    cache: &AnalysisCache,
+) -> Option<AudioTestEntry> {
+    let entry_id = format!("{:06}", index + 1);
+    let track = match selection {
+        Selection::Missing(path) => {
+            set_current(job, path);
+            let mut entry = base_entry(entry_id, path.clone(), None, None, None);
+            entry.error_code = Some("not_found".into());
+            entry.error = Some("曲库中不存在该路径".into());
+            mark_entry(job, AudioTestEntryStatus::Error);
+            return Some(entry);
+        }
+        Selection::Track(track) => track.as_ref(),
+    };
+    let mut entry = base_entry(
+        entry_id,
+        track.path.clone(),
+        (!track.title.trim().is_empty()).then(|| track.title.clone()),
+        track.sample_rate,
+        track.channels,
+    );
+    set_current(job, &track.path);
+
+    let source = match resolve_track(track, roots) {
+        Ok(source) => source,
+        Err(error) => {
+            entry.error_code = Some(error.code().as_str().to_string());
+            entry.error = Some(error.message().to_string());
+            mark_entry(job, AudioTestEntryStatus::Error);
+            return Some(entry);
+        }
+    };
+    entry.media_path = Some(source.media_path.to_string_lossy().into_owned());
+    entry.span_ms = source
+        .span_ms
+        .map(|(start_ms, end_ms)| AudioTestSpan { start_ms, end_ms });
+    if let SourceProvenance::AlbumReference { id, .. } = &source.provenance {
+        entry.reference_id = Some(id.clone());
+    }
+
+    let cache_key = (source.media_path.clone(), source.span_ms);
+    let outcome = match cache.acquire(&cache_key, &job.cancel) {
+        CacheAcquire::Cancelled => return None,
+        CacheAcquire::Ready(outcome) => outcome,
+        CacheAcquire::Compute => {
+            if job.cancel.is_cancelled() {
+                cache.abort(&cache_key);
+                return None;
+            }
+            let analysis = match mode {
+                crate::api::dto::AudioTestMode::Full => {
+                    analyze_source(&source, &job.cancel, StreamLimits::default())
+                }
+                crate::api::dto::AudioTestMode::Quick => {
+                    analyze_source_quick(&source, &job.cancel, StreamLimits::default())
+                }
+            };
+            let outcome = match analysis {
+                Ok(evidence) => CachedOutcome::Ok(evidence),
+                Err(error) => {
+                    if error.code() == AudioTestErrorCode::Cancelled || job.cancel.is_cancelled() {
+                        cache.abort(&cache_key);
+                        return None;
+                    }
+                    CachedOutcome::Error {
+                        code: error.code().as_str().to_string(),
+                        message: error.message().to_string(),
+                    }
+                }
+            };
+            cache.finish(&cache_key, &outcome);
+            outcome
+        }
+    };
+    match outcome {
+        CachedOutcome::Ok(evidence) => {
+            entry.status = AudioTestEntryStatus::Ok;
+            entry.evidence = Some(evidence);
+            mark_entry(job, AudioTestEntryStatus::Ok);
+        }
+        CachedOutcome::Error { code, message } => {
+            let outcome = if is_skipped_code(&code) {
+                AudioTestEntryStatus::Skipped
+            } else {
+                AudioTestEntryStatus::Error
+            };
+            entry.status = outcome;
+            entry.error_code = Some(code);
+            entry.error = Some(message);
+            mark_entry(job, outcome);
+        }
+    }
+    Some(entry)
+}
+
+struct WorkerContext<'a> {
+    selected: &'a [Selection],
+    work_order: &'a [usize],
+    roots: &'a [PathBuf],
+    mode: crate::api::dto::AudioTestMode,
+    job: &'a AudioTestJob,
+    cache: &'a AnalysisCache,
+    next_index: &'a AtomicUsize,
+    slots: &'a [OnceLock<AudioTestEntry>],
+}
+
+fn worker_loop(context: &WorkerContext<'_>) {
+    loop {
+        if context.job.cancel.is_cancelled() {
+            break;
+        }
+        let position = context.next_index.fetch_add(1, Ordering::Relaxed);
+        let Some(&index) = context.work_order.get(position) else {
+            break;
+        };
+        match process_selection(
+            index,
+            &context.selected[index],
+            context.roots,
+            context.mode,
+            context.job,
+            context.cache,
+        ) {
+            Some(entry) => {
+                let _ = context.slots[index].set(entry);
+            }
+            None => break,
+        }
+    }
+}
+
+fn selection_work_size(selection: &Selection) -> u64 {
+    match selection {
+        Selection::Track(track) => track.size.max(1),
+        Selection::Missing(_) => 0,
+    }
+}
+
+fn run_audio_test_with_workers(
     db: &Db,
     roots: &[PathBuf],
     request: &AudioTestAnalyzeRequest,
     job: &AudioTestJob,
+    worker_limit: Option<usize>,
 ) -> Result<Option<StoredReport>> {
     let (library_revision, selected) = selection_tracks(db, request)?;
     if let Ok(mut status) = job.status.lock() {
@@ -397,107 +657,52 @@ fn run_audio_test(
         return Ok(None);
     }
 
-    let mut entries = Vec::with_capacity(selected.len());
-    let mut cache: HashMap<(PathBuf, Option<(u64, u64)>), CachedOutcome> = HashMap::new();
-    for (index, selection) in selected.into_iter().enumerate() {
-        if job.cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let entry_id = format!("{:06}", index + 1);
-        let (track, mut entry) = match selection {
-            Selection::Missing(path) => {
-                set_current(job, &path);
-                let mut entry = base_entry(entry_id, path.clone(), None, None, None);
-                entry.error_code = Some("not_found".into());
-                entry.error = Some("曲库中不存在该路径".into());
-                entries.push(entry);
-                mark_entry(job, AudioTestEntryStatus::Error);
-                continue;
-            }
-            Selection::Track(track) => {
-                let track = *track;
-                let entry = base_entry(
-                    entry_id,
-                    track.path.clone(),
-                    (!track.title.trim().is_empty()).then(|| track.title.clone()),
-                    track.sample_rate,
-                    track.channels,
-                );
-                (track, entry)
-            }
+    let slots: Vec<OnceLock<AudioTestEntry>> =
+        (0..selected.len()).map(|_| OnceLock::new()).collect();
+    if !selected.is_empty() {
+        // Largest files start first so one huge track cannot become a long
+        // tail after all smaller entries have finished.
+        let mut work_order: Vec<usize> = (0..selected.len()).collect();
+        work_order.sort_by_key(|&index| Reverse(selection_work_size(&selected[index])));
+        let requested = worker_limit.unwrap_or_else(|| audio_test_worker_count(selected.len()));
+        let worker_count = requested
+            .clamp(1, MAX_AUDIO_TEST_WORKERS)
+            .min(selected.len());
+        let cache = AnalysisCache::new();
+        let next_index = AtomicUsize::new(0);
+        let context = WorkerContext {
+            selected: &selected,
+            work_order: &work_order,
+            roots,
+            mode: request.mode,
+            job,
+            cache: &cache,
+            next_index: &next_index,
+            slots: &slots,
         };
-        set_current(job, &track.path);
-
-        let source = match resolve_track(&track, roots) {
-            Ok(source) => source,
-            Err(error) => {
-                entry.error_code = Some(error.code().as_str().to_string());
-                entry.error = Some(error.message().to_string());
-                entries.push(entry);
-                mark_entry(job, AudioTestEntryStatus::Error);
-                continue;
-            }
-        };
-        entry.media_path = Some(source.media_path.to_string_lossy().into_owned());
-        entry.span_ms = source
-            .span_ms
-            .map(|(start_ms, end_ms)| AudioTestSpan { start_ms, end_ms });
-        if let SourceProvenance::AlbumReference { id, .. } = &source.provenance {
-            entry.reference_id = Some(id.clone());
-        }
-
-        let cache_key = (source.media_path.clone(), source.span_ms);
-        let outcome = if let Some(cached) = cache.get(&cache_key) {
-            cached.clone()
+        let worker = || worker_loop(&context);
+        if worker_count <= 1 {
+            worker();
         } else {
-            let analysis = match request.mode {
-                crate::api::dto::AudioTestMode::Full => {
-                    analyze_source(&source, &job.cancel, StreamLimits::default())
+            std::thread::scope(|scope| {
+                for _ in 1..worker_count {
+                    scope.spawn(worker);
                 }
-                crate::api::dto::AudioTestMode::Quick => {
-                    analyze_source_quick(&source, &job.cancel, StreamLimits::default())
-                }
-            };
-            let outcome = match analysis {
-                Ok(evidence) => CachedOutcome::Ok(evidence),
-                Err(error) => {
-                    if error.code() == AudioTestErrorCode::Cancelled || job.cancel.is_cancelled() {
-                        return Ok(None);
-                    }
-                    CachedOutcome::Error {
-                        code: error.code().as_str().to_string(),
-                        message: error.message().to_string(),
-                    }
-                }
-            };
-            cache.insert(cache_key, outcome.clone());
-            outcome
-        };
-        match outcome {
-            CachedOutcome::Ok(evidence) => {
-                entry.status = AudioTestEntryStatus::Ok;
-                entry.evidence = Some(evidence);
-                entries.push(entry);
-                mark_entry(job, AudioTestEntryStatus::Ok);
-            }
-            CachedOutcome::Error { code, message } => {
-                let outcome = if is_skipped_code(&code) {
-                    AudioTestEntryStatus::Skipped
-                } else {
-                    AudioTestEntryStatus::Error
-                };
-                entry.status = outcome;
-                entry.error_code = Some(code);
-                entry.error = Some(message);
-                entries.push(entry);
-                mark_entry(job, outcome);
-            }
+                worker();
+            });
         }
     }
     if job.cancel.is_cancelled() {
         return Ok(None);
     }
 
+    let mut entries = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.into_iter().enumerate() {
+        let entry = slot.into_inner().ok_or_else(|| {
+            Error::Other(format!("音频测试内部错误：条目 {} 未产生结果", index + 1))
+        })?;
+        entries.push(entry);
+    }
     let analyzed = entries
         .iter()
         .filter(|entry| entry.status == AudioTestEntryStatus::Ok)

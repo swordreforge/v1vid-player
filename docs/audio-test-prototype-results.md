@@ -5,8 +5,8 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 46 通过/6 ignored（含 WavPack/APE/PCM
-变体/有损对照/DSD 只读位流扩展，见 §5.7–§5.8、§5.10、§5.12–§5.16），`a1_align.py` 7/7 合成
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 48 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照/DSD 只读位流/并行任务扩展，见 §5.7–§5.8、§5.10、§5.12–§5.18），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -750,6 +750,31 @@ P3 剩余事项：
   临时夹具上，DSF 约 17.5 ms → 约 5.8–6.3 ms、DFF raw 约 22 ms → 约 10–13 ms；FATE 10 帧
   DST 约 7.9 ms → 约 7 ms（DST 算术解码占主导，位提取改善有限）；未运行 release 构建或
   release 基准。未新增 DSD 长文件压力脚本或真实曲库测试。
+
+### 5.18 任务并行化（按核心数，2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{task,tests}.rs`。
+- **worker 数**：`audio_test_worker_count` 取 `available_parallelism - 1`（保留 1 个逻辑核给
+  播放/UI/daemon），上限 `MAX_AUDIO_TEST_WORKERS = 32`，且不超过条目数；本机 22 逻辑核 → 21
+  worker（条目少时按条目数）。`AudioTestJob` 仍只允许一个任务运行，互斥、job_id/report_id
+  过期和取消语义不变。
+- **调度与报告**：worker 共享原子索引动态领取条目，按文件大小降序调度，避免大文件落在长尾；
+  每个条目写入按原始索引预分配的 `OnceLock<AudioTestEntry>` 槽位，最终按选择顺序组装报告，
+  分页/条目 ID/详情完全一致；`paths` scope 输入去重和 `high_rate`/`library` 排序不变。
+  状态计数/`current` 更新由既有状态锁保护，`done/analyzed/skipped/errors` 原子累加逻辑不变。
+- **去重缓存**：`AnalysisCache` 按 `(media_path, span_ms)` 维护 `InFlight`/`Ready` 单飞状态：
+  相同 CUE/媒体 span 并发请求只解码一次，其他 worker 等待结果；等待每 20 ms 检查取消。
+  取消时 abort 当前计算并唤醒等待者，所有 worker 退出，任务返回取消且不发布部分报告。
+  文件解析(`resolve_track`)仍在各自条目执行，保留路径/引用校验和错误条目行为。
+- **验证**：新增 2 个常规单测（`audio_test` 共 **48 通过 / 6 ignored**）：
+  单 worker 与 4 worker 对同一混合输入（7 成功含重复 CUE 媒体/span、1 跳过、1 缺失）的报告
+  条目 JSON 完全一致且顺序与请求顺序一致；4 worker 运行中取消不发布报告、`report_ready=false`、
+  `current=None`。现有 job/防抖/分页/CLI/UI 测试全部通过；完整 `v1vid-core` 677 通过/16 ignored、
+  UI lib 490/2 ignored、CLI 14 通过、fmt/clippy `-D warnings`、fuzz `audio_test` check 通过。
+  本机临时基准（12 个 8.5 s FLAC 副本、full 模式、test 构建）：1 worker 1846.7 ms、
+  4 worker 566.8 ms（约 3.3×）、12 worker 224.1 ms（约 8.2×）；仅验证并行扩展方向，
+  未跑 release 基准或真实曲库全扫。按当前 2,114 首/126.5 h 曲库，全库全曲复核的 CPU 时间
+  预计可从单 worker 的约 1–2 小时降至约 10–20 分钟量级，实际受磁盘并发读 I/O 限制。
 
 ## 6. 下一步（已落盘路线）
 

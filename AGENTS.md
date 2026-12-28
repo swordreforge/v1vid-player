@@ -174,9 +174,12 @@ must-follow rules and pointers.
   `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`, `dsd`) with no production
   classification or targets. DSD reports set `channels=[]`, `dsd: Some(DsdObservation
   { dsd_multiple, channels, compression, spectral_analysis: false })`, `sample_format=Dsd`,
-  `bits_per_sample=1`, `sample_rate`=1-bit clock, and `source_frames`=1-bit samples/channel. `AudioTestJob` in `audio_test/task.rs` runs one read-only
-  worker (`paths`/`high_rate`/`library` scopes, `full` mode only, per-entry error
-  isolation, same-source reuse), keeps one complete report with 50-entry pages, and
+  `bits_per_sample=1`, `sample_rate`=1-bit clock, and `source_frames`=1-bit samples/channel.
+  `AudioTestJob` in `audio_test/task.rs` runs a bounded read-only worker pool sized from
+  available parallelism (logical cores minus one, capped at 32, never more than entries;
+  largest files first, single-flight media+span cache, report order preserved, cancellation
+  wakes waiters and joins workers; `paths`/`high_rate`/`library` scopes, `full`/`quick`
+  modes, per-entry error isolation), keeps one complete report with 50-entry pages, and
   rejects stale report/job ids; `library.audio_test.{analyze,status,result,detail,cancel}`
   (engine handlers + typed api DTO/client) and `ctl audio-test` are wired with two-way
   background-job mutual exclusion (read-only checks may coexist with playback). The UI
@@ -205,8 +208,8 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream extension: 46
-  `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
+  job extension: 48 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

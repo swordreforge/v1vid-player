@@ -445,8 +445,9 @@
   output, no claim of original lossless bit depth/rate, sequential exact spans); explicit
   `FullFile`/`SeekSpan` CUE span modes; shared trailing APEv2/ID3v1 validation; file identity, CUE/reference source
   resolution, bounded cancel/limit helpers, two-pass streaming
-  split spectral evidence in `spectrum.rs`/`evidence.rs`, single-worker `AudioTestJob` with
-  `paths`/`high_rate`/`library` scopes, one paginated complete report, stale report/job
+  split spectral evidence in `spectrum.rs`/`evidence.rs`, bounded core-counted parallel
+  `AudioTestJob` worker pool (largest-first, single-flight media/span cache, ordered report)
+  with `paths`/`high_rate`/`library` scopes, one paginated complete report, stale report/job
   rejection, cancellation and two-way mutual exclusion with other background jobs), with
   malformed fixtures, an `audio_test` fuzz corpus and long-file stress/alignment scripts under
   `scripts/audio_test_proto/` and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
