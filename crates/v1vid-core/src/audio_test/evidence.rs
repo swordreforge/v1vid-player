@@ -18,8 +18,8 @@ use super::job::{CancelFlag, StreamLimits, stream_chunks};
 use super::source::ResolvedSource;
 use super::spectrum::{self, ActiveSpectrum, SpectrumParams};
 use super::strict::{
-    AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, DsdObservation, FlacSpanMode, SampleFormat,
-    StrictReader,
+    AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, DsdObservation, FlacSpanMode,
+    MAX_CHUNK_FRAMES, SampleFormat, StrictReader,
 };
 
 pub const ANALYZER_NAME: &str = "cliff-v2-a1";
@@ -744,6 +744,26 @@ fn analyze_file_with_snapshot(
     let mut reader = StrictReader::open_file(open_file, span_ms, DEFAULT_CHUNK_FRAMES)?;
     let probe = reader.probe().clone();
     if probe.sample_format == SampleFormat::Dsd {
+        // No spectral pass needs small PCM-style chunks; use the largest
+        // bounded chunk to cut DSD allocations and syscalls roughly 4x.
+        drop(reader);
+        let reopen = OpenFile::open_read_only(path)?;
+        if reopen.snapshot() != &snapshot {
+            return Err(AudioTestError::new(
+                ErrorCode::FileChanged,
+                format!("file changed before DSD validation: {}", path.display()),
+            ));
+        }
+        let mut reader = StrictReader::open_file(reopen, span_ms, MAX_CHUNK_FRAMES)?;
+        if reader.probe() != &probe {
+            return Err(AudioTestError::new(
+                ErrorCode::FileChanged,
+                format!(
+                    "audio stream changed before DSD validation: {}",
+                    path.display()
+                ),
+            ));
+        }
         stream_chunks(&mut reader, cancel, limits, |_chunk| Ok(()))?;
         reader.file().verify_handle_unchanged()?;
         reader.file().verify_path_unchanged()?;
@@ -912,12 +932,13 @@ fn open_quick_segment(
     } else {
         FlacSpanMode::FullFile
     };
-    let reader = StrictReader::open_file_with_flac_span_mode(
-        open_file,
-        abs_span,
-        DEFAULT_CHUNK_FRAMES,
-        span_mode,
-    )?;
+    let chunk_frames = if probe.sample_format == SampleFormat::Dsd {
+        MAX_CHUNK_FRAMES
+    } else {
+        DEFAULT_CHUNK_FRAMES
+    };
+    let reader =
+        StrictReader::open_file_with_flac_span_mode(open_file, abs_span, chunk_frames, span_mode)?;
     let current = reader.probe();
     if current.container != probe.container
         || current.sample_format != probe.sample_format
@@ -1037,6 +1058,7 @@ fn analyze_file_with_snapshot_quick(
     let bin_count = params.bin_count();
     let mut psd_sums = vec![vec![0.0_f64; bin_count]; channel_count];
     let mut active_windows = vec![0u64; channel_count];
+    let mut fft_workspace = spectrum::FftWorkspace::new(params.nfft);
     for range in &sampling_ranges {
         if cancel.is_cancelled() {
             return Err(AudioTestError::new(
@@ -1046,8 +1068,14 @@ fn analyze_file_with_snapshot_quick(
         }
         let abs_span = quick_span_for_range(span_ms, *range);
         let mut reader = open_quick_segment(path, &snapshot, &probe, abs_span)?;
-        let active =
-            spectrum::accumulate_active_psd(&mut reader, &params, &max_rms, cancel, limits)?;
+        let active = spectrum::accumulate_active_psd_with_workspace(
+            &mut reader,
+            &params,
+            &max_rms,
+            &mut fft_workspace,
+            cancel,
+            limits,
+        )?;
         if active.len() != channel_count {
             return Err(AudioTestError::new(
                 ErrorCode::SpecMismatch,

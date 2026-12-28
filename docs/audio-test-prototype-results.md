@@ -726,6 +726,31 @@ P3 剩余事项：
   176.4 kHz 派生域、音频带限制、噪声整形混淆）尚未定义与校准，当前 DSD 不产生任何频域/源率/
   升频结论；后续如需 DSD 频域观察，必须另立 `DsdObservation` 派生域并先补 DSD→PCM 阴性/校准集。
 
+### 5.17 音频测试模块通用性能优化（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{dsd,spectrum,evidence,tests}.rs`。
+- **DSD 位操作**：DSD 位流切片/跨帧拷贝从逐位循环改为按字节窗口提取（`or_strided_msb_bits`），
+  字节对齐的整字节范围直接切片复制；DSF/DFF raw 与 DST 共享该路径；DSF 保留按需字节位反转。
+- **DST 解码缓冲**：`DsdState` 复用每帧压缩输入缓冲（`dst_input`）和已解码缓冲，避免每帧
+  分配；移除 DSD 无用的 `VecDeque` pending 中转，直接返回 `AudioChunk`。
+- **DSD 证据校验**：DSD 不做频域分析，full/quick 均使用 `MAX_CHUNK_FRAMES`（65,536 bits =
+  8 KiB/声道）读取，块数/系统调用/临时分配约为默认 16,384-bit 块的 1/4；full 模式保留
+  重新打开后的快照/探测/句柄/路径核对，quick 分段同样使用大块。
+- **PCM 频谱路径**：浮点 WAV/AIFF 分析直接借用 `AudioChunk` 的浮点平面进入滑动窗缓冲，
+  不再逐块克隆 normalized f64 副本；整数 PCM 保持原有归一化结果；`WindowBuffer` 窗口提交
+  提取为共用 `emit_window`，减少重复清理代码。
+- **Quick FFT 复用**：新增 `accumulate_active_psd_with_workspace`；quick 模式在同一文件
+  各采样段间复用同一 `FftWorkspace`（FFT plan、输入/输出/scratch 缓冲），不再每段重建
+  `RealFftPlanner`；full 模式仍使用一次性 workspace。
+- **等价性/验证**：算法、阈值、输出字段与 FullFile/SeekSpan/quick 语义不变；DSD 证据仍为
+  位流只读，无 DSD 频域结论。`audio_test` **46 通过 / 6 ignored**、完整 core 675 通过 /
+  16 ignored、UI lib 490 通过 / 2 ignored、CLI 14 通过、fmt/clippy `-D warnings`、fuzz
+  `audio_test` check 通过；`a1_align.py` 7/7 保持；坏夹具 78 / fuzz 种子 46 不变。
+- **本机 debug 观测（单次/非正式基准，仅方向参考）**：20 s DSD64 立体声 14.1 MB strict 流读取
+  临时夹具上，DSF 约 17.5 ms → 约 5.8–6.3 ms、DFF raw 约 22 ms → 约 10–13 ms；FATE 10 帧
+  DST 约 7.9 ms → 约 7 ms（DST 算术解码占主导，位提取改善有限）；未运行 release 构建或
+  release 基准。未新增 DSD 长文件压力脚本或真实曲库测试。
+
 ## 6. 下一步（已落盘路线）
 
 1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、

@@ -136,16 +136,24 @@ impl WindowBuffer {
             offset += take;
             self.fed_frames = self.fed_frames.saturating_add(take as u64);
             if self.samples.len() == self.nfft {
-                on_window(&self.samples)?;
-                self.emitted_windows = self.emitted_windows.saturating_add(1);
-                let keep = self.nfft - self.hop;
-                if keep > 0 {
-                    self.samples.copy_within(self.hop.., 0);
-                    self.samples.truncate(keep);
-                } else {
-                    self.samples.clear();
-                }
+                self.emit_window(on_window)?;
             }
+        }
+        Ok(())
+    }
+
+    fn emit_window<F>(&mut self, on_window: &mut F) -> Result<()>
+    where
+        F: FnMut(&[f64]) -> Result<()>,
+    {
+        on_window(&self.samples)?;
+        self.emitted_windows = self.emitted_windows.saturating_add(1);
+        let keep = self.nfft - self.hop;
+        if keep > 0 {
+            self.samples.copy_within(self.hop.., 0);
+            self.samples.truncate(keep);
+        } else {
+            self.samples.clear();
         }
         Ok(())
     }
@@ -220,6 +228,20 @@ pub(crate) fn scan_max_rms(
     let mut max_rms = vec![f64::NEG_INFINITY; channel_count];
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
+        if let Some(float_planes) = chunk.float_channels() {
+            for (channel_index, samples) in float_planes.iter().enumerate() {
+                let max = &mut max_rms[channel_index];
+                let buffer = &mut buffers[channel_index];
+                buffer.push(samples, &mut |window| {
+                    let level = rms_db(window);
+                    if level > *max {
+                        *max = level;
+                    }
+                    Ok(())
+                })?;
+            }
+            return Ok(());
+        }
         let normalized = chunk.to_normalized_f64(bits_per_sample)?;
         for (channel_index, samples) in normalized.iter().enumerate() {
             let max = &mut max_rms[channel_index];
@@ -263,7 +285,7 @@ struct ChannelAccumulator {
     active_windows: u64,
 }
 
-struct FftWorkspace {
+pub(crate) struct FftWorkspace {
     r2c: Arc<dyn RealToComplex<f64>>,
     input: Vec<f64>,
     spectrum: Vec<Complex64>,
@@ -271,7 +293,7 @@ struct FftWorkspace {
 }
 
 impl FftWorkspace {
-    fn new(nfft: usize) -> Self {
+    pub(crate) fn new(nfft: usize) -> Self {
         let mut planner = RealFftPlanner::<f64>::new();
         let r2c = planner.plan_fft_forward(nfft);
         let input = r2c.make_input_vec();
@@ -336,11 +358,26 @@ fn process_active_window(
 }
 
 /// Second pass: accumulate the average PSD over windows above the global
-/// activity threshold.
+/// activity threshold. Allocates a fresh FFT workspace for the call.
 pub(crate) fn accumulate_active_psd(
     reader: &mut StrictReader,
     params: &SpectrumParams,
     max_rms_db: &[f64],
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<Vec<ActiveSpectrum>> {
+    let mut workspace = FftWorkspace::new(params.nfft);
+    accumulate_active_psd_with_workspace(reader, params, max_rms_db, &mut workspace, cancel, limits)
+}
+
+/// Same as [`accumulate_active_psd`] with a caller-owned FFT workspace so
+/// quick mode can reuse one FFT plan and scratch buffers across all sampled
+/// segments of the same stream.
+pub(crate) fn accumulate_active_psd_with_workspace(
+    reader: &mut StrictReader,
+    params: &SpectrumParams,
+    max_rms_db: &[f64],
+    workspace: &mut FftWorkspace,
     cancel: &CancelFlag,
     limits: StreamLimits,
 ) -> Result<Vec<ActiveSpectrum>> {
@@ -369,9 +406,31 @@ pub(crate) fn accumulate_active_psd(
             active_windows: 0,
         })
         .collect();
-    let mut workspace = FftWorkspace::new(params.nfft);
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
+        if let Some(float_planes) = chunk.float_channels() {
+            for (channel_index, samples) in float_planes.iter().enumerate() {
+                let channel = &mut channels[channel_index];
+                let ChannelAccumulator {
+                    buffer,
+                    power_sum,
+                    threshold_db,
+                    active_windows,
+                } = channel;
+                buffer.push(samples, &mut |window| {
+                    process_active_window(
+                        window,
+                        *threshold_db,
+                        params,
+                        workspace,
+                        power_sum,
+                        active_windows,
+                        cancel,
+                    )
+                })?;
+            }
+            return Ok(());
+        }
         let normalized = chunk.to_normalized_f64(bits_per_sample)?;
         for (channel_index, samples) in normalized.iter().enumerate() {
             let channel = &mut channels[channel_index];
@@ -386,7 +445,7 @@ pub(crate) fn accumulate_active_psd(
                     window,
                     *threshold_db,
                     params,
-                    &mut workspace,
+                    workspace,
                     power_sum,
                     active_windows,
                     cancel,
@@ -410,7 +469,7 @@ pub(crate) fn accumulate_active_psd(
                 window,
                 *threshold_db,
                 params,
-                &mut workspace,
+                workspace,
                 power_sum,
                 active_windows,
                 cancel,

@@ -13,7 +13,6 @@
 //! needed) and stops at the span end. No spectral evidence is inferred here
 //! or by the current evidence layer for DSD.
 
-use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::decode::dst::DstDecoder;
@@ -77,9 +76,9 @@ pub(super) struct DsdState {
     emit_start: u64,
     emit_end: u64,
     emitted: u64,
-    pending: VecDeque<AudioChunk>,
     dst_decoder: Option<DstDecoder>,
     dst_current_frame: Option<usize>,
+    dst_input: Vec<u8>,
     dst_decoded: Vec<u8>,
     finished: bool,
 }
@@ -164,9 +163,9 @@ pub(super) fn open(
         emit_start,
         emit_end,
         emitted: 0,
-        pending: VecDeque::new(),
         dst_decoder,
         dst_current_frame: None,
+        dst_input: Vec::new(),
         dst_decoded: Vec::new(),
         finished: false,
     };
@@ -177,9 +176,6 @@ pub(super) fn next_chunk(
     open_file: &mut OpenFile,
     state: &mut DsdState,
 ) -> Result<Option<AudioChunk>> {
-    if let Some(chunk) = state.pending.pop_front() {
-        return Ok(Some(chunk));
-    }
     if state.finished {
         return Ok(None);
     }
@@ -217,8 +213,7 @@ pub(super) fn next_chunk(
         };
         let chunk = AudioChunk::new_dsd(chunk_planes, output_bits)?;
         state.emitted = state.emitted.saturating_add(output_bits as u64);
-        state.pending.push_back(chunk);
-        return Ok(state.pending.pop_front());
+        return Ok(Some(chunk));
     }
 }
 
@@ -1046,6 +1041,7 @@ fn read_source_bits(
         source,
         dst_decoder,
         dst_current_frame,
+        dst_input,
         dst_decoded,
         ..
     } = state;
@@ -1062,6 +1058,7 @@ fn read_source_bits(
                 channels,
                 decoder,
                 dst_current_frame,
+                dst_input,
                 dst_decoded,
                 start_bit,
                 bits,
@@ -1182,6 +1179,7 @@ fn read_dst_bits(
     channels: usize,
     decoder: &mut DstDecoder,
     current_frame: &mut Option<usize>,
+    input: &mut Vec<u8>,
     decoded: &mut Vec<u8>,
     start_bit: u64,
     bits: usize,
@@ -1212,18 +1210,12 @@ fn read_dst_bits(
             channels,
             decoder,
             current_frame,
+            input,
             decoded,
             frame_index,
         )?;
         for (channel, plane) in output.iter_mut().enumerate() {
-            for index in 0..take {
-                let source_bit = within + index;
-                let source_byte = decoded[(source_bit / 8) * channels + channel];
-                if source_byte & (0x80 >> (source_bit % 8)) != 0 {
-                    let target_bit = copied + index;
-                    plane[target_bit / 8] |= 0x80 >> (target_bit % 8);
-                }
-            }
+            or_strided_msb_bits(decoded, channel, channels, within, take, plane, copied);
         }
         cursor += take as u64;
         copied += take;
@@ -1232,12 +1224,14 @@ fn read_dst_bits(
     Ok(output)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ensure_dst_frame(
     open_file: &mut OpenFile,
     layout: &DstLayout,
     channels: usize,
     decoder: &mut DstDecoder,
     current_frame: &mut Option<usize>,
+    input: &mut Vec<u8>,
     decoded: &mut Vec<u8>,
     frame_index: usize,
 ) -> Result<()> {
@@ -1250,13 +1244,13 @@ fn ensure_dst_frame(
             format!("DST frame {frame_index} is missing"),
         )
     })?;
-    let mut input = vec![0u8; frame.length as usize];
-    read_exact_at(open_file, frame.offset, &mut input, "DST frame")?;
+    input.resize(frame.length as usize, 0);
+    read_exact_at(open_file, frame.offset, input, "DST frame")?;
     let decoded_len = channels
         .checked_mul(layout.per_channel_bytes)
         .ok_or_else(|| AudioTestError::new(ErrorCode::LimitExceeded, "DST frame size overflow"))?;
     decoded.resize(decoded_len, 0);
-    if !decoder.decode_frame(&input, decoded, layout.per_channel_bytes) {
+    if !decoder.decode_frame(input, decoded, layout.per_channel_bytes) {
         return Err(AudioTestError::new(
             ErrorCode::DecodeFailed,
             format!("DST frame {frame_index} failed to decode"),
@@ -1275,14 +1269,70 @@ fn slice_dsd_bits(
     let byte_count = bits.div_ceil(8);
     let mut output = vec![vec![0u8; byte_count]; channel_count];
     for (source, target) in channels.iter().zip(output.iter_mut()) {
-        for index in 0..bits {
-            let source_bit = offset_bits + index;
-            if source[source_bit / 8] & (0x80 >> (source_bit % 8)) != 0 {
-                target[index / 8] |= 0x80 >> (index % 8);
-            }
-        }
+        or_strided_msb_bits(source, 0, 1, offset_bits, bits, target, 0);
     }
     output
+}
+
+/// Copies `bits` MSB-first bits from channel `channel` of a strided byte
+/// stream (`source[byte * stride + channel]`), starting at bit `first_bit`,
+/// into `dest` at bit `dest_bit_offset` using OR. `dest` must be zeroed for
+/// the destination range unless disjoint bits are intended to be combined.
+fn or_strided_msb_bits(
+    source: &[u8],
+    channel: usize,
+    stride: usize,
+    first_bit: usize,
+    bits: usize,
+    dest: &mut [u8],
+    dest_bit_offset: usize,
+) {
+    if bits == 0 {
+        return;
+    }
+    let source_byte = |byte_index: usize| -> u8 {
+        byte_index
+            .checked_mul(stride)
+            .and_then(|offset| offset.checked_add(channel))
+            .and_then(|offset| source.get(offset))
+            .copied()
+            .unwrap_or(0)
+    };
+    let extract_byte = |bit_pos: usize| -> u8 {
+        let byte_index = bit_pos / 8;
+        let shift = (bit_pos % 8) as u32;
+        let first = u16::from(source_byte(byte_index));
+        let second = u16::from(source_byte(byte_index + 1));
+        (((first << 8) | second) >> (8 - shift)) as u8
+    };
+    let mut source_bit = first_bit;
+    let mut dest_bit = dest_bit_offset;
+    let mut remaining = bits;
+    let lead = ((8 - (dest_bit & 7)) & 7).min(remaining);
+    if lead > 0 {
+        for index in 0..lead {
+            let bit_pos = source_bit + index;
+            if source_byte(bit_pos / 8) & (0x80 >> (bit_pos & 7)) != 0 {
+                let target = dest_bit + index;
+                dest[target / 8] |= 0x80 >> (target & 7);
+            }
+        }
+        source_bit += lead;
+        dest_bit += lead;
+        remaining -= lead;
+    }
+    let full_bytes = remaining / 8;
+    let mut dest_index = dest_bit / 8;
+    for _ in 0..full_bytes {
+        dest[dest_index] |= extract_byte(source_bit);
+        source_bit += 8;
+        dest_index += 1;
+    }
+    let tail = remaining % 8;
+    if tail > 0 {
+        let mask = 0xFFu8 << (8 - tail);
+        dest[dest_index] |= extract_byte(source_bit) & mask;
+    }
 }
 
 /// Packs `bits` MSB-first bits from `raw` starting at `first_bit` into bytes.
@@ -1290,20 +1340,15 @@ fn pack_msb_bits(raw: &[u8], first_bit: usize, bits: usize) -> Vec<u8> {
     if bits == 0 {
         return Vec::new();
     }
-    let mut output = vec![0u8; bits.div_ceil(8)];
-    let shift = (first_bit % 8) as u32;
-    let base_byte = first_bit / 8;
-    for (index, slot) in output.iter_mut().enumerate() {
-        let source = base_byte + index;
-        let first = raw.get(source).copied().unwrap_or(0) as u16;
-        let second = raw.get(source + 1).copied().unwrap_or(0) as u16;
-        let mut value = (((first << 8) | second) >> (8 - shift)) as u8;
-        let remaining = bits - index * 8;
-        if remaining < 8 {
-            value &= 0xFFu8 << (8 - remaining);
+    if first_bit.is_multiple_of(8) && bits.is_multiple_of(8) {
+        let start = first_bit / 8;
+        let byte_count = bits / 8;
+        if let Some(slice) = raw.get(start..start + byte_count) {
+            return slice.to_vec();
         }
-        *slot = value;
     }
+    let mut output = vec![0u8; bits.div_ceil(8)];
+    or_strided_msb_bits(raw, 0, 1, first_bit, bits, &mut output, 0);
     output
 }
 

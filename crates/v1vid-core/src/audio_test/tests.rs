@@ -3078,22 +3078,30 @@ fn dsd_dst_matches_reference_bits_and_supports_spans() {
     assert_eq!(whole[1].len(), total_bits);
     assert_eq!(dsd_interleaved_fnv(&whole), 0x2131_2de5_94ef_8567);
 
-    let start_ms = 20u64;
-    let end_ms = 40u64;
-    let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
-    let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
-    for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
-        let reader = StrictReader::open_file_with_flac_span_mode(
-            OpenFile::open_read_only(&path).unwrap(),
-            Some((start_ms, end_ms)),
-            1_000,
-            mode,
-        )
-        .unwrap();
-        assert_eq!(reader.probe().source_frames, (end - start) as u64);
-        let (decoded, _) = read_all_dsd(reader).unwrap();
-        assert_eq!(decoded[0], whole[0][start..end], "{mode:?}");
-        assert_eq!(decoded[1], whole[1][start..end], "{mode:?}");
+    for (start_ms, end_ms) in [(1u64, 29u64), (20, 40)] {
+        let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((start_ms, end_ms)),
+                1_000,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(reader.probe().source_frames, (end - start) as u64);
+            let (decoded, _) = read_all_dsd(reader).unwrap();
+            assert_eq!(
+                decoded[0],
+                whole[0][start..end],
+                "{mode:?} span {start_ms}..{end_ms}"
+            );
+            assert_eq!(
+                decoded[1],
+                whole[1][start..end],
+                "{mode:?} span {start_ms}..{end_ms}"
+            );
+        }
     }
 }
 
