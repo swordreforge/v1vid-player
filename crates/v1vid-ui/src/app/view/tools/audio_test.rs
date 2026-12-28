@@ -249,10 +249,18 @@ pub(super) fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
                     v1vid_core::audio_test::SampleFormat::Dsd => "DSD 原生 1-bit".to_string(),
                 }
             };
+            let channel_label = match evidence.downmixed_from_channels {
+                Some(source) => format!(
+                    "{} 声道（由 {} 声道 downmix）",
+                    evidence.channels.len(),
+                    source
+                ),
+                None => format!("{} 声道", evidence.channels.len()),
+            };
             vec![
                 format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
                 sample_label,
-                format!("{} 声道", evidence.channels.len()),
+                channel_label,
                 format!("{:?}", evidence.container).to_lowercase(),
                 format!("{} 帧", evidence.source_frames),
             ]
@@ -287,6 +295,13 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
             "有损格式只读对照：仅分析解码输出；采样率/位深不代表原始无损规格，不进入目标或替换链路。"
                 .into(),
         );
+    }
+    if let Some(source) = evidence.downmixed_from_channels {
+        lines.push(format!(
+            "多声道 downmix：{} 声道 → {} 声道（与播放器相同的标准环绕下混系数）；仅分析下混后的立体声输出。",
+            source,
+            evidence.channels.len()
+        ));
     }
     if let Some(coverage) = &evidence.coverage {
         let ranges = coverage

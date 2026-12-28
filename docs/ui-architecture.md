@@ -168,7 +168,8 @@ shown with a friendly "跳过原因"; report/status summaries count `analyzed / 
 separately (friendly container text names native FLAC, WAV/RF64/AIFF PCM or float, lossless
 WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
 separately; lossy entries show “有损解码浮点（非原始规格）” and a read-only comparison note
-instead of claiming an original bit depth/sample rate; DSD entries (`dsd` observation) show
+instead of claiming an original bit depth/sample rate, and multichannel Opus entries show
+`2 声道（由 N 声道 downmix）` with an explicit read-only downmix note; DSD entries (`dsd` observation) show
 the native DSD64–DSD1024 1-bit clock, mono/stereo channels, raw/DST compression, container and
 bits-per-channel, with “DSD 只读位流 / 频谱证据未启用 / 无容器校验和” notes, status label
 “只读”, no chart and no cliff/mirror/tone/source-rate inference). The report panel keeps

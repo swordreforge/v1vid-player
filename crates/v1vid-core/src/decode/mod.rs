@@ -756,7 +756,7 @@ fn opus_layout(
 /// Folds a standard Vorbis/Opus surround channel order (`FL, FC, FR, ...`)
 /// down to interleaved stereo, matching ffmpeg's default `-ac 2` coefficients
 /// (front 1.0, centre and rear `1/sqrt(2)`, LFE dropped).
-fn downmix_vorbis_surround(samples: &[f32], channels: usize) -> Vec<f32> {
+pub(crate) fn downmix_vorbis_surround(samples: &[f32], channels: usize) -> Vec<f32> {
     const SURROUND: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let frames = samples.len() / channels;
     let mut out = Vec::with_capacity(frames * 2);

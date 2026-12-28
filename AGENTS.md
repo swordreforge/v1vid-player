@@ -130,7 +130,9 @@ must-follow rules and pointers.
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
 - **Audio-test / safe downsampling (P3/A1 prototype)**: `crates/v1vid-core/src/audio_test/`
   is a read-only logic prototype: strict native-rate/bit-depth FLAC (`symphonia` with
-  MD5/timestamp/frame checks), strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
+  MD5/timestamp/frame checks, including an optional leading ID3v2 tag whose bounded
+  synchsafe size is validated and skipped via an offset media source for decode/seek),
+  strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
   `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
   rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
   little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count), strict
@@ -155,7 +157,11 @@ must-follow rules and pointers.
   Symphonia, AAC via fdk-aac directly, Opus via rusty-opus directly; packet delay/padding
   trimming, declared frame-count checks, no NaN/Inf, sequential exact `SeekSpan`/quick
   spans; reports `lossy=true` and decoded float output without claiming original lossless
-  bit depth/sample rate; rejects unsupported Vorbis/multichannel), CUE span resolution,
+  bit depth/sample rate; Opus supports mapping family 0 mono/stereo and family 1
+  1–8-channel layouts, downmixing more than two channels to stereo with the shared
+  playback Vorbis-surround coefficients and recording `downmixed_from_channels` on
+  `AudioProbe`/`EvidenceReport`; rejects unsupported Vorbis and non-0/1 mapping families),
+  CUE span resolution,
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
@@ -173,8 +179,8 @@ must-follow rules and pointers.
   or float `AudioChunk` samples, checks cancellation and file snapshots/identity across
   passes, and returns split `EvidenceReport` fields (`container`, `sample_format`,
   `lossy`, `bits_per_sample`, `band_limit_cliffs`, `mirror_images`,
-  `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`, `dsd`) with no production
-  classification or targets. DSD reports set `channels=[]`, `dsd: Some(DsdObservation
+  `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`, `downmixed_from_channels`,
+  `dsd`) with no production classification or targets. DSD reports set `channels=[]`, `dsd: Some(DsdObservation
   { dsd_multiple, channels, compression, spectral_analysis: false })`, `sample_format=Dsd`,
   `bits_per_sample=1`, `sample_rate`=1-bit clock, and `source_frames`=1-bit samples/channel.
   `AudioTestJob` in `audio_test/task.rs` runs a bounded read-only worker pool sized from
@@ -198,7 +204,9 @@ must-follow rules and pointers.
   entry/job completion refresh the library snapshot) with
   `calibrated=false`/stale-revision warnings. DSD entries show the native DSD64–DSD1024
   1-bit clock, raw/DST compression, mono/stereo channels and a “只读位流 / 频谱证据未启用 /
-  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference. The
+  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference;
+  multichannel Opus entries show the stereo downmix source count
+  (`2 声道（由 4 声道 downmix）`) and an explicit downmix note. The
   report panel filters/sorts the full daemon report before pagination: search title/path/entry
   ID/error code, category (all/cliff/mirror/fixed-tone/insufficient/DSD/skipped/error),
   declared quality (high-rate/standard/unknown/mismatch), and sort by max cliff drop or
@@ -216,7 +224,8 @@ must-follow rules and pointers.
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
   core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
-  job + lossy quick single-pass extension: 50 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix: 52
+  `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

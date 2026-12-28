@@ -918,6 +918,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         sample_rate: 96_000,
         bits_per_sample: 24,
         source_frames: 192_000,
+        downmixed_from_channels: None,
         channels: vec![left_channel, right_channel],
         insufficient: true,
         coverage: None,
@@ -1021,6 +1022,15 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert!(!lossy_spec.contains("32 bit"));
     let lossy_lines = super::audio_test::audio_test_entry_evidence_lines(&lossy_entry);
     assert!(lossy_lines[0].contains("有损格式只读对照"));
+    let mut downmix_entry = lossy_entry.clone();
+    if let Some(evidence) = &mut downmix_entry.evidence {
+        evidence.downmixed_from_channels = Some(4);
+    }
+    let downmix_spec = super::audio_test::audio_test_entry_spec_line(&downmix_entry);
+    assert!(downmix_spec.contains("2 声道（由 4 声道 downmix）"));
+    let downmix_lines = super::audio_test::audio_test_entry_evidence_lines(&downmix_entry);
+    assert!(downmix_lines[1].contains("多声道 downmix"));
+    assert!(downmix_lines[1].contains("4 声道 → 2 声道"));
 
     let mut dsd_entry = ok_entry.clone();
     if let Some(evidence) = &mut dsd_entry.evidence {

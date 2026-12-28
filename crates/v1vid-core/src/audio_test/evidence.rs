@@ -156,6 +156,10 @@ pub struct EvidenceReport {
     pub sample_rate: u32,
     pub bits_per_sample: u16,
     pub source_frames: u64,
+    /// Original channel count when the analyzed output is a stereo downmix
+    /// (currently multichannel Opus mapping family 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downmixed_from_channels: Option<u16>,
     pub channels: Vec<ChannelEvidence>,
     /// True only when every channel has insufficient activity/coverage.
     /// DSD bitstream-only reports leave this false and set `dsd` instead.
@@ -653,6 +657,7 @@ fn dsd_report(probe: &AudioProbe, coverage: Option<SampledCoverage>) -> Result<E
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
+        downmixed_from_channels: probe.downmixed_from_channels,
         channels: Vec::new(),
         insufficient: false,
         coverage,
@@ -811,6 +816,7 @@ fn analyze_file_with_snapshot(
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
+        downmixed_from_channels: probe.downmixed_from_channels,
         channels,
         insufficient,
         coverage: None,
@@ -1369,6 +1375,7 @@ fn finalize_quick_report(
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
+        downmixed_from_channels: probe.downmixed_from_channels,
         channels,
         insufficient,
         coverage: Some(coverage),

@@ -477,6 +477,37 @@ fn build_long_opus(bytes: &[u8], copies: usize) -> Vec<u8> {
     output
 }
 
+fn id3v2_prefix(version: u8, footer: bool, payload_len: usize) -> Vec<u8> {
+    assert!(matches!(version, 2..=4));
+    assert!(!footer || version == 4);
+    let size = payload_len as u32;
+    let mut prefix = Vec::with_capacity(10 + payload_len + if footer { 10 } else { 0 });
+    prefix.extend_from_slice(b"ID3");
+    prefix.push(version);
+    prefix.push(0);
+    prefix.push(if footer { 0x10 } else { 0 });
+    prefix.extend_from_slice(&[
+        ((size >> 21) & 0x7f) as u8,
+        ((size >> 14) & 0x7f) as u8,
+        ((size >> 7) & 0x7f) as u8,
+        (size & 0x7f) as u8,
+    ]);
+    prefix.resize(10 + payload_len, 0x5a);
+    if footer {
+        prefix.extend_from_slice(b"3DI");
+        prefix.push(version);
+        prefix.push(0);
+        prefix.push(0x10);
+        prefix.extend_from_slice(&[
+            ((size >> 21) & 0x7f) as u8,
+            ((size >> 14) & 0x7f) as u8,
+            ((size >> 7) & 0x7f) as u8,
+            (size & 0x7f) as u8,
+        ]);
+    }
+    prefix
+}
+
 fn flac_streaminfo_word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[18..22].try_into().unwrap())
 }
@@ -1025,6 +1056,78 @@ fn flac_16_and_24_bit_probe_stream_and_span() {
     assert_eq!(span_reader.probe().source_frames, 2_205);
     let (span, _) = read_all(span_reader).unwrap();
     assert_eq!(span[0], whole[0][2_205..4_410]);
+}
+
+#[test]
+fn flac_with_id3v2_prefix_matches_plain_stream() {
+    let temp = TempDir::new("flac-id3v2");
+    let plain_path = fixture_path("audio_test/stereo_96k_24b.flac");
+    let plain_bytes = fs::read(&plain_path).unwrap();
+    let (plain_whole, _) = read_all(StrictReader::open(&plain_path).unwrap()).unwrap();
+
+    for (label, version, footer, payload_len) in [
+        ("v23", 3u8, false, 4096usize),
+        ("v24-footer", 4u8, true, 128usize),
+    ] {
+        let mut tagged = id3v2_prefix(version, footer, payload_len);
+        tagged.extend_from_slice(&plain_bytes);
+        let path = temp.path().join(format!("{label}.flac"));
+        fs::write(&path, &tagged).unwrap();
+
+        let reader = StrictReader::open(&path).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Flac, "{label}");
+        assert_eq!(probe.sample_rate, 96_000, "{label}");
+        assert_eq!(probe.channels, 2, "{label}");
+        assert_eq!(probe.bits_per_sample, 24, "{label}");
+        assert_eq!(probe.total_frames, 9_600, "{label}");
+        assert_eq!(probe.downmixed_from_channels, None, "{label}");
+        assert!(
+            probe.metadata_blocks.iter().any(|block| block == "id3v2"),
+            "{label}"
+        );
+        assert!(
+            probe
+                .metadata_blocks
+                .iter()
+                .any(|block| block == "streaminfo"),
+            "{label}"
+        );
+        let (whole, _) = read_all(reader).unwrap();
+        assert_eq!(whole, plain_whole, "{label}");
+
+        let (start_ms, end_ms) = (20u64, 40u64);
+        let expected_start = crate::decode::ms_to_frames(start_ms, 96_000) as usize;
+        let expected_end = crate::decode::ms_to_frames(end_ms, 96_000) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((start_ms, end_ms)),
+                512,
+                mode,
+            )
+            .unwrap();
+            assert!(span_reader.probe().span.is_some(), "{label} {mode:?}");
+            let (span, _) = read_all(span_reader).unwrap();
+            assert_eq!(span.len(), plain_whole.len(), "{label} {mode:?}");
+            assert_eq!(
+                span[0],
+                plain_whole[0][expected_start..expected_end],
+                "{label} {mode:?}"
+            );
+            assert_eq!(
+                span[1],
+                plain_whole[1][expected_start..expected_end],
+                "{label} {mode:?}"
+            );
+        }
+    }
+
+    let mut truncated = id3v2_prefix(3, false, 16);
+    truncated.truncate(5);
+    let broken_path = temp.path().join("truncated-id3.flac");
+    fs::write(&broken_path, &truncated).unwrap();
+    assert!(StrictReader::open(&broken_path).is_err());
 }
 
 #[test]
@@ -2928,6 +3031,120 @@ fn lossy_mp3_aac_opus_probe_stream_and_span() {
 }
 
 #[test]
+fn multichannel_opus_downmixes_to_stereo() {
+    let temp = TempDir::new("opus-multichannel");
+    for (name, source_channels) in [("opus_quad.opus", 4u16), ("opus_5_1.opus", 6u16)] {
+        let path = fixture_path(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 4_096).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Opus, "{name}");
+        assert_eq!(probe.codec, CodecKind::OpusFloat, "{name}");
+        assert!(probe.lossy, "{name}");
+        assert_eq!(probe.sample_rate, 48_000, "{name}");
+        assert_eq!(probe.channels, 2, "{name}");
+        assert_eq!(
+            probe.downmixed_from_channels,
+            Some(source_channels),
+            "{name}"
+        );
+        assert!(probe.total_frames > 0, "{name}");
+        let (whole, _) = read_all_float(reader).unwrap();
+        assert_eq!(whole.len(), 2, "{name}");
+        assert_eq!(whole[0].len(), probe.total_frames as usize, "{name}");
+        assert_eq!(whole[1].len(), probe.total_frames as usize, "{name}");
+        assert!(
+            whole.iter().flatten().all(|sample| sample.is_finite()),
+            "{name}"
+        );
+        let energy: f64 = whole.iter().flatten().map(|sample| sample * sample).sum();
+        assert!(energy > 0.0, "{name}: downmixed output is silent");
+
+        let (start_ms, end_ms) = (50u64, 100u64);
+        let expected_start = crate::decode::ms_to_frames(start_ms, 48_000) as usize;
+        let expected_end = crate::decode::ms_to_frames(end_ms, 48_000) as usize;
+        assert!(expected_end <= probe.total_frames as usize, "{name}");
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((start_ms, end_ms)),
+                4_096,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(
+                span_reader.probe().downmixed_from_channels,
+                Some(source_channels),
+                "{name} {mode:?}"
+            );
+            let (span, _) = read_all_float(span_reader).unwrap();
+            assert_eq!(span.len(), 2, "{name} {mode:?}");
+            assert_eq!(
+                span[0],
+                whole[0][expected_start..expected_end],
+                "{name} {mode:?}"
+            );
+            assert_eq!(
+                span[1],
+                whole[1][expected_start..expected_end],
+                "{name} {mode:?}"
+            );
+        }
+
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(
+            quick.downmixed_from_channels,
+            Some(source_channels),
+            "{name}"
+        );
+        assert_eq!(quick.channels.len(), 2, "{name}");
+        assert!(quick.lossy, "{name}");
+        let reference = super::evidence::analyze_file_quick_streaming_reference(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(quick, reference, "{name} quick reference");
+
+        let full =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(
+            full.downmixed_from_channels,
+            Some(source_channels),
+            "{name}"
+        );
+        assert_eq!(full.channels.len(), 2, "{name}");
+        assert!(full.lossy, "{name}");
+    }
+
+    let mut unsupported = fs::read(fixture_path("opus_quad.opus")).unwrap();
+    let head = find_bytes(&unsupported, b"OpusHead", 0);
+    unsupported[head + 18] = 2;
+    let segments = usize::from(unsupported[26]);
+    let page_len = 27
+        + segments
+        + unsupported[27..27 + segments]
+            .iter()
+            .map(|&value| usize::from(value))
+            .sum::<usize>();
+    ogg_page_crc(&mut unsupported[..page_len]);
+    let unsupported_path = temp.path().join("opus-family-2.opus");
+    fs::write(&unsupported_path, &unsupported).unwrap();
+    let unsupported_error = StrictReader::open(&unsupported_path).unwrap_err();
+    assert!(
+        matches!(
+            unsupported_error.code(),
+            ErrorCode::UnsupportedContainer | ErrorCode::UnsupportedSampleFormat
+        ),
+        "unexpected error: {unsupported_error}"
+    );
+}
+
+#[test]
 fn lossy_cue_quick_and_unsupported_cases() {
     let temp = TempDir::new("lossy-cue");
     let root = temp.path().join("music");
@@ -2984,12 +3201,6 @@ fn lossy_cue_quick_and_unsupported_cases() {
             .unwrap_err()
             .code(),
         ErrorCode::UnsupportedCodec
-    );
-    assert_eq!(
-        StrictReader::open(&fixture_path("opus_5_1.opus"))
-            .unwrap_err()
-            .code(),
-        ErrorCode::UnsupportedSampleFormat
     );
 
     let garbage = temp.path().join("garbage.bin");
@@ -5095,6 +5306,7 @@ fn audio_test_query_filter_sort_categories_and_quality() {
             sample_rate,
             bits_per_sample: if dsd { 1 } else { 24 },
             source_frames: 100,
+            downmixed_from_channels: None,
             channels,
             insufficient,
             coverage: None,

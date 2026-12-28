@@ -124,7 +124,8 @@
   响应、帧数、边界、元数据和损坏拒绝检查；真实 47 分钟 WavPack 文件流式内存测试通过（父进程
   峰值 113.1 MiB、解码子进程 8.35 MiB，47 分钟全程不随长度增长）。依赖选型和生产集成仍需单独评审。
 - **P3（逻辑层核心与收尾已完成，Windows 实机待补）**：`crates/v1vid-core/src/audio_test/`
-  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）、严格 WAV PCM 变体
+  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验；可选前置 ID3v2
+  同步安全长度校验并通过偏移媒体源跳过，供解码与 seek 使用）、严格 WAV PCM 变体
   （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
   浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
   校验）、无损 WavPack 严格只读层（16/24-bit 单/双声道，标准及受支持 custom 采样率，块头
@@ -136,7 +137,9 @@
   CMPR/FRTE 校验，DST 通过低层 `decode::dst` 直接解码且失败拒绝；DSD64–1024 单/双声道，
   1-bit 位精确 CUE span/raw seek/DST 帧解码；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
-  packet delay/padding trim、拒绝 NaN/Inf/多声道/不支持的 Vorbis 等；`lossy=true` 且不声称
+  packet delay/padding trim、拒绝 NaN/Inf/不支持的 Vorbis 等；Opus mapping family 1 的
+  3–8 声道按播放器相同的 Vorbis 环绕系数 downmix 为 stereo，并记录
+  `downmixed_from_channels`；`lossy=true` 且不声称
   原始位深/采样率；损失格式无流校验和，`SeekSpan`/quick 顺序解码保证 codec 状态精确；
   有损 quick 仅一次解码首尾抽样包络并收集抽样区间，再在内存做等价两遍）、
   显式 `DsdObservation`（`spectral_analysis=false`，`channels=[]`，不输出任何 DSD 频域/源率
@@ -181,7 +184,8 @@
   包络并只收集抽样区间（在内存做 RMS/PSD 两遍，避免每段从头重解码）；DSD 仅校验覆盖位流
   范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告
-  `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。只读报告支持按标题/路径/
+  `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。多声道 Opus downmix
+  条目显示 `2 声道（由 N 声道 downmix）` 与只读下混说明。只读报告支持按标题/路径/
   条目 ID 搜索、按证据类别（断崖/镜像/固定尖峰/证据不足/DSD 只读/跳过/错误）、标称规格（高采样率
   >48k/≤48k/未知/标称与观测不一致）筛选，并按最大断崖跌落或标称采样率排序；筛选在 daemon 端
   全报告分页前完成，不改证据/目标/写入。`ctl audio-test analyze --quick` 可用；`cargo test

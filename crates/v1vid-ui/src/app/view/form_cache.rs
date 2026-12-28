@@ -436,6 +436,7 @@ impl App {
                     fingerprint.raw(evidence.sample_rate);
                     fingerprint.raw(evidence.sample_format);
                     fingerprint.raw(evidence.lossy);
+                    fingerprint.raw(evidence.downmixed_from_channels);
                     fingerprint.raw(evidence.dsd.is_some());
                     if let Some(dsd) = &evidence.dsd {
                         fingerprint.raw(dsd.dsd_multiple);

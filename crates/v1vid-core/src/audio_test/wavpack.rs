@@ -130,6 +130,7 @@ pub(super) fn open(
         lossy: false,
         sample_rate,
         channels,
+        downmixed_from_channels: None,
         bits_per_sample,
         total_frames,
         span,

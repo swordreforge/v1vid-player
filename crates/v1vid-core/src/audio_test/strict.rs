@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions, Verifica
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Timestamp;
 
@@ -31,6 +31,9 @@ pub const DEFAULT_CHUNK_FRAMES: usize = 16_384;
 pub const MAX_CHUNK_FRAMES: usize = 65_536;
 const MAX_FLAC_METADATA_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FLAC_METADATA_BLOCKS: usize = 4_096;
+/// ID3v2 tags carry only 28-bit synchsafe sizes; reject malformed headers
+/// and never let a prefix read past EOF.
+const MAX_ID3V2_SIZE: u64 = 0x0fff_ffff;
 const MAX_WAV_CHUNKS: usize = 4_096;
 const MAX_WAV_FMT_BYTES: u64 = 4096;
 const PCM_SUBFORMAT_GUID: [u8; 16] = [
@@ -190,7 +193,11 @@ pub struct AudioProbe {
     pub sample_format: SampleFormat,
     pub lossy: bool,
     pub sample_rate: u32,
+    /// Number of output/analyzed channels.
     pub channels: u16,
+    /// Set when the source was downmixed to stereo for analysis (for example
+    /// multichannel Opus mapping family 1).
+    pub downmixed_from_channels: Option<u16>,
     pub bits_per_sample: u16,
     pub total_frames: u64,
     pub span: Option<FrameSpan>,
@@ -492,7 +499,14 @@ impl StrictReader {
         let header_len = read_up_to(open_file.file_mut(), &mut header)?;
         open_file.file_mut().seek(SeekFrom::Start(0))?;
         if header_len >= 4 && header[..4] == *b"fLaC" {
-            return Self::open_flac(open_file, span_ms, chunk_frames, file_len, flac_span_mode);
+            return Self::open_flac(
+                open_file,
+                span_ms,
+                chunk_frames,
+                file_len,
+                0,
+                flac_span_mode,
+            );
         }
         if header_len >= 12
             && (header[..4] == *b"RIFF" || header[..4] == *b"RF64" || header[..4] == *b"BW64")
@@ -547,6 +561,22 @@ impl StrictReader {
                 state: ReaderState::Dsd(Box::new(state)),
             });
         }
+        // Some taggers prepend an ID3v2 tag to FLAC. Only treat it as a FLAC
+        // prefix when the computed tag end lands on the FLAC stream marker;
+        // ID3v2-tagged MP3/other files still fall through to the lossy path.
+        if header_len >= 3
+            && header[..3] == *b"ID3"
+            && let Some(flac_offset) = flac_stream_offset(&mut open_file, file_len)?
+        {
+            return Self::open_flac(
+                open_file,
+                span_ms,
+                chunk_frames,
+                file_len,
+                flac_offset,
+                flac_span_mode,
+            );
+        }
         let (probe, state) =
             super::lossy::open(&mut open_file, span_ms, chunk_frames, flac_span_mode).map_err(
                 |error| {
@@ -598,6 +628,7 @@ impl StrictReader {
             lossy: false,
             sample_rate: parsed.sample_rate,
             channels: parsed.channels,
+            downmixed_from_channels: None,
             bits_per_sample: parsed.bits_per_sample,
             total_frames: parsed.total_frames,
             span,
@@ -626,12 +657,13 @@ impl StrictReader {
         span_ms: Option<(u64, u64)>,
         chunk_frames: usize,
         file_len: u64,
+        flac_offset: u64,
         flac_span_mode: FlacSpanMode,
     ) -> Result<Self> {
-        let block_types = scan_flac_metadata(&mut open_file, file_len)?;
-        open_file.file_mut().seek(SeekFrom::Start(0))?;
+        let block_types = scan_flac_metadata(&mut open_file, file_len, flac_offset)?;
         let decoder_file = open_file.file().try_clone()?;
-        let source = MediaSourceStream::new(Box::new(decoder_file), Default::default());
+        let media_file = OffsetMediaSource::new(decoder_file, flac_offset, file_len)?;
+        let source = MediaSourceStream::new(Box::new(media_file), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("flac");
         let mut format = symphonia::default::get_probe()
@@ -773,6 +805,13 @@ impl StrictReader {
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &options)
             .map_err(|error| map_symphonia_error("flac decoder", error))?;
+        let mut metadata_blocks: Vec<String> = block_types
+            .into_iter()
+            .map(|kind| flac_block_name(kind).to_string())
+            .collect();
+        if flac_offset > 0 {
+            metadata_blocks.insert(0, "id3v2".into());
+        }
         let probe = AudioProbe {
             container: ContainerKind::Flac,
             codec: CodecKind::FlacInteger,
@@ -780,14 +819,12 @@ impl StrictReader {
             lossy: false,
             sample_rate,
             channels: channels as u16,
+            downmixed_from_channels: None,
             bits_per_sample: bits_per_sample as u16,
             total_frames,
             span,
             source_frames,
-            metadata_blocks: block_types
-                .into_iter()
-                .map(|kind| flac_block_name(kind).to_string())
-                .collect(),
+            metadata_blocks,
         };
         let state = FlacState {
             format,
@@ -1141,8 +1178,125 @@ fn read_up_to(file: &mut File, buffer: &mut [u8]) -> std::io::Result<usize> {
     Ok(filled)
 }
 
-fn scan_flac_metadata(open_file: &mut OpenFile, file_len: u64) -> Result<Vec<u8>> {
+fn flac_stream_offset(open_file: &mut OpenFile, file_len: u64) -> Result<Option<u64>> {
     open_file.file_mut().seek(SeekFrom::Start(0))?;
+    let mut header = [0u8; 10];
+    let header_len = read_up_to(open_file.file_mut(), &mut header)?;
+    if header_len < 10 || header[..3] != *b"ID3" {
+        return Ok(None);
+    }
+    let major = header[3];
+    let flags = header[5];
+    if !matches!(major, 2..=4) || header[6..10].iter().any(|byte| byte & 0x80 != 0) {
+        return Ok(None);
+    }
+    let size = u64::from(
+        (u32::from(header[6]) << 21)
+            | (u32::from(header[7]) << 14)
+            | (u32::from(header[8]) << 7)
+            | u32::from(header[9]),
+    );
+    if size > MAX_ID3V2_SIZE {
+        return Ok(None);
+    }
+    let footer = if major == 4 && flags & 0x10 != 0 {
+        10u64
+    } else {
+        0
+    };
+    let Some(offset) = 10u64
+        .checked_add(size)
+        .and_then(|value| value.checked_add(footer))
+    else {
+        return Ok(None);
+    };
+    if offset.checked_add(4).is_none_or(|end| end > file_len) {
+        return Ok(None);
+    }
+    open_file.file_mut().seek(SeekFrom::Start(offset))?;
+    let mut magic = [0u8; 4];
+    open_file
+        .file_mut()
+        .read_exact(&mut magic)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                AudioTestError::new(ErrorCode::Truncated, "truncated FLAC stream marker")
+            } else {
+                error.into()
+            }
+        })?;
+    if magic != *b"fLaC" {
+        return Ok(None);
+    }
+    Ok(Some(offset))
+}
+
+struct OffsetMediaSource {
+    file: File,
+    offset: u64,
+    len: u64,
+}
+
+impl OffsetMediaSource {
+    fn new(mut file: File, offset: u64, file_len: u64) -> Result<Self> {
+        let Some(len) = file_len.checked_sub(offset) else {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "FLAC prefix offset exceeds file length",
+            ));
+        };
+        file.seek(SeekFrom::Start(offset))?;
+        Ok(Self { file, offset, len })
+    }
+}
+
+impl Read for OffsetMediaSource {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for OffsetMediaSource {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let current = self.file.stream_position()?.saturating_sub(self.offset) as i128;
+        let target = match position {
+            SeekFrom::Start(value) => i128::from(value),
+            SeekFrom::Current(delta) => current + i128::from(delta),
+            SeekFrom::End(delta) => i128::from(self.len) + i128::from(delta),
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start of FLAC stream",
+            ));
+        }
+        let target = u64::try_from(target)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seek overflow"))?;
+        let absolute = self
+            .offset
+            .checked_add(target)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek overflow"))?;
+        let actual = self.file.seek(SeekFrom::Start(absolute))?;
+        Ok(actual.saturating_sub(self.offset))
+    }
+}
+
+impl MediaSource for OffsetMediaSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+fn scan_flac_metadata(
+    open_file: &mut OpenFile,
+    file_len: u64,
+    flac_offset: u64,
+) -> Result<Vec<u8>> {
+    open_file.file_mut().seek(SeekFrom::Start(flac_offset))?;
     let mut magic = [0u8; 4];
     open_file
         .file_mut()
@@ -1160,7 +1314,16 @@ fn scan_flac_metadata(open_file: &mut OpenFile, file_len: u64) -> Result<Vec<u8>
             "missing FLAC stream marker",
         ));
     }
-    let mut position = 4u64;
+    let flac_start = flac_offset
+        .checked_add(4)
+        .ok_or_else(|| AudioTestError::new(ErrorCode::InvalidMetadata, "FLAC offset overflow"))?;
+    let flac_end_limit = flac_offset
+        .checked_add(MAX_FLAC_METADATA_BYTES)
+        .and_then(|value| value.checked_add(4))
+        .ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "FLAC metadata size overflow")
+        })?;
+    let mut position = flac_start;
     let mut blocks = Vec::new();
     let mut last = false;
     while !last {
@@ -1218,7 +1381,7 @@ fn scan_flac_metadata(open_file: &mut OpenFile, file_len: u64) -> Result<Vec<u8>
                 "FLAC metadata block runs past EOF",
             ));
         }
-        if position > MAX_FLAC_METADATA_BYTES + 4 {
+        if position > flac_end_limit {
             return Err(AudioTestError::new(
                 ErrorCode::LimitExceeded,
                 "FLAC metadata exceeds prototype size bound",

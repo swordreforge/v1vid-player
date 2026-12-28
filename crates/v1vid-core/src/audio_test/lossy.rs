@@ -18,6 +18,7 @@ use std::io::{Seek, SeekFrom};
 
 use fdk_aac_rs::decoder::{DecodeFlags, Decoder as FdkDecoder, DecoderError as FdkError};
 use rusty_opus::OpusDecoder as RustyOpusDecoder;
+use rusty_opus::multistream::{ChannelLayout, OpusMSDecoder};
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -47,10 +48,62 @@ enum LossyDecoder {
         pcm: Vec<i16>,
     },
     Opus {
-        decoder: Box<RustyOpusDecoder>,
+        decoder: OpusDecoderState,
         scratch: Vec<f32>,
+        /// Decoded source channel count (1..=8 for supported Opus layouts).
         channels: usize,
     },
+}
+
+enum OpusDecoderState {
+    Standard(Box<RustyOpusDecoder>),
+    Multistream(Box<OpusMSDecoder>),
+}
+
+impl OpusDecoderState {
+    fn new(layout: &ChannelLayout) -> Result<Self> {
+        let channels = layout.nb_channels;
+        let identity_mapping = layout
+            .mapping
+            .iter()
+            .enumerate()
+            .all(|(index, &mapped)| mapped == index as u8);
+        if channels <= 2 && layout.nb_streams == 1 && identity_mapping {
+            let decoder = RustyOpusDecoder::new(48_000, channels).map_err(|error| {
+                AudioTestError::new(
+                    ErrorCode::DecodeFailed,
+                    format!("opus decoder init: {error}"),
+                )
+            })?;
+            Ok(Self::Standard(Box::new(decoder)))
+        } else {
+            let decoder = OpusMSDecoder::with_layout(48_000, layout.clone()).map_err(|error| {
+                AudioTestError::new(
+                    ErrorCode::DecodeFailed,
+                    format!("opus multistream decoder init: {error}"),
+                )
+            })?;
+            Ok(Self::Multistream(Box::new(decoder)))
+        }
+    }
+
+    fn decode(&mut self, packet: &[u8], frame_size: usize, output: &mut [f32]) -> Result<usize> {
+        match self {
+            Self::Standard(decoder) => {
+                decoder.decode(packet, frame_size, output).map_err(|error| {
+                    AudioTestError::new(ErrorCode::DecodeFailed, format!("opus decode: {error}"))
+                })
+            }
+            Self::Multistream(decoder) => {
+                decoder.decode(packet, frame_size, output).map_err(|error| {
+                    AudioTestError::new(
+                        ErrorCode::DecodeFailed,
+                        format!("opus multistream decode: {error}"),
+                    )
+                })
+            }
+        }
+    }
 }
 
 pub(super) struct LossyState {
@@ -130,100 +183,97 @@ pub(super) fn open(
             )
         })?;
 
-    let (container, codec_kind, sample_rate, channels, decoder) = match params.codec {
-        CODEC_ID_MP3 => {
-            let sample_rate = params.sample_rate.ok_or_else(|| {
-                AudioTestError::new(ErrorCode::SpecMismatch, "MP3 sample rate is missing")
-            })?;
-            let channels = track_channel_count(&params)?;
-            let decoder = symphonia::default::get_codecs()
-                .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true))
-                .map_err(|error| map_codec_error("mp3 decoder", error))?;
-            (
-                ContainerKind::Mp3,
-                CodecKind::Mp3Float,
-                sample_rate,
-                channels,
-                LossyDecoder::Symphonia(decoder),
-            )
-        }
-        CODEC_ID_AAC => {
-            let sample_rate = params.sample_rate.ok_or_else(|| {
-                AudioTestError::new(ErrorCode::SpecMismatch, "AAC sample rate is missing")
-            })?;
-            let channels = track_channel_count(&params)?;
-            let asc = params.extra_data.as_deref().ok_or_else(|| {
-                AudioTestError::new(
-                    ErrorCode::InvalidMetadata,
-                    "AAC track has no AudioSpecificConfig",
-                )
-            })?;
-            let decoder = FdkDecoder::with_config(asc).map_err(|error| {
-                AudioTestError::new(ErrorCode::DecodeFailed, format!("fdk-aac init: {error:?}"))
-            })?;
-            (
-                ContainerKind::Aac,
-                CodecKind::AacFloat,
-                sample_rate,
-                channels,
-                LossyDecoder::Aac {
-                    decoder,
-                    pcm: vec![0i16; AAC_SCRATCH_SAMPLES],
-                },
-            )
-        }
-        CODEC_ID_OPUS => {
-            let (mapping_family, opus_channels) = parse_opus_head(params.extra_data.as_deref())?;
-            if mapping_family != 0 || !matches!(opus_channels, 1 | 2) {
-                return Err(AudioTestError::new(
-                    ErrorCode::UnsupportedSampleFormat,
-                    format!(
-                        "unsupported Opus mapping family {mapping_family} / {opus_channels} channels"
-                    ),
-                ));
-            }
-            if let Some(reported) = params.channels.as_ref().map(|channels| channels.count())
-                && reported != usize::from(opus_channels)
-            {
-                return Err(AudioTestError::new(
-                    ErrorCode::SpecMismatch,
-                    "OpusHead channel count disagrees with container track",
-                ));
-            }
-            if let Some(rate) = params.sample_rate
-                && rate != 48_000
-            {
-                return Err(AudioTestError::new(
-                    ErrorCode::SpecMismatch,
-                    format!("Opus container reports non-48 kHz decoded rate {rate}"),
-                ));
-            }
-            let channels = usize::from(opus_channels);
-            let decoder = RustyOpusDecoder::new(48_000, channels).map_err(|error| {
-                AudioTestError::new(
-                    ErrorCode::DecodeFailed,
-                    format!("opus decoder init: {error}"),
-                )
-            })?;
-            (
-                ContainerKind::Opus,
-                CodecKind::OpusFloat,
-                48_000u32,
-                channels as u16,
-                LossyDecoder::Opus {
-                    decoder: Box::new(decoder),
-                    scratch: vec![0.0f32; OPUS_MAX_FRAMES * channels],
+    let (container, codec_kind, sample_rate, channels, downmixed_from_channels, decoder) =
+        match params.codec {
+            CODEC_ID_MP3 => {
+                let sample_rate = params.sample_rate.ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::SpecMismatch, "MP3 sample rate is missing")
+                })?;
+                let channels = track_channel_count(&params)?;
+                let decoder = symphonia::default::get_codecs()
+                    .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true))
+                    .map_err(|error| map_codec_error("mp3 decoder", error))?;
+                (
+                    ContainerKind::Mp3,
+                    CodecKind::Mp3Float,
+                    sample_rate,
                     channels,
-                },
-            )
-        }
-        other => {
-            return Err(AudioTestError::new(
-                ErrorCode::UnsupportedCodec,
-                format!("unsupported lossy codec {other:?}"),
-            ));
-        }
-    };
+                    None,
+                    LossyDecoder::Symphonia(decoder),
+                )
+            }
+            CODEC_ID_AAC => {
+                let sample_rate = params.sample_rate.ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::SpecMismatch, "AAC sample rate is missing")
+                })?;
+                let channels = track_channel_count(&params)?;
+                let asc = params.extra_data.as_deref().ok_or_else(|| {
+                    AudioTestError::new(
+                        ErrorCode::InvalidMetadata,
+                        "AAC track has no AudioSpecificConfig",
+                    )
+                })?;
+                let decoder = FdkDecoder::with_config(asc).map_err(|error| {
+                    AudioTestError::new(ErrorCode::DecodeFailed, format!("fdk-aac init: {error:?}"))
+                })?;
+                (
+                    ContainerKind::Aac,
+                    CodecKind::AacFloat,
+                    sample_rate,
+                    channels,
+                    None,
+                    LossyDecoder::Aac {
+                        decoder,
+                        pcm: vec![0i16; AAC_SCRATCH_SAMPLES],
+                    },
+                )
+            }
+            CODEC_ID_OPUS => {
+                let (_mapping_family, opus_channels, layout) =
+                    parse_opus_head(params.extra_data.as_deref())?;
+                if let Some(reported) = params.channels.as_ref().map(|channels| channels.count())
+                    && reported != opus_channels
+                {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        "OpusHead channel count disagrees with container track",
+                    ));
+                }
+                if let Some(rate) = params.sample_rate
+                    && rate != 48_000
+                {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        format!("Opus container reports non-48 kHz decoded rate {rate}"),
+                    ));
+                }
+                let decoder = OpusDecoderState::new(&layout)?;
+                let output_channels = if opus_channels > 2 {
+                    2u16
+                } else {
+                    opus_channels as u16
+                };
+                let downmixed_from = (opus_channels > 2).then_some(opus_channels as u16);
+                (
+                    ContainerKind::Opus,
+                    CodecKind::OpusFloat,
+                    48_000u32,
+                    output_channels,
+                    downmixed_from,
+                    LossyDecoder::Opus {
+                        decoder,
+                        scratch: vec![0.0f32; OPUS_MAX_FRAMES * opus_channels],
+                        channels: opus_channels,
+                    },
+                )
+            }
+            other => {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedCodec,
+                    format!("unsupported lossy codec {other:?}"),
+                ));
+            }
+        };
     if !LOSSY_SAMPLE_RATES.contains(&sample_rate) {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleRate,
@@ -253,6 +303,7 @@ pub(super) fn open(
         sample_format: SampleFormat::Float,
         sample_rate,
         channels,
+        downmixed_from_channels,
         bits_per_sample: 32,
         total_frames,
         span,
@@ -299,7 +350,7 @@ fn track_channel_count(
     Ok(channels as u16)
 }
 
-fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<(u8, u8)> {
+fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<(u8, usize, ChannelLayout)> {
     let head = extra_data
         .filter(|data| data.starts_with(b"OpusHead"))
         .ok_or_else(|| {
@@ -321,9 +372,31 @@ fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<(u8, u8)> {
             format!("unsupported OpusHead version {version}"),
         ));
     }
-    let channels = head[9];
+    let channels = usize::from(head[9]);
     let mapping_family = head[18];
-    Ok((mapping_family, channels))
+    if channels == 0
+        || (mapping_family == 0 && !matches!(channels, 1 | 2))
+        || (mapping_family == 1 && !(1..=8).contains(&channels))
+        || !matches!(mapping_family, 0 | 1)
+    {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported Opus mapping family {mapping_family} / {channels} channels"),
+        ));
+    }
+    let layout = ChannelLayout::from_opus_head(head).map_err(|error| {
+        AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            format!("invalid OpusHead channel layout: {error}"),
+        )
+    })?;
+    if layout.nb_channels != channels {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "OpusHead channel layout count mismatch",
+        ));
+    }
+    Ok((mapping_family, channels, layout))
 }
 
 pub(super) fn next_chunk(
@@ -528,11 +601,7 @@ fn decode_packet(decoder: &mut LossyDecoder, packet: &Packet) -> Result<Option<D
             scratch,
             channels,
         } => {
-            let frames = decoder
-                .decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)
-                .map_err(|error| {
-                    AudioTestError::new(ErrorCode::DecodeFailed, format!("opus decode: {error}"))
-                })?;
+            let frames = decoder.decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)?;
             let trim_start = usize::try_from(packet.trim_start.get()).unwrap_or(usize::MAX);
             let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
             let start = trim_start.min(frames);
@@ -540,7 +609,25 @@ fn decode_packet(decoder: &mut LossyDecoder, packet: &Packet) -> Result<Option<D
             if end <= start {
                 return Ok(None);
             }
-            let mut planes = vec![Vec::with_capacity(end - start); *channels];
+            let output_frames = end - start;
+            if *channels > 2 {
+                let interleaved = crate::decode::downmix_vorbis_surround(
+                    &scratch[start * *channels..end * *channels],
+                    *channels,
+                );
+                let mut left = Vec::with_capacity(output_frames);
+                let mut right = Vec::with_capacity(output_frames);
+                for [left_sample, right_sample] in interleaved.as_chunks::<2>().0 {
+                    left.push(f64::from(*left_sample));
+                    right.push(f64::from(*right_sample));
+                }
+                return Ok(Some(DecodedPacket {
+                    sample_rate: 48_000,
+                    channels: 2,
+                    planes: vec![left, right],
+                }));
+            }
+            let mut planes = vec![Vec::with_capacity(output_frames); *channels];
             for frame in scratch[start * *channels..end * *channels].chunks_exact(*channels) {
                 for (channel, &sample) in frame.iter().enumerate() {
                     planes[channel].push(f64::from(sample));

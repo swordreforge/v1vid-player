@@ -83,6 +83,7 @@ pub(super) fn open(
         lossy: false,
         sample_rate: parsed.sample_rate,
         channels: parsed.channels,
+        downmixed_from_channels: None,
         bits_per_sample: parsed.bits_per_sample,
         total_frames: parsed.total_frames,
         span,

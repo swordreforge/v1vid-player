@@ -5,8 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 50 通过/6 ignored（含 WavPack/APE/PCM
-变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍/报告筛选扩展，见 §5.7–§5.8、§5.10、§5.12–§5.20），`a1_align.py` 7/7 合成
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 52 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍/报告筛选/ID3v2 FLAC/多声道 Opus
+downmix 扩展，见 §5.7–§5.8、§5.10、§5.12–§5.21），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 491 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -829,6 +830,34 @@ P3 剩余事项：
   测试和服务层 query 测试。`audio_test` 共 **50 通过 / 6 ignored**，完整 `v1vid-core` 679
   通过/16 ignored，UI lib **491 通过/2 ignored**，CLI 14 通过；fmt/clippy `-D warnings`、
   fuzz `audio_test` check 通过。未跑真实显示环境截图/交互验收。
+
+### 5.21 格式覆盖补齐：ID3v2 前缀 FLAC 与多声道 Opus downmix（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{strict,lossy,evidence}.rs`、
+  `crates/v1vid-core/src/decode/mod.rs`、`crates/v1vid-ui/src/app/view/{tools/audio_test,form_cache}.rs`
+  与测试。
+- **只读覆盖统计（仅 DB 副本 + 文件头抽查，未跑完整分析）**：当前曲库 2,114 条中，补齐前
+  跳过 19 条：4 条 FLAC 在 `fLaC` 前带 ID3v2.3 标签（四文件约 16 KiB 标签）、15 条 Opus 为
+  mapping family 1 / 4 声道 / 2 streams / 2 coupled / mapping 0..3。两项补齐后按当前严格层
+  约束估算 **2,114/2,114** 可进入分析路径；未在本轮执行全库耗时/真实分析。
+- **FLAC ID3v2 前缀**：`strict.rs` 解析 ID3v2 头（版本 2–4、同步安全 28-bit 长度、v2.4 footer），
+  仅在计算出的标签末尾确实落在 `fLaC` 时识别为 FLAC（带 ID3 的 MP3 仍走 lossy），并校验标签
+  不越过 EOF、元数据额度按 FLAC 起点相对计算。解码/seek 通过 `OffsetMediaSource` 提供逻辑
+  偏移视图，`FullFile` MD5、`SeekSpan`/CUE span 与普通 FLAC 一致；`metadata_blocks` 记录
+  `"id3v2"`。畸形/截断前缀不识别为 FLAC 并落回不支持/损坏路径。
+- **多声道 Opus downmix**：`lossy.rs` 解析完整 `OpusHead`/`ChannelLayout`，支持 mapping
+  family 0（1/2 声道）与 family 1（1–8 声道）；>2 声道用低层 `rusty-opus` multistream 解码，
+  以和播放器共享的 `decode::downmix_vorbis_surround`（front 1.0，centre/rear `1/sqrt(2)`，
+  LFE 丢弃）下混为 stereo 后再做证据分析。`AudioProbe`/`EvidenceReport` 新增可选
+  `downmixed_from_channels`（旧 JSON 默认 `None`），UI 显示 `2 声道（由 N 声道 downmix）`
+  与只读说明，`form_cache` 纳入该字段；非 0/1 mapping family、超 8 声道、截断 mapping table
+  仍按 unsupported/invalid 处理。quick 单遍与流式参考、CUE span 逐样本一致。
+- **验证**：新增 `flac_with_id3v2_prefix_matches_plain_stream`（v2.3 与 v2.4 footer、全流/
+  `SeekSpan` 与 plain 对比、截断前缀）与 `multichannel_opus_downmixes_to_stereo`
+  （4/6 声道 probe、全流/span、quick 单遍与参考相等、全曲证据 2 声道、mapping family 2
+  跳过）；UI 新增 downmix 规格/证据行断言。`audio_test` **52 通过 / 6 ignored**，完整
+  `v1vid-core` 681 通过/16 ignored，UI lib 491 通过/2 ignored，CLI 14 通过；fmt/clippy
+  `-D warnings`、fuzz `audio_test` check 通过。未跑真实显示环境截图/交互验收。
 
 ## 6. 下一步（已落盘路线）
 

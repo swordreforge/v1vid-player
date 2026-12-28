@@ -436,13 +436,16 @@
 - Audio-test and safe library downsampling remain a read-only A1 prototype: P0/P2 prototype
   benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
-  (strict FLAC, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE
-  float32/64, AIFF/AIFF-C big/little-endian integer 16/24/32-bit and fl32/fl64,
+  (strict FLAC including a bounded optional leading ID3v2 tag, WAV/RF64/BW64 +
+  `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE float32/64, AIFF/AIFF-C
+  big/little-endian integer 16/24/32-bit and fl32/fl64,
   lossless 16/24-bit mono/stereo WavPack/APE, native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024 mono/stereo, exact 1-bit spans, DST via low-level decoder
   with failures rejected, `DsdObservation` with `spectral_analysis=false` and no spectral
   inference), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
-  output, no claim of original lossless bit depth/rate, sequential exact spans); explicit
+  output, no claim of original lossless bit depth/rate, sequential exact spans; Opus
+  mapping family 1 3–8 channels is downmixed to stereo with the playback Vorbis-surround
+  coefficients and marked `downmixed_from_channels`); explicit
   `FullFile`/`SeekSpan` CUE span modes; shared trailing APEv2/ID3v1 validation; file identity, CUE/reference source
   resolution, bounded cancel/limit helpers, two-pass streaming
   split spectral evidence in `spectrum.rs`/`evidence.rs`, bounded core-counted parallel
