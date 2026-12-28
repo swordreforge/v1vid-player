@@ -138,16 +138,17 @@ must-follow rules and pointers.
   check. It does not touch daemon/IPC/UI/DB, does not change playback `decode::Reader`,
   `player.spectrum` or `slim`, and has no encoder/replacement path. The `audio_test`
   libFuzzer target/corpus and bad-fixture/long-file stress scripts under
-  `scripts/audio_test_proto/` cover this layer. The P1 pilot scripts
-  (`p1_pilot.py` + manifests, and `p1_library_pilot.py`) are observation-only and did
-  not pass calibration: 3 model-output groups showed 1/3 false-positive
-  `suspected_upsample` and 0/2 derived 48→96 kHz source matches; the anonymous
-  40-group local-library observation pilot (37 wideband, 3 insufficient, 0 suspected,
-  0 targets) has unknown provenance; and the user-provided confirmed-upsampled real
-  192 kHz album (13 tracks, one release cluster) was missed 0/13 by the frozen P0
-  analyzer. Production suspected classification/targets stay disabled; the detector
-  needs a feature/algorithm redesign rather than a single threshold tweak. Product
-  design and results:
+  `scripts/audio_test_proto/` cover this layer. P1 is observation-only and did not
+  pass calibration. `analyze_v2.py` (default for P1; `--analyzer v1` is the frozen
+  P0 analyzer) is cliff-first: median-window cliffs, mirror images and fixed
+  fs/4+3fs/8 conversion tones are separate evidence, not HF-presence rules. v2
+  bench 7/7; model direct 48k was 3/3 negative vs v1 1/3 false positive; derived
+  48→96 kHz was 2/2 suspected with expected source; local anonymous 40 groups were
+  37 wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz
+  album was 13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no
+  qualifying cliff** (cliff-only would still miss it), and one release cluster is
+  not calibration. Production suspected classification/targets stay disabled.
+  Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external

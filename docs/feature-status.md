@@ -444,12 +444,15 @@
   local-library observation pilot (37 wideband, 3 insufficient, 0 suspected, 0 targets,
   unknown provenance) has no positive ground truth, and a user-provided confirmed
   upsampled real 192 kHz album (13 tracks, one release cluster) was missed 0/13 by the
-  frozen P0 analyzer. Calibration did not pass, so production suspected classification
-  remains disabled; the detector needs feature/algorithm redesign rather than one
-  threshold tweak. There is no daemon/IPC/UI/DB wiring, no encoder or replacement path,
-  and no production threshold calibration; playback `decode::Reader`,
-  `player.spectrum` and `slim` are unchanged. See `docs/audio-test-plan.md` and
-  `docs/audio-test-risks-and-tests.md`.
+  frozen P0 analyzer. The cliff-first v2 prototype (`analyze_v2.py`) now separates
+  steep cliffs, mirror images and fixed conversion tones instead of judging HF
+  presence: v2 bench 7/7, model direct 48k 3/3 negative, derived 48→96 2/2 suspected,
+  local 40 groups 37 wideband + 3 bandlimited; the confirmed album is 13/13 via fixed
+  48/72 kHz tones but has no qualifying average-spectrum cliff. Calibration did not
+  pass, so production suspected classification remains disabled. There is no
+  daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production threshold
+  calibration; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
+  See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 
