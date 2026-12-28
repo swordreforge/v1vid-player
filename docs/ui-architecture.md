@@ -145,8 +145,12 @@ correlation/attenuation, fixed fs/4+3fs/8 tones, ultrasonic absolute/relative/fl
 reasons. Report headers show `read_only`, `calibrated=false`, algorithm version, library revision,
 stale-revision warning and current-page evidence counts. There are no target/trial/replace/write
 controls; old daemons answering `unknown method` show a tab-local unsupported note; `form_revision`
-fingerprints status/page/error state. Spectrum curve charts, multi-path/album range selection and
-quick/sampled mode remain deferred (A1 reports carry evidence metadata, not FFT curves).
+fingerprints status/page/error/chart state. Each report channel also carries a bounded 256-point
+linear peak-hold curve (`spectrum_curve_dbfs`, 0 Hz to Nyquist, dBFS); the selected entry renders a
+read-only canvas chart (`view/tools/audio_test_chart.rs`) with 0–Nyquist frequency grid,
+-140–0 dBFS scale, cliff and fixed-tone vertical markers, and `左声道/右声道/叠加` switching for
+stereo plus `查看频谱` entry selection. Multi-path/album range selection and quick/sampled mode remain
+deferred.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).
