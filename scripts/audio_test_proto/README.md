@@ -71,3 +71,19 @@ The script generates a deterministic long FLAC in the temporary work
 directory with the external `flac` CLI, runs the ignored Rust stress test with
 `V1VID_AUDIO_TEST_LONG_FLAC`, prints the test metrics and writes a JSON report.
 It never writes decoded PCM to disk.
+
+P1 authorized model-artifact pilot (read-only; external `flac`/`metaflac` are
+only decode/inspection oracles):
+
+```sh
+python3 scripts/audio_test_proto/p1_pilot.py \
+  --samples-dir /path/to/ACE-Music-V1-Flash/outputs/artifacts \
+  --manifest scripts/audio_test_proto/p1_artifacts_manifest.json \
+  --report /tmp/opencode/audio-test-proto-p1/report.json
+```
+
+The manifest groups decoder variants and slices of the same model run so they
+count as one observation. The pilot reports the current frozen P0 analyzer's
+results and records why this small artifact set cannot release production
+thresholds. Derived ideal 48→96 kHz copies are analyzed in memory only and
+reported separately from direct files.

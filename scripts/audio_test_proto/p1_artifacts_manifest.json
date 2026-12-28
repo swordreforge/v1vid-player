@@ -1,0 +1,108 @@
+{
+  "manifest_version": 1,
+  "dataset": "ace-music-v1-flash-artifacts",
+  "provenance": "ACE-Music-V1-Flash local model-generated outputs under outputs/artifacts/",
+  "authorization": "User authorized read-only local pilot use on 2026-12-28; model-generated local artifacts, no third-party recordings copied into this repository.",
+  "notes": "All direct files are 48 kHz/24-bit stereo FLACs. Decoder variants from the same model run share one group and are not independent samples. vocal-long-96s files are 1.9 s slices of the long render. Internal model/VAE bandwidth provenance is unknown; direct files were emitted at 48 kHz without a known file-level 44.1 kHz resample.",
+  "samples": [
+    {
+      "id": "vocal-short-A",
+      "file": "vocal-short-A-reference-unfused-fp32.flac",
+      "group": "vocal-short",
+      "role": "primary",
+      "source": "model_direct_48k",
+      "variant": "unfused_fp32_reference",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-short-B",
+      "file": "vocal-short-B-fused-old-fp16.flac",
+      "group": "vocal-short",
+      "role": "variant",
+      "source": "model_direct_48k",
+      "variant": "fused_old_fp16",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-short-C",
+      "file": "vocal-short-C-fused-norm-fp16.flac",
+      "group": "vocal-short",
+      "role": "variant",
+      "source": "model_direct_48k",
+      "variant": "fused_norm_fp16",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-short-D",
+      "file": "vocal-short-D-fused-norm-decoder-fp32.flac",
+      "group": "vocal-short",
+      "role": "variant",
+      "source": "model_direct_48k",
+      "variant": "fused_norm_decoder_fp32",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-long-B",
+      "file": "vocal-long-B-fused-old-fp16.flac",
+      "group": "vocal-long",
+      "role": "variant",
+      "source": "model_direct_48k",
+      "variant": "fused_old_fp16",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-long-C",
+      "file": "vocal-long-C-fused-norm-fp16.flac",
+      "group": "vocal-long",
+      "role": "primary",
+      "source": "model_direct_48k",
+      "variant": "fused_norm_fp16",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-long-B-snippet-96s",
+      "file": "vocal-long-96s-B-old.flac",
+      "group": "vocal-long",
+      "role": "region_snippet",
+      "source": "model_direct_48k",
+      "variant": "fused_old_fp16_slice_96.3s",
+      "expected_suspected": false
+    },
+    {
+      "id": "vocal-long-C-snippet-96s",
+      "file": "vocal-long-96s-C-new.flac",
+      "group": "vocal-long",
+      "role": "region_snippet",
+      "source": "model_direct_48k",
+      "variant": "fused_norm_fp16_slice_96.3s",
+      "expected_suspected": false
+    },
+    {
+      "id": "audiocpp-vocal-short",
+      "file": "audiocpp-vocal-short.flac",
+      "group": "audiocpp-vocal-short",
+      "role": "primary",
+      "source": "model_direct_48k",
+      "variant": "audiocpp_short",
+      "expected_suspected": false
+    }
+  ],
+  "derived": [
+    {
+      "id": "derived-vocal-short-A-96k",
+      "base_id": "vocal-short-A",
+      "group": "vocal-short",
+      "transform": "ideal_fft_48k_to_96k",
+      "expected_suspected": true,
+      "expected_source_rate": 48000
+    },
+    {
+      "id": "derived-audiocpp-vocal-short-96k",
+      "base_id": "audiocpp-vocal-short",
+      "group": "audiocpp-vocal-short",
+      "transform": "ideal_fft_48k_to_96k",
+      "expected_suspected": true,
+      "expected_source_rate": 48000
+    }
+  ]
+}

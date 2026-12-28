@@ -1343,3 +1343,57 @@ fn long_file_flac_stream_cancel_stress() {
         cancel_latency.as_millis()
     );
 }
+
+#[test]
+#[ignore = "requires V1VID_AUDIO_TEST_REAL_DIR with authorized local FLAC samples"]
+fn p1_real_flac_samples_strict_read() {
+    let dir = std::env::var_os("V1VID_AUDIO_TEST_REAL_DIR")
+        .map(PathBuf::from)
+        .expect("set V1VID_AUDIO_TEST_REAL_DIR to authorized model-generated FLAC files");
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no FLAC samples in {}", dir.display());
+    let mut total_frames = 0u64;
+    for path in &files {
+        let mut reader =
+            StrictReader::open_file(OpenFile::open_read_only(path).unwrap(), None, 16_384).unwrap();
+        assert_eq!(reader.probe().container, ContainerKind::Flac);
+        let before_hash = reader.file().sha256().unwrap();
+        let spec = (
+            reader.probe().sample_rate,
+            reader.probe().channels,
+            reader.probe().bits_per_sample,
+        );
+        let stats = stream_chunks(
+            &mut reader,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        verify_file_unchanged(&reader, &before_hash).unwrap();
+        total_frames += stats.frames_read;
+        println!(
+            "P1_STRICT file={} rate={} channels={} bits={} frames={}",
+            path.file_name().unwrap().to_string_lossy(),
+            spec.0,
+            spec.1,
+            spec.2,
+            stats.frames_read
+        );
+    }
+    println!(
+        "P1_STRICT_TOTAL files={} frames={total_frames}",
+        files.len()
+    );
+}
