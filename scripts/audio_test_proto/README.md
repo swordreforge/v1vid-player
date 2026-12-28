@@ -32,3 +32,18 @@ python3 scripts/audio_test_proto/encoder_bench.py \
 ```
 
 `encoder_bench.py` also requires the local `flac` and `metaflac` binaries.
+
+Long-file streaming memory bench (read-only WavPack input, external `wvunpack`):
+
+```sh
+python3 scripts/audio_test_proto/stream_bench.py \
+  --wavpack /path/to/album.wv \
+  --cue /path/to/album.cue \
+  --report /tmp/opencode/audio-test-proto-p2/stream-report.json
+```
+
+`stream_bench.py` streams raw PCM from `wvunpack` stdout through a chunked
+equivalent of the filter bench (2 s chunks by default), never writes decoded
+audio to disk, and records parent/child peak RSS, output frame count, clipping
+and output SHA-256 for every allowed target rate. `--limit-seconds` is only for
+a quick smoke test.
