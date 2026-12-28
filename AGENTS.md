@@ -145,12 +145,16 @@ must-follow rules and pointers.
   isolation, same-source reuse), keeps one complete report with 50-entry pages, and
   rejects stale report/job ids; `library.audio_test.{analyze,status,result,detail,cancel}`
   (engine handlers + typed api DTO/client) and `ctl audio-test` are wired with two-way
-  background-job mutual exclusion (read-only checks may coexist with playback). A2 UI is
-  not wired; no DB/config/audio writes, quick mode, encoder/replacement path, production
-  classification or targets. It does not change playback `decode::Reader`,
-  `player.spectrum` or `slim`. The `audio_test` libFuzzer target/corpus and
-  bad-fixture/long-file stress/alignment scripts under `scripts/audio_test_proto/` cover
-  this layer. P1 is observation-only and did not pass calibration. `analyze_v2.py`
+  background-job mutual exclusion (read-only checks may coexist with playback). The UI
+  fifth Tools sub-tab `ToolsTab::AudioTest` (`app/services/audio_test.rs`,
+  `app/view/tools/audio_test.rs`) starts only on click, polls/cancels by job id, pages
+  reports, rejects stale status/page replies, degrades on old daemons, and renders
+  per-channel text evidence with `calibrated=false`/stale-revision warnings; spectrum
+  charts, multi-path/album range selection and quick mode are deferred. No DB/config/audio
+  writes, trial/replacement path, production classification or targets. It does not change
+  playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
+  target/corpus and bad-fixture/long-file stress/alignment scripts under
+  `scripts/audio_test_proto/` cover this layer. P1 is observation-only and did not pass calibration. `analyze_v2.py`
   (default for P1; `--analyzer v1` is the frozen P0 analyzer) is cliff-first: median-window
   cliffs, mirror images and fixed fs/4+3fs/8 conversion tones are separate evidence, not
   HF-presence rules. v2 bench 7/7; model direct 48k 3/3 negative vs v1 1/3 false positive;
@@ -161,9 +165,9 @@ must-follow rules and pointers.
   core/IPC: 23 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures
   matched Python v2 plus 2 authorized real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
-  prototype plan §8 / results §6: A2 UI for the split evidence, expand labelled
-  calibration/holdout sets, and Windows real-machine validation. Production suspected
-  classification, targets and write paths stay disabled. Product design and results:
+  prototype plan §8 / results §6: finish A2 charts/range selection/quick mode, expand
+  labelled calibration/holdout sets, and Windows real-machine validation. Production
+  suspected classification, targets and write paths stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external

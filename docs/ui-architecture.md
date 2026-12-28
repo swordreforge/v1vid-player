@@ -34,10 +34,10 @@ dependency was added. `stage` is a leaf below `App`, shared with the
 
 ## UI — tools and vocal classification
 
-`View::Tools` is a form page (`app/view/tools/`, cached via `form_cache`) with four
+`View::Tools` is a form page (`app/view/tools/`, cached via `form_cache`) with five
 sub-tabs: `分类与整理` (overview cards: `人声 / 纯音乐分类` and `按分类整理文件`),
-`人工分类`, `元数据补全`, and `曲库瘦身` (`ToolsTab::Slim`, session-only; the page still
-opens on `分类与整理`). The slim tab does not auto-start analysis on entry; it reads
+`人工分类`, `元数据补全`, `曲库瘦身`, and `音频测试` (`ToolsTab::Slim` /
+`ToolsTab::AudioTest`, session-only; the page still opens on `分类与整理`). The slim tab does not auto-start analysis on entry; it reads
 `library.slim.status` on entry/refresh, offers local fingerprint and quality-preference
 toggles, and starts read-only `library.slim.analyze` only on click (polling status every
 250 ms while running, cancelable via `library.slim.cancel`). Results are grouped into
@@ -131,6 +131,22 @@ moves settled applied journal JSON into `organize/archive/` or `metadata/archive
 status, and clears the cross-journal blocker that otherwise makes slim report `organize_journal`
 or `metadata_journal` conflicts. The note warns that archived operations can no longer be
 rolled back; pending or corrupt journals are refused and no audio/tag/DB state changes occur.
+
+The fifth sub-tab `音频测试` (`app/services/audio_test.rs`, `app/view/tools/audio_test.rs`) is
+read-only and never starts analysis on entry: it requests `library.audio_test.status` on entry/refresh,
+with up to 50-entry report pages from `library.audio_test.result` (`cursor`/prev/next) and starts
+`library.audio_test.analyze` only on click (`检查当前曲目` when a playback track exists, `检查高采样率
+(>48 kHz)`, `检查全部曲库`; full mode only). While running it polls status every 250 ms (3 s retry on
+status errors), allows `library.audio_test.cancel` bound to the current job id, and drops stale status
+replies after start/cancel as well as stale page replies from an older report id. Entries render
+status/error codes, declared vs observed container/rate/bits/channels/frames, reference/CUE span,
+`复制路径`, and per-channel split evidence text: cliffs with source-rate candidates, mirror
+correlation/attenuation, fixed fs/4+3fs/8 tones, ultrasonic absolute/relative/flatness and insufficient
+reasons. Report headers show `read_only`, `calibrated=false`, algorithm version, library revision,
+stale-revision warning and current-page evidence counts. There are no target/trial/replace/write
+controls; old daemons answering `unknown method` show a tab-local unsupported note; `form_revision`
+fingerprints status/page/error state. Spectrum curve charts, multi-path/album range selection and
+quick/sampled mode remain deferred (A1 reports carry evidence metadata, not FFT curves).
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).
