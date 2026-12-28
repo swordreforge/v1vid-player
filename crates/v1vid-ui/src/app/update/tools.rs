@@ -51,6 +51,25 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             return state.apply_metadata_status(result, false);
         }
         Message::MetadataPolled(result) => return state.apply_metadata_status(result, true),
+        Message::AudioTestStart(scope) => return state.start_audio_test(scope),
+        Message::AudioTestCancel => return state.cancel_audio_test(),
+        Message::AudioTestRefresh => return state.refresh_audio_test(),
+        Message::AudioTestPage(cursor) => {
+            if let Some(report_id) = state.audio_test_status.report_id.clone()
+                && !state.audio_test_running
+                && state.audio_test_supported != Some(false)
+            {
+                return state.request_audio_test_page(report_id, cursor);
+            }
+            return Task::none();
+        }
+        Message::AudioTestStatusLoaded(result) => {
+            return state.apply_audio_test_status(result);
+        }
+        Message::AudioTestPolled(result) => return state.apply_audio_test_status(result),
+        Message::AudioTestStarted(result) => return state.apply_audio_test_started(result),
+        Message::AudioTestCancelled(result) => return state.apply_audio_test_cancelled(result),
+        Message::AudioTestPageLoaded(result) => return state.apply_audio_test_page(result),
         Message::SlimToggleFingerprint => state.toggle_slim_fingerprint(),
         Message::SlimToggleQuality => state.toggle_slim_quality(),
         Message::SlimTogglePreserveAlbumEntry => state.toggle_slim_preserve_album_entry(),
@@ -100,6 +119,9 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             if tab == crate::app::ToolsTab::Slim {
                 return Task::batch([state.request_slim_status(), state.request_slim_quarantine()]);
+            }
+            if tab == crate::app::ToolsTab::AudioTest {
+                return state.request_audio_test_status();
             }
         }
         Message::AuditionTrack(path) => return state.audition_track(path),

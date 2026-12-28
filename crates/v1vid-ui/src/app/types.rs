@@ -110,6 +110,7 @@ pub enum ToolsTab {
     Manual,
     Metadata,
     Slim,
+    AudioTest,
 }
 
 impl ToolsTab {
@@ -119,6 +120,7 @@ impl ToolsTab {
             ToolsTab::Manual => "人工分类",
             ToolsTab::Metadata => "元数据补全",
             ToolsTab::Slim => "曲库瘦身",
+            ToolsTab::AudioTest => "音频测试",
         }
     }
 }

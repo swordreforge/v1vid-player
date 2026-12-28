@@ -8,9 +8,9 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
-    LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, SinkInfo, SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
-    SlimStatus, VocalSnapshot,
+    AudioTestReportPage, AudioTestStatus, LibrarySnapshot, MetadataInventory, MetadataPlan,
+    MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo, SlimKind, SlimPlan,
+    SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -563,6 +563,19 @@ impl Default for App {
             slim_purge_plan: None,
             slim_purge_planning: false,
             slim_purge_armed: false,
+            audio_test_status: AudioTestStatus::default(),
+            audio_test_page: None,
+            audio_test_supported: None,
+            audio_test_error: None,
+            audio_test_status_error: None,
+            audio_test_starting: false,
+            audio_test_cancelling: false,
+            audio_test_status_in_flight: false,
+            audio_test_page_in_flight: false,
+            audio_test_discard_status_read: false,
+            audio_test_status_polled_at: None,
+            audio_test_running: false,
+            audio_test_cursor: 0,
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -988,6 +1001,21 @@ pub struct App {
     slim_purge_plan: Option<SlimPurgePlan>,
     slim_purge_planning: bool,
     slim_purge_armed: bool,
+    /// Read-only audio-test tab state (session-only): latest status/report
+    /// page, request flags and poll timestamp; no persisted settings.
+    audio_test_status: AudioTestStatus,
+    audio_test_page: Option<AudioTestReportPage>,
+    audio_test_supported: Option<bool>,
+    audio_test_error: Option<String>,
+    audio_test_status_error: Option<String>,
+    audio_test_starting: bool,
+    audio_test_cancelling: bool,
+    audio_test_status_in_flight: bool,
+    audio_test_page_in_flight: bool,
+    audio_test_discard_status_read: bool,
+    audio_test_status_polled_at: Option<Instant>,
+    audio_test_running: bool,
+    audio_test_cursor: usize,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

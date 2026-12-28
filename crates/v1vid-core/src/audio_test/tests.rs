@@ -1907,6 +1907,7 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     assert!(job.result(&report_id, 0, 51).is_err());
     assert!(job.result(&report_id, 4, 1).is_err());
     let first_page = job.result(&report_id, 0, 1).unwrap();
+    assert_eq!(first_page.cursor, 0);
     assert_eq!(first_page.report.mode, AudioTestMode::Full);
     assert_eq!(first_page.report.algorithm_version, super::ANALYZER_NAME);
     assert!(first_page.report.read_only);
@@ -1930,6 +1931,7 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     assert_eq!(job.detail(&report_id, "000001").unwrap().path, high);
 
     let second_page = job.result(&report_id, 1, 2).unwrap();
+    assert_eq!(second_page.cursor, 1);
     assert_eq!(second_page.entries.len(), 2);
     assert_eq!(second_page.next_cursor, None);
     assert_eq!(second_page.entries[0].path, missing);

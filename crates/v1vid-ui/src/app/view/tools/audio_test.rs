@@ -1,0 +1,742 @@
+//! Read-only audio-test tool panel.
+
+use super::*;
+use v1vid_core::api::{
+    AudioTestEntry, AudioTestEntryStatus, AudioTestMode, AudioTestReportPage, AudioTestScope,
+};
+
+pub(super) fn audio_test_stage_label(stage: Option<&str>) -> &'static str {
+    match stage {
+        Some("select") => "选择曲目",
+        Some("analyze") => "分析",
+        Some("done") => "完成",
+        _ => "准备",
+    }
+}
+
+pub(super) fn audio_test_mode_label(mode: AudioTestMode) -> &'static str {
+    match mode {
+        AudioTestMode::Full => "全曲复核",
+    }
+}
+
+pub(super) fn audio_test_scope_label(scope: AudioTestScope) -> &'static str {
+    match scope {
+        AudioTestScope::Paths => "当前曲目",
+        AudioTestScope::HighRate => "高采样率 (>48 kHz)",
+        AudioTestScope::Library => "全部曲库",
+    }
+}
+
+pub(super) fn audio_test_rate_label(rate: u32) -> String {
+    let khz = f64::from(rate) / 1000.0;
+    if (khz.fract()).abs() < 0.005 {
+        format!("{khz:.0} kHz")
+    } else {
+        format!("{khz:.1} kHz")
+    }
+}
+
+fn audio_test_channel_name(index: usize, count: usize) -> String {
+    if count == 2 {
+        match index {
+            0 => "左声道".into(),
+            1 => "右声道".into(),
+            _ => format!("声道 {}", index + 1),
+        }
+    } else {
+        format!("声道 {}", index + 1)
+    }
+}
+
+fn audio_test_rate_list(rates: &[u32]) -> String {
+    if rates.is_empty() {
+        "非标准源率".into()
+    } else {
+        rates
+            .iter()
+            .map(|&rate| audio_test_rate_label(rate))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
+
+fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
+    let mut parts = Vec::new();
+    if let Some(rate) = entry.declared_sample_rate {
+        parts.push(format!("标称 {} Hz", rate));
+    }
+    if let Some(channels) = entry.declared_channels {
+        parts.push(format!("标称 {channels} 声道"));
+    }
+    if let Some(evidence) = &entry.evidence {
+        let mut actual = vec![
+            format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
+            format!("{} bit", evidence.bits_per_sample),
+            format!("{} 声道", evidence.channels.len()),
+            format!("{:?}", evidence.container).to_lowercase(),
+            format!("{} 帧", evidence.source_frames),
+        ];
+        if let Some(declared) = entry.declared_sample_rate
+            && declared != evidence.sample_rate
+        {
+            actual.push(format!("与标称不一致（标称 {} Hz）", declared));
+        }
+        parts.push(actual.join(" / "));
+    }
+    if let Some(reference) = &entry.reference_id {
+        parts.push(format!("专辑引用 {reference}"));
+    }
+    if let Some(span) = entry.span_ms {
+        parts.push(format!("CUE {}–{} ms", span.start_ms, span.end_ms));
+    }
+    if parts.is_empty() {
+        "规格未记录".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<String> {
+    let Some(evidence) = &entry.evidence else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if evidence.channels.is_empty() {
+        lines.push("没有声道证据。".into());
+    }
+    for (index, channel) in evidence.channels.iter().enumerate() {
+        let name = audio_test_channel_name(index, evidence.channels.len());
+        let flatness = channel
+            .ultrasonic_content
+            .above_24khz_flatness
+            .map_or_else(|| "—".to_string(), |value| format!("{value:.2}"));
+        lines.push(format!(
+            "{name}：活跃 {:.1} s · 激励 {:.3} · >24 kHz 相对 {:+.1} dB / 绝对 {:.1} dBFS · 平坦度 {}",
+            channel.active_seconds,
+            channel.excitation_fraction,
+            channel.ultrasonic_content.above_24khz_relative_db,
+            channel.ultrasonic_content.above_24khz_rms_dbfs,
+            flatness,
+        ));
+        if !channel.insufficient_reasons.is_empty() {
+            let reasons = channel
+                .insufficient_reasons
+                .iter()
+                .map(|reason| match reason {
+                    v1vid_core::audio_test::InsufficientReason::ActiveDuration => "活跃时长不足",
+                    v1vid_core::audio_test::InsufficientReason::LowExcitation => "宽带激励不足",
+                })
+                .collect::<Vec<_>>()
+                .join(" / ");
+            lines.push(format!("{name} 证据不足：{reasons}（不得据此推断）"));
+        }
+        for cliff in &channel.band_limit_cliffs {
+            lines.push(format!(
+                "{name} 断崖 {:.1} kHz：跌落 {:.1} dB / 斜率 {:.0} dB/oct / 过渡窗 {:.0} Hz / 源率候选 {}",
+                cliff.frequency_hz / 1000.0,
+                cliff.drop_db,
+                cliff.slope_db_per_octave,
+                cliff.transition_window_hz,
+                audio_test_rate_list(&cliff.source_rate_candidates),
+            ));
+        }
+        for mirror in &channel.mirror_images {
+            lines.push(format!(
+                "{name} 镜像 {} 源：相关 {:.2} / 衰减 {:.1} dB",
+                audio_test_rate_label(mirror.source_rate_hz),
+                mirror.correlation,
+                mirror.attenuation_db,
+            ));
+        }
+        if channel.fixed_conversion_tones.present {
+            let tones = channel
+                .fixed_conversion_tones
+                .tones
+                .iter()
+                .filter(|tone| tone.present)
+                .map(|tone| {
+                    format!(
+                        "{} (+{:.1} dB)",
+                        audio_test_rate_label(tone.frequency_hz as u32),
+                        tone.prominence_db
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            lines.push(format!(
+                "{name} 固定转换尖峰：{tones}（加工链痕迹，不单独证明升频）"
+            ));
+        }
+    }
+    lines
+}
+
+fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
+    let cliff_entries = page
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.evidence.as_ref().is_some_and(|evidence| {
+                evidence
+                    .channels
+                    .iter()
+                    .any(|channel| !channel.band_limit_cliffs.is_empty())
+            })
+        })
+        .count();
+    let mirror_entries = page
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.evidence.as_ref().is_some_and(|evidence| {
+                evidence
+                    .channels
+                    .iter()
+                    .any(|channel| !channel.mirror_images.is_empty())
+            })
+        })
+        .count();
+    let tone_entries = page
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.evidence.as_ref().is_some_and(|evidence| {
+                evidence
+                    .channels
+                    .iter()
+                    .any(|channel| channel.fixed_conversion_tones.present)
+            })
+        })
+        .count();
+    let insufficient_entries = page
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .evidence
+                .as_ref()
+                .is_some_and(|evidence| evidence.insufficient)
+        })
+        .count();
+    let error_entries = page
+        .entries
+        .iter()
+        .filter(|entry| entry.status == AudioTestEntryStatus::Error)
+        .count();
+    format!(
+        "本页：断崖 {cliff_entries} 项 · 镜像 {mirror_entries} 项 · 固定尖峰 {tone_entries} 项 · 证据不足 {insufficient_entries} 项 · 错误 {error_entries} 项"
+    )
+}
+
+impl App {
+    pub(super) fn audio_test_tool_panel(
+        &self,
+        accent: Color,
+        muted: Color,
+    ) -> Element<'static, Message> {
+        let text_color = self.text_color();
+        let status = &self.audio_test_status;
+        let busy = self.audio_test_busy();
+        let available = self.audio_test_supported == Some(true);
+        let can_start = available && !busy;
+        let can_cancel = self.audio_test_running
+            && !self.audio_test_cancelling
+            && !status.cancelled
+            && status.job_id.is_some();
+
+        let mut card: Vec<Element<'static, Message>> = vec![
+            row![
+                text("音频测试")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::TITLE))
+                    .color(accent),
+                text("只读观测 · 阈值未校准 · 不提供降采样/写入")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+            text("只读流式观察原采样率频谱，按断崖、镜像、固定转换尖峰、超声描述量和证据不足分列；不判定真伪，不推断唯一原始采样率。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        ];
+
+        if self.audio_test_supported == Some(false) {
+            card.push(
+                text("当前 daemon 不支持音频测试（请更新或重启 daemon）")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+            return self.audio_test_panel_container(card, accent);
+        }
+        if let Some(error) = &self.audio_test_error {
+            card.push(
+                text(format!("音频测试错误：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        if let Some(error) = &self.audio_test_status_error {
+            card.push(
+                text(format!("状态读取失败（将重试）：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
+                    .into(),
+            );
+        }
+        if self.audio_test_supported.is_none()
+            && self.audio_test_error.is_none()
+            && self.audio_test_status_error.is_none()
+        {
+            card.push(
+                text("正在读取音频测试状态…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        let current_label = if self.player.track.is_some() {
+            "检查当前曲目"
+        } else {
+            "检查当前曲目（无播放曲目）"
+        };
+        let current_message = (can_start && self.player.track.is_some())
+            .then_some(Message::AudioTestStart(AudioTestScope::Paths));
+        let high_rate_message =
+            can_start.then_some(Message::AudioTestStart(AudioTestScope::HighRate));
+        let library_message = can_start.then_some(Message::AudioTestStart(AudioTestScope::Library));
+        let refresh_message = (self.audio_test_supported != Some(false)
+            && !busy
+            && !self.audio_test_status_in_flight)
+            .then_some(Message::AudioTestRefresh);
+        let cancel_message = can_cancel.then_some(Message::AudioTestCancel);
+
+        let mut actions = vec![
+            self.audio_test_action_button(
+                current_label.into(),
+                current_message,
+                accent,
+                text_color,
+                muted,
+            ),
+            self.audio_test_action_button(
+                format!("检查{}", audio_test_scope_label(AudioTestScope::HighRate)),
+                high_rate_message,
+                accent,
+                text_color,
+                muted,
+            ),
+            self.audio_test_action_button(
+                format!("检查{}", audio_test_scope_label(AudioTestScope::Library)),
+                library_message,
+                accent,
+                text_color,
+                muted,
+            ),
+        ];
+        if self.audio_test_running {
+            let cancel_label = if self.audio_test_cancelling || status.cancelled {
+                "取消中…"
+            } else {
+                "取消"
+            };
+            actions.push(self.audio_test_action_button(
+                cancel_label.into(),
+                cancel_message,
+                accent,
+                text_color,
+                muted,
+            ));
+        }
+        actions.push(self.audio_test_action_button(
+            "刷新状态".into(),
+            refresh_message,
+            accent,
+            text_color,
+            muted,
+        ));
+        card.push(row(actions).spacing(8).align_y(Alignment::Center).into());
+
+        let show_progress = self.audio_test_running
+            || self.audio_test_starting
+            || self.audio_test_cancelling
+            || status.total > 0
+            || status.cancelled
+            || status.last_error.is_some();
+        if show_progress {
+            let ratio = if status.total > 0 {
+                (status.done as f32 / status.total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            card.push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(Length::Fixed(8.0))
+                    .length(Length::Fill)
+                    .into(),
+            );
+            let state_label = if self.audio_test_starting {
+                "启动中…"
+            } else if self.audio_test_running {
+                if status.cancelled || self.audio_test_cancelling {
+                    "正在取消…"
+                } else {
+                    audio_test_stage_label(status.stage.as_deref())
+                }
+            } else if status.cancelled {
+                "上次已取消"
+            } else {
+                "上次运行"
+            };
+            let current = status
+                .current
+                .as_deref()
+                .map_or_else(|| "—".to_string(), str::to_string);
+            card.push(
+                text(format!(
+                    "{state_label} · 完成 {}/{} · 成功 {} · 错误 {} · 当前：{current}",
+                    status.done, status.total, status.analyzed, status.errors,
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::BODY))
+                .color(text_color)
+                .into(),
+            );
+        }
+        if let Some(error) = &status.last_error
+            && self.audio_test_error.as_deref() != Some(error.as_str())
+        {
+            card.push(
+                text(format!("最近错误：{error}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
+                    .into(),
+            );
+        }
+
+        if let Some(page) = &self.audio_test_page {
+            card.push(self.audio_test_report_panel(page, accent, muted, text_color));
+        } else if status.report_ready && self.audio_test_page_in_flight {
+            card.push(
+                text("正在读取音频测试结果…")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted)
+                    .into(),
+            );
+        } else if status.report_ready {
+            card.push(
+                text("报告已就绪；点击「刷新状态」读取结果。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted)
+                    .into(),
+            );
+        } else if available
+            && !self.audio_test_running
+            && !self.audio_test_starting
+            && self.audio_test_error.is_none()
+        {
+            card.push(
+                text("尚未运行检查：选择范围后点击按钮。只读检查可与播放共存；不会修改文件、标签或曲库。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted)
+                    .into(),
+            );
+        }
+
+        self.audio_test_panel_container(card, accent)
+    }
+
+    fn audio_test_report_panel(
+        &self,
+        page: &AudioTestReportPage,
+        accent: Color,
+        muted: Color,
+        text_color: Color,
+    ) -> Element<'static, Message> {
+        let report = &page.report;
+        let mut rows: Vec<Element<'static, Message>> = vec![
+            text(format!(
+                "只读报告 · {} 项（成功 {} · 错误 {}） · 算法 {} · {} · 曲库版本 {}",
+                report.total,
+                report.analyzed,
+                report.errors,
+                report.algorithm_version,
+                audio_test_mode_label(report.mode),
+                report.library_revision,
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::SUBTITLE))
+            .color(text_color)
+            .into(),
+            text("观测结果未校准：只展示证据与局限，不提供目标、试算、替换或删除；固定转换尖峰不单独证明升频，超声能量不代表高解析。")
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        ];
+        if report.library_revision != 0
+            && self.library_revision != 0
+            && report.library_revision != self.library_revision
+        {
+            rows.push(
+                text(format!(
+                    "曲库在检查后已变化（{} → {}），报告可能已过期，请重新检查。",
+                    report.library_revision, self.library_revision
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(WARNING)
+                .into(),
+            );
+        }
+        if !report.calibrated {
+            rows.push(
+                text("状态：未校准（P1 校准门槛未通过；无生产「疑似升频」分类）。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .into(),
+            );
+        }
+        rows.push(
+            text(audio_test_evidence_counts(page))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted)
+                .into(),
+        );
+
+        let page_start = if page.entries.is_empty() {
+            page.cursor
+        } else {
+            page.cursor + 1
+        };
+        let page_end = page.cursor + page.entries.len();
+        let prev_cursor = page
+            .cursor
+            .checked_sub(v1vid_core::audio_test::AUDIO_TEST_DEFAULT_PAGE_LIMIT);
+        let prev_message = (prev_cursor.is_some() && !self.audio_test_page_in_flight)
+            .then(|| Message::AudioTestPage(prev_cursor.unwrap_or(0)));
+        let next_message = (page.next_cursor.is_some() && !self.audio_test_page_in_flight)
+            .then(|| Message::AudioTestPage(page.next_cursor.unwrap_or(0)));
+        let mut pager: Vec<Element<'static, Message>> = Vec::new();
+        if report.total > 0 || page.cursor > 0 {
+            pager.push(self.audio_test_action_button(
+                "上一页".into(),
+                prev_message,
+                accent,
+                text_color,
+                muted,
+            ));
+        }
+        pager.push(
+            text(format!(
+                "第 {page_start}–{page_end} 项 / 共 {} 项",
+                report.total
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::CAPTION))
+            .color(muted)
+            .into(),
+        );
+        if page.next_cursor.is_some() {
+            pager.push(self.audio_test_action_button(
+                "下一页".into(),
+                next_message,
+                accent,
+                text_color,
+                muted,
+            ));
+        }
+        rows.push(row(pager).spacing(8).align_y(Alignment::Center).into());
+
+        if page.entries.is_empty() {
+            rows.push(
+                text("报告没有条目。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::BODY))
+                    .color(muted)
+                    .into(),
+            );
+        } else {
+            for entry in &page.entries {
+                rows.push(self.audio_test_entry_card(entry, accent, muted, text_color));
+            }
+        }
+
+        let (base, alpha) = self.panel_fill();
+        container(column(rows).spacing(8))
+            .width(Length::Fill)
+            .padding(12)
+            .style(crate::glass::glass_panel(base, accent, 10.0, alpha * 0.65))
+            .into()
+    }
+
+    fn audio_test_entry_card(
+        &self,
+        entry: &AudioTestEntry,
+        accent: Color,
+        muted: Color,
+        text_color: Color,
+    ) -> Element<'static, Message> {
+        let mut rows: Vec<Element<'static, Message>> = Vec::new();
+        let status_label = if entry.status == AudioTestEntryStatus::Ok {
+            "证据"
+        } else {
+            "错误"
+        };
+        let status_color = if entry.status == AudioTestEntryStatus::Ok {
+            accent
+        } else {
+            ERROR_TEXT
+        };
+        let display_title = entry
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&entry.path);
+        rows.push(
+            row![
+                text(format!("{status_label} · {}", entry.entry_id))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::LABEL))
+                    .color(status_color),
+                text(display_title.to_string())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+                    .color(text_color)
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(
+            row![
+                text(entry.path.clone())
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(muted)
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                self.audio_test_copy_path_button(entry.path.clone(), accent, text_color, muted,),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        rows.push(
+            text(audio_test_entry_spec_line(entry))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(text_color)
+                .into(),
+        );
+        if entry.status == AudioTestEntryStatus::Error {
+            let code = entry.error_code.as_deref().unwrap_or("error");
+            let message = entry.error.as_deref().unwrap_or("未知错误");
+            rows.push(
+                text(format!("错误：{code} · {message}"))
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(ERROR_TEXT)
+                    .into(),
+            );
+        }
+        for line in audio_test_entry_evidence_lines(entry) {
+            let color = if line.contains("证据不足") {
+                WARNING
+            } else {
+                text_color
+            };
+            rows.push(
+                text(line)
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(color)
+                    .into(),
+            );
+        }
+        let (base, alpha) = self.panel_fill();
+        container(column(rows).spacing(4))
+            .width(Length::Fill)
+            .padding(10)
+            .style(crate::glass::glass_panel(base, accent, 8.0, alpha * 0.55))
+            .into()
+    }
+
+    fn audio_test_panel_container(
+        &self,
+        card: Vec<Element<'static, Message>>,
+        accent: Color,
+    ) -> Element<'static, Message> {
+        let (base, alpha) = self.panel_fill();
+        container(column(card).spacing(10))
+            .width(Length::Fill)
+            .padding(16)
+            .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
+            .into()
+    }
+
+    fn audio_test_action_button(
+        &self,
+        label: String,
+        message: Option<Message>,
+        accent: Color,
+        text_color: Color,
+        muted: Color,
+    ) -> Element<'static, Message> {
+        let enabled = message.is_some();
+        let button = button(
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE)),
+        )
+        .padding([6, 14])
+        .style(if enabled {
+            crate::glass::glass(accent, text_color, 6.0)
+        } else {
+            crate::glass::glass(accent, muted, 6.0)
+        });
+        match message {
+            Some(message) => button.on_press(message).into(),
+            None => button.into(),
+        }
+    }
+
+    fn audio_test_copy_path_button(
+        &self,
+        path: String,
+        accent: Color,
+        text_color: Color,
+        muted: Color,
+    ) -> Element<'static, Message> {
+        button(
+            text("复制路径")
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(muted),
+        )
+        .on_press(Message::CopyPath(path))
+        .padding([3, 8])
+        .style(crate::glass::glass(accent, text_color, 5.0))
+        .into()
+    }
+}

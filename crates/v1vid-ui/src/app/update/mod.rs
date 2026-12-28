@@ -156,6 +156,15 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::MetadataArchived(..)
         | Message::MetadataStatusLoaded(..)
         | Message::MetadataPolled(..)
+        | Message::AudioTestStart(..)
+        | Message::AudioTestCancel
+        | Message::AudioTestRefresh
+        | Message::AudioTestPage(..)
+        | Message::AudioTestStatusLoaded(..)
+        | Message::AudioTestPolled(..)
+        | Message::AudioTestStarted(..)
+        | Message::AudioTestCancelled(..)
+        | Message::AudioTestPageLoaded(..)
         | Message::SlimToggleFingerprint
         | Message::SlimToggleQuality
         | Message::SlimTogglePreserveAlbumEntry

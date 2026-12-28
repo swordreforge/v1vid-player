@@ -130,6 +130,12 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let audio_test =
+                if view == View::Tools && state.tools_tab == crate::app::ToolsTab::AudioTest {
+                    state.request_audio_test_status()
+                } else {
+                    Task::none()
+                };
             if view == View::Wallpaper {
                 state.bar_hover = None;
             }
@@ -151,10 +157,13 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
                     organize,
                     metadata,
                     slim,
+                    audio_test,
                     state.request_thumbs(),
                 ]);
             }
-            return Task::batch([input, fonts, device, eq, vocal, organize, metadata, slim]);
+            return Task::batch([
+                input, fonts, device, eq, vocal, organize, metadata, slim, audio_test,
+            ]);
         }
         _ => {}
     }

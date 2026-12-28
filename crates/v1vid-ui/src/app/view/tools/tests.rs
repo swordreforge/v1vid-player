@@ -802,3 +802,235 @@ fn read_only_inventory_and_plan_are_visible_with_reasons() {
     assert!(lines[0].contains("缺 title"));
     assert!(lines[0].contains("仅预览，不写入音频标签"));
 }
+
+#[test]
+fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
+    use crate::app::ToolsTab;
+    use v1vid_core::api::{
+        AudioTestEntry, AudioTestEntryStatus, AudioTestMode, AudioTestReportPage,
+        AudioTestReportSummary, AudioTestScope, AudioTestSpan, AudioTestStatus,
+    };
+    use v1vid_core::audio_test::{
+        BandLimitCliff, ChannelEvidence, ContainerKind, EvidenceReport, FixedConversionTone,
+        FixedConversionTones, InsufficientReason, MirrorImage, UltrasonicContent,
+    };
+
+    let mut app = App {
+        view: View::Tools,
+        tools_tab: ToolsTab::AudioTest,
+        ..App::default()
+    };
+    assert_eq!(ToolsTab::AudioTest.label(), "音频测试");
+    let _ = app.tools_page_owned();
+
+    app.audio_test_supported = Some(false);
+    let _ = app.tools_page_owned();
+
+    app.audio_test_supported = Some(true);
+    app.audio_test_running = true;
+    app.audio_test_starting = false;
+    app.audio_test_status = AudioTestStatus {
+        running: true,
+        cancelled: false,
+        job_id: Some("job-1".into()),
+        report_id: None,
+        report_ready: false,
+        stage: Some("analyze".into()),
+        total: 2,
+        done: 1,
+        analyzed: 1,
+        errors: 0,
+        current: Some("/music/Album/01.flac".into()),
+        last_error: None,
+    };
+    let _ = app.tools_page_owned();
+
+    app.audio_test_cancelling = true;
+    app.audio_test_status.cancelled = true;
+    let _ = app.tools_page_owned();
+    app.audio_test_cancelling = false;
+    app.audio_test_running = false;
+    app.audio_test_status.running = false;
+    app.audio_test_status.stage = Some("done".into());
+    app.audio_test_status.report_ready = true;
+    app.audio_test_status.report_id = Some("report-1".into());
+    app.audio_test_page_in_flight = true;
+    let _ = app.tools_page_owned();
+    app.audio_test_page_in_flight = false;
+
+    let evidence = EvidenceReport {
+        analyzer: "cliff-v2-a1".into(),
+        container: ContainerKind::Flac,
+        sample_rate: 96_000,
+        bits_per_sample: 24,
+        source_frames: 192_000,
+        channels: vec![ChannelEvidence {
+            channel: 0,
+            max_rms_db: -20.0,
+            active_seconds: 1.5,
+            active_windows: 10,
+            excitation_fraction: 0.92,
+            insufficient: true,
+            insufficient_reasons: vec![InsufficientReason::ActiveDuration],
+            band_limit_cliffs: vec![BandLimitCliff {
+                frequency_hz: 21_650.0,
+                drop_db: 58.7,
+                slope_db_per_octave: 133.6,
+                transition_window_hz: 1500.0,
+                source_rate_candidates: vec![44_100, 48_000],
+                non_standard: false,
+            }],
+            mirror_images: vec![MirrorImage {
+                source_rate_hz: 48_000,
+                correlation: 0.95,
+                attenuation_db: 12.0,
+            }],
+            fixed_conversion_tones: FixedConversionTones {
+                present: true,
+                tones: vec![
+                    FixedConversionTone {
+                        frequency_hz: 48_000.0,
+                        prominence_db: 12.0,
+                        present: true,
+                    },
+                    FixedConversionTone {
+                        frequency_hz: 72_000.0,
+                        prominence_db: 11.0,
+                        present: true,
+                    },
+                ],
+            },
+            ultrasonic_content: UltrasonicContent {
+                above_24khz_rms_dbfs: -52.0,
+                above_24khz_relative_db: -18.0,
+                above_24khz_flatness: Some(0.65),
+            },
+        }],
+        insufficient: true,
+    };
+    let ok_entry = AudioTestEntry {
+        entry_id: "000001".into(),
+        path: "/music/Album/01.flac".into(),
+        title: Some("测试曲目".into()),
+        media_path: Some("/music/Album/01.flac".into()),
+        reference_id: Some("ref-1".into()),
+        span_ms: Some(AudioTestSpan {
+            start_ms: 1000,
+            end_ms: 2000,
+        }),
+        declared_sample_rate: Some(192_000),
+        declared_channels: Some(2),
+        status: AudioTestEntryStatus::Ok,
+        error_code: None,
+        error: None,
+        evidence: Some(evidence),
+    };
+    let err_entry = AudioTestEntry {
+        entry_id: "000002".into(),
+        path: "/music/Album/02.mp3".into(),
+        title: None,
+        media_path: None,
+        reference_id: None,
+        span_ms: None,
+        declared_sample_rate: Some(44_100),
+        declared_channels: Some(2),
+        status: AudioTestEntryStatus::Error,
+        error_code: Some("unsupported_container".into()),
+        error: Some("input is neither native FLAC nor RIFF/WAVE PCM".into()),
+        evidence: None,
+    };
+    app.audio_test_page = Some(AudioTestReportPage {
+        report: AudioTestReportSummary {
+            report_id: "report-1".into(),
+            library_revision: 7,
+            algorithm_version: "cliff-v2-a1".into(),
+            mode: AudioTestMode::Full,
+            read_only: true,
+            calibrated: false,
+            complete: true,
+            created_at: 10,
+            total: 51,
+            analyzed: 50,
+            errors: 1,
+        },
+        cursor: 0,
+        entries: vec![ok_entry.clone(), err_entry],
+        next_cursor: Some(50),
+    });
+    app.library_revision = 7;
+    let _ = app.tools_page_owned();
+
+    app.library_revision = 8;
+    app.audio_test_error = Some("状态读取失败样例".into());
+    app.audio_test_status_error = Some("状态读取超时".into());
+    let _ = app.tools_page_owned();
+    app.library_revision = 7;
+    app.audio_test_error = None;
+    app.audio_test_status_error = None;
+
+    let lines = super::audio_test::audio_test_entry_evidence_lines(&ok_entry);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("断崖") && line.contains("源率候选 44.1 kHz / 48 kHz"))
+    );
+    assert!(lines.iter().any(|line| line.contains("镜像 48 kHz")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("固定转换尖峰") && line.contains("48 kHz"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("证据不足：活跃时长不足"))
+    );
+    assert_eq!(
+        super::audio_test::audio_test_stage_label(Some("analyze")),
+        "分析"
+    );
+    assert_eq!(
+        super::audio_test::audio_test_mode_label(AudioTestMode::Full),
+        "全曲复核"
+    );
+    assert_eq!(
+        super::audio_test::audio_test_scope_label(AudioTestScope::HighRate),
+        "高采样率 (>48 kHz)"
+    );
+    assert_eq!(super::audio_test::audio_test_rate_label(96_000), "96 kHz");
+    assert_eq!(super::audio_test::audio_test_rate_label(44_100), "44.1 kHz");
+
+    // Second page (cursor 50) has a previous-page control.
+    app.audio_test_page = Some(AudioTestReportPage {
+        report: AudioTestReportSummary {
+            report_id: "report-1".into(),
+            library_revision: 7,
+            algorithm_version: "cliff-v2-a1".into(),
+            mode: AudioTestMode::Full,
+            read_only: true,
+            calibrated: false,
+            complete: true,
+            created_at: 10,
+            total: 51,
+            analyzed: 50,
+            errors: 1,
+        },
+        cursor: 50,
+        entries: vec![AudioTestEntry {
+            entry_id: "000051".into(),
+            path: "/music/Album/51.flac".into(),
+            title: None,
+            media_path: None,
+            reference_id: None,
+            span_ms: None,
+            declared_sample_rate: None,
+            declared_channels: None,
+            status: AudioTestEntryStatus::Error,
+            error_code: Some("not_found".into()),
+            error: Some("曲库中不存在该路径".into()),
+            evidence: None,
+        }],
+        next_cursor: None,
+    });
+    let _ = app.tools_page_owned();
+}

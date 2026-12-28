@@ -7,9 +7,9 @@ use std::sync::Arc;
 use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
-    LibrarySnapshot, MetadataInventory, MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus,
-    PlaylistSnapshot, SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult,
-    SlimStatus, VocalClass,
+    AudioTestReportPage, AudioTestScope, AudioTestStatus, LibrarySnapshot, MetadataInventory,
+    MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SlimKind,
+    SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
 use v1vid_core::lyrics::LyricDoc;
@@ -568,6 +568,16 @@ pub enum Message {
     MetadataArchived(Result<v1vid_core::api::JournalArchiveResult, String>),
     MetadataStatusLoaded(Result<MetadataStatus, String>),
     MetadataPolled(Result<MetadataStatus, String>),
+    /// Read-only audio-test actions and background results.
+    AudioTestStart(AudioTestScope),
+    AudioTestCancel,
+    AudioTestRefresh,
+    AudioTestPage(usize),
+    AudioTestStatusLoaded(Result<AudioTestStatus, String>),
+    AudioTestPolled(Result<AudioTestStatus, String>),
+    AudioTestStarted(Result<AudioTestStatus, String>),
+    AudioTestCancelled(Result<AudioTestStatus, String>),
+    AudioTestPageLoaded(Result<AudioTestReportPage, String>),
     /// Toggle the read-only slimming analysis options for the next run.
     SlimToggleFingerprint,
     SlimToggleQuality,

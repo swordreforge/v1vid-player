@@ -203,6 +203,7 @@ impl AudioTestJob {
         let next_cursor = (end < report.entries.len()).then_some(end);
         Ok(AudioTestReportPage {
             report: report.summary.clone(),
+            cursor,
             entries,
             next_cursor,
         })

@@ -367,6 +367,78 @@ impl App {
                 fingerprint.raw(conflict.message.as_str());
             }
         }
+        fingerprint.raw(self.audio_test_supported);
+        fingerprint.raw(self.audio_test_error.as_deref());
+        fingerprint.raw(self.audio_test_status_error.as_deref());
+        fingerprint.raw(self.audio_test_starting);
+        fingerprint.raw(self.audio_test_cancelling);
+        fingerprint.raw(self.audio_test_running);
+        fingerprint.raw(self.audio_test_cursor);
+        fingerprint.raw(self.audio_test_status.running);
+        fingerprint.raw(self.audio_test_status.cancelled);
+        fingerprint.raw(self.audio_test_status.job_id.as_deref());
+        fingerprint.raw(self.audio_test_status.report_id.as_deref());
+        fingerprint.raw(self.audio_test_status.report_ready);
+        fingerprint.raw(self.audio_test_status.stage.as_deref());
+        fingerprint.raw(self.audio_test_status.total);
+        fingerprint.raw(self.audio_test_status.done);
+        fingerprint.raw(self.audio_test_status.analyzed);
+        fingerprint.raw(self.audio_test_status.errors);
+        fingerprint.raw(self.audio_test_status.current.as_deref());
+        fingerprint.raw(self.audio_test_status.last_error.as_deref());
+        if let Some(page) = &self.audio_test_page {
+            fingerprint.raw(page.report.report_id.as_str());
+            fingerprint.raw(page.report.library_revision);
+            fingerprint.raw(page.report.algorithm_version.as_str());
+            fingerprint.raw(page.cursor);
+            fingerprint.raw(page.report.read_only);
+            fingerprint.raw(page.report.calibrated);
+            fingerprint.raw(page.report.complete);
+            fingerprint.raw(page.report.created_at);
+            fingerprint.raw(page.report.total);
+            fingerprint.raw(page.report.analyzed);
+            fingerprint.raw(page.report.errors);
+            fingerprint.raw(page.next_cursor);
+            fingerprint.raw(page.entries.len());
+            for entry in &page.entries {
+                fingerprint.raw(entry.entry_id.as_str());
+                fingerprint.raw(entry.path.as_str());
+                fingerprint.raw(entry.title.as_deref());
+                fingerprint.raw(entry.media_path.as_deref());
+                fingerprint.raw(entry.reference_id.as_deref());
+                fingerprint.raw(entry.span_ms.map(|span| (span.start_ms, span.end_ms)));
+                fingerprint.raw(entry.declared_sample_rate);
+                fingerprint.raw(entry.declared_channels);
+                fingerprint.raw(entry.status == v1vid_core::api::AudioTestEntryStatus::Ok);
+                fingerprint.raw(entry.error_code.as_deref());
+                fingerprint.raw(entry.error.as_deref());
+                if let Some(evidence) = &entry.evidence {
+                    fingerprint.raw(evidence.analyzer.as_str());
+                    fingerprint.raw(evidence.sample_rate);
+                    fingerprint.raw(evidence.bits_per_sample);
+                    fingerprint.raw(evidence.source_frames);
+                    fingerprint.raw(evidence.insufficient);
+                    fingerprint.raw(evidence.channels.len());
+                    for channel in &evidence.channels {
+                        fingerprint.raw(channel.channel);
+                        fingerprint.raw(channel.active_seconds.to_bits());
+                        fingerprint.raw(channel.excitation_fraction.to_bits());
+                        fingerprint.raw(channel.insufficient);
+                        fingerprint.raw(channel.insufficient_reasons.len());
+                        fingerprint.raw(channel.band_limit_cliffs.len());
+                        for cliff in &channel.band_limit_cliffs {
+                            fingerprint.raw(cliff.frequency_hz.to_bits());
+                            fingerprint.raw(cliff.drop_db.to_bits());
+                            fingerprint.raw(cliff.source_rate_candidates.len());
+                        }
+                        fingerprint.raw(channel.mirror_images.len());
+                        fingerprint.raw(channel.fixed_conversion_tones.present);
+                        fingerprint.raw(channel.fixed_conversion_tones.tones.len());
+                        fingerprint.raw(channel.ultrasonic_content.above_24khz_rms_dbfs.to_bits());
+                    }
+                }
+            }
+        }
     }
 
     fn fingerprint_settings(&self, fingerprint: &mut Fingerprint) {

@@ -20,6 +20,7 @@ use crate::typography;
 const WARNING: Color = Color::from_rgb(0.95, 0.55, 0.45);
 const ERROR_TEXT: Color = Color::from_rgb(1.0, 0.62, 0.35);
 
+mod audio_test;
 mod labels;
 mod manual;
 mod metadata;
@@ -55,6 +56,7 @@ impl App {
                 .push(self.tools_tab_button(ToolsTab::Manual, accent, muted, text_color))
                 .push(self.tools_tab_button(ToolsTab::Metadata, accent, muted, text_color))
                 .push(self.tools_tab_button(ToolsTab::Slim, accent, muted, text_color))
+                .push(self.tools_tab_button(ToolsTab::AudioTest, accent, muted, text_color))
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
@@ -74,6 +76,12 @@ impl App {
         }
         if self.tools_tab == ToolsTab::Slim {
             rows.push(self.slim_tool_panel(accent, muted));
+            return scrollable(column(rows).spacing(10))
+                .height(Length::Fill)
+                .into();
+        }
+        if self.tools_tab == ToolsTab::AudioTest {
+            rows.push(self.audio_test_tool_panel(accent, muted));
             return scrollable(column(rows).spacing(10))
                 .height(Length::Fill)
                 .into();

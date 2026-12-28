@@ -956,6 +956,7 @@ pub struct AudioTestReportSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioTestReportPage {
     pub report: AudioTestReportSummary,
+    pub cursor: usize,
     pub entries: Vec<AudioTestEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<usize>,

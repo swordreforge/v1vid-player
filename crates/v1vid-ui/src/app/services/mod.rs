@@ -1,4 +1,5 @@
 mod appearance;
+mod audio_test;
 mod clipboard;
 mod device;
 mod eq;
