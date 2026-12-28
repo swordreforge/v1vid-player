@@ -466,7 +466,10 @@
   spectrum curve chart with left/right/overlay channel switching and cliff/tone markers,
   plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs and
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
-  metadata and `complete=false`); quick FLAC uses span seeks without whole-file MD5. A3–A5 trial/write UI, DB writes,
+  metadata and `complete=false`; quick FLAC uses span seeks without whole-file MD5).
+  Unsupported container/codec/rate/format entries are reported as skipped rather than errors
+  and show a Chinese skip reason; tab entry and job completion refresh the library snapshot.
+  A3–A5 trial/write UI, DB writes,
   encoder/replacement path, production classification/targets and threshold calibration
   remain disabled; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
   See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.

@@ -152,7 +152,9 @@ must-follow rules and pointers.
   per-channel text evidence + 256-point `spectrum_curve_dbfs` canvas chart (left/right/overlay,
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
-  metadata, `complete=false`) with `calibrated=false`/stale-revision warnings. No DB/config/audio
+  metadata, `complete=false`; unsupported formats are `skipped` with friendly reasons, not
+  errors; tab entry/job completion refresh the library snapshot) with
+  `calibrated=false`/stale-revision warnings. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
   playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
   target/corpus and bad-fixture/long-file stress/alignment scripts under
