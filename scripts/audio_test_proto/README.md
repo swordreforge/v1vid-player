@@ -153,4 +153,7 @@ target list. Authorized local samples can be compared with the ignored test
 using `V1VID_AUDIO_TEST_EVIDENCE_LIST` (one path per line) or
 `V1VID_AUDIO_TEST_EVIDENCE_DIR`; paths are printed only to the local terminal.
 Long-file stress uses `V1VID_AUDIO_TEST_LONG_FLAC` and prints peaks/cancel
-latency without writing decoded PCM.
+latency without writing decoded PCM. The same read-only core is wired to the
+daemon as `library.audio_test.{analyze,status,result,detail,cancel}` and
+`v1vid ctl audio-test {analyze,status,result,detail,cancel}` (full mode,
+`paths`/`high_rate`/`library` scopes, 50-entry pages; no targets or writes).

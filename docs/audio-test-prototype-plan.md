@@ -1,6 +1,6 @@
 # 音频测试与降采样：原型测试方案
 
-状态：**P0/P2/P3 与 A1 只读核心已完成；P1 观察/复核与 v2 断崖优先检测器已实现，但校准放行仍关闭（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
+状态：**P0/P2/P3 与 A1 只读引擎（核心 + 任务/IPC/CLI）已完成；A2 UI 待做；P1 观察/复核与 v2 断崖优先检测器已实现，但校准放行仍关闭（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
 原型基线：`e0802f9`。结果见[原型测试结果](audio-test-prototype-results.md)。
 
 ## 1. 目的与边界
@@ -130,22 +130,28 @@
   精确 span 帧数）、`audio_test` fuzz 目标与 13 个语料种子、25 个坏夹具生成器与 10 分钟长文件
   压力/取消测试；16 个常规单测通过 + 2 个 ignored 外部样本/长文件测试已手动运行（P1 严格读取
   9 个模型 FLAC 与长文件压力）。Windows 实机行为仍待实测。
-- **A1 只读证据核心（已完成，IPC/UI 待接）**：`crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`
+- **A1 只读引擎（核心 + 任务/IPC/CLI 已完成，A2 UI 待做）**：`crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`
   用 `StrictReader` + `realfft` 做两遍有界流式计算（最大窗 RMS → 活跃窗 Hann 单边平均 PSD），
   块间检查取消/限额并在两遍核对帧数与文件快照/身份/路径；`analyze_file`/`analyze_source`
   输出拆分证据 `BandLimitCliff`（含 `source_rate_candidates`/`non_standard`）、`MirrorImage`、
-  `FixedConversionTones`、`UltrasonicContent`、`InsufficientReason`，不输出生产分类或目标，
-  不写 DB/配置/音频。6 个新常规单测（`audio_test` 共 22 通过/4 ignored）；`a1_align.py`
-  7/7 合成夹具与 Python v2 全字段按容差一致，另授权抽检 48 kHz 模型 FLAC 与已知专辑标题曲
-  （192 kHz，46,901,316 帧）0 差异；10 分钟 44.1 kHz/16-bit 双声道 FLAC（26,460,000 帧）
-  分析约 16.4 s、VmHWM 增约 3.2 MiB、取消延迟 <1 ms 量级、源 SHA 不变。A1 尚未接
-  daemon/IPC/CLI/UI；Windows 实机与正式校准/留出集仍待做。
+  `FixedConversionTones`、`UltrasonicContent`、`InsufficientReason`，并附容器/位深/源帧数；
+  不输出生产分类或目标，不写 DB/配置/音频。`audio_test/task.rs` 的 `AudioTestJob` 单 worker
+  支持 `paths`/`high_rate`/`library` 范围与 `full` 模式，逐项错误隔离、同媒体同 span 复用结果；
+  只保留 1 份完成报告，新任务立即作废旧 `job_id`/`report_id`，分页每页最多 50 条，取消绑定
+  `job_id`。`library.audio_test.{analyze,status,result,detail,cancel}` 经 `Engine::dispatch` 注册，
+  与扫描/响度/分类/整理/元数据/瘦身/引用变更双向互斥（只读检查可与播放共存），
+  `ctl audio-test {analyze,status,result,detail,cancel}` 可用。7 个新常规单测（`audio_test` 共
+  23 通过/4 ignored；另临时 XDG daemon/CLI 端到端验证分页、缺失路径逐项报错与源/配置 SHA
+  不变）；`a1_align.py` 7/7 合成夹具与 Python v2 全字段按容差一致，另授权抽检 48 kHz 模型
+  FLAC 与已知专辑标题曲（192 kHz，46,901,316 帧）0 差异；10 分钟 44.1 kHz/16-bit 双声道
+  FLAC（26,460,000 帧）分析约 16.4 s、VmHWM 增约 3.2 MiB、取消延迟 <1 ms 量级、源 SHA 不变。
+  A2 UI、Windows 实机与正式校准/留出集仍待做。
 - **P4**：替换/回滚故障注入；为 A4/A5 提供实测基线。
 
 每个阶段的结果都记录：提交、平台、工具版本、种子/参数、夹具或样本数量、预期与实测、
 前后哈希、失败复现、内存/耗时和未测项。只有通过相应放行条件，才进入下一阶段。
 
-## 8. v2 证据拆分与后续接入路线（A1 核心已实现；IPC/UI 待做）
+## 8. v2 证据拆分与后续接入路线（A1 已实现；A2 UI 待做）
 
 v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`analyze_v2.py` 仍保留旧的
 `suspected_upsample` 字段仅供既有 pilot 对照；Rust A1 核心已按下列证据拆分输出，禁止把不同证据
@@ -184,7 +190,8 @@ v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`a
    另授权抽检模型 48 kHz 文件与已知专辑标题曲（192 kHz）各 1 个，0 差异；长文件
    26,460,000 帧双声道 FLAC 约 16.4 s、HWM 增约 3.2 MiB、取消延迟 <1 ms 量级；见结果 §5.7。
    算法对齐不等于校准放行，仍需 §8.1 的独立分层样本/留出集。
-3. **待做**：只读任务/IPC/CLI（`Engine::dispatch`、后台任务、报告过期/分页/取消），随后 A2
-   只读页只展示观测与“未校准”限制；不提供目标试算按钮。
+3. **已完成（`02400d9`）**：只读任务/IPC/CLI（`AudioTestJob`、`library.audio_test.*`、
+   `ctl audio-test`、报告分页/过期/取消及双向互斥）；**A2 UI 待做**：只读页只展示观测与
+   “未校准”限制，不提供目标试算按钮。
 4. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
    写入阶段在校准与单独评审之后再进入。

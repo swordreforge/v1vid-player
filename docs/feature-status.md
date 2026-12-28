@@ -433,12 +433,15 @@
 
 ## Prototype / not yet wired
 
-- Audio-test and safe library downsampling remain a proposal: P0/P2 prototype benches,
-  the P3 read-only logic layer and the A1 Rust evidence core live in `v1vid-core::audio_test`
+- Audio-test and safe library downsampling remain a read-only A1 prototype: P0/P2 prototype
+  benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
+  live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
   (strict FLAC/WAV native read, explicit FLAC `FullFile`/`SeekSpan` CUE span modes, file
-  identity, CUE/reference source resolution, bounded cancel/limit helpers, and two-pass
-  streaming split spectral evidence in `spectrum.rs`/`evidence.rs`), with malformed fixtures,
-  an `audio_test` fuzz corpus and long-file stress/alignment scripts under
+  identity, CUE/reference source resolution, bounded cancel/limit helpers, two-pass streaming
+  split spectral evidence in `spectrum.rs`/`evidence.rs`, single-worker `AudioTestJob` with
+  `paths`/`high_rate`/`library` scopes, one paginated complete report, stale report/job
+  rejection, cancellation and two-way mutual exclusion with other background jobs), with
+  malformed fixtures, an `audio_test` fuzz corpus and long-file stress/alignment scripts under
   `scripts/audio_test_proto/` and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
   independent user-authorized model-generated groups found 1/3 false-positive
   `suspected_upsample` and 0/2 derived 48→96 kHz source matches; an anonymous 40-group
@@ -454,11 +457,12 @@
   `ultrasonic_content`, `insufficient`) over `StrictReader` with bounded two-pass streaming
   and no production classification/targets; `a1_align.py` matched 7/7 synthetic fixtures
   (plus two authorized spot-check files with 0 mismatches), and long-file stress held
-  memory/cancel bounds. Calibration did not pass, so production suspected classification
-  remains disabled. There is no daemon/IPC/UI/DB wiring, no encoder or replacement path,
-  and no production threshold calibration; playback `decode::Reader`, `player.spectrum`
-  and `slim` are unchanged. See `docs/audio-test-plan.md` and
-  `docs/audio-test-risks-and-tests.md`.
+  memory/cancel bounds. A1 now also exposes `library.audio_test.{analyze,status,result,detail,
+  cancel}` and `ctl audio-test` with read-only full mode, paths/high_rate/library scopes,
+  50-entry pages, per-entry errors and stale report/job invalidation. A2 UI, DB writes,
+  encoder/replacement path, production classification/targets and threshold calibration
+  remain disabled; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
+  See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 

@@ -2,12 +2,13 @@
 
 对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**、
 **P2 离线滤波/编码器原型台架**、**P3 只读逻辑层核心与收尾**、**P1 模型生成音频 pilot**、
-**P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做** 与
-**A1 Rust 只读证据核心** 已完成（P0 32 夹具 / 56 断言；P2 filter 33 + encoder 29 断言；P3 16
-个常规单测 + 2 个 ignored 外部样本/长文件测试；v2 7/7 断言；A1 6 个新常规单测 + 2 个 ignored
-长文件/对齐测试，`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异，见 §5.7；P1 的 v1
-结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见 §5.6；均未达校准放行门槛）；
-Windows 实机、正式有真值分层校准与替换故障注入尚未完成。
+**P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
+**A1 Rust 只读证据核心** 与 **A1 只读任务/IPC/CLI** 已完成（P0 32 夹具 / 56 断言；P2 filter
+33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；v2 7/7 断言；
+A1 7 个新常规单测，`audio_test` 共 23 通过/4 ignored，`a1_align.py` 7/7 合成夹具并抽检 2 个
+授权真实文件 0 差异，见 §5.7–§5.8；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，
+v2 结果见 §5.6；均未达校准放行门槛）；A2 UI、Windows 实机、正式有真值分层校准与替换故障
+注入尚未完成。
 
 ## 1. P0 运行记录
 
@@ -417,6 +418,34 @@ P3 剩余事项：
   daemon/IPC/CLI/UI（A1 剩余步骤）或 A2 页；Windows 实机、正式校准/留出集和 P4 仍未完成。
   A1 对齐只证明实现一致，不构成校准放行。
 
+### 5.8 A1 只读任务、IPC 与 CLI（`02400d9`）
+
+- **任务**：新增 `audio_test/task.rs` 的 `AudioTestJob` 单 worker。`library.audio_test.analyze`
+  接受 `{scope, mode, paths}`：`scope` 为 `paths`（显式逻辑路径，去重）、`high_rate`（库中声明
+  >48 kHz）或 `library`（全部行）；`mode` 当前仅 `full`（整文件/span 全曲复核）。逐项记录
+  `ok` 或错误码/消息（如 `not_found`、`unsupported_container`），损坏/不支持单项不阻断其他行；
+  同一 `(media_path, span_ms)` 在一次任务内复用结果；不写 DB/配置/音频。`EvidenceReport` 新增
+  `container` 与 `bits_per_sample` 字段。
+- **报告**：同时只保留 1 份完成报告；新任务启动立即清空旧报告并更换 `job_id`，旧
+  `job_id`/`report_id` 均被拒绝。报告含 `report_id / library_revision / algorithm_version /
+  mode / read_only / calibrated=false / complete / created_at / total / analyzed / errors` 与
+  逐项 `AudioTestEntry`；`result` 校验 `cursor` 与 `limit`（1..=50）并返回 `next_cursor`，
+  `detail` 查单条。无 `allowed_targets`、无生产分类字段。`cancel {job_id}` 绑定当前任务。
+- **接入**：`engine/handlers/audio_test.rs` 注册 `library.audio_test.{analyze,status,result,
+  detail,cancel}`；`api` 增加 DTO 与类型化客户端函数；`ctl audio-test {analyze,status,result,
+  detail,cancel}` 支持 `--high-rate`、`--all`、显式路径、`--report-id/--cursor/--limit`。
+  与扫描/响度/分类/整理/元数据/瘦身/引用变更及根/封面配置变更双向互斥；只读分析可与播放
+  共存；播放/队列写入不受只读任务阻断。
+- **验证**：新增 job 测试覆盖显式路径去重、缺失/不支持项隔离、`high_rate`/`library` 范围、
+  分页游标/限额/报告与 `job_id` 失效、错误载荷；`cargo test -p v1vid-core` 652 通过 / 14
+  ignored，`audio_test` 23 通过 / 4 ignored；workspace clippy `-D warnings`、`cargo fmt --all
+  --check` 通过。另用临时 XDG 目录启动 debug daemon 做端到端 CLI 检查：扫描 2 个合成 WAV 后，
+  `audio-test analyze <96k 路径>` 得到 1 条 ok；`--high-rate` 仅选 96k；`result`/`detail` 分页
+  正常；`--limit 99` 被拒绝；有效 + 不存在路径得到 ok=1/err=1（`not_found`）；源 WAV 与
+  `config.json` SHA-256 前后一致，随后 `ctl quit` 结束 daemon。未在文档或仓库写入合成音频。
+- **边界**：只读、无 A2 UI、无 quick/抽样模式、无生产分类/目标/试算/替换；校准仍未放行；
+  Windows 实机与正式分层校准/留出集未完成。
+
 ## 6. 下一步（已落盘路线）
 
 1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、
@@ -426,9 +455,8 @@ P3 剩余事项：
 2. **扩充有真值的校准集**：补充独立原生高解析/老母带/模拟转录/DSD 阴性，以及断崖、镜像、
    固定尖峰等不同类型正例；按发行簇分组、匿名 manifest 入库，先校准后冻结再跑留出集。当前
    1 个已知升频发行簇和 3 个模型负例簇不足以放行。
-3. **A1 剩余只读接入**：核心计算、拆结构与 Python v2 对齐已完成（§5.7）；下一步接只读任务/
-   IPC/CLI（`Engine::dispatch`、后台任务、报告过期/分页/取消）和 A2 只读页，页面只显示观测与
-   未校准限制，不接目标/试算。
+3. **A1 只读任务/IPC/CLI 已完成，A2 只读页待做**：核心计算（§5.7）、任务/分页/过期/取消与
+   CLI（§5.8）已接入；下一步 A2 只读页只显示观测与未校准限制，不接目标/试算。
 4. **平台与后续阶段**：Windows 实机验证文件身份/共享冲突/reparse point；可选在允许 release/fuzz
    构建后运行 `audio_test` campaign；校准评审通过后才讨论生产分类/目标与 A3 试编码，P4 故障
    注入继续独立进行。任何阈值/算法变更重跑 P0/P2/P3/v2 bench 与相关 pilot 记录。
