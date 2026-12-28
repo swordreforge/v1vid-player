@@ -155,13 +155,15 @@ searchable album rows (50 visible, per-album checkboxes), starting `scope=paths`
 selected paths or the union of tracks in selected albums; picker/selection state is session-only
 and fingerprinted in `form_revision`. The `模式：全曲复核 / 快速抽检` toggle switches between
 full-file review and quick sampled review (at most 12 × 4 s ranges evenly spread including both
-ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and for
-FLAC `SeekSpan`, so it does not verify the whole-file MD5). Quick report pages carry a warning and
+ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and
+`SeekSpan`, so FLAC does not verify the whole-file MD5 and WavPack checks only blocks covering
+the span). Quick report pages carry a warning and
 `SampledCoverage` lines (segment count, sampled/source ms, analyzed frames/coverage %, effective
 seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
 shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
-separately. Entering the tab and finishing a job trigger `refresh_library` so the report's
+separately (friendly container text names native FLAC, integer PCM WAV and lossless integer
+WavPack). Entering the tab and finishing a job trigger `refresh_library` so the report's
 `library_revision` stale warning tracks the current snapshot.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or

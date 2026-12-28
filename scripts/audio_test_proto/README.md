@@ -64,7 +64,7 @@ python3 scripts/audio_test_proto/p3_bad_fixtures.py \
   --corpus-dir fuzz/corpus/audio_test
 ```
 
-The script reads only the checked-in FLAC fixtures and synthesized PCM; it
+The script reads only the checked-in FLAC/WavPack fixtures and synthesized PCM; it
 writes deterministic bad containers and a SHA-256 manifest.
 
 P3 long-file strict decode + cancellation stress (slow debug test):
@@ -73,12 +73,19 @@ P3 long-file strict decode + cancellation stress (slow debug test):
 python3 scripts/audio_test_proto/p3_long_stress.py \
   --work-dir /tmp/opencode/audio-test-proto-p3 \
   --minutes 10
+
+python3 scripts/audio_test_proto/p3_long_stress.py \
+  --format wavpack \
+  --work-dir /tmp/opencode/audio-test-proto-p3-wv \
+  --minutes 10
 ```
 
-The script generates a deterministic long FLAC in the temporary work
-directory with the external `flac` CLI, runs the ignored Rust stress test with
-`V1VID_AUDIO_TEST_LONG_FLAC`, prints the test metrics and writes a JSON report.
-It never writes decoded PCM to disk.
+The script generates a deterministic long FLAC (`flac` CLI) or WavPack
+(`wavpack` CLI, raw PCM over stdin) in the temporary work directory, runs the
+matching ignored Rust stress test with `V1VID_AUDIO_TEST_LONG_FLAC` /
+`V1VID_AUDIO_TEST_LONG_WAVPACK`, prints the test metrics and writes a JSON
+report. It never writes decoded PCM to disk. External encoders are only test
+fixture generators.
 
 P1 authorized model-artifact pilot (read-only; external `flac`/`metaflac` are
 only decode/inspection oracles):
@@ -120,6 +127,10 @@ the ignored strict-reader test:
 ```sh
 V1VID_AUDIO_TEST_REAL_LIST=/tmp/opencode/audio-test-proto-p1-library/selected-paths.txt \
   cargo test -p v1vid-core --lib audio_test::tests::p1_real_samples_strict_read -- --ignored --nocapture
+
+# WavPack header scan + 1 s SeekSpan smoke on authorized local .wv files
+V1VID_AUDIO_TEST_REAL_LIST=/tmp/opencode/wavpack-paths.txt \
+  cargo test -p v1vid-core --lib audio_test::tests::p1_real_wavpack_span_smoke -- --ignored --nocapture
 ```
 
 Known-positive real album check (user-provided archive, extract FLACs to a temp
@@ -152,7 +163,7 @@ bounded memory, checks cancellation between chunks and returns split evidence
 target list. Authorized local samples can be compared with the ignored test
 using `V1VID_AUDIO_TEST_EVIDENCE_LIST` (one path per line) or
 `V1VID_AUDIO_TEST_EVIDENCE_DIR`; paths are printed only to the local terminal.
-Long-file stress uses `V1VID_AUDIO_TEST_LONG_FLAC` and prints peaks/cancel
+Long-file stress uses `V1VID_AUDIO_TEST_LONG_FLAC` or `V1VID_AUDIO_TEST_LONG_WAVPACK` and prints peaks/cancel
 latency without writing decoded PCM. The same read-only core is wired to the
 daemon as `library.audio_test.{analyze,status,result,detail,cancel}` and
 `v1vid ctl audio-test {analyze,status,result,detail,cancel}` (`--full`/`--quick`

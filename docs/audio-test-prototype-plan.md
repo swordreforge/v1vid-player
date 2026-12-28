@@ -124,12 +124,14 @@
   响应、帧数、边界、元数据和损坏拒绝检查；真实 47 分钟 WavPack 文件流式内存测试通过（父进程
   峰值 113.1 MiB、解码子进程 8.35 MiB，47 分钟全程不随长度增长）。依赖选型和生产集成仍需单独评审。
 - **P3（逻辑层核心与收尾已完成，Windows 实机待补）**：`crates/v1vid-core/src/audio_test/`
-  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）与窄范围 WAV 解析器、
-  跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/限额 harness；新增显式
-  `FlacSpanMode`（默认全文件 MD5；`SeekSpan` 可按 span seek 并提前停止，但只验证帧/CRC 与
-  精确 span 帧数）、`audio_test` fuzz 目标与 13 个语料种子、25 个坏夹具生成器与 10 分钟长文件
-  压力/取消测试；16 个常规单测通过 + 2 个 ignored 外部样本/长文件测试已手动运行（P1 严格读取
-  9 个模型 FLAC 与长文件压力）。Windows 实机行为仍待实测。
+  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）、窄范围 WAV 解析器
+  与无损 WavPack 严格只读层（16/24-bit 单/双声道，标准及受支持 custom 采样率，块头扫描不映射
+  整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/int32/多声道/
+  DSD/low-latency/中途规格变化）、跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/
+  限额 harness；显式 `FlacSpanMode`（默认 `FullFile`：FLAC 全文件 MD5、WavPack 全块 CRC；
+  `SeekSpan` 可按 span seek 并提前停止，只验证覆盖帧/块 CRC 与精确 span 帧数）、`audio_test`
+  fuzz 目标与 WavPack 语料、坏夹具生成器、FLAC 与 WavPack 10 分钟长文件压力/取消测试；外部
+  `wvunpack` 仅作夹具/对齐 oracle。Windows 实机行为仍待实测。
 - **A1 只读引擎（核心 + 任务/IPC/CLI 已完成，A2 UI 待做）**：`crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`
   用 `StrictReader` + `realfft` 做两遍有界流式计算（最大窗 RMS → 活跃窗 Hann 单边平均 PSD），
   块间检查取消/限额并在两遍核对帧数与文件快照/身份/路径；`analyze_file`/`analyze_source`
@@ -157,10 +159,10 @@
   替换或写入控件；可搜索的多路径选择（默认仅高采样率、50 行上限、可清空）与专辑范围选择
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
-  合并重叠区间、分段 span 读取（FLAC `SeekSpan`，不校验全文件 MD5）、输出采样段数/覆盖率/帧数/
-  有效秒/静音占比/实际区间，报告 `complete=false` 并显示警告；`ctl audio-test analyze --quick`
-  可用。4 个新增 UI 服务/视图测试；`cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个
-  headless 通过），workspace clippy/fmt 通过。
+  合并重叠区间、分段 span 读取（FLAC/WavPack `SeekSpan`，FLAC 不校验全文件 MD5、WavPack 仅校验
+  覆盖块 CRC）、输出采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告 `complete=false` 并显示
+  警告；`ctl audio-test analyze --quick` 可用。4 个新增 UI 服务/视图测试；`cargo test -p v1vid-ui`
+  lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt 通过。
 - **P4**：替换/回滚故障注入；为 A4/A5 提供实测基线。
 
 每个阶段的结果都记录：提交、平台、工具版本、种子/参数、夹具或样本数量、预期与实测、

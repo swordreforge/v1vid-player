@@ -965,7 +965,7 @@ impl App {
         }
         if report.mode == AudioTestMode::Quick {
             rows.push(
-                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 以 span 读取、不校验全文件 MD5。仅供查看，完整复核请切换全曲模式。")
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack 仅校验覆盖块 CRC。仅供查看，完整复核请切换全曲模式。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1250,7 +1250,9 @@ impl App {
             });
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
-                    "unsupported_container" => "首版仅支持原生 FLAC / 整数 PCM WAV，已跳过",
+                    "unsupported_container" => {
+                        "当前支持原生 FLAC / 整数 PCM WAV / 无损整数 WavPack，已跳过"
+                    }
                     "unsupported_codec" => "不支持的音频编码，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",
                     "unsupported_sample_rate" => "不支持的采样率，已跳过",

@@ -1,7 +1,7 @@
 //! Split spectral evidence for the audio-test A1 core.
 //!
 //! This module ports the cliff-first v2 prototype (`analyze_v2.py`) onto the
-//! strict FLAC/WAV reader. It deliberately does not emit a production
+//! strict FLAC/WAV/WavPack reader. It deliberately does not emit a production
 //! `suspected_upsample` label or target list: band-limit cliffs, mirror images,
 //! fixed conversion tones, ultrasonic descriptors and insufficient-data flags
 //! are returned as separate evidence. Thresholds remain prototype values until
@@ -692,7 +692,7 @@ fn analyze_file_with_snapshot(
     })
 }
 
-/// Analyzes a strict FLAC/WAV file (optionally a CUE span) and returns split
+/// Analyzes a strict FLAC/WAV/WavPack file (optionally a CUE span) and returns split
 /// read-only spectral evidence. The source is reopened for the second pass and
 /// both passes verify that the file stayed unchanged. No target list,
 /// production classification or write path is produced.

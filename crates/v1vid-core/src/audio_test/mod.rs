@@ -1,6 +1,6 @@
 //! Read-only audio-test input and evidence logic (P3/A1 prototype layer).
 //!
-//! Owns strict FLAC/WAV probing and streaming, file identity/snapshots,
+//! Owns strict FLAC/WAV/WavPack probing and streaming, file identity/snapshots,
 //! Track/CUE/reference resolution, bounded cancellation helpers and split
 //! spectral evidence computation. It does not touch the database, daemon IPC,
 //! UI, encoder, or playback decoder.
@@ -13,6 +13,7 @@ pub mod source;
 pub mod spectrum;
 pub mod strict;
 mod task;
+mod wavpack;
 
 pub use error::{AudioTestError, ErrorCode, Result};
 pub use evidence::{

@@ -1179,6 +1179,383 @@ fn job_streams_with_limits_cancel_and_change_detection() {
     assert_eq!(changed.code(), ErrorCode::FileChanged);
 }
 
+fn wavpack_fixture_path(name: &str) -> PathBuf {
+    match name {
+        "tone" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv"),
+        other => fixture_path(other),
+    }
+}
+
+fn pcm_sha256(channels: &[Vec<i32>], bits_per_sample: u16) -> String {
+    let frames = channels.first().map_or(0, Vec::len);
+    let bytes_per_sample = usize::from(bits_per_sample / 8);
+    let mut bytes = Vec::with_capacity(frames * channels.len() * bytes_per_sample);
+    for frame in 0..frames {
+        for channel in channels {
+            let raw = channel[frame].to_le_bytes();
+            bytes.extend_from_slice(&raw[..bytes_per_sample]);
+        }
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn wavpack_16_and_24_bit_probe_stream_and_span() {
+    let tone = wavpack_fixture_path("tone");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&tone).unwrap(), None, 1_000).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::WavPack);
+    assert_eq!(probe.codec, CodecKind::WavPackInteger);
+    assert_eq!(probe.sample_rate, 48_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 16);
+    assert_eq!(probe.total_frames, 19_200);
+    assert_eq!(probe.span, None);
+    assert_eq!(probe.source_frames, 19_200);
+    assert!(
+        probe
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "packed_samples")
+    );
+    let (whole, chunks) = read_all(reader).unwrap();
+    assert_eq!(chunks, 23);
+    assert_eq!(whole[0].len(), 19_200);
+    assert_eq!(whole[1].len(), 19_200);
+    assert_eq!(
+        pcm_sha256(&whole, 16),
+        "78f1f3cfb72357cae51c047cd823b27aefe47d784e5b306a9ae70eda1c36ef90"
+    );
+
+    for (start_ms, end_ms) in [(0u64, 10u64), (20, 150), (80, 170), (300, 399)] {
+        let expected_start = ((start_ms * 48_000) / 1_000) as usize;
+        let expected_end = ((end_ms * 48_000) / 1_000) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&tone).unwrap(),
+                Some((start_ms, end_ms)),
+                777,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(
+                span_reader.probe().source_frames,
+                (expected_end - expected_start) as u64
+            );
+            let (span, _) = read_all(span_reader).unwrap();
+            for channel in 0..2 {
+                assert_eq!(
+                    span[channel],
+                    whole[channel][expected_start..expected_end],
+                    "span {start_ms}..{end_ms} ms channel {channel} mode {mode:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&tone).unwrap(),
+            None,
+            777,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::SpecMismatch
+    );
+
+    let fixture_24 = wavpack_fixture_path("audio_test/stereo_96k_24b.wv");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&fixture_24).unwrap(), None, 1_024)
+            .unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::WavPack);
+    assert_eq!(probe.codec, CodecKind::WavPackInteger);
+    assert_eq!(probe.sample_rate, 96_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 24);
+    assert_eq!(probe.total_frames, 9_600);
+    let (whole_24, _) = read_all(reader).unwrap();
+    assert_eq!(
+        pcm_sha256(&whole_24, 24),
+        "342e76aa98005ab70d5eadd5237b9b03551ae2d43cee47b57c5376979398f5a5"
+    );
+    assert!(
+        whole_24
+            .iter()
+            .flatten()
+            .all(|sample| (-8_388_608..8_388_608).contains(sample))
+    );
+
+    let span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&fixture_24).unwrap(),
+        Some((20, 70)),
+        512,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    assert_eq!(span_reader.probe().source_frames, 4_800);
+    let (span_24, _) = read_all(span_reader).unwrap();
+    assert_eq!(span_24[0], whole_24[0][1_920..6_720]);
+    assert_eq!(span_24[1], whole_24[1][1_920..6_720]);
+}
+
+#[test]
+fn wavpack_cue_spans_are_isolated_and_exact() {
+    let temp = TempDir::new("wavpack-cue");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let media = root.join("album.wv");
+    fs::copy(wavpack_fixture_path("tone"), &media).unwrap();
+    let (whole, _) = read_all(StrictReader::open(&media).unwrap()).unwrap();
+
+    let spans = [(0u64, 100u64), (100, 230), (230, 400)];
+    let mut rebuilt = [Vec::new(), Vec::new()];
+    for (index, (start_ms, end_ms)) in spans.into_iter().enumerate() {
+        let track = Track {
+            path: format!("{}#cue{}", media.to_string_lossy(), index + 1),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            cue_start_ms: Some(start_ms),
+            cue_end_ms: Some(end_ms),
+            ..Track::default()
+        };
+        let source = resolve_track(&track, std::slice::from_ref(&root)).unwrap();
+        assert_eq!(source.span_ms, Some((start_ms, end_ms)));
+        let reader = source.open_strict_with_chunk_frames(333).unwrap();
+        let start_frame = (start_ms * 48) as usize;
+        let end_frame = (end_ms * 48) as usize;
+        assert_eq!(
+            reader.probe().source_frames,
+            (end_frame - start_frame) as u64
+        );
+        let (decoded, _) = read_all(reader).unwrap();
+        for channel in 0..2 {
+            assert_eq!(
+                decoded[channel],
+                whole[channel][start_frame..end_frame],
+                "cue track {} channel {}",
+                index + 1,
+                channel
+            );
+            assert_eq!(
+                decoded[channel].len(),
+                end_frame - start_frame,
+                "adjacent cue tracks must not bleed"
+            );
+            rebuilt[channel].extend_from_slice(&decoded[channel]);
+        }
+    }
+    assert_eq!(rebuilt[0], whole[0]);
+    assert_eq!(rebuilt[1], whole[1]);
+}
+
+fn mutate_wavpack_header_flags(bytes: &mut [u8], mutate: impl FnOnce(u32) -> u32) {
+    let flags = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    bytes[24..28].copy_from_slice(&mutate(flags).to_le_bytes());
+}
+
+#[test]
+fn wavpack_rejects_corruption_truncation_and_unsupported_shapes() {
+    let temp = TempDir::new("wavpack-corrupt");
+    let bytes = fs::read(wavpack_fixture_path("tone")).unwrap();
+    let (whole, _) = read_all(StrictReader::open(&wavpack_fixture_path("tone")).unwrap()).unwrap();
+
+    let corrupt_path = temp.path().join("corrupt.wv");
+    let mut corrupt = bytes.clone();
+    let corrupt_index = corrupt.len() / 2;
+    corrupt[corrupt_index] ^= 0xff;
+    fs::write(&corrupt_path, &corrupt).unwrap();
+    let error = StrictReader::open(&corrupt_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::BadChecksum
+                | ErrorCode::DecodeFailed
+                | ErrorCode::InvalidMetadata
+                | ErrorCode::Truncated
+        ),
+        "{error:?}"
+    );
+
+    let truncated_path = temp.path().join("truncated.wv");
+    fs::write(&truncated_path, &bytes[..bytes.len() - 200]).unwrap();
+    let error = StrictReader::open(&truncated_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Truncated, "{error:?}");
+
+    let tail_corrupt_path = temp.path().join("tail-corrupt.wv");
+    let mut tail_corrupt = bytes.clone();
+    let last_block_index = tail_corrupt.len() - 1000;
+    tail_corrupt[last_block_index] ^= 0xff;
+    fs::write(&tail_corrupt_path, &tail_corrupt).unwrap();
+    let full_error = StrictReader::open(&tail_corrupt_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            full_error.code(),
+            ErrorCode::BadChecksum
+                | ErrorCode::DecodeFailed
+                | ErrorCode::InvalidMetadata
+                | ErrorCode::Truncated
+        ),
+        "{full_error:?}"
+    );
+    let seek_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&tail_corrupt_path).unwrap(),
+        Some((0, 50)),
+        512,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let (seek_decoded, _) = read_all(seek_reader).unwrap();
+    assert_eq!(seek_decoded[0], whole[0][..2_400]);
+    assert_eq!(seek_decoded[1], whole[1][..2_400]);
+
+    let garbage_path = temp.path().join("garbage-tail.wv");
+    let mut garbage = bytes.clone();
+    garbage.extend_from_slice(b"unexpected trailing bytes");
+    fs::write(&garbage_path, &garbage).unwrap();
+    assert_eq!(
+        StrictReader::open(&garbage_path).unwrap_err().code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    // APEv2 headers are optional: the footer-declared tag size must start at
+    // the end of the block chain.
+    let tag_start = bytes.len() - 93;
+    let mut headerless = bytes[..tag_start].to_vec();
+    headerless.extend_from_slice(&bytes[tag_start + 32..]);
+    let headerless_path = temp.path().join("headerless-apev2.wv");
+    fs::write(&headerless_path, &headerless).unwrap();
+    let (headerless_pcm, _) = read_all(StrictReader::open(&headerless_path).unwrap()).unwrap();
+    assert_eq!(headerless_pcm, whole);
+
+    let oversized_path = temp.path().join("oversized-block.wv");
+    let mut oversized = bytes.clone();
+    oversized[4..8].copy_from_slice(&0x3fff_ffffu32.to_le_bytes());
+    fs::write(&oversized_path, &oversized).unwrap();
+    assert_eq!(
+        StrictReader::open(&oversized_path).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+
+    let total_mismatch_path = temp.path().join("total-mismatch.wv");
+    let mut mismatch = bytes.clone();
+    mismatch[12..16].copy_from_slice(&1234u32.to_le_bytes());
+    fs::write(&total_mismatch_path, &mismatch).unwrap();
+    assert_eq!(
+        StrictReader::open(&total_mismatch_path).unwrap_err().code(),
+        ErrorCode::SpecMismatch
+    );
+
+    let write_case = |name: &str, mutate: &dyn Fn(u32) -> u32| {
+        let path = temp.path().join(name);
+        let mut mutated = bytes.clone();
+        mutate_wavpack_header_flags(&mut mutated, mutate);
+        fs::write(&path, &mutated).unwrap();
+        path
+    };
+    assert_eq!(
+        StrictReader::open(&write_case("hybrid.wv", &|flags| flags | (1 << 3)))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedCodec
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("float.wv", &|flags| flags | (1 << 7)))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("int32.wv", &|flags| flags | (1 << 8)))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("multichannel.wv", &|flags| {
+            (flags & !(0b11 << 11)) | (0b01 << 11)
+        }))
+        .unwrap_err()
+        .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("left-shift.wv", &|flags| {
+            (flags & !(0x1f << 13)) | (4 << 13)
+        }))
+        .unwrap_err()
+        .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let rate_path = temp.path().join("unsupported-rate.wv");
+    let mut rate_bytes = bytes.clone();
+    let mut offset = 0usize;
+    while offset + 32 <= rate_bytes.len() && &rate_bytes[offset..offset + 4] == b"wvpk" {
+        let flags = u32::from_le_bytes(rate_bytes[offset + 24..offset + 28].try_into().unwrap());
+        let mutated = flags & !(0xf << 23);
+        rate_bytes[offset + 24..offset + 28].copy_from_slice(&mutated.to_le_bytes());
+        let ck_size =
+            u32::from_le_bytes(rate_bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        offset += 8 + ck_size;
+    }
+    fs::write(&rate_path, &rate_bytes).unwrap();
+    assert_eq!(
+        StrictReader::open(&rate_path).unwrap_err().code(),
+        ErrorCode::UnsupportedSampleRate
+    );
+}
+
+#[test]
+fn wavpack_quick_uses_span_seek_and_reports_coverage() {
+    let temp = TempDir::new("wavpack-quick");
+    let bytes = fs::read(wavpack_fixture_path("tone")).unwrap();
+    let tail_corrupt_path = temp.path().join("tail-corrupt.wv");
+    let mut tail_corrupt = bytes.clone();
+    let last_block_index = tail_corrupt.len() - 1000;
+    tail_corrupt[last_block_index] ^= 0xff;
+    fs::write(&tail_corrupt_path, &tail_corrupt).unwrap();
+
+    let report = super::analyze_file_quick(
+        &tail_corrupt_path,
+        Some((100, 300)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.container, ContainerKind::WavPack);
+    assert_eq!(report.sample_rate, 48_000);
+    assert_eq!(report.bits_per_sample, 16);
+    assert_eq!(report.source_frames, 9_600);
+    let coverage = report.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.source_ms, 200);
+    assert_eq!(coverage.sampled_ms, 200);
+    assert_eq!(coverage.analyzed_frames, 9_600);
+    assert_eq!(coverage.sampled_segments, 1);
+    assert!((coverage.coverage_fraction - 1.0).abs() < 1e-9);
+
+    assert!(
+        super::analyze_file(
+            &tail_corrupt_path,
+            Some((100, 300)),
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn fuzz_corpus_audio_test_is_handled_without_panics() {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/audio_test");
@@ -1345,6 +1722,108 @@ fn long_file_flac_stream_cancel_stress() {
 }
 
 #[test]
+#[ignore = "requires V1VID_AUDIO_TEST_LONG_WAVPACK generated by scripts/audio_test_proto/p3_long_stress.py --format wavpack"]
+fn long_file_wavpack_stream_cancel_stress() {
+    let path = std::env::var_os("V1VID_AUDIO_TEST_LONG_WAVPACK")
+        .map(PathBuf::from)
+        .expect("set V1VID_AUDIO_TEST_LONG_WAVPACK to a long strict WavPack sample");
+    let hwm_before = linux_status_kib("VmHWM:").unwrap_or(0);
+
+    let mut reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 16_384).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::WavPack);
+    let source_frames = reader.probe().source_frames;
+    let sample_rate = reader.probe().sample_rate;
+    let before_hash = reader.file().sha256().unwrap();
+    let started = Instant::now();
+    let stats = stream_chunks(
+        &mut reader,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let full_elapsed = started.elapsed();
+    assert_eq!(stats.source_frames, source_frames);
+    assert_eq!(stats.frames_read, source_frames);
+    verify_file_unchanged(&reader, &before_hash).unwrap();
+    let hwm_after = linux_status_kib("VmHWM:").unwrap_or(0);
+    if hwm_before > 0 && hwm_after > 0 {
+        assert!(
+            hwm_after.saturating_sub(hwm_before) <= 128 * 1024,
+            "RSS grew by {} KiB",
+            hwm_after.saturating_sub(hwm_before)
+        );
+    }
+
+    let span_start_ms = (source_frames * 900) / u64::from(sample_rate);
+    let span_end_ms = span_start_ms + 500;
+    let mut span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&path).unwrap(),
+        Some((span_start_ms, span_end_ms)),
+        16_384,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let span_frames = span_reader.probe().source_frames;
+    let span_started = Instant::now();
+    let span_stats = stream_chunks(
+        &mut span_reader,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let span_elapsed = span_started.elapsed();
+    assert_eq!(span_stats.frames_read, span_frames);
+    assert!(
+        span_elapsed < full_elapsed,
+        "seek span {span_elapsed:?} was not faster than full {full_elapsed:?}"
+    );
+
+    let cancel_flag = CancelFlag::new();
+    let cancel_flag_for_thread = cancel_flag.clone();
+    let cancelled_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cancelled_at_for_thread = cancelled_at.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        let now = Instant::now();
+        cancel_flag_for_thread.cancel();
+        *cancelled_at_for_thread.lock().unwrap() = Some(now);
+    });
+    let mut cancel_reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 16_384).unwrap();
+    let cancelled = stream_chunks(
+        &mut cancel_reader,
+        &cancel_flag,
+        StreamLimits::default(),
+        |_| Ok(()),
+    );
+    thread.join().unwrap();
+    let error = cancelled.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Cancelled);
+    let cancel_latency = cancelled_at
+        .lock()
+        .unwrap()
+        .map(|when| when.elapsed())
+        .unwrap_or_default();
+    assert!(
+        cancel_latency < Duration::from_secs(2),
+        "cancel latency {cancel_latency:?}"
+    );
+    verify_file_unchanged(&cancel_reader, &before_hash).unwrap();
+
+    println!(
+        "P3_LONG_STRESS frames={source_frames} rate={sample_rate} chunks={} full_ms={} hwm_delta_kib={} span_frames={span_frames} span_ms={} cancel_latency_ms={}",
+        stats.chunks,
+        full_elapsed.as_millis(),
+        hwm_after.saturating_sub(hwm_before),
+        span_elapsed.as_millis(),
+        cancel_latency.as_millis()
+    );
+}
+
+#[test]
 #[ignore = "requires V1VID_AUDIO_TEST_REAL_DIR or V1VID_AUDIO_TEST_REAL_LIST with authorized local FLAC/WAV samples"]
 fn p1_real_samples_strict_read() {
     let mut files: Vec<PathBuf> = if let Some(list_path) =
@@ -1369,7 +1848,9 @@ fn p1_real_samples_strict_read() {
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .is_some_and(|ext| {
-                            ext.eq_ignore_ascii_case("flac") || ext.eq_ignore_ascii_case("wav")
+                            ext.eq_ignore_ascii_case("flac")
+                                || ext.eq_ignore_ascii_case("wav")
+                                || ext.eq_ignore_ascii_case("wv")
                         })
             })
             .collect()
@@ -1383,7 +1864,7 @@ fn p1_real_samples_strict_read() {
         let container = reader.probe().container;
         assert!(matches!(
             container,
-            ContainerKind::Flac | ContainerKind::Wav
+            ContainerKind::Flac | ContainerKind::Wav | ContainerKind::WavPack
         ));
         let before_hash = reader.file().sha256().unwrap();
         let spec = (
@@ -1413,6 +1894,57 @@ fn p1_real_samples_strict_read() {
         "P1_STRICT_TOTAL files={} frames={total_frames}",
         files.len()
     );
+}
+
+#[test]
+#[ignore = "requires V1VID_AUDIO_TEST_REAL_LIST with authorized local WavPack samples"]
+fn p1_real_wavpack_span_smoke() {
+    let list_path = std::env::var_os("V1VID_AUDIO_TEST_REAL_LIST")
+        .map(PathBuf::from)
+        .expect("set V1VID_AUDIO_TEST_REAL_LIST to a list of .wv files");
+    let files: Vec<PathBuf> = fs::read_to_string(&list_path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wv"))
+        })
+        .collect();
+    assert!(!files.is_empty(), "no WavPack samples configured");
+    for path in &files {
+        let probe_reader =
+            StrictReader::open_file(OpenFile::open_read_only(path).unwrap(), None, 16_384).unwrap();
+        let probe = probe_reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::WavPack);
+        assert_eq!(probe.channels, 2);
+        assert_eq!(probe.bits_per_sample, 24);
+        assert!(probe.total_frames > 100_000_000);
+        let before_hash = probe_reader.file().sha256().unwrap();
+        drop(probe_reader);
+
+        let start_ms = 60_000u64;
+        let end_ms = start_ms + 1_000;
+        let mut reader = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(path).unwrap(),
+            Some((start_ms, end_ms)),
+            16_384,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap();
+        assert_eq!(reader.probe().source_frames, u64::from(probe.sample_rate));
+        let stats = stream_chunks(
+            &mut reader,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(stats.frames_read, u64::from(probe.sample_rate));
+        verify_file_unchanged(&reader, &before_hash).unwrap();
+    }
 }
 
 fn a1_seed(state: &mut u64) -> u64 {
@@ -1846,6 +2378,65 @@ fn wait_for_audio_test_job(
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn job_analyzes_wavpack_cue_span() {
+    use crate::api::dto::{
+        AudioTestAnalyzeRequest, AudioTestEntryStatus, AudioTestMode, AudioTestScope,
+    };
+    use crate::db::Db;
+    use crate::model::Track;
+
+    let temp = TempDir::new("wavpack-job");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let media = root.join("album.wv");
+    fs::copy(wavpack_fixture_path("tone"), &media).unwrap();
+    let virtual_path = format!("{}#cue1", media.to_string_lossy());
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    db.upsert_track(&Track {
+        path: virtual_path.clone(),
+        title: "Cue".into(),
+        media_path: Some(media.to_string_lossy().into_owned()),
+        cue_start_ms: Some(10),
+        cue_end_ms: Some(100),
+        sample_rate: Some(48_000),
+        channels: Some(2),
+        size: fs::metadata(&media).unwrap().len(),
+        ..Track::default()
+    })
+    .unwrap();
+
+    let job = super::AudioTestJob::new();
+    let request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: vec![virtual_path.clone()],
+    };
+    assert!(job.start(db, vec![root], request));
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.total, 1);
+    assert_eq!(status.analyzed, 1);
+    assert_eq!(status.skipped, 0);
+    assert_eq!(status.errors, 0);
+    let page = job
+        .result(status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+    let entry = &page.entries[0];
+    assert_eq!(entry.status, AudioTestEntryStatus::Ok);
+    assert_eq!(
+        entry.span_ms,
+        Some(crate::api::dto::AudioTestSpan {
+            start_ms: 10,
+            end_ms: 100
+        })
+    );
+    let evidence = entry.evidence.as_ref().unwrap();
+    assert_eq!(evidence.container, super::ContainerKind::WavPack);
+    assert_eq!(evidence.source_frames, 4_320);
+    assert_eq!(evidence.sample_rate, 48_000);
 }
 
 #[test]

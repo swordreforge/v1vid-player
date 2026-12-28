@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 25 通过/4 ignored，`a1_align.py` 7/7 合成夹具并
-抽检 2 个授权真实文件 0 差异，见 §5.7–§5.8、§5.10；A2 新增 4 个 UI 服务/视图测试，UI lib 490
-通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 30 通过/6 ignored（含 WavPack 扩展，见
+§5.7–§5.8、§5.10、§5.12），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
+UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
 
@@ -505,6 +505,56 @@ P3 剩余事项：
 进入音频测试页签及任务结束时刷新 `library` 快照，减少截图中的 `曲库已变化 (845 → 841)` 误报
 （真正发生变更时仍显示过期警告）。现有 25 core `audio_test` 与 490 UI lib 测试继续通过；无目标、
 试算或写入变更。
+
+### 5.12 格式扩展：WavPack + CUE span 严格只读（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/wavpack.rs`、`strict.rs`、`mod.rs`、`tests.rs`；
+  `crates/v1vid-ui/src/app/view/tools/audio_test.rs`；`scripts/audio_test_proto/{p3_bad_fixtures,p3_long_stress}.py`；
+  `fuzz/corpus/audio_test/`；测试夹具 `crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.wv`
+  （31,832 B，96 kHz/24-bit/双声道，WavPack 5.9.0 从既有 FLAC 转换，外部编码器只作夹具生成）。
+- **严格范围**：WavPack 无损 16/24-bit、单/双声道、受支持采样率（22.05/24/32/44.1/48/88.2/96/
+  176.4/192 kHz，含受支持 custom 0x27 采样率）；只走 `oxideav-wavpack` 块层，不复用播放
+  `decode::Reader` 或整文件 `StreamIndex`。逐块扫描 32-byte 块头，不映射整文件、不整文件载入；
+  最多 1,000,000 块、32 MiB/块、1,048,576 帧/块，单块解码后即释放。`ContainerKind::WavPack`
+  （JSON `wavpack`）与 `CodecKind::WavPackInteger`。
+- **容器与完整性**：音频块块号必须从 0 连续、帧数累计一致；首块声明的 `total_samples`（已知时）
+  必须等于块帧数之和；中途拒绝采样格式/采样率/版本变化；跳过 metadata-only 块（真实 WavPack
+  专辑尾部 MD5/标签块存在）；尾随仅接受边界自洽的 APEv2（含可选 ID3v1）或 128 B ID3v1，
+  截断/尾随垃圾拒绝。拒绝 hybrid/lossy、low-latency、浮点、int32/32-bit、非整字节位深、
+  多声道分组及 DSD-in-WavPack（`0x0e`），并解析首块 MD5/channel-info 元数据以拒绝畸形数据。
+  全曲模式顺序解码全部块并用 `decode_samples_muted` 的块 CRC 门控（CRC 失败即 `bad_checksum`，
+  不静音继续），校验 `decoded_frames == total_frames` 与精确输出帧数；WavPack 可选 MD5 仅做
+  元数据合法性解析、不作为强制校验（块 CRC 是强制校验）。
+- **Span/quick**：沿用 `FlacSpanMode`。`FullFile` 全文件解码/全块 CRC 后只输出 CUE span；
+  `SeekSpan` 按帧号定位并只解码覆盖 span 的块，在 span 结束处停止，校验覆盖块 CRC、精确 span
+  帧数及相邻 CUE 轨不串音，但不检查 span 外块。WAV 仍直接 seek；quick 模式对 FLAC/WavPack
+  使用 `SeekSpan`，WAV/全曲默认不变。CUE 任务缓存键仍为 `(media_path, span)`。
+- **验证（oracle 与夹具）**：外部 `wvunpack 5.9.0 --raw` 仅作测试 oracle，与严格解码的原始
+  PCM SHA-256 对齐：`fuzz/corpus/wavpack/tone.wv`（16-bit 48 kHz 双声道 19,200 帧）为
+  `78f1f3cf…ef90`，`stereo_96k_24b.wv`（24-bit 96 kHz 双声道 9,600 帧）为 `342e76aa…f5a5`。
+  新常规单测 5 个：16/24-bit probe/流式/span 全模式与逐样本一致、CUE 相邻轨隔离与拼接还原、
+  损坏/截断/尾块损坏 SeekSpan 绕过/尾随垃圾/超大块/帧数不符/hybrid/float/int32/多声道/
+  low-shift/非法采样率拒绝、quick 覆盖与 tail-corrupt 行为、WavPack CUE 任务端到端；
+  `audio_test` 共 **30 通过 / 6 ignored**，UI lib 音频测试 4 通过（全量 490 通过/2 ignored）。
+  `p3_bad_fixtures.py` 现生成 36 个确定性夹具（新增 WavPack valid/corrupt/truncated/hybrid/
+  float/int32/multichannel/bad-rate/huge-block/trailing-garbage），fuzz 语料更新为 19 个种子
+  （约 215 KiB）；`fuzz_corpus_audio_test_is_handled_without_panics` 回放通过。
+- **真实曲库只读冒烟**：2 个本地既有 WavPack 专辑（约 1.0 GB / 1.9 GB，24-bit 双声道 88.2/
+  96 kHz，分别 6,112 / 11,373 块，含 metadata-only 尾块与大于 100 KB 的 APEv2 尾标签），
+  以 `V1VID_AUDIO_TEST_REAL_LIST` 本地路径列表运行 ignored `p1_real_wavpack_span_smoke`：
+  块头扫描 + 60–61 s 处 1 s `SeekSpan` 通过，共 3.73 s，源文件 SHA 前后不变；未在文档/仓库
+  记录真实路径，未运行两文件全曲解码（按本地 debug 吞吐估算约 7 分钟）或 UI 截图复测。
+- **长文件压力/取消**：`p3_long_stress.py --format wavpack` 生成 10 分钟 44.1 kHz/16-bit 双声道
+  WavPack（26,460,000 帧、51,678,406 B、SHA-256 `e696e153…acd4`，固定种子 20261228，
+  `wavpack 5.9.0`）；ignored `long_file_wavpack_stream_cancel_stress` debug 全量流式 14.102 s、
+  2,400 块回调、`VmHWM` 仅增 3,192 KiB；90% 处 500 ms `SeekSpan` 22,050 帧 11 ms，取消延迟
+  4 ms，源文件 SHA 不变；断言内存增长 ≤128 MiB、span 快于全量、取消 <2 s。
+- **UI/文案**：跳过原因改为“当前支持原生 FLAC / 整数 PCM WAV / 无损整数 WavPack”；quick
+  警告区分“FLAC 不校验全文件 MD5，WavPack 仅校验覆盖块 CRC”。无真实显示环境交互/截图复测。
+- **边界**：本扩展不改变 A3–A5、生产分类、目标授权、试算/替换/写入、DB 配置或播放
+  `decode::Reader`/`player.spectrum`/`slim`；不支持格式仍为 `skipped`；P1 校准门槛继续关闭。
+  未支持：WavPack hybrid+`.wvc`、浮点/int32/32-bit、多声道、DSD、前置 ID3v2 或非 wvpk 开头、
+  跨 CUE 多轨复用全文件校验（全曲模式每 span 仍重新完整校验）。
 
 ## 6. 下一步（已落盘路线）
 

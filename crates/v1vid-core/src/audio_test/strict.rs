@@ -1,4 +1,5 @@
-//! Strict read-only FLAC / integer PCM WAV input for the audio-test layer.
+//! Strict read-only FLAC / integer PCM WAV / lossless WavPack input for the
+//! audio-test layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, mono/stereo layout and integer
@@ -34,7 +35,7 @@ const PCM_SUBFORMAT_GUID: [u8; 16] = [
     0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
 ];
 
-const SUPPORTED_SAMPLE_RATES: &[u32] = &[
+pub(super) const SUPPORTED_SAMPLE_RATES: &[u32] = &[
     22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
 ];
 
@@ -43,18 +44,21 @@ const SUPPORTED_SAMPLE_RATES: &[u32] = &[
 pub enum ContainerKind {
     Flac,
     Wav,
+    #[serde(rename = "wavpack")]
+    WavPack,
 }
 
-/// Verification policy for a FLAC CUE span.
+/// Verification policy for a CUE span (FLAC and WavPack; WAV always seeks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FlacSpanMode {
-    /// Decode the whole FLAC stream and verify STREAMINFO MD5 before returning
-    /// the requested span. This is the safe default.
+    /// Decode the whole FLAC/WavPack stream and verify its full-stream checks
+    /// (FLAC STREAMINFO MD5; WavPack per-block CRCs) before returning the
+    /// requested span. This is the safe default.
     #[default]
     FullFile,
-    /// Seek near the span start and stop after the span end. Frame headers,
-    /// frame CRCs and the exact span frame count are checked, but STREAMINFO
-    /// MD5 and corruption outside the span are not verified.
+    /// Seek near the span start and stop after the span end. Frame/block CRCs
+    /// and the exact span frame count are checked, but FLAC STREAMINFO MD5
+    /// and corruption outside the span are not verified.
     SeekSpan,
 }
 
@@ -62,6 +66,7 @@ pub enum FlacSpanMode {
 pub enum CodecKind {
     FlacInteger,
     PcmInteger,
+    WavPackInteger,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +105,7 @@ impl FrameSpan {
         self.end_frame - self.start_frame
     }
 
-    fn validate_against(&self, total_frames: u64) -> Result<()> {
+    pub(super) fn validate_against(&self, total_frames: u64) -> Result<()> {
         if self.end_frame > total_frames {
             return Err(AudioTestError::new(
                 ErrorCode::CueSpanInvalid,
@@ -208,6 +213,7 @@ struct FlacState {
 enum ReaderState {
     Wav(WavState),
     Flac(Box<FlacState>),
+    WavPack(Box<super::wavpack::WavPackState>),
 }
 
 pub struct StrictReader {
@@ -252,9 +258,9 @@ impl StrictReader {
         )
     }
 
-    /// Opens a native FLAC/WAV file with an explicit FLAC span verification
-    /// policy. WAV spans always seek directly; `flac_span_mode` only affects
-    /// FLAC.
+    /// Opens a native FLAC/WAV/WavPack file with an explicit span verification
+    /// policy. WAV spans always seek directly; `flac_span_mode` affects FLAC
+    /// and WavPack.
     pub fn open_file_with_flac_span_mode(
         mut open_file: OpenFile,
         span_ms: Option<(u64, u64)>,
@@ -278,9 +284,18 @@ impl StrictReader {
         if header_len >= 12 && header[..4] == *b"RIFF" && header[8..12] == *b"WAVE" {
             return Self::open_wav(open_file, span_ms, chunk_frames, file_len);
         }
+        if header_len >= 4 && header[..4] == *b"wvpk" {
+            let (probe, state) =
+                super::wavpack::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::WavPack(Box::new(state)),
+            });
+        }
         Err(AudioTestError::new(
             ErrorCode::UnsupportedContainer,
-            "input is neither native FLAC nor RIFF/WAVE PCM",
+            "input is neither native FLAC, RIFF/WAVE PCM nor WavPack",
         ))
     }
 
@@ -538,6 +553,7 @@ impl StrictReader {
         match &mut self.state {
             ReaderState::Wav(state) => next_wav_chunk(&mut self.open_file, state),
             ReaderState::Flac(state) => next_flac_chunk(state),
+            ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
         }
     }
 }

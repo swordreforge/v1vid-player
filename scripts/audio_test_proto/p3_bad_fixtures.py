@@ -18,6 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FLAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/tag_test.flac"
 FLAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac"
+WAVPACK_16 = ROOT / "fuzz/corpus/wavpack/tone.wv"
+WAVPACK_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.wv"
 PCM_GUID = bytes(
     [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
 )
@@ -71,6 +73,24 @@ def mutate_frame_header(data: bytes, mutate) -> bytes:
     frame = second_flac_frame_offset(mutated)
     mutate(mutated, frame)
     mutated[frame + 5] = flac_crc8(bytes(mutated[frame : frame + 5]))
+    return bytes(mutated)
+
+
+def wavpack_headers(data: bytes) -> list[int]:
+    offsets: list[int] = []
+    position = 0
+    while position + 32 <= len(data) and data[position : position + 4] == b"wvpk":
+        offsets.append(position)
+        ck_size = struct.unpack_from("<I", data, position + 4)[0]
+        position += 8 + ck_size
+    return offsets
+
+
+def mutate_wavpack_all_flags(data: bytes, mutate) -> bytes:
+    mutated = bytearray(data)
+    for offset in wavpack_headers(mutated):
+        flags = struct.unpack_from("<I", mutated, offset + 24)[0]
+        struct.pack_into("<I", mutated, offset + 24, mutate(flags) & 0xFFFFFFFF)
     return bytes(mutated)
 
 
@@ -263,6 +283,50 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "odd-sized JUNK chunk with RIFF padding",
     )
 
+    wavpack16 = WAVPACK_16.read_bytes()
+    wavpack24 = WAVPACK_24.read_bytes()
+    cases["valid_48k_16b_stereo.wv"] = (
+        wavpack16,
+        "16-bit stereo 48 kHz lossless WavPack with APEv2 tag",
+    )
+    cases["valid_96k_24b_stereo.wv"] = (
+        wavpack24,
+        "24-bit stereo 96 kHz lossless WavPack",
+    )
+    wv_corrupt = bytearray(wavpack16)
+    wv_corrupt[len(wv_corrupt) // 2] ^= 0xFF
+    cases["wv-corrupt-crc.wv"] = (bytes(wv_corrupt), "flipped WavPack audio payload byte")
+    cases["wv-truncated.wv"] = (wavpack16[:-200], "truncated WavPack block chain")
+    cases["wv-hybrid.wv"] = (
+        mutate_wavpack_all_flags(wavpack16, lambda flags: flags | (1 << 3)),
+        "hybrid/lossy WavPack flag",
+    )
+    cases["wv-float.wv"] = (
+        mutate_wavpack_all_flags(wavpack24, lambda flags: flags | (1 << 7)),
+        "floating-point WavPack flag",
+    )
+    cases["wv-int32.wv"] = (
+        mutate_wavpack_all_flags(wavpack24, lambda flags: flags | (1 << 8)),
+        "int32 WavPack flag",
+    )
+    cases["wv-multichannel.wv"] = (
+        mutate_wavpack_all_flags(
+            wavpack16, lambda flags: (flags & ~(0b11 << 11)) | (0b01 << 11)
+        ),
+        "multichannel WavPack grouping marker",
+    )
+    cases["wv-bad-rate.wv"] = (
+        mutate_wavpack_all_flags(wavpack16, lambda flags: flags & ~(0xF << 23)),
+        "unsupported 6 kHz WavPack sample rate",
+    )
+    wv_huge = bytearray(wavpack16)
+    struct.pack_into("<I", wv_huge, 4, 0x3FFFFFFF)
+    cases["wv-huge-block.wv"] = (bytes(wv_huge), "WavPack block length above strict limit")
+    cases["wv-trailing-garbage.wv"] = (
+        wavpack16 + b"unexpected trailing bytes",
+        "garbage after the APEv2 tag",
+    )
+
     for name, (payload, _description) in cases.items():
         assert payload is not None and name
     return cases
@@ -282,6 +346,12 @@ CORPUS_SEEDS = [
     "wav-truncated.wav",
     "wav-duplicate-data.wav",
     "wav-extensible-bad-guid.wav",
+    "valid_48k_16b_stereo.wv",
+    "valid_96k_24b_stereo.wv",
+    "wv-corrupt-crc.wv",
+    "wv-truncated.wv",
+    "wv-hybrid.wv",
+    "wv-huge-block.wv",
 ]
 
 
@@ -298,6 +368,8 @@ def main() -> int:
         "sources": {
             "flac16": str(FLAC_16.relative_to(ROOT)),
             "flac24": str(FLAC_24.relative_to(ROOT)),
+            "wavpack16": str(WAVPACK_16.relative_to(ROOT)),
+            "wavpack24": str(WAVPACK_24.relative_to(ROOT)),
         },
         "cases": [],
     }
