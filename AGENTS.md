@@ -143,7 +143,12 @@ must-follow rules and pointers.
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
   8/32-bit, multichannel, malformed headers and trailing garbage; shared APEv2/ID3v1
-  validation in `tags.rs`), native DSD read-only bitstream support (`dsd.rs`: strict DSF
+  validation in `tags.rs`), strict lossless sample-rate whitelist up to 768 kHz
+  (`SUPPORTED_SAMPLE_RATES` adds 352.8/384/705.6/768 kHz; FLAC frame headers/Symphonia
+  cap at 655350 Hz so FLAC supports 352.8/384 but rejects 705.6/768 as unsupported rate;
+  WAV/RF64/AIFF/WavPack/APE support all four; lossy stays <=192 kHz; high-rate evidence
+  algorithm updates—80 kHz cliff cap, `STANDARD_RATES`, NFFT cap/calibration—remain
+  pending), native DSD read-only bitstream support (`dsd.rs`: strict DSF
   and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
   block accounting, DSF block-padded bit order and optional ID3v2 pointer validation,
   DSDIFF PROP/FS/CHNL/CMPR/FRTE validation, DST frames decoded through low-level
@@ -224,8 +229,8 @@ must-follow rules and pointers.
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
   core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
-  job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix: 52
-  `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix +
+  high-resolution sample-rate coverage: 54 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

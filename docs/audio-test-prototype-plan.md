@@ -132,7 +132,10 @@
   扫描不映射整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/
   int32/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
-  拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、原生 DSD 只读位流层（DSF/DSDIFF raw/
+  拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、无损采样率白名单扩展到
+  352.8/384/705.6/768 kHz（FLAC frame header/Symphonia 上限 655350 Hz，故 FLAC 支持
+  352.8/384；WAV/AIFF/WavPack/APE 支持全部四个；有损保持 ≤192 kHz；80 kHz 断崖搜索上限、
+  `STANDARD_RATES` 与 NFFT/证据校准仍待后续算法阶段）、原生 DSD 只读位流层（DSF/DSDIFF raw/
   DST；DSF/DSDIFF 有界头与块校验、DSF 块填充/位序/可选 ID3v2 指针、DSDIFF PROP/FS/CHNL/
   CMPR/FRTE 校验，DST 通过低层 `decode::dst` 直接解码且失败拒绝；DSD64–1024 单/双声道，
   1-bit 位精确 CUE span/raw seek/DST 帧解码；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与

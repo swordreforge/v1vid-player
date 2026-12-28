@@ -31,6 +31,9 @@ pub const DEFAULT_CHUNK_FRAMES: usize = 16_384;
 pub const MAX_CHUNK_FRAMES: usize = 65_536;
 const MAX_FLAC_METADATA_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FLAC_METADATA_BLOCKS: usize = 4_096;
+/// FLAC frame headers can only express sample rates up to 655350 Hz; the
+/// Symphonia FLAC reader enforces the same bound.
+const MAX_FLAC_SAMPLE_RATE: u32 = 655_350;
 /// ID3v2 tags carry only 28-bit synchsafe sizes; reject malformed headers
 /// and never let a prefix read past EOF.
 const MAX_ID3V2_SIZE: u64 = 0x0fff_ffff;
@@ -45,7 +48,8 @@ const FLOAT_SUBFORMAT_GUID: [u8; 16] = [
 const MAX_WAV_DS64_BYTES: u64 = 1024 * 1024;
 
 pub(super) const SUPPORTED_SAMPLE_RATES: &[u32] = &[
-    22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
+    22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
+    705_600, 768_000,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -717,7 +721,7 @@ impl StrictReader {
         let sample_rate = params.sample_rate.ok_or_else(|| {
             AudioTestError::new(ErrorCode::SpecMismatch, "FLAC sample rate is missing")
         })?;
-        if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+        if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) || sample_rate > MAX_FLAC_SAMPLE_RATE {
             return Err(AudioTestError::new(
                 ErrorCode::UnsupportedSampleRate,
                 format!("unsupported FLAC sample rate {sample_rate}"),
@@ -1409,7 +1413,7 @@ fn validate_flac_streaminfo(payload: &[u8]) -> Result<()> {
     }
     let word = u32::from_be_bytes(payload[10..14].try_into().unwrap());
     let sample_rate = word >> 12;
-    if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+    if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) || sample_rate > MAX_FLAC_SAMPLE_RATE {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleRate,
             format!("unsupported FLAC sample rate {sample_rate}"),

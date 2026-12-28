@@ -439,7 +439,10 @@
   (strict FLAC including a bounded optional leading ID3v2 tag, WAV/RF64/BW64 +
   `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE float32/64, AIFF/AIFF-C
   big/little-endian integer 16/24/32-bit and fl32/fl64,
-  lossless 16/24-bit mono/stereo WavPack/APE, native DSD read-only bitstream support for
+  lossless 16/24-bit mono/stereo WavPack/APE (lossless sample-rate whitelist includes
+  352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
+  WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
+  algorithm updates remain pending), native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024 mono/stereo, exact 1-bit spans, DST via low-level decoder
   with failures rejected, `DsdObservation` with `spectral_analysis=false` and no spectral
   inference), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float

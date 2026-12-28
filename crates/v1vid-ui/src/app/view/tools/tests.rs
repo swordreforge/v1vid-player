@@ -1114,6 +1114,11 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     );
     assert_eq!(super::audio_test::audio_test_rate_label(96_000), "96 kHz");
     assert_eq!(super::audio_test::audio_test_rate_label(44_100), "44.1 kHz");
+    assert_eq!(
+        super::audio_test::audio_test_rate_label(352_800),
+        "352.8 kHz"
+    );
+    assert_eq!(super::audio_test::audio_test_rate_label(768_000), "768 kHz");
 
     // Multi-path and album-range picker states build and resolve album tracks.
     app.tracks = std::sync::Arc::new(v1vid_core::api::LibrarySnapshot::from_tracks(vec![

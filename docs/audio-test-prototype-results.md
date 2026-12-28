@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 52 通过/6 ignored（含 WavPack/APE/PCM
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 54 通过/6 ignored（含 WavPack/APE/PCM
 变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍/报告筛选/ID3v2 FLAC/多声道 Opus
-downmix 扩展，见 §5.7–§5.8、§5.10、§5.12–§5.21），`a1_align.py` 7/7 合成
+downmix/高解析采样率扩展，见 §5.7–§5.8、§5.10、§5.12–§5.22），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 491 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -859,6 +859,41 @@ P3 剩余事项：
   `v1vid-core` 681 通过/16 ignored，UI lib 491 通过/2 ignored，CLI 14 通过；fmt/clippy
   `-D warnings`、fuzz `audio_test` check 通过。未跑真实显示环境截图/交互验收。
 
+### 5.22 高解析采样率格式覆盖（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{strict.rs,tests.rs}`、
+  `crates/v1vid-core/tests/fixtures/audio_test/highrate_*`、
+  `crates/v1vid-ui/src/app/view/tools/tests.rs`。
+- **采样率白名单**：`SUPPORTED_SAMPLE_RATES` 增加 **352800 / 384000 / 705600 / 768000 Hz**。
+  无损解析统一使用该白名单：WAV/RF64/BW64、AIFF/AIFF-C、WavPack、APE 覆盖全部四个高采样率；
+  WavPack 高采样率走 custom-rate 子块。**FLAC 上限为 655350 Hz**（FLAC frame header/Symphonia
+  的同一边界）：352.8/384 kHz 已覆盖，705.6/768 kHz 会以 `unsupported_sample_rate` 跳过，
+  不因非标准/--lax 形成伪支持。有损白名单仍保持 8–192 kHz（Opus 固定 48 kHz），DSD 仍为
+  DSD64–1024 只读位流无频域证据。
+- **测试夹具**：新增 6 个 tracked 小夹具（均 2 ms、24-bit 立体声，确定性双正弦源，由
+  `flac 1.5.0 --lax` / `wavpack 5.9.0` 从临时 WAV 生成）：`highrate_352800_24b.flac`、
+  `highrate_384000_24b.flac`（8,945 / 8,980 B）和四个 `highrate_{352800,384000,705600,768000}_24b.wv`
+  （2,620 / 2,768 / 4,400 / 4,706 B）。APE 用现有 `stereo_96k_24b.ape` 复制后改写 new-era header
+  sample-rate 字段（PCM/CRC 不变）；WAV/AIFF 在测试内合成。
+- **覆盖测试**：新增 `high_resolution_lossless_formats_probe_stream_and_span`：
+  - WAV/AIFF 四个高采样率 probe/全流解码；
+  - APE 四个高采样率全流解码 + FullFile/SeekSpan；
+  - FLAC 352.8/384 全流（FullFile MD5）与 SeekSpan、STREAMINFO 改写为 768 kHz 的错误路径
+    返回 `UnsupportedSampleRate`；
+  - WavPack 四个高采样率全流与 Span；
+  - 另新增 `high_resolution_analysis_path_accepts_384k_and_rejects_other_rates` 验证 384 kHz
+    24-bit WAV 的 full/quick 证据路径可运行（`sample_rate=384000`），未入白名单的 1,411,200 Hz
+    被拒绝；UI 断言 352.8/768 kHz 标签格式。
+- **边界与后续算法**：本轮只做格式/读取覆盖，未改证据算法：
+  - `find_cliffs` 仍硬编码搜索上限 80 kHz，>80 kHz 断崖尚不会报告；
+  - `STANDARD_RATES` 仍只到 192 kHz，352.8→705.6/384→768 的源率候选/镜像待补；
+  - `MAX_NFFT=32768` 在高采样率下频点间距变粗，高采样率窗口/固定尖峰/阈值需校准；
+  - 本轮未跑真实高解析曲库样本（当前曲库最高 192 kHz + DSD512）；32-bit FLAC/WavPack/APE
+    位深扩展未包含（WAV/AIFF 32-bit 已支持）。以上列入后续阶段。
+- **验证**：`audio_test` **54 通过 / 6 ignored**，完整 `v1vid-core` **683 通过 / 16 ignored**，
+  UI lib 491 通过 / 2 ignored，CLI 14 通过；fmt/clippy `-D warnings`、fuzz `audio_test` check
+  通过。未跑真实显示环境截图/交互验收。
+
 ## 6. 下一步（已落盘路线）
 
 1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、
@@ -873,5 +908,6 @@ P3 剩余事项：
    降级（§5.9）、quick 抽样模式与覆盖率提示（§5.10）已接入；下一步做真实显示环境验收，不接
    目标/试算。
 4. **平台与后续阶段**：Windows 实机验证文件身份/共享冲突/reparse point；可选在允许 release/fuzz
-   构建后运行 `audio_test` campaign；校准评审通过后才讨论生产分类/目标与 A3 试编码，P4 故障
-   注入继续独立进行。任何阈值/算法变更重跑 P0/P2/P3/v2 bench 与相关 pilot 记录。
+   构建后运行 `audio_test` campaign；高采样率证据算法调整（80 kHz 断崖上限、`STANDARD_RATES`、
+   NFFT/窗口与阈值校准）在格式覆盖之后单独评审；校准评审通过后才讨论生产分类/目标与 A3 试编码，
+   P4 故障注入继续独立进行。任何阈值/算法变更重跑 P0/P2/P3/v2 bench 与相关 pilot 记录。
