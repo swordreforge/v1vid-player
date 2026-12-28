@@ -1,6 +1,7 @@
 //! Strict read-only FLAC / WAV (RIFF, RF64/BW64, integer or IEEE float) /
-//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / lossy MP3, AAC and
-//! Opus comparison input for the audio-test layer.
+//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / DSF / DSDIFF (raw DSD
+//! and DST) / lossy MP3, AAC and Opus comparison input for the audio-test
+//! layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, mono/stereo layout and native
@@ -63,6 +64,10 @@ pub enum ContainerKind {
     Aac,
     #[serde(rename = "opus")]
     Opus,
+    #[serde(rename = "dsf")]
+    Dsf,
+    #[serde(rename = "dff")]
+    Dff,
 }
 
 /// Native sample representation of the input stream.
@@ -72,6 +77,8 @@ pub enum SampleFormat {
     #[default]
     Integer,
     Float,
+    /// Native one-bit DSD bitstream; not an integer PCM sample format.
+    Dsd,
 }
 
 /// Verification policy for a CUE span (FLAC and WavPack; WAV always seeks).
@@ -98,6 +105,32 @@ pub enum CodecKind {
     Mp3Float,
     AacFloat,
     OpusFloat,
+    DsdRaw,
+    DsdDst,
+}
+
+/// DSD payload coding inside DSF/DSDIFF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DsdCompression {
+    Raw,
+    Dst,
+}
+
+/// Read-only DSD metadata carried by [`super::EvidenceReport`]. The strict
+/// layer validates the native one-bit stream, but no spectral evidence is
+/// inferred for DSD: its calibration/decimation policy is an explicit later
+/// step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsdObservation {
+    /// 64, 128, 256, 512 or 1024 (multiples of 44.1 kHz bit clock).
+    pub dsd_multiple: u32,
+    pub channels: u16,
+    pub compression: DsdCompression,
+    /// False for the current read-only bitstream stage; DSD reports never
+    /// contain `band_limit_cliffs`, mirrors, fixed tones or source-rate
+    /// candidates.
+    pub spectral_analysis: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,10 +198,39 @@ pub struct AudioProbe {
     pub metadata_blocks: Vec<String>,
 }
 
+impl AudioProbe {
+    /// Returns the DSD report metadata when this probe is a native DSD
+    /// stream (DSF/DSDIFF raw or DST). `total_frames`/`source_frames` count
+    /// one-bit samples per channel at `sample_rate`.
+    pub fn dsd_observation(&self) -> Option<DsdObservation> {
+        if self.sample_format != SampleFormat::Dsd {
+            return None;
+        }
+        let compression = match self.codec {
+            CodecKind::DsdRaw => DsdCompression::Raw,
+            CodecKind::DsdDst => DsdCompression::Dst,
+            _ => return None,
+        };
+        let dsd_multiple = (self.sample_rate / 44_100).max(1);
+        Some(DsdObservation {
+            dsd_multiple,
+            channels: self.channels,
+            compression,
+            spectral_analysis: false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum AudioChunkSamples {
     Integer(Vec<Vec<i32>>),
     Float(Vec<Vec<f64>>),
+    /// Packed one-bit DSD planes, MSB-first in each byte, with only the first
+    /// `bits` bits valid. The last byte's trailing bits are zero.
+    Dsd {
+        channels: Vec<Vec<u8>>,
+        bits: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -205,10 +267,42 @@ impl AudioChunk {
         })
     }
 
+    pub fn new_dsd(channels: Vec<Vec<u8>>, bits: usize) -> Result<Self> {
+        if bits == 0 {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "DSD chunk must contain at least one bit",
+            ));
+        }
+        let bytes = bits.div_ceil(8);
+        if channels.is_empty() || channels.iter().any(|channel| channel.len() != bytes) {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "DSD chunk channel length mismatch",
+            ));
+        }
+        if let Some(last) = bits.checked_rem(8).filter(|&remainder| remainder != 0) {
+            let mask = 0xFFu8 >> last;
+            if channels
+                .iter()
+                .any(|channel| channel[bytes - 1] & mask != 0)
+            {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "DSD chunk has non-zero padding bits",
+                ));
+            }
+        }
+        Ok(Self {
+            samples: AudioChunkSamples::Dsd { channels, bits },
+        })
+    }
+
     pub fn frames(&self) -> usize {
         match &self.samples {
             AudioChunkSamples::Integer(channels) => channels.first().map_or(0, Vec::len),
             AudioChunkSamples::Float(channels) => channels.first().map_or(0, Vec::len),
+            AudioChunkSamples::Dsd { bits, .. } => *bits,
         }
     }
 
@@ -216,6 +310,7 @@ impl AudioChunk {
         match &self.samples {
             AudioChunkSamples::Integer(channels) => channels.len(),
             AudioChunkSamples::Float(channels) => channels.len(),
+            AudioChunkSamples::Dsd { channels, .. } => channels.len(),
         }
     }
 
@@ -223,29 +318,39 @@ impl AudioChunk {
         match &self.samples {
             AudioChunkSamples::Integer(_) => SampleFormat::Integer,
             AudioChunkSamples::Float(_) => SampleFormat::Float,
+            AudioChunkSamples::Dsd { .. } => SampleFormat::Dsd,
         }
     }
 
     pub fn integer_channels(&self) -> Option<&[Vec<i32>]> {
         match &self.samples {
             AudioChunkSamples::Integer(channels) => Some(channels),
-            AudioChunkSamples::Float(_) => None,
+            AudioChunkSamples::Float(_) | AudioChunkSamples::Dsd { .. } => None,
         }
     }
 
     pub fn float_channels(&self) -> Option<&[Vec<f64>]> {
         match &self.samples {
-            AudioChunkSamples::Integer(_) => None,
+            AudioChunkSamples::Integer(_) | AudioChunkSamples::Dsd { .. } => None,
             AudioChunkSamples::Float(channels) => Some(channels),
         }
     }
 
-    pub fn to_normalized_f64(&self, bits_per_sample: u16) -> Vec<Vec<f64>> {
+    /// Packed per-channel DSD planes, MSB-first, with only `frames()` bits
+    /// valid in each channel.
+    pub fn dsd_channels(&self) -> Option<&[Vec<u8>]> {
+        match &self.samples {
+            AudioChunkSamples::Dsd { channels, .. } => Some(channels),
+            AudioChunkSamples::Integer(_) | AudioChunkSamples::Float(_) => None,
+        }
+    }
+
+    pub fn to_normalized_f64(&self, bits_per_sample: u16) -> Result<Vec<Vec<f64>>> {
         match &self.samples {
             AudioChunkSamples::Integer(channels) => {
                 let scale =
                     1.0 / (1u64 << u32::from(bits_per_sample.saturating_sub(1).min(63))) as f64;
-                channels
+                Ok(channels
                     .iter()
                     .map(|channel| {
                         channel
@@ -253,9 +358,13 @@ impl AudioChunk {
                             .map(|&sample| f64::from(sample) * scale)
                             .collect()
                     })
-                    .collect()
+                    .collect())
             }
-            AudioChunkSamples::Float(channels) => channels.clone(),
+            AudioChunkSamples::Float(channels) => Ok(channels.clone()),
+            AudioChunkSamples::Dsd { .. } => Err(AudioTestError::new(
+                ErrorCode::UnsupportedSampleFormat,
+                "DSD bitstream has no PCM sample normalization",
+            )),
         }
     }
 }
@@ -317,6 +426,7 @@ enum ReaderState {
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
     Lossy(Box<super::lossy::LossyState>),
+    Dsd(Box<super::dsd::DsdState>),
 }
 
 pub struct StrictReader {
@@ -377,7 +487,7 @@ impl StrictReader {
             ));
         }
         let file_len = open_file.snapshot().size;
-        let mut header = [0u8; 12];
+        let mut header = [0u8; 16];
         open_file.file_mut().seek(SeekFrom::Start(0))?;
         let header_len = read_up_to(open_file.file_mut(), &mut header)?;
         open_file.file_mut().seek(SeekFrom::Start(0))?;
@@ -419,13 +529,31 @@ impl StrictReader {
                 state: ReaderState::Ape(Box::new(state)),
             });
         }
+        if header_len >= 4 && header[..4] == *b"DSD " {
+            let (probe, state) =
+                super::dsd::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Dsd(Box::new(state)),
+            });
+        }
+        if header_len >= 16 && header[..4] == *b"FRM8" && header[12..16] == *b"DSD " {
+            let (probe, state) =
+                super::dsd::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Dsd(Box::new(state)),
+            });
+        }
         let (probe, state) =
             super::lossy::open(&mut open_file, span_ms, chunk_frames, flac_span_mode).map_err(
                 |error| {
                     if error.code() == ErrorCode::UnsupportedContainer {
                         AudioTestError::new(
                             ErrorCode::UnsupportedContainer,
-                            "input is not a supported FLAC/WAV/RF64/AIFF/WavPack/APE or MP3/AAC/Opus stream",
+                            "input is not a supported FLAC/WAV/RF64/AIFF/WavPack/APE/DSF/DFF or MP3/AAC/Opus stream",
                         )
                     } else {
                         error
@@ -464,6 +592,7 @@ impl StrictReader {
             codec: match parsed.sample_format {
                 SampleFormat::Integer => CodecKind::PcmInteger,
                 SampleFormat::Float => CodecKind::PcmFloat,
+                SampleFormat::Dsd => unreachable!("WAV never reports DSD"),
             },
             sample_format: parsed.sample_format,
             lossy: false,
@@ -705,6 +834,7 @@ impl StrictReader {
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
             ReaderState::Lossy(state) => super::lossy::next_chunk(&mut self.open_file, state),
+            ReaderState::Dsd(state) => super::dsd::next_chunk(&mut self.open_file, state),
         }
     }
 }
@@ -794,6 +924,10 @@ fn next_wav_chunk(open_file: &mut OpenFile, state: &mut WavState) -> Result<Opti
             }
             AudioChunk::new(planes)?
         }
+        SampleFormat::Dsd => Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "WAV stream unexpectedly reported DSD",
+        ))?,
         SampleFormat::Float => {
             let mut planes = vec![Vec::with_capacity(frames); channels];
             match state.bits_per_sample {
@@ -1501,6 +1635,7 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
     let supported_bits = match sample_format {
         SampleFormat::Integer => matches!(bits_per_sample, 16 | 24 | 32),
         SampleFormat::Float => matches!(bits_per_sample, 32 | 64),
+        SampleFormat::Dsd => false,
     };
     if !supported_bits {
         return Err(AudioTestError::new(

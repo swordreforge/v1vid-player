@@ -432,6 +432,13 @@ impl App {
                     fingerprint.raw(evidence.sample_rate);
                     fingerprint.raw(evidence.sample_format);
                     fingerprint.raw(evidence.lossy);
+                    fingerprint.raw(evidence.dsd.is_some());
+                    if let Some(dsd) = &evidence.dsd {
+                        fingerprint.raw(dsd.dsd_multiple);
+                        fingerprint.raw(dsd.channels);
+                        fingerprint.raw(dsd.compression);
+                        fingerprint.raw(dsd.spectral_analysis);
+                    }
                     fingerprint.raw(evidence.bits_per_sample);
                     fingerprint.raw(evidence.source_frames);
                     fingerprint.raw(evidence.insufficient);

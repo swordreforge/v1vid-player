@@ -1,7 +1,8 @@
 //! Split spectral evidence for the audio-test A1 core.
 //!
 //! This module ports the cliff-first v2 prototype (`analyze_v2.py`) onto the
-//! strict FLAC/WAV/RF64/AIFF/WavPack/APE reader. It deliberately does not emit a production
+//! strict PCM readers, and performs bitstream-only validation for native DSD
+//! (DSF/DSDIFF raw or DST). It deliberately does not emit a production
 //! `suspected_upsample` label or target list: band-limit cliffs, mirror images,
 //! fixed conversion tones, ultrasonic descriptors and insufficient-data flags
 //! are returned as separate evidence. Thresholds remain prototype values until
@@ -13,11 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::{FileSnapshot, OpenFile};
-use super::job::{CancelFlag, StreamLimits};
+use super::job::{CancelFlag, StreamLimits, stream_chunks};
 use super::source::ResolvedSource;
 use super::spectrum::{self, ActiveSpectrum, SpectrumParams};
 use super::strict::{
-    AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, FlacSpanMode, SampleFormat, StrictReader,
+    AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, DsdObservation, FlacSpanMode, SampleFormat,
+    StrictReader,
 };
 
 pub const ANALYZER_NAME: &str = "cliff-v2-a1";
@@ -148,15 +150,24 @@ pub struct EvidenceReport {
     pub sample_format: SampleFormat,
     #[serde(default)]
     pub lossy: bool,
+    /// Native sample/bit clock rate. For DSD this is the 1-bit clock (e.g.
+    /// 2,822,400 Hz for DSD64), and `source_frames` counts one-bit samples
+    /// per channel.
     pub sample_rate: u32,
     pub bits_per_sample: u16,
     pub source_frames: u64,
     pub channels: Vec<ChannelEvidence>,
     /// True only when every channel has insufficient activity/coverage.
+    /// DSD bitstream-only reports leave this false and set `dsd` instead.
     pub insufficient: bool,
     /// Present only for quick/sampled mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<SampledCoverage>,
+    /// Present for native DSD streams. The current read-only stage validates
+    /// the bitstream/container only (`spectral_analysis=false`); `channels`
+    /// is empty and no cliff/mirror/tone evidence is emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsd: Option<DsdObservation>,
 }
 
 #[derive(Debug, Clone)]
@@ -627,6 +638,86 @@ fn channel_evidence(
     }
 }
 
+fn dsd_report(probe: &AudioProbe, coverage: Option<SampledCoverage>) -> Result<EvidenceReport> {
+    let dsd = probe.dsd_observation().ok_or_else(|| {
+        AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "DSD stream is missing DSD probe metadata",
+        )
+    })?;
+    Ok(EvidenceReport {
+        analyzer: ANALYZER_NAME.to_string(),
+        container: probe.container,
+        sample_format: probe.sample_format,
+        lossy: probe.lossy,
+        sample_rate: probe.sample_rate,
+        bits_per_sample: probe.bits_per_sample,
+        source_frames: probe.source_frames,
+        channels: Vec::new(),
+        insufficient: false,
+        coverage,
+        dsd: Some(dsd),
+    })
+}
+
+fn analyze_dsd_quick(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    snapshot: &FileSnapshot,
+    probe: &AudioProbe,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    let ranges = quick_sampled_ranges(probe.source_frames, probe.sample_rate);
+    let sampling_ranges = if ranges.is_empty() {
+        vec![SampledRange {
+            start_ms: 0,
+            end_ms: 0,
+        }]
+    } else {
+        ranges.clone()
+    };
+    let mut analyzed_frames = 0u64;
+    for range in &sampling_ranges {
+        if cancel.is_cancelled() {
+            return Err(AudioTestError::new(
+                ErrorCode::Cancelled,
+                "analysis cancelled",
+            ));
+        }
+        let abs_span = quick_span_for_range(span_ms, *range);
+        let mut reader = open_quick_segment(path, snapshot, probe, abs_span)?;
+        stream_chunks(&mut reader, cancel, limits, |_chunk| Ok(()))?;
+        analyzed_frames = analyzed_frames.saturating_add(reader.probe().source_frames);
+        reader.file().verify_handle_unchanged()?;
+        reader.file().verify_path_unchanged()?;
+    }
+    let final_open = OpenFile::open_read_only(path)?;
+    if final_open.snapshot() != snapshot {
+        return Err(AudioTestError::new(
+            ErrorCode::FileChanged,
+            format!("file changed during quick analysis: {}", path.display()),
+        ));
+    }
+    final_open.verify_path_unchanged()?;
+    let source_ms = (u128::from(probe.source_frames) * 1000 / u128::from(probe.sample_rate)) as u64;
+    let sampled_ms = ranges
+        .iter()
+        .map(|range| range.end_ms.saturating_sub(range.start_ms))
+        .sum::<u64>();
+    let coverage = SampledCoverage {
+        source_ms,
+        sampled_ms,
+        analyzed_frames,
+        coverage_fraction: analyzed_frames as f64 / (probe.source_frames.max(1) as f64),
+        sampled_segments: ranges.len(),
+        effective_seconds: 0.0,
+        silence_fraction: 0.0,
+        ranges,
+    };
+    dsd_report(probe, Some(coverage))
+}
+
 fn analyze_file_with_snapshot(
     path: &Path,
     span_ms: Option<(u64, u64)>,
@@ -652,6 +743,12 @@ fn analyze_file_with_snapshot(
     }
     let mut reader = StrictReader::open_file(open_file, span_ms, DEFAULT_CHUNK_FRAMES)?;
     let probe = reader.probe().clone();
+    if probe.sample_format == SampleFormat::Dsd {
+        stream_chunks(&mut reader, cancel, limits, |_chunk| Ok(()))?;
+        reader.file().verify_handle_unchanged()?;
+        reader.file().verify_path_unchanged()?;
+        return dsd_report(&probe, None);
+    }
     let params = SpectrumParams::for_rate(probe.sample_rate)?;
     let max_rms = spectrum::scan_max_rms(&mut reader, &params, cancel, limits)?;
     reader.file().verify_handle_unchanged()?;
@@ -697,6 +794,7 @@ fn analyze_file_with_snapshot(
         channels,
         insufficient,
         coverage: None,
+        dsd: None,
     })
 }
 
@@ -881,6 +979,9 @@ fn analyze_file_with_snapshot_quick(
     probe_reader.file().verify_path_unchanged()?;
     drop(probe_reader);
 
+    if probe.sample_format == SampleFormat::Dsd {
+        return analyze_dsd_quick(path, span_ms, &snapshot, &probe, cancel, limits);
+    }
     let params = SpectrumParams::for_rate(probe.sample_rate)?;
     let channel_count = usize::from(probe.channels);
     let ranges = quick_sampled_ranges(probe.source_frames, probe.sample_rate);
@@ -1049,6 +1150,7 @@ fn analyze_file_with_snapshot_quick(
         channels,
         insufficient,
         coverage: Some(coverage),
+        dsd: None,
     })
 }
 

@@ -238,6 +238,182 @@ fn build_aiff(
     out
 }
 
+fn build_dsf(channels: u16, rate: u32, block_size: u32, planes: &[Vec<bool>]) -> Vec<u8> {
+    assert_eq!(usize::from(channels), planes.len());
+    let sample_bits = planes[0].len();
+
+    let block_bits = usize::try_from(block_size).unwrap() * 8;
+    let blocks = sample_bits.div_ceil(block_bits).max(1);
+    let mut data = Vec::with_capacity(blocks * usize::from(channels) * block_size as usize);
+    for block in 0..blocks {
+        for plane in planes {
+            let start = block * block_bits;
+            let mut raw = vec![0u8; block_size as usize];
+            for (byte_index, byte) in raw.iter_mut().enumerate() {
+                for bit in 0..8 {
+                    let index = start + byte_index * 8 + bit;
+                    if index < plane.len() && plane[index] {
+                        *byte |= 1 << bit;
+                    }
+                }
+            }
+            data.extend_from_slice(&raw);
+        }
+    }
+    let data_size = data.len() as u64;
+    let file_size = 92 + data_size;
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(b"DSD ");
+    out.extend_from_slice(&28u64.to_le_bytes());
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&52u64.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&u32::from(channels).to_le_bytes());
+    out.extend_from_slice(&u32::from(channels).to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(sample_bits as u64).to_le_bytes());
+    out.extend_from_slice(&block_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_size.to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+fn dff_chunk_bytes(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + payload.len() + (payload.len() & 1));
+    out.extend_from_slice(id);
+    out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    out.extend_from_slice(payload);
+    if payload.len() & 1 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn dff_prop_payload(rate: u32, channels: u16, compression: Option<&[u8; 4]>) -> Vec<u8> {
+    let mut payload = b"SND ".to_vec();
+    payload.extend(dff_chunk_bytes(b"FS  ", &rate.to_be_bytes()));
+    let mut channel_info = Vec::new();
+    channel_info.extend_from_slice(&channels.to_be_bytes());
+    for index in 0..channels {
+        channel_info.extend_from_slice(if index == 0 { b"SLFT" } else { b"SRGT" });
+    }
+    payload.extend(dff_chunk_bytes(b"CHNL", &channel_info));
+    if let Some(tag) = compression {
+        payload.extend(dff_chunk_bytes(b"CMPR", tag));
+    }
+    payload
+}
+
+fn build_dff_chunks(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut body = b"DSD ".to_vec();
+    for (id, payload) in chunks {
+        body.extend(dff_chunk_bytes(id, payload));
+    }
+    let mut out = Vec::with_capacity(12 + body.len());
+    out.extend_from_slice(b"FRM8");
+    out.extend_from_slice(&(body.len() as u64).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn build_dff_raw(channels: u16, rate: u32, planes: &[Vec<bool>]) -> Vec<u8> {
+    assert_eq!(usize::from(channels), planes.len());
+    let bits = planes[0].len();
+    assert!(bits % 8 == 0);
+    let bytes = bits / 8;
+    let mut data = vec![0u8; bytes * usize::from(channels)];
+    for byte_index in 0..bytes {
+        for (channel, plane) in planes.iter().enumerate() {
+            let mut byte = 0u8;
+            for bit in 0..8 {
+                if plane[byte_index * 8 + bit] {
+                    byte |= 0x80 >> bit;
+                }
+            }
+            data[byte_index * usize::from(channels) + channel] = byte;
+        }
+    }
+    build_dff_chunks(&[
+        (b"FVER", 0x0105_0000u32.to_be_bytes().to_vec()),
+        (b"PROP", dff_prop_payload(rate, channels, Some(b"DSD "))),
+        (b"DSD ", data),
+    ])
+}
+
+fn dsd_bits(channels: usize, bits: usize, seed: u64) -> Vec<Vec<bool>> {
+    (0..channels)
+        .map(|channel| {
+            let mut state = seed ^ (channel as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            (0..bits)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 63) != 0
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn read_all_dsd(mut reader: StrictReader) -> super::Result<(Vec<Vec<bool>>, usize)> {
+    let channels = usize::from(reader.probe().channels);
+    let mut output = vec![Vec::new(); channels];
+    let mut chunks = 0usize;
+    while let Some(chunk) = reader.next_chunk()? {
+        assert_eq!(chunk.channel_count(), channels);
+        assert_eq!(chunk.sample_format(), super::SampleFormat::Dsd);
+        let bits = chunk.frames();
+        let planes = chunk.dsd_channels().expect("DSD chunk planes");
+        for (channel, plane) in planes.iter().enumerate() {
+            output[channel].reserve(bits);
+            for index in 0..bits {
+                output[channel].push(plane[index / 8] & (0x80 >> (index % 8)) != 0);
+            }
+        }
+        chunks += 1;
+    }
+    Ok((output, chunks))
+}
+
+fn bits_to_byte(bits: &[bool]) -> u8 {
+    let mut byte = 0u8;
+    for (index, &bit) in bits.iter().enumerate() {
+        if bit {
+            byte |= 0x80 >> index;
+        }
+    }
+    byte
+}
+
+fn dsd_interleaved_fnv(planes: &[Vec<bool>]) -> u64 {
+    assert!(!planes.is_empty());
+    let bytes_per_channel = planes[0].len() / 8;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte_index in 0..bytes_per_channel {
+        for plane in planes {
+            let byte = bits_to_byte(&plane[byte_index * 8..byte_index * 8 + 8]);
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(1_099_511_628_211);
+        }
+    }
+    hash
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> usize {
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|position| position + from)
+        .expect("needle present")
+}
+
 fn flac_streaminfo_word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[18..22].try_into().unwrap())
 }
@@ -375,8 +551,11 @@ fn wav_16bit_probe_stream_and_span() {
     assert_eq!(span_decoded[1], right[480..960]);
 
     let normalized = AudioChunk::new(vec![vec![-32768, 32767]]).unwrap();
-    assert_eq!(normalized.to_normalized_f64(16)[0][0], -1.0);
-    assert_eq!(normalized.to_normalized_f64(16)[0][1], 32767.0 / 32768.0);
+    assert_eq!(normalized.to_normalized_f64(16).unwrap()[0][0], -1.0);
+    assert_eq!(
+        normalized.to_normalized_f64(16).unwrap()[0][1],
+        32767.0 / 32768.0
+    );
 }
 
 #[test]
@@ -2769,6 +2948,582 @@ fn lossy_cue_quick_and_unsupported_cases() {
         assert!(result.is_err(), "{name} truncated must fail");
         let _ = expected;
     }
+}
+
+#[test]
+fn dsd_dsf_and_dff_raw_probe_stream_and_span() {
+    let temp = TempDir::new("dsd-raw");
+    let bits = 6_000usize;
+    let planes = dsd_bits(2, bits, 42);
+    let rate = 2_822_400u32;
+    let dsf_path = temp.path().join("stereo.dsf");
+    let dsf = build_dsf(2, rate, 64, &planes);
+    fs::write(&dsf_path, &dsf).unwrap();
+    let dff_path = temp.path().join("stereo.dff");
+    let dff = build_dff_raw(2, rate, &planes);
+    fs::write(&dff_path, &dff).unwrap();
+
+    for (path, container) in [
+        (&dsf_path, ContainerKind::Dsf),
+        (&dff_path, ContainerKind::Dff),
+    ] {
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(path).unwrap(), None, 333).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, container);
+        assert_eq!(probe.codec, CodecKind::DsdRaw);
+        assert_eq!(probe.sample_format, super::SampleFormat::Dsd);
+        assert!(!probe.lossy);
+        assert_eq!(probe.sample_rate, rate);
+        assert_eq!(probe.channels, 2);
+        assert_eq!(probe.bits_per_sample, 1);
+        assert_eq!(probe.total_frames, bits as u64);
+        assert_eq!(probe.source_frames, bits as u64);
+        assert_eq!(probe.span, None);
+        assert_eq!(
+            probe.dsd_observation(),
+            Some(super::DsdObservation {
+                dsd_multiple: 64,
+                channels: 2,
+                compression: super::DsdCompression::Raw,
+                spectral_analysis: false,
+            })
+        );
+        let (decoded, chunks) = read_all_dsd(reader).unwrap();
+        assert_eq!(decoded, planes);
+        assert_eq!(chunks, bits.div_ceil(333));
+
+        let start_ms = 1u64;
+        let end_ms = 2u64;
+        let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(path).unwrap(),
+                Some((start_ms, end_ms)),
+                333,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(reader.probe().source_frames, (end - start) as u64);
+            assert_eq!(
+                reader.probe().total_frames,
+                bits as u64,
+                "span mode must not change total frame count"
+            );
+            let (decoded, _) = read_all_dsd(reader).unwrap();
+            assert_eq!(decoded[0], planes[0][start..end]);
+            assert_eq!(decoded[1], planes[1][start..end]);
+        }
+    }
+
+    // Valid DSF with a trailing ID3v2 tag accepted via metadata_offset.
+    let mut tagged = dsf.clone();
+    let metadata_offset = tagged.len() as u64;
+    let tag = b"ID3\x04\x00\x00\x00\x00\x00\x00";
+    tagged.extend_from_slice(tag);
+    let new_len = tagged.len() as u64;
+    tagged[12..20].copy_from_slice(&new_len.to_le_bytes());
+    tagged[20..28].copy_from_slice(&metadata_offset.to_le_bytes());
+    let tagged_path = temp.path().join("tagged.dsf");
+    fs::write(&tagged_path, &tagged).unwrap();
+    let reader = StrictReader::open(&tagged_path).unwrap();
+    assert!(
+        reader
+            .probe()
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "ID3")
+    );
+    let (decoded, _) = read_all_dsd(reader).unwrap();
+    assert_eq!(decoded, planes);
+}
+
+#[test]
+fn dsd_dst_matches_reference_bits_and_supports_spans() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/dff/fate-dst");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 4_096).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::Dff);
+    assert_eq!(probe.codec, CodecKind::DsdDst);
+    assert_eq!(probe.sample_format, super::SampleFormat::Dsd);
+    assert_eq!(probe.sample_rate, 2_822_400);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 1);
+    assert_eq!(probe.total_frames, 10 * 37_632);
+    assert_eq!(probe.source_frames, probe.total_frames);
+    assert_eq!(
+        probe.dsd_observation(),
+        Some(super::DsdObservation {
+            dsd_multiple: 64,
+            channels: 2,
+            compression: super::DsdCompression::Dst,
+            spectral_analysis: false,
+        })
+    );
+    assert!(probe.metadata_blocks.iter().any(|block| block == "FRTE"));
+    assert!(
+        probe
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "DSTF x10")
+    );
+
+    let rate = probe.sample_rate;
+    let total_bits = probe.total_frames as usize;
+    let (whole, _) = read_all_dsd(reader).unwrap();
+    assert_eq!(whole.len(), 2);
+    assert_eq!(whole[0].len(), total_bits);
+    assert_eq!(whole[1].len(), total_bits);
+    assert_eq!(dsd_interleaved_fnv(&whole), 0x2131_2de5_94ef_8567);
+
+    let start_ms = 20u64;
+    let end_ms = 40u64;
+    let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+    let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+    for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+        let reader = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&path).unwrap(),
+            Some((start_ms, end_ms)),
+            1_000,
+            mode,
+        )
+        .unwrap();
+        assert_eq!(reader.probe().source_frames, (end - start) as u64);
+        let (decoded, _) = read_all_dsd(reader).unwrap();
+        assert_eq!(decoded[0], whole[0][start..end], "{mode:?}");
+        assert_eq!(decoded[1], whole[1][start..end], "{mode:?}");
+    }
+}
+
+#[test]
+fn dsd_dst_fullfile_validates_tail_while_seekspan_stops_at_span_end() {
+    let temp = TempDir::new("dst-tail");
+    let rate = 2_822_400u32;
+    let frame_bits = (rate / 75) as usize;
+    let planes = dsd_bits(2, frame_bits, 17);
+    let bytes_per_channel = frame_bits / 8;
+    let mut raw_frame = vec![0u8; 1 + bytes_per_channel * 2];
+    for byte_index in 0..bytes_per_channel {
+        for (channel, plane) in planes.iter().enumerate() {
+            raw_frame[1 + byte_index * 2 + channel] =
+                bits_to_byte(&plane[byte_index * 8..byte_index * 8 + 8]);
+        }
+    }
+    let mut dst_payload = dff_chunk_bytes(b"FRTE", &[0, 0, 0, 2, 0, 75]);
+    dst_payload.extend(dff_chunk_bytes(b"DSTF", &raw_frame));
+    dst_payload.extend(dff_chunk_bytes(b"DSTF", &[0]));
+    let bytes = build_dff_chunks(&[
+        (b"FVER", 0x0105_0000u32.to_be_bytes().to_vec()),
+        (b"PROP", dff_prop_payload(rate, 2, Some(b"DST "))),
+        (b"DST ", dst_payload),
+    ]);
+    let path = temp.path().join("tail-corrupt.dff");
+    fs::write(&path, &bytes).unwrap();
+
+    let full_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&path).unwrap(),
+        Some((0, 5)),
+        1_000,
+        FlacSpanMode::FullFile,
+    )
+    .unwrap();
+    assert_eq!(
+        read_all_dsd(full_reader).unwrap_err().code(),
+        ErrorCode::DecodeFailed
+    );
+
+    let seek_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&path).unwrap(),
+        Some((0, 5)),
+        1_000,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let end = crate::decode::ms_to_frames(5, rate) as usize;
+    assert_eq!(seek_reader.probe().source_frames, end as u64);
+    let (decoded, _) = read_all_dsd(seek_reader).unwrap();
+    assert_eq!(decoded[0], planes[0][..end]);
+    assert_eq!(decoded[1], planes[1][..end]);
+}
+
+#[test]
+fn dsd_evidence_is_bitstream_only_quick_cue_and_job() {
+    use crate::api::dto::{
+        AudioTestAnalyzeRequest, AudioTestEntryStatus, AudioTestMode, AudioTestScope,
+    };
+    use crate::db::Db;
+    use crate::model::Track;
+
+    let temp = TempDir::new("dsd-evidence");
+    let plans = dsd_bits(2, 56_448, 7);
+    let media = temp.path().join("tone.dsf");
+    fs::write(&media, build_dsf(2, 2_822_400, 4_096, &plans)).unwrap();
+
+    let full =
+        super::evidence::analyze_file(&media, None, &CancelFlag::new(), StreamLimits::default())
+            .unwrap();
+    assert_eq!(full.container, ContainerKind::Dsf);
+    assert_eq!(full.sample_format, super::SampleFormat::Dsd);
+    assert!(!full.lossy);
+    assert_eq!(full.sample_rate, 2_822_400);
+    assert_eq!(full.bits_per_sample, 1);
+    assert_eq!(full.source_frames, 56_448);
+    assert!(full.channels.is_empty());
+    assert!(!full.insufficient);
+    assert_eq!(full.coverage, None);
+    assert_eq!(
+        full.dsd,
+        Some(super::DsdObservation {
+            dsd_multiple: 64,
+            channels: 2,
+            compression: super::DsdCompression::Raw,
+            spectral_analysis: false,
+        })
+    );
+
+    let quick = super::evidence::analyze_file_quick(
+        &media,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(quick.dsd, full.dsd);
+    assert!(quick.channels.is_empty());
+    let coverage = quick.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.source_ms, 20);
+    assert_eq!(coverage.sampled_ms, 20);
+    assert_eq!(coverage.sampled_segments, 1);
+    assert_eq!(coverage.analyzed_frames, 56_448);
+    assert_eq!(coverage.coverage_fraction, 1.0);
+    assert_eq!(coverage.effective_seconds, 0.0);
+    assert_eq!(coverage.silence_fraction, 0.0);
+    assert_eq!(
+        coverage.ranges,
+        vec![super::SampledRange {
+            start_ms: 0,
+            end_ms: 20
+        }]
+    );
+
+    let quick_span = super::evidence::analyze_file_quick(
+        &media,
+        Some((5, 15)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    let span_coverage = quick_span.coverage.as_ref().expect("quick span coverage");
+    assert_eq!(span_coverage.source_ms, 10);
+    assert_eq!(span_coverage.sampled_ms, 10);
+    assert_eq!(
+        span_coverage.analyzed_frames,
+        crate::decode::ms_to_frames(15, 2_822_400) - crate::decode::ms_to_frames(5, 2_822_400)
+    );
+    assert_eq!(span_coverage.ranges[0].start_ms, 0);
+    assert_eq!(span_coverage.ranges[0].end_ms, 10);
+    assert_eq!(quick_span.dsd, full.dsd);
+
+    // CUE span uses exact 1-bit frame mapping for DSF and isolates adjacent spans.
+    let (whole, _) = read_all_dsd(StrictReader::open(&media).unwrap()).unwrap();
+    let root = temp.path().to_path_buf();
+    for (index, (start_ms, end_ms)) in [(0u64, 5u64), (5, 10), (10, 20)].into_iter().enumerate() {
+        let track = Track {
+            path: format!("{}#cue{}", media.to_string_lossy(), index + 1),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            cue_start_ms: Some(start_ms),
+            cue_end_ms: Some(end_ms),
+            ..Track::default()
+        };
+        let source = resolve_track(&track, std::slice::from_ref(&root)).unwrap();
+        let reader = source.open_strict_with_chunk_frames(512).unwrap();
+        let start = crate::decode::ms_to_frames(start_ms, 2_822_400) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, 2_822_400) as usize;
+        assert_eq!(reader.probe().source_frames, (end - start) as u64);
+        let (decoded, _) = read_all_dsd(reader).unwrap();
+        assert_eq!(decoded[0], whole[0][start..end]);
+        assert_eq!(decoded[1], whole[1][start..end]);
+    }
+
+    // Job integration reports DSD as Ok with bitstream-only evidence.
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    let media_string = media.to_string_lossy().into_owned();
+    db.upsert_track(&Track {
+        path: media_string.clone(),
+        title: "DSD".into(),
+        sample_rate: Some(2_822_400),
+        channels: Some(2),
+        size: fs::metadata(&media).unwrap().len(),
+        ..Track::default()
+    })
+    .unwrap();
+    let job = super::AudioTestJob::new();
+    let request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: vec![media_string.clone()],
+    };
+    assert!(job.start(db, vec![temp.path().to_path_buf()], request));
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.analyzed, 1);
+    assert_eq!(status.skipped, 0);
+    assert_eq!(status.errors, 0);
+    let page = job
+        .result(status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+    let entry = &page.entries[0];
+    assert_eq!(entry.status, AudioTestEntryStatus::Ok);
+    let evidence = entry.evidence.as_ref().unwrap();
+    assert_eq!(evidence.container, ContainerKind::Dsf);
+    assert_eq!(evidence.dsd, full.dsd);
+    assert!(evidence.channels.is_empty());
+}
+
+#[test]
+fn dsd_rejects_malformed_and_unsupported_cases() {
+    let temp = TempDir::new("dsd-bad");
+    let rate = 2_822_400u32;
+    let planes = dsd_bits(2, 6_000, 99);
+    let write = |name: &str, bytes: &[u8]| {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let open_error = |path: &Path| StrictReader::open(path).unwrap_err();
+    let dsf = build_dsf(2, rate, 64, &planes);
+    let dsf_mut = |name: &str, offset: usize, value: &[u8]| {
+        let mut bytes = dsf.clone();
+        bytes[offset..offset + value.len()].copy_from_slice(value);
+        let path = write(name, &bytes);
+        open_error(&path).code()
+    };
+    assert_eq!(
+        dsf_mut("bad-bits.dsf", 60, &8u32.to_le_bytes()),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        dsf_mut("bad-channels.dsf", 52, &6u32.to_le_bytes()),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        dsf_mut("bad-channel-type.dsf", 48, &0u32.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("bad-rate.dsf", 56, &12_345u32.to_le_bytes()),
+        ErrorCode::UnsupportedSampleRate
+    );
+    assert_eq!(
+        dsf_mut("zero-samples.dsf", 64, &0u64.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("bad-block-align.dsf", 72, &4_095u32.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("huge-block.dsf", 72, &(2u32 << 20).to_le_bytes()),
+        ErrorCode::LimitExceeded
+    );
+    assert_eq!(
+        dsf_mut("bad-reserved.dsf", 76, &1u32.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("bad-fmt-size.dsf", 32, &51u64.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("bad-data-size.dsf", 84, &(dsf.len() as u64).to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dsf_mut("bad-format-version.dsf", 40, &2u32.to_le_bytes()),
+        ErrorCode::InvalidMetadata
+    );
+    {
+        let mut truncated = dsf.clone();
+        truncated[12..20].copy_from_slice(&((dsf.len() + 10) as u64).to_le_bytes());
+        assert_eq!(
+            open_error(&write("declared-too-long.dsf", &truncated)).code(),
+            ErrorCode::Truncated
+        );
+    }
+    assert_eq!(
+        open_error(&write("truncated.dsf", &dsf[..dsf.len() - 5])).code(),
+        ErrorCode::Truncated
+    );
+    {
+        let mut trailing = dsf.clone();
+        trailing.extend_from_slice(b"garbage");
+        let len = trailing.len() as u64;
+        trailing[12..20].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(
+            open_error(&write("trailing.dsf", &trailing)).code(),
+            ErrorCode::InvalidMetadata
+        );
+    }
+    {
+        let mut bad_meta = dsf.clone();
+        let offset = bad_meta.len() as u64;
+        bad_meta.extend_from_slice(b"NOTID3....");
+        let len = bad_meta.len() as u64;
+        bad_meta[12..20].copy_from_slice(&len.to_le_bytes());
+        bad_meta[20..28].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(
+            open_error(&write("bad-metadata.dsf", &bad_meta)).code(),
+            ErrorCode::InvalidMetadata
+        );
+    }
+    {
+        let mut bad_meta = dsf.clone();
+        let offset = bad_meta.len() as u64 + 1;
+        bad_meta.extend_from_slice(b"xID3\x04\x00\x00\x00\x00\x00\x00");
+        let len = bad_meta.len() as u64;
+        bad_meta[12..20].copy_from_slice(&len.to_le_bytes());
+        bad_meta[20..28].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(
+            open_error(&write("gap-metadata.dsf", &bad_meta)).code(),
+            ErrorCode::InvalidMetadata
+        );
+    }
+
+    let dff = build_dff_raw(2, rate, &planes);
+    let dff_mut = |name: &str, mutate: &dyn Fn(&mut Vec<u8>)| {
+        let mut bytes = dff.clone();
+        mutate(&mut bytes);
+        let path = write(name, &bytes);
+        open_error(&path).code()
+    };
+    assert_eq!(
+        dff_mut("missing-prop.dff", &|bytes| {
+            let position = find_bytes(bytes, b"PROP", 16);
+            bytes[position..position + 4].copy_from_slice(b"XXXX");
+        }),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dff_mut("bad-compression.dff", &|bytes| {
+            let position = find_bytes(bytes, b"CMPR", 16);
+            bytes[position + 12..position + 16].copy_from_slice(b"ABC ");
+        }),
+        ErrorCode::UnsupportedCodec
+    );
+    assert_eq!(
+        dff_mut("bad-rate.dff", &|bytes| {
+            let position = find_bytes(bytes, b"FS  ", 16);
+            bytes[position + 12..position + 16].copy_from_slice(&12_345u32.to_be_bytes());
+        }),
+        ErrorCode::UnsupportedSampleRate
+    );
+    assert_eq!(
+        dff_mut("bad-channels.dff", &|bytes| {
+            let position = find_bytes(bytes, b"CHNL", 16);
+            bytes[position + 12..position + 14].copy_from_slice(&6u16.to_be_bytes());
+        }),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        dff_mut("overflow-chunk.dff", &|bytes| {
+            let position = bytes
+                .windows(4)
+                .rposition(|window| window == b"DSD ")
+                .expect("DSD chunk");
+            bytes[position + 4..position + 12].copy_from_slice(&u64::MAX.to_be_bytes());
+        }),
+        ErrorCode::LimitExceeded
+    );
+    assert_eq!(
+        open_error(&write("truncated.dff", &dff[..dff.len() - 1])).code(),
+        ErrorCode::Truncated
+    );
+    let mut trailing = dff.clone();
+    trailing.push(0);
+    assert_eq!(
+        open_error(&write("trailing.dff", &trailing)).code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let prop_raw = dff_prop_payload(rate, 2, Some(b"DSD "));
+    let prop_dst = dff_prop_payload(rate, 2, Some(b"DST "));
+    let fver = 0x0105_0000u32.to_be_bytes().to_vec();
+    assert_eq!(
+        open_error(&write(
+            "dst-without-chunk.dff",
+            &build_dff_chunks(&[(b"FVER", fver.clone()), (b"PROP", prop_dst.clone()),])
+        ))
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        open_error(&write(
+            "raw-misaligned.dff",
+            &build_dff_chunks(&[
+                (b"FVER", fver.clone()),
+                (b"PROP", prop_raw.clone()),
+                (b"DSD ", vec![0, 1, 2]),
+            ])
+        ))
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        open_error(&write(
+            "duplicate-dsd.dff",
+            &build_dff_chunks(&[
+                (b"FVER", fver.clone()),
+                (b"PROP", prop_raw.clone()),
+                (b"DSD ", vec![0, 1, 2, 3]),
+                (b"DSD ", vec![0, 1, 2, 3]),
+            ])
+        ))
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        open_error(&write(
+            "duplicate-prop.dff",
+            &build_dff_chunks(&[
+                (b"FVER", fver.clone()),
+                (b"PROP", prop_raw.clone()),
+                (b"PROP", prop_raw),
+                (b"DSD ", vec![0, 1, 2, 3]),
+            ])
+        ))
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let fate =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/dff/fate-dst"))
+            .unwrap();
+    let mut bad_count = fate.clone();
+    let frte = find_bytes(&bad_count, b"FRTE", 16);
+    bad_count[frte + 12..frte + 16].copy_from_slice(&99u32.to_be_bytes());
+    assert_eq!(
+        open_error(&write("dst-count-mismatch.dff", &bad_count)).code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let bad_dst_payload = {
+        let mut payload = dff_chunk_bytes(b"FRTE", &[0, 0, 0, 1, 0, 75]);
+        payload.extend(dff_chunk_bytes(b"DSTF", &[0]));
+        payload
+    };
+    let bad_dst = build_dff_chunks(&[
+        (b"FVER", fver),
+        (b"PROP", prop_dst),
+        (b"DST ", bad_dst_payload),
+    ]);
+    let bad_dst_path = write("dst-corrupt-frame.dff", &bad_dst);
+    let reader = StrictReader::open(&bad_dst_path).unwrap();
+    assert_eq!(
+        read_all_dsd(reader).unwrap_err().code(),
+        ErrorCode::DecodeFailed
+    );
 }
 
 #[test]

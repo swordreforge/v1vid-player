@@ -42,6 +42,23 @@ pub(super) fn audio_test_rate_label(rate: u32) -> String {
     }
 }
 
+pub(super) fn audio_test_dsd_rate_label(multiple: u32) -> String {
+    format!("DSD{multiple}")
+}
+
+fn audio_test_dsd_compression_label(
+    compression: v1vid_core::audio_test::DsdCompression,
+) -> &'static str {
+    match compression {
+        v1vid_core::audio_test::DsdCompression::Raw => "原始 1-bit",
+        v1vid_core::audio_test::DsdCompression::Dst => "DST 无损压缩",
+    }
+}
+
+fn audio_test_dsd_clock_label(rate: u32) -> String {
+    format!("{} MHz", f64::from(rate) / 1_000_000.0)
+}
+
 fn audio_test_channel_name(index: usize, count: usize) -> String {
     if count == 2 {
         match index {
@@ -174,25 +191,40 @@ pub(super) fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
         parts.push(format!("标称 {channels} 声道"));
     }
     if let Some(evidence) = &entry.evidence {
-        let sample_label = if evidence.lossy {
-            "有损解码浮点（非原始规格）".to_string()
+        let mut actual = if let Some(dsd) = &evidence.dsd {
+            vec![
+                format!(
+                    "观测 {} {}",
+                    audio_test_dsd_rate_label(dsd.dsd_multiple),
+                    audio_test_dsd_compression_label(dsd.compression)
+                ),
+                format!("{} 声道", dsd.channels),
+                format!("{} 1-bit", audio_test_dsd_clock_label(evidence.sample_rate)),
+                format!("{:?}", evidence.container).to_lowercase(),
+                format!("{} 位/声道", evidence.source_frames),
+            ]
         } else {
-            match evidence.sample_format {
-                v1vid_core::audio_test::SampleFormat::Integer => {
-                    format!("{} bit 整数", evidence.bits_per_sample)
+            let sample_label = if evidence.lossy {
+                "有损解码浮点（非原始规格）".to_string()
+            } else {
+                match evidence.sample_format {
+                    v1vid_core::audio_test::SampleFormat::Integer => {
+                        format!("{} bit 整数", evidence.bits_per_sample)
+                    }
+                    v1vid_core::audio_test::SampleFormat::Float => {
+                        format!("{}-bit 浮点", evidence.bits_per_sample)
+                    }
+                    v1vid_core::audio_test::SampleFormat::Dsd => "DSD 原生 1-bit".to_string(),
                 }
-                v1vid_core::audio_test::SampleFormat::Float => {
-                    format!("{}-bit 浮点", evidence.bits_per_sample)
-                }
-            }
+            };
+            vec![
+                format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
+                sample_label,
+                format!("{} 声道", evidence.channels.len()),
+                format!("{:?}", evidence.container).to_lowercase(),
+                format!("{} 帧", evidence.source_frames),
+            ]
         };
-        let mut actual = vec![
-            format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
-            sample_label,
-            format!("{} 声道", evidence.channels.len()),
-            format!("{:?}", evidence.container).to_lowercase(),
-            format!("{} 帧", evidence.source_frames),
-        ];
         if let Some(declared) = entry.declared_sample_rate
             && declared != evidence.sample_rate
         {
@@ -237,21 +269,52 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let range_suffix = if ranges.is_empty() {
+            String::new()
+        } else {
+            format!(" · 区间 [{ranges}]")
+        };
+        if evidence.dsd.is_some() {
+            lines.push(format!(
+                "DSD 快速抽检覆盖：{} 段 · {:.1} s / {:.1} s（{:.1}% 位，{} 位/声道）{}",
+                coverage.sampled_segments,
+                coverage.sampled_ms as f64 / 1000.0,
+                coverage.source_ms as f64 / 1000.0,
+                coverage.coverage_fraction * 100.0,
+                coverage.analyzed_frames,
+                range_suffix,
+            ));
+        } else {
+            lines.push(format!(
+                "快速抽检覆盖：{} 段 · {:.1} s / {:.1} s（{:.1}% 帧，{} 帧）· 有效 {:.1} s · 静音 {:.0}%{}",
+                coverage.sampled_segments,
+                coverage.sampled_ms as f64 / 1000.0,
+                coverage.source_ms as f64 / 1000.0,
+                coverage.coverage_fraction * 100.0,
+                coverage.analyzed_frames,
+                coverage.effective_seconds,
+                coverage.silence_fraction * 100.0,
+                range_suffix,
+            ));
+        }
+    }
+    if let Some(dsd) = &evidence.dsd {
         lines.push(format!(
-            "快速抽检覆盖：{} 段 · {:.1} s / {:.1} s（{:.1}% 帧，{} 帧）· 有效 {:.1} s · 静音 {:.0}%{}",
-            coverage.sampled_segments,
-            coverage.sampled_ms as f64 / 1000.0,
-            coverage.source_ms as f64 / 1000.0,
-            coverage.coverage_fraction * 100.0,
-            coverage.analyzed_frames,
-            coverage.effective_seconds,
-            coverage.silence_fraction * 100.0,
-            if ranges.is_empty() {
-                String::new()
-            } else {
-                format!(" · 区间 [{ranges}]")
-            },
+            "DSD 只读位流：{} · {} 声道 · {} 1-bit · {}",
+            audio_test_dsd_rate_label(dsd.dsd_multiple),
+            dsd.channels,
+            audio_test_dsd_clock_label(evidence.sample_rate),
+            audio_test_dsd_compression_label(dsd.compression),
         ));
+        lines.push(
+            "DSD 频谱证据未启用：仅校验容器与 1-bit 位流，不输出断崖、镜像、固定尖峰或源率推断。"
+                .into(),
+        );
+        lines.push(
+            "DSF/DSDIFF/DST 无容器校验和，仅做结构、帧数与 DST 解压校验；不进入目标或替换链路。"
+                .into(),
+        );
+        return lines;
     }
     if evidence.channels.is_empty() {
         lines.push("没有声道证据。".into());
@@ -323,7 +386,7 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
     lines
 }
 
-fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
+pub(super) fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
     let cliff_entries = page
         .entries
         .iter()
@@ -360,6 +423,16 @@ fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
             })
         })
         .count();
+    let dsd_entries = page
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .evidence
+                .as_ref()
+                .is_some_and(|evidence| evidence.dsd.is_some())
+        })
+        .count();
     let insufficient_entries = page
         .entries
         .iter()
@@ -367,7 +440,7 @@ fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
             entry
                 .evidence
                 .as_ref()
-                .is_some_and(|evidence| evidence.insufficient)
+                .is_some_and(|evidence| evidence.insufficient && evidence.dsd.is_none())
         })
         .count();
     let error_entries = page
@@ -381,7 +454,7 @@ fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
         .filter(|entry| entry.status == AudioTestEntryStatus::Skipped)
         .count();
     format!(
-        "本页：断崖 {cliff_entries} 项 · 镜像 {mirror_entries} 项 · 固定尖峰 {tone_entries} 项 · 证据不足 {insufficient_entries} 项 · 跳过 {skipped_entries} 项 · 错误 {error_entries} 项"
+        "本页：断崖 {cliff_entries} 项 · 镜像 {mirror_entries} 项 · 固定尖峰 {tone_entries} 项 · 证据不足 {insufficient_entries} 项 · DSD 只读 {dsd_entries} 项 · 跳过 {skipped_entries} 项 · 错误 {error_entries} 项"
     )
 }
 
@@ -415,7 +488,7 @@ impl App {
             .spacing(10)
             .align_y(Alignment::Center)
             .into(),
-            text("只读流式观察原采样率频谱，按断崖、镜像、固定转换尖峰、超声描述量和证据不足分列；不判定真伪，不推断唯一原始采样率。")
+            text("只读流式观察原采样率频谱，按断崖、镜像、固定转换尖峰、超声描述量和证据不足分列；DSD（DSF/DSDIFF，含 DST）仅做 1-bit 位流与容器只读校验，暂不输出频域证据；不判定真伪，不推断唯一原始采样率。")
                 .font(typography::ui_font())
                 .size(self.px(typography::CAPTION))
                 .color(muted)
@@ -983,7 +1056,7 @@ impl App {
         }
         if report.mode == AudioTestMode::Quick {
             rows.push(
-                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，WAV/RF64/AIFF 直接 seek。仅供查看，完整复核请切换全曲模式。")
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，WAV/RF64/AIFF 直接 seek，DSD 只读覆盖位流且不做频域推断。仅供查看，完整复核请切换全曲模式。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1197,7 +1270,12 @@ impl App {
         text_color: Color,
     ) -> Element<'static, Message> {
         let mut rows: Vec<Element<'static, Message>> = Vec::new();
+        let dsd_only = entry
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.dsd.is_some());
         let status_label = match entry.status {
+            AudioTestEntryStatus::Ok if dsd_only => "只读",
             AudioTestEntryStatus::Ok => "证据",
             AudioTestEntryStatus::Skipped => "跳过",
             AudioTestEntryStatus::Error => "错误",
@@ -1269,9 +1347,9 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE，已跳过"
+                        "当前支持原生 FLAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
                     }
-                    "unsupported_codec" => "不支持的音频编码，已跳过",
+                    "unsupported_codec" => "不支持的音频编码或 DSD 压缩方式，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",
                     "unsupported_sample_rate" => "不支持的采样率，已跳过",
                     _ => message,

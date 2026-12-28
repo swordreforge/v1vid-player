@@ -7,6 +7,7 @@
 
 mod aiff;
 mod ape;
+mod dsd;
 pub mod error;
 pub mod evidence;
 pub mod identity;
@@ -31,8 +32,8 @@ pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_
 pub use source::{ResolvedSource, SourceProvenance, resolve_track};
 pub use spectrum::{ActiveSpectrum, SpectrumParams};
 pub use strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, SampleFormat,
-    StrictReader,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, DsdCompression, DsdObservation, FlacSpanMode,
+    FrameSpan, SampleFormat, StrictReader,
 };
 pub use task::{
     AUDIO_TEST_DEFAULT_PAGE_LIMIT, AUDIO_TEST_MAX_PAGE_LIMIT, AudioTestJob, MAX_AUDIO_TEST_ENTRIES,

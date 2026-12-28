@@ -64,9 +64,9 @@ python3 scripts/audio_test_proto/p3_bad_fixtures.py \
   --corpus-dir fuzz/corpus/audio_test
 ```
 
-The script reads only the checked-in FLAC/WavPack/APE and small lossy comparison fixtures plus
-synthesized PCM/RF64/AIFF; it
-writes deterministic bad containers and a SHA-256 manifest.
+The script reads only the checked-in FLAC/WavPack/APE, the FATE DST DSDIFF reference seed and
+small lossy comparison fixtures plus synthesized PCM/RF64/AIFF/DSF/DSDIFF; it writes
+deterministic valid/bad containers and a SHA-256 manifest (including DSD validation cases).
 
 P3 long-file strict decode + cancellation stress (slow debug test):
 

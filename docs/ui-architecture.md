@@ -158,7 +158,8 @@ full-file review and quick sampled review (at most 12 × 4 s ranges evenly sprea
 ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and
 `SeekSpan`, so FLAC does not verify the whole-file MD5 and WavPack/APE check only blocks or
 frames covering the span; WAV/RF64/AIFF seek directly; lossy MP3/AAC/Opus decode sequentially
-to preserve codec state). Quick report pages carry a warning and
+to preserve codec state; DSD validates only covered bitstream ranges and emits no spectral
+evidence). Quick report pages carry a warning and
 `SampledCoverage` lines (segment count, sampled/source ms, analyzed frames/coverage %, effective
 seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
@@ -166,8 +167,11 @@ shown with a friendly "跳过原因"; report/status summaries count `analyzed / 
 separately (friendly container text names native FLAC, WAV/RF64/AIFF PCM or float, lossless
 WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
 separately; lossy entries show “有损解码浮点（非原始规格）” and a read-only comparison note
-instead of claiming an original bit depth/sample rate). Entering the tab and finishing a job
-trigger `refresh_library` so the report's
+instead of claiming an original bit depth/sample rate; DSD entries (`dsd` observation) show
+the native DSD64–DSD1024 1-bit clock, mono/stereo channels, raw/DST compression, container and
+bits-per-channel, with “DSD 只读位流 / 频谱证据未启用 / 无容器校验和” notes, status label
+“只读”, no chart and no cliff/mirror/tone/source-rate inference). Entering the tab and
+finishing a job trigger `refresh_library` so the report's
 `library_revision` stale warning tracks the current snapshot.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or

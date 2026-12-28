@@ -77,6 +77,7 @@ pub(super) fn open(
         codec: match parsed.sample_format {
             SampleFormat::Integer => CodecKind::PcmInteger,
             SampleFormat::Float => CodecKind::PcmFloat,
+            SampleFormat::Dsd => unreachable!("AIFF never reports DSD"),
         },
         sample_format: parsed.sample_format,
         lossy: false,
@@ -347,6 +348,7 @@ fn parse_comm(bytes: &[u8], is_aifc: bool) -> Result<ParsedComm> {
     let supported_bits = match sample_format {
         SampleFormat::Integer => matches!(sample_size, 16 | 24 | 32),
         SampleFormat::Float => matches!(sample_size, 32 | 64),
+        SampleFormat::Dsd => false,
     };
     if !supported_bits {
         return Err(AudioTestError::new(
@@ -499,6 +501,12 @@ pub(super) fn next_chunk(
                 }
             }
             AudioChunk::new(planes)?
+        }
+        SampleFormat::Dsd => {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "AIFF stream unexpectedly reported DSD",
+            ));
         }
         SampleFormat::Float => {
             let mut planes = vec![Vec::with_capacity(frames); channels];

@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 41 通过/6 ignored（含 WavPack/APE/PCM
-变体/有损对照扩展，见 §5.7–§5.8、§5.10、§5.12–§5.15），`a1_align.py` 7/7 合成夹具并抽检 2 个
-授权真实文件 0 差异；A2 新增 4 个
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 46 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照/DSD 只读位流扩展，见 §5.7–§5.8、§5.10、§5.12–§5.16），`a1_align.py` 7/7 合成
+夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
@@ -667,6 +667,64 @@ P3 剩余事项：
   rusty-opus/Symphonia 版本，不作为独立编码真值；不支持 Vorbis/其他有损 codec、多声道有损、
   Ogg/容器无有限帧数的流、无 OpusHead 的 Opus、编码器 delay 由容器未声明且无法从 packet 推导
   的流；未新增有损长文件压力/取消脚本（现有取消框架与只读流式验证可覆盖基础路径）。
+
+### 5.16 格式扩展：DSD 只读位流（DSF / DSDIFF raw / DST）（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/dsd.rs`、`strict.rs`、`evidence.rs`、`tests.rs`；
+  `crates/v1vid-ui/src/app/view/tools/audio_test.rs`、`form_cache.rs`、工具页测试；
+  `scripts/audio_test_proto/p3_bad_fixtures.py`；fuzz 语料。
+- **范围决策**：按评估结论分两层，先完成“严格只读位流层”，**不启用 DSD 频域/源率证据**；
+  不把播放 `decode::dsd::ChannelFilter` 的 176.4 kHz 低通输出或 `decode::Reader` 当作原率证据。
+  `decode::dst::DstDecoder` 仅作为低层 DST 解压器直接调用，解压失败返回 `decode_failed`，不会像
+  播放路径那样以 `DSD_SILENCE` 填充。
+- **容器与流**：支持 DSD64/128/256/512/1024、单/双声道、1-bit 原生流：
+  - DSF：校验 28 字节 DSD 头、文件总长、`fmt ` 52 字节布局（版本 1、format ID 0、1-bit、
+    channel type/count 一致、受支持 DSD 率、sample count > 0、block size 4 倍数且 ≤1 MiB、
+    reserved 0）、`data` 大小 = `ceil(sample_count / (block_size*8)) × channels × block_size`、
+    block/channel 排列与 LSB-first 位序、最后一块仅按 sample_count 截取有效位；可选 ID3v2
+    指针必须紧跟 data、头/大小合法且无尾部多余字节；拒绝尾随垃圾、重复/缺失块、截断、坏长度。
+  - DSDIFF：校验 `FRM8/DSD ` 总长与尾随字节、有界顶层 chunk 数、`FVER`/`PROP` 重复、
+    `PROP/SND ` 内 `FS`/`CHNL`/`CMPR`（size/重复/范围，CHNL size=2+4×channels）、
+    raw `DSD ` 数据非空且按声道整除、CMPR 与 DSD/DST 一致性、chunk 越界/溢出/截断/缺 pad；
+    raw 数据 MSB-first、字节交错；`CMPR` 缺失按 raw。
+  - DST：`DST ` 内 `FRTE`（恰好 6 字节、frame count>0、fps=75、与 DSTF 数量一致、上限
+    1,000,000 帧/16 MiB 单帧）、逐帧 `DSTF` 有界读取与低层解码、帧大小
+    `sample_rate/75/8` 字节/声道。
+  - 采样模型：`SampleFormat::Dsd`（新增）、`ContainerKind::{Dsf,Dff}`、`CodecKind::{DsdRaw,
+    DsdDst}`；`AudioChunk` 新增紧凑 DSD 位平面（每字节 MSB-first、精确有效位数、尾部 padding
+    必须为 0）；拒绝把 DSD 当 PCM 归一化。`AudioProbe.total_frames/source_frames` 为每声道
+    1-bit 样本数，`bits_per_sample=1`，`sample_rate` 为 DSD bit clock。
+- **Span/quick**：`FullFile` 全量校验位流与所有 DST 帧后只输出 span；`SeekSpan` 对 raw DSF/DFF
+  只读取目标范围（DSF 按块/channel、DFF 按字节交错），对 DST 只解码覆盖 span 的帧并在 span 末
+  停止；精确位裁剪与整段逐位一致。DSD 无容器校验和，只能保证结构、长度、帧数与 DST 解压成功，
+  不能检测所有位级损坏；报告明确提示。quick 模式只流式校验覆盖位流并报告覆盖率（`analyzed_frames`
+  为位数），不计算 RMS/频谱，`effective_seconds=0`、`silence_fraction=0`，不输出频域行。
+- **报告/UI/CLI 语义**：`EvidenceReport` 新增 `dsd: Option<DsdObservation>`（`dsd_multiple`、
+  `channels`、`compression`、`spectral_analysis=false`）；DSD 报告 `channels=[]`、
+  `insufficient=false`、`sample_format=Dsd`、`bits_per_sample=1`、无任何断崖/镜像/固定尖峰/
+  源率/频谱曲线，也不进入目标或替换链路。UI 规格显示“观测 DSD64 原始 1-bit / DST 无损压缩 ·
+  2 声道 · 2.8224 MHz 1-bit · dsf/dff · N 位/声道”，证据行显示“DSD 只读位流 /
+  DSD 频谱证据未启用 / 无容器校验和，仅做结构、帧数与 DST 解压校验”，条目状态显示“只读”，
+  本页计数新增“DSD 只读 N 项”，`form_cache` 纳入 DSD 字段；无 DSD 频谱图。CLI `ctl audio-test`
+  输出同一 JSON 报告。
+- **验证**：新增 5 个常规单测（`audio_test` 共 **46 通过 / 6 ignored**）：
+  DSF/DFF raw probe/非字节对齐分块流/DSF 填充/ID3v2/FullFile 与 SeekSpan 逐位一致；
+  FATE `dst-64fs44-2ch.dff`（10 帧、376,320 位/声道）DST 解压结果 FNV 与参考解码器哈希
+  `0x2131_2de5_94ef_8567` 一致、跨帧/非帧边界 SeekSpan 与整段一致；DST 第二帧损坏时
+  FullFile 校验尾部的 span 失败而 SeekSpan 在 span 末停止成功；DSD 证据仅位流（全曲/quick/
+  CUE 三段隔离/job 端到端，无 channels/figures）；DSF/DFF/DST 畸形与不支持场景（位深/声道/
+  速率/块大小/保留字段/fmt 大小/长度/尾随/ID3/缺 PROP/未知压缩/溢出 chunk/截断/重复块/
+  FRTE 数量不符/DST 帧解压失败）均按严格错误码拒绝。
+  UI 测试覆盖 DSD 规格/证据/quick 覆盖文案、只读状态与计数；workspace clippy/fmt、UI lib 490
+  通过/2 ignored、CLI 14 通过、fuzz `audio_test` check 通过。
+  `p3_bad_fixtures.py` 现生成 **78** 个确定性夹具（新增 DSF/DFF/DST 有效与坏场景），fuzz 语料
+  **46** 个种子（约 560 KiB，含 FATE DST 种子），`fuzz_corpus_audio_test_is_handled_without_panics`
+  通过。
+- **边界**：本轮按用户要求未跑真实曲库/真实显示环境/长文件 DSD 压力；不支持多声道 DSD、非
+  1-bit DSD、WavPack DSD（`0x0e` 继续拒绝）、DoP、DSD 64/128/256/512/1024 之外速率、DSF/DFF
+  容器校验和（不存在）、DST 输入尾部冗余字节的完全消费校验。DSD→PCM 观测抽取口径（测量滤波器、
+  176.4 kHz 派生域、音频带限制、噪声整形混淆）尚未定义与校准，当前 DSD 不产生任何频域/源率/
+  升频结论；后续如需 DSD 频域观察，必须另立 `DsdObservation` 派生域并先补 DSD→PCM 阴性/校准集。
 
 ## 6. 下一步（已落盘路线）
 

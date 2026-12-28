@@ -168,6 +168,7 @@ fn validate_sample_format(sample_format: SampleFormat, bits_per_sample: u16) -> 
     let valid = match sample_format {
         SampleFormat::Integer => (1..=32).contains(&bits_per_sample),
         SampleFormat::Float => matches!(bits_per_sample, 32 | 64),
+        SampleFormat::Dsd => false,
     };
     if !valid {
         return Err(AudioTestError::new(
@@ -219,7 +220,7 @@ pub(crate) fn scan_max_rms(
     let mut max_rms = vec![f64::NEG_INFINITY; channel_count];
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
-        let normalized = chunk.to_normalized_f64(bits_per_sample);
+        let normalized = chunk.to_normalized_f64(bits_per_sample)?;
         for (channel_index, samples) in normalized.iter().enumerate() {
             let max = &mut max_rms[channel_index];
             let buffer = &mut buffers[channel_index];
@@ -371,7 +372,7 @@ pub(crate) fn accumulate_active_psd(
     let mut workspace = FftWorkspace::new(params.nfft);
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
-        let normalized = chunk.to_normalized_f64(bits_per_sample);
+        let normalized = chunk.to_normalized_f64(bits_per_sample)?;
         for (channel_index, samples) in normalized.iter().enumerate() {
             let channel = &mut channels[channel_index];
             let ChannelAccumulator {

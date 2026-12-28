@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/WAV/RF64/AIFF/WavPack/APE cases from repository
-fixtures and synthetic PCM without reading any user music. It writes a manifest
-with SHA-256 hashes and can copy a curated subset into the tracked libFuzzer
-corpus.
+The script derives bad FLAC/WAV/RF64/AIFF/WavPack/APE/lossy and DSD
+(DSF/DSDIFF/DST) cases from repository fixtures and synthetic audio without
+reading any user music. It writes a manifest with SHA-256 hashes and can copy
+a curated subset into the tracked libFuzzer corpus.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
 LOSSY_MP3 = ROOT / "fuzz/corpus/pipeline/tone.mp3"
 LOSSY_AAC = ROOT / "fuzz/corpus/pipeline/tone.m4a"
 LOSSY_OPUS = ROOT / "fuzz/corpus/pipeline/tone.opus"
+FATE_DST = ROOT / "fuzz/corpus/dff/fate-dst"
 PCM_GUID = bytes(
     [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
 )
@@ -302,6 +303,111 @@ def pcm_bytes(channels: int, bits: int, frames: int = 240) -> bytes:
             else:
                 raise ValueError(bits)
     return bytes(output)
+
+
+def dff_chunk(ident: bytes, payload: bytes) -> bytes:
+    out = bytearray(ident)
+    out += struct.pack(">Q", len(payload))
+    out += payload
+    if len(payload) & 1:
+        out.append(0)
+    return bytes(out)
+
+
+def dff_prop(rate: int, channels: int, compression: bytes | None) -> bytes:
+    payload = bytearray(b"SND ")
+    payload += dff_chunk(b"FS  ", struct.pack(">I", rate))
+    channel_info = bytearray(struct.pack(">H", channels))
+    for index in range(channels):
+        channel_info += b"SLFT" if index == 0 else b"SRGT"
+    payload += dff_chunk(b"CHNL", bytes(channel_info))
+    if compression is not None:
+        payload += dff_chunk(b"CMPR", compression)
+    return bytes(payload)
+
+
+def dff_file(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    body = bytearray(b"DSD ")
+    for ident, payload in chunks:
+        body += dff_chunk(ident, payload)
+    return b"FRM8" + struct.pack(">Q", len(body)) + bytes(body)
+
+
+def dsd_planes(channels: int, bits: int, seed: int = 20261228) -> list[list[bool]]:
+    mask = (1 << 64) - 1
+    planes: list[list[bool]] = []
+    for channel in range(channels):
+        state = (seed ^ ((channel + 1) * 0x9E3779B97F4A7C15)) & mask
+        plane: list[bool] = []
+        for _ in range(bits):
+            state = (state * 6364136223846793005 + 1442695040888963407) & mask
+            plane.append(bool(state >> 63))
+        planes.append(plane)
+    return planes
+
+
+def dsf_file(channels: int, rate: int, block_size: int, planes: list[list[bool]]) -> bytes:
+    bits = len(planes[0])
+    block_bits = block_size * 8
+    blocks = max((bits + block_bits - 1) // block_bits, 1)
+    data = bytearray()
+    for block in range(blocks):
+        for plane in planes:
+            raw = bytearray(block_size)
+            for byte_index in range(block_size):
+                value = 0
+                for bit in range(8):
+                    index = block * block_bits + byte_index * 8 + bit
+                    if index < bits and plane[index]:
+                        value |= 1 << bit
+                raw[byte_index] = value
+            data += raw
+    file_size = 92 + len(data)
+    header = bytearray(b"DSD ")
+    header += struct.pack("<QQQ", 28, file_size, 0)
+    header += b"fmt " + struct.pack("<Q", 52)
+    header += struct.pack(
+        "<IIIIIIQII",
+        1,
+        0,
+        channels,
+        channels,
+        rate,
+        1,
+        bits,
+        block_size,
+        0,
+    )
+    header += b"data" + struct.pack("<Q", len(data))
+    assert len(header) == 92
+    return bytes(header) + bytes(data)
+
+
+def dff_raw_file(channels: int, rate: int, planes: list[list[bool]]) -> bytes:
+    bits = len(planes[0])
+    assert bits % 8 == 0
+    bytes_per_channel = bits // 8
+    data = bytearray(bytes_per_channel * channels)
+    for byte_index in range(bytes_per_channel):
+        for channel, plane in enumerate(planes):
+            value = 0
+            for bit in range(8):
+                if plane[byte_index * 8 + bit]:
+                    value |= 0x80 >> bit
+            data[byte_index * channels + channel] = value
+    return dff_file(
+        [
+            (b"FVER", struct.pack(">I", 0x01050000)),
+            (b"PROP", dff_prop(rate, channels, b"DSD ")),
+            (b"DSD ", bytes(data)),
+        ]
+    )
+
+
+def find_bytes(haystack: bytes, needle: bytes, start: int = 0) -> int:
+    position = haystack.find(needle, start)
+    assert position >= 0
+    return position
 
 
 def build_cases() -> dict[str, tuple[bytes, str]]:
@@ -600,6 +706,75 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "truncated Opus stream",
     )
 
+    dsd_planes_2ch = dsd_planes(2, 6000)
+    dsf = dsf_file(2, 2_822_400, 64, dsd_planes_2ch)
+    dff = dff_raw_file(2, 2_822_400, dsd_planes_2ch)
+    fate_dst = FATE_DST.read_bytes()
+    cases["valid_dsd64_stereo.dsf"] = (
+        dsf,
+        "valid DSD64 stereo DSF with last-block padding",
+    )
+    cases["valid_dsd64_stereo.dff"] = (
+        dff,
+        "valid DSD64 stereo raw DSDIFF",
+    )
+    cases["valid_dst_fate.dff"] = (
+        fate_dst,
+        "valid 10-frame DST-compressed DSDIFF (FATE reference sample)",
+    )
+    bad_rate = bytearray(dsf)
+    struct.pack_into("<I", bad_rate, 56, 12_345)
+    cases["dsd-dsf-bad-rate.dsf"] = (bytes(bad_rate), "DSF with unsupported 12345 Hz DSD rate")
+    bad_bits = bytearray(dsf)
+    struct.pack_into("<I", bad_bits, 60, 8)
+    cases["dsd-dsf-bad-bits.dsf"] = (bytes(bad_bits), "DSF declared as 8-bit instead of 1-bit DSD")
+    multichannel = bytearray(dsf)
+    struct.pack_into("<I", multichannel, 52, 6)
+    cases["dsd-dsf-multichannel.dsf"] = (bytes(multichannel), "DSF with 6 channels")
+    cases["dsd-dsf-truncated.dsf"] = (dsf[:-5], "truncated DSF data payload")
+    trailing = bytearray(dsf + b"garbage")
+    struct.pack_into("<Q", trailing, 12, len(trailing))
+    cases["dsd-dsf-trailing.dsf"] = (
+        bytes(trailing),
+        "DSF with undeclared trailing bytes after data",
+    )
+    missing_prop = bytearray(dff)
+    prop_position = find_bytes(missing_prop, b"PROP", 16)
+    missing_prop[prop_position : prop_position + 4] = b"XXXX"
+    cases["dsd-dff-missing-prop.dff"] = (
+        bytes(missing_prop),
+        "DSDIFF without a PROP chunk",
+    )
+    bad_compression = bytearray(dff)
+    cmpr_position = find_bytes(bad_compression, b"CMPR", 16)
+    bad_compression[cmpr_position + 12 : cmpr_position + 16] = b"ABC "
+    cases["dsd-dff-bad-compression.dff"] = (
+        bytes(bad_compression),
+        "DSDIFF with unknown compression tag",
+    )
+    cases["dsd-dff-truncated.dff"] = (dff[:-1], "truncated DSDIFF FORM")
+    cases["dsd-dff-trailing.dff"] = (dff + b"\x00", "DSDIFF with trailing byte after FORM")
+    bad_count = bytearray(fate_dst)
+    frte_position = find_bytes(bad_count, b"FRTE", 16)
+    bad_count[frte_position + 12 : frte_position + 16] = struct.pack(">I", 99)
+    cases["dsd-dff-dst-count-mismatch.dff"] = (
+        bytes(bad_count),
+        "DST FRTE frame count does not match DSTF count",
+    )
+    bad_dst_chunk = bytearray(b"FRTE" + struct.pack(">Q", 6) + struct.pack(">IH", 1, 75))
+    bad_dst_chunk += dff_chunk(b"DSTF", b"\x00")
+    bad_dst = dff_file(
+        [
+            (b"FVER", struct.pack(">I", 0x01050000)),
+            (b"PROP", dff_prop(2_822_400, 2, b"DST ")),
+            (b"DST ", bytes(bad_dst_chunk)),
+        ]
+    )
+    cases["dsd-dff-dst-corrupt-frame.dff"] = (
+        bad_dst,
+        "DST frame too short to decode; strict layer must fail, not silence",
+    )
+
     for name, (payload, _description) in cases.items():
         assert payload is not None and name
     return cases
@@ -644,6 +819,14 @@ CORPUS_SEEDS = [
     "lossy-mp3-truncated.mp3",
     "lossy-aac-truncated.m4a",
     "lossy-opus-truncated.opus",
+    "valid_dsd64_stereo.dsf",
+    "valid_dsd64_stereo.dff",
+    "valid_dst_fate.dff",
+    "dsd-dsf-bad-rate.dsf",
+    "dsd-dsf-truncated.dsf",
+    "dsd-dff-missing-prop.dff",
+    "dsd-dff-dst-count-mismatch.dff",
+    "dsd-dff-dst-corrupt-frame.dff",
 ]
 
 
@@ -667,6 +850,7 @@ def main() -> int:
             "lossy_mp3": str(LOSSY_MP3.relative_to(ROOT)),
             "lossy_aac": str(LOSSY_AAC.relative_to(ROOT)),
             "lossy_opus": str(LOSSY_OPUS.relative_to(ROOT)),
+            "fate_dst": str(FATE_DST.relative_to(ROOT)),
         },
         "cases": [],
     }

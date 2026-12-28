@@ -141,7 +141,17 @@ must-follow rules and pointers.
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
   8/32-bit, multichannel, malformed headers and trailing garbage; shared APEv2/ID3v1
-  validation in `tags.rs`), and read-only lossy comparison (`lossy.rs`: MP3 via
+  validation in `tags.rs`), native DSD read-only bitstream support (`dsd.rs`: strict DSF
+  and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
+  block accounting, DSF block-padded bit order and optional ID3v2 pointer validation,
+  DSDIFF PROP/FS/CHNL/CMPR/FRTE validation, DST frames decoded through low-level
+  `decode::dst::DstDecoder` directly with failures rejected (never silence-substituted);
+  native 1-bit samples are packed MSB-first bit planes with exact valid-bit accounting;
+  supports DSD64/128/256/512/1024 mono/stereo, exact bit-level CUE spans, raw DSF/DSDIFF
+  byte/block seeking and DST frame decode for `SeekSpan`; no DSD container checksum and
+  **no spectral evidence is inferred** — reports carry `DsdObservation` with `channels`
+  empty, `dsd.spectral_analysis=false`, and never emit cliffs/mirrors/tones for DSD), and
+  read-only lossy comparison (`lossy.rs`: MP3 via
   Symphonia, AAC via fdk-aac directly, Opus via rusty-opus directly; packet delay/padding
   trimming, declared frame-count checks, no NaN/Inf, sequential exact `SeekSpan`/quick
   spans; reports `lossy=true` and decoded float output without claiming original lossless
@@ -150,7 +160,9 @@ must-follow rules and pointers.
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
   CRCs; WAV/RF64/AIFF have no container checksum and seek directly; lossy has no stream
-  checksum); explicit `SeekSpan` seeks and stops at the span end with frame/block CRC
+  checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
+  structure/bitstream and all DST frames while `SeekSpan` stops at the span end); explicit
+  `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
   (WavPack/APE `SeekSpan` checks only blocks/frames covering the span; lossy `SeekSpan`
   decodes sequentially from the start to keep codec state exact and stops at span end).
@@ -159,8 +171,10 @@ must-follow rules and pointers.
   or float `AudioChunk` samples, checks cancellation and file snapshots/identity across
   passes, and returns split `EvidenceReport` fields (`container`, `sample_format`,
   `lossy`, `bits_per_sample`, `band_limit_cliffs`, `mirror_images`,
-  `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`) with no production
-  classification or targets. `AudioTestJob` in `audio_test/task.rs` runs one read-only
+  `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`, `dsd`) with no production
+  classification or targets. DSD reports set `channels=[]`, `dsd: Some(DsdObservation
+  { dsd_multiple, channels, compression, spectral_analysis: false })`, `sample_format=Dsd`,
+  `bits_per_sample=1`, `sample_rate`=1-bit clock, and `source_frames`=1-bit samples/channel. `AudioTestJob` in `audio_test/task.rs` runs one read-only
   worker (`paths`/`high_rate`/`library` scopes, `full` mode only, per-entry error
   isolation, same-source reuse), keeps one complete report with 50-entry pages, and
   rejects stale report/job ids; `library.audio_test.{analyze,status,result,detail,cancel}`
@@ -174,9 +188,12 @@ must-follow rules and pointers.
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
   metadata, `complete=false`; quick FLAC/WavPack/APE use span seeks with only
   covered-block/frame verification (WAV/RF64/AIFF seek directly; lossy decodes
-  sequentially), unsupported formats are `skipped` with friendly reasons, not errors; tab
+  sequentially; DSD only validates covered bitstream ranges and reports no spectral
+  evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
-  `calibrated=false`/stale-revision warnings. No DB/config/audio
+  `calibrated=false`/stale-revision warnings. DSD entries show the native DSD64–DSD1024
+  1-bit clock, raw/DST compression, mono/stereo channels and a “只读位流 / 频谱证据未启用 /
+  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
   playback `decode::Reader`, `player.spectrum` or `slim`. The `audio_test` libFuzzer
   target/corpus and bad-fixture/long-file stress/alignment scripts under
@@ -188,8 +205,8 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE/PCM-variant/lossy-comparison extension: 41 `audio_test` regular
-  tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream extension: 46
+  `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

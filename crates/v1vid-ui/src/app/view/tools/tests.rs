@@ -811,9 +811,9 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         AudioTestReportSummary, AudioTestScope, AudioTestSpan, AudioTestStatus,
     };
     use v1vid_core::audio_test::{
-        BandLimitCliff, ChannelEvidence, ContainerKind, EvidenceReport, FixedConversionTone,
-        FixedConversionTones, InsufficientReason, MirrorImage, SampledCoverage, SampledRange,
-        UltrasonicContent,
+        BandLimitCliff, ChannelEvidence, ContainerKind, DsdCompression, DsdObservation,
+        EvidenceReport, FixedConversionTone, FixedConversionTones, InsufficientReason, MirrorImage,
+        SampledCoverage, SampledRange, UltrasonicContent,
     };
 
     let mut app = App {
@@ -921,6 +921,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         channels: vec![left_channel, right_channel],
         insufficient: true,
         coverage: None,
+        dsd: None,
     };
     let ok_entry = AudioTestEntry {
         entry_id: "000001".into(),
@@ -969,7 +970,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
             errors: 0,
         },
         cursor: 0,
-        entries: vec![ok_entry.clone(), err_entry],
+        entries: vec![ok_entry.clone(), err_entry.clone()],
         next_cursor: Some(50),
     });
     app.library_revision = 7;
@@ -1018,6 +1019,74 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert!(!lossy_spec.contains("32 bit"));
     let lossy_lines = super::audio_test::audio_test_entry_evidence_lines(&lossy_entry);
     assert!(lossy_lines[0].contains("有损格式只读对照"));
+
+    let mut dsd_entry = ok_entry.clone();
+    if let Some(evidence) = &mut dsd_entry.evidence {
+        evidence.container = ContainerKind::Dsf;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Dsd;
+        evidence.lossy = false;
+        evidence.sample_rate = 2_822_400;
+        evidence.bits_per_sample = 1;
+        evidence.source_frames = 56_448;
+        evidence.channels.clear();
+        evidence.insufficient = false;
+        evidence.coverage = None;
+        evidence.dsd = Some(DsdObservation {
+            dsd_multiple: 64,
+            channels: 2,
+            compression: DsdCompression::Raw,
+            spectral_analysis: false,
+        });
+    }
+    let dsd_spec = super::audio_test::audio_test_entry_spec_line(&dsd_entry);
+    assert!(dsd_spec.contains("观测 DSD64 原始 1-bit"));
+    assert!(dsd_spec.contains("2 声道"));
+    assert!(dsd_spec.contains("2.8224 MHz 1-bit"));
+    assert!(dsd_spec.contains("dsf"));
+    assert!(dsd_spec.contains("56448 位/声道"));
+    let dsd_lines = super::audio_test::audio_test_entry_evidence_lines(&dsd_entry);
+    assert!(dsd_lines.iter().any(|line| line.contains("DSD 只读位流")));
+    assert!(
+        dsd_lines
+            .iter()
+            .any(|line| line.contains("DSD 频谱证据未启用"))
+    );
+    assert!(dsd_lines.iter().any(|line| line.contains("无容器校验和")));
+    assert!(dsd_lines.iter().all(|line| !line.contains("活跃")));
+    assert_eq!(super::audio_test::audio_test_dsd_rate_label(64), "DSD64");
+    if let Some(evidence) = &mut dsd_entry.evidence {
+        evidence.coverage = Some(SampledCoverage {
+            source_ms: 20,
+            sampled_ms: 20,
+            analyzed_frames: 56_448,
+            coverage_fraction: 1.0,
+            sampled_segments: 1,
+            effective_seconds: 0.0,
+            silence_fraction: 0.0,
+            ranges: vec![SampledRange {
+                start_ms: 0,
+                end_ms: 20,
+            }],
+        });
+    }
+    let dsd_quick_lines = super::audio_test::audio_test_entry_evidence_lines(&dsd_entry);
+    assert!(
+        dsd_quick_lines
+            .iter()
+            .any(|line| line.contains("DSD 快速抽检覆盖") && line.contains("位/声道"))
+    );
+    assert!(
+        dsd_quick_lines
+            .iter()
+            .all(|line| !line.contains("有效 0.0 s"))
+    );
+    if let Some(page) = &app.audio_test_page {
+        let mut dsd_page = page.clone();
+        dsd_page.entries = vec![dsd_entry, err_entry.clone()];
+        let counts = super::audio_test::audio_test_evidence_counts(&dsd_page);
+        assert!(counts.contains("DSD 只读 1 项"));
+        assert!(counts.contains("证据不足 0 项"));
+    }
 
     assert_eq!(
         super::audio_test::audio_test_stage_label(Some("analyze")),

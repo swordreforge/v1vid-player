@@ -131,16 +131,21 @@
   扫描不映射整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/
   int32/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
-  拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、有损格式只读对照层（MP3/AAC/Opus，使用与
+  拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、原生 DSD 只读位流层（DSF/DSDIFF raw/
+  DST；DSF/DSDIFF 有界头与块校验、DSF 块填充/位序/可选 ID3v2 指针、DSDIFF PROP/FS/CHNL/
+  CMPR/FRTE 校验，DST 通过低层 `decode::dst` 直接解码且失败拒绝；DSD64–1024 单/双声道，
+  1-bit 位精确 CUE span/raw seek/DST 帧解码；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
   packet delay/padding trim、拒绝 NaN/Inf/多声道/不支持的 Vorbis 等；`lossy=true` 且不声称
   原始位深/采样率；损失格式无流校验和，`SeekSpan`/quick 顺序解码保证 codec 状态精确）、
+  显式 `DsdObservation`（`spectral_analysis=false`，`channels=[]`，不输出任何 DSD 频域/源率
+  证据；DSD 位流只读校验与后续频域校准分开）、
   共享标签校验、跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/限额 harness；
   显式 `FlacSpanMode`（默认 `FullFile`：FLAC 全文件 MD5、WavPack 全块 CRC、APE 全帧 CRC；
   `SeekSpan` 可按 span seek 并提前停止，只验证覆盖帧/块 CRC 与精确 span 帧数；无损 PCM
-  直接 seek；有损顺序解码到 span 末）、`audio_test` fuzz 目标与 WavPack/APE/PCM/有损语料、
-  坏夹具生成器、FLAC 与 WavPack 10 分钟长文件压力/取消测试；外部 `wvunpack`/`ffmpeg` 仅作
-  夹具/对齐 oracle。Windows 实机行为仍待实测。
+  直接 seek；有损顺序解码到 span 末；DSD 只读覆盖位流/帧且不做频域推断）、`audio_test` fuzz
+  目标与 WavPack/APE/PCM/有损/DSD 语料、坏夹具生成器、FLAC 与 WavPack 10 分钟长文件压力/取消
+  测试；外部 `wvunpack`/`ffmpeg` 仅作夹具/对齐 oracle。Windows 实机行为仍待实测。
 - **A1 只读引擎（核心 + 任务/IPC/CLI 已完成，A2 UI 待做）**：`crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`
   用 `StrictReader` + `realfft` 做两遍有界流式计算（最大窗 RMS → 活跃窗 Hann 单边平均 PSD），
   块间检查取消/限额并在两遍核对帧数与文件快照/身份/路径；`analyze_file`/`analyze_source`
@@ -169,7 +174,8 @@
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
   合并重叠区间、分段 span 读取（FLAC/WavPack/APE `SeekSpan`，FLAC 不校验全文件 MD5、
-  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek；有损顺序解码到 span 末）、输出
+  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek；有损顺序解码到 span 末；DSD
+  仅校验覆盖位流范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告
   `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。4 个新增 UI 服务/视图测试；
   `cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt
@@ -222,5 +228,8 @@ v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`a
    `ctl audio-test`、报告分页/过期/取消及双向互斥）与 A2 基础只读页（第五页签、逐声道文字证据、
    分页、取消、旧 daemon 降级、未校准/过期提示、256 点频谱曲线及左/右/叠加切换）；**待补**：
    多路径/专辑范围选择与 quick/全曲模式；不提供目标试算按钮。A2 真实显示环境验收待做。
-4. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
+4. **已完成（DSD 只读位流）**：DSF / DSDIFF raw / DST 严格只读支持（`audio_test/dsd.rs`）与
+   `DsdObservation` 报告标记；仅做容器与 1-bit 位流/DST 解压校验，不输出 DSD 频域证据、源率
+   候选或目标；DSD→PCM 观测抽取口径/校准留待独立评审。
+5. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
    写入阶段在校准与单独评审之后再进入。
