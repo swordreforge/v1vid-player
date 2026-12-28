@@ -1,8 +1,8 @@
 # 音频测试与降采样：原型测试结果
 
 对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**、
-**P2 离线滤波/编码器原型台架**和 **P3 逻辑层核心首版**已完成（P0 32 夹具 / 56 断言；P2 filter 33 +
-encoder 29 断言；P3 11 个逻辑单测）；真实样本 pilot、Windows 实机与替换故障注入尚未完成。
+**P2 离线滤波/编码器原型台架**和 **P3 只读逻辑层核心与收尾**已完成（P0 32 夹具 / 56 断言；P2 filter 33 +
+encoder 29 断言；P3 16 个常规单测 + 1 个 ignored 长文件压力测试）；真实样本 pilot、Windows 实机与替换故障注入尚未完成。
 
 ## 1. P0 运行记录
 
@@ -171,16 +171,61 @@ Rust 解码器的内存实测；CUE 17 个独立 span 的边界/逐轨分析留�
   Unix 符号链接；识别 hardlink 计数；
 - job 8 分块流式、取消、chunk/frame 限额、文件变化检测；Unix 身份/路径变化/符号链接/hardlink。
 
+### 4.1 P3 收尾（`1b4c2ac`）
+
+- 日期：2026-12-28
+- 平台：Linux x86_64；Rust debug 测试构建；`flac 1.5.0` 仅作为临时测试夹具生成器
+- 位置：`crates/v1vid-core/src/audio_test/{strict,source,tests}.rs`、
+  `fuzz/fuzz_targets/audio_test.rs`、`scripts/audio_test_proto/{p3_bad_fixtures,p3_long_stress}.py`
+
+**坏夹具与 fuzz 语料**
+
+- `p3_bad_fixtures.py` 生成 25 个确定性坏夹具并写出 SHA-256 清单，覆盖坏音频字节/CRC、截断、
+  零 MD5、超界 metadata 长度、超过 4096 个 metadata block、非法采样率/位深/声道、中途变采样率/
+  声道（修复帧头 CRC8 后仍拒绝）、浮点/多声道/重复 data/未对齐/非法 WAVE_FORMAT_EXTENSIBLE
+  GUID 与超大 fmt chunk。脚本也把 13 个精简种子写入 `fuzz/corpus/audio_test/`（约 128 KiB）。
+- 新增 libFuzzer 目标 `audio_test`（同时走严格全量与 `SeekSpan` 路径），接入 `fuzz/Cargo.toml`、
+  `scripts/fuzz.sh` 和 `fuzz/README.md`；`cargo check --manifest-path fuzz/Cargo.toml --bin
+  audio_test --locked` 与 `--all-targets --locked` 通过。新增确定性测试回放全部 13 个语料种子。
+  受“不执行 release 构建”的仓库约束，本轮没有运行产生 release/ASan 二进制的完整 libFuzzer
+  campaign。
+- 严格层加固：有界 metadata 扫描提前校验 STREAMINFO（采样率/声道/16 或 24-bit/非零声明帧数/
+  非零 MD5/拒绝重复块），WAVE_FORMAT_EXTENSIBLE 校验 `cbSize` 边界与 PCM GUID 尾部；源解析在
+  打开文件前拒绝单端或 `end <= start` 的 CUE span（不再回退整轨），连续两个 span 不串音，
+  硬链接计数仍可见。
+
+**FLAC CUE span seek**
+
+- 新增 `FlacSpanMode`：默认 `FullFile` 保持全文件顺序解码、声明帧数核对和 STREAMINFO MD5 校验；
+  显式 `SeekSpan` 按 span 起点 seek 并在 span 末尾提前停止，仍校验帧头/帧 CRC、时间戳连续与
+  精确 span 帧数，但**不校验整文件 MD5，也不检查 span 之外的损坏**。
+- 测试用尾部损坏夹具验证：默认全文件模式拒绝；`SeekSpan` 读取 44–50 ms span 成功且与正常
+  整文件切片逐样本一致，说明确实未读取尾部；无 span 时 `SeekSpan` 返回 `spec_mismatch`。
+- 默认 API 不改变严格语义；产品若使用快速 span，需要明确接受该权衡或先用全量任务校验文件。
+
+**长文件严格原生解码与取消压力**
+
+- 脚本：`p3_long_stress.py`；忽略测试：`audio_test::tests::long_file_flac_stream_cancel_stress`
+- 输入：10 分钟 44.1 kHz / 16-bit / 双声道 FLAC，26,460,000 帧，47,216,648 B，
+  SHA-256 `d892bb083fc9ca56b48ea98b07c8bb8ba17666ae4f4f2fa5d28fa80daee8674b`，固定种子 20261228；
+  生成到 `/tmp/opencode/audio-test-proto-p3/`（不入库）。
+- 结果（debug 测试）：全量严格流式解码 8.235 s，6,460 个回调块，进程 `VmHWM` 仅增长
+  6,104 KiB（约 6.0 MiB）；90% 处 500 ms `SeekSpan` 输出 22,050 帧仅 6 ms；取消标志在
+  25 ms 后触发，检测到 `cancelled` 延迟 1 ms；源文件前后 SHA/身份未变。
+- 压力测试断言：内存增长 ≤ 128 MiB、span 耗时小于全量、取消延迟 < 2 s、帧数与源文件校验一致。
+  该测试默认 ignored，需要 `V1VID_AUDIO_TEST_LONG_FLAC` 或脚本运行。
+
 P3 剩余事项：
 
 1. Windows 实机运行上述测试与卷/文件 ID、共享冲突、reparse point 行为（当前仅完成 GNU 目标
    交叉 `cargo check`）；
-2. 扩展坏夹具生成器（坏 CRC/坏头/中途变规格/超长标签封面/多 CUE span）与 fuzz corpus 回归；
-3. FLAC CUE span 的 seek 优化（当前为了避免破坏 MD5 完整校验会顺序解码全文件）；
-4. 长文件严格原生解码内存/取消延迟压力测试、真实样本 pilot 授权、最后进入 P4 故障注入。
+2. P1 小规模真实样本 pilot 需要明确授权、只读样本路径与来源分层；
+3. 可选在允许 release/fuzz 构建后运行 `audio_test` libFuzzer campaign；随后进入 P4 替换/回滚
+   故障注入。
 
 ## 5. 下一步
 
-1. 完成 P3 剩余事项（Windows 实机、坏夹具/长文件压力、CUE seek 优化）；
+1. 完成 P3 剩余事项（Windows 实机验证；可选 fuzz campaign）；
 2. P1 小规模真实样本 pilot 需要明确授权、可只读样本路径与来源分层；在此之前不触碰真实曲库；
-3. 在 P3 与 P1 后，才进入 A1–A3 实现评审；任何后续算法/阈值变化都重新跑 P0/P2/P3 断言并记录报告。
+3. 在 P3 与 P1 后，进入 P4 故障注入与 A1–A3 实现评审；任何后续算法/阈值变化都重新跑
+   P0/P2/P3 断言并记录报告。

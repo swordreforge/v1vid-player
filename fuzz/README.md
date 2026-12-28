@@ -74,7 +74,9 @@ binary:
   generic-pipeline paths;
 * one cue sheet and one LRC file;
 * small valid rkyv `LibrarySnapshot`, `LibrarySync` and `PlaylistSnapshot`
-  payloads for `rkyv_ipc`.
+  payloads for `rkyv_ipc`;
+* valid and malformed small FLAC/WAV seeds for `audio_test`, reproducible with
+  `scripts/audio_test_proto/p3_bad_fixtures.py --corpus-dir fuzz/corpus/audio_test`.
 
 These are tracked so a fresh clone starts with structural coverage instead of
 random noise. Everything libFuzzer discovers goes to `work/<target>/` instead,

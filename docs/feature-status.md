@@ -435,11 +435,13 @@
 
 - Audio-test and safe library downsampling remain a proposal: P0/P2 prototype benches and
   the P3 read-only logic layer live in `v1vid-core::audio_test` (strict FLAC/WAV native
-  read, file identity, CUE/reference source resolution, bounded cancel/limit helpers),
-  with tests in `scripts/audio_test_proto/` and `docs/audio-test-prototype-results.md`.
-  There is no daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production
-  threshold calibration yet; playback `decode::Reader`, `player.spectrum` and `slim` are
-  unchanged. See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+  read, explicit FLAC `FullFile`/`SeekSpan` CUE span modes, file identity, CUE/reference
+  source resolution, bounded cancel/limit helpers), with malformed fixtures, an
+  `audio_test` fuzz corpus and long-file stress scripts under `scripts/audio_test_proto/`
+  and results in `docs/audio-test-prototype-results.md`. There is no daemon/IPC/UI/DB
+  wiring, no encoder or replacement path, and no production threshold calibration yet;
+  playback `decode::Reader`, `player.spectrum` and `slim` are unchanged. See
+  `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 
