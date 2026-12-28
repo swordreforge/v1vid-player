@@ -1345,29 +1345,46 @@ fn long_file_flac_stream_cancel_stress() {
 }
 
 #[test]
-#[ignore = "requires V1VID_AUDIO_TEST_REAL_DIR with authorized local FLAC samples"]
-fn p1_real_flac_samples_strict_read() {
-    let dir = std::env::var_os("V1VID_AUDIO_TEST_REAL_DIR")
-        .map(PathBuf::from)
-        .expect("set V1VID_AUDIO_TEST_REAL_DIR to authorized model-generated FLAC files");
-    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
-        })
-        .collect();
+#[ignore = "requires V1VID_AUDIO_TEST_REAL_DIR or V1VID_AUDIO_TEST_REAL_LIST with authorized local FLAC/WAV samples"]
+fn p1_real_samples_strict_read() {
+    let mut files: Vec<PathBuf> = if let Some(list_path) =
+        std::env::var_os("V1VID_AUDIO_TEST_REAL_LIST").map(PathBuf::from)
+    {
+        fs::read_to_string(&list_path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        let dir = std::env::var_os("V1VID_AUDIO_TEST_REAL_DIR")
+            .map(PathBuf::from)
+            .expect("set V1VID_AUDIO_TEST_REAL_DIR or V1VID_AUDIO_TEST_REAL_LIST");
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("flac") || ext.eq_ignore_ascii_case("wav")
+                        })
+            })
+            .collect()
+    };
     files.sort();
-    assert!(!files.is_empty(), "no FLAC samples in {}", dir.display());
+    assert!(!files.is_empty(), "no real samples configured");
     let mut total_frames = 0u64;
     for path in &files {
         let mut reader =
             StrictReader::open_file(OpenFile::open_read_only(path).unwrap(), None, 16_384).unwrap();
-        assert_eq!(reader.probe().container, ContainerKind::Flac);
+        let container = reader.probe().container;
+        assert!(matches!(
+            container,
+            ContainerKind::Flac | ContainerKind::Wav
+        ));
         let before_hash = reader.file().sha256().unwrap();
         let spec = (
             reader.probe().sample_rate,
@@ -1384,7 +1401,7 @@ fn p1_real_flac_samples_strict_read() {
         verify_file_unchanged(&reader, &before_hash).unwrap();
         total_frames += stats.frames_read;
         println!(
-            "P1_STRICT file={} rate={} channels={} bits={} frames={}",
+            "P1_STRICT file={} container={container:?} rate={} channels={} bits={} frames={}",
             path.file_name().unwrap().to_string_lossy(),
             spec.0,
             spec.1,

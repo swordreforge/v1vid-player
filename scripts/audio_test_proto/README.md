@@ -87,3 +87,25 @@ count as one observation. The pilot reports the current frozen P0 analyzer's
 results and records why this small artifact set cannot release production
 thresholds. Derived ideal 48→96 kHz copies are analyzed in memory only and
 reported separately from direct files.
+
+P1 local library observation pilot (read-only, anonymized report):
+
+```sh
+python3 scripts/audio_test_proto/p1_library_pilot.py \
+  --library-root "$HOME/音乐" \
+  --report /tmp/opencode/audio-test-proto-p1-library/report.json \
+  --selection-paths /tmp/opencode/audio-test-proto-p1-library/selected-paths.txt
+```
+
+The scan probes FLAC/WAV headers only, deterministically selects one file per
+parent directory across supported sample-rate/bit-depth strata (60–360 s,
+≤18M frames), decodes with external `flac`/WAV oracles, and runs the frozen P0
+analyzer. The report records anonymized IDs, hashes and aggregates, never file
+names or full paths. Library provenance is unknown, so this is observation-only
+and cannot release production thresholds. The optional path list is local-only
+for the ignored strict-reader test:
+
+```sh
+V1VID_AUDIO_TEST_REAL_LIST=/tmp/opencode/audio-test-proto-p1-library/selected-paths.txt \
+  cargo test -p v1vid-core --lib audio_test::tests::p1_real_samples_strict_read -- --ignored --nocapture
+```
