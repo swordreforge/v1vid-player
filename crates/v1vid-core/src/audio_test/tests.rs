@@ -1814,3 +1814,178 @@ fn a1_evidence_alignment_samples() {
         );
     }
 }
+
+fn wait_for_audio_test_job(
+    job: &std::sync::Arc<super::AudioTestJob>,
+) -> crate::api::dto::AudioTestStatus {
+    let started = Instant::now();
+    loop {
+        let status = job.status();
+        if !status.running {
+            return status;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "audio-test job did not finish: {status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
+    use crate::api::dto::{
+        AudioTestAnalyzeRequest, AudioTestEntryStatus, AudioTestMode, AudioTestScope,
+    };
+    use crate::db::Db;
+    use crate::model::Track;
+
+    let temp = TempDir::new("a1-job");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let high_path = root.join("high.wav");
+    write_wav(
+        &high_path,
+        1,
+        96_000,
+        24,
+        &[a1_white_noise(262_144, 0.05, 31)],
+    );
+    let low_path = root.join("low.wav");
+    write_wav(
+        &low_path,
+        1,
+        48_000,
+        24,
+        &[a1_white_noise(262_144, 0.05, 37)],
+    );
+    let bad_path = root.join("bad.wav");
+    fs::write(&bad_path, b"not a real audio stream").unwrap();
+
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    for (path, title, rate) in [
+        (&high_path, "High", Some(96_000)),
+        (&low_path, "Low", Some(48_000)),
+        (&bad_path, "Bad", Some(96_000)),
+    ] {
+        db.upsert_track(&Track {
+            path: path.to_string_lossy().into_owned(),
+            title: title.into(),
+            sample_rate: rate,
+            channels: Some(1),
+            size: fs::metadata(path).unwrap().len(),
+            ..Track::default()
+        })
+        .unwrap();
+    }
+
+    let job = super::AudioTestJob::new();
+    let missing = root.join("missing.wav").to_string_lossy().into_owned();
+    let high = high_path.to_string_lossy().into_owned();
+    let bad = bad_path.to_string_lossy().into_owned();
+    let request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: vec![high.clone(), missing.clone(), high.clone(), bad.clone()],
+    };
+    assert!(job.start(db.clone(), vec![root.clone()], request));
+    let status = wait_for_audio_test_job(&job);
+    assert!(!status.cancelled, "{status:?}");
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert!(status.report_ready);
+    assert_eq!(status.total, 3);
+    assert_eq!(status.done, 3);
+    assert_eq!(status.analyzed, 1);
+    assert_eq!(status.errors, 2);
+    let report_id = status.report_id.clone().unwrap();
+    let job_id = status.job_id.clone().unwrap();
+    assert!(job.status_for(Some(&job_id)).is_ok());
+    assert!(job.status_for(Some("stale-job")).is_err());
+
+    assert!(job.result("stale-report", 0, 1).is_err());
+    assert!(job.result(&report_id, 0, 0).is_err());
+    assert!(job.result(&report_id, 0, 51).is_err());
+    assert!(job.result(&report_id, 4, 1).is_err());
+    let first_page = job.result(&report_id, 0, 1).unwrap();
+    assert_eq!(first_page.report.mode, AudioTestMode::Full);
+    assert_eq!(first_page.report.algorithm_version, super::ANALYZER_NAME);
+    assert!(first_page.report.read_only);
+    assert!(!first_page.report.calibrated);
+    assert!(first_page.report.complete);
+    assert_eq!(first_page.report.total, 3);
+    assert_eq!(first_page.report.analyzed, 1);
+    assert_eq!(first_page.report.errors, 2);
+    assert_eq!(first_page.entries.len(), 1);
+    assert_eq!(first_page.next_cursor, Some(1));
+    let first = &first_page.entries[0];
+    assert_eq!(first.entry_id, "000001");
+    assert_eq!(first.path, high);
+    assert_eq!(first.status, AudioTestEntryStatus::Ok);
+    assert_eq!(first.declared_sample_rate, Some(96_000));
+    assert_eq!(first.title.as_deref(), Some("High"));
+    let evidence = first.evidence.as_ref().unwrap();
+    assert_eq!(evidence.sample_rate, 96_000);
+    assert_eq!(evidence.bits_per_sample, 24);
+    assert_eq!(evidence.container, super::ContainerKind::Wav);
+    assert_eq!(job.detail(&report_id, "000001").unwrap().path, high);
+
+    let second_page = job.result(&report_id, 1, 2).unwrap();
+    assert_eq!(second_page.entries.len(), 2);
+    assert_eq!(second_page.next_cursor, None);
+    assert_eq!(second_page.entries[0].path, missing);
+    assert_eq!(second_page.entries[0].status, AudioTestEntryStatus::Error);
+    assert_eq!(
+        second_page.entries[0].error_code.as_deref(),
+        Some("not_found")
+    );
+    assert_eq!(second_page.entries[1].path, bad);
+    assert_eq!(second_page.entries[1].status, AudioTestEntryStatus::Error);
+    assert_eq!(
+        second_page.entries[1].error_code.as_deref(),
+        Some("unsupported_container")
+    );
+
+    assert!(job.cancel("stale-job").is_err());
+    assert!(job.cancel(&job_id).is_ok());
+
+    // Starting a new job invalidates the previous report and job id at once.
+    let high_rate_request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::HighRate,
+        ..AudioTestAnalyzeRequest::default()
+    };
+    assert!(job.start(db.clone(), vec![root.clone()], high_rate_request));
+    assert!(job.result(&report_id, 0, 1).is_err());
+    assert!(job.status_for(Some(&job_id)).is_err());
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.total, 2);
+    assert_eq!(
+        status.analyzed, 1,
+        "high-rate selects both 96 kHz rows including bad.wav"
+    );
+    assert_eq!(status.errors, 1);
+    let report_id = status.report_id.unwrap();
+
+    let library_request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Library,
+        ..AudioTestAnalyzeRequest::default()
+    };
+    assert!(job.start(db, vec![root], library_request));
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.total, 3);
+    assert_eq!(status.analyzed, 2);
+    assert_eq!(status.errors, 1);
+    assert_ne!(status.report_id.as_deref(), Some(report_id.as_str()));
+    let page = job
+        .result(status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+    let paths: Vec<&str> = page
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    let mut sorted = paths.clone();
+    sorted.sort_unstable();
+    assert_eq!(paths, sorted, "library scope is sorted by path");
+}

@@ -1,3 +1,4 @@
+mod audio_test;
 mod device;
 mod library;
 mod lyrics;

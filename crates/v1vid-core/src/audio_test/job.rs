@@ -20,6 +20,10 @@ impl CancelFlag {
         self.flag.store(true, Ordering::Release);
     }
 
+    pub fn reset(&self) {
+        self.flag.store(false, Ordering::Release);
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }

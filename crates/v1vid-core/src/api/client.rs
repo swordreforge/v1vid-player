@@ -6,12 +6,12 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
-    CreatedPlaylist, JournalArchiveResult, LibrarySnapshot, LibrarySync, MetadataInventory,
-    MetadataPlan, MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus,
-    OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList,
-    ReferenceRemoveResult, ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest,
-    SlimPurgePlan, SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
-    VocalSnapshot,
+    AudioTestAnalyzeRequest, AudioTestEntry, AudioTestReportPage, AudioTestStatus, CreatedPlaylist,
+    JournalArchiveResult, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
+    MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
+    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList, ReferenceRemoveResult,
+    ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest, SlimPurgePlan,
+    SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass, VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -836,6 +836,48 @@ fn organize_status_from(value: Value) -> Result<OrganizeStatus> {
         .cloned()
         .ok_or_else(|| Error::Other("organize response is missing status".into()))?;
     serde_json::from_value(status).map_err(Error::from)
+}
+
+// Read-only audio-test analysis (A1: analyze/status/result/detail/cancel).
+
+const AUDIO_TEST_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub fn library_audio_test_analyze(options: &AudioTestAnalyzeRequest) -> Result<AudioTestStatus> {
+    request(
+        "library.audio_test.analyze",
+        serde_json::to_value(options).map_err(Error::from)?,
+    )
+}
+
+pub fn library_audio_test_status(job_id: Option<&str>) -> Result<AudioTestStatus> {
+    let params = match job_id {
+        Some(job_id) => json!({ "job_id": job_id }),
+        None => json!({}),
+    };
+    get("library.audio_test.status", params)
+}
+
+pub fn library_audio_test_result(
+    report_id: &str,
+    cursor: usize,
+    limit: usize,
+) -> Result<AudioTestReportPage> {
+    request_with_timeout(
+        "library.audio_test.result",
+        json!({ "report_id": report_id, "cursor": cursor, "limit": limit }),
+        request_timeout().max(AUDIO_TEST_RESULT_TIMEOUT),
+    )
+}
+
+pub fn library_audio_test_detail(report_id: &str, entry_id: &str) -> Result<AudioTestEntry> {
+    get(
+        "library.audio_test.detail",
+        json!({ "report_id": report_id, "entry_id": entry_id }),
+    )
+}
+
+pub fn library_audio_test_cancel(job_id: &str) -> Result<AudioTestStatus> {
+    get("library.audio_test.cancel", json!({ "job_id": job_id }))
 }
 
 // Read-only library slimming analysis (phase 1: analyze/status/result/cancel).

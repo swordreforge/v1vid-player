@@ -55,6 +55,9 @@ impl Engine {
         if self.slim.running() {
             return Err(Error::Other("曲库瘦身任务正在运行，请先等待完成".into()));
         }
+        if self.audio_test.running() {
+            return Err(Error::Other("音频测试任务正在运行，请先等待完成".into()));
+        }
         Reply::typed(&self.organize.archive_applied(id.as_deref())?)
     }
 
@@ -83,6 +86,7 @@ impl Engine {
         if self.organize.planning() {
             return Err(Error::Other("整理计划正在生成中，请稍后再试".into()));
         }
+        self.reject_background_before_organize()?;
         let mode = mode_param(&params)?.unwrap_or(OrganizeMode::File);
         let roots = self.config_lock()?.music_roots.clone();
         let state = self.player.state();

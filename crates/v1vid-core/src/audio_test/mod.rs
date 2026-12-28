@@ -12,6 +12,7 @@ pub mod job;
 pub mod source;
 pub mod spectrum;
 pub mod strict;
+mod task;
 
 pub use error::{AudioTestError, ErrorCode, Result};
 pub use evidence::{
@@ -25,6 +26,9 @@ pub use source::{ResolvedSource, SourceProvenance, resolve_track};
 pub use spectrum::{ActiveSpectrum, SpectrumParams};
 pub use strict::{
     AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, StrictReader,
+};
+pub use task::{
+    AUDIO_TEST_DEFAULT_PAGE_LIMIT, AUDIO_TEST_MAX_PAGE_LIMIT, AudioTestJob, MAX_AUDIO_TEST_ENTRIES,
 };
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use v1vid_core::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode};
 use v1vid_core::spatial::{CrossfeedPreset, HrtfProfile, SpatialPreset};
 
 mod args;
+mod audio_test;
 mod device;
 mod eq;
 mod library;
@@ -75,6 +76,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if command == "slim" {
         return slim::run(second, &args);
+    }
+    if command == "audio-test" {
+        return audio_test::run(second, &args);
     }
     if command == "refs" {
         return refs::run(second, &args);

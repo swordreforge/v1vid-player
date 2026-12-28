@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::analysis::AnalysisJob;
 use crate::api::dto::{LibrarySnapshot, LibrarySync};
+use crate::audio_test::AudioTestJob;
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -33,6 +34,7 @@ pub struct Engine {
     scan_job: Arc<ScanJob>,
     spectrum: Arc<SpectrumCache>,
     vocal: Arc<VocalJob>,
+    pub(crate) audio_test: Arc<AudioTestJob>,
     organize: Arc<OrganizeJob>,
     pub(crate) metadata: Arc<MetadataJob>,
     slim: Arc<SlimJob>,
@@ -154,6 +156,7 @@ impl Engine {
             scan_job: ScanJob::new(),
             spectrum: Arc::new(SpectrumCache::new()),
             vocal: VocalJob::new(),
+            audio_test: AudioTestJob::new(),
             organize,
             metadata,
             slim,
@@ -178,6 +181,11 @@ impl Engine {
         if self.slim.running() {
             return Err(Error::Other(
                 "曲库瘦身分析正在运行，请先等待完成或取消".into(),
+            ));
+        }
+        if self.audio_test.running() {
+            return Err(Error::Other(
+                "音频测试任务正在运行，请先等待完成或取消".into(),
             ));
         }
         Ok(())
@@ -209,6 +217,7 @@ impl Engine {
             ("人声分类", self.vocal.status().running),
             ("文件整理", self.organize.running()),
             ("曲库瘦身分析", self.slim.running()),
+            ("音频测试", self.audio_test.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
@@ -227,6 +236,7 @@ impl Engine {
             ("人声分类", self.vocal.status().running),
             ("元数据补全", self.metadata.busy()),
             ("曲库瘦身分析", self.slim.running()),
+            ("音频测试", self.audio_test.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
@@ -251,6 +261,7 @@ impl Engine {
             ),
             ("元数据补全", self.metadata.busy()),
             ("曲库瘦身", self.slim.running()),
+            ("音频测试", self.audio_test.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
@@ -269,12 +280,35 @@ impl Engine {
             ("人声分类", self.vocal.status().running),
             ("文件整理", self.organize.running()),
             ("元数据补全", self.metadata.busy()),
+            ("音频测试", self.audio_test.running()),
         ]
         .into_iter()
         .find_map(|(name, running)| running.then_some(name));
         if let Some(name) = running {
             return Err(Error::Other(format!(
                 "{name}正在运行，请先等待完成或取消后再进行曲库瘦身分析"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reject_background_before_audio_test(&self) -> Result<()> {
+        let running = [
+            ("扫描", self.scan_job.status().running),
+            ("响度分析", self.analysis.status().running),
+            ("人声分类", self.vocal.status().running),
+            (
+                "文件整理",
+                self.organize.running() || self.organize.planning(),
+            ),
+            ("元数据补全", self.metadata.busy()),
+            ("曲库瘦身分析", self.slim.running()),
+        ]
+        .into_iter()
+        .find_map(|(name, running)| running.then_some(name));
+        if let Some(name) = running {
+            return Err(Error::Other(format!(
+                "{name}正在运行，请先等待完成或取消后再进行音频测试"
             )));
         }
         Ok(())

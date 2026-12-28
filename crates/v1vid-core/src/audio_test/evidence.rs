@@ -16,7 +16,7 @@ use super::identity::{FileSnapshot, OpenFile};
 use super::job::{CancelFlag, StreamLimits};
 use super::source::ResolvedSource;
 use super::spectrum::{self, ActiveSpectrum, SpectrumParams};
-use super::strict::{DEFAULT_CHUNK_FRAMES, StrictReader};
+use super::strict::{ContainerKind, DEFAULT_CHUNK_FRAMES, StrictReader};
 
 pub const ANALYZER_NAME: &str = "cliff-v2-a1";
 pub const STANDARD_RATES: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -108,7 +108,9 @@ pub struct ChannelEvidence {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvidenceReport {
     pub analyzer: String,
+    pub container: ContainerKind,
     pub sample_rate: u32,
+    pub bits_per_sample: u16,
     pub source_frames: u64,
     pub channels: Vec<ChannelEvidence>,
     /// True only when every channel has insufficient activity/coverage.
@@ -613,7 +615,9 @@ fn analyze_file_with_snapshot(
     let insufficient = channels.iter().all(|channel| channel.insufficient);
     Ok(EvidenceReport {
         analyzer: ANALYZER_NAME.to_string(),
+        container: probe.container,
         sample_rate: probe.sample_rate,
+        bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
         channels,
         insufficient,

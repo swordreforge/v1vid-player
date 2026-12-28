@@ -61,6 +61,26 @@ const LIBRARY_ROUTES: &[(&str, LibraryRoute)] = &[
         "library.organize.rollback",
         Engine::library_organize_rollback,
     ),
+    (
+        "library.audio_test.analyze",
+        Engine::library_audio_test_analyze,
+    ),
+    (
+        "library.audio_test.status",
+        Engine::library_audio_test_status,
+    ),
+    (
+        "library.audio_test.result",
+        Engine::library_audio_test_result,
+    ),
+    (
+        "library.audio_test.detail",
+        Engine::library_audio_test_detail,
+    ),
+    (
+        "library.audio_test.cancel",
+        Engine::library_audio_test_cancel,
+    ),
     ("library.slim.analyze", Engine::library_slim_analyze),
     ("library.slim.status", Engine::library_slim_status),
     ("library.slim.result", Engine::library_slim_result),
@@ -270,6 +290,7 @@ impl Engine {
                 json!({ "strict": self.scan_options()?.strict_covers }),
             ));
         };
+        self.reject_while_organize_running()?;
 
         let (roots, changed) = {
             let mut config = self.config_lock()?;
@@ -282,7 +303,6 @@ impl Engine {
         };
 
         if changed && !roots.is_empty() {
-            self.reject_while_organize_running()?;
             self.scan_job.start(
                 self.db.clone(),
                 roots,
@@ -297,6 +317,8 @@ impl Engine {
 
     fn library_roots_remove(&self, params: Value) -> Result<Reply> {
         let path = root_argument(&params)?;
+        let _operation = self.lock_operations()?;
+        self.reject_while_organize_running()?;
 
         let roots = {
             let mut config = self.config_lock()?;

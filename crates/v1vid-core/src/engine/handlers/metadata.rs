@@ -156,6 +156,9 @@ impl Engine {
         if self.slim.running() {
             return Err(Error::Other("曲库瘦身任务正在运行，请先等待完成".into()));
         }
+        if self.audio_test.running() {
+            return Err(Error::Other("音频测试任务正在运行，请先等待完成".into()));
+        }
         Reply::typed(&self.metadata.archive_applied_journals(id.as_deref())?)
     }
 

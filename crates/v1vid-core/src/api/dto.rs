@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 
+use crate::audio_test::EvidenceReport;
 use crate::error::{Error, Result};
 use crate::model::Track;
 use crate::sink::OutputPreference;
@@ -838,6 +839,126 @@ pub struct AlbumVocalSnapshot {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<AlbumVocalEntry>,
+}
+
+/// Which library rows `library.audio_test.analyze` should inspect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestScope {
+    /// Explicit logical library paths from `paths`.
+    #[default]
+    Paths,
+    /// Library rows whose declared sample rate is above 48 kHz.
+    HighRate,
+    /// Every library row.
+    Library,
+}
+
+/// Analysis mode for the read-only audio-test job. Only `full` exists in A1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestMode {
+    /// Stream the whole selected file/span.
+    #[default]
+    Full,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioTestAnalyzeRequest {
+    #[serde(default)]
+    pub scope: AudioTestScope,
+    #[serde(default)]
+    pub mode: AudioTestMode,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioTestStatus {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<String>,
+    #[serde(default)]
+    pub report_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub total: usize,
+    pub done: usize,
+    pub analyzed: usize,
+    pub errors: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestEntryStatus {
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioTestSpan {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// One analyzed or failed library row in an audio-test report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioTestEntry {
+    pub entry_id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_ms: Option<AudioTestSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_sample_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_channels: Option<u32>,
+    pub status: AudioTestEntryStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidenceReport>,
+}
+
+/// Shared report metadata. `calibrated` stays false and no target list is
+/// emitted while the P1 calibration gate is closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioTestReportSummary {
+    pub report_id: String,
+    pub library_revision: u64,
+    pub algorithm_version: String,
+    pub mode: AudioTestMode,
+    pub read_only: bool,
+    pub calibrated: bool,
+    pub complete: bool,
+    pub created_at: u64,
+    pub total: usize,
+    pub analyzed: usize,
+    pub errors: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioTestReportPage {
+    pub report: AudioTestReportSummary,
+    pub entries: Vec<AudioTestEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<usize>,
 }
 
 /// How `library.organize.*` builds a plan: one media file at a time or one

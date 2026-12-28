@@ -9,8 +9,10 @@ pub mod dto;
 pub use crate::sink::{OutputPreference, SinkInfo};
 pub use client::*;
 pub use dto::{
-    AlbumVocalEntry, AlbumVocalSnapshot, CreatedPlaylist, JournalArchiveResult, LibraryRow,
-    LibrarySnapshot, LibrarySync, LibraryTrack, MetadataAction, MetadataCandidate,
+    AlbumVocalEntry, AlbumVocalSnapshot, AudioTestAnalyzeRequest, AudioTestEntry,
+    AudioTestEntryStatus, AudioTestMode, AudioTestReportPage, AudioTestReportSummary,
+    AudioTestScope, AudioTestSpan, AudioTestStatus, CreatedPlaylist, JournalArchiveResult,
+    LibraryRow, LibrarySnapshot, LibrarySync, LibraryTrack, MetadataAction, MetadataCandidate,
     MetadataCoverPlan, MetadataFailure, MetadataField, MetadataFieldChange, MetadataFilePlan,
     MetadataInventory, MetadataInventoryFieldCounts, MetadataInventoryFolder,
     MetadataJournalSummary, MetadataPlan, MetadataPlanEntry, MetadataPlanOptions, MetadataSource,
