@@ -1,5 +1,5 @@
-//! Strict read-only FLAC / integer PCM WAV / lossless WavPack input for the
-//! audio-test layer.
+//! Strict read-only FLAC / integer PCM WAV / lossless WavPack / Monkey's Audio
+//! input for the audio-test layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, mono/stereo layout and integer
@@ -46,6 +46,8 @@ pub enum ContainerKind {
     Wav,
     #[serde(rename = "wavpack")]
     WavPack,
+    #[serde(rename = "ape")]
+    Ape,
 }
 
 /// Verification policy for a CUE span (FLAC and WavPack; WAV always seeks).
@@ -67,6 +69,7 @@ pub enum CodecKind {
     FlacInteger,
     PcmInteger,
     WavPackInteger,
+    ApeInteger,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +217,7 @@ enum ReaderState {
     Wav(WavState),
     Flac(Box<FlacState>),
     WavPack(Box<super::wavpack::WavPackState>),
+    Ape(Box<super::ape::ApeState>),
 }
 
 pub struct StrictReader {
@@ -258,9 +262,9 @@ impl StrictReader {
         )
     }
 
-    /// Opens a native FLAC/WAV/WavPack file with an explicit span verification
-    /// policy. WAV spans always seek directly; `flac_span_mode` affects FLAC
-    /// and WavPack.
+    /// Opens a native FLAC/WAV/WavPack/APE file with an explicit span
+    /// verification policy. WAV spans always seek directly; `flac_span_mode`
+    /// affects FLAC, WavPack and APE.
     pub fn open_file_with_flac_span_mode(
         mut open_file: OpenFile,
         span_ms: Option<(u64, u64)>,
@@ -293,9 +297,18 @@ impl StrictReader {
                 state: ReaderState::WavPack(Box::new(state)),
             });
         }
+        if header_len >= 4 && header[..4] == *b"MAC " {
+            let (probe, state) =
+                super::ape::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Ape(Box::new(state)),
+            });
+        }
         Err(AudioTestError::new(
             ErrorCode::UnsupportedContainer,
-            "input is neither native FLAC, RIFF/WAVE PCM nor WavPack",
+            "input is neither native FLAC, RIFF/WAVE PCM, WavPack nor Monkey's Audio",
         ))
     }
 
@@ -554,6 +567,7 @@ impl StrictReader {
             ReaderState::Wav(state) => next_wav_chunk(&mut self.open_file, state),
             ReaderState::Flac(state) => next_flac_chunk(state),
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
+            ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
         }
     }
 }

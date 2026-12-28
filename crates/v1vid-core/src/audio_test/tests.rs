@@ -1204,6 +1204,443 @@ fn pcm_sha256(channels: &[Vec<i32>], bits_per_sample: u16) -> String {
         .collect()
 }
 
+fn ape_fixture_path(name: &str) -> PathBuf {
+    fixture_path("audio_test").join(name)
+}
+
+fn ape_header_mut(bytes: &mut [u8], offset: usize, value: &[u8]) {
+    bytes[offset..offset + value.len()].copy_from_slice(value);
+}
+
+fn build_old_silent_ape(version: u16) -> Vec<u8> {
+    let blocks = 4u32;
+    let pcm = vec![0u8; blocks as usize * 2 * 2];
+    let crc31 = oxideav_ape::crc32(&pcm) >> 1;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"MAC ");
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&1000u16.to_le_bytes());
+    bytes.extend_from_slice(&0x20u16.to_le_bytes()); // CREATE_WAV_HEADER
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&44_100u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // wav header bytes
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // terminating bytes
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // total frames
+    bytes.extend_from_slice(&blocks.to_le_bytes());
+    bytes.extend_from_slice(&36u32.to_le_bytes()); // first frame offset
+    bytes.extend_from_slice(&(0x8000_0000u32 | crc31).to_le_bytes());
+    bytes.extend_from_slice(&3u32.to_le_bytes()); // both channels silent
+    bytes
+}
+
+#[test]
+fn ape_16_and_24_bit_probe_stream_and_span() {
+    let fixture_16 = ape_fixture_path("stereo_48k_16b.ape");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&fixture_16).unwrap(), None, 777).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::Ape);
+    assert_eq!(probe.codec, CodecKind::ApeInteger);
+    assert_eq!(probe.sample_rate, 48_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 16);
+    assert_eq!(probe.total_frames, 19_200);
+    assert_eq!(probe.span, None);
+    assert_eq!(probe.source_frames, 19_200);
+    assert!(
+        probe
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "seek_table")
+    );
+    let (whole, _) = read_all(reader).unwrap();
+    assert_eq!(whole[0].len(), 19_200);
+    assert_eq!(
+        pcm_sha256(&whole, 16),
+        "9e1e0dcc1e61dfacaa1b070b388a950767603d8335f9a83c4f52fde5dbc451f7"
+    );
+
+    for (start_ms, end_ms) in [(0u64, 10u64), (20, 150), (80, 170), (300, 399)] {
+        let expected_start = ((start_ms * 48_000) / 1_000) as usize;
+        let expected_end = ((end_ms * 48_000) / 1_000) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&fixture_16).unwrap(),
+                Some((start_ms, end_ms)),
+                555,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(
+                span_reader.probe().source_frames,
+                (expected_end - expected_start) as u64
+            );
+            let (span, _) = read_all(span_reader).unwrap();
+            for channel in 0..2 {
+                assert_eq!(
+                    span[channel],
+                    whole[channel][expected_start..expected_end],
+                    "span {start_ms}..{end_ms} ms channel {channel} mode {mode:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&fixture_16).unwrap(),
+            None,
+            555,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::SpecMismatch
+    );
+
+    let fixture_24 = ape_fixture_path("stereo_96k_24b.ape");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&fixture_24).unwrap(), None, 1_024)
+            .unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::Ape);
+    assert_eq!(probe.codec, CodecKind::ApeInteger);
+    assert_eq!(probe.sample_rate, 96_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.bits_per_sample, 24);
+    assert_eq!(probe.total_frames, 9_600);
+    let (whole_24, _) = read_all(reader).unwrap();
+    assert_eq!(
+        pcm_sha256(&whole_24, 24),
+        "9e337db8f4f72351296f33dc72d0d2d45e9a832cf783af0a0bd99661824f8fbe"
+    );
+    assert!(
+        whole_24
+            .iter()
+            .flatten()
+            .all(|sample| (-8_388_608..8_388_608).contains(sample))
+    );
+
+    let span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&fixture_24).unwrap(),
+        Some((20, 70)),
+        512,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    assert_eq!(span_reader.probe().source_frames, 4_800);
+    let (span_24, _) = read_all(span_reader).unwrap();
+    assert_eq!(span_24[0], whole_24[0][1_920..6_720]);
+    assert_eq!(span_24[1], whole_24[1][1_920..6_720]);
+}
+
+#[test]
+fn ape_cue_spans_are_isolated_and_exact() {
+    let temp = TempDir::new("ape-cue");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let media = root.join("album.ape");
+    fs::copy(ape_fixture_path("stereo_48k_16b.ape"), &media).unwrap();
+    let (whole, _) = read_all(StrictReader::open(&media).unwrap()).unwrap();
+
+    let spans = [(0u64, 100u64), (100, 230), (230, 400)];
+    let mut rebuilt = [Vec::new(), Vec::new()];
+    for (index, (start_ms, end_ms)) in spans.into_iter().enumerate() {
+        let track = Track {
+            path: format!("{}#cue{}", media.to_string_lossy(), index + 1),
+            media_path: Some(media.to_string_lossy().into_owned()),
+            cue_start_ms: Some(start_ms),
+            cue_end_ms: Some(end_ms),
+            ..Track::default()
+        };
+        let source = resolve_track(&track, std::slice::from_ref(&root)).unwrap();
+        let reader = source.open_strict_with_chunk_frames(333).unwrap();
+        let start_frame = (start_ms * 48) as usize;
+        let end_frame = (end_ms * 48) as usize;
+        let (decoded, _) = read_all(reader).unwrap();
+        for channel in 0..2 {
+            assert_eq!(
+                decoded[channel],
+                whole[channel][start_frame..end_frame],
+                "cue track {} channel {}",
+                index + 1,
+                channel
+            );
+            assert_eq!(decoded[channel].len(), end_frame - start_frame);
+            rebuilt[channel].extend_from_slice(&decoded[channel]);
+        }
+    }
+    assert_eq!(rebuilt[0], whole[0]);
+    assert_eq!(rebuilt[1], whole[1]);
+}
+
+#[test]
+fn ape_old_era_and_mono_round_trip() {
+    let temp = TempDir::new("ape-old");
+    let old_path = temp.path().join("old-silent.ape");
+    fs::write(&old_path, build_old_silent_ape(3930)).unwrap();
+    let reader = StrictReader::open(&old_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Ape);
+    assert_eq!(reader.probe().codec, CodecKind::ApeInteger);
+    assert_eq!(reader.probe().sample_rate, 44_100);
+    assert_eq!(reader.probe().channels, 2);
+    assert_eq!(reader.probe().bits_per_sample, 16);
+    assert_eq!(reader.probe().total_frames, 4);
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded, vec![vec![0; 4], vec![0; 4]]);
+
+    let too_old_path = temp.path().join("too-old.ape");
+    fs::write(&too_old_path, build_old_silent_ape(3929)).unwrap();
+    assert_eq!(
+        StrictReader::open(&too_old_path).unwrap_err().code(),
+        ErrorCode::UnsupportedCodec
+    );
+
+    let mono_frames = 1_000usize;
+    let mono: Vec<i32> = (0..mono_frames)
+        .map(|index| ((index * 37) % 20_000) as i32 - 10_000)
+        .collect();
+    let mut config =
+        oxideav_ape::EncoderConfig::new(oxideav_ape::CompressionLevel::Fast, 1, 48_000, 16);
+    config.blocks_per_frame = 256;
+    let bytes = oxideav_ape::encode_pcm(config, std::slice::from_ref(&mono)).unwrap();
+    let mono_path = temp.path().join("mono.ape");
+    fs::write(&mono_path, bytes).unwrap();
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&mono_path).unwrap(), None, 128).unwrap();
+    assert_eq!(reader.probe().channels, 1);
+    assert_eq!(reader.probe().bits_per_sample, 16);
+    assert_eq!(reader.probe().total_frames, mono_frames as u64);
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded, vec![mono]);
+}
+
+#[test]
+fn ape_rejects_corruption_truncation_and_unsupported_shapes() {
+    let temp = TempDir::new("ape-corrupt");
+    let fixture = ape_fixture_path("stereo_48k_16b.ape");
+    let bytes = fs::read(&fixture).unwrap();
+    let (whole, _) = read_all(StrictReader::open(&fixture).unwrap()).unwrap();
+
+    let corrupt_path = temp.path().join("corrupt.ape");
+    let mut corrupt = bytes.clone();
+    let mid = corrupt.len() / 2;
+    corrupt[mid] ^= 0xff;
+    fs::write(&corrupt_path, &corrupt).unwrap();
+    let error = StrictReader::open(&corrupt_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::BadChecksum
+                | ErrorCode::DecodeFailed
+                | ErrorCode::InvalidMetadata
+                | ErrorCode::Truncated
+        ),
+        "{error:?}"
+    );
+
+    let truncated_path = temp.path().join("truncated.ape");
+    fs::write(&truncated_path, &bytes[..bytes.len() - 100]).unwrap();
+    assert_eq!(
+        StrictReader::open(&truncated_path).unwrap_err().code(),
+        ErrorCode::Truncated
+    );
+
+    let tail_corrupt_path = temp.path().join("tail-corrupt.ape");
+    let mut tail_corrupt = bytes.clone();
+    let last = tail_corrupt.len() - 100;
+    tail_corrupt[last] ^= 0xff;
+    fs::write(&tail_corrupt_path, &tail_corrupt).unwrap();
+    let full_error = StrictReader::open(&tail_corrupt_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert!(
+        matches!(
+            full_error.code(),
+            ErrorCode::BadChecksum
+                | ErrorCode::DecodeFailed
+                | ErrorCode::InvalidMetadata
+                | ErrorCode::Truncated
+        ),
+        "{full_error:?}"
+    );
+    let seek_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&tail_corrupt_path).unwrap(),
+        Some((0, 40)),
+        256,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let (seek_decoded, _) = read_all(seek_reader).unwrap();
+    assert_eq!(seek_decoded[0], whole[0][..1_920]);
+    assert_eq!(seek_decoded[1], whole[1][..1_920]);
+
+    let garbage_path = temp.path().join("garbage.ape");
+    let mut garbage = bytes.clone();
+    garbage.extend_from_slice(b"unexpected trailing bytes");
+    fs::write(&garbage_path, &garbage).unwrap();
+    assert_eq!(
+        StrictReader::open(&garbage_path).unwrap_err().code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    // Valid APEv2 tags are accepted after the declared payload.
+    let tone = fs::read(wavpack_fixture_path("tone")).unwrap();
+    let tag = &tone[tone.len() - 93..];
+    let tagged_path = temp.path().join("tagged.ape");
+    let mut tagged = bytes.clone();
+    tagged.extend_from_slice(tag);
+    fs::write(&tagged_path, &tagged).unwrap();
+    let (tagged_pcm, _) = read_all(StrictReader::open(&tagged_path).unwrap()).unwrap();
+    assert_eq!(tagged_pcm, whole);
+
+    let mut huge_descriptor = bytes.clone();
+    ape_header_mut(&mut huge_descriptor, 8, &u32::MAX.to_le_bytes());
+    let huge_path = temp.path().join("huge-descriptor.ape");
+    fs::write(&huge_path, &huge_descriptor).unwrap();
+    assert_eq!(
+        StrictReader::open(&huge_path).unwrap_err().code(),
+        ErrorCode::LimitExceeded
+    );
+
+    let mut huge_audio = bytes.clone();
+    let audio_len = u64::from(u32::from_le_bytes(bytes[24..28].try_into().unwrap()))
+        | (u64::from(u32::from_le_bytes(bytes[28..32].try_into().unwrap())) << 32);
+    ape_header_mut(&mut huge_audio, 24, &((audio_len + 1) as u32).to_le_bytes());
+    let huge_audio_path = temp.path().join("huge-audio.ape");
+    fs::write(&huge_audio_path, &huge_audio).unwrap();
+    assert_eq!(
+        StrictReader::open(&huge_audio_path).unwrap_err().code(),
+        ErrorCode::Truncated
+    );
+
+    let write_case = |name: &str, offset: usize, value: &[u8]| {
+        let mut mutated = bytes.clone();
+        ape_header_mut(&mut mutated, offset, value);
+        let path = temp.path().join(name);
+        fs::write(&path, &mutated).unwrap();
+        path
+    };
+    let header = 52usize;
+    assert_eq!(
+        StrictReader::open(&write_case("bad-level.ape", header, &999u16.to_le_bytes()))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "bad-blocks.ape",
+            header + 4,
+            &0u32.to_le_bytes()
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::LimitExceeded
+    );
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "bad-final.ape",
+            header + 8,
+            &0u32.to_le_bytes()
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "zero-frames.ape",
+            header + 12,
+            &0u32.to_le_bytes()
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("bits-8.ape", header + 16, &8u16.to_le_bytes()))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "channels-6.ape",
+            header + 18,
+            &6u16.to_le_bytes()
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        StrictReader::open(&write_case(
+            "bad-rate.ape",
+            header + 20,
+            &12_345u32.to_le_bytes()
+        ))
+        .unwrap_err()
+        .code(),
+        ErrorCode::UnsupportedSampleRate
+    );
+
+    // Seek table entry outside the declared audio payload is rejected.
+    let seek_offset = header + 24; // immediately after descriptor + header block
+    assert!(bytes.len() > seek_offset + 4);
+    let mut bad_seek = bytes.clone();
+    ape_header_mut(
+        &mut bad_seek,
+        seek_offset + 4,
+        &(bytes.len() as u32 + 10).to_le_bytes(),
+    );
+    let bad_seek_path = temp.path().join("bad-seek.ape");
+    fs::write(&bad_seek_path, &bad_seek).unwrap();
+    assert_eq!(
+        StrictReader::open(&bad_seek_path).unwrap_err().code(),
+        ErrorCode::InvalidMetadata
+    );
+}
+
+#[test]
+fn ape_quick_uses_span_seek_and_reports_coverage() {
+    let temp = TempDir::new("ape-quick");
+    let bytes = fs::read(ape_fixture_path("stereo_48k_16b.ape")).unwrap();
+    let tail_corrupt_path = temp.path().join("tail-corrupt.ape");
+    let mut tail_corrupt = bytes.clone();
+    let last = tail_corrupt.len() - 100;
+    tail_corrupt[last] ^= 0xff;
+    fs::write(&tail_corrupt_path, &tail_corrupt).unwrap();
+
+    let report = super::analyze_file_quick(
+        &tail_corrupt_path,
+        Some((100, 300)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.container, ContainerKind::Ape);
+    assert_eq!(report.sample_rate, 48_000);
+    assert_eq!(report.bits_per_sample, 16);
+    assert_eq!(report.source_frames, 9_600);
+    let coverage = report.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.source_ms, 200);
+    assert_eq!(coverage.sampled_ms, 200);
+    assert_eq!(coverage.analyzed_frames, 9_600);
+    assert_eq!(coverage.sampled_segments, 1);
+
+    assert!(
+        super::analyze_file(
+            &tail_corrupt_path,
+            Some((100, 300)),
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn wavpack_16_and_24_bit_probe_stream_and_span() {
     let tone = wavpack_fixture_path("tone");
@@ -1851,6 +2288,7 @@ fn p1_real_samples_strict_read() {
                             ext.eq_ignore_ascii_case("flac")
                                 || ext.eq_ignore_ascii_case("wav")
                                 || ext.eq_ignore_ascii_case("wv")
+                                || ext.eq_ignore_ascii_case("ape")
                         })
             })
             .collect()
@@ -1864,7 +2302,7 @@ fn p1_real_samples_strict_read() {
         let container = reader.probe().container;
         assert!(matches!(
             container,
-            ContainerKind::Flac | ContainerKind::Wav | ContainerKind::WavPack
+            ContainerKind::Flac | ContainerKind::Wav | ContainerKind::WavPack | ContainerKind::Ape
         ));
         let before_hash = reader.file().sha256().unwrap();
         let spec = (
@@ -2378,6 +2816,57 @@ fn wait_for_audio_test_job(
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn job_analyzes_ape_cue_span() {
+    use crate::api::dto::{
+        AudioTestAnalyzeRequest, AudioTestEntryStatus, AudioTestMode, AudioTestScope,
+    };
+    use crate::db::Db;
+    use crate::model::Track;
+
+    let temp = TempDir::new("ape-job");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let media = root.join("album.ape");
+    fs::copy(ape_fixture_path("stereo_48k_16b.ape"), &media).unwrap();
+    let virtual_path = format!("{}#cue1", media.to_string_lossy());
+    let db = std::sync::Arc::new(Db::open(&temp.path().join("library.db")).unwrap());
+    db.upsert_track(&Track {
+        path: virtual_path.clone(),
+        title: "Cue".into(),
+        media_path: Some(media.to_string_lossy().into_owned()),
+        cue_start_ms: Some(10),
+        cue_end_ms: Some(100),
+        sample_rate: Some(48_000),
+        channels: Some(2),
+        size: fs::metadata(&media).unwrap().len(),
+        ..Track::default()
+    })
+    .unwrap();
+
+    let job = super::AudioTestJob::new();
+    let request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Full,
+        paths: vec![virtual_path],
+    };
+    assert!(job.start(db, vec![root], request));
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.analyzed, 1);
+    assert_eq!(status.skipped, 0);
+    assert_eq!(status.errors, 0);
+    let page = job
+        .result(status.report_id.as_deref().unwrap(), 0, 50)
+        .unwrap();
+    let entry = &page.entries[0];
+    assert_eq!(entry.status, AudioTestEntryStatus::Ok);
+    let evidence = entry.evidence.as_ref().unwrap();
+    assert_eq!(evidence.container, super::ContainerKind::Ape);
+    assert_eq!(evidence.source_frames, 4_320);
+    assert_eq!(evidence.sample_rate, 48_000);
 }
 
 #[test]

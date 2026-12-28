@@ -5,6 +5,7 @@
 //! spectral evidence computation. It does not touch the database, daemon IPC,
 //! UI, encoder, or playback decoder.
 
+mod ape;
 pub mod error;
 pub mod evidence;
 pub mod identity;
@@ -12,6 +13,7 @@ pub mod job;
 pub mod source;
 pub mod spectrum;
 pub mod strict;
+mod tags;
 mod task;
 mod wavpack;
 

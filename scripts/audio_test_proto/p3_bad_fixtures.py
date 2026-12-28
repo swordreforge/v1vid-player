@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/WAV cases from repository fixtures and synthetic
-PCM without reading any user music. It writes a manifest with SHA-256 hashes
-and can copy a curated subset into the tracked libFuzzer corpus.
+The script derives bad FLAC/WAV/WavPack/APE cases from repository fixtures and
+synthetic PCM without reading any user music. It writes a manifest with
+SHA-256 hashes and can copy a curated subset into the tracked libFuzzer corpus.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import struct
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +21,8 @@ FLAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/tag_test.flac"
 FLAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac"
 WAVPACK_16 = ROOT / "fuzz/corpus/wavpack/tone.wv"
 WAVPACK_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.wv"
+APE_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_48k_16b.ape"
+APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
 PCM_GUID = bytes(
     [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
 )
@@ -84,6 +87,31 @@ def wavpack_headers(data: bytes) -> list[int]:
         ck_size = struct.unpack_from("<I", data, position + 4)[0]
         position += 8 + ck_size
     return offsets
+
+
+def old_silent_ape(version: int = 3930) -> bytes:
+    """Minimal old-era stereo 16-bit APE with one all-silent frame."""
+    pcm = bytes(4 * 2 * 2)
+    crc31 = (zlib.crc32(pcm) & 0xFFFFFFFF) >> 1
+    header = b"MAC " + struct.pack(
+        "<HHHHIIIII",
+        version,
+        1000,
+        0x20,
+        2,
+        44100,
+        0,
+        0,
+        1,
+        4,
+    )
+    assert len(header) == 32
+    return (
+        header
+        + struct.pack("<I", 36)
+        + struct.pack("<I", 0x80000000 | crc31)
+        + struct.pack("<I", 3)
+    )
 
 
 def mutate_wavpack_all_flags(data: bytes, mutate) -> bytes:
@@ -327,6 +355,50 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "garbage after the APEv2 tag",
     )
 
+    ape16 = APE_16.read_bytes()
+    ape24 = APE_24.read_bytes()
+    cases["valid_48k_16b_stereo.ape"] = (
+        ape16,
+        "16-bit stereo 48 kHz lossless Monkey's Audio (10 frames)",
+    )
+    cases["valid_96k_24b_stereo.ape"] = (
+        ape24,
+        "24-bit stereo 96 kHz lossless Monkey's Audio (5 frames)",
+    )
+    cases["valid_old_era_silent.ape"] = (
+        old_silent_ape(),
+        "old-era v3.93 stereo 16-bit all-silent APE",
+    )
+    ape_corrupt = bytearray(ape16)
+    ape_corrupt[len(ape_corrupt) // 2] ^= 0xFF
+    cases["ape-corrupt-crc.ape"] = (bytes(ape_corrupt), "flipped APE frame payload byte")
+    cases["ape-truncated.ape"] = (ape16[:-100], "truncated APE audio payload")
+    ape_huge_header = bytearray(ape16)
+    struct.pack_into("<I", ape_huge_header, 8, 0xFFFFFFFF)
+    cases["ape-huge-header.ape"] = (
+        bytes(ape_huge_header),
+        "APE descriptor length above the strict header limit",
+    )
+    ape_bits8 = bytearray(ape16)
+    struct.pack_into("<H", ape_bits8, 52 + 16, 8)
+    cases["ape-bits-8.ape"] = (bytes(ape_bits8), "8-bit APE header")
+    ape_channels6 = bytearray(ape16)
+    struct.pack_into("<H", ape_channels6, 52 + 18, 6)
+    cases["ape-channels-6.ape"] = (bytes(ape_channels6), "6-channel APE header")
+    ape_bad_rate = bytearray(ape16)
+    struct.pack_into("<I", ape_bad_rate, 52 + 20, 12345)
+    cases["ape-bad-rate.ape"] = (bytes(ape_bad_rate), "unsupported 12345 Hz APE sample rate")
+    ape_bad_seek = bytearray(ape16)
+    struct.pack_into("<I", ape_bad_seek, 52 + 24 + 4, len(ape16) + 10)
+    cases["ape-bad-seek.ape"] = (
+        bytes(ape_bad_seek),
+        "APE seek table entry beyond declared audio payload",
+    )
+    cases["ape-trailing-garbage.ape"] = (
+        ape16 + b"unexpected trailing bytes",
+        "garbage after an APE payload",
+    )
+
     for name, (payload, _description) in cases.items():
         assert payload is not None and name
     return cases
@@ -352,6 +424,12 @@ CORPUS_SEEDS = [
     "wv-truncated.wv",
     "wv-hybrid.wv",
     "wv-huge-block.wv",
+    "valid_48k_16b_stereo.ape",
+    "valid_96k_24b_stereo.ape",
+    "valid_old_era_silent.ape",
+    "ape-corrupt-crc.ape",
+    "ape-truncated.ape",
+    "ape-huge-header.ape",
 ]
 
 
@@ -370,6 +448,8 @@ def main() -> int:
             "flac24": str(FLAC_24.relative_to(ROOT)),
             "wavpack16": str(WAVPACK_16.relative_to(ROOT)),
             "wavpack24": str(WAVPACK_24.relative_to(ROOT)),
+            "ape16": str(APE_16.relative_to(ROOT)),
+            "ape24": str(APE_24.relative_to(ROOT)),
         },
         "cases": [],
     }

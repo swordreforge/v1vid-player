@@ -5,8 +5,8 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 30 通过/6 ignored（含 WavPack 扩展，见
-§5.7–§5.8、§5.10、§5.12），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 36 通过/6 ignored（含 WavPack/APE 扩展，见
+§5.7–§5.8、§5.10、§5.12–§5.13），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
@@ -555,6 +555,42 @@ P3 剩余事项：
   `decode::Reader`/`player.spectrum`/`slim`；不支持格式仍为 `skipped`；P1 校准门槛继续关闭。
   未支持：WavPack hybrid+`.wvc`、浮点/int32/32-bit、多声道、DSD、前置 ID3v2 或非 wvpk 开头、
   跨 CUE 多轨复用全文件校验（全曲模式每 span 仍重新完整校验）。
+
+### 5.13 格式扩展：Monkey's Audio（APE）+ CUE span 严格只读（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/ape.rs`、共享 `tags.rs`、`strict.rs`、`mod.rs`、
+  `tests.rs`；UI 跳过/quick 文案；`p3_bad_fixtures.py`；fuzz 语料；测试夹具
+  `stereo_48k_16b.ape`（41,984 B，48 kHz/16-bit/双声道，10 帧）与 `stereo_96k_24b.ape`
+  （39,184 B，96 kHz/24-bit/双声道，5 帧），由 `oxideav-ape` 编码器生成，`ffmpeg` 解码仅作
+  原始 PCM oracle。
+- **严格范围**：16/24-bit、单/双声道、受支持采样率（22.05/24/32/44.1/48/88.2/96/176.4/
+  192 kHz）。只支持可解码的 APE ≥ 3930；new-era（≥3980）用 52 B descriptor + 24 B header，
+  old-era（3930–3979）支持平铺头/可选 peak/seek count/WAV blob/seek 表（≤3800 含 bit 表）。
+  不映射整文件：先按头字段读取最多 16 MiB 头前缀并调用 `FileInfo::parse`，再按 seek 表构造
+  逐帧字节区间；逐帧只读取从 4-byte 对齐边界开始的有界窗口（帧上限 16 MiB、窗口额外 64 B
+  lookahead），调用 `decode_frame_residuals`/`frame_pcm`/`interleave_pcm_bytes` 并核对每帧
+  `crc32(PCM) >> 1` 与头存值。最多 1,000,000 帧、294,912 blocks/frame；拒绝 8/32-bit、多声道、
+  <3930、畸形压缩等级/头长度/seek 表、帧范围越界、需超限窗口、非整字节头与尾随垃圾。
+- **尾部标签**：从 WavPack 提取共享 `tags.rs`，WavPack/APE 都校验 APEv2（头可选或带 header）
+  与 ID3v1 边界；APE new-era 要求标签起点等于 `audio_data_offset + audio_data_len +
+  terminating_data_bytes`，old-era 用尾标签起点反推音频结束。尾随无效/截断/垃圾拒绝。
+- **Span/quick**：`FullFile` 全帧解码并校验全部帧 CRC 后只输出 CUE span；`SeekSpan` 定位覆盖
+  span 的帧并提前停止，仅校验覆盖帧 CRC 与精确 span 帧数、相邻 CUE 不串音，不检查 span 外帧；
+  quick 模式复用 `SeekSpan`，WAV 不变。
+- **验证与 oracle**：`ffmpeg` 解码 tracked APE 夹具的原始 PCM SHA-256 对齐：16-bit 夹具
+  `9e1e0dcc…51f7`（76,800 B），24-bit 夹具 `9e337db8…8fbe`（57,600 B）；严格解码逐样本一致。
+  新增 6 个常规单测（16/24-bit probe/流式/多帧 span 全模式逐样本一致、CUE 相邻轨隔离与拼接、
+  old-era 全静音合成文件与生成器单声道 round-trip、损坏/截断/尾块损坏 SeekSpan 绕过/尾随垃圾/
+  合法 APEv2 标签/超大头/超长音频/坏压缩等级/零 block/非法帧/8-bit/6 声道/坏采样率/越界 seek
+  表拒绝、quick 覆盖与 tail-corrupt 行为、APE CUE 任务端到端）；`audio_test` 共 **36 通过 /
+  6 ignored**，UI lib 音频测试 4 通过（全量 490 通过/2 ignored）。`p3_bad_fixtures.py` 现生成
+  **47** 个确定性夹具（新增 valid 16/24/old-silent、corrupt、truncated、huge-header、bits-8、
+  channels-6、bad-rate、bad-seek、trailing-garbage），fuzz 语料 **25** 个种子（约 417 KiB），
+  `fuzz_corpus_audio_test_is_handled_without_panics` 回放通过。
+- **验证边界**：本轮按用户要求未跑真实曲库/真实显示环境测试，也未新增 APE 长文件/取消 ignored
+  脚本（无外部 APE 编码器；编码器仅用于生成长度可控的 tracked 夹具；10 分钟 APE 编码夹具未
+  生成）；后续真实库验收可单独做。无目标/试算/写入/生产分类变更，P1 校准门槛继续关闭。未支持
+  8-bit/32-bit、多声道、<3930、前置 junk/ID3v2 和非 `MAC ` 开头文件。
 
 ## 6. 下一步（已落盘路线）
 

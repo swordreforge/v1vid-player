@@ -188,14 +188,14 @@ fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
                     "truncated WavPack block header",
                 ));
             }
-            validate_trailing_tags(open_file, offset, file_len, &prefix)?;
+            super::tags::validate_trailing_tags(open_file, offset, file_len)?;
             break;
         }
 
         let mut header = [0u8; HEADER_LEN as usize];
         read_at(open_file, offset, &mut header)?;
         if &header[..4] != MAGIC {
-            validate_trailing_tags(open_file, offset, file_len, &header)?;
+            super::tags::validate_trailing_tags(open_file, offset, file_len)?;
             break;
         }
         let (parsed, _) = parse_block_header(&header)
@@ -574,95 +574,6 @@ fn read_at(open_file: &mut OpenFile, offset: u64, buffer: &mut [u8]) -> Result<(
             error.into()
         }
     })
-}
-
-fn validate_trailing_tags(
-    open_file: &mut OpenFile,
-    offset: u64,
-    file_len: u64,
-    prefix: &[u8],
-) -> Result<()> {
-    let remaining = file_len - offset;
-    if prefix.starts_with(b"APETAGEX") {
-        if remaining < 32 {
-            return Err(AudioTestError::new(
-                ErrorCode::Truncated,
-                "truncated APEv2 tag after WavPack blocks",
-            ));
-        }
-        let (tag_end, size) = apev2_footer(open_file, file_len)?;
-        if tag_end < offset
-            || offset
-                .checked_add(32)
-                .and_then(|start| start.checked_add(size))
-                != Some(tag_end)
-        {
-            return Err(AudioTestError::new(
-                ErrorCode::InvalidMetadata,
-                "APEv2 tag has trailing or truncated bytes",
-            ));
-        }
-        return Ok(());
-    }
-    if remaining == 128 && prefix.starts_with(b"TAG") {
-        return Ok(());
-    }
-    if remaining >= 32 {
-        // APEv2 headers are optional; accept a headerless tag only when its
-        // footer-declared size ends exactly at this block boundary.
-        if let Ok((tag_end, size)) = apev2_footer(open_file, file_len)
-            && offset.checked_add(size) == Some(tag_end)
-        {
-            return Ok(());
-        }
-    }
-    if remaining >= 3 && prefix.starts_with(b"ID3") {
-        // ID3v2 tags in front of WavPack blocks are not supported; a tag
-        // after the blocks is also outside the strict accepted wrappers.
-        return Err(AudioTestError::new(
-            ErrorCode::InvalidMetadata,
-            "unexpected ID3 tag after WavPack blocks",
-        ));
-    }
-    Err(AudioTestError::new(
-        ErrorCode::InvalidMetadata,
-        "unexpected data after WavPack block chain",
-    ))
-}
-
-fn apev2_footer(open_file: &mut OpenFile, file_len: u64) -> Result<(u64, u64)> {
-    // An ID3v1 block may follow an APEv2 tag; ignore its 128 bytes when
-    // locating the APEv2 footer.
-    let mut tag_end = file_len;
-    if file_len >= 128 {
-        let mut id3v1 = [0u8; 3];
-        read_at(open_file, file_len - 128, &mut id3v1)?;
-        if &id3v1 == b"TAG" {
-            tag_end -= 128;
-        }
-    }
-    if tag_end < 32 {
-        return Err(AudioTestError::new(
-            ErrorCode::InvalidMetadata,
-            "APEv2 footer overlaps start of file",
-        ));
-    }
-    let mut footer = [0u8; 32];
-    read_at(open_file, tag_end - 32, &mut footer)?;
-    if &footer[..8] != b"APETAGEX" {
-        return Err(AudioTestError::new(
-            ErrorCode::InvalidMetadata,
-            "APEv2 footer is missing or malformed",
-        ));
-    }
-    let size = u64::from(u32::from_le_bytes(footer[12..16].try_into().unwrap()));
-    if size < 32 {
-        return Err(AudioTestError::new(
-            ErrorCode::InvalidMetadata,
-            "APEv2 tag size is below its footer length",
-        ));
-    }
-    Ok((tag_end, size))
 }
 
 fn map_parse_error(context: &str, error: WavPackError) -> AudioTestError {
