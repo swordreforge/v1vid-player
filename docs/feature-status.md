@@ -438,10 +438,13 @@
   read, explicit FLAC `FullFile`/`SeekSpan` CUE span modes, file identity, CUE/reference
   source resolution, bounded cancel/limit helpers), with malformed fixtures, an
   `audio_test` fuzz corpus and long-file stress scripts under `scripts/audio_test_proto/`
-  and results in `docs/audio-test-prototype-results.md`. There is no daemon/IPC/UI/DB
-  wiring, no encoder or replacement path, and no production threshold calibration yet;
-  playback `decode::Reader`, `player.spectrum` and `slim` are unchanged. See
-  `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+  and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
+  independent user-authorized model-generated groups found 1/3 false-positive
+  `suspected_upsample` and 0/2 derived 48→96 kHz source matches; calibration did not
+  pass, so production suspected classification remains disabled. There is no
+  daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production threshold
+  calibration; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
+  See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 

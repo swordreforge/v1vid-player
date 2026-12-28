@@ -1,6 +1,6 @@
 # 音频测试与降采样：原型测试方案
 
-状态：**P0/P2 已完成；P3 只读逻辑层核心与收尾加固已完成（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
+状态：**P0/P2/P3 已完成；P1 模型生成音频观察 pilot 已完成但未达校准放行（原型阶段）**。上游设计：[实施计划](audio-test-plan.md) · [风险与边界测试](audio-test-risks-and-tests.md)。
 原型基线：`e0802f9`。结果见[原型测试结果](audio-test-prototype-results.md)。
 
 ## 1. 目的与边界
@@ -110,17 +110,22 @@
 - **P0（数组级已完成）**：夹具生成器 + 频谱原型 + 合成断言（32 夹具/56 断言通过，
   含 16-bit、边界估计、非理想升频、首/尾/接缝突发、扫频/衰减/短文件）。损坏容器/真实解码
   夹具归入 P3 的严格解码 harness，不在数组级频谱原型中伪造解码结果。
-- **P1**：小规模真实样本 pilot；未授权或样本不足则停在合成集。
+- **P1（模型生成音频观察 pilot 已完成，未达放行）**：用户授权的 ACE-Music-V1-Flash
+  `outputs/artifacts/` 9 个 48 kHz/24-bit FLAC 归并为 3 个独立模型输出组；冻结 P0 参数只读运行，
+  1/3 组出现 `suspected_upsample` 假阳性（`vocal-short` 约 20 kHz 边缘），2/3 组 `wideband`；
+  2 个同源派生 48→96 kHz 对照命中期望源率 0/2、均无允许目标；原文件和严格 P3 读取均通过。
+  因仅 3 组且缺 88.2/96/176.4/192 kHz、独立已知升频正例和留出集，**未调阈值、未达正式校准
+  放行门槛**；不得启用生产疑似分类或目标联动。详见[原型测试结果](audio-test-prototype-results.md)。
 - **P2（原型台架已完成）**：离线 Kaiser FIR 与 `flac`/`metaflac` 1.5.0 台架通过 6 个允许组合的
   响应、帧数、边界、元数据和损坏拒绝检查；真实 47 分钟 WavPack 文件流式内存测试通过（父进程
   峰值 113.1 MiB、解码子进程 8.35 MiB，47 分钟全程不随长度增长）。依赖选型和生产集成仍需单独评审。
-- **P3（逻辑层核心与收尾已完成，Windows 实机与 P1 待补）**：`crates/v1vid-core/src/audio_test/`
+- **P3（逻辑层核心与收尾已完成，Windows 实机待补）**：`crates/v1vid-core/src/audio_test/`
   已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）与窄范围 WAV 解析器、
   跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/限额 harness；新增显式
   `FlacSpanMode`（默认全文件 MD5；`SeekSpan` 可按 span seek 并提前停止，但只验证帧/CRC 与
   精确 span 帧数）、`audio_test` fuzz 目标与 13 个语料种子、25 个坏夹具生成器与 10 分钟长文件
-  压力/取消测试；16 个常规单测通过 + 1 个 ignored 压力测试已手动运行。Windows 实机行为与
-  P1 真实样本授权仍待补。
+  压力/取消测试；16 个常规单测通过 + 2 个 ignored 外部样本/长文件测试已手动运行（P1 严格读取
+  9 个模型 FLAC 与长文件压力）。Windows 实机行为仍待实测。
 - **P4**：替换/回滚故障注入；为 A4/A5 提供实测基线。
 
 每个阶段的结果都记录：提交、平台、工具版本、种子/参数、夹具或样本数量、预期与实测、
