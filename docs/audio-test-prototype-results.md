@@ -2,10 +2,12 @@
 
 对应[原型测试方案](audio-test-prototype-plan.md)。状态：**P0 数组级合成夹具 + 频谱原型**、
 **P2 离线滤波/编码器原型台架**、**P3 只读逻辑层核心与收尾**、**P1 模型生成音频 pilot**、
-**P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核** 和 **v2 断崖优先检测器重做** 已完成
-（P0 32 夹具 / 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部
-样本/长文件测试；v2 7/7 断言；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，
-v2 结果见 §5.6；均未达校准放行门槛）；Windows 实机、正式有真值分层校准与替换故障注入尚未完成。
+**P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做** 与
+**A1 Rust 只读证据核心** 已完成（P0 32 夹具 / 56 断言；P2 filter 33 + encoder 29 断言；P3 16
+个常规单测 + 2 个 ignored 外部样本/长文件测试；v2 7/7 断言；A1 6 个新常规单测 + 2 个 ignored
+长文件/对齐测试，`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异，见 §5.7；P1 的 v1
+结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见 §5.6；均未达校准放行门槛）；
+Windows 实机、正式有真值分层校准与替换故障注入尚未完成。
 
 ## 1. P0 运行记录
 
@@ -388,17 +390,45 @@ P3 剩余事项：
   阴性/留出集；固定尖峰阈值需要更多设备/专辑误报测试；断崖本身无法区分母带低通与升频。
   生产「疑似升频」分类、目标联动与试算继续保持关闭。
 
+### 5.7 A1 Rust 只读证据核心（`c41f36c`）
+
+在 `crates/v1vid-core/src/audio_test/` 新增纯 Rust 证据计算：
+
+- `spectrum.rs`：基于 `realfft` 与 `StrictReader` 的两遍有界流式计算。第一遍只记录逐声道窗口
+  最大 RMS，第二遍按全局活跃阈值累计 Hann 窗单边功率谱；内存与文件长度无关，块间检查取消和
+  `StreamLimits`，两遍都核对帧数。短于一窗的流与 Python `active_spectrum` 一样只补零一窗；
+  无活跃窗时回退 `1e-30` 谱并报告 0 活跃时长。
+- `evidence.rs`：输出拆分后的 `EvidenceReport`/`ChannelEvidence`：`BandLimitCliff`（含
+  `source_rate_candidates` 与 `non_standard`）、`MirrorImage`、`FixedConversionTones`、
+  `UltrasonicContent`（>24 kHz 绝对/相对能量与线性平坦度）、`InsufficientReason`
+  （活跃时长/激励不足）。**不输出** `suspected_upsample` 生产分类或 `allowed_targets`。
+  `analyze_file`/`analyze_source` 支持 FLAC/WAV/CUE span，在两遍前后及重开时核对文件
+  快照/身份/路径；不写数据库、配置或音频。
+- 验证：`audio_test` 22 个常规单测通过（新增 6 个覆盖全带无断崖、48→96 断崖、线性插值镜像、
+  48/72 kHz 固定尖峰、静音/短流/零补窗、取消/限额/CUE span/文件不变/`analyze_source`），4 个
+  ignored 测试包含新的长文件/对齐入口。`a1_align.py` 对 7 个确定性合成夹具与 Python v2 的
+  逐声道 max RMS、活跃时长、激励、断崖、镜像、固定尖峰、>24 kHz 能量按容差全部一致（7/7）；
+  另抽检用户授权的 48 kHz 模型输出与真实已知升频专辑标题曲（192 kHz，46,901,316 帧）各 1 个，
+  均 0 差异（不记录文件名/路径）。10 分钟 44.1 kHz/16-bit 双声道 FLAC（26,460,000 帧）全曲
+  分析约 16.4 s，VmHWM 增约 3.2 MiB；分析中触发取消后返回 `Cancelled`（取消延迟 <1 ms 量级），
+  源 SHA-256 不变。`cargo fmt --all --check`、workspace clippy `-D warnings`、`cargo test
+  -p v1vid-core`（651 通过 / 14 ignored）通过。
+- 边界：Python `analyze_v2.py` 仍保留旧 pilot 对照字段；生产分类/目标/试算继续关闭，尚未接
+  daemon/IPC/CLI/UI（A1 剩余步骤）或 A2 页；Windows 实机、正式校准/留出集和 P4 仍未完成。
+  A1 对齐只证明实现一致，不构成校准放行。
+
 ## 6. 下一步（已落盘路线）
 
-1. **先拆分证据输出**：把 v2 的 `band_limit_cliff`、`mirror_image`、`fixed_conversion_tones`、
-   `ultrasonic_content`、`insufficient` 分开存储和展示；固定尖峰不再直接等同于“疑似升频”，
-   超声能量只作描述量。详细数据契约见[原型方案 §8](audio-test-prototype-plan.md)。
+1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、
+   `fixed_conversion_tones`、`ultrasonic_content`、`insufficient` 分开；固定尖峰不再直接等同
+   “疑似升频”，超声能量只作描述量。后续只在只读 IPC/UI 展示这些字段；数据契约见
+   [原型方案 §8](audio-test-prototype-plan.md)。
 2. **扩充有真值的校准集**：补充独立原生高解析/老母带/模拟转录/DSD 阴性，以及断崖、镜像、
    固定尖峰等不同类型正例；按发行簇分组、匿名 manifest 入库，先校准后冻结再跑留出集。当前
    1 个已知升频发行簇和 3 个模型负例簇不足以放行。
-3. **A1 Rust 只读计算层**：在 `core/src/audio_test/` 用 `StrictReader` 流式实现同一套证据计算
-   （有界 FFT、取消、无写入），与 Python v2 对齐后接 CLI/IPC 只读任务和 A2 只读页；页面只显示
-   观测与未校准限制，不接目标/试算。
+3. **A1 剩余只读接入**：核心计算、拆结构与 Python v2 对齐已完成（§5.7）；下一步接只读任务/
+   IPC/CLI（`Engine::dispatch`、后台任务、报告过期/分页/取消）和 A2 只读页，页面只显示观测与
+   未校准限制，不接目标/试算。
 4. **平台与后续阶段**：Windows 实机验证文件身份/共享冲突/reparse point；可选在允许 release/fuzz
    构建后运行 `audio_test` campaign；校准评审通过后才讨论生产分类/目标与 A3 试编码，P4 故障
    注入继续独立进行。任何阈值/算法变更重跑 P0/P2/P3/v2 bench 与相关 pilot 记录。

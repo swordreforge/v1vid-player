@@ -128,31 +128,36 @@ must-follow rules and pointers.
   `taut::channel` wakeups, and 曲库/队列/歌单/歌词 tabs. On cold start with no daemon it clears supervised full-UI state in
   `state.json` and spawns the sibling `v1vid daemon` detached (or `V1VID_DAEMON`);
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
-- **Audio-test / safe downsampling (P3 prototype)**: `crates/v1vid-core/src/audio_test/`
+- **Audio-test / safe downsampling (P3/A1 prototype)**: `crates/v1vid-core/src/audio_test/`
   is a read-only logic prototype: strict native-rate/bit-depth FLAC (`symphonia` with
   MD5/timestamp/frame checks) and narrow RIFF/WAV PCM reading, CUE span resolution,
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. FLAC CUE spans default to full-file MD5 verification
   (`FlacSpanMode::FullFile`); explicit `SeekSpan` seeks and stops at the span end with
   frame CRC/exact span-frame checks but no full-file MD5 or out-of-span corruption
-  check. It does not touch daemon/IPC/UI/DB, does not change playback `decode::Reader`,
-  `player.spectrum` or `slim`, and has no encoder/replacement path. The `audio_test`
-  libFuzzer target/corpus and bad-fixture/long-file stress scripts under
-  `scripts/audio_test_proto/` cover this layer. P1 is observation-only and did not
-  pass calibration. `analyze_v2.py` (default for P1; `--analyzer v1` is the frozen
-  P0 analyzer) is cliff-first: median-window cliffs, mirror images and fixed
-  fs/4+3fs/8 conversion tones are separate evidence, not HF-presence rules. v2
-  bench 7/7; model direct 48k was 3/3 negative vs v1 1/3 false positive; derived
-  48→96 kHz was 2/2 suspected with expected source; local anonymous 40 groups were
-  37 wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz
-  album was 13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no
-  qualifying cliff** (cliff-only would still miss it), and one release cluster is
-  not calibration. Next work is documented in prototype plan §8 / results §6:
-  split evidence outputs (cliff/mirror/fixed tones/ultrasonic/insufficient), expand
-  labelled calibration/holdout sets, then port streaming evidence computation to
-  Rust A1 for observation-only CLI/IPC/UI. Production suspected classification,
-  targets and write paths stay disabled. Product design and results:
-  @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
+  check. A1 core (`spectrum.rs`/`evidence.rs`) streams `StrictReader` in two bounded
+  passes (max window RMS, then active-window Hann PSD via `realfft`), checks cancellation
+  and file snapshots/identity across passes, and returns split `EvidenceReport` fields
+  (`band_limit_cliffs`, `mirror_images`, `fixed_conversion_tones`, `ultrasonic_content`,
+  `insufficient`) with no production classification or targets. It does not touch
+  daemon/IPC/UI/DB, does not change playback `decode::Reader`, `player.spectrum` or
+  `slim`, and has no encoder/replacement path. The `audio_test` libFuzzer target/corpus
+  and bad-fixture/long-file stress/alignment scripts under `scripts/audio_test_proto/`
+  cover this layer. P1 is observation-only and did not pass calibration. `analyze_v2.py`
+  (default for P1; `--analyzer v1` is the frozen P0 analyzer) is cliff-first: median-window
+  cliffs, mirror images and fixed fs/4+3fs/8 conversion tones are separate evidence, not
+  HF-presence rules. v2 bench 7/7; model direct 48k 3/3 negative vs v1 1/3 false positive;
+  derived 48→96 kHz 2/2 suspected with expected source; local anonymous 40 groups 37
+  wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
+  13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
+  (cliff-only would still miss it), and one release cluster is not calibration. A1 core:
+  22 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched
+  Python v2 plus 2 authorized real-file spot checks with 0 mismatches; 10-minute stereo
+  FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is prototype
+  plan §8 / results §6: read-only task/IPC/CLI and A2 UI for the split evidence, expand
+  labelled calibration/holdout sets, and Windows real-machine validation. Production
+  suspected classification, targets and write paths stay disabled. Product design and
+  results: @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external
   flac/metaflac/ffmpeg are test oracles, never runtime dependencies.

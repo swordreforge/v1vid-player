@@ -433,12 +433,13 @@
 
 ## Prototype / not yet wired
 
-- Audio-test and safe library downsampling remain a proposal: P0/P2 prototype benches and
-  the P3 read-only logic layer live in `v1vid-core::audio_test` (strict FLAC/WAV native
-  read, explicit FLAC `FullFile`/`SeekSpan` CUE span modes, file identity, CUE/reference
-  source resolution, bounded cancel/limit helpers), with malformed fixtures, an
-  `audio_test` fuzz corpus and long-file stress scripts under `scripts/audio_test_proto/`
-  and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
+- Audio-test and safe library downsampling remain a proposal: P0/P2 prototype benches,
+  the P3 read-only logic layer and the A1 Rust evidence core live in `v1vid-core::audio_test`
+  (strict FLAC/WAV native read, explicit FLAC `FullFile`/`SeekSpan` CUE span modes, file
+  identity, CUE/reference source resolution, bounded cancel/limit helpers, and two-pass
+  streaming split spectral evidence in `spectrum.rs`/`evidence.rs`), with malformed fixtures,
+  an `audio_test` fuzz corpus and long-file stress/alignment scripts under
+  `scripts/audio_test_proto/` and results in `docs/audio-test-prototype-results.md`. A small P1 pilot on 3
   independent user-authorized model-generated groups found 1/3 false-positive
   `suspected_upsample` and 0/2 derived 48→96 kHz source matches; an anonymous 40-group
   local-library observation pilot (37 wideband, 3 insufficient, 0 suspected, 0 targets,
@@ -448,11 +449,16 @@
   steep cliffs, mirror images and fixed conversion tones instead of judging HF
   presence: v2 bench 7/7, model direct 48k 3/3 negative, derived 48→96 2/2 suspected,
   local 40 groups 37 wideband + 3 bandlimited; the confirmed album is 13/13 via fixed
-  48/72 kHz tones but has no qualifying average-spectrum cliff. Calibration did not
-  pass, so production suspected classification remains disabled. There is no
-  daemon/IPC/UI/DB wiring, no encoder or replacement path, and no production threshold
-  calibration; playback `decode::Reader`, `player.spectrum` and `slim` are unchanged.
-  See `docs/audio-test-plan.md` and `docs/audio-test-risks-and-tests.md`.
+  48/72 kHz tones but has no qualifying average-spectrum cliff. The A1 Rust core now
+  computes split evidence (`band_limit_cliffs`, `mirror_images`, `fixed_conversion_tones`,
+  `ultrasonic_content`, `insufficient`) over `StrictReader` with bounded two-pass streaming
+  and no production classification/targets; `a1_align.py` matched 7/7 synthetic fixtures
+  (plus two authorized spot-check files with 0 mismatches), and long-file stress held
+  memory/cancel bounds. Calibration did not pass, so production suspected classification
+  remains disabled. There is no daemon/IPC/UI/DB wiring, no encoder or replacement path,
+  and no production threshold calibration; playback `decode::Reader`, `player.spectrum`
+  and `slim` are unchanged. See `docs/audio-test-plan.md` and
+  `docs/audio-test-risks-and-tests.md`.
 
 ## Known limitations / next steps
 
