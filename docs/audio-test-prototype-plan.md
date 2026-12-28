@@ -137,7 +137,8 @@
   1-bit 位精确 CUE span/raw seek/DST 帧解码；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
   packet delay/padding trim、拒绝 NaN/Inf/多声道/不支持的 Vorbis 等；`lossy=true` 且不声称
-  原始位深/采样率；损失格式无流校验和，`SeekSpan`/quick 顺序解码保证 codec 状态精确）、
+  原始位深/采样率；损失格式无流校验和，`SeekSpan`/quick 顺序解码保证 codec 状态精确；
+  有损 quick 仅一次解码首尾抽样包络并收集抽样区间，再在内存做等价两遍）、
   显式 `DsdObservation`（`spectral_analysis=false`，`channels=[]`，不输出任何 DSD 频域/源率
   证据；DSD 位流只读校验与后续频域校准分开）、
   共享标签校验、跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/限额 harness；
@@ -176,8 +177,9 @@
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
   合并重叠区间、分段 span 读取（FLAC/WavPack/APE `SeekSpan`，FLAC 不校验全文件 MD5、
-  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek；有损顺序解码到 span 末；DSD
-  仅校验覆盖位流范围且不输出频域证据）、输出
+  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek；有损 quick 单次解码首尾抽样
+  包络并只收集抽样区间（在内存做 RMS/PSD 两遍，避免每段从头重解码）；DSD 仅校验覆盖位流
+  范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告
   `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。4 个新增 UI 服务/视图测试；
   `cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt

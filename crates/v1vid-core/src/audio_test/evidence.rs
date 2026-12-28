@@ -971,54 +971,30 @@ fn active_window_count(frames: u64, nfft: usize, hop: usize) -> u64 {
     }
 }
 
-fn analyze_file_with_snapshot_quick(
+struct QuickAccumulation {
+    max_rms: Vec<f64>,
+    psd_sums: Vec<Vec<f64>>,
+    active_windows: Vec<u64>,
+    analyzed_frames: u64,
+    total_windows: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_quick_streaming(
     path: &Path,
+    snapshot: &FileSnapshot,
+    probe: &AudioProbe,
+    params: &SpectrumParams,
+    sampling_ranges: &[SampledRange],
     span_ms: Option<(u64, u64)>,
-    expected_snapshot: Option<&FileSnapshot>,
     cancel: &CancelFlag,
     limits: StreamLimits,
-) -> Result<EvidenceReport> {
-    if cancel.is_cancelled() {
-        return Err(AudioTestError::new(
-            ErrorCode::Cancelled,
-            "analysis cancelled",
-        ));
-    }
-    let probe_open = OpenFile::open_read_only(path)?;
-    let snapshot = probe_open.snapshot().clone();
-    if let Some(expected) = expected_snapshot
-        && expected != &snapshot
-    {
-        return Err(AudioTestError::new(
-            ErrorCode::FileChanged,
-            format!("file changed before analysis: {}", path.display()),
-        ));
-    }
-    let probe_reader = StrictReader::open_file(probe_open, span_ms, DEFAULT_CHUNK_FRAMES)?;
-    let probe = probe_reader.probe().clone();
-    probe_reader.file().verify_handle_unchanged()?;
-    probe_reader.file().verify_path_unchanged()?;
-    drop(probe_reader);
-
-    if probe.sample_format == SampleFormat::Dsd {
-        return analyze_dsd_quick(path, span_ms, &snapshot, &probe, cancel, limits);
-    }
-    let params = SpectrumParams::for_rate(probe.sample_rate)?;
+) -> Result<QuickAccumulation> {
     let channel_count = usize::from(probe.channels);
-    let ranges = quick_sampled_ranges(probe.source_frames, probe.sample_rate);
-    let sampling_ranges = if ranges.is_empty() {
-        vec![SampledRange {
-            start_ms: 0,
-            end_ms: 0,
-        }]
-    } else {
-        ranges.clone()
-    };
-
     let mut max_rms = vec![f64::NEG_INFINITY; channel_count];
     let mut analyzed_frames = 0u64;
     let mut total_windows = 0u64;
-    for range in &sampling_ranges {
+    for range in sampling_ranges {
         if cancel.is_cancelled() {
             return Err(AudioTestError::new(
                 ErrorCode::Cancelled,
@@ -1026,14 +1002,14 @@ fn analyze_file_with_snapshot_quick(
             ));
         }
         let abs_span = quick_span_for_range(span_ms, *range);
-        let mut reader = open_quick_segment(path, &snapshot, &probe, abs_span)?;
+        let mut reader = open_quick_segment(path, snapshot, probe, abs_span)?;
         analyzed_frames = analyzed_frames.saturating_add(reader.probe().source_frames);
         total_windows = total_windows.saturating_add(active_window_count(
             reader.probe().source_frames,
             params.nfft,
             params.hop,
         ));
-        let segment_max = spectrum::scan_max_rms(&mut reader, &params, cancel, limits)?;
+        let segment_max = spectrum::scan_max_rms(&mut reader, params, cancel, limits)?;
         if segment_max.len() != channel_count {
             return Err(AudioTestError::new(
                 ErrorCode::SpecMismatch,
@@ -1059,7 +1035,7 @@ fn analyze_file_with_snapshot_quick(
     let mut psd_sums = vec![vec![0.0_f64; bin_count]; channel_count];
     let mut active_windows = vec![0u64; channel_count];
     let mut fft_workspace = spectrum::FftWorkspace::new(params.nfft);
-    for range in &sampling_ranges {
+    for range in sampling_ranges {
         if cancel.is_cancelled() {
             return Err(AudioTestError::new(
                 ErrorCode::Cancelled,
@@ -1067,10 +1043,10 @@ fn analyze_file_with_snapshot_quick(
             ));
         }
         let abs_span = quick_span_for_range(span_ms, *range);
-        let mut reader = open_quick_segment(path, &snapshot, &probe, abs_span)?;
+        let mut reader = open_quick_segment(path, snapshot, probe, abs_span)?;
         let active = spectrum::accumulate_active_psd_with_workspace(
             &mut reader,
-            &params,
+            params,
             &max_rms,
             &mut fft_workspace,
             cancel,
@@ -1095,7 +1071,225 @@ fn analyze_file_with_snapshot_quick(
         reader.file().verify_handle_unchanged()?;
         reader.file().verify_path_unchanged()?;
     }
+    Ok(QuickAccumulation {
+        max_rms,
+        psd_sums,
+        active_windows,
+        analyzed_frames,
+        total_windows,
+    })
+}
 
+#[allow(clippy::too_many_arguments)]
+fn accumulate_quick_lossy_single_pass(
+    path: &Path,
+    snapshot: &FileSnapshot,
+    probe: &AudioProbe,
+    params: &SpectrumParams,
+    sampling_ranges: &[SampledRange],
+    abs_spans: &[(u64, u64)],
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<QuickAccumulation> {
+    let channel_count = usize::from(probe.channels);
+    let rate = probe.sample_rate;
+    let mut range_frames = Vec::with_capacity(sampling_ranges.len());
+    for &(start_ms, end_ms) in abs_spans {
+        let start = crate::decode::ms_to_frames(start_ms, rate);
+        let end = crate::decode::ms_to_frames(end_ms, rate);
+        if end <= start {
+            return Err(AudioTestError::new(
+                ErrorCode::CueSpanInvalid,
+                format!("empty quick lossy span {start_ms}..{end_ms} ms"),
+            ));
+        }
+        range_frames.push((start, end));
+    }
+    let envelope_start_ms =
+        abs_spans.iter().map(|span| span.0).min().ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "quick ranges are empty")
+        })?;
+    let envelope_end_ms =
+        abs_spans.iter().map(|span| span.1).max().ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "quick ranges are empty")
+        })?;
+    let envelope_start = crate::decode::ms_to_frames(envelope_start_ms, rate);
+    let envelope_end = crate::decode::ms_to_frames(envelope_end_ms, rate);
+
+    let mut collected: Vec<Vec<Vec<f64>>> = range_frames
+        .iter()
+        .map(|&(start, end)| {
+            let capacity = usize::try_from(end - start).map_err(|_| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "quick lossy range too large")
+            })?;
+            Ok((0..channel_count)
+                .map(|_| Vec::with_capacity(capacity))
+                .collect())
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut reader = open_quick_segment(
+        path,
+        snapshot,
+        probe,
+        Some((envelope_start_ms, envelope_end_ms)),
+    )?;
+    if reader.probe().source_frames != envelope_end - envelope_start {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "lossy quick envelope frame count mismatch",
+        ));
+    }
+    let mut chunk_start = envelope_start;
+    stream_chunks(&mut reader, cancel, limits, |chunk| {
+        if chunk.channel_count() != channel_count {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "lossy quick chunk channel count mismatch",
+            ));
+        }
+        let Some(planes) = chunk.float_channels() else {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "lossy quick chunk is not floating-point",
+            ));
+        };
+        let frames = chunk.frames() as u64;
+        let chunk_end = chunk_start.checked_add(frames).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "lossy quick frame overflow")
+        })?;
+        for (range_index, &(range_start, range_end)) in range_frames.iter().enumerate() {
+            let overlap_start = chunk_start.max(range_start);
+            let overlap_end = chunk_end.min(range_end);
+            if overlap_start >= overlap_end {
+                continue;
+            }
+            let local_start = (overlap_start - chunk_start) as usize;
+            let local_end = (overlap_end - chunk_start) as usize;
+            for (channel, plane) in planes.iter().enumerate() {
+                collected[range_index][channel].extend_from_slice(&plane[local_start..local_end]);
+            }
+        }
+        chunk_start = chunk_end;
+        Ok(())
+    })?;
+    if chunk_start != envelope_end {
+        return Err(AudioTestError::new(
+            ErrorCode::FrameGap,
+            "lossy quick decode ended before the envelope end",
+        ));
+    }
+    reader.file().verify_handle_unchanged()?;
+    reader.file().verify_path_unchanged()?;
+    drop(reader);
+
+    let mut analyzed_frames = 0u64;
+    let mut total_windows = 0u64;
+    for (range_index, &(start, end)) in range_frames.iter().enumerate() {
+        let frames = end - start;
+        analyzed_frames = analyzed_frames.saturating_add(frames);
+        total_windows =
+            total_windows.saturating_add(active_window_count(frames, params.nfft, params.hop));
+        if collected[range_index]
+            .iter()
+            .any(|plane| plane.len() as u64 != frames)
+        {
+            return Err(AudioTestError::new(
+                ErrorCode::FrameGap,
+                "lossy quick collected frame count mismatch",
+            ));
+        }
+    }
+
+    let mut max_rms = vec![f64::NEG_INFINITY; channel_count];
+    for range in &collected {
+        if cancel.is_cancelled() {
+            return Err(AudioTestError::new(
+                ErrorCode::Cancelled,
+                "analysis cancelled",
+            ));
+        }
+        let segment_max = spectrum::scan_max_rms_segment(range, params, cancel)?;
+        if segment_max.len() != channel_count {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "quick scan returned an unexpected channel count",
+            ));
+        }
+        for (maximum, value) in max_rms.iter_mut().zip(segment_max) {
+            if value > *maximum {
+                *maximum = value;
+            }
+        }
+    }
+    if max_rms.iter().any(|value| !value.is_finite()) {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "quick scan produced no audio windows",
+        ));
+    }
+
+    let bin_count = params.bin_count();
+    let mut psd_sums = vec![vec![0.0_f64; bin_count]; channel_count];
+    let mut active_windows = vec![0u64; channel_count];
+    let mut fft_workspace = spectrum::FftWorkspace::new(params.nfft);
+    for range in &collected {
+        if cancel.is_cancelled() {
+            return Err(AudioTestError::new(
+                ErrorCode::Cancelled,
+                "analysis cancelled",
+            ));
+        }
+        let active = spectrum::accumulate_active_psd_segment(
+            range,
+            params,
+            &max_rms,
+            &mut fft_workspace,
+            cancel,
+        )?;
+        if active.len() != channel_count {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "quick spectrum returned an unexpected channel count",
+            ));
+        }
+        for (channel_index, segment) in active.iter().enumerate() {
+            if segment.active_windows > 0 {
+                let weight = segment.active_windows as f64;
+                for (sum, value) in psd_sums[channel_index].iter_mut().zip(segment.psd.iter()) {
+                    *sum += *value * weight;
+                }
+            }
+            active_windows[channel_index] =
+                active_windows[channel_index].saturating_add(segment.active_windows);
+        }
+    }
+    Ok(QuickAccumulation {
+        max_rms,
+        psd_sums,
+        active_windows,
+        analyzed_frames,
+        total_windows,
+    })
+}
+
+fn finalize_quick_report(
+    path: &Path,
+    snapshot: &FileSnapshot,
+    probe: &AudioProbe,
+    params: &SpectrumParams,
+    ranges: Vec<SampledRange>,
+    accumulation: QuickAccumulation,
+) -> Result<EvidenceReport> {
+    let channel_count = usize::from(probe.channels);
+    let bin_count = params.bin_count();
+    let QuickAccumulation {
+        max_rms,
+        psd_sums,
+        active_windows,
+        analyzed_frames,
+        total_windows,
+    } = accumulation;
     let active_spectra: Vec<ActiveSpectrum> = (0..channel_count)
         .map(|channel| {
             let windows = active_windows[channel];
@@ -1123,7 +1317,7 @@ fn analyze_file_with_snapshot_quick(
     let channels: Vec<ChannelEvidence> = active_spectra
         .iter()
         .enumerate()
-        .map(|(index, spectrum)| channel_evidence(index, &params, spectrum))
+        .map(|(index, spectrum)| channel_evidence(index, params, spectrum))
         .collect();
     let effective_seconds = if channels.is_empty() {
         0.0
@@ -1159,7 +1353,7 @@ fn analyze_file_with_snapshot_quick(
         ranges,
     };
     let final_open = OpenFile::open_read_only(path)?;
-    if final_open.snapshot() != &snapshot {
+    if final_open.snapshot() != snapshot {
         return Err(AudioTestError::new(
             ErrorCode::FileChanged,
             format!("file changed during quick analysis: {}", path.display()),
@@ -1180,6 +1374,107 @@ fn analyze_file_with_snapshot_quick(
         coverage: Some(coverage),
         dsd: None,
     })
+}
+
+fn analyze_file_with_snapshot_quick(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    expected_snapshot: Option<&FileSnapshot>,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    analyze_file_with_snapshot_quick_mode(path, span_ms, expected_snapshot, cancel, limits, true)
+}
+
+#[cfg(test)]
+pub(super) fn analyze_file_quick_streaming_reference(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    analyze_file_with_snapshot_quick_mode(path, span_ms, None, cancel, limits, false)
+}
+
+fn analyze_file_with_snapshot_quick_mode(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    expected_snapshot: Option<&FileSnapshot>,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+    single_pass_lossy: bool,
+) -> Result<EvidenceReport> {
+    if cancel.is_cancelled() {
+        return Err(AudioTestError::new(
+            ErrorCode::Cancelled,
+            "analysis cancelled",
+        ));
+    }
+    let probe_open = OpenFile::open_read_only(path)?;
+    let snapshot = probe_open.snapshot().clone();
+    if let Some(expected) = expected_snapshot
+        && expected != &snapshot
+    {
+        return Err(AudioTestError::new(
+            ErrorCode::FileChanged,
+            format!("file changed before analysis: {}", path.display()),
+        ));
+    }
+    let probe_reader = StrictReader::open_file(probe_open, span_ms, DEFAULT_CHUNK_FRAMES)?;
+    let probe = probe_reader.probe().clone();
+    probe_reader.file().verify_handle_unchanged()?;
+    probe_reader.file().verify_path_unchanged()?;
+    drop(probe_reader);
+
+    if probe.sample_format == SampleFormat::Dsd {
+        return analyze_dsd_quick(path, span_ms, &snapshot, &probe, cancel, limits);
+    }
+    let params = SpectrumParams::for_rate(probe.sample_rate)?;
+    let ranges = quick_sampled_ranges(probe.source_frames, probe.sample_rate);
+    let sampling_ranges = if ranges.is_empty() {
+        vec![SampledRange {
+            start_ms: 0,
+            end_ms: 0,
+        }]
+    } else {
+        ranges.clone()
+    };
+    let abs_spans: Vec<Option<(u64, u64)>> = sampling_ranges
+        .iter()
+        .map(|range| quick_span_for_range(span_ms, *range))
+        .collect();
+    let accumulation = if single_pass_lossy
+        && probe.lossy
+        && !abs_spans.is_empty()
+        && abs_spans.iter().all(Option::is_some)
+    {
+        let abs_spans: Vec<(u64, u64)> = abs_spans
+            .into_iter()
+            .map(|span| span.expect("checked above"))
+            .collect();
+        accumulate_quick_lossy_single_pass(
+            path,
+            &snapshot,
+            &probe,
+            &params,
+            &sampling_ranges,
+            &abs_spans,
+            cancel,
+            limits,
+        )?
+    } else {
+        accumulate_quick_streaming(
+            path,
+            &snapshot,
+            &probe,
+            &params,
+            &sampling_ranges,
+            span_ms,
+            cancel,
+            limits,
+        )?
+    };
+    finalize_quick_report(path, &snapshot, &probe, &params, ranges, accumulation)
 }
 
 /// Quick/sampled read-only analysis: at most 12 × 4 s ranges (merged when

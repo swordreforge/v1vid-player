@@ -278,6 +278,46 @@ pub(crate) fn scan_max_rms(
     Ok(max_rms)
 }
 
+/// In-memory variant of [`scan_max_rms`] for one already-collected sampled
+/// segment (used by lossy quick mode to avoid re-decoding the stream for each
+/// range). It applies the same per-segment window buffer and finish rule.
+pub(crate) fn scan_max_rms_segment(
+    samples: &[Vec<f64>],
+    params: &SpectrumParams,
+    cancel: &CancelFlag,
+) -> Result<Vec<f64>> {
+    let mut max_rms = Vec::with_capacity(samples.len());
+    for channel in samples {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let mut buffer = WindowBuffer::new(params.nfft, params.hop);
+        let mut maximum = f64::NEG_INFINITY;
+        buffer.push(channel, &mut |window| {
+            let level = rms_db(window);
+            if level > maximum {
+                maximum = level;
+            }
+            Ok(())
+        })?;
+        buffer.finish(&mut |window| {
+            let level = rms_db(window);
+            if level > maximum {
+                maximum = level;
+            }
+            Ok(())
+        })?;
+        max_rms.push(maximum);
+    }
+    if max_rms.is_empty() || max_rms.iter().any(|value| !value.is_finite()) {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "no audio windows were produced",
+        ));
+    }
+    Ok(max_rms)
+}
+
 struct ChannelAccumulator {
     buffer: WindowBuffer,
     power_sum: Vec<f64>,
@@ -355,6 +395,34 @@ fn process_active_window(
     workspace.accumulate(window, params, power_sum)?;
     *active_windows = active_windows.saturating_add(1);
     Ok(())
+}
+
+fn finish_active_spectrum(
+    power_sum: &[f64],
+    active_windows: u64,
+    max_rms_db: f64,
+    params: &SpectrumParams,
+) -> ActiveSpectrum {
+    let bin_count = params.bin_count();
+    let psd = if active_windows > 0 {
+        power_sum
+            .iter()
+            .map(|&sum| sum / active_windows as f64)
+            .collect()
+    } else {
+        vec![POWER_FLOOR; bin_count]
+    };
+    let active_seconds = active_windows as f64 * params.hop as f64 / f64::from(params.sample_rate);
+    ActiveSpectrum {
+        sample_rate: params.sample_rate,
+        nfft: params.nfft,
+        hop: params.hop,
+        df: params.df,
+        psd,
+        max_rms_db,
+        active_windows,
+        active_seconds,
+    }
 }
 
 /// Second pass: accumulate the average PSD over windows above the global
@@ -476,32 +544,81 @@ pub(crate) fn accumulate_active_psd_with_workspace(
             )
         })?;
     }
-    let bin_count = params.bin_count();
-    let sample_rate = f64::from(params.sample_rate);
     Ok(channels
         .into_iter()
         .enumerate()
         .map(|(channel_index, channel)| {
-            let psd = if channel.active_windows > 0 {
-                channel
-                    .power_sum
-                    .iter()
-                    .map(|&sum| sum / channel.active_windows as f64)
-                    .collect()
-            } else {
-                vec![POWER_FLOOR; bin_count]
-            };
-            let active_seconds = channel.active_windows as f64 * params.hop as f64 / sample_rate;
-            ActiveSpectrum {
-                sample_rate: params.sample_rate,
-                nfft: params.nfft,
-                hop: params.hop,
-                df: params.df,
-                psd,
-                max_rms_db: max_rms_db[channel_index],
-                active_windows: channel.active_windows,
-                active_seconds,
-            }
+            finish_active_spectrum(
+                &channel.power_sum,
+                channel.active_windows,
+                max_rms_db[channel_index],
+                params,
+            )
         })
         .collect())
+}
+
+/// In-memory variant of [`accumulate_active_psd_with_workspace`] for one
+/// already-collected sampled segment. It reuses the caller's FFT workspace
+/// and mirrors the exact segment/window boundaries of the streaming path.
+pub(crate) fn accumulate_active_psd_segment(
+    samples: &[Vec<f64>],
+    params: &SpectrumParams,
+    max_rms_db: &[f64],
+    workspace: &mut FftWorkspace,
+    cancel: &CancelFlag,
+) -> Result<Vec<ActiveSpectrum>> {
+    let channel_count = samples.len();
+    if max_rms_db.len() != channel_count {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            format!(
+                "max RMS channel count {} does not match samples channels {channel_count}",
+                max_rms_db.len()
+            ),
+        ));
+    }
+    let thresholds: Vec<f64> = max_rms_db
+        .iter()
+        .map(|max| ACTIVE_FLOOR_DBFS.max(max - ACTIVE_RELATIVE_DB))
+        .collect();
+    let mut spectra = Vec::with_capacity(channel_count);
+    for (channel_index, samples) in samples.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let threshold_db = thresholds[channel_index];
+        let mut buffer = WindowBuffer::new(params.nfft, params.hop);
+        let mut power_sum = vec![0.0; params.bin_count()];
+        let mut active_windows = 0u64;
+        buffer.push(samples, &mut |window| {
+            process_active_window(
+                window,
+                threshold_db,
+                params,
+                workspace,
+                &mut power_sum,
+                &mut active_windows,
+                cancel,
+            )
+        })?;
+        buffer.finish(&mut |window| {
+            process_active_window(
+                window,
+                threshold_db,
+                params,
+                workspace,
+                &mut power_sum,
+                &mut active_windows,
+                cancel,
+            )
+        })?;
+        spectra.push(finish_active_spectrum(
+            &power_sum,
+            active_windows,
+            max_rms_db[channel_index],
+            params,
+        ));
+    }
+    Ok(spectra)
 }

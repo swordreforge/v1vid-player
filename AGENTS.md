@@ -165,7 +165,9 @@ must-follow rules and pointers.
   `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
   (WavPack/APE `SeekSpan` checks only blocks/frames covering the span; lossy `SeekSpan`
-  decodes sequentially from the start to keep codec state exact and stops at span end).
+  decodes sequentially from the start to keep codec state exact and stops at span end;
+  lossy quick decodes one first-to-last sampled-range envelope, collects only sampled ranges
+  in memory, then runs the equivalent in-memory RMS/PSD passes without re-decoding).
   A1 core (`spectrum.rs`/`evidence.rs`) streams `StrictReader` in two bounded passes
   (max window RMS, then active-window Hann PSD via `realfft`), accepts untouched integer
   or float `AudioChunk` samples, checks cancellation and file snapshots/identity across
@@ -209,7 +211,7 @@ must-follow rules and pointers.
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
   core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
-  job extension: 48 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  job + lossy quick single-pass extension: 49 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

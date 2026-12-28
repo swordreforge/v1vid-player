@@ -5,8 +5,8 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 48 通过/6 ignored（含 WavPack/APE/PCM
-变体/有损对照/DSD 只读位流/并行任务扩展，见 §5.7–§5.8、§5.10、§5.12–§5.18），`a1_align.py` 7/7 合成
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 49 通过/6 ignored（含 WavPack/APE/PCM
+变体/有损对照/DSD 只读位流/并行任务/有损 quick 单遍扩展，见 §5.7–§5.8、§5.10、§5.12–§5.19），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -775,6 +775,30 @@ P3 剩余事项：
   4 worker 566.8 ms（约 3.3×）、12 worker 224.1 ms（约 8.2×）；仅验证并行扩展方向，
   未跑 release 基准或真实曲库全扫。按当前 2,114 首/126.5 h 曲库，全库全曲复核的 CPU 时间
   预计可从单 worker 的约 1–2 小时降至约 10–20 分钟量级，实际受磁盘并发读 I/O 限制。
+
+### 5.19 有损 quick 模式单遍收集（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{evidence,spectrum,tests}.rs`。
+- **问题**：有损 `SeekSpan` 为保持 codec 状态精确，需要从文件头顺序解码到 span 末；旧 quick
+  对每个抽样段分别打开 reader 并解码两遍，长文件最多 12 段时会把文件头到各段末尾重复解码
+  多次（接近多倍全曲解码）。
+- **实现**：`analyze_file_with_snapshot_quick` 对有损流在 `abs_spans` 完整时走单遍路径：
+  以首段起点到末段终点的包络打开一次 `SeekSpan` reader，顺序解码一次；按精确帧边界只收集
+  各抽样区间的 `f64` 浮点样本（跳过区间间隙），核对覆盖帧数、快照和句柄；随后在内存用新增
+  `spectrum::scan_max_rms_segment` / `accumulate_active_psd_segment` 做与旧流式路径完全
+  相同的逐段 RMS 与 PSD 两遍统计，并复用同一个 `FftWorkspace`（每段仍独立窗口边界/`finish`
+  规则/加权合并）。流式 `accumulate_quick_streaming` 保留作非有损路径及测试参考，通过
+  `#[cfg(test)] analyze_file_quick_streaming_reference` 对照。
+- **边界**：极端退化无绝对 span（正常有损流不会出现）或 DSD 仍走原有路径；CUE span 下包络
+  使用绝对媒体毫秒，样本收集按 `ms_to_frames` 精确切片；内存峰值约为所有抽样区间 PCM 之和
+  （上限 12×4 s，48 kHz 双声道约 37 MB/任务；高采样率有损会更大），并行 worker 下按任务数
+  线性增长但受抽样上限约束。原 coverage 字段/逐段窗口统计和报告结果保持不变。
+- **验证**：新增常规单测 `lossy_quick_single_pass_matches_streaming_reference`（`audio_test`
+  共 **49 通过 / 6 ignored**）：MP3/AAC/Opus 三个 tracked 夹具单段 quick、MP3 CUE span
+  quick，以及由 Ogg 页复制构造的 48.5 s 长 Opus（12 个非合并区间）上，单遍结果与旧逐段流式
+  参考 `EvidenceReport` 完全相等（含浮点证据/coverage/ranges）；完整 `v1vid-core` 678 通过/
+  16 ignored、UI lib 490/2 ignored、CLI 14 通过、fmt/clippy `-D warnings`、fuzz `audio_test`
+  check 通过。长区间测试未跑真实曲库或 release 基准。
 
 ## 6. 下一步（已落盘路线）
 

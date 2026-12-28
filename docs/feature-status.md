@@ -477,8 +477,9 @@
   metadata and `complete=false`; quick FLAC/WavPack/APE use span seeks, with FLAC skipping
   whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; WAV/RF64/AIFF
   seek directly; lossy formats decode sequentially to keep codec state exact and stop at
-  the span end; DSD quick mode only validates covered bitstream ranges and emits no
-  spectral evidence).
+  the span end; lossy quick mode decodes one first-to-last sampled-range envelope and
+  collects only sampled ranges in memory before the equivalent RMS/PSD passes; DSD quick
+  mode only validates covered bitstream ranges and emits no spectral evidence).
   Unsupported container/codec/rate/format entries are reported as skipped rather than errors
   and show a Chinese skip reason; tab entry and job completion refresh the library snapshot.
   A3–A5 trial/write UI, DB writes,

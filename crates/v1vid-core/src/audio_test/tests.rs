@@ -414,6 +414,69 @@ fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> usize {
         .expect("needle present")
 }
 
+fn ogg_page_crc(page: &mut [u8]) {
+    page[22..26].fill(0);
+    let mut crc = 0u32;
+    for &byte in page.iter() {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    page[22..26].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// Builds a longer Ogg Opus stream by repeating the full-second audio pages
+/// of the checked-in fixture and keeping the original EOS tail page. This is
+/// only used to exercise multi-range (>48 s) quick collection in tests.
+fn build_long_opus(bytes: &[u8], copies: usize) -> Vec<u8> {
+    let mut pages = Vec::new();
+    let mut position = 0usize;
+    while position < bytes.len() {
+        assert_eq!(&bytes[position..position + 4], b"OggS");
+        let segments = usize::from(bytes[position + 26]);
+        let table = &bytes[position + 27..position + 27 + segments];
+        let length = 27 + segments + table.iter().map(|&value| usize::from(value)).sum::<usize>();
+        pages.push(&bytes[position..position + length]);
+        position += length;
+    }
+    assert!(pages.len() >= 4);
+    let header = &pages[..2];
+    let block = &pages[2..pages.len() - 1];
+    let tail = pages[pages.len() - 1];
+    let block_duration = u64::from_le_bytes(block.last().unwrap()[6..14].try_into().unwrap());
+    let tail_granule = u64::from_le_bytes(tail[6..14].try_into().unwrap());
+    let tail_relative = tail_granule - block_duration;
+
+    let mut output = Vec::with_capacity(bytes.len() * copies);
+    for page in header {
+        output.extend_from_slice(page);
+    }
+    let mut sequence = 2u32;
+    for copy in 0..copies {
+        let offset = copy as u64 * block_duration;
+        for page in block {
+            let mut page = page.to_vec();
+            let granule = u64::from_le_bytes(page[6..14].try_into().unwrap());
+            page[6..14].copy_from_slice(&(granule + offset).to_le_bytes());
+            page[18..22].copy_from_slice(&sequence.to_le_bytes());
+            sequence += 1;
+            ogg_page_crc(&mut page);
+            output.extend_from_slice(&page);
+        }
+    }
+    let mut page = tail.to_vec();
+    page[6..14].copy_from_slice(&(tail_relative + copies as u64 * block_duration).to_le_bytes());
+    page[18..22].copy_from_slice(&sequence.to_le_bytes());
+    ogg_page_crc(&mut page);
+    output.extend_from_slice(&page);
+    output
+}
+
 fn flac_streaminfo_word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[18..22].try_into().unwrap())
 }
@@ -3531,6 +3594,76 @@ fn dsd_rejects_malformed_and_unsupported_cases() {
     assert_eq!(
         read_all_dsd(reader).unwrap_err().code(),
         ErrorCode::DecodeFailed
+    );
+}
+
+#[test]
+fn lossy_quick_single_pass_matches_streaming_reference() {
+    let temp = TempDir::new("lossy-quick-single-pass");
+    for name in ["song_mp3_128.mp3", "song_aac_128.m4a", "song_opus_128.opus"] {
+        let path = lossy_fixture_path(name);
+        let single = super::evidence::analyze_file_quick(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        let reference = super::evidence::analyze_file_quick_streaming_reference(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(single, reference, "{name} single-range quick");
+        assert!(single.lossy);
+        assert!(single.coverage.is_some());
+    }
+    let mp3 = lossy_fixture_path("song_mp3_128.mp3");
+    let single = super::evidence::analyze_file_quick(
+        &mp3,
+        Some((1_000, 7_000)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    let reference = super::evidence::analyze_file_quick_streaming_reference(
+        &mp3,
+        Some((1_000, 7_000)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(single, reference, "CUE-span lossy quick");
+    assert_eq!(single.source_frames, 44_100 * 6);
+
+    let base = fs::read(lossy_fixture_path("song_opus_128.opus")).unwrap();
+    let long_path = temp.path().join("long.opus");
+    fs::write(&long_path, build_long_opus(&base, 6)).unwrap();
+    let single = super::evidence::analyze_file_quick(
+        &long_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    let reference = super::evidence::analyze_file_quick_streaming_reference(
+        &long_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    let coverage = single.coverage.as_ref().expect("long quick coverage");
+    assert_eq!(coverage.sampled_segments, 12);
+    assert_eq!(coverage.sampled_ms, 12 * 4_000);
+    assert_eq!(coverage.ranges.len(), 12);
+    assert!(coverage.ranges[0].start_ms == 0);
+    assert!(coverage.ranges[11].end_ms > 48_000);
+    assert_eq!(
+        single, reference,
+        "multi-range lossy quick must match streaming"
     );
 }
 
