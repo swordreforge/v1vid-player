@@ -157,13 +157,14 @@ and fingerprinted in `form_revision`. The `模式：全曲复核 / 快速抽检`
 full-file review and quick sampled review (at most 12 × 4 s ranges evenly spread including both
 ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and
 `SeekSpan`, so FLAC does not verify the whole-file MD5 and WavPack/APE check only blocks or
-frames covering the span). Quick report pages carry a warning and
+frames covering the span; WAV/RF64/AIFF seek directly). Quick report pages carry a warning and
 `SampledCoverage` lines (segment count, sampled/source ms, analyzed frames/coverage %, effective
 seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
 shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
-separately (friendly container text names native FLAC, integer PCM WAV, lossless integer
-WavPack and lossless APE). Entering the tab and finishing a job trigger `refresh_library` so the report's
+separately (friendly container text names native FLAC, WAV/RF64/AIFF PCM or float, lossless
+WavPack and lossless APE; the observed sample spec renders integer/float bit depth separately).
+Entering the tab and finishing a job trigger `refresh_library` so the report's
 `library_revision` stale warning tracks the current snapshot.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or

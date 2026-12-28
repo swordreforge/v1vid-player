@@ -1,10 +1,11 @@
 //! Read-only audio-test input and evidence logic (P3/A1 prototype layer).
 //!
-//! Owns strict FLAC/WAV/WavPack probing and streaming, file identity/snapshots,
+//! Owns strict FLAC/WAV/RF64/AIFF/WavPack/APE probing and streaming, file identity/snapshots,
 //! Track/CUE/reference resolution, bounded cancellation helpers and split
 //! spectral evidence computation. It does not touch the database, daemon IPC,
 //! UI, encoder, or playback decoder.
 
+mod aiff;
 mod ape;
 pub mod error;
 pub mod evidence;
@@ -29,7 +30,8 @@ pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_
 pub use source::{ResolvedSource, SourceProvenance, resolve_track};
 pub use spectrum::{ActiveSpectrum, SpectrumParams};
 pub use strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, StrictReader,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, SampleFormat,
+    StrictReader,
 };
 pub use task::{
     AUDIO_TEST_DEFAULT_PAGE_LIMIT, AUDIO_TEST_MAX_PAGE_LIMIT, AudioTestJob, MAX_AUDIO_TEST_ENTRIES,

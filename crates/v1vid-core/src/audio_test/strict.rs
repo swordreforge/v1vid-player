@@ -1,10 +1,11 @@
-//! Strict read-only FLAC / integer PCM WAV / lossless WavPack / Monkey's Audio
-//! input for the audio-test layer.
+//! Strict read-only FLAC / WAV (RIFF, RF64/BW64, integer or IEEE float) /
+//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio input for the audio-test
+//! layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
-//! output stays at the native sample rate, mono/stereo layout and integer
-//! sample format, and malformed/truncated streams fail instead of being
-//! skipped or resampled.
+//! output stays at the native sample rate, mono/stereo layout and native
+//! integer or floating-point sample format, and malformed/truncated streams
+//! fail instead of being skipped or resampled.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -34,6 +35,10 @@ const MAX_WAV_FMT_BYTES: u64 = 4096;
 const PCM_SUBFORMAT_GUID: [u8; 16] = [
     0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
 ];
+const FLOAT_SUBFORMAT_GUID: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+const MAX_WAV_DS64_BYTES: u64 = 1024 * 1024;
 
 pub(super) const SUPPORTED_SAMPLE_RATES: &[u32] = &[
     22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
@@ -44,10 +49,23 @@ pub(super) const SUPPORTED_SAMPLE_RATES: &[u32] = &[
 pub enum ContainerKind {
     Flac,
     Wav,
+    #[serde(rename = "rf64")]
+    Rf64,
+    #[serde(rename = "aiff")]
+    Aiff,
     #[serde(rename = "wavpack")]
     WavPack,
     #[serde(rename = "ape")]
     Ape,
+}
+
+/// Native sample representation of the input stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleFormat {
+    #[default]
+    Integer,
+    Float,
 }
 
 /// Verification policy for a CUE span (FLAC and WavPack; WAV always seeks).
@@ -68,6 +86,7 @@ pub enum FlacSpanMode {
 pub enum CodecKind {
     FlacInteger,
     PcmInteger,
+    PcmFloat,
     WavPackInteger,
     ApeInteger,
 }
@@ -126,6 +145,7 @@ impl FrameSpan {
 pub struct AudioProbe {
     pub container: ContainerKind,
     pub codec: CodecKind,
+    pub sample_format: SampleFormat,
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: u16,
@@ -135,53 +155,119 @@ pub struct AudioProbe {
     pub metadata_blocks: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+enum AudioChunkSamples {
+    Integer(Vec<Vec<i32>>),
+    Float(Vec<Vec<f64>>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioChunk {
-    channels: Vec<Vec<i32>>,
+    samples: AudioChunkSamples,
 }
 
 impl AudioChunk {
     pub fn new(channels: Vec<Vec<i32>>) -> Result<Self> {
-        if channels.is_empty() {
+        validate_channel_shape(
+            channels.len(),
+            channels.first().map_or(0, Vec::len),
+            |index| channels[index].len(),
+        )?;
+        Ok(Self {
+            samples: AudioChunkSamples::Integer(channels),
+        })
+    }
+
+    pub fn new_float(channels: Vec<Vec<f64>>) -> Result<Self> {
+        validate_channel_shape(
+            channels.len(),
+            channels.first().map_or(0, Vec::len),
+            |index| channels[index].len(),
+        )?;
+        if channels.iter().flatten().any(|sample| !sample.is_finite()) {
             return Err(AudioTestError::new(
-                ErrorCode::SpecMismatch,
-                "audio chunk has no channels",
+                ErrorCode::DecodeFailed,
+                "floating-point sample is NaN or infinite",
             ));
         }
-        let frames = channels[0].len();
-        if channels.iter().any(|channel| channel.len() != frames) {
-            return Err(AudioTestError::new(
-                ErrorCode::SpecMismatch,
-                "audio chunk channels have different lengths",
-            ));
-        }
-        Ok(Self { channels })
+        Ok(Self {
+            samples: AudioChunkSamples::Float(channels),
+        })
     }
 
     pub fn frames(&self) -> usize {
-        self.channels.first().map_or(0, Vec::len)
+        match &self.samples {
+            AudioChunkSamples::Integer(channels) => channels.first().map_or(0, Vec::len),
+            AudioChunkSamples::Float(channels) => channels.first().map_or(0, Vec::len),
+        }
     }
 
-    pub fn channel(&self, index: usize) -> Option<&[i32]> {
-        self.channels.get(index).map(Vec::as_slice)
+    pub fn channel_count(&self) -> usize {
+        match &self.samples {
+            AudioChunkSamples::Integer(channels) => channels.len(),
+            AudioChunkSamples::Float(channels) => channels.len(),
+        }
     }
 
-    pub fn channels(&self) -> &[Vec<i32>] {
-        &self.channels
+    pub fn sample_format(&self) -> SampleFormat {
+        match &self.samples {
+            AudioChunkSamples::Integer(_) => SampleFormat::Integer,
+            AudioChunkSamples::Float(_) => SampleFormat::Float,
+        }
+    }
+
+    pub fn integer_channels(&self) -> Option<&[Vec<i32>]> {
+        match &self.samples {
+            AudioChunkSamples::Integer(channels) => Some(channels),
+            AudioChunkSamples::Float(_) => None,
+        }
+    }
+
+    pub fn float_channels(&self) -> Option<&[Vec<f64>]> {
+        match &self.samples {
+            AudioChunkSamples::Integer(_) => None,
+            AudioChunkSamples::Float(channels) => Some(channels),
+        }
     }
 
     pub fn to_normalized_f64(&self, bits_per_sample: u16) -> Vec<Vec<f64>> {
-        let scale = f64::from(1u32 << (bits_per_sample - 1));
-        self.channels
-            .iter()
-            .map(|channel| {
-                channel
+        match &self.samples {
+            AudioChunkSamples::Integer(channels) => {
+                let scale =
+                    1.0 / (1u64 << u32::from(bits_per_sample.saturating_sub(1).min(63))) as f64;
+                channels
                     .iter()
-                    .map(|&sample| f64::from(sample) / scale)
+                    .map(|channel| {
+                        channel
+                            .iter()
+                            .map(|&sample| f64::from(sample) * scale)
+                            .collect()
+                    })
                     .collect()
-            })
-            .collect()
+            }
+            AudioChunkSamples::Float(channels) => channels.clone(),
+        }
     }
+}
+
+fn validate_channel_shape(
+    channel_count: usize,
+    frames: usize,
+    channel_len: impl Fn(usize) -> usize,
+) -> Result<()> {
+    if channel_count == 0 {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "audio chunk has no channels",
+        ));
+    }
+    if (0..channel_count).any(|index| channel_len(index) != frames) {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "audio chunk channels have different lengths",
+        ));
+    }
+    Ok(())
 }
 
 struct WavState {
@@ -189,6 +275,7 @@ struct WavState {
     block_align: u64,
     channels: u16,
     bits_per_sample: u16,
+    sample_format: SampleFormat,
     chunk_frames: usize,
     next_frame: u64,
     end_frame: u64,
@@ -215,6 +302,7 @@ struct FlacState {
 
 enum ReaderState {
     Wav(WavState),
+    Aiff(Box<super::aiff::AiffState>),
     Flac(Box<FlacState>),
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
@@ -285,8 +373,22 @@ impl StrictReader {
         if header_len >= 4 && header[..4] == *b"fLaC" {
             return Self::open_flac(open_file, span_ms, chunk_frames, file_len, flac_span_mode);
         }
-        if header_len >= 12 && header[..4] == *b"RIFF" && header[8..12] == *b"WAVE" {
+        if header_len >= 12
+            && (header[..4] == *b"RIFF" || header[..4] == *b"RF64" || header[..4] == *b"BW64")
+            && header[8..12] == *b"WAVE"
+        {
             return Self::open_wav(open_file, span_ms, chunk_frames, file_len);
+        }
+        if header_len >= 12
+            && header[..4] == *b"FORM"
+            && (header[8..12] == *b"AIFF" || header[8..12] == *b"AIFC")
+        {
+            let (probe, state) = super::aiff::open(&mut open_file, span_ms, chunk_frames)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Aiff(Box::new(state)),
+            });
         }
         if header_len >= 4 && header[..4] == *b"wvpk" {
             let (probe, state) =
@@ -308,7 +410,7 @@ impl StrictReader {
         }
         Err(AudioTestError::new(
             ErrorCode::UnsupportedContainer,
-            "input is neither native FLAC, RIFF/WAVE PCM, WavPack nor Monkey's Audio",
+            "input is neither native FLAC, WAV/RF64/AIFF PCM, WavPack nor Monkey's Audio",
         ))
     }
 
@@ -333,8 +435,12 @@ impl StrictReader {
         };
         let source_frames = read_end - read_start;
         let probe = AudioProbe {
-            container: ContainerKind::Wav,
-            codec: CodecKind::PcmInteger,
+            container: parsed.container,
+            codec: match parsed.sample_format {
+                SampleFormat::Integer => CodecKind::PcmInteger,
+                SampleFormat::Float => CodecKind::PcmFloat,
+            },
+            sample_format: parsed.sample_format,
             sample_rate: parsed.sample_rate,
             channels: parsed.channels,
             bits_per_sample: parsed.bits_per_sample,
@@ -348,6 +454,7 @@ impl StrictReader {
             block_align: parsed.block_align,
             channels: parsed.channels,
             bits_per_sample: parsed.bits_per_sample,
+            sample_format: parsed.sample_format,
             chunk_frames,
             next_frame: read_start,
             end_frame: read_end,
@@ -514,6 +621,7 @@ impl StrictReader {
         let probe = AudioProbe {
             container: ContainerKind::Flac,
             codec: CodecKind::FlacInteger,
+            sample_format: SampleFormat::Integer,
             sample_rate,
             channels: channels as u16,
             bits_per_sample: bits_per_sample as u16,
@@ -565,6 +673,7 @@ impl StrictReader {
     pub fn next_chunk(&mut self) -> Result<Option<AudioChunk>> {
         match &mut self.state {
             ReaderState::Wav(state) => next_wav_chunk(&mut self.open_file, state),
+            ReaderState::Aiff(state) => super::aiff::next_chunk(&mut self.open_file, state),
             ReaderState::Flac(state) => next_flac_chunk(state),
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
@@ -612,39 +721,81 @@ fn next_wav_chunk(open_file: &mut OpenFile, state: &mut WavState) -> Result<Opti
         });
     }
     let channels = usize::from(state.channels);
-    let mut planes = vec![Vec::with_capacity(frames); channels];
-    match state.bits_per_sample {
-        16 => {
-            for frame in bytes.chunks_exact(2 * channels) {
-                for (channel, plane) in planes.iter_mut().enumerate() {
-                    let offset = channel * 2;
-                    plane.push(i32::from(i16::from_le_bytes([
-                        frame[offset],
-                        frame[offset + 1],
-                    ])));
+    let chunk = match state.sample_format {
+        SampleFormat::Integer => {
+            let mut planes = vec![Vec::with_capacity(frames); channels];
+            match state.bits_per_sample {
+                16 => {
+                    for frame in bytes.chunks_exact(2 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 2;
+                            plane.push(i32::from(i16::from_le_bytes([
+                                frame[offset],
+                                frame[offset + 1],
+                            ])));
+                        }
+                    }
                 }
-            }
-        }
-        24 => {
-            for frame in bytes.chunks_exact(3 * channels) {
-                for (channel, plane) in planes.iter_mut().enumerate() {
-                    let offset = channel * 3;
-                    let raw = u32::from(frame[offset])
-                        | (u32::from(frame[offset + 1]) << 8)
-                        | (u32::from(frame[offset + 2]) << 16);
-                    let value = if raw & 0x80_0000 != 0 {
-                        (raw | 0xff00_0000) as i32
-                    } else {
-                        raw as i32
-                    };
-                    plane.push(value);
+                24 => {
+                    for frame in bytes.chunks_exact(3 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 3;
+                            let raw = u32::from(frame[offset])
+                                | (u32::from(frame[offset + 1]) << 8)
+                                | (u32::from(frame[offset + 2]) << 16);
+                            let value = if raw & 0x80_0000 != 0 {
+                                (raw | 0xff00_0000) as i32
+                            } else {
+                                raw as i32
+                            };
+                            plane.push(value);
+                        }
+                    }
                 }
+                32 => {
+                    for frame in bytes.chunks_exact(4 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 4;
+                            plane.push(i32::from_le_bytes(
+                                frame[offset..offset + 4].try_into().unwrap(),
+                            ));
+                        }
+                    }
+                }
+                _ => unreachable!("validated in WAV parser"),
             }
+            AudioChunk::new(planes)?
         }
-        _ => unreachable!("validated in WAV parser"),
-    }
+        SampleFormat::Float => {
+            let mut planes = vec![Vec::with_capacity(frames); channels];
+            match state.bits_per_sample {
+                32 => {
+                    for frame in bytes.chunks_exact(4 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 4;
+                            let value =
+                                f32::from_le_bytes(frame[offset..offset + 4].try_into().unwrap());
+                            plane.push(f64::from(value));
+                        }
+                    }
+                }
+                64 => {
+                    for frame in bytes.chunks_exact(8 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 8;
+                            let value =
+                                f64::from_le_bytes(frame[offset..offset + 8].try_into().unwrap());
+                            plane.push(value);
+                        }
+                    }
+                }
+                _ => unreachable!("validated in WAV parser"),
+            }
+            AudioChunk::new_float(planes)?
+        }
+    };
     state.next_frame += frames as u64;
-    Ok(Some(AudioChunk { channels: planes }))
+    Ok(Some(chunk))
 }
 
 fn next_flac_chunk(state: &mut FlacState) -> Result<Option<AudioChunk>> {
@@ -755,9 +906,7 @@ fn next_flac_chunk(state: &mut FlacState) -> Result<Option<AudioChunk>> {
                     .iter()
                     .map(|plane| plane[cursor..cursor + take].to_vec())
                     .collect();
-                state.pending.push_back(AudioChunk {
-                    channels: chunk_channels,
-                });
+                state.pending.push_back(AudioChunk::new(chunk_channels)?);
                 cursor += take;
             }
             state.emitted_frames = state
@@ -986,6 +1135,8 @@ fn flac_block_name(kind: u8) -> &'static str {
 }
 
 struct ParsedWav {
+    container: ContainerKind,
+    sample_format: SampleFormat,
     sample_rate: u32,
     channels: u16,
     bits_per_sample: u16,
@@ -999,31 +1150,109 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
     let mut header = [0u8; 12];
     open_file.file_mut().seek(SeekFrom::Start(0))?;
     open_file.file_mut().read_exact(&mut header)?;
-    if &header[..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+    let is_rf64 = &header[..4] == b"RF64" || &header[..4] == b"BW64";
+    if !(is_rf64 || &header[..4] == b"RIFF") || &header[8..12] != b"WAVE" {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedContainer,
-            "missing RIFF/WAVE header",
+            "missing RIFF/RF64/WAVE header",
         ));
     }
-    let riff_size = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
-    let riff_end = 8u64
-        .checked_add(riff_size)
-        .ok_or_else(|| AudioTestError::new(ErrorCode::InvalidMetadata, "RIFF size overflow"))?;
-    if riff_end > file_len {
-        return Err(AudioTestError::new(
-            ErrorCode::Truncated,
-            "RIFF size exceeds file length",
-        ));
-    }
+    let header_size = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+    let mut chunks = Vec::new();
+    let (riff_end, ds64) = if is_rf64 {
+        if header_size != u64::from(u32::MAX) {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "RF64/BW64 header size must be 0xFFFFFFFF (ds64 carries the real size)",
+            ));
+        }
+        if file_len < 12 + 8 + 28 {
+            return Err(AudioTestError::new(
+                ErrorCode::Truncated,
+                "truncated RF64 ds64 chunk",
+            ));
+        }
+        open_file.file_mut().seek(SeekFrom::Start(12))?;
+        let mut ds_header = [0u8; 8];
+        open_file.file_mut().read_exact(&mut ds_header)?;
+        if &ds_header[..4] != b"ds64" {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "RF64/BW64 must start with a ds64 chunk",
+            ));
+        }
+        let ds_size = u64::from(u32::from_le_bytes(ds_header[4..8].try_into().unwrap()));
+        if ds_size < 28 {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "RF64 ds64 chunk is shorter than 28 bytes",
+            ));
+        }
+        if ds_size > MAX_WAV_DS64_BYTES {
+            return Err(AudioTestError::new(
+                ErrorCode::LimitExceeded,
+                "RF64 ds64 chunk exceeds the strict limit",
+            ));
+        }
+        let mut ds_bytes = [0u8; 28];
+        open_file.file_mut().read_exact(&mut ds_bytes)?;
+        let riff_size = u64::from_le_bytes(ds_bytes[0..8].try_into().unwrap());
+        let data_size = u64::from_le_bytes(ds_bytes[8..16].try_into().unwrap());
+        let sample_count = u64::from_le_bytes(ds_bytes[16..24].try_into().unwrap());
+        let table_length = u64::from(u32::from_le_bytes(ds_bytes[24..28].try_into().unwrap()));
+        let table_bytes = table_length.checked_mul(12).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::InvalidMetadata, "RF64 ds64 table size overflow")
+        })?;
+        if 28u64
+            .checked_add(table_bytes)
+            .is_none_or(|min| min > ds_size)
+        {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "RF64 ds64 table does not fit its chunk",
+            ));
+        }
+        let riff_end = 8u64
+            .checked_add(riff_size)
+            .ok_or_else(|| AudioTestError::new(ErrorCode::InvalidMetadata, "RF64 size overflow"))?;
+        if riff_end > file_len {
+            return Err(AudioTestError::new(
+                ErrorCode::Truncated,
+                "RF64 ds64 RIFF size exceeds file length",
+            ));
+        }
+        if riff_end < 12 + 8 + ds_size {
+            return Err(AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "RF64 ds64 chunk runs past the declared RIFF size",
+            ));
+        }
+        chunks.push("ds64".into());
+        let data_end = 12u64 + 8 + ds_size;
+        let padded = data_end + (ds_size & 1);
+        let position = if padded <= riff_end { padded } else { data_end };
+        (riff_end, Some((data_size, sample_count, position)))
+    } else {
+        let riff_end = 8u64
+            .checked_add(header_size)
+            .ok_or_else(|| AudioTestError::new(ErrorCode::InvalidMetadata, "RIFF size overflow"))?;
+        if riff_end > file_len {
+            return Err(AudioTestError::new(
+                ErrorCode::Truncated,
+                "RIFF size exceeds file length",
+            ));
+        }
+        (riff_end, None)
+    };
     if riff_end < 12 {
         return Err(AudioTestError::new(
             ErrorCode::InvalidMetadata,
             "RIFF size too small for WAVE header",
         ));
     }
-
-    let mut position = 12u64;
-    let mut chunks = Vec::new();
+    let mut position = ds64.map_or(12, |(_, _, position)| position);
+    let ds64_data_size = ds64.map(|(data_size, _, _)| data_size);
+    let ds64_sample_count = ds64.map(|(_, sample_count, _)| sample_count);
     let mut fmt = None;
     let mut data = None;
     while position < riff_end {
@@ -1050,7 +1279,19 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
         ];
         let size = u64::from(u32::from_le_bytes(chunk_header[4..8].try_into().unwrap()));
         let data_start = position + 8;
-        let data_end = data_start.checked_add(size).ok_or_else(|| {
+        let data_placeholder = is_rf64 && &id == b"data" && size == u64::from(u32::MAX);
+        let chunk_data_size = if data_placeholder {
+            let Some(ds64_data_size) = ds64_data_size else {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "WAV data chunk uses the RF64 size placeholder without ds64",
+                ));
+            };
+            ds64_data_size
+        } else {
+            size
+        };
+        let data_end = data_start.checked_add(chunk_data_size).ok_or_else(|| {
             AudioTestError::new(ErrorCode::InvalidMetadata, "WAV chunk size overflow")
         })?;
         if data_end > riff_end {
@@ -1086,8 +1327,23 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
                         "multiple WAV data chunks are not supported",
                     ));
                 }
-                data = Some((data_start, size));
+                if !data_placeholder
+                    && let Some(ds64_data_size) = ds64_data_size
+                    && ds64_data_size != size
+                {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        "RF64 data chunk size disagrees with ds64 data size",
+                    ));
+                }
+                data = Some((data_start, chunk_data_size));
                 chunks.push("data".into());
+            }
+            b"ds64" => {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "duplicate or misplaced WAV ds64 chunk",
+                ));
             }
             _ => {
                 let name = String::from_utf8_lossy(&id).trim().to_string();
@@ -1098,7 +1354,7 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
                 });
             }
         }
-        let padded = data_end + (size & 1);
+        let padded = data_end + (chunk_data_size & 1);
         position = if padded <= riff_end { padded } else { data_end };
     }
 
@@ -1116,7 +1372,23 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
         ));
     }
     let total_frames = data_size / fmt.block_align;
+    if let Some(sample_count) = ds64_sample_count
+        && sample_count != total_frames
+    {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            format!(
+                "RF64 ds64 sample count {sample_count} does not match data frames {total_frames}"
+            ),
+        ));
+    }
     Ok(ParsedWav {
+        container: if is_rf64 {
+            ContainerKind::Rf64
+        } else {
+            ContainerKind::Wav
+        },
+        sample_format: fmt.sample_format,
         sample_rate: fmt.sample_rate,
         channels: fmt.channels,
         bits_per_sample: fmt.bits_per_sample,
@@ -1128,6 +1400,7 @@ fn parse_wav(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedWav> {
 }
 
 struct WavFmt {
+    sample_format: SampleFormat,
     sample_rate: u32,
     channels: u16,
     bits_per_sample: u16,
@@ -1141,7 +1414,7 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
     let byte_rate = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
     let block_align = u16::from_le_bytes([bytes[12], bytes[13]]);
     let bits_per_sample = u16::from_le_bytes([bytes[14], bytes[15]]);
-    if format_tag == 0xFFFE {
+    let sample_format = if format_tag == 0xFFFE {
         if bytes.len() < 40 {
             return Err(AudioTestError::new(
                 ErrorCode::InvalidMetadata,
@@ -1157,20 +1430,20 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
         }
         let valid_bits = u16::from_le_bytes([bytes[18], bytes[19]]);
         let subformat = u16::from_le_bytes([bytes[24], bytes[25]]);
-        if subformat != 1 {
-            return Err(AudioTestError::new(
-                if subformat == 3 {
-                    ErrorCode::UnsupportedSampleFormat
-                } else {
-                    ErrorCode::UnsupportedCodec
-                },
-                format!("unsupported WAVE_FORMAT_EXTENSIBLE subformat {subformat}"),
-            ));
-        }
-        if bytes[24..40] != PCM_SUBFORMAT_GUID {
+        let (sample_format, guid) = match subformat {
+            1 => (SampleFormat::Integer, &PCM_SUBFORMAT_GUID),
+            3 => (SampleFormat::Float, &FLOAT_SUBFORMAT_GUID),
+            _ => {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedCodec,
+                    format!("unsupported WAVE_FORMAT_EXTENSIBLE subformat {subformat}"),
+                ));
+            }
+        };
+        if bytes[24..40] != *guid {
             return Err(AudioTestError::new(
                 ErrorCode::InvalidMetadata,
-                "malformed WAVE_FORMAT_EXTENSIBLE PCM subformat GUID",
+                "malformed WAVE_FORMAT_EXTENSIBLE subformat GUID",
             ));
         }
         if valid_bits != bits_per_sample {
@@ -1179,17 +1452,17 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
                 format!("truncated WAV valid bits {valid_bits} in {bits_per_sample}-bit container"),
             ));
         }
+        sample_format
     } else if format_tag == 3 {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            "floating-point WAV is not supported",
-        ));
-    } else if format_tag != 1 {
+        SampleFormat::Float
+    } else if format_tag == 1 {
+        SampleFormat::Integer
+    } else {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedCodec,
             format!("unsupported WAV format tag {format_tag}"),
         ));
-    }
+    };
 
     if !matches!(channels, 1 | 2) {
         return Err(AudioTestError::new(
@@ -1197,7 +1470,11 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
             format!("unsupported WAV channel count {channels}"),
         ));
     }
-    if !matches!(bits_per_sample, 16 | 24) {
+    let supported_bits = match sample_format {
+        SampleFormat::Integer => matches!(bits_per_sample, 16 | 24 | 32),
+        SampleFormat::Float => matches!(bits_per_sample, 32 | 64),
+    };
+    if !supported_bits {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported WAV bits per sample {bits_per_sample}"),
@@ -1222,6 +1499,7 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
         ));
     }
     Ok(WavFmt {
+        sample_format,
         sample_rate,
         channels,
         bits_per_sample,

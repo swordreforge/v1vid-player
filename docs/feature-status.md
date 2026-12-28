@@ -436,10 +436,11 @@
 - Audio-test and safe library downsampling remain a read-only A1 prototype: P0/P2 prototype
   benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
-  (strict FLAC/WAV/WavPack/APE native read, explicit `FullFile`/`SeekSpan` CUE span modes
-  for FLAC and lossless 16/24-bit mono/stereo WavPack and Monkey's Audio, shared trailing
-  APEv2/ID3v1 validation, file identity, CUE/reference source resolution, bounded
-  cancel/limit helpers, two-pass streaming
+  (strict FLAC, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE
+  float32/64, AIFF/AIFF-C big/little-endian integer 16/24/32-bit and fl32/fl64, and
+  lossless 16/24-bit mono/stereo WavPack/APE; explicit `FullFile`/`SeekSpan` CUE span
+  modes; shared trailing APEv2/ID3v1 validation; file identity, CUE/reference source
+  resolution, bounded cancel/limit helpers, two-pass streaming
   split spectral evidence in `spectrum.rs`/`evidence.rs`, single-worker `AudioTestJob` with
   `paths`/`high_rate`/`library` scopes, one paginated complete report, stale report/job
   rejection, cancellation and two-way mutual exclusion with other background jobs), with
@@ -469,7 +470,8 @@
   plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs and
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
   metadata and `complete=false`; quick FLAC/WavPack/APE use span seeks, with FLAC skipping
-  whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs).
+  whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; WAV/RF64/AIFF
+  seek directly).
   Unsupported container/codec/rate/format entries are reported as skipped rather than errors
   and show a Chinese skip reason; tab entry and job completion refresh the library snapshot.
   A3–A5 trial/write UI, DB writes,

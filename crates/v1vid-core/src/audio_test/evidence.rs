@@ -1,7 +1,7 @@
 //! Split spectral evidence for the audio-test A1 core.
 //!
 //! This module ports the cliff-first v2 prototype (`analyze_v2.py`) onto the
-//! strict FLAC/WAV/WavPack reader. It deliberately does not emit a production
+//! strict FLAC/WAV/RF64/AIFF/WavPack/APE reader. It deliberately does not emit a production
 //! `suspected_upsample` label or target list: band-limit cliffs, mirror images,
 //! fixed conversion tones, ultrasonic descriptors and insufficient-data flags
 //! are returned as separate evidence. Thresholds remain prototype values until
@@ -16,7 +16,9 @@ use super::identity::{FileSnapshot, OpenFile};
 use super::job::{CancelFlag, StreamLimits};
 use super::source::ResolvedSource;
 use super::spectrum::{self, ActiveSpectrum, SpectrumParams};
-use super::strict::{AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, FlacSpanMode, StrictReader};
+use super::strict::{
+    AudioProbe, ContainerKind, DEFAULT_CHUNK_FRAMES, FlacSpanMode, SampleFormat, StrictReader,
+};
 
 pub const ANALYZER_NAME: &str = "cliff-v2-a1";
 pub const STANDARD_RATES: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -142,6 +144,8 @@ pub struct SampledCoverage {
 pub struct EvidenceReport {
     pub analyzer: String,
     pub container: ContainerKind,
+    #[serde(default)]
+    pub sample_format: SampleFormat,
     pub sample_rate: u32,
     pub bits_per_sample: u16,
     pub source_frames: u64,
@@ -683,6 +687,7 @@ fn analyze_file_with_snapshot(
     Ok(EvidenceReport {
         analyzer: ANALYZER_NAME.to_string(),
         container: probe.container,
+        sample_format: probe.sample_format,
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,
@@ -692,7 +697,7 @@ fn analyze_file_with_snapshot(
     })
 }
 
-/// Analyzes a strict FLAC/WAV/WavPack file (optionally a CUE span) and returns split
+/// Analyzes a strict FLAC/WAV/RF64/AIFF/WavPack/APE file (optionally a CUE span) and returns split
 /// read-only spectral evidence. The source is reopened for the second pass and
 /// both passes verify that the file stayed unchanged. No target list,
 /// production classification or write path is produced.
@@ -814,6 +819,7 @@ fn open_quick_segment(
     )?;
     let current = reader.probe();
     if current.container != probe.container
+        || current.sample_format != probe.sample_format
         || current.sample_rate != probe.sample_rate
         || current.channels != probe.channels
         || current.bits_per_sample != probe.bits_per_sample
@@ -1031,6 +1037,7 @@ fn analyze_file_with_snapshot_quick(
     Ok(EvidenceReport {
         analyzer: ANALYZER_NAME.to_string(),
         container: probe.container,
+        sample_format: probe.sample_format,
         sample_rate: probe.sample_rate,
         bits_per_sample: probe.bits_per_sample,
         source_frames: probe.source_frames,

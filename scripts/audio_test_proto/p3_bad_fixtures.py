@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/WAV/WavPack/APE cases from repository fixtures and
-synthetic PCM without reading any user music. It writes a manifest with
-SHA-256 hashes and can copy a curated subset into the tracked libFuzzer corpus.
+The script derives bad FLAC/WAV/RF64/AIFF/WavPack/APE cases from repository
+fixtures and synthetic PCM without reading any user music. It writes a manifest
+with SHA-256 hashes and can copy a curated subset into the tracked libFuzzer
+corpus.
 """
 
 from __future__ import annotations
@@ -133,6 +134,119 @@ def riff_wave(chunks: list[tuple[bytes, bytes]], riff_size_override: int | None 
             body += b"\0"
     riff_size = 4 + len(body) if riff_size_override is None else riff_size_override
     return b"RIFF" + struct.pack("<I", riff_size) + b"WAVE" + bytes(body)
+
+
+def wav_chunk(ident: bytes, payload: bytes) -> bytes:
+    out = bytearray(ident)
+    out += struct.pack("<I", len(payload))
+    out += payload
+    if len(payload) & 1:
+        out.append(0)
+    return bytes(out)
+
+
+def rf64_wav(channels: int, rate: int, bits: int, data: bytes) -> bytes:
+    fmt = wav_chunk(b"fmt ", fmt_pcm(channels, rate, bits))
+    block_align = (bits // 8) * channels
+    frames = len(data) // block_align
+    data_chunk = b"data" + struct.pack("<I", 0xFFFFFFFF) + data
+    if len(data) & 1:
+        data_chunk += b"\0"
+    body_size = 4 + 36 + len(fmt) + len(data_chunk)
+    ds64_payload = struct.pack("<QQQI", body_size, len(data), frames, 0)
+    body = b"WAVE" + wav_chunk(b"ds64", ds64_payload) + fmt + data_chunk
+    return b"RF64" + struct.pack("<I", 0xFFFFFFFF) + body
+
+
+def extended80(rate: int) -> bytes:
+    leading = rate.bit_length() - 1
+    exponent = 16383 + leading
+    mantissa = rate << (63 - leading)
+    return struct.pack(">H", exponent) + struct.pack(">Q", mantissa)
+
+
+def aiff_chunk(ident: bytes, payload: bytes) -> bytes:
+    out = bytearray(ident)
+    out += struct.pack(">I", len(payload))
+    out += payload
+    if len(payload) & 1:
+        out.append(0)
+    return bytes(out)
+
+
+def aiff_file(
+    compression: bytes | None,
+    channels: int,
+    rate: int,
+    bits: int,
+    frames: int,
+    sound: bytes,
+) -> bytes:
+    is_aifc = compression is not None
+    chunks = bytearray()
+    if is_aifc:
+        chunks += aiff_chunk(b"FVER", struct.pack(">I", 0xA2805140))
+    comm = bytearray(
+        struct.pack(">HIH", channels, frames, bits) + extended80(rate)
+    )
+    if compression is not None:
+        comm += compression + b"\0\0"
+    chunks += aiff_chunk(b"COMM", bytes(comm))
+    chunks += aiff_chunk(b"SSND", struct.pack(">II", 0, 0) + sound)
+    body = (b"AIFC" if is_aifc else b"AIFF") + bytes(chunks)
+    return b"FORM" + struct.pack(">I", len(body)) + body
+
+
+def pcm16_bytes(channels: int, frames: int = 240, big_endian: bool = False) -> bytes:
+    output = bytearray()
+    for frame in range(frames):
+        for channel in range(channels):
+            value = int(round(12000 * math.sin(2 * math.pi * (440 + 90 * channel) * frame / 48000)))
+            output += struct.pack(">h" if big_endian else "<h", value)
+    return bytes(output)
+
+
+def pcm24_bytes(channels: int, frames: int = 240, big_endian: bool = False) -> bytes:
+    output = bytearray()
+    for frame in range(frames):
+        for channel in range(channels):
+            value = int(round(4_000_000 * math.sin(2 * math.pi * (330 + 70 * channel) * frame / 96000)))
+            raw = (value & 0xFFFFFF).to_bytes(3, "big" if big_endian else "little")
+            output += raw
+    return bytes(output)
+
+
+def pcm32_bytes(channels: int, frames: int = 240) -> bytes:
+    output = bytearray()
+    for frame in range(frames):
+        for channel in range(channels):
+            value = int(round(1_000_000_000 * math.sin(2 * math.pi * (550 + 80 * channel) * frame / 96000)))
+            output += struct.pack("<i", value)
+    return bytes(output)
+
+
+def float_wav_bytes(bits: int, channels: int, frames: int = 240, nan: bool = False) -> bytes:
+    output = bytearray()
+    fmt = "f" if bits == 32 else "d"
+    pack = "<" + fmt
+    for frame in range(frames):
+        for channel in range(channels):
+            value = 0.3 * math.sin(2 * math.pi * (440 + 110 * channel) * frame / 48000)
+            if nan and frame == 5 and channel == 0:
+                value = float("nan")
+            output += struct.pack(pack, value)
+    return bytes(output)
+
+
+def aiff_float_bytes(bits: int, channels: int, frames: int = 240) -> bytes:
+    output = bytearray()
+    fmt = "f" if bits == 32 else "d"
+    pack = ">" + fmt
+    for frame in range(frames):
+        for channel in range(channels):
+            value = 0.25 * math.sin(2 * math.pi * (330 + 100 * channel) * frame / 48000)
+            output += struct.pack(pack, value)
+    return bytes(output)
 
 
 def fmt_pcm(channels: int, rate: int, bits: int, tag: int = 1) -> bytes:
@@ -311,6 +425,71 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "odd-sized JUNK chunk with RIFF padding",
     )
 
+    cases["valid_pcm32.wav"] = (
+        riff_wave(
+            [
+                (b"fmt ", fmt_pcm(2, 96_000, 32, tag=1)),
+                (b"data", pcm32_bytes(2)),
+            ]
+        ),
+        "32-bit integer stereo 96 kHz WAV",
+    )
+    cases["valid_float32.wav"] = (
+        riff_wave(
+            [
+                (b"fmt ", fmt_pcm(2, 48_000, 32, tag=3)),
+                (b"data", float_wav_bytes(32, 2)),
+            ]
+        ),
+        "32-bit IEEE float stereo WAV",
+    )
+    cases["valid_float64.wav"] = (
+        riff_wave(
+            [
+                (b"fmt ", fmt_pcm(1, 96_000, 64, tag=3)),
+                (b"data", float_wav_bytes(64, 1)),
+            ]
+        ),
+        "64-bit IEEE float mono WAV",
+    )
+    cases["wav-float-nan.wav"] = (
+        riff_wave(
+            [
+                (b"fmt ", fmt_pcm(2, 48_000, 32, tag=3)),
+                (b"data", float_wav_bytes(32, 2, nan=True)),
+            ]
+        ),
+        "float WAV containing NaN",
+    )
+    cases["valid_rf64_16b.wav"] = (
+        rf64_wav(2, 48_000, 16, pcm16_bytes(2)),
+        "16-bit stereo RF64 with ds64 and data size placeholder",
+    )
+    cases["valid_aiff_16b.aiff"] = (
+        aiff_file(None, 2, 48_000, 16, 240, pcm16_bytes(2, big_endian=True)),
+        "classic big-endian 16-bit stereo AIFF",
+    )
+    cases["valid_aifc_sowt_24b.aifc"] = (
+        aiff_file(b"sowt", 2, 96_000, 24, 240, pcm24_bytes(2)),
+        "AIFF-C sowt little-endian 24-bit stereo",
+    )
+    cases["valid_aifc_fl32.aifc"] = (
+        aiff_file(b"fl32", 2, 48_000, 32, 240, aiff_float_bytes(32, 2)),
+        "AIFF-C fl32 big-endian float stereo",
+    )
+    cases["valid_aifc_fl64.aifc"] = (
+        aiff_file(b"fl64", 1, 96_000, 64, 240, aiff_float_bytes(64, 1)),
+        "AIFF-C fl64 big-endian float mono",
+    )
+    cases["aiff-bad-compression.aifc"] = (
+        aiff_file(b"alaw", 1, 48_000, 16, 240, pcm16_bytes(1, big_endian=True)),
+        "unsupported AIFF-C alaw compression",
+    )
+    cases["aiff-truncated.aiff"] = (
+        aiff_file(None, 1, 48_000, 16, 240, pcm16_bytes(1, big_endian=True))[:-5],
+        "truncated AIFF SSND payload",
+    )
+
     wavpack16 = WAVPACK_16.read_bytes()
     wavpack24 = WAVPACK_24.read_bytes()
     cases["valid_48k_16b_stereo.wv"] = (
@@ -430,6 +609,13 @@ CORPUS_SEEDS = [
     "ape-corrupt-crc.ape",
     "ape-truncated.ape",
     "ape-huge-header.ape",
+    "valid_pcm32.wav",
+    "valid_float32.wav",
+    "valid_rf64_16b.wav",
+    "valid_aiff_16b.aiff",
+    "valid_aifc_fl32.aifc",
+    "wav-float-nan.wav",
+    "aiff-bad-compression.aifc",
 ]
 
 

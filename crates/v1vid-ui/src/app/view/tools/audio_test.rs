@@ -176,7 +176,14 @@ fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
     if let Some(evidence) = &entry.evidence {
         let mut actual = vec![
             format!("观测 {}", audio_test_rate_label(evidence.sample_rate)),
-            format!("{} bit", evidence.bits_per_sample),
+            match evidence.sample_format {
+                v1vid_core::audio_test::SampleFormat::Integer => {
+                    format!("{} bit 整数", evidence.bits_per_sample)
+                }
+                v1vid_core::audio_test::SampleFormat::Float => {
+                    format!("{}-bit 浮点", evidence.bits_per_sample)
+                }
+            },
             format!("{} 声道", evidence.channels.len()),
             format!("{:?}", evidence.container).to_lowercase(),
             format!("{} 帧", evidence.source_frames),
@@ -965,7 +972,7 @@ impl App {
         }
         if report.mode == AudioTestMode::Quick {
             rows.push(
-                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC。仅供查看，完整复核请切换全曲模式。")
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，WAV/RF64/AIFF 直接 seek。仅供查看，完整复核请切换全曲模式。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1251,7 +1258,7 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / 整数 PCM WAV / 无损整数 WavPack / 无损 APE，已跳过"
+                        "当前支持原生 FLAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE，已跳过"
                     }
                     "unsupported_codec" => "不支持的音频编码，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",

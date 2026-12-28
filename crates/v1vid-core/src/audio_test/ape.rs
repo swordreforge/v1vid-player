@@ -23,7 +23,7 @@ use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
     AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan,
-    SUPPORTED_SAMPLE_RATES,
+    SUPPORTED_SAMPLE_RATES, SampleFormat,
 };
 
 const MAGIC: &[u8; 4] = b"MAC ";
@@ -200,6 +200,7 @@ pub(super) fn open(
     let probe = AudioProbe {
         container: ContainerKind::Ape,
         codec: CodecKind::ApeInteger,
+        sample_format: SampleFormat::Integer,
         sample_rate,
         channels,
         bits_per_sample,

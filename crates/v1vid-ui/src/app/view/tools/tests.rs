@@ -913,6 +913,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     let evidence = EvidenceReport {
         analyzer: "cliff-v2-a1".into(),
         container: ContainerKind::Flac,
+        sample_format: v1vid_core::audio_test::SampleFormat::Integer,
         sample_rate: 96_000,
         bits_per_sample: 24,
         source_frames: 192_000,

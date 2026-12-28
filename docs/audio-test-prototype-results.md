@@ -5,8 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 36 通过/6 ignored（含 WavPack/APE 扩展，见
-§5.7–§5.8、§5.10、§5.12–§5.13），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 39 通过/6 ignored（含 WavPack/APE/PCM
+变体扩展，见 §5.7–§5.8、§5.10、§5.12–§5.14），`a1_align.py` 7/7 合成夹具并抽检 2 个授权真实
+文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 490 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
 注入尚未完成。
@@ -591,6 +592,42 @@ P3 剩余事项：
   脚本（无外部 APE 编码器；编码器仅用于生成长度可控的 tracked 夹具；10 分钟 APE 编码夹具未
   生成）；后续真实库验收可单独做。无目标/试算/写入/生产分类变更，P1 校准门槛继续关闭。未支持
   8-bit/32-bit、多声道、<3930、前置 junk/ID3v2 和非 `MAC ` 开头文件。
+
+### 5.14 格式扩展：PCM 变体（WAV 32-bit/float、RF64、AIFF/AIFF-C）（2026-12-28）
+
+- 位置：`crates/v1vid-core/src/audio_test/{strict,aiff,spectrum,evidence}.rs`、`tests.rs`；
+  UI 格式展示/跳过/quick 文案（`app/view/tools/audio_test.rs`、`form_cache.rs`）；
+  `scripts/audio_test_proto/p3_bad_fixtures.py`；fuzz 语料。
+- **样本模型**：`SampleFormat::{Integer, Float}` 写入 `AudioProbe`/`EvidenceReport`；`AudioChunk`
+  支持原生整数或 `f64` 浮点平面，构造时拒绝 NaN/Inf；`to_normalized_f64` 对整数按位深归一化、
+  对浮点原样透传（不再量化 float 为整数）；`spectrum.rs` 两遍流式与活跃窗 PSD 直接使用归一化
+  样本。UI 观测规格分开显示 `N bit 整数` / `N-bit 浮点`（`24 bit 整数` 等），form_cache
+  纳入 `sample_format`。`ContainerKind` 新增 `rf64`、`aiff`，`CodecKind` 新增 `PcmFloat`。
+- **WAV/RF64**：RIFF 与 RF64/BW64 共用解析器。RF64 要求 `ds64` 为首块、`riff size` 与
+  `0xFFFFFFFF` 占位、64-bit `dataSize`/`sampleCount` 精确一致，`ds64` 表长度与块大小受限
+  （1 MiB）。`fmt ` 格式标签 1（PCM 16/24/32-bit）或 3（IEEE float32/64）、
+  `WAVE_FORMAT_EXTENSIBLE` 对应 subformat GUID（PCM=1、float=3，`validBits == containerBits`）；
+  拒绝 8-bit、浮点 16/24-bit、未知格式/部分有效位、畸形 GUID、块对齐/字节率/采样率错误、
+  RF64 大小不一致与重复 `data`。浮点解码逐样本检查 NaN/Inf，失败返回 `decode_failed`。
+- **AIFF/AIFF-C**：严格 FORM/AIFF 或 FORM/AIFC，检查 FORM 长度/块边界/奇数补位；`COMM` 校验
+  声道（1/2）、帧数（>0）、80-bit extended 采样率（整数值、受支持列表）、位深；经典 AIFF
+  大端整数 16/24/32-bit，AIFF-C 支持 `NONE`/`twos`（大端整数）、`sowt`（小端整数）、
+  `fl32`/`fl64`（大端浮点），校验压缩名长度、8-bit/未知压缩拒绝；`SSND` 支持 offset 并拒绝
+  非零 blockSize 与不完整帧；COMM 帧数必须等于 SSND 数据帧数。AIFF 浮点同样拒绝 NaN/Inf。
+  文件可含 FVER/未知标准块，chunk 数上限 4096、COMM 上限 4096 B。
+- **Span/quick**：WAV/RF64/AIFF span 直接按帧 seek（无容器校验和）；全曲模式对 FLAC/WavPack/
+  APE 仍校验全文件校验，quick 警告区分“FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧
+  CRC，WAV/RF64/AIFF 直接 seek”。CUE span 精确 slicing 与 `FrameSpan` 规则沿用。
+- **验证**：新增 3 个常规单测（32-bit PCM/float32/float64 WAV、extensible float32、RF64
+  流式/span/错误分支、NaN+Inf 拒绝；AIFF/AIFC 大端/小端整数、fl32/fl64、span、坏压缩/
+  8-bit/帧数不符/坏采样率/blockSize/截断拒绝；float32 全曲证据与 quick 报告 sample_format），
+  `audio_test` 共 **39 通过 / 6 ignored**；UI lib 490 通过/2 ignored，CLI 14 通过；
+  workspace clippy/fmt 通过。`p3_bad_fixtures.py` 扩展至 **58** 个确定性夹具（新增 PCM32、
+  float32/64、float NaN、RF64、AIFF/AIFF-C 有效与坏压缩/截断），fuzz 语料 **32** 个种子
+  （约 427 KiB），`fuzz_corpus_audio_test_is_handled_without_panics` 与 fuzz check 通过。
+- **边界**：未跑真实曲库/真实显示测试（按用户要求本轮跳过）；不支持 8-bit WAV/16-bit 浮点、
+  RIFX（大端 RIFF）、WAVE64、AIFF 8-bit/4-bit/压缩、非有限浮点以外的部分有效位/ADPCM 等；
+  无目标/试算/写入/生产分类变更，P1 校准门槛继续关闭。
 
 ## 6. 下一步（已落盘路线）
 

@@ -111,6 +111,133 @@ fn fmt_chunk(channels: u16, rate: u32, bits: u16) -> Vec<u8> {
     fmt
 }
 
+fn fmt_chunk_with_tag(channels: u16, rate: u32, bits: u16, tag: u16) -> Vec<u8> {
+    let block_align = (bits / 8) * channels;
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&tag.to_le_bytes());
+    fmt.extend_from_slice(&channels.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    fmt.extend_from_slice(&block_align.to_le_bytes());
+    fmt.extend_from_slice(&bits.to_le_bytes());
+    fmt
+}
+
+fn integer_bytes(planes: &[Vec<i32>], bits: u16, big_endian: bool) -> Vec<u8> {
+    let frames = planes[0].len();
+    let bytes_per = usize::from(bits / 8);
+    let mut out = Vec::with_capacity(frames * planes.len() * bytes_per);
+    for frame in 0..frames {
+        for plane in planes {
+            let value = plane[frame];
+            match (bits, big_endian) {
+                (16, true) => out.extend_from_slice(&(value as i16).to_be_bytes()),
+                (16, false) => out.extend_from_slice(&(value as i16).to_le_bytes()),
+                (24, true) => {
+                    let raw = (value as u32).to_be_bytes();
+                    out.extend_from_slice(&raw[1..4]);
+                }
+                (24, false) => {
+                    let raw = (value as u32).to_le_bytes();
+                    out.extend_from_slice(&raw[0..3]);
+                }
+                (32, true) => out.extend_from_slice(&value.to_be_bytes()),
+                (32, false) => out.extend_from_slice(&value.to_le_bytes()),
+                _ => unreachable!(),
+            }
+        }
+    }
+    out
+}
+
+fn build_rf64_wav(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    let fmt = fmt_chunk_with_tag(channels, rate, bits, 1);
+    let block_align = usize::from((bits / 8) * channels);
+    let frames = (data.len() / block_align) as u64;
+    let mut chunks = Vec::new();
+    chunks.extend_from_slice(b"ds64");
+    chunks.extend_from_slice(&28u32.to_le_bytes());
+    let ds64_offset = chunks.len();
+    chunks.extend_from_slice(&[0u8; 28]);
+    chunks.extend_from_slice(b"fmt ");
+    chunks.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    chunks.extend_from_slice(&fmt);
+    chunks.extend_from_slice(b"data");
+    chunks.extend_from_slice(&u32::MAX.to_le_bytes());
+    chunks.extend_from_slice(data);
+    if data.len() & 1 != 0 {
+        chunks.push(0);
+    }
+    let riff_size = 4u64 + chunks.len() as u64;
+    chunks[ds64_offset..ds64_offset + 8].copy_from_slice(&riff_size.to_le_bytes());
+    chunks[ds64_offset + 8..ds64_offset + 16].copy_from_slice(&(data.len() as u64).to_le_bytes());
+    chunks[ds64_offset + 16..ds64_offset + 24].copy_from_slice(&frames.to_le_bytes());
+    chunks[ds64_offset + 24..ds64_offset + 28].copy_from_slice(&0u32.to_le_bytes());
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RF64");
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(&chunks);
+    out
+}
+
+fn extended80(rate: u32) -> [u8; 10] {
+    let leading = 31 - rate.leading_zeros();
+    let exponent = 16_383 + leading;
+    let mantissa = u64::from(rate) << (63 - leading);
+    let mut out = [0u8; 10];
+    out[0..2].copy_from_slice(&(exponent as u16).to_be_bytes());
+    out[2..10].copy_from_slice(&mantissa.to_be_bytes());
+    out
+}
+
+fn push_aiff_chunk(out: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+    out.extend_from_slice(id);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    if payload.len() & 1 != 0 {
+        out.push(0);
+    }
+}
+
+fn build_aiff(
+    aifc_compression: Option<[u8; 4]>,
+    channels: u16,
+    rate: u32,
+    bits: u16,
+    frames: u32,
+    sound: &[u8],
+) -> Vec<u8> {
+    let is_aifc = aifc_compression.is_some();
+    let mut chunks = Vec::new();
+    if is_aifc {
+        push_aiff_chunk(&mut chunks, b"FVER", &0xA280_5140u32.to_be_bytes());
+    }
+    let mut comm = Vec::new();
+    comm.extend_from_slice(&channels.to_be_bytes());
+    comm.extend_from_slice(&frames.to_be_bytes());
+    comm.extend_from_slice(&bits.to_be_bytes());
+    comm.extend_from_slice(&extended80(rate));
+    if let Some(compression) = aifc_compression {
+        comm.extend_from_slice(&compression);
+        comm.extend_from_slice(&[0, 0]); // empty compressionName pstring + pad
+    }
+    push_aiff_chunk(&mut chunks, b"COMM", &comm);
+    let mut ssnd = Vec::new();
+    ssnd.extend_from_slice(&0u32.to_be_bytes());
+    ssnd.extend_from_slice(&0u32.to_be_bytes());
+    ssnd.extend_from_slice(sound);
+    push_aiff_chunk(&mut chunks, b"SSND", &ssnd);
+    let mut body = Vec::new();
+    body.extend_from_slice(if is_aifc { b"AIFC" } else { b"AIFF" });
+    body.extend_from_slice(&chunks);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FORM");
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 fn flac_streaminfo_word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[18..22].try_into().unwrap())
 }
@@ -124,8 +251,28 @@ fn read_all(mut reader: StrictReader) -> super::Result<(Vec<Vec<i32>>, usize)> {
     let mut output = vec![Vec::new(); channels];
     let mut chunks = 0usize;
     while let Some(chunk) = reader.next_chunk()? {
-        assert_eq!(chunk.channels().len(), channels);
-        for (index, channel) in chunk.channels().iter().enumerate() {
+        assert_eq!(chunk.channel_count(), channels);
+        let integer_channels = chunk
+            .integer_channels()
+            .expect("read_all expects integer sample chunks");
+        for (index, channel) in integer_channels.iter().enumerate() {
+            output[index].extend_from_slice(channel);
+        }
+        chunks += 1;
+    }
+    Ok((output, chunks))
+}
+
+fn read_all_float(mut reader: StrictReader) -> super::Result<(Vec<Vec<f64>>, usize)> {
+    let channels = usize::from(reader.probe().channels);
+    let mut output = vec![Vec::new(); channels];
+    let mut chunks = 0usize;
+    while let Some(chunk) = reader.next_chunk()? {
+        assert_eq!(chunk.channel_count(), channels);
+        let float_channels = chunk
+            .float_channels()
+            .expect("read_all_float expects float sample chunks");
+        for (index, channel) in float_channels.iter().enumerate() {
             output[index].extend_from_slice(channel);
         }
         chunks += 1;
@@ -1128,7 +1275,7 @@ fn job_streams_with_limits_cancel_and_change_detection() {
         StreamLimits::default(),
         |chunk| {
             callback_chunks += 1;
-            assert!(!chunk.channels().is_empty());
+            assert!(chunk.channel_count() > 0);
             assert!(chunk.frames() > 0 && chunk.frames() <= 128);
             Ok(())
         },
@@ -1991,6 +2138,468 @@ fn wavpack_quick_uses_span_seek_and_reports_coverage() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn wav_pcm32_float_and_rf64_variants() {
+    let temp = TempDir::new("wav-variants");
+    let int32_values = vec![i32::MIN, -1_000_001, -1, 0, 1, 1_000_001, i32::MAX];
+    let int32_data = integer_bytes(std::slice::from_ref(&int32_values), 32, false);
+    let int32_wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 96_000, 32, 1).as_slice()),
+        (b"data", int32_data.as_slice()),
+    ]);
+    let int32_path = temp.path().join("pcm32.wav");
+    fs::write(&int32_path, int32_wav).unwrap();
+    let reader = StrictReader::open(&int32_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Wav);
+    assert_eq!(reader.probe().codec, CodecKind::PcmInteger);
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Integer);
+    assert_eq!(reader.probe().bits_per_sample, 32);
+    assert_eq!(reader.probe().total_frames, int32_values.len() as u64);
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], int32_values);
+
+    let f32_values = vec![-1.0f32, -0.5, 0.0, 0.25, 0.75, 1.0, 1.5];
+    let mut f32_data = Vec::new();
+    for value in &f32_values {
+        f32_data.extend_from_slice(&value.to_le_bytes());
+    }
+    let f32_wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 48_000, 32, 3).as_slice()),
+        (b"data", f32_data.as_slice()),
+    ]);
+    let f32_path = temp.path().join("float32.wav");
+    fs::write(&f32_path, f32_wav).unwrap();
+    let reader = StrictReader::open(&f32_path).unwrap();
+    assert_eq!(reader.probe().codec, CodecKind::PcmFloat);
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    assert_eq!(reader.probe().bits_per_sample, 32);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    let expected: Vec<f64> = f32_values.iter().map(|&value| f64::from(value)).collect();
+    assert_eq!(decoded[0], expected);
+
+    let f64_values = vec![-1.25f64, -0.1, 0.0, 0.1, 0.5, 1.25];
+    let mut f64_data = Vec::new();
+    for value in &f64_values {
+        f64_data.extend_from_slice(&value.to_le_bytes());
+    }
+    let f64_wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 192_000, 64, 3).as_slice()),
+        (b"data", f64_data.as_slice()),
+    ]);
+    let f64_path = temp.path().join("float64.wav");
+    fs::write(&f64_path, f64_wav).unwrap();
+    let reader = StrictReader::open(&f64_path).unwrap();
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    assert_eq!(reader.probe().bits_per_sample, 64);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    assert_eq!(decoded[0], f64_values);
+
+    let nan_path = temp.path().join("float-nan.wav");
+    let mut nan_data = f32_data.clone();
+    nan_data[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    let nan_wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 48_000, 32, 3).as_slice()),
+        (b"data", nan_data.as_slice()),
+    ]);
+    fs::write(&nan_path, nan_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&nan_path)
+            .and_then(read_all_float)
+            .unwrap_err()
+            .code(),
+        ErrorCode::DecodeFailed
+    );
+    let inf_path = temp.path().join("float-inf.wav");
+    let mut inf_data = f64_data.clone();
+    inf_data[..8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+    let inf_wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 192_000, 64, 3).as_slice()),
+        (b"data", inf_data.as_slice()),
+    ]);
+    fs::write(&inf_path, inf_wav).unwrap();
+    assert_eq!(
+        StrictReader::open(&inf_path)
+            .and_then(read_all_float)
+            .unwrap_err()
+            .code(),
+        ErrorCode::DecodeFailed
+    );
+
+    // WAVE_FORMAT_EXTENSIBLE float32.
+    let mut ext_fmt = Vec::new();
+    ext_fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    ext_fmt.extend_from_slice(&1u16.to_le_bytes());
+    ext_fmt.extend_from_slice(&48_000u32.to_le_bytes());
+    ext_fmt.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+    ext_fmt.extend_from_slice(&4u16.to_le_bytes());
+    ext_fmt.extend_from_slice(&32u16.to_le_bytes());
+    ext_fmt.extend_from_slice(&22u16.to_le_bytes());
+    ext_fmt.extend_from_slice(&32u16.to_le_bytes());
+    ext_fmt.extend_from_slice(&4u32.to_le_bytes());
+    ext_fmt.extend_from_slice(&[
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+        0x71,
+    ]);
+    let ext_path = temp.path().join("extensible-f32.wav");
+    let ext_wav = riff_wave(&[
+        (b"fmt ", ext_fmt.as_slice()),
+        (b"data", f32_data.as_slice()),
+    ]);
+    fs::write(&ext_path, ext_wav).unwrap();
+    let reader = StrictReader::open(&ext_path).unwrap();
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    assert_eq!(decoded[0], expected);
+
+    // RF64 with ds64 carrying 64-bit sizes and a 0xFFFFFFFF data placeholder.
+    let left: Vec<i32> = (0..1000i32).map(|index| index * 17 - 8000).collect();
+    let right: Vec<i32> = (0..1000i32).map(|index| 12_000 - index * 9).collect();
+    let rf_data = integer_bytes(&[left.clone(), right.clone()], 16, false);
+    let rf64 = build_rf64_wav(2, 48_000, 16, &rf_data);
+    let rf64_path = temp.path().join("audio.rf64");
+    fs::write(&rf64_path, &rf64).unwrap();
+    let reader = StrictReader::open(&rf64_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Rf64);
+    assert_eq!(reader.probe().codec, CodecKind::PcmInteger);
+    assert_eq!(reader.probe().bits_per_sample, 16);
+    assert_eq!(reader.probe().total_frames, 1000);
+    assert!(
+        reader
+            .probe()
+            .metadata_blocks
+            .iter()
+            .any(|name| name == "ds64")
+    );
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], left);
+    assert_eq!(decoded[1], right);
+    let span_reader = StrictReader::open_file(
+        OpenFile::open_read_only(&rf64_path).unwrap(),
+        Some((5, 15)),
+        128,
+    )
+    .unwrap();
+    let (span, _) = read_all(span_reader).unwrap();
+    assert_eq!(span[0], left[240..720]);
+    assert_eq!(span[1], right[240..720]);
+
+    let bad_count = temp.path().join("bad-count.rf64");
+    let mut bad_count_bytes = rf64.clone();
+    bad_count_bytes[12 + 8 + 16..12 + 8 + 24].copy_from_slice(&999u64.to_le_bytes());
+    fs::write(&bad_count, bad_count_bytes).unwrap();
+    assert_eq!(
+        StrictReader::open(&bad_count).unwrap_err().code(),
+        ErrorCode::SpecMismatch
+    );
+    let bad_data_size = temp.path().join("bad-data-size.rf64");
+    let mut bad_data_size_bytes = rf64.clone();
+    bad_data_size_bytes[12 + 8 + 8..12 + 8 + 16]
+        .copy_from_slice(&(rf_data.len() as u64 - 2).to_le_bytes());
+    // Use a concrete data chunk size that disagrees with ds64's data size.
+    let data_chunk_header = 12 + 8 + 28 + 8 + 16;
+    bad_data_size_bytes[data_chunk_header + 4..data_chunk_header + 8]
+        .copy_from_slice(&(rf_data.len() as u32).to_le_bytes());
+    fs::write(&bad_data_size, bad_data_size_bytes).unwrap();
+    assert_eq!(
+        StrictReader::open(&bad_data_size).unwrap_err().code(),
+        ErrorCode::SpecMismatch
+    );
+    let no_ds64 = temp.path().join("no-ds64.rf64");
+    let mut no_ds64_bytes = rf64.clone();
+    no_ds64_bytes[12..16].copy_from_slice(b"JUNK");
+    fs::write(&no_ds64, no_ds64_bytes).unwrap();
+    assert_eq!(
+        StrictReader::open(&no_ds64).unwrap_err().code(),
+        ErrorCode::InvalidMetadata
+    );
+}
+
+#[test]
+fn aiff_aifc_integer_and_float_probe_stream_and_span() {
+    let temp = TempDir::new("aiff-variants");
+    let frames = 1000usize;
+    let left: Vec<i32> = (0..frames)
+        .map(|index| index as i32 * 23 - 10_000)
+        .collect();
+    let right: Vec<i32> = (0..frames)
+        .map(|index| 15_000 - index as i32 * 11)
+        .collect();
+
+    let classic = build_aiff(
+        None,
+        2,
+        48_000,
+        16,
+        frames as u32,
+        &integer_bytes(&[left.clone(), right.clone()], 16, true),
+    );
+    let classic_path = temp.path().join("classic.aiff");
+    fs::write(&classic_path, classic).unwrap();
+    let reader = StrictReader::open(&classic_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Aiff);
+    assert_eq!(reader.probe().codec, CodecKind::PcmInteger);
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Integer);
+    assert_eq!(reader.probe().sample_rate, 48_000);
+    assert_eq!(reader.probe().channels, 2);
+    assert_eq!(reader.probe().bits_per_sample, 16);
+    assert_eq!(reader.probe().total_frames, frames as u64);
+    assert!(
+        reader
+            .probe()
+            .metadata_blocks
+            .iter()
+            .any(|name| name == "comm")
+    );
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], left);
+    assert_eq!(decoded[1], right);
+    let span_reader = StrictReader::open_file(
+        OpenFile::open_read_only(&classic_path).unwrap(),
+        Some((10, 20)),
+        128,
+    )
+    .unwrap();
+    let (span, _) = read_all(span_reader).unwrap();
+    assert_eq!(span[0], left[480..960]);
+    assert_eq!(span[1], right[480..960]);
+
+    let values24 = vec![-8_388_608, -1, 0, 1, 8_388_607, 123_456];
+    let sowt = build_aiff(
+        Some(*b"sowt"),
+        1,
+        96_000,
+        24,
+        values24.len() as u32,
+        &integer_bytes(std::slice::from_ref(&values24), 24, false),
+    );
+    let sowt_path = temp.path().join("sowt.aifc");
+    fs::write(&sowt_path, sowt).unwrap();
+    let reader = StrictReader::open(&sowt_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Aiff);
+    assert_eq!(reader.probe().codec, CodecKind::PcmInteger);
+    assert_eq!(reader.probe().bits_per_sample, 24);
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], values24);
+
+    let values32 = vec![i32::MIN, -1, 0, 1, 42, i32::MAX];
+    let aiff32 = build_aiff(
+        None,
+        1,
+        192_000,
+        32,
+        values32.len() as u32,
+        &integer_bytes(std::slice::from_ref(&values32), 32, true),
+    );
+    let aiff32_path = temp.path().join("pcm32.aiff");
+    fs::write(&aiff32_path, aiff32).unwrap();
+    let reader = StrictReader::open(&aiff32_path).unwrap();
+    assert_eq!(reader.probe().bits_per_sample, 32);
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded[0], values32);
+
+    let f32_values = vec![-1.0f32, -0.25, 0.0, 0.5, 1.25];
+    let mut f32_sound = Vec::new();
+    for value in &f32_values {
+        f32_sound.extend_from_slice(&value.to_be_bytes());
+    }
+    let fl32 = build_aiff(
+        Some(*b"fl32"),
+        1,
+        48_000,
+        32,
+        f32_values.len() as u32,
+        &f32_sound,
+    );
+    let fl32_path = temp.path().join("fl32.aifc");
+    fs::write(&fl32_path, fl32).unwrap();
+    let reader = StrictReader::open(&fl32_path).unwrap();
+    assert_eq!(reader.probe().codec, CodecKind::PcmFloat);
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    assert_eq!(reader.probe().bits_per_sample, 32);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    assert_eq!(
+        decoded[0],
+        f32_values.iter().map(|&v| f64::from(v)).collect::<Vec<_>>()
+    );
+
+    let f64_values = vec![-1.5f64, 0.0, 0.375, 1.0];
+    let mut f64_sound = Vec::new();
+    for value in &f64_values {
+        f64_sound.extend_from_slice(&value.to_be_bytes());
+    }
+    let fl64 = build_aiff(
+        Some(*b"fl64"),
+        1,
+        96_000,
+        64,
+        f64_values.len() as u32,
+        &f64_sound,
+    );
+    let fl64_path = temp.path().join("fl64.aifc");
+    fs::write(&fl64_path, fl64).unwrap();
+    let reader = StrictReader::open(&fl64_path).unwrap();
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    assert_eq!(reader.probe().bits_per_sample, 64);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    assert_eq!(decoded[0], f64_values);
+
+    let nan_path = temp.path().join("fl32-nan.aifc");
+    let mut nan_sound = f32_sound.clone();
+    nan_sound[..4].copy_from_slice(&f32::NAN.to_be_bytes());
+    let nan_aiff = build_aiff(Some(*b"fl32"), 1, 48_000, 32, 5, &nan_sound);
+    fs::write(&nan_path, nan_aiff).unwrap();
+    assert_eq!(
+        StrictReader::open(&nan_path)
+            .and_then(read_all_float)
+            .unwrap_err()
+            .code(),
+        ErrorCode::DecodeFailed
+    );
+
+    // Invalid AIFF headers and payloads.
+    let write_case = |name: &str, bytes: Vec<u8>| {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let bad_compression = build_aiff(
+        Some(*b"alaw"),
+        1,
+        48_000,
+        16,
+        6,
+        &integer_bytes(&[vec![0; 6]], 16, true),
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("alaw.aifc", bad_compression))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedCodec
+    );
+    let bits8 = build_aiff(None, 1, 48_000, 8, 6, &[0u8; 6]);
+    assert_eq!(
+        StrictReader::open(&write_case("bits8.aiff", bits8))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let bad_count = build_aiff(
+        None,
+        1,
+        48_000,
+        16,
+        7,
+        &integer_bytes(&[vec![0; 6]], 16, true),
+    );
+    assert_eq!(
+        StrictReader::open(&write_case("count-mismatch.aiff", bad_count))
+            .unwrap_err()
+            .code(),
+        ErrorCode::SpecMismatch
+    );
+    let mut bad_rate = build_aiff(
+        None,
+        1,
+        48_000,
+        16,
+        6,
+        &integer_bytes(&[vec![0; 6]], 16, true),
+    );
+    // COMM payload starts at byte 20; sample rate extended value at +8.
+    bad_rate[20 + 8..20 + 18].copy_from_slice(&[0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0]);
+    // 48000 is valid; corrupt to 44100-like invalid? Use zero exponent.
+    bad_rate[20 + 8..20 + 18].fill(0);
+    assert_eq!(
+        StrictReader::open(&write_case("bad-rate.aiff", bad_rate))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let bad_block = {
+        let mut bytes = build_aiff(
+            None,
+            1,
+            48_000,
+            16,
+            6,
+            &integer_bytes(&[vec![0; 6]], 16, true),
+        );
+        // Locate SSND data start: FORM 12 + COMM(8+18) + SSND header 8 + offset/block.
+        let ssnd = 12 + 8 + 18 + 8;
+        bytes[ssnd + 4..ssnd + 8].copy_from_slice(&1u32.to_be_bytes());
+        bytes
+    };
+    assert_eq!(
+        StrictReader::open(&write_case("bad-block.aiff", bad_block))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let truncated = {
+        let mut bytes = build_aiff(
+            None,
+            1,
+            48_000,
+            16,
+            6,
+            &integer_bytes(&[vec![0; 6]], 16, true),
+        );
+        bytes.truncate(bytes.len() - 5);
+        bytes
+    };
+    assert_eq!(
+        StrictReader::open(&write_case("truncated.aiff", truncated))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
+}
+
+#[test]
+fn pcm_float_evidence_and_quick_report_sample_format() {
+    let temp = TempDir::new("pcm-float-evidence");
+    let path = temp.path().join("fullband-f32.wav");
+    let frames = 262_144usize;
+    let samples = a1_white_noise(frames, 0.1, 77);
+    let mut data = Vec::with_capacity(frames * 4);
+    for sample in &samples {
+        let value = *sample as f32 / 8_388_608.0f32;
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    let wav = riff_wave(&[
+        (b"fmt ", fmt_chunk_with_tag(1, 96_000, 32, 3).as_slice()),
+        (b"data", data.as_slice()),
+    ]);
+    fs::write(&path, wav).unwrap();
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.container, ContainerKind::Wav);
+    assert_eq!(report.sample_format, super::SampleFormat::Float);
+    assert_eq!(report.bits_per_sample, 32);
+    assert_eq!(report.source_frames, frames as u64);
+    assert_eq!(report.channels.len(), 1);
+    assert!(!report.channels[0].insufficient);
+    assert!(report.channels[0].band_limit_cliffs.is_empty());
+    assert!(
+        report.channels[0]
+            .spectrum_curve_dbfs
+            .iter()
+            .all(|level| level.is_finite())
+    );
+
+    let quick = super::analyze_file_quick(
+        &path,
+        Some((100, 300)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(quick.sample_format, super::SampleFormat::Float);
+    assert_eq!(quick.bits_per_sample, 32);
+    assert_eq!(quick.source_frames, 19_200);
+    assert!(quick.coverage.is_some());
 }
 
 #[test]

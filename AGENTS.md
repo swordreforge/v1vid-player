@@ -130,24 +130,29 @@ must-follow rules and pointers.
   it retries the library once the daemon answers. Details: @docs/lite-ui.md.
 - **Audio-test / safe downsampling (P3/A1 prototype)**: `crates/v1vid-core/src/audio_test/`
   is a read-only logic prototype: strict native-rate/bit-depth FLAC (`symphonia` with
-  MD5/timestamp/frame checks), narrow RIFF/WAV PCM reading, strict lossless 16/24-bit
-  mono/stereo WavPack (`wavpack.rs`: bounded block-header scan without a full-file map,
-  CRC-gated integer block decode, trailing APEv2/ID3v1 validation; rejects hybrid/float/
-  int32/multichannel/DSD/low-latency and format/rate changes), and strict lossless
-  16/24-bit mono/stereo Monkey's Audio (`ape.rs`: bounded 16 MiB header prefix, new-era
-  3990 and supported old-era container headers, per-frame bounded windows with frame
-  CRC verification, seek-table bounds; rejects <3930, 8/32-bit, multichannel, malformed
-  headers and trailing garbage; shared APEv2/ID3v1 validation in `tags.rs`), CUE span
-  resolution, cross-platform open-handle identity/snapshots, `Track`/reference source
-  resolution and bounded cancel/limit helpers. CUE spans default to full-file
-  verification (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs,
-  APE all-frame CRCs); explicit `SeekSpan` seeks and stops at the span end with
-  frame/block CRC and exact span-frame checks but no full-file MD5 or out-of-span
-  corruption check (WavPack/APE `SeekSpan` checks only blocks/frames covering the span).
-  A1 core (`spectrum.rs`/`evidence.rs`) streams `StrictReader` in two bounded passes
-  (max window RMS, then active-window Hann PSD via `realfft`), checks cancellation and
-  file snapshots/identity across passes, and returns split `EvidenceReport` fields
-  (`container`, `bits_per_sample`, `band_limit_cliffs`, `mirror_images`,
+  MD5/timestamp/frame checks), strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
+  `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
+  rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
+  little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count), strict
+  lossless 16/24-bit mono/stereo WavPack (`wavpack.rs`: bounded block-header scan
+  without a full-file map, CRC-gated integer block decode, trailing APEv2/ID3v1
+  validation; rejects hybrid/float/int32/multichannel/DSD/low-latency and format/rate
+  changes), and strict lossless 16/24-bit mono/stereo Monkey's Audio (`ape.rs`: bounded
+  16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
+  bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
+  8/32-bit, multichannel, malformed headers and trailing garbage; shared APEv2/ID3v1
+  validation in `tags.rs`), CUE span resolution, cross-platform open-handle
+  identity/snapshots, `Track`/reference source resolution and bounded cancel/limit
+  helpers. CUE spans default to full-file verification (`FlacSpanMode::FullFile`: FLAC
+  STREAMINFO MD5, WavPack all-block CRCs, APE all-frame CRCs; WAV/RF64/AIFF have no
+  container checksum and seek directly); explicit `SeekSpan` seeks and stops at the
+  span end with frame/block CRC and exact span-frame checks but no full-file MD5 or
+  out-of-span corruption check (WavPack/APE `SeekSpan` checks only blocks/frames
+  covering the span). A1 core (`spectrum.rs`/`evidence.rs`) streams `StrictReader` in
+  two bounded passes (max window RMS, then active-window Hann PSD via `realfft`), accepts
+  untouched integer or float `AudioChunk` samples, checks cancellation and file
+  snapshots/identity across passes, and returns split `EvidenceReport` fields
+  (`container`, `sample_format`, `bits_per_sample`, `band_limit_cliffs`, `mirror_images`,
   `fixed_conversion_tones`, `ultrasonic_content`, `insufficient`) with no production
   classification or targets. `AudioTestJob` in `audio_test/task.rs` runs one read-only
   worker (`paths`/`high_rate`/`library` scopes, `full` mode only, per-entry error
@@ -162,8 +167,8 @@ must-follow rules and pointers.
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
   metadata, `complete=false`; quick FLAC/WavPack/APE use span seeks with only
-  covered-block/frame verification; unsupported formats are `skipped` with friendly
-  reasons, not errors; tab
+  covered-block/frame verification (WAV/RF64/AIFF seek directly); unsupported formats
+  are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
   `calibrated=false`/stale-revision warnings. No DB/config/audio
   writes, trial/replacement path, production classification or targets. It does not change
@@ -177,8 +182,9 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE extension: 36 `audio_test` regular tests passed; `a1_align.py`
-  7/7 synthetic fixtures matched Python v2 plus 2 authorized real-file spot checks with 0 mismatches; 10-minute
+  core/IPC + WavPack/APE/PCM-variant extension: 39 `audio_test` regular tests passed;
+  `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized real-file
+  spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled
   calibration/holdout sets, and Windows real-machine validation. Production suspected

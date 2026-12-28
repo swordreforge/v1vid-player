@@ -15,7 +15,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::job::{CancelFlag, StreamLimits, stream_chunks};
-use super::strict::StrictReader;
+use super::strict::{SampleFormat, StrictReader};
 
 pub const MIN_NFFT: usize = 8_192;
 pub const MAX_NFFT: usize = 32_768;
@@ -123,7 +123,7 @@ impl WindowBuffer {
         }
     }
 
-    fn push<F>(&mut self, input: &[i32], scale: f64, on_window: &mut F) -> Result<()>
+    fn push<F>(&mut self, input: &[f64], on_window: &mut F) -> Result<()>
     where
         F: FnMut(&[f64]) -> Result<()>,
     {
@@ -131,11 +131,8 @@ impl WindowBuffer {
         while offset < input.len() {
             let space = self.nfft - self.samples.len();
             let take = space.min(input.len() - offset);
-            self.samples.extend(
-                input[offset..offset + take]
-                    .iter()
-                    .map(|&value| f64::from(value) * scale),
-            );
+            self.samples
+                .extend_from_slice(&input[offset..offset + take]);
             offset += take;
             self.fed_frames = self.fed_frames.saturating_add(take as u64);
             if self.samples.len() == self.nfft {
@@ -167,15 +164,18 @@ impl WindowBuffer {
     }
 }
 
-fn channel_scale(bits_per_sample: u16) -> Result<f64> {
-    if bits_per_sample == 0 || bits_per_sample > 32 {
+fn validate_sample_format(sample_format: SampleFormat, bits_per_sample: u16) -> Result<()> {
+    let valid = match sample_format {
+        SampleFormat::Integer => (1..=32).contains(&bits_per_sample),
+        SampleFormat::Float => matches!(bits_per_sample, 32 | 64),
+    };
+    if !valid {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
-            format!("unsupported sample bit depth {bits_per_sample}"),
+            format!("unsupported {sample_format:?} sample bit depth {bits_per_sample}"),
         ));
     }
-    let full_scale = (1u64 << (bits_per_sample - 1)) as f64;
-    Ok(1.0 / full_scale)
+    Ok(())
 }
 
 fn window_mean_square(samples: &[f64]) -> f64 {
@@ -191,12 +191,12 @@ fn cancelled_error() -> AudioTestError {
 }
 
 fn check_channel_count(expected: usize, chunk: &super::strict::AudioChunk) -> Result<()> {
-    if chunk.channels().len() != expected {
+    if chunk.channel_count() != expected {
         return Err(AudioTestError::new(
             ErrorCode::SpecMismatch,
             format!(
                 "audio chunk has {} channels, expected {expected}",
-                chunk.channels().len()
+                chunk.channel_count()
             ),
         ));
     }
@@ -211,17 +211,19 @@ pub(crate) fn scan_max_rms(
     limits: StreamLimits,
 ) -> Result<Vec<f64>> {
     let channel_count = usize::from(reader.probe().channels);
-    let scale = channel_scale(reader.probe().bits_per_sample)?;
+    let bits_per_sample = reader.probe().bits_per_sample;
+    validate_sample_format(reader.probe().sample_format, bits_per_sample)?;
     let mut buffers: Vec<WindowBuffer> = (0..channel_count)
         .map(|_| WindowBuffer::new(params.nfft, params.hop))
         .collect();
     let mut max_rms = vec![f64::NEG_INFINITY; channel_count];
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
-        for (channel_index, samples) in chunk.channels().iter().enumerate() {
+        let normalized = chunk.to_normalized_f64(bits_per_sample);
+        for (channel_index, samples) in normalized.iter().enumerate() {
             let max = &mut max_rms[channel_index];
             let buffer = &mut buffers[channel_index];
-            buffer.push(samples, scale, &mut |window| {
+            buffer.push(samples, &mut |window| {
                 let level = rms_db(window);
                 if level > *max {
                     *max = level;
@@ -351,7 +353,8 @@ pub(crate) fn accumulate_active_psd(
             ),
         ));
     }
-    let scale = channel_scale(reader.probe().bits_per_sample)?;
+    let bits_per_sample = reader.probe().bits_per_sample;
+    validate_sample_format(reader.probe().sample_format, bits_per_sample)?;
     let thresholds: Vec<f64> = max_rms_db
         .iter()
         .map(|max| ACTIVE_FLOOR_DBFS.max(max - ACTIVE_RELATIVE_DB))
@@ -368,7 +371,8 @@ pub(crate) fn accumulate_active_psd(
     let mut workspace = FftWorkspace::new(params.nfft);
     stream_chunks(reader, cancel, limits, |chunk| {
         check_channel_count(channel_count, chunk)?;
-        for (channel_index, samples) in chunk.channels().iter().enumerate() {
+        let normalized = chunk.to_normalized_f64(bits_per_sample);
+        for (channel_index, samples) in normalized.iter().enumerate() {
             let channel = &mut channels[channel_index];
             let ChannelAccumulator {
                 buffer,
@@ -376,7 +380,7 @@ pub(crate) fn accumulate_active_psd(
                 threshold_db,
                 active_windows,
             } = channel;
-            buffer.push(samples, scale, &mut |window| {
+            buffer.push(samples, &mut |window| {
                 process_active_window(
                     window,
                     *threshold_db,

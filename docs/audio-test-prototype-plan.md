@@ -124,10 +124,12 @@
   响应、帧数、边界、元数据和损坏拒绝检查；真实 47 分钟 WavPack 文件流式内存测试通过（父进程
   峰值 113.1 MiB、解码子进程 8.35 MiB，47 分钟全程不随长度增长）。依赖选型和生产集成仍需单独评审。
 - **P3（逻辑层核心与收尾已完成，Windows 实机待补）**：`crates/v1vid-core/src/audio_test/`
-  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）、窄范围 WAV 解析器
-  、无损 WavPack 严格只读层（16/24-bit 单/双声道，标准及受支持 custom 采样率，块头扫描不
-  映射整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/int32/
-  多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
+  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验）、严格 WAV PCM 变体
+  （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
+  浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
+  校验）、无损 WavPack 严格只读层（16/24-bit 单/双声道，标准及受支持 custom 采样率，块头
+  扫描不映射整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/
+  int32/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
   拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、共享标签校验、跨平台文件身份/快照、Track/CUE/
   引用源解析、有界流式取消/限额 harness；显式 `FlacSpanMode`（默认 `FullFile`：FLAC 全文件
@@ -163,7 +165,8 @@
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
   合并重叠区间、分段 span 读取（FLAC/WavPack/APE `SeekSpan`，FLAC 不校验全文件 MD5、
-  WavPack/APE 仅校验覆盖块/帧 CRC）、输出采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告
+  WavPack/APE 仅校验覆盖块/帧 CRC；WAV/RF64/AIFF 直接 seek）、输出采样段数/覆盖率/帧数/有效秒/
+  静音占比/实际区间，报告
   `complete=false` 并显示警告；`ctl audio-test analyze --quick` 可用。4 个新增 UI 服务/视图测试；
   `cargo test -p v1vid-ui` lib 490 通过/2 ignored（另 37 个 headless 通过），workspace clippy/fmt
   通过。
