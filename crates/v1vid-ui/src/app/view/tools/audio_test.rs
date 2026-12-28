@@ -1,9 +1,12 @@
 //! Read-only audio-test tool panel.
 
 use super::*;
+use iced::widget::canvas;
 use v1vid_core::api::{
     AudioTestEntry, AudioTestEntryStatus, AudioTestMode, AudioTestReportPage, AudioTestScope,
 };
+
+use super::audio_test_chart::{self, ChartStyle};
 
 pub(super) fn audio_test_stage_label(stage: Option<&str>) -> &'static str {
     match stage {
@@ -59,6 +62,23 @@ fn audio_test_rate_list(rates: &[u32]) -> String {
             .collect::<Vec<_>>()
             .join(" / ")
     }
+}
+
+fn audio_test_entry_name(entry: &AudioTestEntry) -> &str {
+    entry
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(&entry.path)
+}
+
+fn audio_test_has_chart(entry: &AudioTestEntry) -> bool {
+    entry.evidence.as_ref().is_some_and(|evidence| {
+        evidence
+            .channels
+            .iter()
+            .any(|channel| channel.spectrum_curve_dbfs.len() >= 2)
+    })
 }
 
 fn audio_test_entry_spec_line(entry: &AudioTestEntry) -> String {
@@ -566,6 +586,10 @@ impl App {
         }
         rows.push(row(pager).spacing(8).align_y(Alignment::Center).into());
 
+        if let Some(chart) = self.audio_test_chart_panel(page, accent, muted, text_color) {
+            rows.push(chart);
+        }
+
         if page.entries.is_empty() {
             rows.push(
                 text("报告没有条目。")
@@ -588,6 +612,127 @@ impl App {
             .into()
     }
 
+    fn audio_test_chart_panel(
+        &self,
+        page: &AudioTestReportPage,
+        accent: Color,
+        muted: Color,
+        text_color: Color,
+    ) -> Option<Element<'static, Message>> {
+        let selected_entry = page.entries.iter().find(|entry| {
+            self.audio_test_chart_entry.as_deref() == Some(entry.entry_id.as_str())
+                && audio_test_has_chart(entry)
+        });
+        let entry = selected_entry.or_else(|| {
+            page.entries
+                .iter()
+                .find(|entry| audio_test_has_chart(entry))
+        })?;
+        let evidence = entry.evidence.as_ref()?;
+        let channels = &evidence.channels;
+        let selected_channel = if channels.len() > 1 {
+            self.audio_test_chart_channel
+                .filter(|&index| index < channels.len())
+        } else {
+            Some(0)
+        };
+        let style = ChartStyle {
+            accent,
+            muted,
+            text_color,
+            label_size: self.px(typography::LABEL),
+            font: typography::ui_font(),
+        };
+        let program = audio_test_chart::chart_program(
+            channels,
+            evidence.sample_rate,
+            selected_channel,
+            style,
+        )?;
+
+        let mut rows: Vec<Element<'static, Message>> = vec![
+            row![
+                text("频谱曲线")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::SUBTITLE))
+                    .color(accent),
+                text(format!(
+                    "{} · {}",
+                    audio_test_entry_name(entry),
+                    entry.entry_id
+                ))
+                .font(typography::ui_font())
+                .size(self.px(typography::CAPTION))
+                .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+        if channels.len() > 1 {
+            let left = selected_channel == Some(0);
+            let right = selected_channel == Some(1);
+            let overlay = selected_channel.is_none();
+            rows.push(
+                row![
+                    self.audio_test_toggle_button(
+                        "左声道".into(),
+                        Some(Message::AudioTestChartChannel(Some(0))),
+                        accent,
+                        text_color,
+                        muted,
+                        left,
+                    ),
+                    self.audio_test_toggle_button(
+                        "右声道".into(),
+                        Some(Message::AudioTestChartChannel(Some(1))),
+                        accent,
+                        text_color,
+                        muted,
+                        right,
+                    ),
+                    self.audio_test_toggle_button(
+                        "叠加".into(),
+                        Some(Message::AudioTestChartChannel(None)),
+                        accent,
+                        text_color,
+                        muted,
+                        overlay,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
+        rows.push(
+            text(format!(
+                "横轴 0–{}（线性） · 纵轴 -140–0 dBFS（峰值保持） · 竖线：断崖（暖色）/固定尖峰",
+                audio_test_rate_label(evidence.sample_rate / 2)
+            ))
+            .font(typography::ui_font())
+            .size(self.px(typography::CAPTION))
+            .color(muted)
+            .into(),
+        );
+        let chart = canvas(program)
+            .width(Length::Fill)
+            .height(Length::Fixed(190.0));
+        let (base, alpha) = self.panel_fill();
+        rows.push(
+            container(chart)
+                .width(Length::Fill)
+                .padding(6)
+                .style(crate::glass::glass_panel(base, accent, 8.0, alpha * 0.45))
+                .into(),
+        );
+        Some(
+            container(column(rows).spacing(6))
+                .width(Length::Fill)
+                .into(),
+        )
+    }
+
     fn audio_test_entry_card(
         &self,
         entry: &AudioTestEntry,
@@ -606,28 +751,37 @@ impl App {
         } else {
             ERROR_TEXT
         };
-        let display_title = entry
-            .title
-            .as_deref()
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or(&entry.path);
-        rows.push(
-            row![
-                text(format!("{status_label} · {}", entry.entry_id))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::LABEL))
-                    .color(status_color),
-                text(display_title.to_string())
-                    .font(typography::ui_font())
-                    .size(self.px(typography::SUBTITLE))
-                    .color(text_color)
-                    .width(Length::Fill)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-        );
+        let display_title = audio_test_entry_name(entry);
+        let mut heading: Vec<Element<'static, Message>> = vec![
+            text(format!("{status_label} · {}", entry.entry_id))
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(status_color)
+                .into(),
+            text(display_title.to_string())
+                .font(typography::ui_font())
+                .size(self.px(typography::SUBTITLE))
+                .color(text_color)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .into(),
+        ];
+        if audio_test_has_chart(entry) {
+            let selected = self.audio_test_chart_entry.as_deref() == Some(entry.entry_id.as_str());
+            heading.push(self.audio_test_toggle_button(
+                if selected {
+                    "频谱已显示".into()
+                } else {
+                    "查看频谱".into()
+                },
+                Some(Message::AudioTestChartEntry(entry.entry_id.clone())),
+                accent,
+                text_color,
+                muted,
+                selected,
+            ));
+        }
+        rows.push(row(heading).spacing(8).align_y(Alignment::Center).into());
         rows.push(
             row![
                 text(entry.path.clone())
@@ -693,6 +847,31 @@ impl App {
             .padding(16)
             .style(crate::glass::glass_panel(base, accent, 12.0, alpha))
             .into()
+    }
+
+    fn audio_test_toggle_button(
+        &self,
+        label: String,
+        message: Option<Message>,
+        accent: Color,
+        text_color: Color,
+        muted: Color,
+        selected: bool,
+    ) -> Element<'static, Message> {
+        let button = button(
+            text(label)
+                .font(typography::ui_font())
+                .size(self.px(typography::LABEL))
+                .color(if selected { text_color } else { muted }),
+        )
+        .padding([5, 10])
+        .style(crate::glass::glass_selected(
+            accent, text_color, 6.0, selected,
+        ));
+        match message {
+            Some(message) => button.on_press(message).into(),
+            None => button.into(),
+        }
     }
 
     fn audio_test_action_button(

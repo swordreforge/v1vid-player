@@ -45,6 +45,8 @@ impl App {
         self.audio_test_status = AudioTestStatus::default();
         self.audio_test_page = None;
         self.audio_test_cursor = 0;
+        self.audio_test_chart_entry = None;
+        self.audio_test_chart_channel = Some(0);
     }
 
     /// One status read when entering the tab or clicking refresh; never
@@ -198,6 +200,8 @@ impl App {
         self.audio_test_status_error = None;
         self.audio_test_page = None;
         self.audio_test_cursor = 0;
+        self.audio_test_chart_entry = None;
+        self.audio_test_chart_channel = Some(0);
         if self.audio_test_status_in_flight {
             self.audio_test_discard_status_read = true;
         }

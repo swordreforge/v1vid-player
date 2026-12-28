@@ -576,6 +576,8 @@ impl Default for App {
             audio_test_status_polled_at: None,
             audio_test_running: false,
             audio_test_cursor: 0,
+            audio_test_chart_entry: None,
+            audio_test_chart_channel: Some(0),
             wall_groups: Vec::new(),
             query_lower: String::new(),
             visible_indices: Vec::new(),
@@ -1016,6 +1018,9 @@ pub struct App {
     audio_test_status_polled_at: Option<Instant>,
     audio_test_running: bool,
     audio_test_cursor: usize,
+    audio_test_chart_entry: Option<String>,
+    /// `None` overlays multiple channels; `Some(index)` shows one channel.
+    audio_test_chart_channel: Option<usize>,
     /// Albums grouped from `tracks`; rebuilt when the library arrives or the
     /// facet changes, so the wall and album page never regroup on a redraw.
     wall_groups: Vec<AlbumGroup>,

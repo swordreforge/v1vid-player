@@ -160,6 +160,8 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::AudioTestCancel
         | Message::AudioTestRefresh
         | Message::AudioTestPage(..)
+        | Message::AudioTestChartEntry(..)
+        | Message::AudioTestChartChannel(..)
         | Message::AudioTestStatusLoaded(..)
         | Message::AudioTestPolled(..)
         | Message::AudioTestStarted(..)

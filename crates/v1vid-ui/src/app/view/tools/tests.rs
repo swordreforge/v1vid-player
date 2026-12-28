@@ -858,54 +858,63 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     let _ = app.tools_page_owned();
     app.audio_test_page_in_flight = false;
 
+    let mut curve = vec![-70.0f32; 256];
+    curve[128] = -20.0;
+    let left_channel = ChannelEvidence {
+        channel: 0,
+        max_rms_db: -20.0,
+        active_seconds: 1.5,
+        active_windows: 10,
+        excitation_fraction: 0.92,
+        insufficient: true,
+        insufficient_reasons: vec![InsufficientReason::ActiveDuration],
+        band_limit_cliffs: vec![BandLimitCliff {
+            frequency_hz: 21_650.0,
+            drop_db: 58.7,
+            slope_db_per_octave: 133.6,
+            transition_window_hz: 1500.0,
+            source_rate_candidates: vec![44_100, 48_000],
+            non_standard: false,
+        }],
+        mirror_images: vec![MirrorImage {
+            source_rate_hz: 48_000,
+            correlation: 0.95,
+            attenuation_db: 12.0,
+        }],
+        fixed_conversion_tones: FixedConversionTones {
+            present: true,
+            tones: vec![
+                FixedConversionTone {
+                    frequency_hz: 48_000.0,
+                    prominence_db: 12.0,
+                    present: true,
+                },
+                FixedConversionTone {
+                    frequency_hz: 72_000.0,
+                    prominence_db: 11.0,
+                    present: true,
+                },
+            ],
+        },
+        ultrasonic_content: UltrasonicContent {
+            above_24khz_rms_dbfs: -52.0,
+            above_24khz_relative_db: -18.0,
+            above_24khz_flatness: Some(0.65),
+        },
+        spectrum_curve_dbfs: curve.clone(),
+    };
+    let right_channel = ChannelEvidence {
+        channel: 1,
+        spectrum_curve_dbfs: curve.into_iter().map(|value| value - 6.0).collect(),
+        ..left_channel.clone()
+    };
     let evidence = EvidenceReport {
         analyzer: "cliff-v2-a1".into(),
         container: ContainerKind::Flac,
         sample_rate: 96_000,
         bits_per_sample: 24,
         source_frames: 192_000,
-        channels: vec![ChannelEvidence {
-            channel: 0,
-            max_rms_db: -20.0,
-            active_seconds: 1.5,
-            active_windows: 10,
-            excitation_fraction: 0.92,
-            insufficient: true,
-            insufficient_reasons: vec![InsufficientReason::ActiveDuration],
-            band_limit_cliffs: vec![BandLimitCliff {
-                frequency_hz: 21_650.0,
-                drop_db: 58.7,
-                slope_db_per_octave: 133.6,
-                transition_window_hz: 1500.0,
-                source_rate_candidates: vec![44_100, 48_000],
-                non_standard: false,
-            }],
-            mirror_images: vec![MirrorImage {
-                source_rate_hz: 48_000,
-                correlation: 0.95,
-                attenuation_db: 12.0,
-            }],
-            fixed_conversion_tones: FixedConversionTones {
-                present: true,
-                tones: vec![
-                    FixedConversionTone {
-                        frequency_hz: 48_000.0,
-                        prominence_db: 12.0,
-                        present: true,
-                    },
-                    FixedConversionTone {
-                        frequency_hz: 72_000.0,
-                        prominence_db: 11.0,
-                        present: true,
-                    },
-                ],
-            },
-            ultrasonic_content: UltrasonicContent {
-                above_24khz_rms_dbfs: -52.0,
-                above_24khz_relative_db: -18.0,
-                above_24khz_flatness: Some(0.65),
-            },
-        }],
+        channels: vec![left_channel, right_channel],
         insufficient: true,
     };
     let ok_entry = AudioTestEntry {
@@ -958,6 +967,13 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         next_cursor: Some(50),
     });
     app.library_revision = 7;
+    let _ = app.tools_page_owned();
+    app.audio_test_chart_entry = Some("000001".into());
+    app.audio_test_chart_channel = Some(0);
+    let _ = app.tools_page_owned();
+    app.audio_test_chart_channel = Some(1);
+    let _ = app.tools_page_owned();
+    app.audio_test_chart_channel = None;
     let _ = app.tools_page_owned();
 
     app.library_revision = 8;

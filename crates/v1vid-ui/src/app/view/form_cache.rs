@@ -374,6 +374,8 @@ impl App {
         fingerprint.raw(self.audio_test_cancelling);
         fingerprint.raw(self.audio_test_running);
         fingerprint.raw(self.audio_test_cursor);
+        fingerprint.raw(self.audio_test_chart_entry.as_deref());
+        fingerprint.raw(self.audio_test_chart_channel);
         fingerprint.raw(self.audio_test_status.running);
         fingerprint.raw(self.audio_test_status.cancelled);
         fingerprint.raw(self.audio_test_status.job_id.as_deref());
@@ -425,6 +427,13 @@ impl App {
                         fingerprint.raw(channel.excitation_fraction.to_bits());
                         fingerprint.raw(channel.insufficient);
                         fingerprint.raw(channel.insufficient_reasons.len());
+                        fingerprint.raw(channel.spectrum_curve_dbfs.len());
+                        if let Some(first) = channel.spectrum_curve_dbfs.first()
+                            && let Some(last) = channel.spectrum_curve_dbfs.last()
+                        {
+                            fingerprint.raw(first.to_bits());
+                            fingerprint.raw(last.to_bits());
+                        }
                         fingerprint.raw(channel.band_limit_cliffs.len());
                         for cliff in &channel.band_limit_cliffs {
                             fingerprint.raw(cliff.frequency_hz.to_bits());

@@ -17,8 +17,8 @@ mod task;
 pub use error::{AudioTestError, ErrorCode, Result};
 pub use evidence::{
     ANALYZER_NAME, BandLimitCliff, ChannelEvidence, EvidenceReport, FixedConversionTone,
-    FixedConversionTones, InsufficientReason, MirrorImage, UltrasonicContent, analyze_file,
-    analyze_source,
+    FixedConversionTones, InsufficientReason, MirrorImage, SPECTRUM_CURVE_POINTS,
+    UltrasonicContent, analyze_file, analyze_source,
 };
 pub use identity::{FileIdentity, FileSnapshot, OpenFile};
 pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_unchanged};

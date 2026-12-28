@@ -1500,6 +1500,22 @@ fn a1_fullband_noise_has_no_cliff_or_false_evidence() {
     assert!(!channel.fixed_conversion_tones.present);
     assert!(channel.ultrasonic_content.above_24khz_flatness.is_some());
     assert!(channel.ultrasonic_content.above_24khz_rms_dbfs > -100.0);
+    assert_eq!(
+        channel.spectrum_curve_dbfs.len(),
+        super::SPECTRUM_CURVE_POINTS
+    );
+    assert!(
+        channel
+            .spectrum_curve_dbfs
+            .iter()
+            .all(|level| level.is_finite())
+    );
+    assert!(
+        channel
+            .spectrum_curve_dbfs
+            .iter()
+            .any(|&level| level > -120.0)
+    );
 }
 
 #[test]

@@ -573,6 +573,8 @@ pub enum Message {
     AudioTestCancel,
     AudioTestRefresh,
     AudioTestPage(usize),
+    AudioTestChartEntry(String),
+    AudioTestChartChannel(Option<usize>),
     AudioTestStatusLoaded(Result<AudioTestStatus, String>),
     AudioTestPolled(Result<AudioTestStatus, String>),
     AudioTestStarted(Result<AudioTestStatus, String>),

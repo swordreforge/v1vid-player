@@ -34,6 +34,8 @@ pub const MIRROR_MIN_CORRELATION: f64 = 0.90;
 pub const MIRROR_MIN_SHAPE_DB: f64 = 1.5;
 pub const MIN_ACTIVE_SECONDS: f64 = 2.0;
 pub const MIN_EXCITATION_FRACTION: f64 = 0.03;
+/// Number of linear display points in [`ChannelEvidence::spectrum_curve_dbfs`].
+pub const SPECTRUM_CURVE_POINTS: usize = 256;
 const POWER_FLOOR: f64 = 1e-30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +103,11 @@ pub struct ChannelEvidence {
     pub mirror_images: Vec<MirrorImage>,
     pub fixed_conversion_tones: FixedConversionTones,
     pub ultrasonic_content: UltrasonicContent,
+    /// Bounded peak-hold display curve: `SPECTRUM_CURVE_POINTS` linear points
+    /// from 0 Hz to Nyquist, each the maximum `psd * df` in its band in dBFS.
+    /// Only for display (A2 graph); it is not used by evidence decisions.
+    #[serde(default)]
+    pub spectrum_curve_dbfs: Vec<f32>,
 }
 
 /// Read-only observation report. Production classification and target
@@ -517,6 +524,35 @@ fn ultrasonic_content(freqs: &[f64], psd: &[f64], df: f64, rate: u32) -> Ultraso
     }
 }
 
+fn spectrum_curve_dbfs(freqs: &[f64], psd: &[f64], df: f64, sample_rate: u32) -> Vec<f32> {
+    if psd.is_empty() || freqs.len() != psd.len() {
+        return Vec::new();
+    }
+    let nyquist = f64::from(sample_rate) / 2.0;
+    let last_point = SPECTRUM_CURVE_POINTS.saturating_sub(1).max(1) as f64;
+    let mut curve = Vec::with_capacity(SPECTRUM_CURVE_POINTS);
+    for point in 0..SPECTRUM_CURVE_POINTS {
+        let low = point as f64 * nyquist / last_point;
+        let start = freqs.partition_point(|&frequency| frequency < low);
+        let end = if point + 1 == SPECTRUM_CURVE_POINTS {
+            freqs.len()
+        } else {
+            let high = (point + 1) as f64 * nyquist / last_point;
+            freqs.partition_point(|&frequency| frequency < high)
+        };
+        let peak = if start < end {
+            psd[start..end].iter().copied().fold(0.0_f64, f64::max)
+        } else if let Some(&value) = psd.get(start.min(psd.len() - 1)) {
+            value
+        } else {
+            POWER_FLOOR
+        };
+        let level = 10.0 * (peak.max(POWER_FLOOR) * df).log10();
+        curve.push(level as f32);
+    }
+    curve
+}
+
 fn channel_evidence(
     channel: usize,
     params: &SpectrumParams,
@@ -532,6 +568,7 @@ fn channel_evidence(
     let mirrors = find_mirrors(&binned, rate);
     let fixed_conversion_tones = find_fixed_tones(freqs, psd, rate);
     let ultrasonic = ultrasonic_content(freqs, psd, df, rate);
+    let spectrum_curve_dbfs = spectrum_curve_dbfs(freqs, psd, df, rate);
     let mut insufficient_reasons = Vec::new();
     if spectrum.active_seconds < MIN_ACTIVE_SECONDS {
         insufficient_reasons.push(InsufficientReason::ActiveDuration);
@@ -551,6 +588,7 @@ fn channel_evidence(
         mirror_images: mirrors,
         fixed_conversion_tones,
         ultrasonic_content: ultrasonic,
+        spectrum_curve_dbfs,
     }
 }
 

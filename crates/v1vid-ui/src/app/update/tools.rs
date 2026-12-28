@@ -63,6 +63,15 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             }
             return Task::none();
         }
+        Message::AudioTestChartEntry(entry_id) => {
+            state.audio_test_chart_entry = Some(entry_id);
+            state.audio_test_chart_channel = Some(0);
+            return Task::none();
+        }
+        Message::AudioTestChartChannel(channel) => {
+            state.audio_test_chart_channel = channel;
+            return Task::none();
+        }
         Message::AudioTestStatusLoaded(result) => {
             return state.apply_audio_test_status(result);
         }

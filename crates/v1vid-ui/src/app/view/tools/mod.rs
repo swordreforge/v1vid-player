@@ -21,6 +21,7 @@ const WARNING: Color = Color::from_rgb(0.95, 0.55, 0.45);
 const ERROR_TEXT: Color = Color::from_rgb(1.0, 0.62, 0.35);
 
 mod audio_test;
+mod audio_test_chart;
 mod labels;
 mod manual;
 mod metadata;
