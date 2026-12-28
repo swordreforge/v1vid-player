@@ -158,7 +158,11 @@ full-file review and quick sampled review (at most 12 × 4 s ranges evenly sprea
 ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and for
 FLAC `SeekSpan`, so it does not verify the whole-file MD5). Quick report pages carry a warning and
 `SampledCoverage` lines (segment count, sampled/source ms, analyzed frames/coverage %, effective
-seconds, silence %, sampled ranges); quick summary sets `complete=false`.
+seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
+container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
+shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
+separately. Entering the tab and finishing a job trigger `refresh_library` so the report's
+`library_revision` stale warning tracks the current snapshot.
 
 The `人工分类` sub-tab is a compact list of songs that still need a human decision (no vocal row or
 model `unknown`; manual verdicts including manual `未判定` leave the list; metadata/mtime changes never make a row stale).

@@ -496,6 +496,16 @@ P3 剩余事项：
 - **边界**：quick 结果是部分覆盖观测，不替代全曲复核；FLAC quick 不做全文件 MD5/区间外完整性
   校验；仍无招标/试算/写入/生产分类；真实显示环境、校准和 Windows 实机未做。
 
+### 5.11 测试反馈修正：不支持格式改为跳过、刷新曲库版本（`bda289b`）
+
+截图实测反馈中，真实曲库的 WavPack/CUE 等首版不支持格式被计为 `errors` 并显示红色
+`unsupported_container`。现新增 `AudioTestEntryStatus::Skipped` 与状态/报告 `skipped` 计数：
+`unsupported_container/codec/sample_format/sample_rate` 归为跳过，不再算错误；UI 显示“跳过”及
+中文“跳过原因”（首版仅支持原生 FLAC / 整数 PCM WAV 等），报告/进度按成功/跳过/错误分列。
+进入音频测试页签及任务结束时刷新 `library` 快照，减少截图中的 `曲库已变化 (845 → 841)` 误报
+（真正发生变更时仍显示过期警告）。现有 25 core `audio_test` 与 490 UI lib 测试继续通过；无目标、
+试算或写入变更。
+
 ## 6. 下一步（已落盘路线）
 
 1. **证据拆分（Rust A1 已完成）**：`EvidenceReport` 已把 `band_limit_cliffs`、`mirror_images`、
