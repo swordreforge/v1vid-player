@@ -141,6 +141,7 @@ impl App {
             self.audio_test_cursor = 0;
         }
 
+        let mut tasks = Vec::new();
         if was_running && !running {
             if cancelled {
                 self.audio_test_error = None;
@@ -152,6 +153,7 @@ impl App {
                 self.audio_test_error = None;
                 self.set_status("音频测试完成".into());
             }
+            tasks.push(self.refresh_library());
         } else if !running
             && !cancelled
             && let Some(error) = last_error
@@ -166,9 +168,9 @@ impl App {
             && !page_matches
             && !self.audio_test_page_in_flight
         {
-            return self.request_audio_test_page(report_id, 0);
+            tasks.push(self.request_audio_test_page(report_id, 0));
         }
-        Task::none()
+        Task::batch(tasks)
     }
 
     pub(crate) fn start_audio_test(&mut self, scope: AudioTestScope) -> Task<Message> {
@@ -396,6 +398,7 @@ mod tests {
                 created_at: 1,
                 total: 0,
                 analyzed: 0,
+                skipped: 0,
                 errors: 0,
             },
             cursor: 0,

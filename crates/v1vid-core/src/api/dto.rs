@@ -893,6 +893,8 @@ pub struct AudioTestStatus {
     pub total: usize,
     pub done: usize,
     pub analyzed: usize,
+    #[serde(default)]
+    pub skipped: usize,
     pub errors: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
@@ -904,6 +906,7 @@ pub struct AudioTestStatus {
 #[serde(rename_all = "snake_case")]
 pub enum AudioTestEntryStatus {
     Ok,
+    Skipped,
     Error,
 }
 
@@ -953,6 +956,8 @@ pub struct AudioTestReportSummary {
     pub created_at: u64,
     pub total: usize,
     pub analyzed: usize,
+    #[serde(default)]
+    pub skipped: usize,
     pub errors: usize,
 }
 

@@ -357,8 +357,13 @@ fn audio_test_evidence_counts(page: &AudioTestReportPage) -> String {
         .iter()
         .filter(|entry| entry.status == AudioTestEntryStatus::Error)
         .count();
+    let skipped_entries = page
+        .entries
+        .iter()
+        .filter(|entry| entry.status == AudioTestEntryStatus::Skipped)
+        .count();
     format!(
-        "本页：断崖 {cliff_entries} 项 · 镜像 {mirror_entries} 项 · 固定尖峰 {tone_entries} 项 · 证据不足 {insufficient_entries} 项 · 错误 {error_entries} 项"
+        "本页：断崖 {cliff_entries} 项 · 镜像 {mirror_entries} 项 · 固定尖峰 {tone_entries} 项 · 证据不足 {insufficient_entries} 项 · 跳过 {skipped_entries} 项 · 错误 {error_entries} 项"
     )
 }
 
@@ -581,8 +586,8 @@ impl App {
                 .map_or_else(|| "—".to_string(), str::to_string);
             card.push(
                 text(format!(
-                    "{state_label} · 完成 {}/{} · 成功 {} · 错误 {} · 当前：{current}",
-                    status.done, status.total, status.analyzed, status.errors,
+                    "{state_label} · 完成 {}/{} · 成功 {} · 跳过 {} · 错误 {} · 当前：{current}",
+                    status.done, status.total, status.analyzed, status.skipped, status.errors,
                 ))
                 .font(typography::ui_font())
                 .size(self.px(typography::BODY))
@@ -915,9 +920,10 @@ impl App {
         let report = &page.report;
         let mut rows: Vec<Element<'static, Message>> = vec![
             text(format!(
-                "只读报告 · {} 项（成功 {} · 错误 {}） · 算法 {} · {} · 曲库版本 {}",
+                "只读报告 · {} 项（成功 {} · 跳过 {} · 错误 {}） · 算法 {} · {} · 曲库版本 {}",
                 report.total,
                 report.analyzed,
+                report.skipped,
                 report.errors,
                 report.algorithm_version,
                 audio_test_mode_label(report.mode),
@@ -1173,15 +1179,15 @@ impl App {
         text_color: Color,
     ) -> Element<'static, Message> {
         let mut rows: Vec<Element<'static, Message>> = Vec::new();
-        let status_label = if entry.status == AudioTestEntryStatus::Ok {
-            "证据"
-        } else {
-            "错误"
+        let status_label = match entry.status {
+            AudioTestEntryStatus::Ok => "证据",
+            AudioTestEntryStatus::Skipped => "跳过",
+            AudioTestEntryStatus::Error => "错误",
         };
-        let status_color = if entry.status == AudioTestEntryStatus::Ok {
-            accent
-        } else {
-            ERROR_TEXT
+        let status_color = match entry.status {
+            AudioTestEntryStatus::Ok => accent,
+            AudioTestEntryStatus::Skipped => WARNING,
+            AudioTestEntryStatus::Error => ERROR_TEXT,
         };
         let display_title = audio_test_entry_name(entry);
         let mut heading: Vec<Element<'static, Message>> = vec![
@@ -1235,16 +1241,37 @@ impl App {
                 .color(text_color)
                 .into(),
         );
-        if entry.status == AudioTestEntryStatus::Error {
+        if entry.status != AudioTestEntryStatus::Ok {
             let code = entry.error_code.as_deref().unwrap_or("error");
-            let message = entry.error.as_deref().unwrap_or("未知错误");
-            rows.push(
-                text(format!("错误：{code} · {message}"))
-                    .font(typography::ui_font())
-                    .size(self.px(typography::CAPTION))
-                    .color(ERROR_TEXT)
-                    .into(),
-            );
+            let message = entry.error.as_deref().unwrap_or(match entry.status {
+                AudioTestEntryStatus::Skipped => "不支持的格式，已跳过",
+                AudioTestEntryStatus::Error => "未知错误",
+                AudioTestEntryStatus::Ok => "",
+            });
+            if entry.status == AudioTestEntryStatus::Skipped {
+                let friendly = match code {
+                    "unsupported_container" => "首版仅支持原生 FLAC / 整数 PCM WAV，已跳过",
+                    "unsupported_codec" => "不支持的音频编码，已跳过",
+                    "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",
+                    "unsupported_sample_rate" => "不支持的采样率，已跳过",
+                    _ => message,
+                };
+                rows.push(
+                    text(format!("跳过原因：{friendly}（{code}）"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(WARNING)
+                        .into(),
+                );
+            } else {
+                rows.push(
+                    text(format!("错误：{code} · {message}"))
+                        .font(typography::ui_font())
+                        .size(self.px(typography::CAPTION))
+                        .color(ERROR_TEXT)
+                        .into(),
+                );
+            }
         }
         for line in audio_test_entry_evidence_lines(entry) {
             let color = if line.contains("证据不足") {

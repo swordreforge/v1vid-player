@@ -187,7 +187,7 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
                 return Task::batch([state.request_slim_status(), state.request_slim_quarantine()]);
             }
             if tab == crate::app::ToolsTab::AudioTest {
-                return state.request_audio_test_status();
+                return Task::batch([state.refresh_library(), state.request_audio_test_status()]);
             }
         }
         Message::AuditionTrack(path) => return state.audition_track(path),

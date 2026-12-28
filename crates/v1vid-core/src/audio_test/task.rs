@@ -344,13 +344,29 @@ fn base_entry(
     }
 }
 
-fn mark_entry(job: &AudioTestJob, ok: bool) {
+fn is_skipped_code(code: &str) -> bool {
+    matches!(
+        code,
+        "unsupported_container"
+            | "unsupported_codec"
+            | "unsupported_sample_format"
+            | "unsupported_sample_rate"
+    )
+}
+
+fn mark_entry(job: &AudioTestJob, outcome: AudioTestEntryStatus) {
     if let Ok(mut status) = job.status.lock() {
         status.done = status.done.saturating_add(1);
-        if ok {
-            status.analyzed = status.analyzed.saturating_add(1);
-        } else {
-            status.errors = status.errors.saturating_add(1);
+        match outcome {
+            AudioTestEntryStatus::Ok => {
+                status.analyzed = status.analyzed.saturating_add(1);
+            }
+            AudioTestEntryStatus::Skipped => {
+                status.skipped = status.skipped.saturating_add(1);
+            }
+            AudioTestEntryStatus::Error => {
+                status.errors = status.errors.saturating_add(1);
+            }
         }
         status.current = None;
     }
@@ -374,6 +390,7 @@ fn run_audio_test(
         status.total = selected.len();
         status.done = 0;
         status.analyzed = 0;
+        status.skipped = 0;
         status.errors = 0;
     }
     if job.cancel.is_cancelled() {
@@ -394,7 +411,7 @@ fn run_audio_test(
                 entry.error_code = Some("not_found".into());
                 entry.error = Some("曲库中不存在该路径".into());
                 entries.push(entry);
-                mark_entry(job, false);
+                mark_entry(job, AudioTestEntryStatus::Error);
                 continue;
             }
             Selection::Track(track) => {
@@ -417,7 +434,7 @@ fn run_audio_test(
                 entry.error_code = Some(error.code().as_str().to_string());
                 entry.error = Some(error.message().to_string());
                 entries.push(entry);
-                mark_entry(job, false);
+                mark_entry(job, AudioTestEntryStatus::Error);
                 continue;
             }
         };
@@ -461,13 +478,19 @@ fn run_audio_test(
                 entry.status = AudioTestEntryStatus::Ok;
                 entry.evidence = Some(evidence);
                 entries.push(entry);
-                mark_entry(job, true);
+                mark_entry(job, AudioTestEntryStatus::Ok);
             }
             CachedOutcome::Error { code, message } => {
+                let outcome = if is_skipped_code(&code) {
+                    AudioTestEntryStatus::Skipped
+                } else {
+                    AudioTestEntryStatus::Error
+                };
+                entry.status = outcome;
                 entry.error_code = Some(code);
                 entry.error = Some(message);
                 entries.push(entry);
-                mark_entry(job, false);
+                mark_entry(job, outcome);
             }
         }
     }
@@ -479,7 +502,14 @@ fn run_audio_test(
         .iter()
         .filter(|entry| entry.status == AudioTestEntryStatus::Ok)
         .count();
-    let errors = entries.len().saturating_sub(analyzed);
+    let skipped = entries
+        .iter()
+        .filter(|entry| entry.status == AudioTestEntryStatus::Skipped)
+        .count();
+    let errors = entries
+        .iter()
+        .filter(|entry| entry.status == AudioTestEntryStatus::Error)
+        .count();
     let summary = AudioTestReportSummary {
         report_id: new_id("audio-report"),
         library_revision,
@@ -491,6 +521,7 @@ fn run_audio_test(
         created_at: unix_seconds(),
         total: entries.len(),
         analyzed,
+        skipped,
         errors,
     };
     Ok(Some(StoredReport { summary, entries }))

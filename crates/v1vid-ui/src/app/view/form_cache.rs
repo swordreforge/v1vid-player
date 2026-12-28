@@ -395,6 +395,7 @@ impl App {
         fingerprint.raw(self.audio_test_status.total);
         fingerprint.raw(self.audio_test_status.done);
         fingerprint.raw(self.audio_test_status.analyzed);
+        fingerprint.raw(self.audio_test_status.skipped);
         fingerprint.raw(self.audio_test_status.errors);
         fingerprint.raw(self.audio_test_status.current.as_deref());
         fingerprint.raw(self.audio_test_status.last_error.as_deref());
@@ -409,6 +410,7 @@ impl App {
             fingerprint.raw(page.report.created_at);
             fingerprint.raw(page.report.total);
             fingerprint.raw(page.report.analyzed);
+            fingerprint.raw(page.report.skipped);
             fingerprint.raw(page.report.errors);
             fingerprint.raw(page.next_cursor);
             fingerprint.raw(page.entries.len());
@@ -422,6 +424,7 @@ impl App {
                 fingerprint.raw(entry.declared_sample_rate);
                 fingerprint.raw(entry.declared_channels);
                 fingerprint.raw(entry.status == v1vid_core::api::AudioTestEntryStatus::Ok);
+                fingerprint.raw(entry.status == v1vid_core::api::AudioTestEntryStatus::Skipped);
                 fingerprint.raw(entry.error_code.as_deref());
                 fingerprint.raw(entry.error.as_deref());
                 if let Some(evidence) = &entry.evidence {

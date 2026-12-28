@@ -39,7 +39,7 @@ pub(super) fn route(state: &mut App) -> Task<Message> {
             };
         let audio_test_status =
             if state.view == View::Tools && state.tools_tab == crate::app::ToolsTab::AudioTest {
-                state.request_audio_test_status()
+                Task::batch([state.refresh_library(), state.request_audio_test_status()])
             } else {
                 Task::none()
             };

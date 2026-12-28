@@ -1912,7 +1912,8 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     assert_eq!(status.total, 3);
     assert_eq!(status.done, 3);
     assert_eq!(status.analyzed, 1);
-    assert_eq!(status.errors, 2);
+    assert_eq!(status.skipped, 1);
+    assert_eq!(status.errors, 1);
     let report_id = status.report_id.clone().unwrap();
     let job_id = status.job_id.clone().unwrap();
     assert!(job.status_for(Some(&job_id)).is_ok());
@@ -1931,7 +1932,8 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     assert!(first_page.report.complete);
     assert_eq!(first_page.report.total, 3);
     assert_eq!(first_page.report.analyzed, 1);
-    assert_eq!(first_page.report.errors, 2);
+    assert_eq!(first_page.report.skipped, 1);
+    assert_eq!(first_page.report.errors, 1);
     assert_eq!(first_page.entries.len(), 1);
     assert_eq!(first_page.next_cursor, Some(1));
     let first = &first_page.entries[0];
@@ -1957,7 +1959,7 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
         Some("not_found")
     );
     assert_eq!(second_page.entries[1].path, bad);
-    assert_eq!(second_page.entries[1].status, AudioTestEntryStatus::Error);
+    assert_eq!(second_page.entries[1].status, AudioTestEntryStatus::Skipped);
     assert_eq!(
         second_page.entries[1].error_code.as_deref(),
         Some("unsupported_container")
@@ -1981,7 +1983,8 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
         status.analyzed, 1,
         "high-rate selects both 96 kHz rows including bad.wav"
     );
-    assert_eq!(status.errors, 1);
+    assert_eq!(status.skipped, 1);
+    assert_eq!(status.errors, 0);
     let report_id = status.report_id.unwrap();
 
     let library_request = AudioTestAnalyzeRequest {
@@ -1993,7 +1996,8 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     assert_eq!(status.last_error, None, "{status:?}");
     assert_eq!(status.total, 3);
     assert_eq!(status.analyzed, 2);
-    assert_eq!(status.errors, 1);
+    assert_eq!(status.skipped, 1);
+    assert_eq!(status.errors, 0);
     assert_ne!(status.report_id.as_deref(), Some(report_id.as_str()));
     let page = job
         .result(status.report_id.as_deref().unwrap(), 0, 50)
