@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use iced::Task;
 
 use v1vid_core::api::{
-    self, AudioTestAnalyzeRequest, AudioTestMode, AudioTestReportPage, AudioTestScope,
-    AudioTestStatus,
+    self, AudioTestAnalyzeRequest, AudioTestReportPage, AudioTestScope, AudioTestStatus,
 };
 
 use crate::app::{App, Message, ToolsTab, View};
@@ -184,13 +183,13 @@ impl App {
                 };
                 AudioTestAnalyzeRequest {
                     scope,
-                    mode: AudioTestMode::Full,
+                    mode: self.audio_test_mode,
                     paths: vec![track.path.clone()],
                 }
             }
             AudioTestScope::HighRate | AudioTestScope::Library => AudioTestAnalyzeRequest {
                 scope,
-                mode: AudioTestMode::Full,
+                mode: self.audio_test_mode,
                 paths: Vec::new(),
             },
         };
@@ -207,7 +206,7 @@ impl App {
         }
         self.begin_audio_test(AudioTestAnalyzeRequest {
             scope: AudioTestScope::Paths,
-            mode: AudioTestMode::Full,
+            mode: self.audio_test_mode,
             paths,
         })
     }
@@ -382,7 +381,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use v1vid_core::api::AudioTestReportSummary;
+    use v1vid_core::api::{AudioTestMode, AudioTestReportSummary};
 
     fn page(report_id: &str) -> AudioTestReportPage {
         AudioTestReportPage {

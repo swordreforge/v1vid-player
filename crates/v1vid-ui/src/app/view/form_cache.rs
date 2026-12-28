@@ -376,6 +376,7 @@ impl App {
         fingerprint.raw(self.audio_test_cursor);
         fingerprint.raw(self.audio_test_chart_entry.as_deref());
         fingerprint.raw(self.audio_test_chart_channel);
+        fingerprint.raw(self.audio_test_mode == v1vid_core::api::AudioTestMode::Quick);
         fingerprint.raw(self.audio_test_picker.map(AudioTestPickerMode::label));
         fingerprint.raw(self.audio_test_picker_query.as_str());
         fingerprint.raw(self.audio_test_picker_high_rate_only);
@@ -429,6 +430,19 @@ impl App {
                     fingerprint.raw(evidence.bits_per_sample);
                     fingerprint.raw(evidence.source_frames);
                     fingerprint.raw(evidence.insufficient);
+                    fingerprint.raw(evidence.coverage.is_some());
+                    if let Some(coverage) = &evidence.coverage {
+                        fingerprint.raw(coverage.source_ms);
+                        fingerprint.raw(coverage.sampled_ms);
+                        fingerprint.raw(coverage.analyzed_frames);
+                        fingerprint.raw(coverage.sampled_segments);
+                        fingerprint.raw(coverage.coverage_fraction.to_bits());
+                        fingerprint.raw(coverage.silence_fraction.to_bits());
+                        for range in &coverage.ranges {
+                            fingerprint.raw(range.start_ms);
+                            fingerprint.raw(range.end_ms);
+                        }
+                    }
                     fingerprint.raw(evidence.channels.len());
                     for channel in &evidence.channels {
                         fingerprint.raw(channel.channel);

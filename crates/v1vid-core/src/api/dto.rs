@@ -861,6 +861,9 @@ pub enum AudioTestMode {
     /// Stream the whole selected file/span.
     #[default]
     Full,
+    /// Sample at most 12 × 4 s ranges (merged when short, including both ends)
+    /// with partial coverage metadata; observation only.
+    Quick,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

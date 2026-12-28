@@ -21,16 +21,20 @@ fn parse_analyze(flags: &[String]) -> anyhow::Result<v1vid_core::api::AudioTestA
             "--high-rate" => scope_flag = Some(v1vid_core::api::AudioTestScope::HighRate),
             "--all" | "--library" => scope_flag = Some(v1vid_core::api::AudioTestScope::Library),
             "--full" => request.mode = v1vid_core::api::AudioTestMode::Full,
+            "--quick" => request.mode = v1vid_core::api::AudioTestMode::Quick,
             "--mode" => {
-                let value = flags.get(index + 1).ok_or_else(|| {
-                    anyhow::anyhow!("--mode needs a value (only full is supported)")
-                })?;
-                if value != "full" {
-                    return Err(anyhow::anyhow!(
-                        "unsupported audio-test mode: {value} (only full is supported)"
-                    ));
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--mode needs full or quick"))?;
+                match value.as_str() {
+                    "full" => request.mode = v1vid_core::api::AudioTestMode::Full,
+                    "quick" => request.mode = v1vid_core::api::AudioTestMode::Quick,
+                    other => {
+                        return Err(anyhow::anyhow!(
+                            "unsupported audio-test mode: {other} (expected full or quick)"
+                        ));
+                    }
                 }
-                request.mode = v1vid_core::api::AudioTestMode::Full;
                 index += 1;
             }
             "--path" => {
@@ -56,7 +60,7 @@ fn parse_analyze(flags: &[String]) -> anyhow::Result<v1vid_core::api::AudioTestA
         }
         None if request.paths.is_empty() => {
             return Err(anyhow::anyhow!(
-                "usage: v1vid ctl audio-test analyze <path>... | --high-rate | --all"
+                "usage: v1vid ctl audio-test analyze <path>... | --high-rate | --all [--quick|--full]"
             ));
         }
         None => request.scope = v1vid_core::api::AudioTestScope::Paths,
@@ -234,9 +238,25 @@ pub(super) fn run(second: Option<&str>, args: &[String]) -> anyhow::Result<()> {
         }
         _ => {
             return Err(anyhow::anyhow!(
-                "usage: v1vid ctl audio-test [analyze <path>...|--high-rate|--all|status [job-id]|result [--report-id id] [--cursor n] [--limit n]|detail <entry-id> [--report-id id]|cancel [job-id]]"
+                "usage: v1vid ctl audio-test [analyze <path>...|--high-rate|--all [--quick|--full]|status [job-id]|result [--report-id id] [--cursor n] [--limit n]|detail <entry-id> [--report-id id]|cancel [job-id]]"
             ));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyze_parses_quick_and_full_modes() {
+        let quick = parse_analyze(&["/music/a.flac".into(), "--quick".into()]).unwrap();
+        assert_eq!(quick.mode, v1vid_core::api::AudioTestMode::Quick);
+        assert_eq!(quick.paths, vec!["/music/a.flac".to_string()]);
+        let full = parse_analyze(&["--high-rate".into(), "--mode".into(), "full".into()]).unwrap();
+        assert_eq!(full.mode, v1vid_core::api::AudioTestMode::Full);
+        assert_eq!(full.scope, v1vid_core::api::AudioTestScope::HighRate);
+        assert!(parse_analyze(&["--mode".into(), "bogus".into()]).is_err());
+    }
 }

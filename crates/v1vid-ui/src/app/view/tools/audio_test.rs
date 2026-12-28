@@ -21,6 +21,7 @@ pub(super) fn audio_test_stage_label(stage: Option<&str>) -> &'static str {
 pub(super) fn audio_test_mode_label(mode: AudioTestMode) -> &'static str {
     match mode {
         AudioTestMode::Full => "全曲复核",
+        AudioTestMode::Quick => "快速抽检",
     }
 }
 
@@ -205,6 +206,35 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
         return Vec::new();
     };
     let mut lines = Vec::new();
+    if let Some(coverage) = &evidence.coverage {
+        let ranges = coverage
+            .ranges
+            .iter()
+            .map(|range| {
+                format!(
+                    "{:.1}–{:.1}s",
+                    range.start_ms as f64 / 1000.0,
+                    range.end_ms as f64 / 1000.0
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "快速抽检覆盖：{} 段 · {:.1} s / {:.1} s（{:.1}% 帧，{} 帧）· 有效 {:.1} s · 静音 {:.0}%{}",
+            coverage.sampled_segments,
+            coverage.sampled_ms as f64 / 1000.0,
+            coverage.source_ms as f64 / 1000.0,
+            coverage.coverage_fraction * 100.0,
+            coverage.analyzed_frames,
+            coverage.effective_seconds,
+            coverage.silence_fraction * 100.0,
+            if ranges.is_empty() {
+                String::new()
+            } else {
+                format!(" · 区间 [{ranges}]")
+            },
+        ));
+    }
     if evidence.channels.is_empty() {
         lines.push("没有声道证据。".into());
     }
@@ -479,6 +509,14 @@ impl App {
             text_color,
             muted,
             self.audio_test_picker == Some(AudioTestPickerMode::Albums),
+        ));
+        actions.push(self.audio_test_toggle_button(
+            format!("模式：{}", audio_test_mode_label(self.audio_test_mode)),
+            picker_available.then_some(Message::AudioTestToggleMode),
+            accent,
+            text_color,
+            muted,
+            self.audio_test_mode == AudioTestMode::Quick,
         ));
         if self.audio_test_running {
             let cancel_label = if self.audio_test_cancelling || status.cancelled {
@@ -916,6 +954,15 @@ impl App {
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(muted)
+                    .into(),
+            );
+        }
+        if report.mode == AudioTestMode::Quick {
+            rows.push(
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 以 span 读取、不校验全文件 MD5。仅供查看，完整复核请切换全曲模式。")
+                    .font(typography::ui_font())
+                    .size(self.px(typography::CAPTION))
+                    .color(WARNING)
                     .into(),
             );
         }

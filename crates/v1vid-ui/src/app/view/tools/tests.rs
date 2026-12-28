@@ -812,7 +812,8 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     };
     use v1vid_core::audio_test::{
         BandLimitCliff, ChannelEvidence, ContainerKind, EvidenceReport, FixedConversionTone,
-        FixedConversionTones, InsufficientReason, MirrorImage, UltrasonicContent,
+        FixedConversionTones, InsufficientReason, MirrorImage, SampledCoverage, SampledRange,
+        UltrasonicContent,
     };
 
     let mut app = App {
@@ -916,6 +917,7 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
         source_frames: 192_000,
         channels: vec![left_channel, right_channel],
         insufficient: true,
+        coverage: None,
     };
     let ok_entry = AudioTestEntry {
         entry_id: "000001".into(),
@@ -1072,6 +1074,61 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     app.audio_test_picker_query = "no-such-album".into();
     let _ = app.tools_page_owned();
     assert_eq!(crate::app::AudioTestPickerMode::Files.label(), "多路径选择");
+
+    // Quick mode shows mode/coverage warnings without target controls.
+    app.audio_test_mode = AudioTestMode::Quick;
+    let mut quick_entry = ok_entry.clone();
+    if let Some(evidence) = quick_entry.evidence.as_mut() {
+        evidence.coverage = Some(SampledCoverage {
+            source_ms: 60_000,
+            sampled_ms: 48_000,
+            analyzed_frames: 1_100_000,
+            coverage_fraction: 0.8,
+            sampled_segments: 12,
+            effective_seconds: 44.0,
+            silence_fraction: 0.1,
+            ranges: vec![
+                SampledRange {
+                    start_ms: 0,
+                    end_ms: 4_000,
+                },
+                SampledRange {
+                    start_ms: 56_000,
+                    end_ms: 60_000,
+                },
+            ],
+        });
+    }
+    let quick_lines = super::audio_test::audio_test_entry_evidence_lines(&quick_entry);
+    assert!(
+        quick_lines
+            .iter()
+            .any(|line| line.contains("快速抽检覆盖") && line.contains("12 段"))
+    );
+    app.audio_test_page = Some(AudioTestReportPage {
+        report: AudioTestReportSummary {
+            report_id: "report-quick".into(),
+            library_revision: 7,
+            algorithm_version: "cliff-v2-a1".into(),
+            mode: AudioTestMode::Quick,
+            read_only: true,
+            calibrated: false,
+            complete: false,
+            created_at: 11,
+            total: 1,
+            analyzed: 1,
+            errors: 0,
+        },
+        cursor: 0,
+        entries: vec![quick_entry],
+        next_cursor: None,
+    });
+    let _ = app.tools_page_owned();
+    assert_eq!(
+        super::audio_test::audio_test_mode_label(AudioTestMode::Quick),
+        "快速抽检"
+    );
+    app.audio_test_mode = AudioTestMode::Full;
 
     // Second page (cursor 50) has a previous-page control.
     app.audio_test_page = Some(AudioTestReportPage {

@@ -163,6 +163,7 @@ fn route(state: &mut App, message: Message) -> Task<Message> {
         | Message::AudioTestPage(..)
         | Message::AudioTestChartEntry(..)
         | Message::AudioTestChartChannel(..)
+        | Message::AudioTestToggleMode
         | Message::AudioTestPickerOpen(..)
         | Message::AudioTestPickerQuery(..)
         | Message::AudioTestPickerToggleHighRateOnly

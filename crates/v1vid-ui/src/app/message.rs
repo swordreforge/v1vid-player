@@ -576,6 +576,7 @@ pub enum Message {
     AudioTestPage(usize),
     AudioTestChartEntry(String),
     AudioTestChartChannel(Option<usize>),
+    AudioTestToggleMode,
     AudioTestPickerOpen(Option<crate::app::AudioTestPickerMode>),
     AudioTestPickerQuery(String),
     AudioTestPickerToggleHighRateOnly,

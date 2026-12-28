@@ -1988,7 +1988,7 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
         scope: AudioTestScope::Library,
         ..AudioTestAnalyzeRequest::default()
     };
-    assert!(job.start(db, vec![root], library_request));
+    assert!(job.start(db.clone(), vec![root.clone()], library_request));
     let status = wait_for_audio_test_job(&job);
     assert_eq!(status.last_error, None, "{status:?}");
     assert_eq!(status.total, 3);
@@ -2006,4 +2006,101 @@ fn a1_job_analyzes_paths_paginates_and_rejects_stale_reports() {
     let mut sorted = paths.clone();
     sorted.sort_unstable();
     assert_eq!(paths, sorted, "library scope is sorted by path");
+
+    // Quick mode is marked incomplete and carries sampled coverage metadata.
+    let quick_request = AudioTestAnalyzeRequest {
+        scope: AudioTestScope::Paths,
+        mode: AudioTestMode::Quick,
+        paths: vec![high],
+    };
+    assert!(job.start(db, vec![root], quick_request));
+    let status = wait_for_audio_test_job(&job);
+    assert_eq!(status.last_error, None, "{status:?}");
+    assert_eq!(status.analyzed, 1);
+    let quick_report_id = status.report_id.unwrap();
+    let quick_page = job.result(&quick_report_id, 0, 50).unwrap();
+    assert_eq!(quick_page.report.mode, AudioTestMode::Quick);
+    assert!(!quick_page.report.complete);
+    let quick_evidence = quick_page.entries[0].evidence.as_ref().unwrap();
+    let coverage = quick_evidence.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.sampled_segments, 1);
+    assert!(coverage.coverage_fraction > 0.9);
+}
+
+#[test]
+fn a1_quick_sampled_ranges_are_bounded_and_include_ends() {
+    use super::evidence::quick_sampled_ranges;
+
+    let short = quick_sampled_ranges(96_000 * 2 + 96_000 / 3, 96_000);
+    assert_eq!(short.len(), 1);
+    assert_eq!(short[0].start_ms, 0);
+    assert!((2300..=2400).contains(&short[0].end_ms));
+
+    let ten_seconds = quick_sampled_ranges(48_000 * 10, 48_000);
+    assert_eq!(ten_seconds.len(), 1);
+    assert_eq!(ten_seconds[0].start_ms, 0);
+    assert_eq!(ten_seconds[0].end_ms, 10_000);
+
+    let exact_48s = quick_sampled_ranges(48_000 * 48, 48_000);
+    assert_eq!(exact_48s.len(), 1);
+    assert_eq!(exact_48s[0].start_ms, 0);
+    assert_eq!(exact_48s[0].end_ms, 48_000);
+
+    let minute = quick_sampled_ranges(48_000 * 60, 48_000);
+    assert_eq!(minute.len(), 12);
+    assert_eq!(minute[0].start_ms, 0);
+    assert_eq!(minute[0].end_ms, 4_000);
+    assert_eq!(minute[11].start_ms, 56_000);
+    assert_eq!(minute[11].end_ms, 60_000);
+    for pair in minute.windows(2) {
+        assert!(pair[0].end_ms <= pair[1].start_ms);
+    }
+}
+
+#[test]
+fn a1_quick_analysis_reports_sampled_coverage_and_respects_span() {
+    let temp = TempDir::new("a1-quick");
+    let path = temp.path().join("minutes.wav");
+    let frames = 22_050 * 50;
+    write_wav(&path, 1, 22_050, 24, &[a1_white_noise(frames, 0.05, 41)]);
+    let before_reader = StrictReader::open(&path).unwrap();
+    let before_hash = before_reader.file().sha256().unwrap();
+    drop(before_reader);
+
+    let report =
+        super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+            .unwrap();
+    assert_eq!(report.source_frames, frames as u64);
+    assert_eq!(report.channels.len(), 1);
+    assert!(!report.insufficient);
+    let coverage = report.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.sampled_segments, 12);
+    assert_eq!(coverage.ranges.len(), 12);
+    assert_eq!(coverage.source_ms, 50_000);
+    assert_eq!(coverage.sampled_ms, 48_000);
+    assert!(coverage.analyzed_frames > 0 && coverage.analyzed_frames < frames as u64);
+    assert!((coverage.coverage_fraction - 0.96).abs() < 0.02);
+    assert_eq!(coverage.ranges[0].start_ms, 0);
+    assert_eq!(coverage.ranges[0].end_ms, 4_000);
+    assert_eq!(coverage.ranges[11].start_ms, 46_000);
+    assert_eq!(coverage.ranges[11].end_ms, 50_000);
+    assert!(coverage.effective_seconds > 1.0);
+    assert!(coverage.silence_fraction < 0.2);
+
+    let spanned = super::analyze_file_quick(
+        &path,
+        Some((5_000, 15_000)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    let span_frames = spanned.source_frames;
+    assert!((219_000..=221_000).contains(&span_frames));
+    let coverage = spanned.coverage.as_ref().expect("quick span coverage");
+    assert_eq!(coverage.source_ms, 10_000);
+    assert_eq!(coverage.sampled_segments, 1);
+    assert_eq!(coverage.ranges[0].start_ms, 0);
+    assert_eq!(coverage.ranges[0].end_ms, 10_000);
+    let after_reader = StrictReader::open(&path).unwrap();
+    assert_eq!(after_reader.file().sha256().unwrap(), before_hash);
 }

@@ -17,8 +17,9 @@ mod task;
 pub use error::{AudioTestError, ErrorCode, Result};
 pub use evidence::{
     ANALYZER_NAME, BandLimitCliff, ChannelEvidence, EvidenceReport, FixedConversionTone,
-    FixedConversionTones, InsufficientReason, MirrorImage, SPECTRUM_CURVE_POINTS,
-    UltrasonicContent, analyze_file, analyze_source,
+    FixedConversionTones, InsufficientReason, MirrorImage, QUICK_MAX_SEGMENTS, QUICK_SEGMENT_MS,
+    SPECTRUM_CURVE_POINTS, SampledCoverage, SampledRange, UltrasonicContent, analyze_file,
+    analyze_file_quick, analyze_source, analyze_source_quick,
 };
 pub use identity::{FileIdentity, FileSnapshot, OpenFile};
 pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_unchanged};

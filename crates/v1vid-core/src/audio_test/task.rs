@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::model::Track;
 
 use super::error::ErrorCode as AudioTestErrorCode;
-use super::evidence::{ANALYZER_NAME, EvidenceReport, analyze_source};
+use super::evidence::{ANALYZER_NAME, EvidenceReport, analyze_source, analyze_source_quick};
 use super::job::{CancelFlag, StreamLimits};
 use super::source::{SourceProvenance, resolve_track};
 
@@ -433,7 +433,15 @@ fn run_audio_test(
         let outcome = if let Some(cached) = cache.get(&cache_key) {
             cached.clone()
         } else {
-            let outcome = match analyze_source(&source, &job.cancel, StreamLimits::default()) {
+            let analysis = match request.mode {
+                crate::api::dto::AudioTestMode::Full => {
+                    analyze_source(&source, &job.cancel, StreamLimits::default())
+                }
+                crate::api::dto::AudioTestMode::Quick => {
+                    analyze_source_quick(&source, &job.cancel, StreamLimits::default())
+                }
+            };
+            let outcome = match analysis {
                 Ok(evidence) => CachedOutcome::Ok(evidence),
                 Err(error) => {
                     if error.code() == AudioTestErrorCode::Cancelled || job.cancel.is_cancelled() {
@@ -479,7 +487,7 @@ fn run_audio_test(
         mode: request.mode,
         read_only: true,
         calibrated: false,
-        complete: true,
+        complete: request.mode == crate::api::dto::AudioTestMode::Full,
         created_at: unix_seconds(),
         total: entries.len(),
         analyzed,

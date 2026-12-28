@@ -122,6 +122,13 @@ pub(super) fn route(state: &mut App, message: Message) -> Task<Message> {
             state.audio_test_chart_channel = channel;
             return Task::none();
         }
+        Message::AudioTestToggleMode => {
+            state.audio_test_mode = match state.audio_test_mode {
+                v1vid_core::api::AudioTestMode::Full => v1vid_core::api::AudioTestMode::Quick,
+                v1vid_core::api::AudioTestMode::Quick => v1vid_core::api::AudioTestMode::Full,
+            };
+            return Task::none();
+        }
         Message::AudioTestStatusLoaded(result) => {
             return state.apply_audio_test_status(result);
         }

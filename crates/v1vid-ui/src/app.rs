@@ -8,9 +8,9 @@ use iced::widget::image::Handle as ImageHandle;
 use iced::{Animation, Task, Theme};
 
 use v1vid_core::api::{
-    AudioTestReportPage, AudioTestStatus, LibrarySnapshot, MetadataInventory, MetadataPlan,
-    MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo, SlimKind, SlimPlan,
-    SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalSnapshot,
+    AudioTestMode, AudioTestReportPage, AudioTestStatus, LibrarySnapshot, MetadataInventory,
+    MetadataPlan, MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SinkInfo,
+    SlimKind, SlimPlan, SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalSnapshot,
 };
 use v1vid_core::dac::DacStatus;
 use v1vid_core::lyrics::LyricDoc;
@@ -578,6 +578,7 @@ impl Default for App {
             audio_test_cursor: 0,
             audio_test_chart_entry: None,
             audio_test_chart_channel: Some(0),
+            audio_test_mode: AudioTestMode::Full,
             audio_test_picker: None,
             audio_test_picker_query: String::new(),
             audio_test_picker_high_rate_only: true,
@@ -1026,6 +1027,7 @@ pub struct App {
     audio_test_chart_entry: Option<String>,
     /// `None` overlays multiple channels; `Some(index)` shows one channel.
     audio_test_chart_channel: Option<usize>,
+    audio_test_mode: AudioTestMode,
     /// Session-only multi-path / album selection for explicit audio-test scopes.
     audio_test_picker: Option<AudioTestPickerMode>,
     audio_test_picker_query: String,
