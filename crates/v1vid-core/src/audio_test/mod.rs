@@ -1,19 +1,28 @@
-//! Read-only audio-test input logic (P3 prototype layer).
+//! Read-only audio-test input and evidence logic (P3/A1 prototype layer).
 //!
 //! Owns strict FLAC/WAV probing and streaming, file identity/snapshots,
-//! Track/CUE/reference resolution and bounded cancellation helpers. It does not
-//! touch the database, daemon IPC, UI, encoder, or playback decoder.
+//! Track/CUE/reference resolution, bounded cancellation helpers and split
+//! spectral evidence computation. It does not touch the database, daemon IPC,
+//! UI, encoder, or playback decoder.
 
 pub mod error;
+pub mod evidence;
 pub mod identity;
 pub mod job;
 pub mod source;
+pub mod spectrum;
 pub mod strict;
 
 pub use error::{AudioTestError, ErrorCode, Result};
+pub use evidence::{
+    ANALYZER_NAME, BandLimitCliff, ChannelEvidence, EvidenceReport, FixedConversionTone,
+    FixedConversionTones, InsufficientReason, MirrorImage, UltrasonicContent, analyze_file,
+    analyze_source,
+};
 pub use identity::{FileIdentity, FileSnapshot, OpenFile};
 pub use job::{CancelFlag, StreamLimits, StreamStats, stream_chunks, verify_file_unchanged};
 pub use source::{ResolvedSource, SourceProvenance, resolve_track};
+pub use spectrum::{ActiveSpectrum, SpectrumParams};
 pub use strict::{
     AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, StrictReader,
 };

@@ -1,0 +1,656 @@
+//! Split spectral evidence for the audio-test A1 core.
+//!
+//! This module ports the cliff-first v2 prototype (`analyze_v2.py`) onto the
+//! strict FLAC/WAV reader. It deliberately does not emit a production
+//! `suspected_upsample` label or target list: band-limit cliffs, mirror images,
+//! fixed conversion tones, ultrasonic descriptors and insufficient-data flags
+//! are returned as separate evidence. Thresholds remain prototype values until
+//! P1 calibration passes.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::error::{AudioTestError, ErrorCode, Result};
+use super::identity::{FileSnapshot, OpenFile};
+use super::job::{CancelFlag, StreamLimits};
+use super::source::ResolvedSource;
+use super::spectrum::{self, ActiveSpectrum, SpectrumParams};
+use super::strict::{DEFAULT_CHUNK_FRAMES, StrictReader};
+
+pub const ANALYZER_NAME: &str = "cliff-v2-a1";
+pub const STANDARD_RATES: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+pub const CLIFF_BIN_HZ: f64 = 100.0;
+pub const CLIFF_MIN_DROP_DB: f64 = 15.0;
+pub const CLIFF_MIN_SLOPE_DB_PER_OCTAVE: f64 = 120.0;
+pub const CLIFF_RECOVERY_MARGIN_DB: f64 = 6.0;
+pub const CLIFF_SEARCH_MIN_HZ: f64 = 10_000.0;
+pub const CLIFF_MIN_FREQ_HZ: f64 = 12_000.0;
+pub const TONE_SEARCH_HALF_HZ: f64 = 15.0;
+pub const TONE_SIDE_LOW_HZ: f64 = 200.0;
+pub const TONE_SIDE_HIGH_HZ: f64 = 2_400.0;
+pub const TONE_MIN_PROMINENCE_DB: f64 = 5.0;
+pub const MIRROR_MIN_CORRELATION: f64 = 0.90;
+pub const MIRROR_MIN_SHAPE_DB: f64 = 1.5;
+pub const MIN_ACTIVE_SECONDS: f64 = 2.0;
+pub const MIN_EXCITATION_FRACTION: f64 = 0.03;
+const POWER_FLOOR: f64 = 1e-30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InsufficientReason {
+    ActiveDuration,
+    LowExcitation,
+}
+
+/// A steep sustained drop near a standard source-rate Nyquist boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BandLimitCliff {
+    pub frequency_hz: f64,
+    pub drop_db: f64,
+    pub slope_db_per_octave: f64,
+    pub transition_window_hz: f64,
+    pub source_rate_candidates: Vec<u32>,
+    pub non_standard: bool,
+}
+
+/// Resampler imaging folded around a standard source Nyquist frequency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MirrorImage {
+    pub source_rate_hz: u32,
+    pub correlation: f64,
+    pub attenuation_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixedConversionTone {
+    pub frequency_hz: f64,
+    pub prominence_db: f64,
+    pub present: bool,
+}
+
+/// Fixed `fs/4` and `3fs/8` narrow spikes, reported separately from cliffs.
+/// Their presence is processing-chain evidence, not proof of upsampling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixedConversionTones {
+    pub present: bool,
+    pub tones: Vec<FixedConversionTone>,
+}
+
+/// Descriptive ultrasonic measurements only; never used to judge authenticity
+/// by high-frequency presence or absence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UltrasonicContent {
+    pub above_24khz_rms_dbfs: f64,
+    pub above_24khz_relative_db: f64,
+    /// Linear spectral flatness (`geometric mean / arithmetic mean`, 0..=1) of
+    /// the power-spectrum bins in `[24 kHz, Nyquist)`.
+    pub above_24khz_flatness: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelEvidence {
+    pub channel: usize,
+    pub max_rms_db: f64,
+    pub active_seconds: f64,
+    pub active_windows: u64,
+    pub excitation_fraction: f64,
+    pub insufficient: bool,
+    pub insufficient_reasons: Vec<InsufficientReason>,
+    pub band_limit_cliffs: Vec<BandLimitCliff>,
+    pub mirror_images: Vec<MirrorImage>,
+    pub fixed_conversion_tones: FixedConversionTones,
+    pub ultrasonic_content: UltrasonicContent,
+}
+
+/// Read-only observation report. Production classification and target
+/// authorization remain disabled until P1 calibration passes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceReport {
+    pub analyzer: String,
+    pub sample_rate: u32,
+    pub source_frames: u64,
+    pub channels: Vec<ChannelEvidence>,
+    /// True only when every channel has insufficient activity/coverage.
+    pub insufficient: bool,
+}
+
+#[derive(Debug, Clone)]
+struct BinnedLevel {
+    centers: Vec<f64>,
+    levels: Vec<f64>,
+}
+
+fn band_bounds(freqs: &[f64], low: f64, high: f64) -> (usize, usize) {
+    let start = freqs.partition_point(|&frequency| frequency < low);
+    let end = freqs.partition_point(|&frequency| frequency < high);
+    (start, end)
+}
+
+fn band_power(freqs: &[f64], psd: &[f64], df: f64, low: f64, high: f64) -> f64 {
+    let (start, end) = band_bounds(freqs, low, high);
+    if start >= end {
+        return POWER_FLOOR;
+    }
+    (psd[start..end].iter().sum::<f64>() * df).max(POWER_FLOOR)
+}
+
+fn excitation_fraction(freqs: &[f64], psd: &[f64], df: f64, rate: u32) -> f64 {
+    let upper = (f64::from(rate) / 2.0).min(22_050.0);
+    let mut levels = Vec::new();
+    let mut low = 100.0;
+    while low + 250.0 <= upper {
+        let power = band_power(freqs, psd, df, low, low + 250.0);
+        levels.push(10.0 * power.max(POWER_FLOOR).log10());
+        low += 250.0;
+    }
+    if levels.is_empty() {
+        return 0.0;
+    }
+    let maximum = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let active = levels
+        .iter()
+        .filter(|&&level| level > maximum - 40.0)
+        .count();
+    active as f64 / levels.len() as f64
+}
+
+fn binned_level(freqs: &[f64], psd: &[f64], df: f64, rate: u32) -> BinnedLevel {
+    let nyquist = f64::from(rate) / 2.0;
+    let mut centers = Vec::new();
+    let mut levels = Vec::new();
+    let mut low = 8_000.0;
+    while low + CLIFF_BIN_HZ <= nyquist {
+        let power = band_power(freqs, psd, df, low, low + CLIFF_BIN_HZ);
+        centers.push(low + CLIFF_BIN_HZ / 2.0);
+        levels.push(10.0 * power.max(POWER_FLOOR).log10());
+        low += CLIFF_BIN_HZ;
+    }
+    BinnedLevel { centers, levels }
+}
+
+fn source_rate_candidates(rate: u32, cutoff_hz: f64) -> Vec<u32> {
+    let mut candidates: Vec<u32> = STANDARD_RATES
+        .iter()
+        .copied()
+        .filter(|&source_rate| {
+            if source_rate >= rate {
+                return false;
+            }
+            let source_nyquist = f64::from(source_rate) / 2.0;
+            0.80 * source_nyquist <= cutoff_hz && cutoff_hz <= 1.03 * source_nyquist
+        })
+        .collect();
+    candidates.sort_by(|&left, &right| {
+        let left_distance = (cutoff_hz / (0.975 * f64::from(left) / 2.0) - 1.0).abs();
+        let right_distance = (cutoff_hz / (0.975 * f64::from(right) / 2.0) - 1.0).abs();
+        left_distance
+            .partial_cmp(&right_distance)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    candidates
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|left, right| left.total_cmp(right));
+    let middle = values.len() / 2;
+    if values.len() % 2 == 0 {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    }
+}
+
+fn median_copy(values: &[f64]) -> f64 {
+    let mut copy = values.to_vec();
+    median(&mut copy)
+}
+
+/// NumPy's default `percentile(..., method="linear")`.
+fn percentile_linear(values: &[f64], percent: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|left, right| left.total_cmp(right));
+    let position = (sorted.len() - 1) as f64 * percent / 100.0;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    if lower == upper {
+        sorted[lower]
+    } else {
+        let fraction = position - lower as f64;
+        sorted[lower] * (1.0 - fraction) + sorted[upper] * fraction
+    }
+}
+
+fn linear_interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
+    if xp.is_empty() || fp.is_empty() {
+        return 0.0;
+    }
+    if x <= xp[0] {
+        return fp[0];
+    }
+    let last = xp.len() - 1;
+    if x >= xp[last] {
+        return fp[last];
+    }
+    let mut low = 0usize;
+    let mut high = last;
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if xp[middle] <= x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let span = xp[high] - xp[low];
+    if span == 0.0 {
+        return fp[low];
+    }
+    let fraction = (x - xp[low]) / span;
+    fp[low] + fraction * (fp[high] - fp[low])
+}
+
+fn find_cliffs(binned: &BinnedLevel, rate: u32) -> Vec<BandLimitCliff> {
+    let centers = &binned.centers;
+    let level = &binned.levels;
+    if level.len() < 80 {
+        return Vec::new();
+    }
+    let nyquist = f64::from(rate) / 2.0;
+    let mut candidates = Vec::new();
+    for (gap_hz, span_hz, max_width) in [(300.0, 1_500.0, 3_500.0), (500.0, 2_500.0, 7_000.0)] {
+        let gap = ((gap_hz / CLIFF_BIN_HZ).round() as usize).max(1);
+        let span = ((span_hz / CLIFF_BIN_HZ).round() as usize).max(2);
+        let start = gap + span;
+        let Some(stop) = level.len().checked_sub(gap + span + 1) else {
+            continue;
+        };
+        if level.len() < 2 * (gap + span) + 2 || start >= stop {
+            continue;
+        }
+        for index in start..stop {
+            let center_hz = centers[index];
+            if center_hz < CLIFF_SEARCH_MIN_HZ || center_hz > (nyquist - 500.0).min(80_000.0) {
+                continue;
+            }
+            let below = median_copy(&level[index - gap - span..index - gap]);
+            let above = median_copy(&level[index + gap + 1..index + gap + 1 + span]);
+            let drop = below - above;
+            if drop < CLIFF_MIN_DROP_DB {
+                continue;
+            }
+            let low_hz = centers[index - gap - span];
+            let high_hz = centers[index + gap + span];
+            let slope = drop / (high_hz / low_hz).log2().max(1e-9);
+            if slope < CLIFF_MIN_SLOPE_DB_PER_OCTAVE {
+                continue;
+            }
+            let recovery = below - percentile_linear(&level[index + gap + 1..], 90.0);
+            if recovery < CLIFF_RECOVERY_MARGIN_DB {
+                continue;
+            }
+            let candidates_for_cliff = source_rate_candidates(rate, center_hz);
+            candidates.push(BandLimitCliff {
+                frequency_hz: center_hz,
+                drop_db: drop,
+                slope_db_per_octave: slope,
+                transition_window_hz: span_hz.min(max_width),
+                source_rate_candidates: candidates_for_cliff.clone(),
+                non_standard: candidates_for_cliff.is_empty(),
+            });
+        }
+    }
+    let mut sorted_by_drop = candidates;
+    sorted_by_drop.sort_by(|left, right| right.drop_db.total_cmp(&left.drop_db));
+    let mut kept: Vec<BandLimitCliff> = Vec::new();
+    for candidate in sorted_by_drop {
+        if kept
+            .iter()
+            .all(|existing| (candidate.frequency_hz - existing.frequency_hz).abs() > 2_000.0)
+        {
+            kept.push(candidate);
+        }
+    }
+    kept.sort_by(|left, right| left.frequency_hz.total_cmp(&right.frequency_hz));
+    kept
+}
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+fn population_stddev(values: &[f64]) -> f64 {
+    let average = mean(values);
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = value - average;
+            delta * delta
+        })
+        .sum::<f64>()
+        / values.len().max(1) as f64;
+    variance.sqrt()
+}
+
+fn correlation(left: &[f64], right: &[f64]) -> f64 {
+    let left_mean = mean(left);
+    let right_mean = mean(right);
+    let mut numerator = 0.0;
+    let mut left_square = 0.0;
+    let mut right_square = 0.0;
+    for (&left_value, &right_value) in left.iter().zip(right.iter()) {
+        let left_delta = left_value - left_mean;
+        let right_delta = right_value - right_mean;
+        numerator += left_delta * right_delta;
+        left_square += left_delta * left_delta;
+        right_square += right_delta * right_delta;
+    }
+    let denominator = (left_square * right_square).sqrt();
+    if denominator <= 0.0 {
+        return f64::NAN;
+    }
+    numerator / denominator
+}
+
+fn find_mirrors(binned: &BinnedLevel, rate: u32) -> Vec<MirrorImage> {
+    let centers = &binned.centers;
+    let level = &binned.levels;
+    if centers.is_empty() {
+        return Vec::new();
+    }
+    let nyquist = f64::from(rate) / 2.0;
+    let mut found = Vec::new();
+    for source_rate in STANDARD_RATES {
+        if source_rate >= rate {
+            continue;
+        }
+        let source_rate_f = f64::from(source_rate);
+        let source_nyquist = source_rate_f / 2.0;
+        if source_nyquist < 12_000.0 || source_nyquist > nyquist {
+            continue;
+        }
+        let max_offset = 10_000.0_f64.min(source_nyquist - 1_000.0);
+        let low = 1_000.0_f64.max(source_nyquist - max_offset);
+        let high = source_nyquist - 300.0;
+        if high <= low + 500.0 {
+            continue;
+        }
+        let count = ((high - low) / 100.0).ceil() as usize;
+        let mut passband = Vec::with_capacity(count);
+        let mut image = Vec::with_capacity(count);
+        let mut skip = false;
+        for step in 0..count {
+            let sample_hz = low + step as f64 * 100.0;
+            if sample_hz >= high {
+                break;
+            }
+            let mirror_hz = source_rate_f - sample_hz;
+            if mirror_hz >= nyquist - 100.0 {
+                skip = true;
+                break;
+            }
+            passband.push(linear_interp(sample_hz, centers, level));
+            image.push(linear_interp(mirror_hz, centers, level));
+        }
+        if skip {
+            continue;
+        }
+        if population_stddev(&passband) < MIRROR_MIN_SHAPE_DB
+            || population_stddev(&image) < MIRROR_MIN_SHAPE_DB
+        {
+            continue;
+        }
+        let correlation_value = correlation(&passband, &image);
+        if correlation_value.is_finite() && correlation_value >= MIRROR_MIN_CORRELATION {
+            let differences: Vec<f64> = passband
+                .iter()
+                .zip(image.iter())
+                .map(|(&pass, &folded)| pass - folded)
+                .collect();
+            found.push(MirrorImage {
+                source_rate_hz: source_rate,
+                correlation: correlation_value,
+                attenuation_db: median_copy(&differences),
+            });
+        }
+    }
+    found
+}
+
+fn tone_prominence(freqs: &[f64], levels: &[f64], hz: f64) -> Option<f64> {
+    let mut tone_max = f64::NEG_INFINITY;
+    let mut has_tone = false;
+    let mut side_levels = Vec::new();
+    for (&frequency, &level) in freqs.iter().zip(levels.iter()) {
+        if (frequency - hz).abs() <= TONE_SEARCH_HALF_HZ {
+            has_tone = true;
+            if level > tone_max {
+                tone_max = level;
+            }
+        }
+        let below = (hz - TONE_SIDE_HIGH_HZ..=hz - TONE_SIDE_LOW_HZ).contains(&frequency);
+        let above = (hz + TONE_SIDE_LOW_HZ..=hz + TONE_SIDE_HIGH_HZ).contains(&frequency);
+        if below || above {
+            side_levels.push(level);
+        }
+    }
+    if !has_tone || side_levels.len() < 20 {
+        return None;
+    }
+    let side_median = median_copy(&side_levels);
+    Some(tone_max - side_median)
+}
+
+fn find_fixed_tones(freqs: &[f64], psd: &[f64], rate: u32) -> FixedConversionTones {
+    if rate < 88_200 {
+        return FixedConversionTones {
+            present: false,
+            tones: Vec::new(),
+        };
+    }
+    let levels: Vec<f64> = psd
+        .iter()
+        .map(|&power| 10.0 * power.max(POWER_FLOOR).log10())
+        .collect();
+    let mut tones = Vec::new();
+    let rate_f = f64::from(rate);
+    for frequency_hz in [rate_f / 4.0, 3.0 * rate_f / 8.0] {
+        let Some(prominence_db) = tone_prominence(freqs, &levels, frequency_hz) else {
+            continue;
+        };
+        tones.push(FixedConversionTone {
+            frequency_hz,
+            prominence_db,
+            present: prominence_db >= TONE_MIN_PROMINENCE_DB,
+        });
+    }
+    let present = tones.len() >= 2 && tones.iter().all(|tone| tone.present);
+    FixedConversionTones { present, tones }
+}
+
+fn ultrasonic_content(freqs: &[f64], psd: &[f64], df: f64, rate: u32) -> UltrasonicContent {
+    let nyquist = f64::from(rate) / 2.0;
+    let high_band = if nyquist > 24_000.0 {
+        band_power(freqs, psd, df, 24_000.0, nyquist)
+    } else {
+        POWER_FLOOR
+    };
+    let audible = band_power(freqs, psd, df, 100.0, 20_000.0);
+    let rms_dbfs = 10.0 * high_band.max(POWER_FLOOR).log10();
+    let relative_db = 10.0 * (high_band.max(POWER_FLOOR) / audible.max(POWER_FLOOR)).log10();
+    let (start, end) = band_bounds(freqs, 24_000.0, nyquist);
+    let flatness = if nyquist > 24_000.0 && start < end {
+        let bins = &psd[start..end];
+        let log_sum = bins
+            .iter()
+            .map(|&power| power.max(POWER_FLOOR).ln())
+            .sum::<f64>();
+        let arithmetic = bins
+            .iter()
+            .map(|&power| power.max(POWER_FLOOR))
+            .sum::<f64>()
+            / bins.len() as f64;
+        if arithmetic > 0.0 {
+            let geometric = (log_sum / bins.len() as f64).exp();
+            Some((geometric / arithmetic).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    UltrasonicContent {
+        above_24khz_rms_dbfs: rms_dbfs,
+        above_24khz_relative_db: relative_db,
+        above_24khz_flatness: flatness,
+    }
+}
+
+fn channel_evidence(
+    channel: usize,
+    params: &SpectrumParams,
+    spectrum: &ActiveSpectrum,
+) -> ChannelEvidence {
+    let freqs = params.freqs();
+    let psd = &spectrum.psd;
+    let df = params.df;
+    let rate = params.sample_rate;
+    let excitation = excitation_fraction(freqs, psd, df, rate);
+    let binned = binned_level(freqs, psd, df, rate);
+    let cliffs = find_cliffs(&binned, rate);
+    let mirrors = find_mirrors(&binned, rate);
+    let fixed_conversion_tones = find_fixed_tones(freqs, psd, rate);
+    let ultrasonic = ultrasonic_content(freqs, psd, df, rate);
+    let mut insufficient_reasons = Vec::new();
+    if spectrum.active_seconds < MIN_ACTIVE_SECONDS {
+        insufficient_reasons.push(InsufficientReason::ActiveDuration);
+    }
+    if excitation < MIN_EXCITATION_FRACTION {
+        insufficient_reasons.push(InsufficientReason::LowExcitation);
+    }
+    ChannelEvidence {
+        channel,
+        max_rms_db: spectrum.max_rms_db,
+        active_seconds: spectrum.active_seconds,
+        active_windows: spectrum.active_windows,
+        excitation_fraction: excitation,
+        insufficient: !insufficient_reasons.is_empty(),
+        insufficient_reasons,
+        band_limit_cliffs: cliffs,
+        mirror_images: mirrors,
+        fixed_conversion_tones,
+        ultrasonic_content: ultrasonic,
+    }
+}
+
+fn analyze_file_with_snapshot(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    expected_snapshot: Option<&FileSnapshot>,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    if cancel.is_cancelled() {
+        return Err(AudioTestError::new(
+            ErrorCode::Cancelled,
+            "analysis cancelled",
+        ));
+    }
+    let open_file = OpenFile::open_read_only(path)?;
+    let snapshot = open_file.snapshot().clone();
+    if let Some(expected) = expected_snapshot
+        && expected != &snapshot
+    {
+        return Err(AudioTestError::new(
+            ErrorCode::FileChanged,
+            format!("file changed before analysis: {}", path.display()),
+        ));
+    }
+    let mut reader = StrictReader::open_file(open_file, span_ms, DEFAULT_CHUNK_FRAMES)?;
+    let probe = reader.probe().clone();
+    let params = SpectrumParams::for_rate(probe.sample_rate)?;
+    let max_rms = spectrum::scan_max_rms(&mut reader, &params, cancel, limits)?;
+    reader.file().verify_handle_unchanged()?;
+    reader.file().verify_path_unchanged()?;
+    drop(reader);
+
+    let second_open = OpenFile::open_read_only(path)?;
+    if second_open.snapshot() != &snapshot {
+        return Err(AudioTestError::new(
+            ErrorCode::FileChanged,
+            format!("file changed between analysis passes: {}", path.display()),
+        ));
+    }
+    let mut reader = StrictReader::open_file(second_open, span_ms, DEFAULT_CHUNK_FRAMES)?;
+    if reader.probe() != &probe {
+        return Err(AudioTestError::new(
+            ErrorCode::FileChanged,
+            format!(
+                "audio stream changed between analysis passes: {}",
+                path.display()
+            ),
+        ));
+    }
+    let active = spectrum::accumulate_active_psd(&mut reader, &params, &max_rms, cancel, limits)?;
+    reader.file().verify_handle_unchanged()?;
+    reader.file().verify_path_unchanged()?;
+    drop(reader);
+
+    let channels: Vec<ChannelEvidence> = active
+        .iter()
+        .enumerate()
+        .map(|(index, channel)| channel_evidence(index, &params, channel))
+        .collect();
+    let insufficient = channels.iter().all(|channel| channel.insufficient);
+    Ok(EvidenceReport {
+        analyzer: ANALYZER_NAME.to_string(),
+        sample_rate: probe.sample_rate,
+        source_frames: probe.source_frames,
+        channels,
+        insufficient,
+    })
+}
+
+/// Analyzes a strict FLAC/WAV file (optionally a CUE span) and returns split
+/// read-only spectral evidence. The source is reopened for the second pass and
+/// both passes verify that the file stayed unchanged. No target list,
+/// production classification or write path is produced.
+pub fn analyze_file(
+    path: &Path,
+    span_ms: Option<(u64, u64)>,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    analyze_file_with_snapshot(path, span_ms, None, cancel, limits)
+}
+
+/// Same as [`analyze_file`] for a resolved track source, additionally checking
+/// the already-open source handle and its immutable snapshot.
+pub fn analyze_source(
+    source: &ResolvedSource,
+    cancel: &CancelFlag,
+    limits: StreamLimits,
+) -> Result<EvidenceReport> {
+    source.file.verify_handle_unchanged()?;
+    source.file.verify_path_unchanged()?;
+    let expected = source.file.snapshot().clone();
+    let report = analyze_file_with_snapshot(
+        &source.media_path,
+        source.span_ms,
+        Some(&expected),
+        cancel,
+        limits,
+    )?;
+    source.file.verify_handle_unchanged()?;
+    source.file.verify_path_unchanged()?;
+    Ok(report)
+}

@@ -1414,3 +1414,403 @@ fn p1_real_samples_strict_read() {
         files.len()
     );
 }
+
+fn a1_seed(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut value = *state;
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn a1_signed(state: &mut u64) -> f64 {
+    let value = a1_seed(state) >> 11;
+    (value as f64 / (1u64 << 52) as f64) * 2.0 - 1.0
+}
+
+fn a1_quantize(samples: &[f64]) -> Vec<i32> {
+    let scale = 8_388_608.0_f64;
+    samples
+        .iter()
+        .map(|&sample| (sample * scale).round().clamp(-scale, scale - 1.0) as i32)
+        .collect()
+}
+
+fn a1_band_limited_noise(
+    frames: usize,
+    rate: u32,
+    low_hz: f64,
+    high_hz: f64,
+    seed: u64,
+) -> Vec<i32> {
+    use realfft::RealFftPlanner;
+    use realfft::num_complex::Complex64;
+
+    assert!(frames.is_power_of_two());
+    let mut planner = RealFftPlanner::<f64>::new();
+    let c2r = planner.plan_fft_inverse(frames);
+    let mut spectrum = c2r.make_input_vec();
+    let df = f64::from(rate) / frames as f64;
+    let mut state = seed;
+    for (bin, value) in spectrum.iter_mut().enumerate() {
+        let frequency = bin as f64 * df;
+        if frequency >= low_hz && frequency < high_hz {
+            *value = Complex64::new(a1_signed(&mut state), a1_signed(&mut state));
+        }
+    }
+    let mut scratch = c2r.make_scratch_vec();
+    let mut output = c2r.make_output_vec();
+    c2r.process_with_scratch(&mut spectrum, &mut output, &mut scratch)
+        .unwrap();
+    let peak = output.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    if peak > 0.0 {
+        for sample in &mut output {
+            *sample = *sample / peak * 0.5;
+        }
+    }
+    a1_quantize(&output)
+}
+
+fn a1_white_noise(frames: usize, amplitude: f64, seed: u64) -> Vec<i32> {
+    let mut state = seed;
+    let samples: Vec<f64> = (0..frames)
+        .map(|_| a1_signed(&mut state) * amplitude)
+        .collect();
+    a1_quantize(&samples)
+}
+
+#[test]
+fn a1_fullband_noise_has_no_cliff_or_false_evidence() {
+    let temp = TempDir::new("a1-fullband");
+    let path = temp.path().join("fullband.wav");
+    write_wav(&path, 1, 96_000, 24, &[a1_white_noise(262_144, 0.1, 7)]);
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.analyzer, super::ANALYZER_NAME);
+    assert_eq!(report.sample_rate, 96_000);
+    assert_eq!(report.source_frames, 262_144);
+    assert_eq!(report.channels.len(), 1);
+    assert!(!report.insufficient);
+    let channel = &report.channels[0];
+    assert!(!channel.insufficient);
+    assert!(channel.active_seconds > 2.0);
+    assert!(channel.excitation_fraction > 0.03);
+    assert!(channel.band_limit_cliffs.is_empty());
+    assert!(channel.mirror_images.is_empty());
+    assert!(!channel.fixed_conversion_tones.present);
+    assert!(channel.ultrasonic_content.above_24khz_flatness.is_some());
+    assert!(channel.ultrasonic_content.above_24khz_rms_dbfs > -100.0);
+}
+
+#[test]
+fn a1_band_limit_cliff_is_separate_evidence() {
+    let temp = TempDir::new("a1-cliff");
+    let path = temp.path().join("cliff.wav");
+    write_wav(
+        &path,
+        1,
+        96_000,
+        24,
+        &[a1_band_limited_noise(262_144, 96_000, 100.0, 22_000.0, 11)],
+    );
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert!(!report.insufficient);
+    let channel = &report.channels[0];
+    assert!(!channel.insufficient);
+    assert!(!channel.band_limit_cliffs.is_empty());
+    let cliff = &channel.band_limit_cliffs[0];
+    assert!(cliff.frequency_hz > 18_000.0 && cliff.frequency_hz < 30_000.0);
+    assert!(cliff.drop_db >= super::evidence::CLIFF_MIN_DROP_DB);
+    assert!(cliff.slope_db_per_octave >= super::evidence::CLIFF_MIN_SLOPE_DB_PER_OCTAVE);
+    assert!(cliff.source_rate_candidates.contains(&48_000));
+    assert!(!cliff.non_standard);
+    assert!(channel.mirror_images.is_empty());
+    assert!(!channel.fixed_conversion_tones.present);
+}
+
+#[test]
+fn a1_linear_interpolation_mirror_is_reported() {
+    let temp = TempDir::new("a1-mirror");
+    let path = temp.path().join("mirror.wav");
+    let source_frames = 131_072usize;
+    let source = a1_band_limited_noise(source_frames, 48_000, 100.0, 20_000.0, 13);
+    let scale = 8_388_608.0_f64;
+    let normalized: Vec<f64> = source
+        .iter()
+        .map(|&value| f64::from(value) / scale)
+        .collect();
+    let output_frames = source_frames * 2;
+    let mut output = Vec::with_capacity(output_frames);
+    for index in 0..output_frames {
+        let value = if index % 2 == 0 {
+            normalized[index / 2]
+        } else {
+            let left = normalized[index / 2];
+            let right = normalized.get(index / 2 + 1).copied().unwrap_or(left);
+            (left + right) / 2.0
+        };
+        output.push(value);
+    }
+    write_wav(&path, 1, 96_000, 24, &[a1_quantize(&output)]);
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert!(!report.insufficient);
+    let channel = &report.channels[0];
+    assert!(!channel.insufficient);
+    assert!(
+        channel
+            .mirror_images
+            .iter()
+            .any(|mirror| mirror.source_rate_hz == 48_000
+                && mirror.correlation >= super::evidence::MIRROR_MIN_CORRELATION)
+    );
+}
+
+#[test]
+fn a1_fixed_conversion_tones_are_reported_without_cliffs() {
+    let temp = TempDir::new("a1-tones");
+    let path = temp.path().join("tones.wav");
+    let rate = 192_000u32;
+    let frames = 422_400usize;
+    let mut state = 17u64;
+    let mut samples = Vec::with_capacity(frames);
+    for index in 0..frames {
+        let time = index as f64 / f64::from(rate);
+        let noise = a1_signed(&mut state) * 0.01;
+        let tone_48k = 0.02 * (2.0 * std::f64::consts::PI * 48_000.0 * time).sin();
+        let tone_72k = 0.02 * (2.0 * std::f64::consts::PI * 72_000.0 * time).sin();
+        samples.push(noise + tone_48k + tone_72k);
+    }
+    write_wav(&path, 1, rate, 24, &[a1_quantize(&samples)]);
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert!(!report.insufficient);
+    let channel = &report.channels[0];
+    assert!(!channel.insufficient);
+    assert!(channel.fixed_conversion_tones.present);
+    assert_eq!(channel.fixed_conversion_tones.tones.len(), 2);
+    assert!(
+        channel
+            .fixed_conversion_tones
+            .tones
+            .iter()
+            .all(|tone| tone.present
+                && tone.prominence_db >= super::evidence::TONE_MIN_PROMINENCE_DB)
+    );
+    assert!(channel.band_limit_cliffs.is_empty());
+}
+
+#[test]
+fn a1_silence_and_short_clips_are_insufficient() {
+    let temp = TempDir::new("a1-insufficient");
+    let silence_path = temp.path().join("silence.wav");
+    write_wav(&silence_path, 1, 96_000, 24, &[vec![0i32; 262_144]]);
+    let silence = super::analyze_file(
+        &silence_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert!(silence.insufficient);
+    assert!(
+        silence.channels[0]
+            .insufficient_reasons
+            .contains(&super::InsufficientReason::ActiveDuration)
+    );
+    assert!(silence.channels[0].band_limit_cliffs.is_empty());
+
+    let short_path = temp.path().join("short.wav");
+    let mut short = a1_band_limited_noise(65_536, 96_000, 100.0, 40_000.0, 19);
+    short.truncate(48_000);
+    write_wav(&short_path, 1, 96_000, 24, &[short]);
+    let report = super::analyze_file(
+        &short_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert!(report.insufficient);
+    assert!(
+        report.channels[0]
+            .insufficient_reasons
+            .contains(&super::InsufficientReason::ActiveDuration)
+    );
+
+    // A stream shorter than one FFT window is zero-padded once, matching the
+    // Python prototype's active_spectrum padding branch.
+    let tiny_path = temp.path().join("tiny.wav");
+    let mut tiny = a1_band_limited_noise(8_192, 96_000, 100.0, 40_000.0, 29);
+    tiny.truncate(1_000);
+    write_wav(&tiny_path, 1, 96_000, 24, &[tiny]);
+    let report = super::analyze_file(
+        &tiny_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert!(report.insufficient);
+    let channel = &report.channels[0];
+    assert!(channel.active_windows <= 1);
+    assert!(channel.active_seconds < 0.2);
+}
+
+#[test]
+fn a1_analysis_cancel_limits_and_file_unchanged() {
+    let temp = TempDir::new("a1-guards");
+    let root = temp.path().join("music");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("tone.wav");
+    write_wav(&path, 1, 96_000, 24, &[a1_white_noise(262_144, 0.05, 23)]);
+    let before_reader = StrictReader::open(&path).unwrap();
+    let before_hash = before_reader.file().sha256().unwrap();
+    let before_size = before_reader.file().snapshot().size;
+    drop(before_reader);
+
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.source_frames, 262_144);
+    let after_reader = StrictReader::open(&path).unwrap();
+    let after_hash = after_reader.file().sha256().unwrap();
+    assert_eq!(before_hash, after_hash);
+    assert_eq!(before_size, after_reader.file().snapshot().size);
+
+    let cancelled = CancelFlag::new();
+    cancelled.cancel();
+    assert_eq!(
+        super::analyze_file(&path, None, &cancelled, StreamLimits::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::Cancelled
+    );
+    let limited = super::analyze_file(
+        &path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits {
+            max_chunks: 1,
+            ..StreamLimits::default()
+        },
+    );
+    assert_eq!(limited.unwrap_err().code(), ErrorCode::LimitExceeded);
+
+    let spanned = super::analyze_file(
+        &path,
+        Some((0, 500)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(spanned.source_frames, 48_000);
+    assert_eq!(spanned.channels.len(), 1);
+
+    let source = resolve_track(&track_for(&path), &[root]).unwrap();
+    let report =
+        super::analyze_source(&source, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.channels.len(), 1);
+    assert_eq!(
+        source.file.sha256().unwrap(),
+        before_hash,
+        "resolved source must stay unchanged"
+    );
+}
+
+#[test]
+#[ignore = "requires V1VID_AUDIO_TEST_LONG_FLAC generated by scripts/audio_test_proto/p3_long_stress.py"]
+fn a1_long_file_evidence_stress() {
+    let path = std::env::var_os("V1VID_AUDIO_TEST_LONG_FLAC")
+        .map(PathBuf::from)
+        .expect("set V1VID_AUDIO_TEST_LONG_FLAC to a long strict FLAC sample");
+    let before_reader = StrictReader::open(&path).unwrap();
+    let before_hash = before_reader.file().sha256().unwrap();
+    let source_frames = before_reader.probe().source_frames;
+    drop(before_reader);
+    let hwm_before = linux_status_kib("VmHWM:").unwrap_or(0);
+    let started = Instant::now();
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    let elapsed = started.elapsed();
+    let hwm_after = linux_status_kib("VmHWM:").unwrap_or(0);
+    let after_reader = StrictReader::open(&path).unwrap();
+    assert_eq!(after_reader.file().sha256().unwrap(), before_hash);
+    assert_eq!(report.source_frames, source_frames);
+    assert_eq!(report.channels.len(), 2);
+
+    let cancel = CancelFlag::new();
+    let cancel_handle = cancel.clone();
+    let (cancel_time_tx, cancel_time_rx) = std::sync::mpsc::channel();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancel_handle.cancel();
+        let _ = cancel_time_tx.send(Instant::now());
+    });
+    let cancelled = super::analyze_file(&path, None, &cancel, StreamLimits::default());
+    let cancel_at = cancel_time_rx.recv().unwrap();
+    let cancel_latency = cancel_at.elapsed();
+    canceller.join().unwrap();
+    assert_eq!(cancelled.unwrap_err().code(), ErrorCode::Cancelled);
+    assert!(
+        cancel_latency < Duration::from_secs(5),
+        "cancel latency {cancel_latency:?}"
+    );
+    let after_cancel = StrictReader::open(&path).unwrap();
+    assert_eq!(after_cancel.file().sha256().unwrap(), before_hash);
+    println!(
+        "A1_LONG_STRESS frames={} elapsed_ms={} hwm_delta_kib={} insufficient={} cliffs={} mirrors={} fixed_tones={} cancel_latency_ms={}",
+        source_frames,
+        elapsed.as_millis(),
+        hwm_after.saturating_sub(hwm_before),
+        report.insufficient,
+        report.channels[0].band_limit_cliffs.len(),
+        report.channels[0].mirror_images.len(),
+        report.channels[0].fixed_conversion_tones.present,
+        cancel_latency.as_millis()
+    );
+}
+
+#[test]
+#[ignore = "set V1VID_AUDIO_TEST_EVIDENCE_DIR or V1VID_AUDIO_TEST_EVIDENCE_LIST for Python v2 alignment"]
+fn a1_evidence_alignment_samples() {
+    let mut files: Vec<PathBuf> = if let Some(list_path) =
+        std::env::var_os("V1VID_AUDIO_TEST_EVIDENCE_LIST").map(PathBuf::from)
+    {
+        fs::read_to_string(&list_path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        let dir = std::env::var_os("V1VID_AUDIO_TEST_EVIDENCE_DIR")
+            .map(PathBuf::from)
+            .expect("set V1VID_AUDIO_TEST_EVIDENCE_DIR or V1VID_AUDIO_TEST_EVIDENCE_LIST");
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            extension.eq_ignore_ascii_case("wav")
+                                || extension.eq_ignore_ascii_case("flac")
+                        })
+            })
+            .collect()
+    };
+    files.sort();
+    assert!(!files.is_empty(), "no alignment samples configured");
+    for path in files {
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        println!(
+            "A1_EVIDENCE\t{}\t{}",
+            path.file_name().unwrap().to_string_lossy(),
+            serde_json::to_string(&report).unwrap()
+        );
+    }
+}

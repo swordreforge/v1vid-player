@@ -18,6 +18,10 @@ python3 scripts/audio_test_proto/analyze_proto.py \
   detector (cliffs, mirror images, fixed conversion tones, insufficient clips).
 - `analyze_v2.py`: cliff-first detector used by the P1 pilots by default
   (`--analyzer v1` selects the frozen P0 prototype).
+- `a1_align.py`: generates deterministic 24-bit WAV fixtures, runs the ignored
+  Rust A1 evidence test and compares all split evidence fields with
+  `analyze_v2.py` (7/7 fixtures match; temporary audio stays under
+  `/tmp/opencode`).
 - `analyze_proto.py`: native-rate per-channel STFT summary, coarse cutoff
   candidate scan, and 10 ms short-window peak-hold high-frequency veto.
 
@@ -132,3 +136,21 @@ The manifest groups all 13 tracks of the user-confirmed upsampled 192 kHz/24-bit
 album as one release cluster while still carrying per-track rows. The v2
 detector identifies the album via fixed 48/72 kHz converter tones; its average
 spectrum has no qualifying steep cliff (reported as `cliffs=[]`).
+
+Rust A1 core alignment:
+
+```sh
+python3 scripts/audio_test_proto/a1_align.py \
+  --work-dir /tmp/opencode/audio-test-a1-align
+```
+
+The Rust core lives in `crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`.
+It streams the strict reader twice (max window RMS, then active-window PSD) with
+bounded memory, checks cancellation between chunks and returns split evidence
+(`band_limit_cliffs`, `mirror_images`, `fixed_conversion_tones`,
+`ultrasonic_content`, `insufficient`) without any production classification or
+target list. Authorized local samples can be compared with the ignored test
+using `V1VID_AUDIO_TEST_EVIDENCE_LIST` (one path per line) or
+`V1VID_AUDIO_TEST_EVIDENCE_DIR`; paths are printed only to the local terminal.
+Long-file stress uses `V1VID_AUDIO_TEST_LONG_FLAC` and prints peaks/cancel
+latency without writing decoded PCM.
