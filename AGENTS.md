@@ -147,8 +147,11 @@ must-follow rules and pointers.
   37 wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz
   album was 13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no
   qualifying cliff** (cliff-only would still miss it), and one release cluster is
-  not calibration. Production suspected classification/targets stay disabled.
-  Product design and results:
+  not calibration. Next work is documented in prototype plan §8 / results §6:
+  split evidence outputs (cliff/mirror/fixed tones/ultrasonic/insufficient), expand
+  labelled calibration/holdout sets, then port streaming evidence computation to
+  Rust A1 for observation-only CLI/IPC/UI. Production suspected classification,
+  targets and write paths stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
   @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external
