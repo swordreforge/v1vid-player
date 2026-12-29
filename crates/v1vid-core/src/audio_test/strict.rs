@@ -570,16 +570,16 @@ impl StrictReader {
                 state: ReaderState::Dsd(Box::new(state)),
             });
         }
-        if header_len >= 8 && &header[4..8] == b"ftyp" {
-            if let Some((probe, state)) =
+        if header_len >= 8
+            && &header[4..8] == b"ftyp"
+            && let Some((probe, state)) =
                 super::alac::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?
-            {
-                return Ok(Self {
-                    probe,
-                    open_file,
-                    state: ReaderState::Alac(Box::new(state)),
-                });
-            }
+        {
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Alac(Box::new(state)),
+            });
         }
         // Some taggers prepend an ID3v2 tag to FLAC. Only treat it as a FLAC
         // prefix when the computed tag end lands on the FLAC stream marker;
