@@ -468,6 +468,15 @@ dynamic SVF/envelope code is original. `vendor/iced_wgpu` is an MIT iced_wgpu
 0.14.0 DirectComposition patch and `vendor/iced_exwlshell` is an MIT
 iced_exwlshell 0.21.4 redraw patch; remove each when upstream fixes the issue.
 
+Any proposal to add format or codec support must audit the licence first: use
+open formats with licence-compatible specifications/implementations (MIT,
+Apache-2.0, BSD or similarly permissive, or clearly documented existing
+exceptions), or write a clean-room implementation from public specifications
+without copying GPL/LGPL or otherwise incompatible code. Record the licence,
+patent and binary-distribution obligations and the fixture provenance in the
+proposal before implementation; add new notices and `deny.toml` entries when
+dependencies change.
+
 HRTF assets: MIT KEMAR Normal/Large (Gardner & Martin 1995 citation; see
 THIRD_PARTY_NOTICES) and unmodified CC-BY-4.0 Meta SS2 A/B (chosen as a
 median-age male/female pair, not an ethnicity claim). SADIE II SOFA files are
