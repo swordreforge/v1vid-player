@@ -112,6 +112,7 @@ pub enum CodecKind {
     PcmFloat,
     WavPackInteger,
     ApeInteger,
+    WavPackFloat,
     Mp3Float,
     AacFloat,
     OpusFloat,
@@ -758,7 +759,7 @@ impl StrictReader {
         let bits_per_sample = params.bits_per_sample.ok_or_else(|| {
             AudioTestError::new(ErrorCode::SpecMismatch, "FLAC bits per sample is missing")
         })?;
-        if !matches!(bits_per_sample, 16 | 24) {
+        if !matches!(bits_per_sample, 16 | 24 | 32) {
             return Err(AudioTestError::new(
                 ErrorCode::UnsupportedSampleFormat,
                 format!("unsupported FLAC bits per sample {bits_per_sample}"),
@@ -1443,7 +1444,7 @@ fn validate_flac_streaminfo(payload: &[u8]) -> Result<()> {
         ));
     }
     let bits_per_sample = ((word >> 4) & 0x1f) + 1;
-    if !matches!(bits_per_sample, 16 | 24) {
+    if !matches!(bits_per_sample, 16 | 24 | 32) {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported FLAC bits per sample {bits_per_sample}"),

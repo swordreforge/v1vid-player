@@ -9,7 +9,9 @@
 //! Only the WavPack block layer from `oxideav-wavpack` is used. The strict
 //! scanner walks the 32-byte block headers without mapping the whole file,
 //! caches only one bounded block at a time, and decodes each block through
-//! the CRC-gated integer path.
+//! the CRC-gated path. Lossless integer 16/24/32-bit and 32-bit float blocks
+//! are supported; hybrid, multichannel, DSD and low-latency blocks are
+//! rejected explicitly.
 
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -50,6 +52,7 @@ impl BlockEntry {
 pub(super) struct WavPackState {
     blocks: Vec<BlockEntry>,
     channels: u16,
+    float: bool,
     span_start: u64,
     source_frames: u64,
     span_mode: FlacSpanMode,
@@ -99,6 +102,7 @@ pub(super) fn open(
     let sample_rate = facts.sample_rate;
     let channels = scan.channels;
     let bits_per_sample = scan.bits_per_sample;
+    let float = scan.float;
     let span = match span_ms {
         Some((start_ms, end_ms)) => {
             let span = FrameSpan::from_milliseconds(start_ms, end_ms, sample_rate)?;
@@ -125,8 +129,16 @@ pub(super) fn open(
     let metadata_blocks = facts.metadata_blocks;
     let probe = AudioProbe {
         container: ContainerKind::WavPack,
-        codec: CodecKind::WavPackInteger,
-        sample_format: SampleFormat::Integer,
+        codec: if float {
+            CodecKind::WavPackFloat
+        } else {
+            CodecKind::WavPackInteger
+        },
+        sample_format: if float {
+            SampleFormat::Float
+        } else {
+            SampleFormat::Integer
+        },
         lossy: false,
         sample_rate,
         channels,
@@ -140,6 +152,7 @@ pub(super) fn open(
     let state = WavPackState {
         blocks: scan.audio_blocks,
         channels,
+        float,
         span_start,
         source_frames,
         span_mode,
@@ -158,6 +171,7 @@ struct ScanResult {
     audio_blocks: Vec<BlockEntry>,
     channels: u16,
     bits_per_sample: u16,
+    float: bool,
     total_frames: u64,
     declared_total: Option<u64>,
 }
@@ -285,6 +299,7 @@ fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
         audio_blocks,
         channels,
         bits_per_sample,
+        float: first_flags.float_data,
         total_frames: expected_frame,
         declared_total,
     })
@@ -315,16 +330,10 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
             "invalid WavPack false-stereo flag",
         ));
     }
-    if flags.float_data {
+    if flags.float_data && flags.int32_mode {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
-            "floating-point WavPack is not supported",
-        ));
-    }
-    if flags.int32_mode || flags.bytes_per_sample() == 4 {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            "32-bit/int32 WavPack is not supported",
+            "WavPack block declares both float and int32 modes",
         ));
     }
     if flags.left_shift != 0 {
@@ -335,7 +344,12 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
     }
     let bytes_per_sample = flags.bytes_per_sample();
     let bits_per_sample = u16::from(bytes_per_sample) * 8;
-    if !matches!(bits_per_sample, 16 | 24) {
+    let supported = if flags.float_data {
+        bits_per_sample == 32
+    } else {
+        matches!(bits_per_sample, 16 | 24 | 32) && (!flags.int32_mode || bits_per_sample == 32)
+    };
+    if !supported {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported WavPack bits per sample {bits_per_sample}"),
@@ -486,6 +500,22 @@ pub(super) fn next_chunk(
                 ),
             ));
         }
+        let float_samples = if state.float {
+            let mut samples = Vec::with_capacity(pcm.len());
+            for value in &pcm {
+                let sample = f32::from_bits(*value as u32);
+                if !sample.is_finite() {
+                    return Err(AudioTestError::new(
+                        ErrorCode::DecodeFailed,
+                        "WavPack floating-point sample is NaN or infinite",
+                    ));
+                }
+                samples.push(f64::from(sample));
+            }
+            Some(samples)
+        } else {
+            None
+        };
         state.decoded_frames = state
             .decoded_frames
             .checked_add(u64::from(entry.frames))
@@ -510,7 +540,20 @@ pub(super) fn next_chunk(
                     }
                     planes.push(plane);
                 }
-                state.pending.push_back(AudioChunk::new(planes)?);
+                if let Some(samples) = &float_samples {
+                    let float_planes = (0..channels)
+                        .map(|channel| {
+                            (cursor..cursor + take)
+                                .map(|index| samples[index * channels + channel])
+                                .collect()
+                        })
+                        .collect();
+                    state
+                        .pending
+                        .push_back(AudioChunk::new_float(float_planes)?);
+                } else {
+                    state.pending.push_back(AudioChunk::new(planes)?);
+                }
                 cursor += take;
             }
             state.emitted_frames = state

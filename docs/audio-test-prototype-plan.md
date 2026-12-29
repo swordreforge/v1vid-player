@@ -124,13 +124,15 @@
   响应、帧数、边界、元数据和损坏拒绝检查；真实 47 分钟 WavPack 文件流式内存测试通过（父进程
   峰值 113.1 MiB、解码子进程 8.35 MiB，47 分钟全程不随长度增长）。依赖选型和生产集成仍需单独评审。
 - **P3（逻辑层核心与收尾已完成，Windows 实机待补）**：`crates/v1vid-core/src/audio_test/`
-  已有严格 FLAC（Symphonia 包装 + STREAMINFO/声明帧数/时间戳/MD5 校验；可选前置 ID3v2
-  同步安全长度校验并通过偏移媒体源跳过，供解码与 seek 使用）、严格 WAV PCM 变体
+  已有严格 FLAC（Symphonia 包装，16/24/32-bit 整数 + STREAMINFO/声明帧数/时间戳/MD5 校验；可选前置 ID3v2
+  同步安全长度校验并通过偏移媒体源跳过，供解码与 seek 使用）、严格 ALAC（MP4/M4A，Symphonia
+  ISO/MP4 demux + 低层 ALAC 解码器，16/24-bit 单/双声道、magic cookie/帧数/包时长核对，无流校验和，
+  span 顺序解码）、严格 WAV PCM 变体
   （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
   浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
-  校验）、无损 WavPack 严格只读层（16/24-bit 单/双声道，标准及受支持 custom 采样率，块头
-  扫描不映射整文件，逐块 CRC 门控整数解码，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/float/
-  int32/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
+  校验）、无损 WavPack 严格只读层（16/24/32-bit 整数与 32-bit 浮点单/双声道，标准及受支持
+  custom 采样率，块头扫描不映射整文件，逐块 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
+  拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
   拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、无损采样率白名单扩展到
   352.8/384/705.6/768 kHz（FLAC frame header/Symphonia 上限 655350 Hz，故 FLAC 支持

@@ -26,6 +26,10 @@ APE_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_48k_16b.ape"
 APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
 ALAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_44k_16b_mono.m4a"
 ALAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_96k_24b_stereo.m4a"
+FLAC_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.flac"
+WV_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.wv"
+WV_F32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_48k_2ch.wv"
+WV_F32_NAN = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_nan_48k_2ch.wv"
 LOSSY_MP3 = ROOT / "fuzz/corpus/pipeline/tone.mp3"
 LOSSY_AAC = ROOT / "fuzz/corpus/pipeline/tone.m4a"
 LOSSY_OPUS = ROOT / "fuzz/corpus/pipeline/tone.opus"
@@ -634,6 +638,23 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
 
     wavpack16 = WAVPACK_16.read_bytes()
     wavpack24 = WAVPACK_24.read_bytes()
+    cases["valid_32bit_48k_stereo.flac"] = (
+        FLAC_32.read_bytes(),
+        "32-bit stereo 48 kHz lossless FLAC",
+    )
+    cases["valid_32bit_48k_stereo.wv"] = (
+        WV_32.read_bytes(),
+        "32-bit stereo 48 kHz int32 lossless WavPack",
+    )
+    cases["valid_float32_48k_stereo.wv"] = (
+        WV_F32.read_bytes(),
+        "32-bit float stereo 48 kHz lossless WavPack",
+    )
+    cases["wv-float-nan.wv"] = (
+        WV_F32_NAN.read_bytes(),
+        "32-bit float WavPack containing NaN",
+    )
+
     cases["valid_48k_16b_stereo.wv"] = (
         wavpack16,
         "16-bit stereo 48 kHz lossless WavPack with APEv2 tag",
@@ -860,6 +881,10 @@ CORPUS_SEEDS = [
     "wav-extensible-bad-guid.wav",
     "valid_48k_16b_stereo.wv",
     "valid_96k_24b_stereo.wv",
+    "valid_32bit_48k_stereo.flac",
+    "valid_32bit_48k_stereo.wv",
+    "valid_float32_48k_stereo.wv",
+    "wv-float-nan.wv",
     "wv-corrupt-crc.wv",
     "wv-truncated.wv",
     "wv-hybrid.wv",
@@ -918,6 +943,10 @@ def main() -> int:
             "ape24": str(APE_24.relative_to(ROOT)),
             "alac16": str(ALAC_16.relative_to(ROOT)),
             "alac24": str(ALAC_24.relative_to(ROOT)),
+            "flac32": str(FLAC_32.relative_to(ROOT)),
+            "wv32": str(WV_32.relative_to(ROOT)),
+            "wv_f32": str(WV_F32.relative_to(ROOT)),
+            "wv_f32_nan": str(WV_F32_NAN.relative_to(ROOT)),
             "lossy_mp3": str(LOSSY_MP3.relative_to(ROOT)),
             "lossy_aac": str(LOSSY_AAC.relative_to(ROOT)),
             "lossy_opus": str(LOSSY_OPUS.relative_to(ROOT)),

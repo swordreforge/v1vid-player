@@ -7,8 +7,9 @@
 //! Decoding is bit-exact against the reference decoder.
 //!
 //! Scope choices:
-//! - A hybrid stream without its `.wvc` correction file decodes to the
-//!   lossy base stream; the correction file is never read.
+//! - A hybrid stream (`.wv` plus optional `.wvc` correction file) is
+//!   rejected explicitly: the correction file is not read, so playing the
+//!   lossy base stream as if it were lossless would be a silent downgrade.
 //! - DSD payloads (sub-block `0x0e`) have no decoder here and are
 //!   rejected instead of being played as noise.
 //! - Multichannel sets keep only the first member, i.e. the front
@@ -119,11 +120,17 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
     let (block, _) = parse_block(&bytes[entry.byte_range()])
         .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
 
-    let unsupported = block
+    let unsupported = if block
         .sub_blocks()
         .iter()
         .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
-        .then_some("wavpack: DSD streams are not supported");
+    {
+        Some("wavpack: DSD streams are not supported")
+    } else if block.flags().hybrid {
+        Some("wavpack: hybrid streams require .wvc correction support, which is not implemented")
+    } else {
+        None
+    };
 
     let sample_rate = block.sample_rate().ok().flatten().unwrap_or(0);
     let channels = entry.member_channels();
@@ -269,6 +276,12 @@ fn decode_block(
     bit_depth: u8,
     float: bool,
 ) -> Result<Vec<f32>> {
+    if block.flags().hybrid {
+        return Err(Error::Audio(
+            "wavpack: hybrid streams require .wvc correction support, which is not implemented"
+                .into(),
+        ));
+    }
     if float {
         return block
             .decode_samples_f32()
@@ -447,6 +460,28 @@ mod tests {
             error.contains("truncated block") || error.contains("overflows"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn a_hybrid_stream_is_rejected_instead_of_playing_lossy() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = copy_to("hybrid");
+        let mut bytes = std::fs::read(seed()).unwrap();
+        let flags = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        bytes[24..28].copy_from_slice(&(flags | (1 << 3)).to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let error = match WavpackReader::open(&path) {
+            Ok(_) => panic!("hybrid stream must be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("hybrid") && error.contains(".wvc"),
+            "unexpected error: {error}"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

@@ -2469,6 +2469,124 @@ fn wavpack_16_and_24_bit_probe_stream_and_span() {
 }
 
 #[test]
+fn flac32_wavpack32_and_wavpack_float_match_expected_samples() {
+    let frames = 4_800usize;
+    let expected_integer: Vec<Vec<i32>> = (0..2)
+        .map(|channel| {
+            (0..frames)
+                .map(|frame| {
+                    let value = ((frame * 37 + channel * 101) % 2_000 - 1_000) * 1_000_000;
+                    value as i32
+                })
+                .collect()
+        })
+        .collect();
+    for (name, container) in [
+        ("audio_test/pcm32_48k_2ch.flac", ContainerKind::Flac),
+        ("audio_test/pcm32_48k_2ch.wv", ContainerKind::WavPack),
+    ] {
+        let path = fixture_path(name);
+        let reader = StrictReader::open(&path).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, container, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Integer, "{name}");
+        assert_eq!(probe.bits_per_sample, 32, "{name}");
+        assert_eq!(probe.total_frames, frames as u64, "{name}");
+        let (whole, _) = read_all(reader).unwrap();
+        assert_eq!(whole, expected_integer, "{name}");
+
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((20, 60)),
+                333,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(span_reader.probe().source_frames, 1_920, "{name} {mode:?}");
+            let (span, _) = read_all(span_reader).unwrap();
+            assert_eq!(span[0], expected_integer[0][960..2_880], "{name} {mode:?}");
+            assert_eq!(span[1], expected_integer[1][960..2_880], "{name} {mode:?}");
+        }
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(report.container, container, "{name}");
+        assert_eq!(report.bits_per_sample, 32, "{name}");
+        assert_eq!(report.channels.len(), 2, "{name}");
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.container, container, "{name}");
+        assert!(quick.coverage.is_some(), "{name}");
+    }
+
+    let float_path = fixture_path("audio_test/float32_48k_2ch.wv");
+    let reader = StrictReader::open(&float_path).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::WavPack);
+    assert_eq!(probe.codec, CodecKind::WavPackFloat);
+    assert_eq!(probe.sample_format, super::SampleFormat::Float);
+    assert_eq!(probe.bits_per_sample, 32);
+    assert_eq!(probe.total_frames, frames as u64);
+    let (float_pcm, _) = read_all_float(reader).unwrap();
+    let expected_float: Vec<Vec<f64>> = (0..2)
+        .map(|channel| {
+            (0..frames)
+                .map(|frame| {
+                    let value =
+                        (((frame % 101) as f64 - 50.0) / 64.0 + channel as f64 * 0.03125) as f32;
+                    f64::from(value)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(float_pcm, expected_float);
+
+    let span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&float_path).unwrap(),
+        Some((20, 60)),
+        333,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let (span, _) = read_all_float(span_reader).unwrap();
+    assert_eq!(span[0], expected_float[0][960..2_880]);
+    assert_eq!(span[1], expected_float[1][960..2_880]);
+    let report = super::analyze_file(
+        &float_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.container, ContainerKind::WavPack);
+    assert_eq!(report.sample_format, super::SampleFormat::Float);
+    assert_eq!(report.bits_per_sample, 32);
+    assert_eq!(report.channels.len(), 2);
+    let quick = super::analyze_file_quick(
+        &float_path,
+        None,
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(quick.container, ContainerKind::WavPack);
+    assert_eq!(quick.sample_format, super::SampleFormat::Float);
+    assert_eq!(quick.bits_per_sample, 32);
+    assert!(quick.coverage.is_some());
+
+    let nan_path = fixture_path("audio_test/float32_nan_48k_2ch.wv");
+    let nan_reader = StrictReader::open(&nan_path).unwrap();
+    assert_eq!(
+        read_all_float(nan_reader).unwrap_err().code(),
+        ErrorCode::DecodeFailed
+    );
+    assert!(
+        super::analyze_file(&nan_path, None, &CancelFlag::new(), StreamLimits::default()).is_err()
+    );
+}
+
+#[test]
 fn wavpack_cue_spans_are_isolated_and_exact() {
     let temp = TempDir::new("wavpack-cue");
     let root = temp.path().join("music");

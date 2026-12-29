@@ -125,8 +125,9 @@
   not the byte size, so it stays flat as files grow), then each audio block is
   decoded on demand, so memory stays flat and seek is sample-accurate. Output is
   bit-exact against `ffmpeg` on the album in this library, including mid-block
-  seeks. Hybrid `.wvc` correction files are not read; DSD-in-WavPack is refused
-  with an error.
+  seeks. 32-bit integer and 32-bit float samples are supported. Hybrid `.wvc`
+  correction files are not read, so hybrid streams are refused explicitly instead
+  of playing the lossy base stream; DSD-in-WavPack is refused with an error.
 - Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
   frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
@@ -453,11 +454,12 @@
 - Audio-test and safe library downsampling remain a read-only A1 prototype: P0/P2 prototype
   benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
-  (strict FLAC including a bounded optional leading ID3v2 tag, strict ALAC MP4/M4A
-  16/24-bit mono/stereo with packet/declared-count checks and sequential spans,
-  WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE float32/64, AIFF/AIFF-C
-  big/little-endian integer 16/24/32-bit and fl32/fl64,
-  lossless 16/24-bit mono/stereo WavPack/APE (lossless sample-rate whitelist includes
+  (strict FLAC including 16/24/32-bit integer samples and a bounded optional leading
+  ID3v2 tag, strict ALAC MP4/M4A 16/24-bit mono/stereo with packet/declared-count checks
+  and sequential spans, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
+  and IEEE float32/64, AIFF/AIFF-C big/little-endian integer 16/24/32-bit and fl32/fl64,
+  lossless 16/24/32-bit integer and 32-bit float mono/stereo WavPack and 16/24-bit
+  mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), native DSD read-only bitstream support for

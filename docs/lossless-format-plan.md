@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P0 实施中**（P0-1 ALAC 已完成；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
+状态：**P0 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid 已完成；P0-4 多声道待开始；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -22,12 +22,12 @@
 
 | 格式 | 播放/扫描 | 音频测试严格层 | 主要缺口 |
 |---|---|---|---|
-| FLAC | Symphonia，16/24/32-bit 解码路径 | 16/24-bit，单/双声道，352.8/384 kHz | 32-bit、5.1 多声道 |
-| ALAC（M4A/MP4） | Symphonia ALAC；扫描记 `Mp4` | **不支持** | 严格只读 ALAC 路径；扫描无损判定目前靠 M4A 高码率猜测 |
+| FLAC | Symphonia，16/24/32-bit 解码路径 | 16/24/32-bit 整数，单/双声道，352.8/384 kHz | 5.1 多声道 |
+| ALAC（M4A/MP4） | Symphonia ALAC；扫描按 `Mp4File` 属性记 `ALAC`/`AAC` | 16/24-bit 单/双声道，顺序 span/quick | 5.1 多声道 |
 | WAV / RF64 / BW64 | Symphonia WAV；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认；5.1 |
 | AIFF / AIFF-C | Symphonia AIFF/AIFC；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64 | `.aifc` 扩展名扫描、多声道 |
-| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 会播有损基流；多声道取首组；DSD 拒绝 | 16/24-bit 单/双声道，拒绝 hybrid/float/int32/多声道/DSD | 32-bit/float、hybrid 明确拒绝或 `.wvc`、多声道、DSD-in-WavPack |
-| APE | 16/24/32-bit 整数路径；多声道截前两声道 | 16/24-bit 单/双声道 | 32-bit、多声道 |
+| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 明确拒绝；多声道取首组；DSD 拒绝 | 16/24/32-bit 整数、32-bit 浮点单/双声道，拒绝 hybrid/多声道/DSD | 多声道、DSD-in-WavPack |
+| APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道截前两声道 | 16/24-bit 单/双声道 | 多声道（32-bit 不在 APE 格式范围内） |
 | DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
 | CAF | Symphonia CAF 解码器存在，但扫描不含 `caf` | 不支持 | 扫描/严格层（P1） |
 | TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
@@ -75,7 +75,7 @@ ALAC 与现有 AArch/测试限制说明：
 - FLAC 严格层允许 32-bit（Symphonia 已输出左对齐 S32；按位深去移位），补夹具/坏位深用例。
 - WavPack 严格层允许 32-bit 整数与 float（逐块 CRC/有界窗口不变；float 走低层 f32 输出，
   拒绝 NaN/Inf），保留 hybrid/multichannel/DSD 拒绝，补测试。
-- APE 严格层允许 32-bit（帧边界/CRC/残差范围按 32-bit），补测试。
+- APE 格式只定义 8/16/24-bit，不存在 32-bit 样本；严格层继续明确拒绝 32-bit（不做无效扩展）。
 - 播放层核对 32-bit/float 归一化与 bit-perfect 输出语义；不改变既有 16/24 输出。
 
 验收：新建 32-bit/float tracked 夹具可 FullFile/SeekSpan/quick；坏位深、NaN/Inf、CRC
@@ -132,6 +132,6 @@ ALAC 与现有 AArch/测试限制说明：
 |---|---|---|---|
 | 2026-12-29 | 计划落盘 | 完成 | 建立 P0/P1 范围、许可证边界与验收条件 |
 | 2026-12-29 | P0-1 ALAC | 已完成 | 新增 `audio_test/alac.rs`（严格 MP4/ALAC 低层解码、整数样本、FullFile/SeekSpan/quick、帧数/包时长核对）；`ContainerKind::Alac`/`CodecKind::AlacInteger`；扫描用 `Mp4File` 属性区分 ALAC/AAC；新增 44.1k/16 mono 与 96k/24 stereo tracked ALAC 夹具（PCM 与源 FLAC/ffmpeg 一致）、坏夹具/语料、UI 文案与测试 |
-| 2026-12-29 | P0-2 32-bit/float | 待开始 | FLAC/WavPack/APE |
-| 2026-12-29 | P0-3 WavPack hybrid | 待开始 | 播放明确拒绝有损基流 |
+| 2026-12-29 | P0-2 32-bit/float | 已完成 | FLAC 32-bit；WavPack 32-bit 整数/32-bit 浮点；APE 格式仅到 24-bit 不扩展；新增 tracked 32-bit/float 夹具、NaN 坏夹具、播放层测试；严格层/播放层与预期样本一致 |
+| 2026-12-29 | P0-3 WavPack hybrid | 已完成 | 播放扫描首块与每块拒绝 hybrid（错误含 `.wvc` 说明），不再播放有损基流；音频测试继续 `unsupported_codec`；新增播放回归测试 |
 | 2026-12-29 | P0-4 多声道 | 待开始 | 先固定下混策略 |

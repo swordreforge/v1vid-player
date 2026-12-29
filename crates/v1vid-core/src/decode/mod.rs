@@ -932,6 +932,40 @@ mod tests {
     }
 
     #[test]
+    fn thirty_two_bit_and_float_wavpack_playback_shapes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        for name in ["pcm32_48k_2ch.flac", "pcm32_48k_2ch.wv"] {
+            let mut reader = Reader::open(&root.join(name)).unwrap();
+            assert_eq!(reader.rate(), 48_000, "{name}");
+            assert_eq!(reader.output_bits(), 32, "{name}");
+            let block = reader.next_audio().unwrap().expect("audio block");
+            assert_eq!(block.rate, 48_000, "{name}");
+            assert_eq!(block.channels, 2, "{name}");
+            assert!(
+                block.samples.iter().all(|sample| sample.is_finite()),
+                "{name}"
+            );
+            let expected = -1_000_000_000f32 / 2_147_483_648f32;
+            assert!(
+                (block.samples[0] - expected).abs() < 1e-6,
+                "{name}: first sample {} expected {expected}",
+                block.samples[0]
+            );
+        }
+
+        let mut float_reader = Reader::open(&root.join("float32_48k_2ch.wv")).unwrap();
+        assert_eq!(float_reader.rate(), 48_000);
+        let block = float_reader
+            .next_audio()
+            .unwrap()
+            .expect("float audio block");
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().all(|sample| sample.is_finite()));
+        assert!((block.samples[0] - (-0.78125)).abs() < 1e-6);
+        assert!((block.samples[1] - (-0.75)).abs() < 1e-6);
+    }
+
+    #[test]
     fn quad_opus_multistream_decodes_resamples_and_seeks() {
         let mut reader = Reader::open(&opus_fixture("opus_quad.opus")).unwrap();
         assert_eq!(reader.rate(), 48_000);
