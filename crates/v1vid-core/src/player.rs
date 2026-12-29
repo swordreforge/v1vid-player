@@ -670,6 +670,14 @@ impl Player {
         if finished {
             state.status = PlaybackStatus::Stopped;
             self.finish_at_frames.store(0, Ordering::Relaxed);
+            // The buffer has drained at the track's own rate. Restore the
+            // default graph rate only now: doing it when scheduling the finish
+            // flushed the tail and made progress jump back when the stream
+            // rate changed.
+            if self.clock_forced.swap(false, Ordering::Relaxed) {
+                crate::sink::force_clock_rate(None);
+                self.requested_rate.store(SAMPLE_RATE, Ordering::Relaxed);
+            }
             if let Ok(mut shared) = self.state.lock() {
                 shared.status = PlaybackStatus::Stopped;
             }

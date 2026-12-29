@@ -255,7 +255,7 @@ impl Shared {
 
     /// Asks the audio thread for a new stream rate and waits for it.
     fn connect_stream_rate(&self, rate: u32) -> u32 {
-        if self.rate() == rate {
+        if self.rate() == rate && self.requested_rate.load(Ordering::Relaxed) == rate {
             return rate;
         }
 
@@ -362,8 +362,6 @@ impl Shared {
     }
 
     pub(super) fn schedule_finish(&self, pending_frames: u64) {
-        // The queue is over: give the graph its own rate back.
-        self.clear_clock_force();
         let at = self
             .position
             .load(Ordering::Relaxed)
@@ -557,5 +555,43 @@ impl Shared {
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn refresh_output(&self) {
         crate::player::refresh_output_info(&self.output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_finish_keeps_the_forced_rate_and_buffered_audio() {
+        let shared = Shared::for_test();
+        shared
+            .audio_mode
+            .store(AudioMode::Bitperfect.as_u8(), Ordering::Relaxed);
+        shared.stream_rate.store(44_100, Ordering::Relaxed);
+        shared.requested_rate.store(44_100, Ordering::Relaxed);
+        shared.clock_forced.store(true, Ordering::Relaxed);
+        shared.position.store(4_410, Ordering::Relaxed);
+
+        shared.schedule_finish(8_820);
+
+        assert_eq!(shared.finish_at.load(Ordering::Relaxed), 13_230);
+        // Restoring the graph rate before the buffer drains would flush the
+        // last seconds and change the position denominator mid-track.
+        assert_eq!(shared.stream_rate.load(Ordering::Relaxed), 44_100);
+        assert_eq!(shared.requested_rate.load(Ordering::Relaxed), 44_100);
+        assert!(shared.clock_forced.load(Ordering::Relaxed));
+        assert_eq!(shared.flush_epoch.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn reconnecting_to_the_same_stream_rate_applies_a_pending_rate_request() {
+        let shared = Shared::for_test();
+        shared.stream_rate.store(44_100, Ordering::Relaxed);
+        shared.requested_rate.store(SAMPLE_RATE, Ordering::Relaxed);
+
+        assert_eq!(shared.connect_stream_rate(44_100), 44_100);
+        assert_eq!(shared.requested_rate.load(Ordering::Relaxed), 44_100);
+        assert_eq!(shared.flush_epoch.load(Ordering::Relaxed), 1);
     }
 }
