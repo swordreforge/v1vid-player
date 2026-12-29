@@ -225,6 +225,16 @@ impl Shared {
             return target;
         }
 
+        // Already connected at the requested rate: no reconnect or sink poll
+        // is needed. Re-running the handshake here could flush a buffered
+        // transition tail if the sink briefly reports a different rate.
+        if self.rate() == target && self.requested_rate.load(Ordering::Relaxed) == target {
+            if !self.clock_forced.swap(true, Ordering::Relaxed) {
+                crate::sink::force_clock_rate(Some(target));
+            }
+            return target;
+        }
+
         // A stream only avoids PipeWire's resampler when the graph runs at the
         // same rate. The switch is only observable on the sink, and the sink
         // renegotiates when the graph restarts, so: ask, reconnect, verify.
@@ -582,6 +592,21 @@ mod tests {
         assert_eq!(shared.requested_rate.load(Ordering::Relaxed), 44_100);
         assert!(shared.clock_forced.load(Ordering::Relaxed));
         assert_eq!(shared.flush_epoch.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn sync_output_rate_keeps_an_already_running_rate_without_flushing() {
+        let shared = Shared::for_test();
+        shared
+            .audio_mode
+            .store(AudioMode::Follow.as_u8(), Ordering::Relaxed);
+        shared.stream_rate.store(44_100, Ordering::Relaxed);
+        shared.requested_rate.store(44_100, Ordering::Relaxed);
+        shared.clock_forced.store(true, Ordering::Relaxed);
+
+        assert_eq!(shared.sync_output_rate(44_100), 44_100);
+        assert_eq!(shared.flush_epoch.load(Ordering::Relaxed), 0);
+        assert!(shared.clock_forced.load(Ordering::Relaxed));
     }
 
     #[test]

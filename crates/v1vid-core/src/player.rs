@@ -1121,11 +1121,12 @@ impl Player {
         }
 
         if mode == AudioMode::Fixed48 {
-            // Leaving the following modes: hand the graph rate back now. The
-            // next track reconnects the stream at 48 kHz.
+            // Leaving the following modes: hand the graph rate back now, but
+            // keep the current stream at its rate. Changing requested_rate here
+            // would reconnect the output mid-track while the reader still
+            // produces the old rate; the next track switches to 48 kHz.
             if self.clock_forced.swap(false, Ordering::Relaxed) {
                 crate::sink::force_clock_rate(None);
-                self.requested_rate.store(SAMPLE_RATE, Ordering::Relaxed);
             }
         }
 

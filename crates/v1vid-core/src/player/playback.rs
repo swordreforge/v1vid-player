@@ -59,6 +59,111 @@ fn finish_after_buffer(producer: &Producer<f32>, shared: &Shared) {
     }
 }
 
+/// Whether starting `track` may have to reconnect the output (rate or format
+/// change) and therefore must wait for the previous track's buffered tail.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn track_needs_stream_switch(track: &Track, shared: &Shared) -> bool {
+    #[cfg(target_os = "linux")]
+    if native_candidate(track) && shared.dsd_mode() != crate::model::DsdMode::Pcm {
+        // Native DSD takes over the output device and clears clock forcing.
+        return true;
+    }
+
+    #[cfg(windows)]
+    if dop_candidate(track, shared)
+        && let Some(source_rate) = track.sample_rate
+        && let Some(dop_rate) = crate::platform::format::dop_rate(source_rate)
+    {
+        if shared.dop_is_active()
+            && shared.rate() == dop_rate
+            && shared.requested_rate.load(Ordering::Relaxed) == dop_rate
+        {
+            return false;
+        }
+        return true;
+    }
+
+    let Some(source_rate) = track.sample_rate else {
+        return false;
+    };
+    // DSD PCM output is the FIR path's fixed 176.4 kHz, not the native bit
+    // clock stored on the track row.
+    let source_rate = if crate::variant::is_dsd(track) {
+        176_400
+    } else {
+        source_rate
+    };
+    let target = shared.target_rate(source_rate);
+    target != shared.rate() || shared.requested_rate.load(Ordering::Relaxed) != target
+}
+
+fn wait_command(command: PlayerCommand, shared: &Shared) -> Option<Flow> {
+    match command {
+        PlayerCommand::Stop => Some(Flow::Stop),
+        PlayerCommand::Next => Some(Flow::NextTrack),
+        PlayerCommand::Previous => Some(Flow::PreviousTrack),
+        PlayerCommand::JumpTo(index) => Some(Flow::JumpTo(index)),
+        PlayerCommand::PlayQueue { tracks, index } => Some(Flow::PlayQueue { tracks, index }),
+        PlayerCommand::Load { track } => Some(Flow::Load(track)),
+        PlayerCommand::Shutdown => Some(Flow::Shutdown),
+        PlayerCommand::Pause => {
+            shared.pause();
+            None
+        }
+        PlayerCommand::Resume | PlayerCommand::Play => {
+            shared.resume();
+            None
+        }
+        PlayerCommand::SetLoop(mode) => {
+            shared.set_loop(mode);
+            None
+        }
+        PlayerCommand::SetVolume(volume) => {
+            shared.set_volume(volume);
+            None
+        }
+        // A seek only applies to a playing track; this transition wait has no
+        // reader for the incoming track yet.
+        PlayerCommand::Seek(_) | PlayerCommand::ReplaceQueue { .. } => None,
+    }
+}
+
+/// Lets the previous track's buffered tail (including a held crossfade tail)
+/// play out at its own rate before the next track reconnects the output.
+fn drain_before_switch(
+    producer: &mut Producer<f32>,
+    rx: &Receiver<PlayerCommand>,
+    shared: &Shared,
+    tail: &mut Vec<f32>,
+) -> Result<Option<Flow>> {
+    let mut offset = 0usize;
+    loop {
+        if offset < tail.len() {
+            let limit = ring_limit(shared.rate());
+            let remaining = push_limited(producer, &tail[offset..], limit);
+            offset = tail.len() - remaining.len();
+        }
+
+        if let Ok(command) = rx.try_recv()
+            && let Some(flow) = wait_command(command, shared)
+        {
+            return Ok(Some(flow));
+        }
+
+        if offset >= tail.len() && pending_frames(producer) == 0 {
+            tail.clear();
+            return Ok(None);
+        }
+
+        let delay = if shared.paused.load(Ordering::Relaxed) {
+            5
+        } else {
+            2
+        };
+        thread::sleep(Duration::from_millis(delay));
+    }
+}
+
 /// What the decode loop does next: start a track, wait for a command, or stop.
 enum Step {
     /// Boxed: a `Track` is ~400 bytes and a `Step` is produced once per track,
@@ -693,6 +798,15 @@ fn play_file(
     auto: bool,
     incoming_tail: Vec<f32>,
 ) -> Result<Flow> {
+    let mut incoming_tail = incoming_tail;
+    if auto
+        && (pending_frames(producer) > 0 || !incoming_tail.is_empty())
+        && track_needs_stream_switch(track, shared)
+        && let Some(flow) = drain_before_switch(producer, rx, shared, &mut incoming_tail)?
+    {
+        return Ok(flow);
+    }
+
     #[cfg(target_os = "linux")]
     if native_candidate(track)
         && let Some(flow) = play_native_dsd(track, rx, shared)?
@@ -709,7 +823,6 @@ fn play_file(
     // A rate change cannot be crossfaded: the ring holds frames of the old rate
     // and was flushed when the stream reconnected, so the transition becomes a
     // cut. DoP words cannot be mixed with anything either.
-    let mut incoming_tail = incoming_tail;
     if reader.is_dop() || rate_changed {
         incoming_tail.clear();
     }
@@ -1339,5 +1452,71 @@ mod tests {
             ..Track::default()
         };
         assert!(!native_candidate(&pcm_wavpack));
+    }
+
+    #[test]
+    fn automatic_stream_switch_drains_the_buffered_tail_first() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(crate::player::RING_SAMPLES);
+        let (_tx, rx) = unbounded();
+        let shared = Shared::for_test();
+        let buffered = [0.1f32, 0.2];
+        let mut drain = vec![0.3f32, 0.4];
+        for sample in buffered {
+            producer.push(sample).unwrap();
+        }
+        let expected: Vec<f32> = buffered.into_iter().chain(drain.iter().copied()).collect();
+        let expected_len = expected.len();
+
+        let handle = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            while received.len() < expected_len {
+                if let Ok(sample) = consumer.pop() {
+                    received.push(sample);
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            received
+        });
+
+        let flow = drain_before_switch(&mut producer, &rx, &shared, &mut drain).unwrap();
+        assert!(flow.is_none());
+        assert!(drain.is_empty());
+        assert_eq!(handle.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn stream_switch_detection_follows_the_output_rate() {
+        let shared = Shared::for_test();
+        shared
+            .audio_mode
+            .store(crate::model::AudioMode::Follow.as_u8(), Ordering::Relaxed);
+        shared.stream_rate.store(44_100, Ordering::Relaxed);
+        shared.requested_rate.store(44_100, Ordering::Relaxed);
+        let at = |rate: u32| Track {
+            sample_rate: Some(rate),
+            ..Track::default()
+        };
+        assert!(!track_needs_stream_switch(&at(44_100), &shared));
+        assert!(track_needs_stream_switch(&at(96_000), &shared));
+        shared.requested_rate.store(48_000, Ordering::Relaxed);
+        assert!(track_needs_stream_switch(&at(44_100), &shared));
+        shared.requested_rate.store(44_100, Ordering::Relaxed);
+        assert!(!track_needs_stream_switch(&at(44_100), &shared));
+        let dsd_pcm = Track {
+            path: "album.dsf".into(),
+            sample_rate: Some(2_822_400),
+            codec: Some("DSD".into()),
+            ..Track::default()
+        };
+        // Shared's default DSD mode is Auto, where native DSD is available on
+        // Linux; force PCM to test the 176.4 kHz FIR target instead.
+        shared
+            .dsd_mode
+            .store(crate::model::DsdMode::Pcm.as_u8(), Ordering::Relaxed);
+        assert!(track_needs_stream_switch(&dsd_pcm, &shared));
+        shared.stream_rate.store(176_400, Ordering::Relaxed);
+        shared.requested_rate.store(176_400, Ordering::Relaxed);
+        assert!(!track_needs_stream_switch(&dsd_pcm, &shared));
     }
 }
