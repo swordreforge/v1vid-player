@@ -7,7 +7,7 @@ use crate::eq::{EqConfig, EqPreset};
 use crate::error::{Error, Result};
 use crate::ipc::Reply;
 use crate::ipc::protocol::{BINARY_FORMAT_QUEUE_RKYV, BINARY_SCHEMA_QUEUE};
-use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track};
+use crate::model::{AudioMode, DsdMode, LoopMode, ReplayGainMode, Track, VolumeControl};
 use crate::scan;
 use crate::spatial::{CrossfeedConfig, CrossfeedPreset, HrtfConfig, SpatialPreset, SpatialState};
 use crate::variant::dedupe_tracks_with_index;
@@ -205,18 +205,25 @@ impl Engine {
         self.player.set_volume(volume)?;
 
         if persist {
-            // In bit-perfect the slider drives the DAC mixer, so the hardware
-            // value is the one that must survive a restart; in the other modes
-            // it is the software volume.
+            // The control that actually moved owns the persisted value: the
+            // software volume in normal modes, or this device's hardware level
+            // in bit-perfect/native playback.
             let state = self.player.state();
+            let volume = volume.clamp(0.0, 1.0);
             let mut config = self
                 .config
                 .lock()
                 .map_err(|_| Error::Other("config lock poisoned".into()))?;
-            if state.audio_mode == AudioMode::Bitperfect || state.bitperfect {
-                config.hardware_volume = state.hardware_volume.or(Some(volume.clamp(0.0, 1.0)));
-            } else {
-                config.volume = volume.clamp(0.0, 1.0);
+            match state.effective_volume_control() {
+                VolumeControl::Software => config.volume = volume,
+                VolumeControl::Hardware => {
+                    if let Some(key) = self.player.hardware_key() {
+                        config.hardware_volumes.insert(key, volume);
+                    }
+                    // Keep the legacy scalar populated for older builds.
+                    config.hardware_volume = Some(volume);
+                }
+                VolumeControl::Unavailable => {}
             }
             config.save()?;
         }
@@ -233,11 +240,15 @@ impl Engine {
         self.player.set_hardware_volume(volume)?;
 
         if persist {
+            let volume = volume.clamp(0.0, 1.0);
             let mut config = self
                 .config
                 .lock()
                 .map_err(|_| Error::Other("config lock poisoned".into()))?;
-            config.hardware_volume = Some(volume.clamp(0.0, 1.0));
+            if let Some(key) = self.player.hardware_key() {
+                config.hardware_volumes.insert(key, volume);
+            }
+            config.hardware_volume = Some(volume);
             config.save()?;
         }
 

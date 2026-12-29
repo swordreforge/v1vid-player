@@ -153,13 +153,20 @@
   application on that card silent. A failed attempt falls back to the FIR→PCM reader in
   `auto`. Because software volume is bypassed in native mode, the toolbar slider is
   labelled 硬件音量 and drives the card's ALSA `PCM`/`Master` mixer (`ctl hwvolume` also
-  works) and is restored from `config.json` when the mixer is opened again; position 0
-  turns the mixer switch off, so it is a real mute rather than just −63.5 dB. That mixer
-  belongs to the sink the PCM stream is actually on, not to an arbitrary default: picking
-  another output, a default change or the end of a native DSD switch re-resolves the card,
-  so the slider cannot keep writing the previous device. In a wide enough window the label
-  names the sink (`硬件音量 · LETECIEL …`). The analog sink disappearing during the native
-  profile switch is the same card changing profile, not an unplug, so it no longer pauses
+  works) and is restored per device when the mixer is opened again; position 0 turns the
+  mixer switch off, so it is a real mute rather than just −63.5 dB. For PCM
+  bit-perfect/DoP on Linux the hardware control is the selected PipeWire sink itself,
+  used only when its flags advertise `HW_VOLUME_CTRL` (ALSA hardware controls and
+  Bluetooth AVRCP qualify; HDMI/software-volume sinks do not); the old card-level ALSA
+  guess is gone. `PlayerState.volume_control` reports `software`, `hardware` or
+  `unavailable`; unavailable outputs stay at unity, disable the volume slider and reject
+  `player.volume` instead of silently applying software gain or showing a stale level
+  from another device. Hardware levels persist per stable device key in
+  `Config.hardware_volumes` and are only restored when that device returns. Output
+  changes, default changes and the end of native DSD re-resolve the output and never
+  write the previous device; in a wide enough window the label names the sink
+  (`硬件音量 · LETECIEL …`). The analog sink disappearing during the native profile
+  switch is the same card changing profile, not an unplug, so it no longer pauses
   playback with “输出设备已断开”.
 - Symphonia/Opus decode → stereo f32 → polyphase resampler (only when the output rate
   differs) → f32 ring →
@@ -578,9 +585,10 @@
   scales it. It is bypassed in `bitperfect` and native DSD.
 - DSD is converted to PCM in `pcm` mode; native DSD is optional. Native mode is
   exclusive: no PCM mixing, no crossfade, and software volume is not applied. The
-  toolbar's 硬件音量 slider is backed by the card's ALSA `PCM`/`Master` mixer; use the DAC
-  knob if the card exposes no mixer. If the mixer has no playback switch, position 0 can
-  only reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
+  toolbar's 硬件音量 slider uses the card's ALSA `PCM`/`Master` mixer when the card exposes
+  one; otherwise it shows 无硬件音量 (slider disabled, output at unity) and the DAC knob
+  remains the volume control. If the mixer has no playback switch, position 0 can only
+  reach its minimum dB (often around −63 dB), not silence. It relies on PipeWire/WirePlumber
   accepting `PortConfig` passthrough and on `pactl`/`pw-cli`/`pw-link`; failure falls
   back to PCM in `auto` (a file above `dsd_max` never enters the passthrough path at
   all). Three forms are reported: native passthrough, native with a down-converted rate
@@ -597,10 +605,13 @@
   core where it used to saturate one, and a 44.1 kHz FLAC 4% where it was 24%.
   `v1vid-core` is still built with `opt-level = 3` in the dev profile so debug playback
   keeps up.
-- Bit-perfect uses the DAC mixer for volume: sinks without an ALSA mixer (virtual
-  outputs, HDMI with software volume only) cannot change volume in that mode, and
-  crossfade is skipped because mixing would alter the samples. A rate change flushes
-  the ring, so consecutive tracks at different rates are not gapless.
+- Bit-perfect uses hardware volume only when the selected output exposes it: on Linux
+  that means the PipeWire sink advertises `HW_VOLUME_CTRL` (ALSA hardware controls and
+  Bluetooth AVRCP; native DSD uses the ALSA card mixer), and Windows uses the endpoint
+  volume. Sinks with only software volume (virtual outputs, HDMI with software volume
+  only) report `volume_control: unavailable`, stay at unity and disable the slider in
+  that mode; crossfade is skipped because mixing would alter the samples. A rate change
+  flushes the ring, so consecutive tracks at different rates are not gapless.
 - DST decoding is an MIT-licensed port, but MIT grants copyright permissions only.
   DST is part of MPEG-4 Audio; no patent licence is claimed, and whether one is
   needed has not been assessed.

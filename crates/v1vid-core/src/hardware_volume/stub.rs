@@ -14,8 +14,12 @@ impl HardwareVolume {
         None
     }
 
-    pub fn card(&self) -> u32 {
-        0
+    pub fn for_output(_output: &crate::sink::DefaultOutput) -> Option<Self> {
+        None
+    }
+
+    pub fn key(&self) -> &str {
+        ""
     }
 
     pub fn read(&self) -> Option<f32> {

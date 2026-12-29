@@ -117,8 +117,16 @@ impl Engine {
         let db = Db::open(&paths::db_path())?;
         let player = Arc::new(Player::new()?);
         // The player starts from its own defaults; apply the persisted software
-        // volume and remember the hardware value for the next mixer adoption.
-        player.set_startup_volume(config.volume, config.hardware_volume);
+        // volume and remember each device's hardware level for the next mixer
+        // adoption.
+        player.set_startup_volume(
+            config.volume,
+            config
+                .hardware_volumes
+                .iter()
+                .map(|(key, volume)| (key.clone(), *volume))
+                .collect(),
+        );
         player.set_dsd_mode(config.dsd_mode)?;
         player.set_dsd_max(config.dsd_max)?;
         player.set_dsd_convert(config.dsd_convert)?;

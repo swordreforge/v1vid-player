@@ -389,6 +389,23 @@ pub enum NoticeLevel {
     Error,
 }
 
+/// Which control owns the main volume slider right now.
+///
+/// `Software` is the normal DSP gain. `Hardware` means the DSP is bypassed and
+/// the slider is driving an output mixer. `Unavailable` means the DSP must be
+/// bypassed for bit-perfect/native playback, but the current output exposes no
+/// hardware volume control: the samples stay untouched and the UI must disable
+/// the slider instead of silently applying software gain or showing a stale
+/// value from another output.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeControl {
+    #[default]
+    Software,
+    Hardware,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PlayerState {
     #[serde(default)]
@@ -431,10 +448,15 @@ pub struct PlayerState {
     /// Sample rate the output stream is currently running at.
     #[serde(default)]
     pub output_rate: u32,
-    /// True while [`AudioMode::Bitperfect`] is actually in effect (a hardware
-    /// volume is available and no DSP is being applied).
+    /// True while [`AudioMode::Bitperfect`] is actually in effect and no DSP
+    /// or software gain is being applied. Hardware volume availability is
+    /// reported separately by [`Self::volume_control`].
     #[serde(default)]
     pub bitperfect: bool,
+    /// Explicit volume-control state for the current output. `None` only
+    /// appears for states from an older daemon; use [`Self::effective_volume_control`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_control: Option<VolumeControl>,
     #[serde(default)]
     pub hardware_volume: Option<f32>,
     /// Description of the sink the player is bound to, so the bar can name
@@ -479,6 +501,22 @@ impl PlayerState {
     /// false, but volume still goes to the DAC mixer and EQ is still off.
     pub fn dsp_bypassed(&self) -> bool {
         self.bitperfect || self.native_dsd || self.audio_mode == AudioMode::Bitperfect
+    }
+
+    /// Volume-control state, with a fallback for an older daemon that does
+    /// not send the explicit field yet.
+    pub fn effective_volume_control(&self) -> VolumeControl {
+        if let Some(control) = self.volume_control {
+            return control;
+        }
+        if !self.dsp_bypassed() {
+            return VolumeControl::Software;
+        }
+        if self.hardware_volume.is_some() {
+            VolumeControl::Hardware
+        } else {
+            VolumeControl::Unavailable
+        }
     }
 }
 
@@ -573,8 +611,35 @@ mod tests {
             ..PlayerState::default()
         };
         assert!(state.dsp_bypassed());
+        assert_eq!(state.effective_volume_control(), VolumeControl::Unavailable);
 
         assert!(!PlayerState::default().dsp_bypassed());
+
+        let explicit = PlayerState {
+            audio_mode: AudioMode::Bitperfect,
+            bitperfect: true,
+            volume_control: Some(VolumeControl::Unavailable),
+            hardware_volume: Some(0.2),
+            ..PlayerState::default()
+        };
+        assert_eq!(
+            explicit.effective_volume_control(),
+            VolumeControl::Unavailable
+        );
+
+        let legacy = PlayerState {
+            audio_mode: AudioMode::Bitperfect,
+            bitperfect: true,
+            hardware_volume: Some(0.2),
+            ..PlayerState::default()
+        };
+        assert_eq!(legacy.effective_volume_control(), VolumeControl::Hardware);
+
+        let software = PlayerState {
+            volume_control: Some(VolumeControl::Software),
+            ..PlayerState::default()
+        };
+        assert_eq!(software.effective_volume_control(), VolumeControl::Software);
 
         let native = PlayerState {
             native_dsd: true,

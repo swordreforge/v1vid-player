@@ -275,19 +275,20 @@ pub fn is_virtual_name(node_name: &str) -> bool {
         .any(|needle| contains_ascii_ignore_case(node_name, needle))
 }
 
-/// The system default sink together with the ALSA card behind it.
+/// The system default sink together with the device behind it.
 ///
-/// Bit-perfect playback hands the volume to the DAC's mixer, and the mixer is
-/// addressed by card index; the description is what the bar names, so the
-/// user can see which device the slider belongs to.
+/// The description is what the bar names, so the user can see which device the
+/// hardware-volume slider belongs to. `device_key` is the PipeWire device name
+/// (`alsa_card...` / `bluez_card...`), which stays stable across card-index
+/// changes and is what per-device hardware-volume memory is keyed by.
 #[derive(Debug, Clone)]
 pub struct DefaultOutput {
     pub name: String,
     pub description: Option<String>,
-    pub card: Option<u32>,
+    pub device_key: Option<String>,
 }
 
-/// Resolves the default sink, its description and its ALSA card in one pass.
+/// Resolves the default sink, its description and its stable device key in one pass.
 ///
 /// The player calls this when the output changes (device selection, a default
 /// change reported by the hotplug monitor, the end of a native DSD switch),
@@ -310,21 +311,22 @@ pub fn default_output() -> Option<DefaultOutput> {
         .or_else(|| prop_str(props, "node.nick"))
         .map(str::to_string);
 
-    let card = node["info"]["props"]["device.id"]
+    let device = node["info"]["props"]["device.id"]
         .as_u64()
         .and_then(|device_id| {
             objects.iter().find(|object| {
                 object["type"] == "PipeWire:Interface:Device"
                     && object["id"].as_u64() == Some(device_id)
             })
-        })
-        .and_then(|device| device["info"]["props"]["alsa.card"].as_u64())
-        .map(|card| card as u32);
+        });
+    let device_key = device
+        .and_then(|device| prop_str(&device["info"]["props"], "device.name"))
+        .map(str::to_string);
 
     Some(DefaultOutput {
         name: default,
         description,
-        card,
+        device_key,
     })
 }
 
@@ -333,14 +335,6 @@ pub fn default_output() -> Option<DefaultOutput> {
 #[cfg(windows)]
 pub fn default_output() -> Option<DefaultOutput> {
     None
-}
-
-/// ALSA card index behind the default sink, when it is an ALSA device.
-///
-/// Bit-perfect playback hands the volume to the DAC's mixer, and the mixer is
-/// addressed by card index.
-pub fn default_sink_alsa_card() -> Option<u32> {
-    default_output()?.card
 }
 
 /// Forces the PipeWire graph (and therefore the DAC) to run at `rate`, or lets

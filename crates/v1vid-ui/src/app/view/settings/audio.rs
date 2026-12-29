@@ -91,7 +91,7 @@ pub(super) fn push(
         .into(),
     );
     rows.push(note(
-            "跟随会把系统输出频率切到当前曲目的采样率（全局生效，切歌瞬间可能有一下中断；切不动时回落到设备支持的值）。bit-perfect 另外关闭软件音量、EQ、crossfeed、ReplayGain 和交叉淡化，音量改用 DAC 的硬件音量。",
+            "跟随会把系统输出频率切到当前曲目的采样率（全局生效，切歌瞬间可能有一下中断；切不动时回落到设备支持的值）。bit-perfect 另外关闭软件音量、EQ、crossfeed、ReplayGain 和交叉淡化；有硬件音量控制的输出改用硬件音量，没有硬件音量的输出保持满幅并禁用音量滑条（使用设备音量键或切回其他模式）。",
             state.px(typography::CAPTION),
             muted,
         ));

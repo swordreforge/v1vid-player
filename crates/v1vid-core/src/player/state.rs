@@ -1,5 +1,6 @@
 //! Shared playback state and control atomics.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,6 +16,17 @@ use crate::player::MAX_RATE;
 
 /// Shared handle for the track promoted when its first frames reach output.
 pub(super) type PendingTrack = Arc<Mutex<Option<(Arc<Track>, u64)>>>;
+
+/// The current default output and the PCM hardware-volume control resolved for
+/// it. `probed` distinguishes "not resolved yet" from "resolved and this sink
+/// has no hardware volume", so an unsupported sink is not re-probed on every
+/// player-state poll.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OutputState {
+    pub(super) description: Option<String>,
+    pub(super) hardware: Option<HardwareVolume>,
+    pub(super) probed: bool,
+}
 
 #[derive(Clone)]
 #[cfg_attr(windows, allow(dead_code))]
@@ -49,8 +61,9 @@ pub(super) struct Shared {
     /// The stream being played was re-modulated from a higher DSD rate.
     pub(super) native_converted: Arc<AtomicBool>,
     pub(super) hardware: Arc<Mutex<Option<HardwareVolume>>>,
-    /// Last hardware volume the user chose; applied when a DAC mixer is adopted.
-    pub(super) saved_hardware: Arc<Mutex<Option<f32>>>,
+    /// Last hardware volume per stable device key; never carried across
+    /// different outputs.
+    pub(super) saved_hardware: Arc<Mutex<HashMap<String, f32>>>,
     pub(super) pcm_connected: Arc<AtomicBool>,
     pub(super) audio_mode: Arc<AtomicU8>,
     /// Rate the audio thread should connect the stream at.
@@ -68,10 +81,9 @@ pub(super) struct Shared {
     pub(super) format_ack: Arc<AtomicU64>,
     /// This process forced `clock.force-rate` and must undo it.
     pub(super) clock_forced: Arc<AtomicBool>,
-    /// ALSA card of the sink the PCM stream is linked to (0 = unknown).
-    pub(super) output_card: Arc<AtomicU32>,
-    /// Description of that sink, for the hardware-volume label.
-    pub(super) output_device: Arc<Mutex<Option<String>>>,
+    /// Current default sink, its description and its resolved PCM hardware
+    /// volume (if any).
+    pub(super) output: Arc<Mutex<OutputState>>,
     /// Bumped when the output must reconnect without a rate change.
     pub(super) output_epoch: Arc<AtomicU64>,
 }
@@ -375,9 +387,15 @@ impl Shared {
     }
 
     pub(super) fn set_hardware(&self, hardware: Option<HardwareVolume>) {
-        // Restore the user's last hardware volume before mirroring the mixer;
-        // a re-plugged DAC usually comes back at its own default.
-        let saved = self.saved_hardware.lock().ok().and_then(|value| *value);
+        // Restore this device's saved level before mirroring the mixer; a
+        // re-plugged DAC usually comes back at its own default. Never reuse a
+        // value saved for another output.
+        let saved = hardware.as_ref().and_then(|hardware| {
+            self.saved_hardware
+                .lock()
+                .ok()
+                .and_then(|saved| saved.get(hardware.key()).copied())
+        });
         if let (Some(volume), Some(hardware)) = (saved, hardware.as_ref())
             && let Err(error) = hardware.set(volume)
         {
@@ -517,7 +535,7 @@ impl Shared {
             dsd_convert: Arc::new(AtomicBool::new(false)),
             native_converted: Arc::new(AtomicBool::new(false)),
             hardware: Arc::new(Mutex::new(None)),
-            saved_hardware: Arc::new(Mutex::new(None)),
+            saved_hardware: Arc::new(Mutex::new(HashMap::new())),
             pcm_connected: Arc::new(AtomicBool::new(true)),
             audio_mode: Arc::new(AtomicU8::new(AudioMode::Fixed48.as_u8())),
             requested_rate: Arc::new(AtomicU32::new(SAMPLE_RATE)),
@@ -527,8 +545,7 @@ impl Shared {
             format_epoch: Arc::new(AtomicU64::new(0)),
             format_ack: Arc::new(AtomicU64::new(0)),
             clock_forced: Arc::new(AtomicBool::new(false)),
-            output_card: Arc::new(AtomicU32::new(0)),
-            output_device: Arc::new(Mutex::new(None)),
+            output: Arc::new(Mutex::new(OutputState::default())),
             output_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -539,6 +556,6 @@ impl Shared {
     /// changes (selection, default change, end of native DSD).
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn refresh_output(&self) {
-        crate::player::refresh_output_info(&self.output_card, &self.output_device);
+        crate::player::refresh_output_info(&self.output);
     }
 }

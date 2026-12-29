@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
     AudioMode, DsdForm, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+    VolumeControl,
 };
 use crate::replaygain;
 use crate::sink::OutputPreference;
@@ -35,7 +36,7 @@ use crate::decode::SAMPLE_RATE;
 use hotplug::OutputWatch;
 use output::{AudioControl, run_audio};
 use playback::run_decoder;
-use state::{PendingTrack, Shared};
+use state::{OutputState, PendingTrack, Shared};
 
 /// Fastest rate the ring is sized for; `follow`/`bitperfect` fall back to
 /// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
@@ -117,14 +118,13 @@ pub struct Player {
     /// Peak of the last audio block, 0..1.
     level: Arc<AtomicU32>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
-    /// Last hardware volume the user chose; reused when the mixer is reopened.
-    saved_hardware: Arc<Mutex<Option<f32>>>,
+    /// Last hardware volume per stable device key; never carried across
+    /// different outputs.
+    saved_hardware: Arc<Mutex<HashMap<String, f32>>>,
     output_epoch: Arc<AtomicU64>,
-    /// ALSA card of the sink the PCM stream is linked to (0 = unknown). Set
-    /// when the output changes, not on every volume step.
-    output_card: Arc<AtomicU32>,
-    /// Description of that sink, shown next to the hardware-volume label.
-    output_device: Arc<Mutex<Option<String>>>,
+    /// Default output, its description and its resolved PCM hardware volume.
+    /// Refreshed when the output changes, not on every volume step.
+    output: Arc<Mutex<OutputState>>,
     output_watch: Arc<Mutex<OutputWatch>>,
     monitor_shutdown: Arc<AtomicBool>,
     /// Backend fallback reason, currently WASAPI exclusive -> shared.
@@ -380,10 +380,9 @@ impl Player {
         let dsd_convert = Arc::new(AtomicBool::new(false));
         let native_converted = Arc::new(AtomicBool::new(false));
         let hardware = Arc::new(Mutex::new(None));
-        let saved_hardware = Arc::new(Mutex::new(None));
+        let saved_hardware = Arc::new(Mutex::new(HashMap::new()));
         let output_epoch = Arc::new(AtomicU64::new(0));
-        let output_card = Arc::new(AtomicU32::new(0));
-        let output_device = Arc::new(Mutex::new(None));
+        let output = Arc::new(Mutex::new(OutputState::default()));
         let pcm_connected = Arc::new(AtomicBool::new(true));
         // Post-DSP peak of the last callback block, as f32 bits. Read by
         // `player.level` for visualisations; never written by anything else.
@@ -426,8 +425,7 @@ impl Player {
             format_epoch: format_epoch.clone(),
             format_ack: format_ack.clone(),
             clock_forced: clock_forced.clone(),
-            output_card: output_card.clone(),
-            output_device: output_device.clone(),
+            output: output.clone(),
             output_epoch: output_epoch.clone(),
         };
 
@@ -557,8 +555,7 @@ impl Player {
             hardware,
             saved_hardware,
             output_epoch,
-            output_card,
-            output_device,
+            output,
             output_watch,
             monitor_shutdown,
             backend_note,
@@ -573,17 +570,21 @@ impl Player {
     pub fn reconnect_output(&self) -> Result<()> {
         self.refresh_output_info();
 
-        // Drop the mixer even when the card index is unchanged (Windows
-        // endpoints have no index): the next open resolves the new default.
+        // Native/DoP install a dedicated mixer; output changes invalidate it.
         if let Ok(mut slot) = self.hardware.lock() {
             *slot = None;
         }
 
-        // A new device starts at its own mixer level; restore the level the
-        // user last chose for hardware volume, like a re-plugged DAC does.
+        // Restore only this device's saved level, never a value remembered for
+        // a different output.
         if self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
-            && let Some(saved) = self.saved_hardware.lock().ok().and_then(|value| *value)
-            && let Err(error) = self.set_bitperfect_volume(saved)
+            && let Some(hardware) = self.hardware_for_output(true)
+            && let Some(saved) = self
+                .saved_hardware
+                .lock()
+                .ok()
+                .and_then(|saved| saved.get(hardware.key()).copied())
+            && let Err(error) = hardware.set(saved)
         {
             tracing::warn!("restore hardware volume on output change: {error}");
         }
@@ -720,34 +721,34 @@ impl Player {
             self.dop_active.load(Ordering::Relaxed),
             cfg!(windows),
         );
-        // The DAC mixer owns the level whenever the DSP is bypassed, including
-        // a shared fallback that is no longer bit-perfect.
-        let hardware_volume =
-            state.native_dsd || state.bitperfect || state.audio_mode == AudioMode::Bitperfect;
-        state.hardware_volume = if hardware_volume {
-            self.hardware_for_output(false)
+        // The hardware mixer owns the level whenever the DSP is bypassed,
+        // including a shared fallback that is no longer bit-perfect. A sink
+        // without a hardware mixer is explicitly `Unavailable`: output stays
+        // at unity and the software volume is not silently applied.
+        let (volume_control, hardware_volume) = if self.volume_bypasses() {
+            match self
+                .hardware_for_mode(false)
                 .as_ref()
                 .and_then(HardwareVolume::read)
+            {
+                Some(volume) => (VolumeControl::Hardware, Some(volume)),
+                None => (VolumeControl::Unavailable, None),
+            }
         } else {
-            None
+            (VolumeControl::Software, None)
         };
-        // In bit-perfect mode the slider drives the DAC mixer, so it reports
-        // that level; the software gain stays untouched for when the mode is
-        // left again. When the mixer is unavailable, keep the last hardware
-        // value instead of jumping the slider to full scale.
-        state.volume = if hardware_volume {
-            state
-                .hardware_volume
-                .or_else(|| self.saved_hardware.lock().ok().and_then(|value| *value))
-                .unwrap_or(1.0)
-        } else {
-            f32::from_bits(self.volume.load(Ordering::Relaxed))
+        state.volume_control = Some(volume_control);
+        state.hardware_volume = hardware_volume;
+        state.volume = match volume_control {
+            VolumeControl::Software => f32::from_bits(self.volume.load(Ordering::Relaxed)),
+            VolumeControl::Hardware => hardware_volume.unwrap_or(1.0),
+            VolumeControl::Unavailable => 1.0,
         };
         state.output_device = self
-            .output_device
+            .output
             .lock()
             .ok()
-            .and_then(|device| device.clone());
+            .and_then(|output| output.description.clone());
         // A backend fallback (for example WASAPI exclusive -> shared) is a
         // status note, not an output loss: playback keeps running.
         if state.output_notice.is_none()
@@ -1076,26 +1077,38 @@ impl Player {
     pub fn set_audio_mode(&self, mode: AudioMode) -> Result<()> {
         self.audio_mode.store(mode.as_u8(), Ordering::Relaxed);
 
-        // Entering bit-perfect: pick up the DAC mixer now so the volume slider
-        // works immediately instead of on the first move. The hardware lock is
-        // taken and released before the state lock (set_hardware uses the
-        // opposite order in a different thread).
+        // Entering bit-perfect: resolve the current output's hardware control
+        // now so the slider state is right before the first move. Never apply
+        // a level saved for a different device, and leave the output at unity
+        // when no hardware control exists.
         if mode == AudioMode::Bitperfect {
-            // The default may have changed since this player started; the
-            // mixer has to follow the sink the stream will link to.
             self.refresh_output_info();
 
-            let hardware = self.hardware_for_output(true);
-            if let Some(hardware) = &hardware
-                && let Some(saved) = self.saved_hardware.lock().ok().and_then(|value| *value)
-                && let Err(error) = hardware.set(saved)
-            {
-                tracing::warn!("restore hardware volume: {error}");
-            }
+            if let Some(hardware) = self.hardware_for_output(true) {
+                if let Some(saved) = self
+                    .saved_hardware
+                    .lock()
+                    .ok()
+                    .and_then(|saved| saved.get(hardware.key()).copied())
+                    && let Err(error) = hardware.set(saved)
+                {
+                    tracing::warn!("restore hardware volume: {error}");
+                }
 
-            let volume = hardware.as_ref().and_then(HardwareVolume::read);
-            if let Ok(mut state) = self.state.lock() {
-                state.hardware_volume = volume;
+                let volume = hardware.read();
+                if let Ok(mut state) = self.state.lock() {
+                    state.volume_control = Some(if volume.is_some() {
+                        VolumeControl::Hardware
+                    } else {
+                        VolumeControl::Unavailable
+                    });
+                    state.hardware_volume = volume;
+                    state.volume = volume.unwrap_or(1.0);
+                }
+            } else if let Ok(mut state) = self.state.lock() {
+                state.volume_control = Some(VolumeControl::Unavailable);
+                state.hardware_volume = None;
+                state.volume = 1.0;
             }
         }
 
@@ -1110,6 +1123,14 @@ impl Player {
 
         if let Ok(mut state) = self.state.lock() {
             state.audio_mode = mode;
+            if mode != AudioMode::Bitperfect
+                && !self.dop_active.load(Ordering::Relaxed)
+                && !self.native_active.load(Ordering::Relaxed)
+            {
+                state.volume_control = Some(VolumeControl::Software);
+                state.hardware_volume = None;
+                state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+            }
         }
 
         Ok(())
@@ -1315,69 +1336,73 @@ impl Player {
         self.send(PlayerCommand::Stop)
     }
 
+    fn volume_bypasses(&self) -> bool {
+        self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
+            || self.dop_active.load(Ordering::Relaxed)
+            || self.native_active.load(Ordering::Relaxed)
+    }
+
     pub fn set_volume(&self, volume: f32) -> Result<()> {
         // Bit-perfect, DoP and native DSD bypass the software gain, so the only
-        // honest volume control is the device's own mixer. The toolbar slider
-        // is labelled accordingly and must drive the same control.
-        let bypass = self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
-            || self.dop_active.load(Ordering::Relaxed)
-            || self.native_active.load(Ordering::Relaxed);
-        if bypass {
+        // honest volume control is the device's own hardware control. When the
+        // output has none, reject rather than silently changing samples.
+        if self.volume_bypasses() {
             return self.set_bitperfect_volume(volume);
         }
 
         self.send(PlayerCommand::SetVolume(volume))
     }
 
-    /// Reads the system default sink once, so a hardware mixer and the label
-    /// follow the sink the PCM stream will link to.
+    /// Re-reads the system default sink and resolves its PCM hardware control.
+    /// `pw-dump`/`pactl` are subprocesses, so this runs on output changes, not
+    /// on every volume step.
     pub(crate) fn refresh_output_info(&self) {
-        refresh_output_info(&self.output_card, &self.output_device);
+        refresh_output_info(&self.output);
     }
 
-    /// The mixer for the sink the PCM stream is connected to.
-    ///
-    /// A cached mixer is only reused while its card still matches the sink
-    /// resolved for the output: selecting another device, a default change or
-    /// the end of a native DSD switch moves the stream to a different card,
-    /// and writing the old card looks like a dead slider.
+    /// PCM hardware volume for the sink the stream is connected to.
     fn hardware_for_output(&self, allow_default: bool) -> Option<HardwareVolume> {
-        let card = self.output_card.load(Ordering::Relaxed);
-        let mut slot = self.hardware.lock().ok()?;
-
-        if let Some(hardware) = slot.as_ref()
-            && (card == 0 || hardware.card() == card)
-        {
-            return Some(hardware.clone());
+        let mut output = self.output.lock().ok()?;
+        if !output.probed || (allow_default && output.hardware.is_none()) {
+            if !allow_default {
+                return None;
+            }
+            *output = resolve_output_state();
         }
-
-        if card == 0 && !allow_default {
-            return None;
-        }
-
-        let opened = if card != 0 {
-            HardwareVolume::open(card)
-        } else {
-            HardwareVolume::open_default()
-        };
-        *slot = opened.clone();
-        opened
+        output.hardware.clone()
     }
 
-    /// Volume for [`AudioMode::Bitperfect`]: the DAC mixer, or an error when the
-    /// sink has none (software gain would change the samples).
+    /// The active hardware control for the current playback mode: the native
+    /// DSD/DoP mixer installed by the backend, or the PCM output's mixer.
+    fn hardware_for_mode(&self, allow_default: bool) -> Option<HardwareVolume> {
+        if self.native_active.load(Ordering::Relaxed) || self.dop_active.load(Ordering::Relaxed) {
+            return self.hardware.lock().ok().and_then(|slot| slot.clone());
+        }
+        self.hardware_for_output(allow_default)
+    }
+
+    /// Stable key of the hardware target currently owning the slider, for
+    /// persisting the level per device.
+    pub fn hardware_key(&self) -> Option<String> {
+        self.hardware_for_mode(false)
+            .map(|hardware| hardware.key().to_string())
+    }
+
+    /// Volume for [`AudioMode::Bitperfect`]: the output's hardware control, or
+    /// an error when the sink has none (software gain would change samples).
     fn set_bitperfect_volume(&self, volume: f32) -> Result<()> {
         let volume = volume.clamp(0.0, 1.0);
         let hardware = self
-            .hardware_for_output(true)
+            .hardware_for_mode(true)
             .ok_or_else(|| Error::Audio("bit-perfect：当前输出没有可用的硬件音量".into()))?;
 
         hardware.set(volume)?;
         if let Ok(mut saved) = self.saved_hardware.lock() {
-            *saved = Some(volume);
+            saved.insert(hardware.key().to_string(), volume);
         }
 
         if let Ok(mut state) = self.state.lock() {
+            state.volume_control = Some(VolumeControl::Hardware);
             state.hardware_volume = Some(volume);
             state.volume = volume;
         }
@@ -1395,26 +1420,32 @@ impl Player {
             .ok_or_else(|| Error::Audio("native DSD hardware volume unavailable".into()))?;
         hardware.set(volume)?;
         if let Ok(mut saved) = self.saved_hardware.lock() {
-            *saved = Some(volume);
+            saved.insert(hardware.key().to_string(), volume);
         }
 
         if let Ok(mut state) = self.state.lock() {
+            state.volume_control = Some(VolumeControl::Hardware);
             state.hardware_volume = Some(volume);
+            state.volume = volume;
         }
 
         Ok(())
     }
 
-    /// Applies the persisted software and hardware volumes at engine start.
-    /// The hardware value is only written when a mixer is adopted later.
-    pub fn set_startup_volume(&self, volume: f32, hardware_volume: Option<f32>) {
+    /// Applies the persisted software volume and per-device hardware levels at
+    /// engine start. Hardware levels are only written when a matching mixer is
+    /// adopted later.
+    pub fn set_startup_volume(&self, volume: f32, hardware_volumes: HashMap<String, f32>) {
         let volume = volume.clamp(0.0, 1.0);
         self.volume.store(volume.to_bits(), Ordering::Relaxed);
         if let Ok(mut state) = self.state.lock() {
             state.volume = volume;
         }
         if let Ok(mut saved) = self.saved_hardware.lock() {
-            *saved = hardware_volume.map(|value| value.clamp(0.0, 1.0));
+            *saved = hardware_volumes
+                .into_iter()
+                .map(|(key, volume)| (key, volume.clamp(0.0, 1.0)))
+                .collect();
         }
     }
 
@@ -1443,15 +1474,37 @@ fn compensated_position_ms(frames: u64, current_start: u64, latency_frames: u32,
         / rate.max(1)
 }
 
-/// Reads the system default sink into the shared card/description slot.
+/// Re-resolves the system default sink and its PCM hardware-volume control.
 ///
 /// `pw-dump`/`pactl` are subprocesses, so this runs on an output change
 /// (selection, default change, end of native DSD), never per volume step.
-pub(crate) fn refresh_output_info(card: &AtomicU32, device: &Mutex<Option<String>>) {
-    if let Some(output) = crate::sink::default_output() {
-        card.store(output.card.unwrap_or(0), Ordering::Relaxed);
-        if let Ok(mut slot) = device.lock() {
-            *slot = Some(output.description.unwrap_or(output.name));
+pub(crate) fn refresh_output_info(output: &Mutex<OutputState>) {
+    if let Ok(mut slot) = output.lock() {
+        *slot = resolve_output_state();
+    }
+}
+
+fn resolve_output_state() -> OutputState {
+    #[cfg(windows)]
+    {
+        OutputState {
+            hardware: HardwareVolume::open_default(),
+            probed: true,
+            ..OutputState::default()
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let Some(output) = crate::sink::default_output() else {
+            return OutputState::default();
+        };
+        let hardware = HardwareVolume::for_output(&output);
+        let description = output.description.or(Some(output.name));
+        OutputState {
+            description,
+            hardware,
+            probed: true,
         }
     }
 }

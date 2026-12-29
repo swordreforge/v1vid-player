@@ -25,14 +25,25 @@ before it happens, undone before the PipeWire objects are dropped, and replayed 
 `Player::new` when the journal is still there (a daemon killed mid-switch). A link that
 does not come up within 6 s counts as a failure, and `auto` then plays the FIR→PCM
 reader instead of leaving a silent "playing" track. Native/bit-perfect have no software
-gain, so `Player::set_volume` routes to the card mixer and the toolbar slider is the
-only volume control (`ctl hwvolume`); the release handshake between the PCM and DSD
-streams is `Shared::native_active`, and the PCM node is matched by
-`application.process.id`, not by node name, because the node outlives the disconnect.
-`PlayerState.output_device` names the sink behind the hardware-volume label, and
-`Player::hardware_for_output` only reuses a cached mixer while its ALSA card matches
-`output_card`; `reconnect_output` clears and re-resolves it, and the hotplug monitor
-refreshes it on a default change. A watched analog sink disappearing while
+gain, so `Player::set_volume` routes to the active hardware control. The release
+handshake between the PCM and DSD streams is `Shared::native_active`, and the PCM
+node is matched by `application.process.id`, not by node name, because the node
+outlives the disconnect. `PlayerState.volume_control` reports one of three states:
+`software` (normal DSP gain), `hardware` (DSP bypassed and a hardware control is
+active) and `unavailable` (DSP bypassed but the output has no hardware volume:
+output stays at unity, the UI disables the slider and `player.volume` rejects
+writes). On Linux PCM bit-perfect/DoP hardware volume uses the selected PipeWire
+sink only when its flags advertise `HW_VOLUME_CTRL` (ALSA sinks and Bluetooth
+AVRCP both qualify; HDMI software-volume sinks do not), while native DSD uses
+the card's ALSA mixer; Windows uses the default endpoint's `IAudioEndpointVolume`.
+`OutputState` caches the resolved output, description and PCM hardware control
+(including a negative probe), and `Player::hardware_for_output` only reuses it
+for that output; `reconnect_output` resolves the new output and restores only
+that device's saved level, and the hotplug monitor refreshes it on a default
+change. Hardware levels persist per stable device key in
+`Config.hardware_volumes`; the legacy `Config.hardware_volume` scalar is not
+applied across devices. `PlayerState.output_device` names the sink behind the
+hardware-volume label. A watched analog sink disappearing while
 `native_active` is set (or while another sink on the same ALSA card exists) is the
 native DSD profile switch, not a loss (`is_card_profile_switch`). The native path is
 gated by `Config.dsd_max` (64/128/256/512/1024, default 256): `auto`

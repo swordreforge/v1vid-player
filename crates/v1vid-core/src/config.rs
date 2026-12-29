@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,10 +17,16 @@ pub struct Config {
     pub music_roots: Vec<PathBuf>,
     #[serde(default = "default_volume")]
     pub volume: f32,
-    /// Last hardware mixer volume. Applied when bit-perfect or native DSD
-    /// opens the DAC mixer; `None` leaves the device's own value alone.
+    /// Legacy single hardware mixer volume from older builds. Kept for config
+    /// compatibility and for older readers; the player restores per-device
+    /// levels from [`Self::hardware_volumes`] instead.
     #[serde(default)]
     pub hardware_volume: Option<f32>,
+    /// Last hardware volume per stable output-device key (`alsa_card...`,
+    /// `bluez_card...`, Windows endpoint id). A level is only restored when
+    /// the same device is selected again.
+    #[serde(default)]
+    pub hardware_volumes: BTreeMap<String, f32>,
     #[serde(default)]
     pub dsd_mode: DsdMode,
     /// Highest DSD multiple allowed into the native passthrough path
@@ -117,6 +124,7 @@ impl Default for Config {
             music_roots: default_music_roots(),
             volume: default_volume(),
             hardware_volume: None,
+            hardware_volumes: BTreeMap::new(),
             dsd_mode: DsdMode::Auto,
             dsd_max: default_dsd_max(),
             dsd_convert: false,
@@ -265,6 +273,18 @@ mod tests {
         let saved: Config =
             serde_json::from_str(r#"{"volume":0.5,"hardware_volume":0.42}"#).unwrap();
         assert_eq!(saved.hardware_volume, Some(0.42));
+        assert!(saved.hardware_volumes.is_empty());
+    }
+
+    #[test]
+    fn hardware_volumes_are_per_device() {
+        let saved: Config = serde_json::from_str(
+            r#"{"volume":0.5,"hardware_volumes":{"bluez_card.FIIL":0.38,"alsa_card.FLUTE":0.25}}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.hardware_volumes.get("bluez_card.FIIL"), Some(&0.38));
+        assert_eq!(saved.hardware_volumes.get("alsa_card.FLUTE"), Some(&0.25));
+        assert_eq!(saved.hardware_volumes.get("alsa_card.other"), None);
     }
 
     #[test]

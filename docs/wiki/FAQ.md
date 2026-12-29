@@ -45,7 +45,7 @@ Notes:
 
 - `dsd_max` (default 256) caps the accepted rate. A DAC's advertised maximum is not a guarantee: some devices claim DSD512 but produce noise there.
 - Over-limit files play through the FIR→PCM path unless `config.dsd_convert` is enabled. The converted path is a real 1-bit DSD stream but has a higher noise floor than PCM and is off by default.
-- In native/bit-perfect mode there is no software volume; the toolbar slider becomes 硬件音量 and drives the card mixer.
+- In native/bit-perfect mode there is no software volume. The toolbar slider becomes 硬件音量 only when the selected output exposes hardware volume (ALSA/PipeWire `HW_VOLUME_CTRL`, Bluetooth AVRCP, or a Windows endpoint); otherwise it shows 无硬件音量, stays at unity, and you should use the device volume keys or switch to fixed/follow mode.
 - If a native attempt fails, `auto` falls back to PCM rather than staying silently "playing".
 
 To force PCM:

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,8 +49,7 @@ struct NativeAudioGuard {
     converted: Arc<AtomicBool>,
     hardware: Arc<Mutex<Option<HardwareVolume>>>,
     state: Arc<Mutex<PlayerState>>,
-    output_card: Arc<AtomicU32>,
-    output_device: Arc<Mutex<Option<String>>>,
+    output: Arc<Mutex<super::state::OutputState>>,
     output_epoch: Arc<AtomicU64>,
 }
 
@@ -68,7 +67,7 @@ impl Drop for NativeAudioGuard {
         // The card profile was restored above; re-resolve the sink so the PCM
         // stream (and its hardware mixer) go back to the current default, not
         // the DSD sink.
-        crate::player::refresh_output_info(&self.output_card, &self.output_device);
+        crate::player::refresh_output_info(&self.output);
         self.output_epoch.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -147,8 +146,7 @@ pub(super) fn play_native_dsd(
         converted: shared.native_converted.clone(),
         hardware: shared.hardware.clone(),
         state: shared.state.clone(),
-        output_card: shared.output_card.clone(),
-        output_device: shared.output_device.clone(),
+        output: shared.output.clone(),
         output_epoch: shared.output_epoch.clone(),
     };
 

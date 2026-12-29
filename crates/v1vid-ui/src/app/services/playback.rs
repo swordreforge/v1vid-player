@@ -2,7 +2,9 @@
 
 use iced::Task;
 
-use v1vid_core::model::{DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode};
+use v1vid_core::model::{
+    DsdMode, LoopMode, NoticeLevel, PlaybackStatus, ReplayGainMode, VolumeControl,
+};
 use v1vid_core::spatial::CrossfeedPreset;
 
 use crate::app::ipc_queue::ControlCommand;
@@ -196,11 +198,17 @@ impl App {
     }
 
     pub(crate) fn preview_volume(&mut self, volume: f32) {
+        if self.player.effective_volume_control() == VolumeControl::Unavailable {
+            return;
+        }
         self.player.volume = volume;
         self.enqueue_control(ControlCommand::VolumePreview(volume));
     }
 
     pub(crate) fn commit_volume(&mut self) {
+        if self.player.effective_volume_control() == VolumeControl::Unavailable {
+            return;
+        }
         let volume = self.player.volume;
         self.enqueue_control(ControlCommand::VolumeCommit(volume));
     }
@@ -231,6 +239,20 @@ mod tests {
         assert_eq!(lyric_seek_target(12_000, 200_000), Some(12_000));
         assert_eq!(lyric_seek_target(-500, 200_000), Some(0));
         assert_eq!(lyric_seek_target(300_000, 200_000), Some(200_000));
+    }
+
+    #[test]
+    fn unavailable_volume_ignores_drag_and_commit() {
+        let mut app = App::default();
+        app.player.audio_mode = v1vid_core::model::AudioMode::Bitperfect;
+        app.player.bitperfect = true;
+        app.player.volume_control = Some(VolumeControl::Unavailable);
+        app.player.volume = 0.3;
+
+        app.preview_volume(0.9);
+        app.commit_volume();
+
+        assert_eq!(app.player.volume, 0.3);
     }
 
     #[test]

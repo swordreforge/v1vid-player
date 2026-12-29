@@ -119,7 +119,8 @@ pub(super) fn native_setup(header: &DsdLayout) -> Result<NativeSetup> {
 
     setup.sink_port = sink_port;
     setup.positions = positions;
-    setup.hardware = alsa_card.and_then(HardwareVolume::open);
+    let hardware_key = setup.card.clone().unwrap_or_default();
+    setup.hardware = alsa_card.and_then(|card| HardwareVolume::open_alsa(card, hardware_key));
     Ok(setup)
 }
 

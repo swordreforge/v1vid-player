@@ -99,6 +99,7 @@ fn tick(
     if default_changed {
         tracing::debug!("default output: {default_id:?}");
         watch.seen_default = default_id.clone();
+        shared.refresh_output();
     }
 
     let mut effective = None;
@@ -148,6 +149,7 @@ fn tick(
                         Ok(()) => {
                             tracing::info!("preferred output claimed: {}", device.description);
                             watch.last_claim_failure = None;
+                            shared.refresh_output();
                             output_epoch.fetch_add(1, Ordering::Relaxed);
                             claimed = true;
                             step = ClaimStep::Settled;

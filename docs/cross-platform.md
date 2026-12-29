@@ -391,8 +391,9 @@ device notifications, so a real Windows machine still has to confirm:
    `ctl ui off` / `ctl ui on` restarts only the UI child.
 2. `ctl quality fixed48` and `ctl quality follow` on the same track; `status`
    shows the matching `output_rate`. `ctl quality bitperfect` must report
-   `bitperfect: true` and `hardware_volume` non-null, and the main volume slider
-   must show "硬件音量". If the endpoint rejects every exclusive format, the
+   `bitperfect: true`, `volume_control: "hardware"` and `hardware_volume` non-null,
+   and the main volume slider must show "硬件音量". If the endpoint rejects every
+   exclusive format, the
    same status must show `bitperfect: false` plus the fallback notice, while
    the slider still drives the endpoint (the DSP stays bypassed).
 3. With a DoP-capable DAC, `ctl dsd dop` then play a DSF/DFF file. The DAC
@@ -445,7 +446,10 @@ tests run on Linux; the Windows-only `decode/dop.rs` reader wraps
 - the stream runs at the track rate;
 - software volume, EQ, spatial processing (including crossfeed, static HRTF and
   FIR room correction), loudness compensation, ReplayGain and crossfade are bypassed;
-- volume goes to the device mixer (`HardwareVolume`).
+- volume goes to the device mixer (`HardwareVolume`);
+- `PlayerState.volume_control` is `hardware` when a device mixer exists, or
+  `unavailable` when it does not (the slider is disabled and samples stay at
+  unity rather than falling back to software gain).
 
 Capabilities live in the backend, for example:
 

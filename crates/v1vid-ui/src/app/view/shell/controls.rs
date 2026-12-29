@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use iced::widget::{button, row, slider, text};
 use iced::{Alignment, Color, Element, Length};
 
-use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, ReplayGainMode};
+use v1vid_core::model::{DsdMode, LoopMode, PlaybackStatus, ReplayGainMode, VolumeControl};
 use v1vid_core::spatial::CrossfeedPreset;
 use v1vid_core::variant::QualityPreference;
 
@@ -124,10 +124,7 @@ pub(super) fn transport_controls<'a>(state: &'a App, accent: Color) -> Element<'
         .on_press(Message::ToggleDrawer)
         .style(crate::glass::glass(accent, state.text_color(), 6.0)),
         volume_label(state),
-        slider(0.0..=1.0, state.player.volume, Message::Volume)
-            .on_release(Message::VolumeCommit)
-            .step(0.01_f32)
-            .width(160),
+        volume_control_widget(state),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -137,28 +134,47 @@ pub(super) fn transport_controls<'a>(state: &'a App, accent: Color) -> Element<'
 fn volume_label<'a>(state: &'a App) -> Element<'a, Message> {
     let font = typography::ui_font();
     let size = state.px(typography::BODY);
-    if !state.player.dsp_bypassed() {
-        return text("PCM 音量").font(font).size(size).into();
-    }
+    match state.player.effective_volume_control() {
+        VolumeControl::Software => text("PCM 音量").font(font).size(size).into(),
+        VolumeControl::Unavailable => text("无硬件音量").font(font).size(size).into(),
+        VolumeControl::Hardware => {
+            // The controls row has no spare width at the 1100 default: adding
+            // the device there pushes the slider itself off-screen. Name it
+            // only when the window is wide enough to hold both.
+            if state.window_width < 1200.0 {
+                return text("硬件音量").font(font).size(size).into();
+            }
 
-    // The controls row has no spare width at the 1100 default: adding the
-    // device there pushes the slider itself off-screen. Name it only when the
-    // window is wide enough to hold both.
-    if state.window_width < 1200.0 {
-        return text("硬件音量").font(font).size(size).into();
+            match state.player.output_device.as_deref() {
+                Some(device) if !device.is_empty() => row![
+                    text("硬件音量 · ").font(font).size(size),
+                    text(shorten(device, 120.0, state.px(typography::LABEL)))
+                        .font(font)
+                        .size(size),
+                ]
+                .spacing(0)
+                .align_y(Alignment::Center)
+                .into(),
+                _ => text("硬件音量").font(font).size(size).into(),
+            }
+        }
     }
+}
 
-    match state.player.output_device.as_deref() {
-        Some(device) if !device.is_empty() => row![
-            text("硬件音量 · ").font(font).size(size),
-            text(shorten(device, 120.0, state.px(typography::LABEL)))
-                .font(font)
-                .size(size),
-        ]
-        .spacing(0)
-        .align_y(Alignment::Center)
-        .into(),
-        _ => text("硬件音量").font(font).size(size).into(),
+fn volume_control_widget<'a>(state: &'a App) -> Element<'a, Message> {
+    match state.player.effective_volume_control() {
+        VolumeControl::Unavailable => text("使用设备音量")
+            .font(typography::ui_font())
+            .size(state.px(typography::LABEL))
+            .color(state.muted())
+            .into(),
+        VolumeControl::Software | VolumeControl::Hardware => {
+            slider(0.0..=1.0, state.player.volume, Message::Volume)
+                .on_release(Message::VolumeCommit)
+                .step(0.01_f32)
+                .width(160)
+                .into()
+        }
     }
 }
 

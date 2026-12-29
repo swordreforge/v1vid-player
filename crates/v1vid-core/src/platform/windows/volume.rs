@@ -33,9 +33,14 @@ impl HardwareVolume {
         Some(Self { endpoint_id })
     }
 
-    /// Windows follows the default endpoint; there is no card index.
-    pub fn card(&self) -> u32 {
-        0
+    /// Windows follows the default endpoint; there is no PipeWire sink/card.
+    pub fn for_output(_output: &crate::sink::DefaultOutput) -> Option<Self> {
+        Self::open_default()
+    }
+
+    /// Stable identity of the endpoint this volume belongs to.
+    pub fn key(&self) -> &str {
+        &self.endpoint_id
     }
 
     pub fn read(&self) -> Option<f32> {
