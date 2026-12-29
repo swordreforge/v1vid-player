@@ -47,6 +47,7 @@ The workspace has five crates:
     @docs/library-slim-album-references-impl-plan.md, @docs/organize-path-audit-2026-12.md,
     @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
     @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md,
+    @docs/lossless-format-plan.md,
     @docs/technical-debt.md
 - Licensing: @THIRD_PARTY_NOTICES.md, @deny.toml.
 
@@ -242,7 +243,8 @@ must-follow rules and pointers.
   calibration/holdout sets, and Windows real-machine validation. Production suspected
   classification, targets and write paths stay disabled. Product design and results:
   @docs/audio-test-plan.md, @docs/audio-test-risks-and-tests.md,
-  @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md. `flacenc`
+  @docs/audio-test-prototype-plan.md, @docs/audio-test-prototype-results.md,
+  @docs/lossless-format-plan.md. `flacenc`
   is only an A3 candidate pending license and determinism review; external
   flac/metaflac/ffmpeg are test oracles, never runtime dependencies.
 - **Vocal classification**: pure Rust logic lives in the leaf crate `crates/v1vid-tool`

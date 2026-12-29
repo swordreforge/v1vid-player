@@ -1,0 +1,137 @@
+# 无损格式补全计划
+
+状态：**P0 实施中**（P0-1 ALAC 优先；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
+范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
+基线：`99dc8f9`（2026-12-29）。
+
+## 1. 目标与边界
+
+从 Hi-Fi 曲库角度补齐常见无损格式与边界，按以下规则决策：
+
+- 许可证优先：只引入许可证兼容的格式/实现，或按公开规范做净室实现；不复制 GPL/LGPL
+  或其他不兼容代码。提案必须记录许可证、专利/二进制分发义务与夹具来源。
+- 无损路径不静默降级：例如 WavPack hybrid 缺 `.wvc` 时不能把有损基流当作无损播放；
+  不支持的情况必须明确拒绝或跳过，并给出原因。
+- `audio_test` 仍是只读证据层，不使用播放 `decode::Reader` 的重采样/下混/回退行为；
+  原始位深/采样率/声道保留到 probe；生产「疑似升频」分类、目标和 A3–A5 写入保持关闭。
+- 已存在的 `symphonia`（MPL-2.0，不修改源码）、`oxideav-wavpack`、`oxideav-ape`、
+  `rusty-opus`、`fdk-aac-rs` 依赖继续复用；不因新格式引入许可不明确的实现。
+- 真实曲库只读；测试夹具必须自行合成或来自许可证兼容来源，不提交私有文件名/路径。
+
+## 2. 现状与缺口
+
+| 格式 | 播放/扫描 | 音频测试严格层 | 主要缺口 |
+|---|---|---|---|
+| FLAC | Symphonia，16/24/32-bit 解码路径 | 16/24-bit，单/双声道，352.8/384 kHz | 32-bit、5.1 多声道 |
+| ALAC（M4A/MP4） | Symphonia ALAC；扫描记 `Mp4` | **不支持** | 严格只读 ALAC 路径；扫描无损判定目前靠 M4A 高码率猜测 |
+| WAV / RF64 / BW64 | Symphonia WAV；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认；5.1 |
+| AIFF / AIFF-C | Symphonia AIFF/AIFC；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64 | `.aifc` 扩展名扫描、多声道 |
+| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 会播有损基流；多声道取首组；DSD 拒绝 | 16/24-bit 单/双声道，拒绝 hybrid/float/int32/多声道/DSD | 32-bit/float、hybrid 明确拒绝或 `.wvc`、多声道、DSD-in-WavPack |
+| APE | 16/24/32-bit 整数路径；多声道截前两声道 | 16/24-bit 单/双声道 | 32-bit、多声道 |
+| DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
+| CAF | Symphonia CAF 解码器存在，但扫描不含 `caf` | 不支持 | 扫描/严格层（P1） |
+| TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
+| WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
+
+ALAC 与现有 AArch/测试限制说明：
+
+- ALAC 播放已通过 Symphonia 进入播放路径，但缺少明确夹具回归与扫描无损识别。
+- 现有 `audio_test` 把 M4A 的 AAC 走有损对照；ALAC 必须走无损整数严格路径，不能用
+  有损浮点路径代替。
+
+## 3. P0 实施顺序与验收
+
+### P0-1 ALAC 严格只读与扫描识别
+
+实施：
+
+1. 新增 `audio_test/alac.rs`：Symphonia ISO MP4 demux 直接读取轨道，低层 ALAC 解码器
+   直接解码（不经过 `decode::Reader`），按 packet 顺序消费并核对：
+   - 仅 ALAC codec；MP4/M4A 容器；有限且非零声明总帧数；
+   - 采样率走无损白名单（22.05–192 kHz，后续高采样率同层扩展）；首版单/双声道；
+   - 位深 16/24/32-bit，解码输出的 32-bit 左对齐样本按位深还原为整数平面；
+   - 每包解码失败/空包/重复或缺口时间戳/超过声明帧数立即失败；
+   - FullFile 必须解出声明帧数；SeekSpan/quick 顺序解码并精确截取 span，保证 codec 状态
+     与 CUE 边界准确；尾包/声明帧数不一致报错；
+   - 容器/标签尾部等结构错误不吞掉；与现有 Lossy/FLAC 路径一致接入 `StrictReader`、
+     `AudioChunk`、`AudioProbe`、`EvidenceReport`、job/quick/UI 格式显示。
+2. `ContainerKind`/`CodecKind` 增加 ALAC 标识；UI 报告显示 `alac` 与整数位深，
+   quick 文案更新（ALAC 顺序解码覆盖 span，无全流校验和）。
+3. 扫描：M4A/MP4 通过 lofty `Mp4Properties::codec()` 识别 ALAC，写入 `Track.codec`
+   （或等价无损识别信号），不再只靠码率阈值判断 M4A 是否无损；AAC 仍是有损。
+4. 夹具：用 `ffmpeg` 仅作为测试夹具生成器，生成 tracked 的 48 kHz/16-bit 与
+   96 kHz/24-bit ALAC（可加 32-bit 验证），另生成畸形/截断/破包样本用例；
+   验证解码 PCM 与 ffmpeg 参考一致。
+5. 测试：probe/位深/声道/全流/span/quick/CUE、坏夹具（截断、非 ALAC MP4、声明长度
+   不符、坏 packet、超限声道/位深/采样率）、UI 显示/跳过文案、fuzz 语料更新。
+
+验收：ALAC 测试夹具在 `audio_test` 返回整数样本、完整帧数与 span 精确一致；MP4 AAC
+仍走有损路径；扫描将 ALAC 稳定判为无损且不把 AAC 误判为无损。
+
+### P0-2 32-bit 与浮点无损
+
+实施：
+
+- FLAC 严格层允许 32-bit（Symphonia 已输出左对齐 S32；按位深去移位），补夹具/坏位深用例。
+- WavPack 严格层允许 32-bit 整数与 float（逐块 CRC/有界窗口不变；float 走低层 f32 输出，
+  拒绝 NaN/Inf），保留 hybrid/multichannel/DSD 拒绝，补测试。
+- APE 严格层允许 32-bit（帧边界/CRC/残差范围按 32-bit），补测试。
+- 播放层核对 32-bit/float 归一化与 bit-perfect 输出语义；不改变既有 16/24 输出。
+
+验收：新建 32-bit/float tracked 夹具可 FullFile/SeekSpan/quick；坏位深、NaN/Inf、CRC
+损坏失败；播放/测试样本与参考 PCM 一致。
+
+### P0-3 WavPack hybrid 不静默降级
+
+实施：
+
+- 播放 `decode/wavpack.rs` 检测 block hybrid 标志；没有读取 `.wvc` 时不播放有损基流，
+  返回明确错误（含 hybrid/需要 `.wvc` 信息），扫描到的文件仍可列出但播放给出原因。
+- 音频测试继续明确以 `unsupported_codec` 跳过 hybrid；补播放/扫描/音频测试回归测试。
+- 后续若单独实现 `.wvc` 校正文件支持，再移除该拒绝并增加逐样本 bit-exact 验收。
+
+验收：hybrid `.wv` 不再被当作无损播放；普通 `.wv` 与既有 WavPack 测试不回退。
+
+### P0-4 多声道无损
+
+实施前先固定策略（与现有 Opus 行为对齐）：
+
+- 播放保持 stereo 输出，多声道按标准 Vorbis 环绕系数下混（或明确记录取前两声道时需在
+  UI/档案中标注）；不得默默把 5.1 当成立体声完整内容。
+- `audio_test` 记录源声道数/下混来源；首版至少支持 FLAC/ALAC/WAV/AIFF/WavPack/APE
+  常见 5.1 的稳定下混或明确跳过，频谱证据覆盖下混后双声道并保留 `downmixed_from_channels`。
+- 补 4/6 声道夹具、CUE/quick 边界、UI 提示和错误用例。
+
+验收：5.1 文件不因声道数误报/静默只读前两路；单/双声道既有报告不变。
+
+## 4. P1 候选（暂不排入本次实现）
+
+| 项 | 许可证/路径 | 优先级理由 |
+|---|---|---|
+| DSD-in-WavPack | WavPack 块层已有；DSD 位流已有；按规范净室/现有 MIT/Apache 依赖 | SACD/WavPack DSD 曲库 |
+| 多声道 DSF/DFF | 复用现有 DSD/DST/下混；遵守格式规范 | SACD 5.1 |
+| CAF（LPCM/ALAC） | Symphonia CAF（MPL-2.0 现有）；扫描需补容器识别 | macOS 工具链文件 |
+| RF64/BW64/W64 播放 | Symphonia WAV/RF64 能力核对或自有严格层复用 | 超 4 GB 高解析 PCM |
+| TTA | 公开规范做净室实现；先审计 | 小众无损 |
+| TAK | 先确认公开规范与净室可行性 | 小众无损 |
+| Shorten | 旧公开算法净室实现 | 旧库兼容 |
+
+明确不纳入：WMA Lossless、Dolby TrueHD/MLP、DTS-HD MA（专有/专利且缺少符合当前
+许可证政策的公开净室路径）。
+
+## 5. 文档与测试同步
+
+每完成一个 P0 子项，同步更新本文件状态、`AGENTS.md` 对应格式/音频测试说明、
+`docs/feature-status.md`、`docs/PROGRESS.md` 与 UI 文案；运行
+`cargo fmt --all --check`、`cargo test -p v1vid-core`、受影响 UI/CLI 测试与
+`cargo clippy --workspace --all-targets -- -D warnings`。不执行 release 构建或真实曲库写入。
+
+## 6. 进度
+
+| 日期 | 项 | 状态 | 说明 |
+|---|---|---|---|
+| 2026-12-29 | 计划落盘 | 完成 | 建立 P0/P1 范围、许可证边界与验收条件 |
+| 2026-12-29 | P0-1 ALAC | 进行中 | 严格只读/扫描识别/夹具/测试 |
+| 2026-12-29 | P0-2 32-bit/float | 待开始 | FLAC/WavPack/APE |
+| 2026-12-29 | P0-3 WavPack hybrid | 待开始 | 播放明确拒绝有损基流 |
+| 2026-12-29 | P0-4 多声道 | 待开始 | 先固定下混策略 |
