@@ -120,18 +120,21 @@
 - ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
   MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
   from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
-- Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1) are
-  downmixed to stereo by speaker position (`downmix.rs`; LFE dropped, centre/rear at
-  `1/√2`); AIFF >3 channels (`Discrete`), multichannel APE/WavPack and multichannel
-  DSDIFF are rejected explicitly instead of silently keeping only FL/FR.
+- Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1) and
+  WavPack member sets (first-member `0x0D` WAVE channel mask) are downmixed to stereo by
+  speaker position (`downmix.rs`; LFE dropped, centre/rear at `1/√2`); AIFF >3 channels
+  (`Discrete`), multichannel APE, multichannel DSDIFF and WavPack sets without an exact
+  usable speaker mask are rejected explicitly instead of silently keeping only FL/FR.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
   not the byte size, so it stays flat as files grow), then each audio block is
   decoded on demand, so memory stays flat and seek is sample-accurate. Output is
   bit-exact against `ffmpeg` on the album in this library, including mid-block
-  seeks. 32-bit integer and 32-bit float samples are supported. Hybrid `.wvc`
-  correction files are not read, so hybrid streams are refused explicitly instead
-  of playing the lossy base stream; DSD-in-WavPack is refused with an error.
+  seeks. 32-bit integer, shifted-int32 and 32-bit float samples are supported. Multichannel
+  member sets are decoded in wire order and downmixed through the `0x0D` speaker mask;
+  a set without a usable mask is refused rather than truncated. Hybrid `.wvc` correction
+  files are not read, so hybrid streams are refused explicitly instead of playing the
+  lossy base stream; DSD-in-WavPack is refused with an error.
 - Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
   frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
@@ -463,7 +466,8 @@
   and sequential spans, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
   and IEEE float32/64 1–8 channels, AIFF/AIFF-C big/little-endian integer 16/24/32-bit
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
-  never downmixed, lossless 16/24/32-bit integer and 32-bit float mono/stereo WavPack
+  never downmixed, lossless 16/24/32-bit integer (including shifted/large-int32 profiles)
+  and 32-bit float 1–8-channel WavPack member sets with `0x0D` channel-info validation,
   and 16/24-bit mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence

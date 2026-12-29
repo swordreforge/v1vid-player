@@ -326,10 +326,13 @@ open into a sample-accurate index, then per-block decode), `.ape` →
 seek via frame boundary + skip), `.m4a` → `decode/aac.rs`.
 `decode/mmap.rs` is the `MappedFile` guard used by the two whole-file readers.
 Both new readers return interleaved f32 at the file's native rate and are converted
-Symphonia positioned multichannel FLAC/ALAC/WAV (for example 5.1) is downmixed to
-stereo by `Channels::Positioned` speaker order in `downmix.rs` (FL/FR pass, centre and
+Symphonia positioned multichannel FLAC/ALAC/WAV (for example 5.1) and WavPack member
+sets are downmixed to stereo by speaker position in `downmix.rs` (FL/FR pass, centre and
 rear/side at `1/sqrt(2)`, LFE dropped), matching the Opus coefficients without assuming
-the Vorbis channel order. `Channels::Discrete` >2 (AIFF >3), multichannel APE/WavPack and
+the Vorbis channel order. WavPack sets are decoded member-by-member from the `StreamIndex`
+set grouping and interleaved in wire order; their first-member `0x0D` Microsoft channel
+mask maps directly onto Symphonia's positioned layout, and a multichannel set without an
+exact usable mask is rejected. `Channels::Discrete` >2 (AIFF >3), multichannel APE and
 multichannel DSDIFF are rejected explicitly instead of keeping only FL/FR. WavPack
 hybrid streams (`.wvc` correction files are not read) are rejected explicitly, and
 DSD-in-WavPack is rejected.

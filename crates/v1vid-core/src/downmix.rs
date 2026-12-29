@@ -10,6 +10,40 @@ use symphonia::core::audio::{Channels, Position};
 
 const SURROUND: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
+/// Builds a positioned channel layout from a Microsoft `WAVEFORMATEXTENSIBLE`
+/// speaker mask (the layout carried by WavPack's `0x0D` multichannel-info
+/// sub-block). WavPack and Symphonia both order the first 18 channels by
+/// ascending mask bit, so the mask maps directly onto `Position`.
+///
+/// Rejects masks outside the standard 18 WAVE positions, masks whose popcount
+/// disagrees with the stream's channel count, and layouts without a front
+/// left/right pair because the downmixer cannot place those channels.
+pub(crate) fn channels_from_wave_mask(
+    channel_count: usize,
+    mask: u32,
+) -> Result<Channels, &'static str> {
+    let positions = Position::from_wave_channel_mask(mask)
+        .ok_or("multichannel speaker mask uses positions outside the standard WAVE layout")?;
+    if positions.bits().count_ones() as usize != channel_count {
+        return Err("multichannel speaker mask count does not match the channel count");
+    }
+    if !positions.contains(Position::FRONT_LEFT) || !positions.contains(Position::FRONT_RIGHT) {
+        return Err("multichannel layout has no front left/right pair");
+    }
+    Ok(Channels::Positioned(positions))
+}
+
+/// Downmixes an interleaved multichannel buffer whose speaker layout is given
+/// as a Microsoft WAVE channel mask (used by WavPack multichannel sets).
+pub(crate) fn downmix_wave_mask_to_stereo(
+    samples: &[f32],
+    channel_count: usize,
+    mask: u32,
+) -> Result<Vec<f32>, &'static str> {
+    let channels = channels_from_wave_mask(channel_count, mask)?;
+    downmix_positioned_to_stereo(samples, &channels)
+}
+
 /// Downmixes a positioned multichannel buffer (more than two channels) to
 /// interleaved stereo using the standard surround coefficients: front left
 /// and right pass through, centre and rear/side channels contribute at
@@ -126,6 +160,36 @@ mod tests {
         let stereo = downmix_positioned_to_stereo(&[0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &side).unwrap();
         assert!((stereo[0] - 2.0 * SURROUND).abs() < 1e-6);
         assert!((stereo[1] - 2.0 * SURROUND).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wave_mask_51_and_71_map_by_speaker_position() {
+        // 5.1 mask 0x3F: FL, FR, FC, LFE, BL, BR.
+        let stereo = downmix_wave_mask_to_stereo(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 6, 0x3F).unwrap();
+        assert!((stereo[0] - (1.0 + 3.0 * SURROUND + 5.0 * SURROUND)).abs() < 1e-6);
+        assert!((stereo[1] - (2.0 + 3.0 * SURROUND + 6.0 * SURROUND)).abs() < 1e-6);
+
+        // 7.1 mask 0x63F adds side left/right (bits 9/10, channels 7/8).
+        let mut frame = vec![0.0f32; 8];
+        frame[0] = 1.0;
+        frame[6] = 1.0;
+        frame[7] = 2.0;
+        let stereo = downmix_wave_mask_to_stereo(&frame, 8, 0x63F).unwrap();
+        assert!((stereo[0] - (1.0 + SURROUND)).abs() < 1e-6);
+        assert!((stereo[1] - (2.0 * SURROUND)).abs() < 1e-6);
+
+        assert_eq!(
+            channels_from_wave_mask(6, 0),
+            Err("multichannel speaker mask count does not match the channel count")
+        );
+        assert_eq!(
+            channels_from_wave_mask(6, 0xFC),
+            Err("multichannel layout has no front left/right pair")
+        );
+        assert_eq!(
+            channels_from_wave_mask(2, 1 << 19),
+            Err("multichannel speaker mask uses positions outside the standard WAVE layout")
+        );
     }
 
     #[test]

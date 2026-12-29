@@ -2,15 +2,17 @@
 //!
 //! This deliberately does not use the playback `decode::WavpackReader` or
 //! `StreamIndex`: the playback path is permissive (it skips trailing bytes,
-//! accepts multichannel first-member truncation and exposes only float
-//! samples), while audio-test evidence needs native integer PCM, bounded
-//! block reads, exact frame accounting and hard failures on corruption.
+//! applies playback downmix and exposes only float samples), while audio-test
+//! evidence needs native integer PCM, bounded block reads, exact frame
+//! accounting and hard failures on corruption.
 //!
 //! Only the WavPack block layer from `oxideav-wavpack` is used. The strict
 //! scanner walks the 32-byte block headers without mapping the whole file,
 //! caches only one bounded block at a time, and decodes each block through
-//! the CRC-gated path. Lossless integer 16/24/32-bit and 32-bit float blocks
-//! are supported; hybrid, multichannel, DSD and low-latency blocks are
+//! the CRC-gated path. Lossless integer 16/24/32-bit (including shifted/large
+//! integer profiles) and 32-bit float blocks are supported, including
+//! multichannel sets grouped by the block markers and declared through the
+//! first member's `0x0D` channel info; hybrid, DSD and low-latency blocks are
 //! rejected explicitly.
 
 use std::collections::VecDeque;
@@ -24,7 +26,7 @@ use oxideav_wavpack::{
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, MAX_AUDIO_CHANNELS,
     SUPPORTED_SAMPLE_RATES, SampleFormat,
 };
 
@@ -39,25 +41,38 @@ const DSD_SUB_BLOCK: u8 = 0x0e;
 struct BlockEntry {
     offset: u64,
     byte_len: u64,
-    first_frame: u64,
-    frames: u32,
+    channels: u16,
 }
 
-impl BlockEntry {
+#[derive(Debug, Clone)]
+struct SetEntry {
+    first_frame: u64,
+    frames: u32,
+    channels: u16,
+    members: Vec<BlockEntry>,
+}
+
+impl SetEntry {
     fn end_frame(&self) -> u64 {
         self.first_frame + u64::from(self.frames)
     }
 }
 
-pub(super) struct WavPackState {
-    blocks: Vec<BlockEntry>,
+struct OpenSet {
+    first_frame: u64,
+    frames: u32,
     channels: u16,
+    members: Vec<BlockEntry>,
+}
+
+pub(super) struct WavPackState {
+    sets: Vec<SetEntry>,
     float: bool,
     span_start: u64,
     source_frames: u64,
     span_mode: FlacSpanMode,
     chunk_frames: usize,
-    next_block: usize,
+    next_set: usize,
     decoded_frames: u64,
     emitted_frames: u64,
     pending: VecDeque<AudioChunk>,
@@ -78,10 +93,13 @@ pub(super) fn open(
 ) -> Result<(AudioProbe, WavPackState)> {
     let file_len = open_file.snapshot().size;
     let scan = scan_blocks(open_file, file_len)?;
-    let first_audio = *scan.audio_blocks.first().ok_or_else(|| {
+    let first_set = scan.sets.first().ok_or_else(|| {
         AudioTestError::new(ErrorCode::SpecMismatch, "WavPack has no audio blocks")
     })?;
-    let facts = inspect_first_block(open_file, first_audio)?;
+    let first_member = *first_set.members.first().ok_or_else(|| {
+        AudioTestError::new(ErrorCode::SpecMismatch, "WavPack set has no member blocks")
+    })?;
+    let facts = inspect_first_block(open_file, first_member, first_set.channels)?;
     if !SUPPORTED_SAMPLE_RATES.contains(&facts.sample_rate) {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleRate,
@@ -119,9 +137,9 @@ pub(super) fn open(
     }
     let span_start = span.map_or(0, |span| span.start_frame);
     let span_end = span.map_or(total_frames, |span| span.end_frame);
-    let start_block = if span_mode == FlacSpanMode::SeekSpan {
-        scan.audio_blocks
-            .partition_point(|block| block.end_frame() <= span_start)
+    let start_set = if span_mode == FlacSpanMode::SeekSpan {
+        scan.sets
+            .partition_point(|set| set.end_frame() <= span_start)
     } else {
         0
     };
@@ -150,14 +168,13 @@ pub(super) fn open(
         metadata_blocks,
     };
     let state = WavPackState {
-        blocks: scan.audio_blocks,
-        channels,
+        sets: scan.sets,
         float,
         span_start,
         source_frames,
         span_mode,
         chunk_frames,
-        next_block: start_block,
+        next_set: start_set,
         decoded_frames: 0,
         emitted_frames: 0,
         pending: VecDeque::new(),
@@ -168,7 +185,7 @@ pub(super) fn open(
 }
 
 struct ScanResult {
-    audio_blocks: Vec<BlockEntry>,
+    sets: Vec<SetEntry>,
     channels: u16,
     bits_per_sample: u16,
     float: bool,
@@ -178,7 +195,9 @@ struct ScanResult {
 
 fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
     let mut offset = 0u64;
-    let mut audio_blocks = Vec::new();
+    let mut sets = Vec::new();
+    let mut open: Option<OpenSet> = None;
+    let mut stream_channels: Option<u16> = None;
     let mut first_audio_flags: Option<Flags> = None;
     let mut first_audio_version = 0u16;
     let mut expected_frame = 0u64;
@@ -269,34 +288,111 @@ fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
         }
 
         let first_frame = u64::from(parsed.block_index);
-        if first_frame != expected_frame {
+        let is_first = parsed.flags.is_first_block();
+        let is_final = parsed.flags.is_final_block();
+        let member_channels = if parsed.flags.mono { 1u16 } else { 2u16 };
+        if is_first {
+            if open.is_some() {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "nested WavPack multichannel set",
+                ));
+            }
+            if first_frame != expected_frame {
+                return Err(AudioTestError::new(
+                    ErrorCode::FrameGap,
+                    format!(
+                        "WavPack block starts at frame {first_frame}, expected {expected_frame}"
+                    ),
+                ));
+            }
+            open = Some(OpenSet {
+                first_frame,
+                frames: parsed.block_samples,
+                channels: 0,
+                members: Vec::new(),
+            });
+        } else {
+            let Some(current) = open.as_ref() else {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "WavPack multichannel set continuation without a first block",
+                ));
+            };
+            if first_frame != current.first_frame || parsed.block_samples != current.frames {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "WavPack multichannel member at frame {first_frame}/{} frames disagrees with set start {}/{} frames",
+                        parsed.block_samples, current.first_frame, current.frames
+                    ),
+                ));
+            }
+        }
+        let current = open.as_mut().expect("set opened above");
+        let new_channels = current
+            .channels
+            .checked_add(member_channels)
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "WavPack channel count overflow")
+            })?;
+        if new_channels > MAX_AUDIO_CHANNELS {
             return Err(AudioTestError::new(
-                ErrorCode::FrameGap,
-                format!("WavPack block starts at frame {first_frame}, expected {expected_frame}"),
+                ErrorCode::UnsupportedSampleFormat,
+                format!("unsupported WavPack channel count {new_channels}"),
             ));
         }
-        expected_frame = expected_frame
-            .checked_add(u64::from(parsed.block_samples))
-            .ok_or_else(|| {
-                AudioTestError::new(ErrorCode::SpecMismatch, "WavPack frame overflow")
-            })?;
-        audio_blocks.push(BlockEntry {
+        current.channels = new_channels;
+        current.members.push(BlockEntry {
             offset,
             byte_len: block_len,
-            first_frame,
-            frames: parsed.block_samples,
+            channels: member_channels,
         });
+        if is_final {
+            let finished = open.take().expect("set opened above");
+            match stream_channels {
+                None => stream_channels = Some(finished.channels),
+                Some(previous) if previous != finished.channels => {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        format!(
+                            "WavPack set channel count changed mid-file ({previous} -> {})",
+                            finished.channels
+                        ),
+                    ));
+                }
+                Some(_) => {}
+            }
+            expected_frame = expected_frame
+                .checked_add(u64::from(finished.frames))
+                .ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::SpecMismatch, "WavPack frame overflow")
+                })?;
+            sets.push(SetEntry {
+                first_frame: finished.first_frame,
+                frames: finished.frames,
+                channels: finished.channels,
+                members: finished.members,
+            });
+        }
         offset = block_end;
     }
 
+    if open.is_some() {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "unterminated WavPack multichannel set",
+        ));
+    }
     let first_flags = first_audio_flags.ok_or_else(|| {
         AudioTestError::new(ErrorCode::SpecMismatch, "WavPack has no audio blocks")
     })?;
-    let channels = if first_flags.mono { 1 } else { 2 };
+    let channels = stream_channels
+        .ok_or_else(|| AudioTestError::new(ErrorCode::SpecMismatch, "WavPack has no audio sets"))?;
     let bits_per_sample = u16::from(first_flags.bytes_per_sample()) * 8;
 
     Ok(ScanResult {
-        audio_blocks,
+        sets,
         channels,
         bits_per_sample,
         float: first_flags.float_data,
@@ -306,12 +402,6 @@ fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
 }
 
 fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Result<()> {
-    if !flags.is_standalone_block() {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            "multichannel WavPack is not supported",
-        ));
-    }
     if !flags.is_lossless() {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedCodec,
@@ -347,7 +437,7 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
     let supported = if flags.float_data {
         bits_per_sample == 32
     } else {
-        matches!(bits_per_sample, 16 | 24 | 32) && (!flags.int32_mode || bits_per_sample == 32)
+        matches!(bits_per_sample, 16 | 24 | 32)
     };
     if !supported {
         return Err(AudioTestError::new(
@@ -356,8 +446,7 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
         ));
     }
     if let Some(first) = first
-        && (flags.mono != first.mono
-            || flags.bytes_per_sample() != first.bytes_per_sample()
+        && (flags.bytes_per_sample() != first.bytes_per_sample()
             || flags.left_shift != first.left_shift
             || flags.float_data != first.float_data
             || flags.int32_mode != first.int32_mode
@@ -372,7 +461,11 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
     Ok(())
 }
 
-fn inspect_first_block(open_file: &mut OpenFile, first: BlockEntry) -> Result<FirstBlockFacts> {
+fn inspect_first_block(
+    open_file: &mut OpenFile,
+    first: BlockEntry,
+    channels: u16,
+) -> Result<FirstBlockFacts> {
     let bytes = read_block(open_file, first)?;
     let (block, _) =
         parse_block(&bytes).map_err(|error| map_parse_error("wavpack first block", error))?;
@@ -382,16 +475,17 @@ fn inspect_first_block(open_file: &mut OpenFile, first: BlockEntry) -> Result<Fi
     let _md5 = block
         .md5_checksum()
         .map_err(|error| map_parse_error("wavpack md5 metadata", error))?;
-    if block
-        .channel_info()
-        .map_err(|error| map_parse_error("wavpack channel-info metadata", error))?
-        .is_some()
-    {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            "multichannel WavPack channel info is not supported",
-        ));
+    if block.flags().int32_mode {
+        let profile = block.find_sub_block(SubBlockId::Int32Info).ok_or_else(|| {
+            AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                "WavPack block sets int32 mode without an int32-info profile",
+            )
+        })?;
+        oxideav_wavpack::expand_int32_info(profile.payload)
+            .map_err(|error| map_parse_error("wavpack int32-info metadata", error))?;
     }
+    validate_channel_info(&block, channels)?;
     let sample_rate = block
         .sample_rate()
         .map_err(|error| map_parse_error("wavpack sample rate metadata", error))?
@@ -409,6 +503,43 @@ fn inspect_first_block(open_file: &mut OpenFile, first: BlockEntry) -> Result<Fi
         sample_rate,
         metadata_blocks,
     })
+}
+
+fn validate_channel_info(block: &oxideav_wavpack::WavPackBlock<'_>, channels: u16) -> Result<()> {
+    let info = block
+        .channel_info()
+        .map_err(|error| map_parse_error("wavpack channel-info metadata", error))?;
+    match info {
+        Some(info) => {
+            if u16::from(info.count) != channels {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "WavPack channel-info declares {} channels, stream has {channels}",
+                        info.count
+                    ),
+                ));
+            }
+            if info.mask >> 18 != 0 || info.assigned_positions() > u32::from(channels) {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "WavPack channel-info speaker mask is invalid",
+                ));
+            }
+            Ok(())
+        }
+        None => {
+            if channels > 2 {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "multichannel WavPack stream with {channels} channels has no channel info"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 fn reject_dsd(block: &oxideav_wavpack::WavPackBlock<'_>) -> Result<()> {
@@ -464,42 +595,76 @@ pub(super) fn next_chunk(
     }
 
     loop {
-        let Some(entry) = state.blocks.get(state.next_block).copied() else {
+        let Some(set) = state.sets.get(state.next_set).cloned() else {
             return finish(state);
         };
-        state.next_block += 1;
-        let bytes = read_block(open_file, entry)?;
-        let (block, _) =
-            parse_block(&bytes).map_err(|error| map_parse_error("wavpack block", error))?;
-        reject_dsd(&block)?;
-        let (pcm, crc_ok) = block
-            .decode_samples_muted()
-            .map_err(|error| map_decode_error("wavpack decode", error))?;
-        if !crc_ok {
-            return Err(AudioTestError::new(
-                ErrorCode::BadChecksum,
-                format!(
-                    "WavPack block at frame {} failed its block CRC",
-                    entry.first_frame
-                ),
-            ));
-        }
-        let channels = usize::from(state.channels);
-        let expected_samples = usize::try_from(entry.frames)
-            .ok()
-            .and_then(|frames| frames.checked_mul(channels))
-            .ok_or_else(|| {
+        state.next_set += 1;
+        let channels = usize::from(set.channels);
+        let frames = usize::try_from(set.frames)
+            .map_err(|_| AudioTestError::new(ErrorCode::LimitExceeded, "WavPack set too large"))?;
+
+        let mut member_pcms: Vec<(usize, Vec<i32>)> = Vec::with_capacity(set.members.len());
+        let mut member_channels_total = 0usize;
+        for (slot, member) in set.members.iter().enumerate() {
+            let bytes = read_block(open_file, *member)?;
+            let (block, _) =
+                parse_block(&bytes).map_err(|error| map_parse_error("wavpack block", error))?;
+            reject_dsd(&block)?;
+            if slot == 0 {
+                validate_channel_info(&block, set.channels)?;
+            }
+            let (pcm, crc_ok) = block
+                .decode_member_samples_muted()
+                .map_err(|error| map_decode_error("wavpack decode", error))?;
+            if !crc_ok {
+                return Err(AudioTestError::new(
+                    ErrorCode::BadChecksum,
+                    format!(
+                        "WavPack block at frame {} failed its block CRC",
+                        set.first_frame
+                    ),
+                ));
+            }
+            let member_channels = usize::from(member.channels);
+            let expected_member_samples = frames.checked_mul(member_channels).ok_or_else(|| {
                 AudioTestError::new(ErrorCode::LimitExceeded, "WavPack block too large")
             })?;
-        if pcm.len() != expected_samples {
+            if pcm.len() != expected_member_samples {
+                return Err(AudioTestError::new(
+                    ErrorCode::DecodeFailed,
+                    format!(
+                        "WavPack member block produced {} samples, expected {expected_member_samples}",
+                        pcm.len()
+                    ),
+                ));
+            }
+            member_channels_total += member_channels;
+            member_pcms.push((member_channels, pcm));
+        }
+        if member_channels_total != channels {
             return Err(AudioTestError::new(
                 ErrorCode::DecodeFailed,
                 format!(
-                    "WavPack block produced {} samples, expected {expected_samples}",
-                    pcm.len()
+                    "WavPack set members carry {member_channels_total} channels, expected {channels}"
                 ),
             ));
         }
+
+        let expected_samples = frames.checked_mul(channels).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "WavPack set too large")
+        })?;
+        let mut pcm = vec![0i32; expected_samples];
+        for frame in 0..frames {
+            let out = &mut pcm[frame * channels..(frame + 1) * channels];
+            let mut column = 0usize;
+            for (member_channels, member_pcm) in &member_pcms {
+                let start = frame * member_channels;
+                out[column..column + member_channels]
+                    .copy_from_slice(&member_pcm[start..start + member_channels]);
+                column += member_channels;
+            }
+        }
+
         let float_samples = if state.float {
             let mut samples = Vec::with_capacity(pcm.len());
             for value in &pcm {
@@ -518,18 +683,18 @@ pub(super) fn next_chunk(
         };
         state.decoded_frames = state
             .decoded_frames
-            .checked_add(u64::from(entry.frames))
+            .checked_add(u64::from(set.frames))
             .ok_or_else(|| {
                 AudioTestError::new(ErrorCode::SpecMismatch, "WavPack frame overflow")
             })?;
 
         let span_end = state.span_start + state.source_frames;
-        let output_start = entry.first_frame.max(state.span_start);
-        let output_end = entry.end_frame().min(span_end);
+        let output_start = set.first_frame.max(state.span_start);
+        let output_end = set.end_frame().min(span_end);
         if output_start < output_end {
-            let block_start = entry.first_frame;
-            let mut cursor = (output_start - block_start) as usize;
-            let local_end = (output_end - block_start) as usize;
+            let set_start = set.first_frame;
+            let mut cursor = (output_start - set_start) as usize;
+            let local_end = (output_end - set_start) as usize;
             while cursor < local_end {
                 let take = (local_end - cursor).min(state.chunk_frames);
                 let mut planes = Vec::with_capacity(channels);
@@ -589,7 +754,7 @@ fn finish(state: &mut WavPackState) -> Result<Option<AudioChunk>> {
         ));
     }
     if state.span_mode == FlacSpanMode::FullFile {
-        let total_frames = state.blocks.last().map(BlockEntry::end_frame).unwrap_or(0);
+        let total_frames = state.sets.last().map(SetEntry::end_frame).unwrap_or(0);
         if state.decoded_frames != total_frames {
             return Err(AudioTestError::new(
                 ErrorCode::FrameGap,

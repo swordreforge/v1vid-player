@@ -30,6 +30,7 @@ MULTI_WAV = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wav_51_48k_24b.w
 MULTI_FLAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/flac_51_48k_24b.flac"
 MULTI_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_51_48k_24b.m4a"
 MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b.aiff"
+MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
 FLAC_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.flac"
 WV_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.wv"
 WV_F32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_48k_2ch.wv"
@@ -135,6 +136,27 @@ def mutate_wavpack_all_flags(data: bytes, mutate) -> bytes:
         flags = struct.unpack_from("<I", mutated, offset + 24)[0]
         struct.pack_into("<I", mutated, offset + 24, mutate(flags) & 0xFFFFFFFF)
     return bytes(mutated)
+
+
+def wavpack_first_subblock(data: bytes, target: int) -> tuple[int, int]:
+    """Return ``(id_offset, payload_offset)`` for the first metadata block."""
+    block_end = 8 + struct.unpack_from("<I", data, 4)[0]
+    offset = 32
+    while offset + 2 <= block_end:
+        id_start = offset
+        id_byte = data[offset]
+        offset += 1
+        if id_byte & 0x80:
+            words = data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16)
+            offset += 3
+        else:
+            words = data[offset]
+            offset += 1
+        payload = offset
+        if id_byte & 0x1F == target and not id_byte & 0x20:
+            return id_start, payload
+        offset += words * 2
+    raise ValueError(f"WavPack sub-block 0x{target:02x} not found")
 
 
 def alac_cookie_offset(data: bytes) -> int:
@@ -681,13 +703,27 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     )
     cases["wv-int32.wv"] = (
         mutate_wavpack_all_flags(wavpack24, lambda flags: flags | (1 << 8)),
-        "int32 WavPack flag",
+        "int32 WavPack flag without an int32-info profile",
     )
     cases["wv-multichannel.wv"] = (
         mutate_wavpack_all_flags(
             wavpack16, lambda flags: (flags & ~(0b11 << 11)) | (0b01 << 11)
         ),
-        "multichannel WavPack grouping marker",
+        "malformed multichannel WavPack grouping marker (lone first member)",
+    )
+    wavpack51 = MULTI_WAVPACK.read_bytes()
+    info_offset, info_payload = wavpack_first_subblock(wavpack51, 0x0D)
+    bad_info = bytearray(wavpack51)
+    bad_info[info_payload] = 5
+    cases["wv-channel-info-mismatch.wv"] = (
+        bytes(bad_info),
+        "WavPack 0x0D channel count disagrees with the decoded member width",
+    )
+    missing_info = bytearray(wavpack51)
+    missing_info[info_offset] = 0x2D
+    cases["wv-missing-channel-info.wv"] = (
+        bytes(missing_info),
+        "multichannel WavPack stream without 0x0D channel info",
     )
     cases["wv-bad-rate.wv"] = (
         mutate_wavpack_all_flags(wavpack16, lambda flags: flags & ~(0xF << 23)),
@@ -762,6 +798,10 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     cases["valid_51_aiff.aiff"] = (
         MULTI_AIFF.read_bytes(),
         "24-bit 5.1 48 kHz AIFF",
+    )
+    cases["valid_51_wavpack.wv"] = (
+        MULTI_WAVPACK.read_bytes(),
+        "24-bit 5.1 48 kHz lossless WavPack with 0x0D channel mask",
     )
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
@@ -926,6 +966,9 @@ CORPUS_SEEDS = [
     "valid_51_flac.flac",
     "valid_51_alac.m4a",
     "valid_51_aiff.aiff",
+    "valid_51_wavpack.wv",
+    "wv-channel-info-mismatch.wv",
+    "wv-missing-channel-info.wv",
     "alac-bad-bit-depth.m4a",
     "alac-stts-mismatch.m4a",
     "alac-truncated.m4a",
@@ -971,6 +1014,7 @@ def main() -> int:
             "multi_flac": str(MULTI_FLAC.relative_to(ROOT)),
             "multi_alac": str(MULTI_ALAC.relative_to(ROOT)),
             "multi_aiff": str(MULTI_AIFF.relative_to(ROOT)),
+            "multi_wavpack": str(MULTI_WAVPACK.relative_to(ROOT)),
             "flac32": str(FLAC_32.relative_to(ROOT)),
             "wv32": str(WV_32.relative_to(ROOT)),
             "wv_f32": str(WV_F32.relative_to(ROOT)),

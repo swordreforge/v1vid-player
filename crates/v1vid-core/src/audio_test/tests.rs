@@ -2498,6 +2498,7 @@ fn multichannel_lossless_probe_streams_and_analyzes_each_channel() {
         ("audio_test/wav_51_48k_24b.wav", ContainerKind::Wav),
         ("audio_test/alac_51_48k_24b.m4a", ContainerKind::Alac),
         ("audio_test/aiff_51_48k_24b.aiff", ContainerKind::Aiff),
+        ("audio_test/wavpack_51_48k_24b.wv", ContainerKind::WavPack),
     ];
     for (name, container) in fixtures {
         let path = fixture_path(name);
@@ -2545,6 +2546,194 @@ fn multichannel_lossless_probe_streams_and_analyzes_each_channel() {
         assert_eq!(quick.source_frames, frames as u64, "{name}");
         assert!(quick.coverage.is_some(), "{name}");
     }
+}
+
+#[test]
+fn wavpack_multichannel_sets_spans_and_malformed_shapes() {
+    let fixture = fixture_path("audio_test/wavpack_51_48k_24b.wv");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&fixture).unwrap(), None, 333).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::WavPack);
+    assert_eq!(probe.codec, CodecKind::WavPackInteger);
+    assert_eq!(probe.sample_rate, 48_000);
+    assert_eq!(probe.bits_per_sample, 24);
+    assert_eq!(probe.channels, 6);
+    assert_eq!(probe.total_frames, 4_800);
+    assert!(
+        probe
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "multichannel_info")
+    );
+    assert!(
+        probe
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "int32_info")
+    );
+
+    let frames = 4_800usize;
+    let base = [
+        1_000_000i32,
+        -2_000_000,
+        3_000_000,
+        4_000_000,
+        5_000_000,
+        -6_000_000,
+    ];
+    let expected: Vec<Vec<i32>> = (0..6)
+        .map(|channel| {
+            (0..frames)
+                .map(|frame| {
+                    let step = (frame % 17) as i32 * if channel % 2 == 0 { 1_000 } else { -1_000 };
+                    base[channel] + step
+                })
+                .collect()
+        })
+        .collect();
+    let (whole, _) = read_all(reader).unwrap();
+    assert_eq!(whole, expected);
+
+    // A span starting in the third set must seek over earlier sets and
+    // return exact per-channel samples across the following set boundaries.
+    for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+        let span_reader = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&fixture).unwrap(),
+            Some((50, 90)),
+            333,
+            mode,
+        )
+        .unwrap();
+        assert_eq!(span_reader.probe().source_frames, 1_920);
+        let (span, _) = read_all(span_reader).unwrap();
+        for channel in 0..6 {
+            assert_eq!(
+                span[channel],
+                expected[channel][2_400..4_320],
+                "wavpack span {mode:?} channel {channel}"
+            );
+        }
+    }
+
+    let bytes = fs::read(&fixture).unwrap();
+    let temp = TempDir::new("wavpack-multichannel-bad");
+
+    // Missing channel info on a >2-channel stream must fail at open.
+    let mut missing_info = bytes.clone();
+    let info_offset = wavpack_subblock_offset(&missing_info, 0x0d).expect("0x0D sub-block");
+    missing_info[info_offset] = 0x2d;
+    let missing_path = temp.path().join("missing-info.wv");
+    fs::write(&missing_path, &missing_info).unwrap();
+    assert_eq!(
+        StrictReader::open(&missing_path).unwrap_err().code(),
+        ErrorCode::SpecMismatch
+    );
+
+    // The channel-info count must match the decoded member width.
+    let mut bad_count = bytes.clone();
+    bad_count[info_offset + 2] = 5;
+    let count_path = temp.path().join("bad-count.wv");
+    fs::write(&count_path, &bad_count).unwrap();
+    let count_error = StrictReader::open(&count_path).unwrap_err();
+    assert_eq!(
+        count_error.code(),
+        ErrorCode::SpecMismatch,
+        "{count_error:?}"
+    );
+
+    // Corrupting a later set's member block fails FullFile mode but does
+    // not prevent a SeekSpan that stops before that set.
+    let offsets = wavpack_block_offsets(&bytes);
+    assert!(offsets.len() >= 12, "fixture should contain multiple sets");
+    let mut corrupt = bytes.clone();
+    let last_block = *offsets.last().unwrap();
+    let corrupt_index = last_block + 60;
+    corrupt[corrupt_index] ^= 0xff;
+    let corrupt_path = temp.path().join("corrupt-later-set.wv");
+    fs::write(&corrupt_path, &corrupt).unwrap();
+    let full_error =
+        StrictReader::open_file(OpenFile::open_read_only(&corrupt_path).unwrap(), None, 333)
+            .and_then(read_all)
+            .unwrap_err();
+    assert!(
+        matches!(
+            full_error.code(),
+            ErrorCode::BadChecksum | ErrorCode::DecodeFailed | ErrorCode::InvalidMetadata
+        ),
+        "{full_error:?}"
+    );
+    let early_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&corrupt_path).unwrap(),
+        Some((0, 10)),
+        333,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    let (early, _) = read_all(early_reader).unwrap();
+    assert_eq!(early[0], expected[0][..480]);
+
+    // Nine channels exceed the strict per-channel analysis bound.
+    let nine_channel: Vec<i32> = (0..64 * 9).map(|index| (index % 101 - 50) * 1000).collect();
+    let encoded = oxideav_wavpack::encode_multichannel_stream(&nine_channel, 9, 64, 2).unwrap();
+    let nine_path = temp.path().join("nine-channels.wv");
+    fs::write(&nine_path, encoded).unwrap();
+    assert_eq!(
+        StrictReader::open(&nine_path).unwrap_err().code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+}
+
+#[test]
+fn wavpack_multichannel_float_analyzes_each_channel() {
+    let temp = TempDir::new("wavpack-multichannel-float");
+    let frames = 256usize;
+    let channels = 4usize;
+    let pcm: Vec<f32> = (0..frames * channels)
+        .map(|index| {
+            let frame = index / channels;
+            let channel = index % channels;
+            ((frame % 37) as f32 - 18.0) / 32.0 + channel as f32 * 0.0625
+        })
+        .collect();
+    let encoded = oxideav_wavpack::set_stream_sample_rate(
+        &oxideav_wavpack::encode_multichannel_stream_float(
+            &pcm,
+            channels,
+            64,
+            oxideav_wavpack::DecorrProfile::Fast,
+        )
+        .unwrap(),
+        48_000,
+    )
+    .unwrap();
+    let path = temp.path().join("float4.wv");
+    fs::write(&path, encoded).unwrap();
+
+    let reader = StrictReader::open(&path).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::WavPack);
+    assert_eq!(probe.codec, CodecKind::WavPackFloat);
+    assert_eq!(probe.sample_format, super::SampleFormat::Float);
+    assert_eq!(probe.channels, 4);
+    assert_eq!(probe.bits_per_sample, 32);
+    assert_eq!(probe.total_frames, frames as u64);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    let expected: Vec<Vec<f64>> = (0..channels)
+        .map(|channel| {
+            (0..frames)
+                .map(|frame| {
+                    f64::from(((frame % 37) as f32 - 18.0) / 32.0 + channel as f32 * 0.0625)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(decoded, expected);
+
+    let report =
+        super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+    assert_eq!(report.channels.len(), 4);
+    assert_eq!(report.sample_format, super::SampleFormat::Float);
 }
 
 #[test]
@@ -2719,6 +2908,54 @@ fn mutate_wavpack_header_flags(bytes: &mut [u8], mutate: impl FnOnce(u32) -> u32
     bytes[24..28].copy_from_slice(&mutate(flags).to_le_bytes());
 }
 
+fn wavpack_block_offsets(bytes: &[u8]) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut offset = 0usize;
+    while offset + 32 <= bytes.len() && &bytes[offset..offset + 4] == b"wvpk" {
+        offsets.push(offset);
+        let ck_size =
+            u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        offset += 8 + ck_size;
+    }
+    offsets
+}
+
+fn wavpack_subblock_offset(bytes: &[u8], target: u8) -> Option<usize> {
+    let block_end = {
+        let ck_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        8 + ck_size
+    };
+    let mut offset = 32usize;
+    while offset + 2 <= block_end {
+        let id_start = offset;
+        let id = bytes[offset];
+        offset += 1;
+        let words = if id & 0x80 != 0 {
+            if offset + 3 > block_end {
+                return None;
+            }
+            let words = usize::from(bytes[offset])
+                | (usize::from(bytes[offset + 1]) << 8)
+                | (usize::from(bytes[offset + 2]) << 16);
+            offset += 3;
+            words
+        } else {
+            let words = usize::from(bytes[offset]);
+            offset += 1;
+            words
+        };
+        let len = words * 2;
+        if offset + len > block_end {
+            return None;
+        }
+        if id & 0x1f == target && id & 0x20 == 0 {
+            return Some(id_start);
+        }
+        offset += len;
+    }
+    None
+}
+
 #[test]
 fn wavpack_rejects_corruption_truncation_and_unsupported_shapes() {
     let temp = TempDir::new("wavpack-corrupt");
@@ -2840,7 +3077,7 @@ fn wavpack_rejects_corruption_truncation_and_unsupported_shapes() {
         StrictReader::open(&write_case("int32.wv", &|flags| flags | (1 << 8)))
             .unwrap_err()
             .code(),
-        ErrorCode::UnsupportedSampleFormat
+        ErrorCode::SpecMismatch
     );
     assert_eq!(
         StrictReader::open(&write_case("multichannel.wv", &|flags| {
@@ -2848,7 +3085,7 @@ fn wavpack_rejects_corruption_truncation_and_unsupported_shapes() {
         }))
         .unwrap_err()
         .code(),
-        ErrorCode::UnsupportedSampleFormat
+        ErrorCode::SpecMismatch
     );
     assert_eq!(
         StrictReader::open(&write_case("left-shift.wv", &|flags| {

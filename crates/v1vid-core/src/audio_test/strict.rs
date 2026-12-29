@@ -5,7 +5,7 @@
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, channel layout (1–8 channels for
-//! FLAC/ALAC/WAV/AIFF; mono/stereo for WavPack/APE) and native integer or
+//! FLAC/ALAC/WAV/AIFF/WavPack; mono/stereo for APE) and native integer or
 //! floating-point sample format, and malformed/truncated streams
 //! fail instead of being skipped or resampled.
 

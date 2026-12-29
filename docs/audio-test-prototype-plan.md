@@ -130,9 +130,10 @@
   span 顺序解码）、严格 WAV PCM 变体
   （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
   浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
-  校验）；FLAC/ALAC/WAV/AIFF 支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数与 32-bit 浮点单/双声道，标准及受支持
-  custom 采样率，块头扫描不映射整文件，逐块 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
-  拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/多声道/DSD/low-latency/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
+  校验）；FLAC/ALAC/WAV/AIFF/WavPack 支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
+  custom 采样率，块头扫描不映射整文件，按块标记分组多声道 set 并校验首成员 `0x0D` 声道数/掩码，
+  逐成员 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
+  拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/DSD/low-latency/缺失或错配 channel-info/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
   拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、无损采样率白名单扩展到
   352.8/384/705.6/768 kHz（FLAC frame header/Symphonia 上限 655350 Hz，故 FLAC 支持

@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P0 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试已完成；P0-4b WavPack 多声道待开始；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
+状态：**P0 已收尾**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -26,7 +26,7 @@
 | ALAC（M4A/MP4） | Symphonia ALAC；多声道按布局下混 stereo；扫描记 `ALAC`/`AAC` | 16/24-bit、1–8 声道逐声道，顺序 span/quick | 无 |
 | WAV / RF64 / BW64 | Symphonia WAV；多声道按布局下混 stereo；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认 |
 | AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
-| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 明确拒绝；多声道明确拒绝；DSD 拒绝 | 16/24/32-bit 整数、32-bit 浮点单/双声道，拒绝 hybrid/多声道/DSD | 多声道（P0-4b）、DSD-in-WavPack |
+| WavPack | 16/24/32-bit 整数/float；多声道 set 按首成员 `0x0D` speaker mask 布局下混 stereo；无可用 mask 明确拒绝；hybrid/DSD 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码，拒绝 hybrid/DSD | DSD-in-WavPack（P1） |
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
 | CAF | Symphonia CAF 解码器存在，但扫描不含 `caf` | 不支持 | 扫描/严格层（P1） |
@@ -99,15 +99,20 @@ P0-4a 已落地，策略相对初稿调整如下：
 - 播放保持 stereo 输出；Symphonia `Channels::Positioned` 按扬声器位置下混（新增
   `src/downmix.rs`），FL/FR 直通、中置/后置/侧置 `1/√2`、LFE 丢弃；不复用 Vorbis
   声道顺序假设，也不默默取前两声道。
-- `Channels::Discrete` >2（AIFF >3）、多声道 APE/WavPack 与多声道 DSDIFF 明确拒绝。
-- `audio_test` 改为**逐声道分析**：FLAC/ALAC/WAV/AIFF 允许 1–8 声道，保留源声道数与
+- `Channels::Discrete` >2（AIFF >3）、多声道 APE 与多声道 DSDIFF 明确拒绝。
+- `audio_test` 改为**逐声道分析**：FLAC/ALAC/WAV/AIFF/WavPack 允许 1–8 声道，保留源声道数与
   每声道证据，不做下混（`downmixed_from_channels` 只留给有损 Opus）；UI 多声道显示
   动态 `声道 N` 按钮与逐声道说明。
-- 尚未完成：WavPack 多声道 set 分组 + `ChannelInfo.mask` 布局（P0-4b）。
+- P0-4b WavPack：播放按 `StreamIndex` set 分组逐成员解码并按 `0x0D` 的 Microsoft
+  WAVE channel mask 映射到 `downmix.rs` 布局下混 stereo；无 0x0D、mask 为 0、掩码位数
+  与声道数不符、缺少 FL/FR 或成员规格变化明确拒绝，不截前两路。严格层按块标记分组 set，
+  逐成员 CRC 门控解码并交错源声道，首成员 `0x0D` 校验声道数与 mask 合法性（无 mask 时
+  仅逐声道分析仍可接受），同时接受 wavpack 5.x 常见的 16/24-bit shifted/large-int32
+  `0x09` 配置并校验 profile 存在/格式。
 
-验收：5.1 FLAC/ALAC/WAV 播放首帧按布局产生预期下混样本；5.1 FLAC/ALAC/WAV/AIFF 严格层
-返回 6 个逐声道证据、FullFile/SeekSpan/quick 一致；>3 AIFF、多声道 APE/WavPack/DST
-明确报错/跳过。
+验收：5.1 FLAC/ALAC/WAV/WavPack 播放首帧按布局产生预期下混样本；5.1
+FLAC/ALAC/WAV/AIFF/WavPack 严格层返回 6 个逐声道证据、FullFile/SeekSpan/quick 一致；
+>3 AIFF、多声道 APE、多声道 DST 及畸形/无 mask WavPack 明确报错/跳过。
 
 ## 4. P1 候选（暂不排入本次实现）
 
@@ -140,4 +145,4 @@ P0-4a 已落地，策略相对初稿调整如下：
 | 2026-12-29 | P0-2 32-bit/float | 已完成 | FLAC 32-bit；WavPack 32-bit 整数/32-bit 浮点；APE 格式仅到 24-bit 不扩展；新增 tracked 32-bit/float 夹具、NaN 坏夹具、播放层测试；严格层/播放层与预期样本一致 |
 | 2026-12-29 | P0-3 WavPack hybrid | 已完成 | 播放扫描首块与每块拒绝 hybrid（错误含 `.wvc` 说明），不再播放有损基流；音频测试继续 `unsupported_codec`；新增播放回归测试 |
 | 2026-12-29 | P0-4a 多声道播放/逐声道测试 | 已完成 | 新增 `downmix.rs` 按 `Channels::Positioned` 下混（矩阵周期系数、LFE 丢弃）；Symphonia FLAC/ALAC/WAV 5.1 播放下混测试；AIFF >3、APE/WavPack/DFF 多声道明确拒绝；audio_test FLAC/ALAC/WAV/AIFF 1–8 声道逐声道证据 + 5.1 夹具与坏夹具/语料；UI 动态声道按钮与多声道说明 |
-| 2026-12-29 | P0-4b WavPack 多声道 | 待开始 | set 分组解码 + ChannelInfo mask 布局 |
+| 2026-12-29 | P0-4b WavPack 多声道 | 已完成 | 播放按 `StreamIndex` set 成员逐个 `decode_member_samples` 并交错，`0x0D` mask 经 `downmix::channels_from_wave_mask` 下混 stereo；严格层按块标记分组 set、逐成员 `decode_member_samples_muted` CRC 与逐声道证据，校验 `0x0D` 声道数/掩码并支持 16/24/32-bit int32/shifted profile；新增 5.1 24-bit 多 set tracked WavPack 夹具、坏夹具/语料、播放 seek 与严格层 span/rapid shape 测试；文档同步 |

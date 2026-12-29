@@ -12,8 +12,10 @@
 //!   lossy base stream as if it were lossless would be a silent downgrade.
 //! - DSD payloads (sub-block `0x0e`) have no decoder here and are
 //!   rejected instead of being played as noise.
-//! - Multichannel sets are rejected explicitly rather than playing only
-//!   the first member (front pair).
+//! - Multichannel sets are decoded member-by-member and interleaved in
+//!   wire order. Playback downmixes the positioned layout described by the
+//!   stream's `0x0D` channel mask; sets without a usable speaker layout
+//!   are rejected rather than truncated to the front pair.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -41,23 +43,29 @@ struct Scanned {
     /// Header facts the first block already told us, kept so a cache hit does
     /// not need to parse that block again.
     sample_rate: u32,
+    /// Source channel count (members summed across one set).
     channels: usize,
     bit_depth: u8,
     float: bool,
-    /// Set when the stream was refused (DSD payload).
+    /// Microsoft WAVE speaker mask from the first set's `0x0D` sub-block.
+    channel_mask: Option<u32>,
+    /// Set when the stream was refused (DSD payload or hybrid profile).
     unsupported: Option<&'static str>,
 }
 
 static SCANS: OnceLock<Mutex<HashMap<Identity, std::sync::Arc<Scanned>>>> = OnceLock::new();
 
-/// Counts real scans, so a test can prove a repeat open reused the index
-/// instead of trusting a stopwatch.
+// Counts real scans, so a test can prove a repeat open reused the index
+// instead of trusting a stopwatch. Thread-local so tests running in parallel
+// on other threads cannot perturb one cache test's delta.
 #[cfg(test)]
-static SCAN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 fn scan_count() -> usize {
-    SCAN_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+    SCAN_COUNT.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -105,7 +113,7 @@ fn scan_cached(map: &MappedFile) -> Result<std::sync::Arc<Scanned>> {
 
 fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
     #[cfg(test)]
-    SCAN_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    SCAN_COUNT.with(|count| count.set(count.get() + 1));
 
     let audio_end = audio_region_end(bytes)?;
     let index = StreamIndex::scan(&bytes[..audio_end])
@@ -127,14 +135,56 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
         Some("wavpack: DSD streams are not supported")
     } else if block.flags().hybrid {
         Some("wavpack: hybrid streams require .wvc correction support, which is not implemented")
-    } else if first.channels > 2 || index.channels() > 2 {
-        Some("wavpack: multichannel streams are not supported")
     } else {
         None
     };
 
+    let channels = first.channels;
+    if channels == 0 || first.channels != index.channels() {
+        return Err(Error::Audio(
+            "wavpack: multichannel set width is inconsistent".into(),
+        ));
+    }
+    let channel_info = block
+        .channel_info()
+        .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+    let channel_mask = match channel_info {
+        Some(info) => {
+            if usize::from(info.count) != channels {
+                return Err(Error::Audio(format!(
+                    "wavpack: channel info declares {} channels, stream has {channels}",
+                    info.count
+                )));
+            }
+            let assigned = info.assigned_positions() as usize;
+            if assigned > channels || info.mask >> 18 != 0 {
+                return Err(Error::Audio(
+                    "wavpack: malformed multichannel speaker mask".into(),
+                ));
+            }
+            if channels > 2 && (info.mask == 0 || assigned != channels) {
+                return Err(Error::Audio(
+                    "wavpack: multichannel stream has no usable speaker mask".into(),
+                ));
+            }
+            Some(info.mask)
+        }
+        None => {
+            if channels > 2 {
+                return Err(Error::Audio(
+                    "wavpack: multichannel stream is missing channel info".into(),
+                ));
+            }
+            None
+        }
+    };
+    if channels > 2 {
+        let mask = channel_mask.unwrap_or(0);
+        crate::downmix::channels_from_wave_mask(channels, mask)
+            .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
+    }
+
     let sample_rate = block.sample_rate().ok().flatten().unwrap_or(0);
-    let channels = entry.member_channels();
     let bit_depth = block.flags().effective_bit_depth();
     let float = block.is_float();
 
@@ -144,6 +194,7 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
         channels,
         bit_depth,
         float,
+        channel_mask,
         unsupported,
     })
 }
@@ -156,7 +207,11 @@ pub struct WavpackReader {
     /// Frames to drop at the start of the next decoded set (after a seek).
     skip_frames: u64,
     sample_rate: u32,
+    /// Source channels per frame before any stereo downmix.
+    source_channels: usize,
+    /// Output channels per frame (stereo for a downmixed multichannel set).
     channels: usize,
+    channel_mask: Option<u32>,
     bit_depth: u8,
     float: bool,
 }
@@ -174,10 +229,18 @@ impl WavpackReader {
             return Err(Error::Audio("wavpack: unknown sample rate".into()));
         }
 
+        let source_channels = scan.channels;
+        let channels = if source_channels > 2 {
+            2
+        } else {
+            source_channels
+        };
         Ok(Self {
             map,
             sample_rate: scan.sample_rate,
-            channels: scan.channels,
+            source_channels,
+            channels,
+            channel_mask: scan.channel_mask,
             bit_depth: scan.bit_depth,
             float: scan.float,
             scan,
@@ -227,29 +290,38 @@ impl WavpackReader {
 
     pub fn next_pcm(&mut self) -> Result<Option<Vec<f32>>> {
         loop {
-            let Some(range) = self
-                .scan
-                .index
-                .sets()
-                .get(self.set_position)
-                .map(|set| self.scan.index.entries()[set.member_entries()[0]].byte_range())
-            else {
+            let Some(set) = self.scan.index.sets().get(self.set_position).cloned() else {
                 return Ok(None);
             };
 
             let mut samples = {
                 let bytes = self.map.bytes()?;
-                let (block, _) = parse_block(&bytes[range])
-                    .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-                decode_block(&block, self.bit_depth, self.float)?
+                decode_set(
+                    bytes,
+                    &self.scan.index,
+                    &set,
+                    self.source_channels,
+                    self.channel_mask,
+                    self.bit_depth,
+                    self.float,
+                )?
             };
             self.set_position += 1;
 
             if self.skip_frames > 0 {
-                let frames = samples.len() / self.channels.max(1);
+                let width = self.source_channels.max(1);
+                let frames = samples.len() / width;
                 let dropped = (self.skip_frames as usize).min(frames);
-                samples.drain(..dropped * self.channels.max(1));
+                samples.drain(..dropped * width);
                 self.skip_frames -= dropped as u64;
+            }
+            if self.source_channels > 2 {
+                samples = crate::downmix::downmix_wave_mask_to_stereo(
+                    &samples,
+                    self.source_channels,
+                    self.channel_mask.unwrap_or(0),
+                )
+                .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
             }
 
             if !samples.is_empty() {
@@ -272,7 +344,75 @@ fn set_start(set: &SetEntry) -> u64 {
     u64::from(set.first_frame)
 }
 
-fn decode_block(
+fn decode_set(
+    bytes: &[u8],
+    index: &StreamIndex,
+    set: &SetEntry,
+    source_channels: usize,
+    channel_mask: Option<u32>,
+    bit_depth: u8,
+    float: bool,
+) -> Result<Vec<f32>> {
+    let frames = set.frames as usize;
+    let mut members: Vec<(usize, Vec<f32>)> = Vec::with_capacity(set.member_entries().len());
+    let mut total_channels = 0usize;
+    for (slot, &entry_index) in set.member_entries().iter().enumerate() {
+        let entry = index
+            .entries()
+            .get(entry_index)
+            .ok_or_else(|| Error::Audio("wavpack: index entry out of range".into()))?;
+        let (block, _) = parse_block(&bytes[entry.byte_range()])
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+        if slot == 0 && source_channels > 2 {
+            let info = block
+                .channel_info()
+                .map_err(|error| Error::Audio(format!("wavpack: {error}")))?
+                .ok_or_else(|| {
+                    Error::Audio("wavpack: multichannel set is missing channel info".into())
+                })?;
+            if usize::from(info.count) != source_channels || Some(info.mask) != channel_mask {
+                return Err(Error::Audio(
+                    "wavpack: multichannel channel info changed mid-stream".into(),
+                ));
+            }
+        }
+        let member_channels = if block.flags().mono { 1 } else { 2 };
+        if member_channels != entry.member_channels() {
+            return Err(Error::Audio(
+                "wavpack: member channel count disagrees with the index".into(),
+            ));
+        }
+        let samples = decode_member_block(&block, bit_depth, float)?;
+        if samples.len() != frames * member_channels {
+            return Err(Error::Audio(format!(
+                "wavpack: member block produced {} samples, expected {}",
+                samples.len(),
+                frames * member_channels
+            )));
+        }
+        total_channels += member_channels;
+        members.push((member_channels, samples));
+    }
+    if total_channels != source_channels {
+        return Err(Error::Audio(format!(
+            "wavpack: set has {total_channels} channels, expected {source_channels}"
+        )));
+    }
+
+    let mut interleaved = vec![0.0f32; frames * source_channels];
+    for (frame, out) in interleaved.chunks_exact_mut(source_channels).enumerate() {
+        let mut column = 0usize;
+        for (member_channels, samples) in &members {
+            let start = frame * member_channels;
+            out[column..column + member_channels]
+                .copy_from_slice(&samples[start..start + member_channels]);
+            column += member_channels;
+        }
+    }
+    Ok(interleaved)
+}
+
+fn decode_member_block(
     block: &oxideav_wavpack::WavPackBlock<'_>,
     bit_depth: u8,
     float: bool,
@@ -283,16 +423,31 @@ fn decode_block(
                 .into(),
         ));
     }
-    if float {
-        return block
-            .decode_samples_f32()
-            .map_err(|error| Error::Audio(format!("wavpack: {error}")));
+    if block
+        .sub_blocks()
+        .iter()
+        .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
+    {
+        return Err(Error::Audio(
+            "wavpack: DSD streams are not supported".into(),
+        ));
+    }
+    if block.is_float() != float || block.flags().effective_bit_depth() != bit_depth {
+        return Err(Error::Audio(
+            "wavpack: sample format changed mid-stream".into(),
+        ));
     }
 
     let samples = block
-        .decode_samples()
+        .decode_member_samples()
         .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-    // `decode_samples` already applied the block's left shift, so the
+    if float {
+        return Ok(samples
+            .into_iter()
+            .map(|bits| f32::from_bits(bits as u32))
+            .collect());
+    }
+    // `decode_member_samples` already applied the block's left shift, so the
     // values fill the declared bit depth exactly.
     let scale = (1u64 << bit_depth.saturating_sub(1).min(31)) as f32;
 
@@ -464,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn a_multichannel_set_is_rejected_instead_of_truncating() {
+    fn a_malformed_multichannel_set_is_rejected() {
         let _serial = lock_cache_tests();
         clear_scan_cache();
         let path = copy_to("multichannel");
@@ -480,6 +635,66 @@ mod tests {
         assert!(error.contains("multichannel"), "unexpected error: {error}");
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn multichannel_fixture_decodes_downmixes_and_seeks() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/audio_test/wavpack_51_48k_24b.wv");
+        let mut reader = WavpackReader::open(&path).unwrap();
+        assert_eq!(reader.channels(), 2, "5.1 is downmixed to stereo");
+        assert_eq!(reader.bit_depth(), 24);
+        assert_eq!(reader.duration_ms(), 100);
+
+        let surround = std::f32::consts::FRAC_1_SQRT_2;
+        let scale = 8_388_608.0f32;
+        let expected_frame = |frame: i32| {
+            let step = (frame % 17) as f32 * 1000.0;
+            let values = [
+                1_000_000.0 + step,
+                -2_000_000.0 - step,
+                3_000_000.0 + step,
+                4_000_000.0 + step,
+                5_000_000.0 + step,
+                -6_000_000.0 - step,
+            ];
+            let left = values[0] / scale + surround * (values[2] / scale + values[4] / scale);
+            let right = values[1] / scale + surround * (values[2] / scale + values[5] / scale);
+            (left, right)
+        };
+
+        let first = reader.next_pcm().unwrap().expect("first set");
+        assert_eq!(first.len(), 1024 * 2, "first set is 1024 frames of stereo");
+        let (left, right) = expected_frame(0);
+        assert!((first[0] - left).abs() < 1e-5);
+        assert!((first[1] - right).abs() < 1e-5);
+
+        // Seek into the middle of the third set (frame 2400 = 50 ms).
+        reader.seek(50).unwrap();
+        let after_seek = reader.next_pcm().unwrap().expect("seek set");
+        assert_eq!(after_seek.len(), (3072 - 2400) * 2);
+        let (left, right) = expected_frame(2400);
+        assert!((after_seek[0] - left).abs() < 1e-5);
+        assert!((after_seek[1] - right).abs() < 1e-5);
+    }
+
+    #[test]
+    fn multichannel_stream_without_speaker_mask_is_rejected() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let directory = std::env::temp_dir().join(format!("v1vid-wv-mask-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("no-mask.wv");
+        let pcm: Vec<i32> = (0..128 * 4).map(|i| (i % 101 - 50) * 1000).collect();
+        let bytes = oxideav_wavpack::encode_multichannel_stream(&pcm, 4, 128, 2).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let error = WavpackReader::open(&path)
+            .err()
+            .expect("maskless multichannel must be rejected")
+            .to_string();
+        assert!(error.contains("speaker"), "unexpected error: {error}");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

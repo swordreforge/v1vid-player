@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn positioned_multichannel_symphonia_files_downmix_by_speaker() {
+    fn positioned_multichannel_files_downmix_by_speaker() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
         let scale = 8_388_608.0f32;
         let surround = std::f32::consts::FRAC_1_SQRT_2;
@@ -963,6 +963,7 @@ mod tests {
             "flac_51_48k_24b.flac",
             "wav_51_48k_24b.wav",
             "alac_51_48k_24b.m4a",
+            "wavpack_51_48k_24b.wv",
         ] {
             let mut reader = Reader::open(&root.join(name)).unwrap();
             let block = reader.next_audio().unwrap().expect("audio block");
