@@ -19,6 +19,98 @@ pub use readers::{
 pub(super) use filter::ChannelFilter;
 use readers::interleave;
 
+use symphonia::core::audio::Position;
+
+/// Maximum channel count accepted for raw DSDIFF (aligned with the other
+/// strict multichannel bounds); DST is limited to six by the decoder.
+pub(super) const MAX_DFF_CHANNELS: usize = 8;
+pub(super) const MAX_DFF_DST_CHANNELS: usize = 6;
+
+/// Channel order defined by a Sony DSF `channel type` value.
+pub(crate) fn dsf_channel_positions(channel_type: u32) -> Option<&'static [Position]> {
+    Some(match channel_type {
+        1 => &[Position::FRONT_CENTER],
+        2 => &[Position::FRONT_LEFT, Position::FRONT_RIGHT],
+        3 => &[
+            Position::FRONT_LEFT,
+            Position::FRONT_RIGHT,
+            Position::FRONT_CENTER,
+        ],
+        4 => &[
+            Position::FRONT_LEFT,
+            Position::FRONT_RIGHT,
+            Position::REAR_LEFT,
+            Position::REAR_RIGHT,
+        ],
+        5 => &[
+            Position::FRONT_LEFT,
+            Position::FRONT_RIGHT,
+            Position::FRONT_CENTER,
+            Position::LFE1,
+        ],
+        6 => &[
+            Position::FRONT_LEFT,
+            Position::FRONT_RIGHT,
+            Position::FRONT_CENTER,
+            Position::REAR_LEFT,
+            Position::REAR_RIGHT,
+        ],
+        7 => &[
+            Position::FRONT_LEFT,
+            Position::FRONT_RIGHT,
+            Position::FRONT_CENTER,
+            Position::LFE1,
+            Position::REAR_LEFT,
+            Position::REAR_RIGHT,
+        ],
+        _ => return None,
+    })
+}
+
+/// Maps a DSDIFF 1.5 predefined channel identifier to a speaker position.
+/// Context-specific `C000`..`C999` identifiers have no speaker meaning.
+pub(crate) fn dff_named_position(id: [u8; 4]) -> Option<Position> {
+    match &id {
+        b"SLFT" | b"MLFT" => Some(Position::FRONT_LEFT),
+        b"SRGT" | b"MRGT" => Some(Position::FRONT_RIGHT),
+        b"C   " => Some(Position::FRONT_CENTER),
+        b"LFE " => Some(Position::LFE1),
+        b"LS  " => Some(Position::REAR_LEFT),
+        b"RS  " => Some(Position::REAR_RIGHT),
+        _ => None,
+    }
+}
+
+/// Whether a DSDIFF channel identifier is one of the context-specific
+/// `C000`..`C999` names defined by the format.
+pub(crate) fn dff_is_context_id(id: [u8; 4]) -> bool {
+    id[0] == b'C' && id[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// Validates and orders the channel layout for multichannel DSDIFF PCM
+/// playback; mono/stereo need no downmix and return an empty layout.
+pub(super) fn dff_channel_layout(
+    ids: &[[u8; 4]],
+) -> std::result::Result<Vec<Position>, &'static str> {
+    if ids.len() <= 2 {
+        return Ok(Vec::new());
+    }
+    let mut positions = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(position) = dff_named_position(*id) else {
+            return Err("multichannel DSDIFF uses an unrecognized or context-specific channel ID");
+        };
+        if positions.contains(&position) {
+            return Err("multichannel DSDIFF repeats a speaker position");
+        }
+        positions.push(position);
+    }
+    if !positions.contains(&Position::FRONT_LEFT) || !positions.contains(&Position::FRONT_RIGHT) {
+        return Err("multichannel DSDIFF layout has no front left/right pair");
+    }
+    Ok(positions)
+}
+
 /// Fixed PCM rate the DSD decimator targets.
 pub(super) const OUTPUT_RATE: u32 = 176_400;
 /// DSD rates the readers accept: 64, 128, 256, 512 and 1024 x 44.1 kHz.

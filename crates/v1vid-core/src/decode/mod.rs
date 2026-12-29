@@ -197,13 +197,7 @@ impl Reader {
                 return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), Pipeline::new()));
             }
             if extension.eq_ignore_ascii_case("dff") {
-                let reader = DffReader::open(path)?;
-                if reader.channels() > 2 {
-                    return Err(Error::Audio(
-                        "DSDIFF multichannel playback is not supported yet".into(),
-                    ));
-                }
-                return Ok(Self::Dff(Box::new(reader), Pipeline::new()));
+                return Ok(Self::Dff(Box::new(DffReader::open(path)?), Pipeline::new()));
             }
             if extension.eq_ignore_ascii_case("wv") {
                 return Ok(Self::Wavpack(

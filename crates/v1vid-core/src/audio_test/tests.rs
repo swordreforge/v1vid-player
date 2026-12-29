@@ -271,7 +271,16 @@ fn build_dsf(channels: u16, rate: u32, block_size: u32, planes: &[Vec<bool>]) ->
     out.extend_from_slice(&52u64.to_le_bytes());
     out.extend_from_slice(&1u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&u32::from(channels).to_le_bytes());
+    let channel_type: u32 = match channels {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 6,
+        6 => 7,
+        _ => panic!("unsupported DSF test channel count {channels}"),
+    };
+    out.extend_from_slice(&channel_type.to_le_bytes());
     out.extend_from_slice(&u32::from(channels).to_le_bytes());
     out.extend_from_slice(&rate.to_le_bytes());
     out.extend_from_slice(&1u32.to_le_bytes());
@@ -295,13 +304,25 @@ fn dff_chunk_bytes(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     out
 }
 
+fn dff_channel_ids(channels: u16) -> Vec<[u8; 4]> {
+    match channels {
+        1 => vec![*b"SLFT"],
+        2 => vec![*b"SLFT", *b"SRGT"],
+        3 => vec![*b"MLFT", *b"MRGT", *b"C   "],
+        4 => vec![*b"MLFT", *b"MRGT", *b"LS  ", *b"RS  "],
+        5 => vec![*b"MLFT", *b"MRGT", *b"C   ", *b"LS  ", *b"RS  "],
+        6 => vec![*b"MLFT", *b"MRGT", *b"C   ", *b"LFE ", *b"LS  ", *b"RS  "],
+        _ => panic!("unsupported DSDIFF test channel count {channels}"),
+    }
+}
+
 fn dff_prop_payload(rate: u32, channels: u16, compression: Option<&[u8; 4]>) -> Vec<u8> {
     let mut payload = b"SND ".to_vec();
     payload.extend(dff_chunk_bytes(b"FS  ", &rate.to_be_bytes()));
     let mut channel_info = Vec::new();
     channel_info.extend_from_slice(&channels.to_be_bytes());
-    for index in 0..channels {
-        channel_info.extend_from_slice(if index == 0 { b"SLFT" } else { b"SRGT" });
+    for id in dff_channel_ids(channels) {
+        channel_info.extend_from_slice(&id);
     }
     payload.extend(dff_chunk_bytes(b"CHNL", &channel_info));
     if let Some(tag) = compression {
@@ -4636,6 +4657,138 @@ fn dsd_dsf_and_dff_raw_probe_stream_and_span() {
 }
 
 #[test]
+fn dsd_multichannel_dsf_and_dff_validate_every_channel() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+    let mut whole = None;
+    for (name, container) in [
+        ("dsd64_51.dsf", ContainerKind::Dsf),
+        ("dsd64_51.dff", ContainerKind::Dff),
+    ] {
+        let path = directory.join(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 333).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, container);
+        assert_eq!(probe.codec, CodecKind::DsdRaw);
+        assert_eq!(probe.sample_format, super::SampleFormat::Dsd);
+        assert_eq!(probe.sample_rate, 2_822_400);
+        assert_eq!(probe.channels, 6);
+        assert_eq!(probe.total_frames, 32_768);
+        assert_eq!(
+            probe.dsd_observation(),
+            Some(super::DsdObservation {
+                dsd_multiple: 64,
+                channels: 6,
+                compression: super::DsdCompression::Raw,
+                spectral_analysis: false,
+            })
+        );
+        let (decoded, chunks) = read_all_dsd(reader).unwrap();
+        assert_eq!(decoded.len(), 6);
+        assert!(decoded.iter().all(|plane| plane.len() == 32_768));
+        assert_eq!(chunks, (32_768usize).div_ceil(333));
+        match &whole {
+            Some(reference) => assert_eq!(&decoded, reference, "{name}"),
+            None => whole = Some(decoded.clone()),
+        }
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(report.dsd.as_ref().map(|dsd| dsd.channels), Some(6));
+        assert!(report.channels.is_empty());
+
+        let rate = probe.sample_rate;
+        let (start_ms, end_ms) = (4u64, 7u64);
+        let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((start_ms, end_ms)),
+                257,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(reader.probe().source_frames, (end - start) as u64);
+            let (span, _) = read_all_dsd(reader).unwrap();
+            assert_eq!(span.len(), 6);
+            for (channel, plane) in span.iter().enumerate() {
+                assert_eq!(
+                    plane,
+                    &whole.as_ref().unwrap()[channel][start..end],
+                    "{name} channel {channel} {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dsd_multichannel_raw_rejects_bad_channel_layouts() {
+    let temp = TempDir::new("dsd-mc-bad");
+    let rate = 2_822_400u32;
+    let planes = dsd_bits(6, 6_000, 31);
+    let valid = build_dff_raw(6, rate, &planes);
+    let write = |name: &str, bytes: &[u8]| {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let open_error = |path: &Path| StrictReader::open(path).unwrap_err().code();
+
+    // Valid 6-channel raw DSDIFF streams all six channel planes.
+    let path = write("valid-mc.dff", &valid);
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 200).unwrap();
+    assert_eq!(reader.probe().channels, 6);
+    let (decoded, _) = read_all_dsd(reader).unwrap();
+    assert_eq!(decoded, planes);
+
+    let bad_id = {
+        let mut bytes = valid.clone();
+        let position = find_bytes(&bytes, b"MLFT", 16);
+        bytes[position..position + 4].copy_from_slice(b"XXXX");
+        bytes
+    };
+    assert_eq!(
+        open_error(&write("bad-id.dff", &bad_id)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let duplicate = {
+        let mut bytes = valid.clone();
+        let position = find_bytes(&bytes, b"MRGT", 16);
+        bytes[position..position + 4].copy_from_slice(b"MLFT");
+        bytes
+    };
+    assert_eq!(
+        open_error(&write("duplicate-position.dff", &duplicate)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let context_id = {
+        let mut bytes = valid.clone();
+        let position = find_bytes(&bytes, b"LFE ", 16);
+        bytes[position..position + 4].copy_from_slice(b"C000");
+        bytes
+    };
+    let path = write("context-id.dff", &context_id);
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 200).unwrap();
+    assert_eq!(reader.probe().channels, 6);
+    assert_eq!(read_all_dsd(reader).unwrap().0.len(), 6);
+
+    let bad_type = {
+        let mut bytes = build_dsf(6, rate, 64, &planes);
+        bytes[48..52].copy_from_slice(&6u32.to_le_bytes());
+        bytes
+    };
+    assert_eq!(
+        open_error(&write("bad-channel-type.dsf", &bad_type)),
+        ErrorCode::InvalidMetadata
+    );
+}
+
+#[test]
 fn dsd_wavpack_probe_streams_spans_and_evidence() {
     let expected = [
         (
@@ -5035,7 +5188,7 @@ fn dsd_rejects_malformed_and_unsupported_cases() {
     );
     assert_eq!(
         dsf_mut("bad-channels.dsf", 52, &6u32.to_le_bytes()),
-        ErrorCode::UnsupportedSampleFormat
+        ErrorCode::InvalidMetadata
     );
     assert_eq!(
         dsf_mut("bad-channel-type.dsf", 48, &0u32.to_le_bytes()),
@@ -5151,9 +5304,23 @@ fn dsd_rejects_malformed_and_unsupported_cases() {
     assert_eq!(
         dff_mut("bad-channels.dff", &|bytes| {
             let position = find_bytes(bytes, b"CHNL", 16);
-            bytes[position + 12..position + 14].copy_from_slice(&6u16.to_be_bytes());
+            bytes[position + 12..position + 14].copy_from_slice(&9u16.to_be_bytes());
         }),
         ErrorCode::UnsupportedSampleFormat
+    );
+    assert_eq!(
+        dff_mut("bad-channel-id.dff", &|bytes| {
+            let position = find_bytes(bytes, b"CHNL", 16);
+            bytes[position + 14..position + 18].copy_from_slice(b"XXXX");
+        }),
+        ErrorCode::InvalidMetadata
+    );
+    assert_eq!(
+        dff_mut("duplicate-channel-id.dff", &|bytes| {
+            let position = find_bytes(bytes, b"CHNL", 16);
+            bytes[position + 18..position + 22].copy_from_slice(b"SLFT");
+        }),
+        ErrorCode::InvalidMetadata
     );
     assert_eq!(
         dff_mut("overflow-chunk.dff", &|bytes| {

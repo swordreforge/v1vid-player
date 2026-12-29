@@ -605,6 +605,20 @@ mod tests {
     }
 
     #[test]
+    fn multichannel_dsd_files_keep_their_channel_count() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        for (name, duration_ms) in [("dsd64_51.dsf", 11), ("dsd64_51.dff", 11)] {
+            let path = directory.join(name);
+            let track = read_track(&path, ScanOptions::default())
+                .unwrap_or_else(|| panic!("{name} should be indexed"));
+            assert_eq!(track.channels, Some(6), "{name}");
+            assert_eq!(track.sample_rate, Some(2_822_400), "{name}");
+            assert_eq!(track.codec.as_deref(), Some("DSD"), "{name}");
+            assert_eq!(track.duration_ms, duration_ms, "{name}");
+        }
+    }
+
+    #[test]
     fn dsd512_and_dsd1024_files_are_indexed() {
         let directory =
             std::env::temp_dir().join(format!("v1vid-scan-dsd-high-{}", std::process::id()));
@@ -620,6 +634,7 @@ mod tests {
             header[28..32].copy_from_slice(b"fmt ");
             header[32..40].copy_from_slice(&52u64.to_le_bytes());
             header[40..44].copy_from_slice(&1u32.to_le_bytes());
+            header[48..52].copy_from_slice(&2u32.to_le_bytes());
             header[52..56].copy_from_slice(&2u32.to_le_bytes());
             header[56..60].copy_from_slice(&rate.to_le_bytes());
             header[60..64].copy_from_slice(&1u32.to_le_bytes());
@@ -657,6 +672,7 @@ mod tests {
         header[28..32].copy_from_slice(b"fmt ");
         header[32..40].copy_from_slice(&52u64.to_le_bytes());
         header[40..44].copy_from_slice(&1u32.to_le_bytes());
+        header[48..52].copy_from_slice(&2u32.to_le_bytes());
         header[52..56].copy_from_slice(&2u32.to_le_bytes());
         header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
         header[60..64].copy_from_slice(&1u32.to_le_bytes());

@@ -456,7 +456,7 @@ fn native_candidate(track: &Track) -> bool {
         .is_some_and(|value| {
             value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff") || wavpack_dsd
         });
-    extension_matches && (!wavpack_dsd || track.channels.is_none_or(|channels| channels <= 2))
+    extension_matches && track.channels.is_none_or(|channels| channels <= 2)
 }
 
 /// Whether this track should use DoP at all: whole DSD files while the user
@@ -474,7 +474,7 @@ fn dop_candidate(track: &Track, shared: &Shared) -> bool {
         .is_some_and(|value| {
             value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff") || wavpack_dsd
         })
-        && (!wavpack_dsd || track.channels.is_none_or(|channels| channels <= 2))
+        && track.channels.is_none_or(|channels| channels <= 2)
 }
 
 /// Opens a whole DSD file for DoP, but only after the output accepted the DoP
@@ -1440,9 +1440,25 @@ mod tests {
         assert!(native_candidate(&stale_codec));
         let multichannel = Track {
             channels: Some(4),
-            ..stereo
+            ..stereo.clone()
         };
         assert!(!native_candidate(&multichannel));
+        for extension in ["dsf", "dff"] {
+            let stereo_dsd = Track {
+                path: PathBuf::from(format!("album.{extension}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                codec: Some("DSD".into()),
+                channels: Some(2),
+                ..Track::default()
+            };
+            assert!(native_candidate(&stereo_dsd), "{extension}");
+            let multichannel_dsd = Track {
+                channels: Some(6),
+                ..stereo_dsd
+            };
+            assert!(!native_candidate(&multichannel_dsd), "{extension}");
+        }
         let pcm_wavpack = Track {
             path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/audio_test/stereo_48k_16b.wv")

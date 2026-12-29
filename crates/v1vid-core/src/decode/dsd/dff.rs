@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::decode::dsd::DSD_RATES;
+use symphonia::core::audio::Position;
+
+use crate::decode::dsd::{DSD_RATES, MAX_DFF_CHANNELS, MAX_DFF_DST_CHANNELS, dff_channel_layout};
 use crate::decode::dst::frame_bytes_per_channel;
 use crate::error::{Error, Result};
 
@@ -43,6 +45,8 @@ pub struct DffHeader {
     pub dst_frames: Vec<DstFrame>,
     /// Absolute offset of an embedded ID3v2 tag (`ID3 ` chunk), if present.
     pub id3_offset: Option<u64>,
+    /// Ordered speaker layout for multichannel files that downmix to stereo.
+    pub(super) channel_layout: Option<Vec<Position>>,
 }
 
 impl DffHeader {
@@ -51,19 +55,26 @@ impl DffHeader {
         let form_end = read_form(&mut file)?;
         let chunks = scan_chunks(&mut file, form_end)?;
 
-        let (sample_rate, channels, compression) = chunks
+        let (sample_rate, channels, compression, channel_ids) = chunks
             .props
             .ok_or_else(|| Error::Audio("DSDIFF: no PROP chunk".into()))?;
         check_dsd_rate(sample_rate)?;
 
         if compression == DffCompression::Dst {
-            return Self::from_dst(sample_rate, channels, chunks.dst_frames, chunks.id3_offset);
+            return Self::from_dst(
+                sample_rate,
+                channels,
+                &channel_ids,
+                chunks.dst_frames,
+                chunks.id3_offset,
+            );
         }
 
         Self::from_pcm(
             sample_rate,
             channels,
             compression,
+            &channel_ids,
             chunks.data,
             chunks.id3_offset,
         )
@@ -74,14 +85,23 @@ impl DffHeader {
     fn from_dst(
         sample_rate: u32,
         channels: usize,
+        channel_ids: &[[u8; 4]],
         dst_frames: Option<Vec<DstFrame>>,
         id3_offset: Option<u64>,
     ) -> Result<Self> {
-        if !(1..=6).contains(&channels) {
+        if !(1..=MAX_DFF_DST_CHANNELS).contains(&channels) {
             return Err(Error::Audio(format!(
                 "DSDIFF: unsupported DST channel count {channels}"
             )));
         }
+        let channel_layout = if channels > 2 {
+            Some(
+                dff_channel_layout(channel_ids)
+                    .map_err(|message| Error::Audio(format!("DSDIFF: {message}")))?,
+            )
+        } else {
+            None
+        };
 
         let per_channel = frame_bytes_per_channel(sample_rate)
             .ok_or_else(|| Error::Audio("DSDIFF: unsupported DST frame size".into()))?
@@ -100,6 +120,7 @@ impl DffHeader {
             compression: DffCompression::Dst,
             dst_frames,
             id3_offset,
+            channel_layout,
         })
     }
 
@@ -109,14 +130,23 @@ impl DffHeader {
         sample_rate: u32,
         channels: usize,
         compression: DffCompression,
+        channel_ids: &[[u8; 4]],
         data: Option<(u64, u64)>,
         id3_offset: Option<u64>,
     ) -> Result<Self> {
-        if !(1..=2).contains(&channels) {
+        if !(1..=MAX_DFF_CHANNELS).contains(&channels) {
             return Err(Error::Audio(format!(
                 "DSDIFF: unsupported channel count {channels}"
             )));
         }
+        let channel_layout = if channels > 2 {
+            Some(
+                dff_channel_layout(channel_ids)
+                    .map_err(|message| Error::Audio(format!("DSDIFF: {message}")))?,
+            )
+        } else {
+            None
+        };
 
         let (data_offset, data_len) =
             data.ok_or_else(|| Error::Audio("DSDIFF: no sound data".into()))?;
@@ -134,6 +164,7 @@ impl DffHeader {
             compression,
             dst_frames: Vec::new(),
             id3_offset,
+            channel_layout,
         })
     }
 
@@ -178,7 +209,7 @@ fn read_dst_frames(file: &mut BufReader<File>, body: u64, size: u64) -> Result<V
 
 /// Chunk fields collected while walking the DSDIFF container.
 struct DffChunks {
-    props: Option<(u32, usize, DffCompression)>,
+    props: Option<(u32, usize, DffCompression, Vec<[u8; 4]>)>,
     data: Option<(u64, u64)>,
     dst_frames: Option<Vec<DstFrame>>,
     id3_offset: Option<u64>,
@@ -270,7 +301,7 @@ fn read_props(
     file: &mut BufReader<File>,
     body: u64,
     size: u64,
-) -> Result<(u32, usize, DffCompression)> {
+) -> Result<(u32, usize, DffCompression, Vec<[u8; 4]>)> {
     if size < 4 {
         return Err(Error::Audio("DSDIFF: short PROP chunk".into()));
     }
@@ -299,8 +330,8 @@ fn read_props(
         position = checked_end(inner, length)?.saturating_add(length & 1);
     }
 
-    match (fields.sample_rate, fields.channels) {
-        (Some(rate), Some(count)) => Ok((rate, count, fields.compression)),
+    match (fields.sample_rate, fields.channels, fields.channel_ids) {
+        (Some(rate), Some(count), Some(ids)) => Ok((rate, count, fields.compression, ids)),
         _ => Err(Error::Audio("DSDIFF: PROP lacks FS or CHNL".into())),
     }
 }
@@ -311,6 +342,7 @@ fn read_props(
 struct PropFields {
     sample_rate: Option<u32>,
     channels: Option<usize>,
+    channel_ids: Option<Vec<[u8; 4]>>,
     compression: DffCompression,
 }
 
@@ -329,7 +361,27 @@ impl PropFields {
                 self.sample_rate = Some(u32::from_be_bytes(read_be(file, at)?));
             }
             b"CHNL" if length >= 2 => {
-                self.channels = Some(u16::from_be_bytes(read_be(file, at)?) as usize);
+                if self.channels.is_some() {
+                    return Err(Error::Audio("DSDIFF: duplicate CHNL chunk".into()));
+                }
+                let count = u16::from_be_bytes(read_be(file, at)?) as usize;
+                if count == 0 || count > MAX_DFF_CHANNELS {
+                    return Err(Error::Audio(format!(
+                        "DSDIFF: unsupported channel count {count}"
+                    )));
+                }
+                let expected = 2 + 4 * count;
+                if length != expected as u64 {
+                    return Err(Error::Audio(format!(
+                        "DSDIFF: CHNL length {length} does not match {count} channel IDs"
+                    )));
+                }
+                let mut raw = vec![0u8; 4 * count];
+                file.seek(SeekFrom::Start(at + 2))?;
+                file.read_exact(&mut raw)?;
+                let ids = raw.as_chunks::<4>().0.to_vec();
+                self.channels = Some(count);
+                self.channel_ids = Some(ids);
             }
             b"CMPR" if length >= 4 => {
                 self.compression = parse_compression(read_be(file, at)?)?;

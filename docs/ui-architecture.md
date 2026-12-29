@@ -171,7 +171,8 @@ separately; lossy entries show “有损解码浮点（非原始规格）” and
 instead of claiming an original bit depth/sample rate; multichannel lossless entries keep
 their source channel count (1–8) and show a per-channel-analysis note, while multichannel
 Opus entries show `2 声道（由 N 声道 downmix）` with an explicit read-only downmix note; DSD entries (`dsd` observation) show
-the native DSD64–DSD1024 1-bit clock, mono/stereo channels, raw/DST compression, container and
+the native DSD64–DSD1024 1-bit clock, source channel count (including multichannel), raw/DST
+compression, container and
 bits-per-channel, with “DSD 只读位流 / 频谱证据未启用 / 无容器校验和” notes, status label
 “只读”, no chart and no cliff/mirror/tone/source-rate inference). The report panel keeps
 read-only filters/sort across the full daemon report before pagination: search by title/path/

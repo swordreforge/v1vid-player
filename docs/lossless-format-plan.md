@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描与 DSD-in-WavPack（DSD64–1024 单/双声道，播放/扫描/音频测试严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描、DSD-in-WavPack（DSD64–1024 单/双声道，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -28,7 +28,7 @@
 | AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
 | WavPack | 16/24/32-bit 整数/float；多声道 set 按首成员 `0x0D` speaker mask 布局下混 stereo；无可用 mask 明确拒绝；DSD64–1024 单/双声道（`0x0E` 块解码，PCM 经共享抽取到 176.4 kHz，native/DoP 输出 MSB-first `DSD_U32_BE`，每声道字节数为 4 倍数）；hybrid 与多声道 DSD 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码；DSD 1–2 声道（DSD64–1024，逐块 CRC、精确 1-bit span、无频域推断），`DsdCompression::WavPack`；拒绝 hybrid | 多声道 DSD-in-WavPack（P1 后续） |
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
-| DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
+| DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 多声道 DSD-in-WavPack（P1 后续） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）与 ALAC（低层解码器，pakt/壳校验），FullFile/SeekSpan/quick | 有损 CAF（AAC/MP3/Opus）严格层未接 |
 | TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
@@ -99,7 +99,8 @@ P0-4a 已落地，策略相对初稿调整如下：
 - 播放保持 stereo 输出；Symphonia `Channels::Positioned` 按扬声器位置下混（新增
   `src/downmix.rs`），FL/FR 直通、中置/后置/侧置 `1/√2`、LFE 丢弃；不复用 Vorbis
   声道顺序假设，也不默默取前两声道。
-- `Channels::Discrete` >2（AIFF >3）、多声道 APE 与多声道 DSDIFF 明确拒绝。
+- `Channels::Discrete` >2（AIFF >3）与多声道 APE 明确拒绝；多声道 DSF/DSDIFF 按
+  `downmix.rs` 下混 stereo（见 P1 多声道 DSD 条目）。
 - `audio_test` 改为**逐声道分析**：FLAC/ALAC/WAV/AIFF/WavPack 允许 1–8 声道，保留源声道数与
   每声道证据，不做下混（`downmixed_from_channels` 只留给有损 Opus）；UI 多声道显示
   动态 `声道 N` 按钮与逐声道说明。
@@ -136,11 +137,20 @@ P1 后续（2026-12-29）：已完成 **DSD-in-WavPack**（DSD64–1024 单/双�
 并与 `wvunpack -r` 原始位流哈希交叉核对：`dsd64_tone.wv`（多 set/fast）、`dsd64_stored.wv`
 （stored）、`dsd512_stereo.wv`（DSD512）及 `dsd64_mc4.wv`（4 声道拒绝用例）。
 
+P1 后续（2026-12-30）：已完成 **多声道 DSF/DSDIFF**。DSF 校验 `channel type`
+1–7（mono/stereo/3ch/quad/3.1/5.0/5.1）与 `channel num` 一致；DSDIFF 解析 CHNL
+声道 ID（`SLFT`/`MLFT`、`SRGT`/`MRGT`、`C`、`LFE`、`LS`、`RS`；`C000`–`C999`
+仅接受于严格层逐声道校验），多声道播放按文件实际声道顺序映射到扬声器位置后经
+`downmix::downmix_positions_to_stereo` 下混 stereo，缺前左/右或重复/未知 ID 明确拒绝；
+raw/native/DoP 直通仍只接受 mono/stereo，多声道自动走 PCM 下混。严格层逐声道保留
+位流，DSF 支持 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道，仍不做 DSD 频域推断。
+新增 tracked `dsd64_51.dsf` / `dsd64_51.dff`（确定性合成 5.1 DSD64 位流，seed
+`20261230`）与坏夹具/语料（channel type/计数不一致、未知/重复 CHNL ID、超 8 声道等）。
+
 其余候选（待排期）：
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
-| 多声道 DSF/DFF | 复用现有 DSD/DST/下混；遵守格式规范 | SACD 5.1 |
 | TTA | 公开规范做净室实现；先审计 | 小众无损 |
 | TAK | 先确认公开规范与净室可行性 | 小众无损 |
 | Shorten | 旧公开算法净室实现 | 旧库兼容 |
@@ -167,3 +177,4 @@ P1 后续（2026-12-29）：已完成 **DSD-in-WavPack**（DSD64–1024 单/双�
 | 2026-12-29 | P0-4b WavPack 多声道 | 已完成 | 播放按 `StreamIndex` set 成员逐个 `decode_member_samples` 并交错，`0x0D` mask 经 `downmix::channels_from_wave_mask` 下混 stereo；严格层按块标记分组 set、逐成员 `decode_member_samples_muted` CRC 与逐声道证据，校验 `0x0D` 声道数/掩码并支持 16/24/32-bit int32/shifted profile；新增 5.1 24-bit 多 set tracked WavPack 夹具、坏夹具/语料、播放 seek 与严格层 span/rapid shape 测试；文档同步 |
 | 2026-12-29 | P1 首批 CAF + RF64/BW64/Wave64 | 已完成 | 播放新增 `decode/wave.rs` 支持 RF64/BW64/Wave64 PCM/float 与多声道布局下混；CAF 播放走 Symphonia，扫描解析 CAF/Wave64/RF64/BW64 并标记无损；音频测试新增 `audio_test/caf.rs` 严格 LPCM/ALAC（chunk/pakt/chan/kuki/info、帧数/尾包裁剪，复用低层 ALAC）；新增 tracked CAF 5.1 LPCM 与 96k ALAC 夹具、坏夹具/语料、播放/扫描/严格层测试；文档同步 |
 | 2026-12-29 | P1 DSD-in-WavPack | 已完成 | 升级 `oxideav-wavpack` 0.0.7（MIT，新增 DSD 块解码）；`decode/wavpack.rs` 支持 DSD64–1024 单/双声道（`0x0E` stored/fast/high，逐块 CRC，PCM 经共享抽取到 176.4 kHz，raw/native/DoP 输出 MSB-first `DSD_U32_BE`，多声道 DSD 明确拒绝）；扫描识别 `.wv` DSD 并设置 `DSD`/bit clock/时长，`is_dsd` 覆盖 CUE；严格层 `audio_test/wavpack.rs` 复用 `slice_dsd_bits`，支持 FullFile/SeekSpan/quick 精确位跨度与 `DsdCompression::WavPack`，仍无 DSD 频域推断；新增 tracked `dsd64_tone.wv`/`dsd64_stored.wv`/`dsd512_stereo.wv`/`dsd64_mc4.wv`、坏夹具/语料、播放/扫描/严格层/UI 测试；文档同步 |
+| 2026-12-30 | P1 多声道 DSF/DSDIFF | 已完成 | DSF channel type 1–7 / 声道数校验与 DSDIFF CHNL 声道 ID 解析；多声道播放按声道顺序布局下混 stereo（`downmix_positions_to_stereo`），raw/native/DoP 仅 mono/stereo 并自动回退 PCM；严格层支持 DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道并校验 channel type/CHNL ID，仍无 DSD 频域推断；新增 tracked `dsd64_51.dsf`/`dsd64_51.dff`、坏夹具/语料、播放/扫描/严格层测试；文档同步 |

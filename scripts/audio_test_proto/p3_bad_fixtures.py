@@ -419,12 +419,24 @@ def dff_chunk(ident: bytes, payload: bytes) -> bytes:
     return bytes(out)
 
 
+def dff_channel_ids(channels: int) -> list[bytes]:
+    layouts = {
+        1: [b"SLFT"],
+        2: [b"SLFT", b"SRGT"],
+        3: [b"MLFT", b"MRGT", b"C   "],
+        4: [b"MLFT", b"MRGT", b"LS  ", b"RS  "],
+        5: [b"MLFT", b"MRGT", b"C   ", b"LS  ", b"RS  "],
+        6: [b"MLFT", b"MRGT", b"C   ", b"LFE ", b"LS  ", b"RS  "],
+    }
+    return list(layouts[channels])
+
+
 def dff_prop(rate: int, channels: int, compression: bytes | None) -> bytes:
     payload = bytearray(b"SND ")
     payload += dff_chunk(b"FS  ", struct.pack(">I", rate))
     channel_info = bytearray(struct.pack(">H", channels))
-    for index in range(channels):
-        channel_info += b"SLFT" if index == 0 else b"SRGT"
+    for ident in dff_channel_ids(channels):
+        channel_info += ident
     payload += dff_chunk(b"CHNL", bytes(channel_info))
     if compression is not None:
         payload += dff_chunk(b"CMPR", compression)
@@ -468,6 +480,7 @@ def dsf_file(channels: int, rate: int, block_size: int, planes: list[list[bool]]
                 raw[byte_index] = value
             data += raw
     file_size = 92 + len(data)
+    channel_types = {1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 7}
     header = bytearray(b"DSD ")
     header += struct.pack("<QQQ", 28, file_size, 0)
     header += b"fmt " + struct.pack("<Q", 52)
@@ -475,7 +488,7 @@ def dsf_file(channels: int, rate: int, block_size: int, planes: list[list[bool]]
         "<IIIIIIQII",
         1,
         0,
-        channels,
+        channel_types[channels],
         channels,
         rate,
         1,
@@ -985,6 +998,15 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     dsd_planes_2ch = dsd_planes(2, 6000)
     dsf = dsf_file(2, 2_822_400, 64, dsd_planes_2ch)
     dff = dff_raw_file(2, 2_822_400, dsd_planes_2ch)
+    dsd_planes_51 = dsd_planes(6, 6000)
+    cases["valid_dsd64_51.dsf"] = (
+        dsf_file(6, 2_822_400, 64, dsd_planes_51),
+        "valid DSD64 5.1-channel DSF with last-block padding",
+    )
+    cases["valid_dsd64_51.dff"] = (
+        dff_raw_file(6, 2_822_400, dsd_planes_51),
+        "valid DSD64 5.1-channel raw DSDIFF",
+    )
     fate_dst = FATE_DST.read_bytes()
     cases["valid_dsd64_stereo.dsf"] = (
         dsf,
@@ -1004,9 +1026,18 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     bad_bits = bytearray(dsf)
     struct.pack_into("<I", bad_bits, 60, 8)
     cases["dsd-dsf-bad-bits.dsf"] = (bytes(bad_bits), "DSF declared as 8-bit instead of 1-bit DSD")
-    multichannel = bytearray(dsf)
-    struct.pack_into("<I", multichannel, 52, 6)
-    cases["dsd-dsf-multichannel.dsf"] = (bytes(multichannel), "DSF with 6 channels")
+    mismatch = bytearray(dsf)
+    struct.pack_into("<I", mismatch, 52, 6)
+    cases["dsd-dsf-channel-mismatch.dsf"] = (
+        bytes(mismatch),
+        "DSF channel count does not match its channel type",
+    )
+    bad_channel_type = bytearray(dsf)
+    struct.pack_into("<I", bad_channel_type, 48, 8)
+    cases["dsd-dsf-bad-channel-type.dsf"] = (
+        bytes(bad_channel_type),
+        "DSF with an undefined channel type",
+    )
     cases["dsd-dsf-truncated.dsf"] = (dsf[:-5], "truncated DSF data payload")
     trailing = bytearray(dsf + b"garbage")
     struct.pack_into("<Q", trailing, 12, len(trailing))
@@ -1027,6 +1058,27 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     cases["dsd-dff-bad-compression.dff"] = (
         bytes(bad_compression),
         "DSDIFF with unknown compression tag",
+    )
+    bad_channel_id = bytearray(dff)
+    id_position = find_bytes(bad_channel_id, b"SLFT", 16)
+    bad_channel_id[id_position : id_position + 4] = b"XXXX"
+    cases["dsd-dff-bad-channel-id.dff"] = (
+        bytes(bad_channel_id),
+        "DSDIFF with an unknown CHNL channel identifier",
+    )
+    duplicate_channel = bytearray(dff)
+    id_position = find_bytes(duplicate_channel, b"SRGT", 16)
+    duplicate_channel[id_position : id_position + 4] = b"SLFT"
+    cases["dsd-dff-duplicate-channel.dff"] = (
+        bytes(duplicate_channel),
+        "DSDIFF CHNL repeats the stereo left channel identifier",
+    )
+    too_many = bytearray(dff)
+    count_position = find_bytes(too_many, b"CHNL", 16) + 12
+    too_many[count_position : count_position + 2] = struct.pack(">H", 9)
+    cases["dsd-dff-too-many-channels.dff"] = (
+        bytes(too_many),
+        "DSDIFF CHNL declares more than 8 channels",
     )
     cases["dsd-dff-truncated.dff"] = (dff[:-1], "truncated DSDIFF FORM")
     cases["dsd-dff-trailing.dff"] = (dff + b"\x00", "DSDIFF with trailing byte after FORM")
@@ -1125,6 +1177,8 @@ CORPUS_SEEDS = [
     "lossy-opus-truncated.opus",
     "valid_dsd64_stereo.dsf",
     "valid_dsd64_stereo.dff",
+    "valid_dsd64_51.dsf",
+    "valid_dsd64_51.dff",
     "valid_dst_fate.dff",
     "dsd-dsf-bad-rate.dsf",
     "dsd-dsf-truncated.dsf",

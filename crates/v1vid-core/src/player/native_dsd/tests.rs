@@ -16,8 +16,9 @@ fn write_dff(path: &Path) -> DsdLayout {
     prop.extend_from_slice(&4u64.to_be_bytes());
     prop.extend_from_slice(&rate.to_be_bytes());
     prop.extend_from_slice(b"CHNL");
-    prop.extend_from_slice(&2u64.to_be_bytes());
+    prop.extend_from_slice(&10u64.to_be_bytes());
     prop.extend_from_slice(&channels.to_be_bytes());
+    prop.extend_from_slice(b"SLFTSRGT");
     prop.extend_from_slice(b"CMPR");
     prop.extend_from_slice(&4u64.to_be_bytes());
     prop.extend_from_slice(b"DSD ");

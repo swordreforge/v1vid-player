@@ -107,8 +107,14 @@
   playback state also syncs the wall/queue selection.
 - DSF/DSD64/128/256/512/1024 playback: DSF container parser → multistage FIR low-pass/decimation
   to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
+  DSF channel types 1–7 (mono/stereo/3ch/quad/3.1/5.0/5.1) are validated against the
+  channel count; multichannel files downmix to stereo by speaker position.
 - DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
-  `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. The
+  `DSD ` sound data, MSB-first and byte-interleaved, through the same FIR path. `CHNL`
+  identifiers map channels to speaker positions; raw DSDIFF supports 1–8 channels and
+  DST 1–6 channels with multichannel stereo downmix (layouts without front left/right
+  or with duplicate/context-specific IDs are refused). Raw/native/DoP passthrough is
+  mono/stereo only, so multichannel DSD plays through the PCM path. The
   decoded PCM is sample-identical to the DSF of the same bits. DST-compressed DSDIFF
   (`CMPR` = `DST `) is decoded by `decode/dst.rs`, a Rust port of the DST decoder from
   [orpheic-decoders](https://github.com/orpheic/orpheic-decoders): each 1/75 s `DSTF`
@@ -133,11 +139,13 @@
   including RF64/BW64/W64 magic in `.wav`) playback uses the bounded `decode/wave.rs` reader:
   PCM 16/24/32-bit and IEEE float 32/64, WAVE_FORMAT_EXTENSIBLE channel-mask downmix, and
   frame-accurate seeking.
-- Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1) and
-  WavPack member sets (first-member `0x0D` WAVE channel mask) are downmixed to stereo by
-  speaker position (`downmix.rs`; LFE dropped, centre/rear at `1/√2`); AIFF >3 channels
-  (`Discrete`), multichannel APE, multichannel DSDIFF and WavPack sets without an exact
-  usable speaker mask are rejected explicitly instead of silently keeping only FL/FR.
+- Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1),
+  WavPack member sets (first-member `0x0D` WAVE channel mask) and DSF/DSDIFF channel
+  layouts are downmixed to stereo by speaker position (`downmix.rs`; LFE dropped,
+  centre/rear at `1/√2`); AIFF >3 channels (`Discrete`), multichannel APE, DSDIFF
+  layouts without front left/right or with duplicate/context-specific IDs, and WavPack
+  sets without an exact usable speaker mask are rejected explicitly instead of silently
+  keeping only FL/FR.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
   not the byte size, so it stays flat as files grow), then each audio block is
@@ -491,10 +499,11 @@
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), native DSD read-only bitstream support for
-  DSF/DSDIFF raw/DST (DSD64–1024 mono/stereo, exact 1-bit spans, DST via low-level decoder
-  with failures rejected, `DsdObservation` with `spectral_analysis=false` and no spectral
-  inference; UI shows `WavPack 无损压缩` and notes per-block CRC rather than a
-  whole-file container checksum), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
+  DSF/DSDIFF raw/DST (DSD64–1024; DSF channel types 1–7 up to 6 channels, raw DSDIFF
+  1–8 channels, DST 1–6 channels; exact 1-bit spans, DST via low-level decoder with
+  failures rejected, `DsdObservation` with `spectral_analysis=false` and per-channel
+  bitstream validation with no spectral inference; UI shows `WavPack 无损压缩` and notes
+  per-block CRC rather than a whole-file container checksum), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
   output, no claim of original lossless bit depth/rate, sequential exact spans; Opus
   mapping family 1 3–8 channels is downmixed to stereo with the playback Vorbis-surround
   coefficients and marked `downmixed_from_channels`); explicit

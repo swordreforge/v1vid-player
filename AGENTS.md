@@ -105,20 +105,25 @@ must-follow rules and pointers.
   use `MappedFile`, with size-check on `bytes()` and inode-keyed WavPack cache.
   Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`), WavPack
   member sets (first-member `0x0D` Microsoft speaker mask mapped through
-  `downmix.rs::channels_from_wave_mask`) and RF64/BW64/Wave64 PCM/float WAVE
-  (`decode/wave.rs`) are downmixed to stereo by speaker position (FL/FR pass,
-  centre/rear at `1/sqrt(2)`, LFE dropped); `Channels::Discrete` >2, multichannel
-  APE/DSDIFF, and WavPack/WAVE multichannel layouts without a usable exact speaker mask
-  are rejected explicitly instead of truncating. CAF playback uses Symphonia's CAF
-  demuxer; `.rf64`/`.bw64`/`.w64` and RF64/BW64/W64 magic route to `decode/wave.rs`.
-  WavPack hybrid streams (`.wvc` correction is not read) are rejected explicitly
-  instead of playing the lossy base stream. DSD-in-WavPack (`oxideav-wavpack` 0.0.7,
-  MIT) supports DSD64–1024 mono/stereo: playback feeds MSB-first 1-bit bytes through
-  the shared DSD filter at 176.4 kHz, and the raw native/DoP path emits MSB-first
-  `DSD_U32_BE` groups (byte count per channel must be a multiple of 4); multichannel
-  DSD WavPack is rejected. Scanning probes `.wv` DSD for `codec="DSD"`, native bit
-  rate, channels and duration, and `scan.rs::is_dsd` treats `.wv` DSD as DSD for CUE
-  protection.
+  `downmix.rs::channels_from_wave_mask`), RF64/BW64/Wave64 PCM/float WAVE
+  (`decode/wave.rs`), and multichannel DSF/DSDIFF (DSF `channel type` or DSDIFF
+  `CHNL` identifiers mapped to ordered speaker positions) are downmixed to stereo by
+  speaker position (FL/FR pass, centre/rear at `1/sqrt(2)`, LFE dropped);
+  `Channels::Discrete` >2, multichannel APE, DSDIFF layouts without a usable
+  front-left/right pair or with duplicate/context-specific channel IDs, and
+  WavPack/WAVE multichannel layouts without a usable exact speaker mask are rejected
+  explicitly instead of truncating. DSF channel types 1–7 (up to 5.1, 6 channels) and
+  DSDIFF CHNL 1–8 channels are validated; raw/native/DoP DSD passthrough remains
+  mono/stereo only, so multichannel DSF/DFF plays through the PCM stereo-downmix path.
+  CAF playback uses Symphonia's CAF demuxer; `.rf64`/`.bw64`/`.w64` and
+  RF64/BW64/W64 magic route to `decode/wave.rs`. WavPack hybrid streams (`.wvc`
+  correction is not read) are rejected explicitly instead of playing the lossy base
+  stream. DSD-in-WavPack (`oxideav-wavpack` 0.0.7, MIT) supports DSD64–1024
+  mono/stereo: playback feeds MSB-first 1-bit bytes through the shared DSD filter at
+  176.4 kHz, and the raw native/DoP path emits MSB-first `DSD_U32_BE` groups (byte
+  count per channel must be a multiple of 4); multichannel DSD WavPack is rejected.
+  Scanning probes `.wv` DSD for `codec="DSD"`, native bit rate, channels and
+  duration, and `scan.rs::is_dsd` treats `.wv` DSD as DSD for CUE protection.
   CUE spans use `path = "<media>#cueN"` plus `media_path`/`cue_start_ms`/`cue_end_ms`
   and `Track::media()`/`cue_span()`. Details: @docs/engine-architecture.md.
 - **Sample rate / output**: `Config.audio_mode` = `fixed48`/`follow`/`bitperfect`;
@@ -190,12 +195,13 @@ must-follow rules and pointers.
   pending), native DSD read-only bitstream support (`dsd.rs`: strict DSF
   and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
   block accounting, DSF block-padded bit order and optional ID3v2 pointer validation,
-  DSDIFF PROP/FS/CHNL/CMPR/FRTE validation, DST frames decoded through low-level
-  `decode::dst::DstDecoder` directly with failures rejected (never silence-substituted);
-  native 1-bit samples are packed MSB-first bit planes with exact valid-bit accounting;
-  supports DSD64/128/256/512/1024 mono/stereo, exact bit-level CUE spans, raw DSF/DSDIFF
-  byte/block seeking and DST frame decode for `SeekSpan`; DSD-in-WavPack (`0x0E` stored/
-  fast/high) reuses the same `AudioChunk`/bit slicing with per-block CRC and reports
+  DSDIFF PROP/FS/CHNL/CMPR/FRTE validation with known/unique channel IDs, DST frames
+  decoded through low-level `decode::dst::DstDecoder` directly with failures rejected
+  (never silence-substituted); native 1-bit samples are packed MSB-first bit planes
+  with exact valid-bit accounting; supports DSD64/128/256/512/1024 up to 6-channel DSF
+  (channel types 1–7) and 1–8-channel raw DSDIFF / up to 6-channel DST, exact bit-level
+  CUE spans, raw DSF/DSDIFF byte/block seeking and DST frame decode for `SeekSpan`;
+  DSD-in-WavPack (`0x0E` stored/fast/high) reuses the same `AudioChunk`/bit slicing with per-block CRC and reports
   `ContainerKind::WavPack`/`CodecKind::WavPackDsd`/`DsdCompression::WavPack`; no DSD
   container checksum and **no spectral evidence is inferred** — reports carry
   `DsdObservation` with `channels` empty, `dsd.spectral_analysis=false`, and never emit
@@ -250,8 +256,9 @@ must-follow rules and pointers.
   evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
   `calibrated=false`/stale-revision warnings. DSD entries show the native DSD64–DSD1024
-  1-bit clock, raw/DST compression, mono/stereo channels and a “只读位流 / 频谱证据未启用 /
-  无容器校验和” note with status “只读”, no chart and no spectral/source-rate inference;
+  1-bit clock, raw/DST compression, source channel count (including multichannel) and a
+  “只读位流 / 频谱证据未启用 / 无容器校验和” note with status “只读”, no chart and no
+  spectral/source-rate inference;
   multichannel Opus entries show the stereo downmix source count
   (`2 声道（由 4 声道 downmix）`) and an explicit downmix note. The
   report panel filters/sorts the full daemon report before pagination: search title/path/entry

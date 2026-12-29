@@ -150,6 +150,7 @@ fn dsf_header_accepts_dsd512_and_dsd1024() {
         header[28..32].copy_from_slice(b"fmt ");
         header[32..40].copy_from_slice(&52u64.to_le_bytes());
         header[40..44].copy_from_slice(&1u32.to_le_bytes());
+        header[48..52].copy_from_slice(&2u32.to_le_bytes());
         header[52..56].copy_from_slice(&2u32.to_le_bytes());
         header[56..60].copy_from_slice(&rate.to_le_bytes());
         header[60..64].copy_from_slice(&1u32.to_le_bytes());
@@ -179,6 +180,7 @@ fn raw_reader_bit_reverses_and_interleaves() {
     header[28..32].copy_from_slice(b"fmt ");
     header[32..40].copy_from_slice(&52u64.to_le_bytes());
     header[40..44].copy_from_slice(&1u32.to_le_bytes());
+    header[48..52].copy_from_slice(&2u32.to_le_bytes());
     header[52..56].copy_from_slice(&2u32.to_le_bytes());
     header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
     header[60..64].copy_from_slice(&1u32.to_le_bytes());
@@ -262,6 +264,48 @@ fn dff_bytes(bits: &[Vec<u8>], rate: u32, compression: &[u8; 4]) -> Vec<u8> {
     file
 }
 
+/// DSDIFF bytes with explicit CHNL channel identifiers in stream order.
+fn dff_bytes_with_ids(bits: &[Vec<u8>], rate: u32, ids: &[[u8; 4]]) -> Vec<u8> {
+    assert_eq!(bits.len(), ids.len());
+    let channels = bits.len();
+    let bytes = bits[0].len();
+    let mut sound = Vec::with_capacity(bytes * channels);
+    for index in 0..bytes {
+        for channel in bits {
+            sound.push(channel[index]);
+        }
+    }
+    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+    let mut channel_ids = (channels as u16).to_be_bytes().to_vec();
+    for id in ids {
+        channel_ids.extend_from_slice(id);
+    }
+    let name = b"not compressed";
+    let mut compression = b"DSD ".to_vec();
+    compression.push(name.len() as u8);
+    compression.extend_from_slice(name);
+    let mut prop = b"SND ".to_vec();
+    prop.extend(chunk(b"FS  ", &rate.to_be_bytes()));
+    prop.extend(chunk(b"CHNL", &channel_ids));
+    prop.extend(chunk(b"CMPR", &compression));
+    let mut body = chunk(b"FVER", &0x0105_0000u32.to_be_bytes());
+    body.extend(chunk(b"PROP", &prop));
+    body.extend(chunk(b"DSD ", &sound));
+    let mut file = b"FRM8".to_vec();
+    file.extend_from_slice(&(body.len() as u64 + 4).to_be_bytes());
+    file.extend_from_slice(b"DSD ");
+    file.extend_from_slice(&body);
+    file
+}
+
 /// The same bits as a DSF file: LSB-first, 4096-byte blocks per channel.
 fn dsf_bytes(bits: &[Vec<u8>], rate: u32) -> Vec<u8> {
     let channels = bits.len();
@@ -276,6 +320,16 @@ fn dsf_bytes(bits: &[Vec<u8>], rate: u32) -> Vec<u8> {
     header[28..32].copy_from_slice(b"fmt ");
     header[32..40].copy_from_slice(&52u64.to_le_bytes());
     header[40..44].copy_from_slice(&1u32.to_le_bytes());
+    let channel_type: u32 = match channels {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 6,
+        6 => 7,
+        _ => panic!("unsupported DSF test channel count {channels}"),
+    };
+    header[48..52].copy_from_slice(&channel_type.to_le_bytes());
     header[52..56].copy_from_slice(&(channels as u32).to_le_bytes());
     header[56..60].copy_from_slice(&rate.to_le_bytes());
     header[60..64].copy_from_slice(&1u32.to_le_bytes());
@@ -578,6 +632,7 @@ fn dsf_rejects_an_oversized_block() {
     header[28..32].copy_from_slice(b"fmt ");
     header[32..40].copy_from_slice(&52u64.to_le_bytes());
     header[40..44].copy_from_slice(&1u32.to_le_bytes());
+    header[48..52].copy_from_slice(&2u32.to_le_bytes());
     header[52..56].copy_from_slice(&2u32.to_le_bytes());
     header[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
     header[60..64].copy_from_slice(&1u32.to_le_bytes());
@@ -635,4 +690,165 @@ fn dsdiff_rejects_a_chunk_length_that_overflows() {
     let path = write_temp("overflow.dff", &file);
     assert!(DffHeader::read(&path).is_err());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn multichannel_dsf_and_dff_downmix_to_the_same_stereo() {
+    let rate = 2_822_400;
+    let bytes = 4096usize;
+    let chunks = dsd_bits(6, bytes);
+    // Streams are DFF wire bytes (MSB-first); both containers hold the same
+    // per-speaker bits. DSF channel type 7 is FL, FR, FC, LFE, RL, RR.
+    let dsf_bits = vec![
+        chunks[0].clone(),
+        chunks[1].clone(),
+        chunks[2].clone(),
+        chunks[3].clone(),
+        chunks[4].clone(),
+        chunks[5].clone(),
+    ];
+    // DSDIFF CHNL order is deliberately not the DSF order: LS, MRGT, LFE,
+    // MLFT, RS, C.
+    let dff_ids: [[u8; 4]; 6] = [*b"LS  ", *b"MRGT", *b"LFE ", *b"MLFT", *b"RS  ", *b"C   "];
+    let dff_bits = vec![
+        chunks[4].clone(),
+        chunks[1].clone(),
+        chunks[3].clone(),
+        chunks[0].clone(),
+        chunks[5].clone(),
+        chunks[2].clone(),
+    ];
+    let dsf_path = write_temp("multichannel.dsf", &dsf_bytes(&dsf_bits, rate));
+    let dff_path = write_temp(
+        "multichannel.dff",
+        &dff_bytes_with_ids(&dff_bits, rate, &dff_ids),
+    );
+
+    let surround = std::f32::consts::FRAC_1_SQRT_2;
+    let pcm = |channel: usize| -> Vec<f32> {
+        let reversed: Vec<u8> = chunks[channel]
+            .iter()
+            .map(|byte| byte.reverse_bits())
+            .collect();
+        ChannelFilter::new(rate).process(&reversed, bytes * 8)
+    };
+    let (fl, fr, fc, lfe, rl, rr) = (pcm(0), pcm(1), pcm(2), pcm(3), pcm(4), pcm(5));
+    assert!(lfe.iter().any(|sample| *sample != 0.0));
+    assert_eq!(fl.len(), fr.len());
+    let mut expected = Vec::with_capacity(fl.len() * 2);
+    for frame in 0..fl.len() {
+        expected.push(fl[frame] + (fc[frame] + rl[frame]) * surround);
+        expected.push(fr[frame] + (fc[frame] + rr[frame]) * surround);
+    }
+
+    let mut dsf = DsfReader::open(&dsf_path).unwrap();
+    assert_eq!(dsf.source_channels(), 6);
+    assert_eq!(dsf.channels(), 2);
+    let mut dsf_pcm = Vec::new();
+    while let Some(block) = dsf.next_pcm().unwrap() {
+        dsf_pcm.extend(block);
+    }
+    let mut dff = DffReader::open(&dff_path).unwrap();
+    assert_eq!(dff.source_channels(), 6);
+    assert_eq!(dff.channels(), 2);
+    let mut dff_pcm = Vec::new();
+    while let Some(block) = dff.next_pcm().unwrap() {
+        dff_pcm.extend(block);
+    }
+    assert_eq!(dsf_pcm.len(), expected.len());
+    let close = |actual: &[f32]| {
+        actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(&expected)
+                .all(|(left, right)| (left - right).abs() < 1e-5)
+    };
+    assert!(
+        close(&dff_pcm),
+        "DSDIFF downmix differs from the filtered reference"
+    );
+    assert!(
+        close(&dsf_pcm),
+        "DSF downmix differs from the filtered reference"
+    );
+
+    // Multichannel files must not use the raw passthrough path.
+    assert!(open_raw_with_layout(&dsf_path).is_err());
+    assert!(open_raw_with_layout(&dff_path).is_err());
+
+    let _ = std::fs::remove_dir_all(dsf_path.parent().unwrap());
+}
+
+#[test]
+fn multichannel_dsd_rejects_bad_layouts() {
+    let rate = 2_822_400;
+    let bits = dsd_bits(6, 4096);
+    let bad_ids: Vec<Vec<[u8; 4]>> = vec![
+        // Duplicate front left.
+        vec![*b"MLFT", *b"SRGT", *b"MLFT", *b"LFE ", *b"LS  ", *b"RS  "],
+        // No front right.
+        vec![*b"MLFT", *b"C   ", *b"LFE ", *b"LS  ", *b"RS  ", *b"C001"],
+        // Context-specific ID cannot be downmixed.
+        vec![*b"MLFT", *b"MRGT", *b"C   ", *b"LFE ", *b"C000", *b"RS  "],
+        // Unknown ID.
+        vec![*b"MLFT", *b"MRGT", *b"C   ", *b"LFE ", *b"XXXX", *b"RS  "],
+        // Duplicate position via a different alias.
+        vec![*b"MLFT", *b"MRGT", *b"SLFT", *b"LFE ", *b"LS  ", *b"RS  "],
+    ];
+    for (index, ids) in bad_ids.iter().enumerate() {
+        let path = write_temp(
+            &format!("bad-{index}.dff"),
+            &dff_bytes_with_ids(&bits, rate, ids),
+        );
+        let error = DffHeader::read(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("DSDIFF:"),
+            "case {index}: unexpected error {error}"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // DSF channel type must match its channel count; type 8 is not defined.
+    let mut wrong_count = dsf_bytes(&bits, rate);
+    wrong_count[48..52].copy_from_slice(&2u32.to_le_bytes());
+    let path = write_temp("bad-count.dsf", &wrong_count);
+    assert!(
+        DsfHeader::read(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("expects")
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+    let mut bad_type = dsf_bytes(&bits, rate);
+    bad_type[48..52].copy_from_slice(&8u32.to_le_bytes());
+    let path = write_temp("bad-type.dsf", &bad_type);
+    assert!(
+        DsfHeader::read(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("channel type")
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn tracked_multichannel_dsd_fixtures_decode_identically() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+    let mut dsf = DsfReader::open(&directory.join("dsd64_51.dsf")).unwrap();
+    assert_eq!(dsf.source_channels(), 6);
+    assert_eq!(dsf.channels(), 2);
+    let mut dsf_pcm = Vec::new();
+    while let Some(block) = dsf.next_pcm().unwrap() {
+        dsf_pcm.extend(block);
+    }
+    let mut dff = DffReader::open(&directory.join("dsd64_51.dff")).unwrap();
+    assert_eq!(dff.source_channels(), 6);
+    assert_eq!(dff.channels(), 2);
+    let mut dff_pcm = Vec::new();
+    while let Some(block) = dff.next_pcm().unwrap() {
+        dff_pcm.extend(block);
+    }
+    assert!(!dsf_pcm.is_empty());
+    assert_eq!(dsf_pcm, dff_pcm);
 }

@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use symphonia::core::audio::Position;
+
 use crate::decode::dsd::OUTPUT_RATE;
 use crate::decode::dsd::dff::{DffCompression, DffHeader, DstFrame};
 use crate::decode::dsd::dsf::{DsfHeader, DsfRawReader};
@@ -13,6 +15,7 @@ use crate::error::{Error, Result};
 /// Streams a DSDIFF file to 176.4 kHz PCM, the same path as [`DsfReader`](crate::decode::dsd::DsfReader).
 pub struct DffReader {
     file: BufReader<File>,
+    source_channels: usize,
     channels: usize,
     sample_rate: u32,
     data_offset: u64,
@@ -20,6 +23,8 @@ pub struct DffReader {
     bytes_read: u64,
     filters: Vec<ChannelFilter>,
     dst: Option<DstPcmState>,
+    /// Ordered speaker layout for multichannel files that downmix to stereo.
+    layout: Option<Vec<Position>>,
     /// Reused raw chunk, deinterleave buffer and per-channel filter outputs.
     raw: Vec<u8>,
     channel_bytes: Vec<u8>,
@@ -46,6 +51,8 @@ impl DffReader {
     pub fn open(path: &Path) -> Result<Self> {
         let header = DffHeader::read(path)?;
         let mut file = BufReader::new(File::open(path)?);
+        let layout = header.channel_layout.clone();
+        let output_channels = if layout.is_some() { 2 } else { header.channels };
         let filters: Vec<ChannelFilter> = (0..header.channels)
             .map(|_| ChannelFilter::new(header.sample_rate))
             .collect();
@@ -70,13 +77,15 @@ impl DffReader {
 
         Ok(Self {
             file,
-            channels: header.channels,
+            source_channels: header.channels,
+            channels: output_channels,
             sample_rate: header.sample_rate,
             data_offset: header.data_offset,
             bytes_per_channel: header.bytes_per_channel,
             bytes_read: 0,
             filters,
             dst,
+            layout,
             raw: Vec::new(),
             channel_bytes: Vec::new(),
             channel_pcm: vec![Vec::new(); header.channels],
@@ -89,6 +98,10 @@ impl DffReader {
 
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    pub fn source_channels(&self) -> usize {
+        self.source_channels
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -106,7 +119,7 @@ impl DffReader {
             dst.next_frame = dst.next_frame.min(dst.frames.len());
         } else {
             self.file.seek(SeekFrom::Start(
-                self.data_offset + bytes * self.channels as u64,
+                self.data_offset + bytes * self.source_channels as u64,
             ))?;
         }
         self.bytes_read = bytes;
@@ -127,7 +140,7 @@ impl DffReader {
             return self.next_dst_pcm();
         }
 
-        let channels = self.channels;
+        let channels = self.source_channels;
         let take = (self.bytes_per_channel - self.bytes_read).min(DFF_CHUNK_BYTES) as usize;
         self.raw.resize(take * channels, 0);
         self.file.read_exact(&mut self.raw)?;
@@ -155,15 +168,23 @@ impl DffReader {
         }
 
         self.bytes_read += take as u64;
-        Ok(Some(interleave(&self.channel_pcm, channels)))
+        let samples = interleave(&self.channel_pcm, channels);
+        if let Some(layout) = &self.layout {
+            let stereo = crate::downmix::downmix_positions_to_stereo(&samples, layout)
+                .map_err(|message| Error::Audio(format!("DSDIFF: {message}")))?;
+            Ok(Some(stereo))
+        } else {
+            Ok(Some(samples))
+        }
     }
 
     fn next_dst_pcm(&mut self) -> Result<Option<Vec<f32>>> {
-        let channels = self.channels;
+        let channels = self.source_channels;
         let Self {
             file,
             filters,
             dst,
+            layout,
             channel_bytes,
             channel_pcm,
             bytes_read,
@@ -208,7 +229,15 @@ impl DffReader {
         }
 
         *bytes_read += valid as u64;
-        Ok(Some(interleave(&channel_pcm[..], channels)))
+        let samples = interleave(&channel_pcm[..], channels);
+        match layout {
+            Some(positions) => {
+                let stereo = crate::downmix::downmix_positions_to_stereo(&samples, positions)
+                    .map_err(|message| Error::Audio(format!("DSDIFF: {message}")))?;
+                Ok(Some(stereo))
+            }
+            None => Ok(Some(samples)),
+        }
     }
 }
 
@@ -306,6 +335,11 @@ pub fn open_raw_with_layout(path: &Path) -> Result<(Box<dyn DsdRawSource>, DsdLa
     }
     if is_dff(path) {
         let header = DffHeader::read(path)?;
+        if header.channels > 2 {
+            return Err(Error::Audio(
+                "DSDIFF: multichannel DSD passthrough is not supported; using PCM downmix".into(),
+            ));
+        }
         let layout = DsdLayout {
             channels: header.channels,
             sample_rate: header.sample_rate,
@@ -314,6 +348,11 @@ pub fn open_raw_with_layout(path: &Path) -> Result<(Box<dyn DsdRawSource>, DsdLa
         Ok((Box::new(reader), layout))
     } else {
         let header = DsfHeader::read(path)?;
+        if header.channels > 2 {
+            return Err(Error::Audio(
+                "DSF: multichannel DSD passthrough is not supported; using PCM downmix".into(),
+            ));
+        }
         let layout = DsdLayout {
             channels: header.channels,
             sample_rate: header.sample_rate,

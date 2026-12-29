@@ -2,8 +2,12 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use symphonia::core::audio::Position;
+
 use crate::decode::dsd::filter::ChannelFilter;
-use crate::decode::dsd::{DSD_RATES, MAX_DSF_BLOCK_SIZE, OUTPUT_RATE, interleave};
+use crate::decode::dsd::{
+    DSD_RATES, MAX_DSF_BLOCK_SIZE, OUTPUT_RATE, dsf_channel_positions, interleave,
+};
 use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
 
@@ -16,6 +20,7 @@ pub struct DsfHeader {
     pub sample_bits: u64,
     pub block_size: usize,
     pub metadata_offset: u64,
+    pub(super) channel_type: u32,
 }
 
 impl DsfHeader {
@@ -30,15 +35,19 @@ impl DsfHeader {
         }
 
         let metadata_offset = u64::from_le_bytes(header[20..28].try_into().unwrap());
+        let channel_type = u32::from_le_bytes(header[48..52].try_into().unwrap());
         let channels = u32::from_le_bytes(header[52..56].try_into().unwrap()) as usize;
         let sample_rate = u32::from_le_bytes(header[56..60].try_into().unwrap());
         let bits_per_sample = u32::from_le_bytes(header[60..64].try_into().unwrap());
         let sample_bits = u64::from_le_bytes(header[64..72].try_into().unwrap());
         let block_size = u32::from_le_bytes(header[72..76].try_into().unwrap()) as usize;
 
-        if !(1..=2).contains(&channels) {
+        let layout = dsf_channel_positions(channel_type)
+            .ok_or_else(|| Error::Audio(format!("DSF: unsupported channel type {channel_type}")))?;
+        if channels != layout.len() {
             return Err(Error::Audio(format!(
-                "DSF: unsupported channel count {channels}"
+                "DSF: channel type {channel_type} expects {} channels, file has {channels}",
+                layout.len()
             )));
         }
 
@@ -76,6 +85,7 @@ impl DsfHeader {
             sample_bits,
             block_size,
             metadata_offset,
+            channel_type,
         })
     }
 
@@ -86,12 +96,15 @@ impl DsfHeader {
 
 pub struct DsfReader {
     file: BufReader<File>,
+    source_channels: usize,
     channels: usize,
     sample_rate: u32,
     sample_bits: u64,
     block_size: usize,
     bits_read: u64,
     filters: Vec<ChannelFilter>,
+    /// Ordered speaker layout for multichannel files that downmix to stereo.
+    layout: Option<Vec<Position>>,
     /// Reused input and per-channel filter outputs, one block at a time.
     block: Vec<u8>,
     channel_pcm: Vec<Vec<f32>>,
@@ -189,18 +202,35 @@ impl DsfReader {
         let mut file = BufReader::new(File::open(path)?);
         file.seek(SeekFrom::Start(DATA_OFFSET))?;
 
+        let layout = if header.channels > 2 {
+            Some(
+                dsf_channel_positions(header.channel_type)
+                    .ok_or_else(|| {
+                        Error::Audio(format!(
+                            "DSF: unsupported channel type {}",
+                            header.channel_type
+                        ))
+                    })?
+                    .to_vec(),
+            )
+        } else {
+            None
+        };
+        let output_channels = if layout.is_some() { 2 } else { header.channels };
         let filters = (0..header.channels)
             .map(|_| ChannelFilter::new(header.sample_rate))
             .collect();
 
         Ok(Self {
             file,
-            channels: header.channels,
+            source_channels: header.channels,
+            channels: output_channels,
             sample_rate: header.sample_rate,
             sample_bits: header.sample_bits,
             block_size: header.block_size,
             bits_read: 0,
             filters,
+            layout,
             block: vec![0u8; header.channels * header.block_size],
             channel_pcm: vec![Vec::new(); header.channels],
         })
@@ -214,6 +244,10 @@ impl DsfReader {
         self.channels
     }
 
+    pub fn source_channels(&self) -> usize {
+        self.source_channels
+    }
+
     pub fn duration_ms(&self) -> u64 {
         self.sample_bits.saturating_mul(1000) / self.sample_rate as u64
     }
@@ -222,7 +256,7 @@ impl DsfReader {
         let bits = ms_to_frames(position_ms, self.sample_rate).min(self.sample_bits);
         let block_bits = (self.block_size * 8) as u64;
         let block_index = bits / block_bits;
-        let offset = DATA_OFFSET + block_index * (self.channels * self.block_size) as u64;
+        let offset = DATA_OFFSET + block_index * (self.source_channels * self.block_size) as u64;
 
         self.file.seek(SeekFrom::Start(offset))?;
         self.bits_read = block_index * block_bits;
@@ -266,6 +300,13 @@ impl DsfReader {
             }
         }
 
-        Ok(Some(interleave(&self.channel_pcm, self.channels)))
+        let samples = interleave(&self.channel_pcm, self.source_channels);
+        if let Some(layout) = &self.layout {
+            let stereo = crate::downmix::downmix_positions_to_stereo(&samples, layout)
+                .map_err(|message| Error::Audio(format!("DSF: {message}")))?;
+            Ok(Some(stereo))
+        } else {
+            Ok(Some(samples))
+        }
     }
 }

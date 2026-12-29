@@ -362,7 +362,7 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
             audio_test_dsd_compression_label(dsd.compression),
         ));
         lines.push(
-            "DSD 频谱证据未启用：仅校验容器与 1-bit 位流，不输出断崖、镜像、固定尖峰或源率推断。"
+            "DSD 频谱证据未启用：仅逐声道校验容器与 1-bit 位流，不输出断崖、镜像、固定尖峰或源率推断。"
                 .into(),
         );
         lines.push(match dsd.compression {

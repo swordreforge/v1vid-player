@@ -15,12 +15,14 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::decode::dsd::{dff_is_context_id, dff_named_position, dsf_channel_positions};
 use crate::decode::dst::DstDecoder;
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, SampleFormat,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, MAX_AUDIO_CHANNELS,
+    SampleFormat,
 };
 
 pub(super) const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
@@ -308,17 +310,20 @@ fn parse_dsf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedDsd> {
             "DSF declares zero channels",
         ));
     }
-    if !matches!(channel_num, 1 | 2) {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            format!("unsupported DSD channel count {channel_num}"),
-        ));
-    }
-    let expected_channel_type = channel_num;
-    if channel_type != expected_channel_type {
+    let expected_channels = dsf_channel_positions(channel_type)
+        .map(|positions| positions.len())
+        .ok_or_else(|| {
+            AudioTestError::new(
+                ErrorCode::InvalidMetadata,
+                format!("unsupported DSF channel type {channel_type}"),
+            )
+        })?;
+    if channel_num as usize != expected_channels {
         return Err(AudioTestError::new(
             ErrorCode::InvalidMetadata,
-            format!("DSF channel type {channel_type} does not match channel count {channel_num}"),
+            format!(
+                "DSF channel type {channel_type} expects {expected_channels} channels, file has {channel_num}"
+            ),
         ));
     }
     if bits_per_sample != 1 {
@@ -792,7 +797,7 @@ fn parse_dff_prop(open_file: &mut OpenFile, payload: u64, size: u64) -> Result<D
                         "DSDIFF CHNL declares zero channels",
                     ));
                 }
-                if !matches!(count_channels, 1 | 2) {
+                if count_channels > usize::from(MAX_AUDIO_CHANNELS) {
                     return Err(AudioTestError::new(
                         ErrorCode::UnsupportedSampleFormat,
                         format!("unsupported DSD channel count {count_channels}"),
@@ -806,6 +811,42 @@ fn parse_dff_prop(open_file: &mut OpenFile, payload: u64, size: u64) -> Result<D
                             "DSDIFF CHNL size {sub_size} does not match {count_channels} channel IDs"
                         ),
                     ));
+                }
+                let mut raw_ids = vec![0u8; 4 * count_channels];
+                read_exact_at(open_file, body + 2, &mut raw_ids, "DSDIFF CHNL IDs")?;
+                let mut seen_positions = 0u64;
+                let mut seen_ids: Vec<[u8; 4]> = Vec::with_capacity(count_channels);
+                for id in raw_ids.as_chunks::<4>().0.iter().copied() {
+                    if seen_ids.contains(&id) {
+                        return Err(AudioTestError::new(
+                            ErrorCode::InvalidMetadata,
+                            format!(
+                                "DSDIFF CHNL repeats channel ID {:?}",
+                                String::from_utf8_lossy(&id)
+                            ),
+                        ));
+                    }
+                    seen_ids.push(id);
+                    if let Some(position) = dff_named_position(id) {
+                        if seen_positions & position.bits() != 0 {
+                            return Err(AudioTestError::new(
+                                ErrorCode::InvalidMetadata,
+                                format!(
+                                    "DSDIFF CHNL repeats speaker position for channel ID {:?}",
+                                    String::from_utf8_lossy(&id)
+                                ),
+                            ));
+                        }
+                        seen_positions |= position.bits();
+                    } else if !dff_is_context_id(id) {
+                        return Err(AudioTestError::new(
+                            ErrorCode::InvalidMetadata,
+                            format!(
+                                "unknown DSDIFF channel ID {:?}",
+                                String::from_utf8_lossy(&id)
+                            ),
+                        ));
+                    }
                 }
                 channels = Some(count_channels);
             }

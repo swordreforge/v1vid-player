@@ -62,22 +62,43 @@ pub(crate) fn downmix_positioned_to_stereo(
         _ => return Err("multichannel layout has no standard speaker positions"),
     };
     let channel_count = channels.count();
-    if !positions.contains(Position::FRONT_LEFT) || !positions.contains(Position::FRONT_RIGHT) {
-        return Err("multichannel layout has no front left/right pair");
-    }
-    if !samples.len().is_multiple_of(channel_count) {
-        return Err("sample count is not aligned to the channel layout");
-    }
     let ordered: Vec<Position> = positions.iter().collect();
     if ordered.len() != channel_count {
         return Err("channel layout count mismatch");
+    }
+    downmix_positions_to_stereo(samples, &ordered)
+}
+
+/// Downmixes a multichannel buffer whose channel order is an explicit list of
+/// speaker positions (DSF channel types and DSDIFF `CHNL` identifiers carry
+/// their order directly rather than a bit mask).
+pub(crate) fn downmix_positions_to_stereo(
+    samples: &[f32],
+    positions: &[Position],
+) -> Result<Vec<f32>, &'static str> {
+    let channel_count = positions.len();
+    if channel_count <= 2 {
+        return Err("downmix requires more than two channels");
+    }
+    if !positions.contains(&Position::FRONT_LEFT) || !positions.contains(&Position::FRONT_RIGHT) {
+        return Err("multichannel layout has no front left/right pair");
+    }
+    let mut seen = Position::empty();
+    for position in positions {
+        if *position == Position::empty() || seen.contains(*position) {
+            return Err("multichannel layout has duplicate speaker positions");
+        }
+        seen |= *position;
+    }
+    if !samples.len().is_multiple_of(channel_count) {
+        return Err("sample count is not aligned to the channel layout");
     }
     let frames = samples.len() / channel_count;
     let mut output = Vec::with_capacity(frames * 2);
     for frame in samples.chunks_exact(channel_count) {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
-        for (sample, position) in frame.iter().zip(&ordered) {
+        for (sample, position) in frame.iter().zip(positions) {
             let sample = *sample;
             if *position == Position::FRONT_LEFT {
                 left += sample;
@@ -210,6 +231,47 @@ mod tests {
         assert_eq!(
             downmix_positioned_to_stereo(&[1.0; 5], &positions(&[Position::FRONT_LEFT])),
             Err("downmix requires more than two channels")
+        );
+    }
+
+    #[test]
+    fn explicit_position_order_downmixes_and_rejects_bad_layouts() {
+        // A DSD-style ordered list whose CHNL order is not the canonical
+        // sorted order: rear right, center, front right, LFE, front left.
+        let ordered = [
+            Position::REAR_RIGHT,
+            Position::FRONT_CENTER,
+            Position::FRONT_RIGHT,
+            Position::LFE1,
+            Position::FRONT_LEFT,
+        ];
+        let stereo = downmix_positions_to_stereo(&[1.0, 2.0, 3.0, 4.0, 5.0], &ordered).unwrap();
+        assert!((stereo[0] - (5.0 + 2.0 * SURROUND)).abs() < 1e-6);
+        assert!((stereo[1] - (3.0 + 2.0 * SURROUND + 1.0 * SURROUND)).abs() < 1e-6);
+        assert_eq!(
+            downmix_positions_to_stereo(
+                &[1.0; 6],
+                &[
+                    Position::FRONT_LEFT,
+                    Position::FRONT_RIGHT,
+                    Position::FRONT_LEFT,
+                    Position::FRONT_LEFT,
+                    Position::FRONT_LEFT,
+                    Position::FRONT_LEFT,
+                ]
+            ),
+            Err("multichannel layout has duplicate speaker positions")
+        );
+        assert_eq!(
+            downmix_positions_to_stereo(
+                &[1.0; 3],
+                &[
+                    Position::FRONT_LEFT,
+                    Position::REAR_LEFT,
+                    Position::REAR_RIGHT
+                ]
+            ),
+            Err("multichannel layout has no front left/right pair")
         );
     }
 }

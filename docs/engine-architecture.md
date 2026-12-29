@@ -317,9 +317,10 @@ entries and stores only the index, never the mapping.
 `src/decode/` is the lowest layer, below both `player` and
 `analysis`. `decode/mod.rs` holds `Reader`/`Decoder`/`Pipeline` and dispatches by
 extension before Symphonia; the format readers sit beside it:
-`.dsf` / `.dff` → `decode/dsd.rs` (DSF and DSDIFF parsers, DST `DSTF` frames through
-`decode/dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through
-`DsdRawSource` for native passthrough, which is skipped for CUE spans), `.wv` →
+`.dsf` / `.dff` → `decode/dsd/` (DSF and DSDIFF parsers, DST `DSTF` frames through
+`decode/dst.rs`, + FIR → 176.4 kHz; multichannel layouts downmix to stereo, and both
+also provide raw `DSD_U32_BE` streams through `DsdRawSource` for mono/stereo native
+passthrough, which is skipped for CUE spans and multichannel files), `.wv` →
 `decode/wavpack.rs` (`oxideav-wavpack` block layer: block headers scanned once at
 open into a sample-accurate index, then per-block decode; PCM or DSD blocks, DSD
 PCM decimated through the shared DSD filter and raw DSD exposed for native/DoP), `.ape` →
@@ -335,9 +336,14 @@ rear/side at `1/sqrt(2)`, LFE dropped), matching the Opus coefficients without a
 the Vorbis channel order. WavPack sets are decoded member-by-member from the `StreamIndex`
 set grouping and interleaved in wire order; their first-member `0x0D` Microsoft channel
 mask maps directly onto Symphonia's positioned layout, and a multichannel set without an
-exact usable mask is rejected. `Channels::Discrete` >2 (AIFF >3), multichannel APE and
-multichannel DSDIFF are rejected explicitly instead of keeping only FL/FR. WavPack
-hybrid streams (`.wvc` correction files are not read) are rejected explicitly.
+exact usable mask is rejected. Multichannel DSF (channel types 1–7, up to 5.1) and
+DSDIFF (ordered `CHNL` identifiers; raw 1–8 channels, DST 1–6 channels) map each
+source channel to a speaker position and downmix with the same coefficients; duplicate
+or unknown/context-specific IDs and layouts without front left/right are rejected
+explicitly instead of keeping only FL/FR. Raw/native/DoP DSD passthrough stays
+mono/stereo, so multichannel DSF/DFF automatically uses the PCM downmix path.
+`Channels::Discrete` >2 (AIFF >3) and multichannel APE are rejected explicitly.
+WavPack hybrid streams (`.wvc` correction files are not read) are rejected explicitly.
 DSD-in-WavPack (DSD64–1024 mono/stereo) decodes `0x0E` blocks through the same
 `oxideav-wavpack` CRC-gated path: PCM output goes through the shared `ChannelFilter`
 to 176.4 kHz (24-bit), and raw native/DoP output regroups MSB-first bytes into

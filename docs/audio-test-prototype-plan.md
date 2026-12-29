@@ -143,8 +143,9 @@
   352.8/384；WAV/AIFF/WavPack/APE 支持全部四个；有损保持 ≤192 kHz；80 kHz 断崖搜索上限、
   `STANDARD_RATES` 与 NFFT/证据校准仍待后续算法阶段）、原生 DSD 只读位流层（DSF/DSDIFF raw/
   DST；DSF/DSDIFF 有界头与块校验、DSF 块填充/位序/可选 ID3v2 指针、DSDIFF PROP/FS/CHNL/
-  CMPR/FRTE 校验，DST 通过低层 `decode::dst` 直接解码且失败拒绝；DSD64–1024 单/双声道，
-  1-bit 位精确 CUE span/raw seek/DST 帧解码；WavPack DSD 经 `0x0E` 块逐块 CRC 解码并复用
+  CMPR/FRTE 校验与已知且唯一 CHNL 声道 ID，DST 通过低层 `decode::dst` 直接解码且失败拒绝；
+  DSD64–1024：DSF channel type 1–7 到 6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道，
+  1-bit 位精确 CUE span/raw seek/DST 帧解码；WavPack DSD 1–2 声道经 `0x0E` 块逐块 CRC 解码并复用
   同一位切片；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
   packet delay/padding trim、拒绝 NaN/Inf/不支持的 Vorbis 等；Opus mapping family 1 的
@@ -248,9 +249,9 @@ v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`a
    `ctl audio-test`、报告分页/过期/取消及双向互斥）与 A2 基础只读页（第五页签、逐声道文字证据、
    分页、取消、旧 daemon 降级、未校准/过期提示、256 点频谱曲线及左/右/叠加切换）；**待补**：
    多路径/专辑范围选择与 quick/全曲模式；不提供目标试算按钮。A2 真实显示环境验收待做。
-4. **已完成（DSD 只读位流）**：DSF / DSDIFF raw / DST 严格只读支持（`audio_test/dsd.rs`）、
-   WavPack DSD 1–2 声道（`0x0E` 块逐块 CRC，无频域推断）与 `DsdObservation` 报告标记；
-   仅做容器与 1-bit 位流/DST 解压校验，不输出 DSD 频域证据、源率候选或目标；DSD→PCM
-   观测抽取口径/校准留待独立评审。
+4. **已完成（DSD 只读位流）**：DSF / DSDIFF raw / DST 严格只读支持（`audio_test/dsd.rs`；
+   DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道）、WavPack DSD 1–2 声道
+   （`0x0E` 块逐块 CRC，无频域推断）与 `DsdObservation` 报告标记；仅做容器与 1-bit 位流/DST
+   解压校验，不输出 DSD 频域证据、源率候选或目标；DSD→PCM 观测抽取口径/校准留待独立评审。
 5. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
    写入阶段在校准与单独评审之后再进入。
