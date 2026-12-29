@@ -23,7 +23,7 @@ use super::strict::{
     AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, SampleFormat,
 };
 
-const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
+pub(super) const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
 const DSF_HEADER_LEN: u64 = 92;
 const DSF_DATA_OFFSET: u64 = 92;
 const DSF_MAX_BLOCK_SIZE: usize = 1 << 20;
@@ -706,6 +706,10 @@ fn parse_dff(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedDsd> {
                 metadata,
             })
         }
+        super::strict::DsdCompression::WavPack => Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "DSDIFF cannot report WavPack DSD compression",
+        )),
     }
 }
 
@@ -1261,7 +1265,7 @@ fn ensure_dst_frame(
     Ok(())
 }
 
-fn slice_dsd_bits(
+pub(super) fn slice_dsd_bits(
     channels: &[Vec<u8>],
     channel_count: usize,
     offset_bits: usize,

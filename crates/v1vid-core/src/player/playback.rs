@@ -329,15 +329,29 @@ impl PlaybackContext<'_> {
 /// Only whole files qualify: passthrough streams the file from its first
 /// block, so a CUE span of a DSD file has to stay on the PCM path where its
 /// start and end are honoured.
+#[cfg(any(target_os = "linux", windows))]
+fn is_wavpack_dsd_track(track: &Track) -> bool {
+    let path = Path::new(track.media());
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("wv"))
+        && (crate::variant::is_dsd(track) || crate::decode::wavpack::probe_dsd(path).is_some())
+}
+
 #[cfg(target_os = "linux")]
 fn native_candidate(track: &Track) -> bool {
-    track.cue_span().is_none()
-        && Path::new(track.media())
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| {
-                value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff")
-            })
+    if track.cue_span().is_some() {
+        return false;
+    }
+    let path = Path::new(track.media());
+    let wavpack_dsd = is_wavpack_dsd_track(track);
+    let extension_matches = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff") || wavpack_dsd
+        });
+    extension_matches && (!wavpack_dsd || track.channels.is_none_or(|channels| channels <= 2))
 }
 
 /// Whether this track should use DoP at all: whole DSD files while the user
@@ -348,10 +362,14 @@ fn dop_candidate(track: &Track, shared: &Shared) -> bool {
         return false;
     }
 
+    let wavpack_dsd = is_wavpack_dsd_track(track);
     Path::new(track.media())
         .extension()
         .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff"))
+        .is_some_and(|value| {
+            value.eq_ignore_ascii_case("dsf") || value.eq_ignore_ascii_case("dff") || wavpack_dsd
+        })
+        && (!wavpack_dsd || track.channels.is_none_or(|channels| channels <= 2))
 }
 
 /// Opens a whole DSD file for DoP, but only after the output accepted the DoP
@@ -1286,5 +1304,40 @@ mod tests {
             samples.abs_diff(expected) < 600,
             "half of {frames} frames expected, {samples} samples arrived"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wavpack_dsd_tracks_are_native_candidates_only_when_mono_or_stereo() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/audio_test/dsd64_tone.wv");
+        let stereo = Track {
+            path: fixture.to_string_lossy().into_owned(),
+            codec: Some("DSD".into()),
+            channels: Some(2),
+            ..Track::default()
+        };
+        assert!(native_candidate(&stereo));
+        // A stale scan may still label the codec WavPack; the header probe
+        // still routes native DSD playback correctly.
+        let stale_codec = Track {
+            codec: Some("WavPack".into()),
+            ..stereo.clone()
+        };
+        assert!(native_candidate(&stale_codec));
+        let multichannel = Track {
+            channels: Some(4),
+            ..stereo
+        };
+        assert!(!native_candidate(&multichannel));
+        let pcm_wavpack = Track {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/audio_test/stereo_48k_16b.wv")
+                .to_string_lossy()
+                .into_owned(),
+            codec: Some("WavPack".into()),
+            ..Track::default()
+        };
+        assert!(!native_candidate(&pcm_wavpack));
     }
 }

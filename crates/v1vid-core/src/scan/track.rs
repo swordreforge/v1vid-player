@@ -196,7 +196,7 @@ pub(super) fn read_track_cached(
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
 
-    Some(Track {
+    let mut track = Track {
         id: 0,
         path: path.to_string_lossy().to_string(),
         title,
@@ -227,7 +227,19 @@ pub(super) fn read_track_cached(
         reference: None,
         cue_start_ms: None,
         cue_end_ms: None,
-    })
+    };
+    if extension_is(path, &["wv"])
+        && let Some(info) = crate::decode::wavpack::probe_dsd(path)
+    {
+        track.codec = Some("DSD".to_string());
+        track.sample_rate = Some(info.sample_rate);
+        track.channels = u32::try_from(info.channels).ok();
+        track.duration_ms = info.duration_ms;
+        track.bitrate = track
+            .channels
+            .map(|channels| info.sample_rate / 1000 * channels);
+    }
+    Some(track)
 }
 
 /// Sidecar lookup, unless the strict cover policy forbids guessing.
@@ -826,6 +838,18 @@ mod tests {
         assert_eq!(caf_alac.channels, Some(2));
         assert_eq!(caf_alac.duration_ms, 100);
         assert!(crate::variant::is_lossless(&caf_alac));
+
+        let dsd_wv = read_track(
+            &fixture_root.join("audio_test/dsd64_tone.wv"),
+            ScanOptions::default(),
+        )
+        .expect("DSD WavPack track");
+        assert_eq!(dsd_wv.codec.as_deref(), Some("DSD"));
+        assert_eq!(dsd_wv.sample_rate, Some(2_822_400));
+        assert_eq!(dsd_wv.channels, Some(2));
+        assert_eq!(dsd_wv.duration_ms, 58);
+        assert!(crate::variant::is_dsd(&dsd_wv));
+        assert!(crate::variant::is_lossless(&dsd_wv));
 
         for extension in ["caf", "w64", "rf64", "bw64"] {
             assert!(crate::scan::is_audio(Path::new(&format!(

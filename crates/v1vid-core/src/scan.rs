@@ -414,6 +414,7 @@ fn cue_spans(
 
 fn is_dsd(path: &Path) -> bool {
     extension_is(path, &["dsf", "dff"])
+        || (extension_is(path, &["wv"]) && crate::decode::wavpack::probe_dsd(path).is_some())
 }
 
 /// Comparison key for a media file: symlinked roots and CUE `FILE` names can
@@ -517,10 +518,14 @@ mod tests {
     }
 
     #[test]
-    fn both_dsd_extensions_count_as_dsd() {
+    fn dsd_extensions_and_dsd_wavpack_count_as_dsd() {
         assert!(is_dsd(Path::new("album.dsf")));
         assert!(is_dsd(Path::new("album.dff")));
         assert!(!is_dsd(Path::new("album.flac")));
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        assert!(is_dsd(&fixtures.join("dsd64_tone.wv")));
+        assert!(!is_dsd(&fixtures.join("stereo_48k_16b.wv")));
+        assert!(!is_dsd(&fixtures.join("stereo_96k_24b.wv")));
     }
 
     #[test]

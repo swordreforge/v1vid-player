@@ -7,7 +7,7 @@ v1vid is built around a local music library and audio quality. This page is a us
 ## Library and formats
 
 - Local SQLite library with scan roots, search and playlists.
-- **Formats**: MP3, FLAC, Opus, AAC-LC / HE-AAC / xHE-AAC (M4A), WavPack, Monkey's Audio (APE), WAV/AIFF, DSF/DSDIFF (including DST-compressed DSDIFF) and CUE virtual tracks.
+- **Formats**: MP3, FLAC, Opus, AAC-LC / HE-AAC / xHE-AAC (M4A), WavPack (including DSD), Monkey's Audio (APE), WAV/AIFF, DSF/DSDIFF (including DST-compressed DSDIFF) and CUE virtual tracks.
 - **CUE sheets**: a single-`FILE` sheet with two or more tracks becomes virtual tracks (`path#cueN`) with tags from the sheet. Multi-`FILE` "tracks+.cue" rips stay individual files.
 - **Covers**: embedded pictures are extracted, including APEv2 `Cover Art (Front)` in WavPack / APE / MP3. Sidecar cover fallback is opt-in through `strict_covers`.
 - **Quality variants**: different files of the same logical song (for example FLAC + MP3) stay separate rows but collapse to one entry in queues and playlists, preferring the higher-quality file. Manual per-song choices are session-local.

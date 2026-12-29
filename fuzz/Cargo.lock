@@ -3280,9 +3280,9 @@ checksum = "aef80c61f11680a0381b05fea01df41088f31b7c6d490408e729e5092ce91c91"
 
 [[package]]
 name = "oxideav-core"
-version = "0.1.43"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce90bfbe978dfc46d0c98d137b7c4566ac8eaae8c9209585eb53a8aedb0ef53c"
+checksum = "955674e1e16afb39cbc6332076392acbcad6769b9662340bb084d06cb3a4c3ab"
 dependencies = [
  "bytemuck",
  "serde_json",
@@ -3291,9 +3291,9 @@ dependencies = [
 
 [[package]]
 name = "oxideav-wavpack"
-version = "0.0.5"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff032a975588a0e09ca9b07ba08e6d46942cffdb1f8a617f583aefe3a6c624cb"
+checksum = "c3e6f827f1a92dfd2cce6c2bbd546a305d635ac5dba71ea7ed958eae6f8f64ea"
 dependencies = [
  "oxideav-core",
 ]

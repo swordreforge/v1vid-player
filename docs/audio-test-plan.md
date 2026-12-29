@@ -116,7 +116,7 @@ A1/A2 当前仅实现 `library.audio_test.*`、`ctl audio-test` 与 `ToolsTab::A
    有效引用经 `Track::media()` 读取 keeper 并标来源；同一媒体同一片段可共享计算。
    CUE 用 `cue_span()` 限定 `[start,end)`，错位、缺边界或无法可靠定位时跳过，不能退回整盘。
 2. 只读首版先覆盖可核实的 FLAC、整数 PCM WAV 单/双声道。其他格式显示规格和不支持原因；
-   有损文件可后续增加对照图。DSD（DSF/DSDIFF，含 DST）当前只做原生 1-bit 位流/容器只读校验，
+   有损文件可后续增加对照图。DSD（DSF/DSDIFF 含 DST、DSD WavPack 单/双声道）当前只做原生 1-bit 位流/容器/块 CRC 只读校验，
   暂不输出频域证据或源率推断；DoP、混合编码、多声道、采样率不明或中途变化均不推断。
    `Track` 字段只辅助筛选，重新探测流参数；禁止使用输出设备、EQ、ReplayGain、DSP 后的信号。
 3. `decode/` 增加严格本地 PCM 读取接口，复用现有解封装，保留转换前的采样率、声道布局、帧数和错误。

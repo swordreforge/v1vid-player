@@ -1128,6 +1128,22 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert!(dsd_lines.iter().any(|line| line.contains("无容器校验和")));
     assert!(dsd_lines.iter().all(|line| !line.contains("活跃")));
     assert_eq!(super::audio_test::audio_test_dsd_rate_label(64), "DSD64");
+    let mut dsd_wavpack_entry = dsd_entry.clone();
+    if let Some(evidence) = &mut dsd_wavpack_entry.evidence {
+        evidence.container = ContainerKind::WavPack;
+        if let Some(dsd) = &mut evidence.dsd {
+            dsd.compression = DsdCompression::WavPack;
+        }
+    }
+    let dsd_wavpack_spec = super::audio_test::audio_test_entry_spec_line(&dsd_wavpack_entry);
+    assert!(dsd_wavpack_spec.contains("观测 DSD64 WavPack 无损压缩"));
+    let dsd_wavpack_lines = super::audio_test::audio_test_entry_evidence_lines(&dsd_wavpack_entry);
+    assert!(
+        dsd_wavpack_lines
+            .iter()
+            .any(|line| line.contains("逐块 CRC 校验"))
+    );
+    assert!(dsd_wavpack_lines.iter().all(|line| !line.contains("活跃")));
     if let Some(evidence) = &mut dsd_entry.evidence {
         evidence.coverage = Some(SampledCoverage {
             source_ms: 20,

@@ -10,10 +10,11 @@
 //! scanner walks the 32-byte block headers without mapping the whole file,
 //! caches only one bounded block at a time, and decodes each block through
 //! the CRC-gated path. Lossless integer 16/24/32-bit (including shifted/large
-//! integer profiles) and 32-bit float blocks are supported, including
+//! integer profiles), 32-bit float and DSD blocks are supported. PCM may use
 //! multichannel sets grouped by the block markers and declared through the
-//! first member's `0x0D` channel info; hybrid, DSD and low-latency blocks are
-//! rejected explicitly.
+//! first member's `0x0D` channel info; DSD is limited to mono/stereo native
+//! 1-bit streams (DSD64–1024) with exact bit-level spans and no spectral
+//! inference. Hybrid blocks are rejected explicitly.
 
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,6 +24,7 @@ use oxideav_wavpack::{
     parse_block_header,
 };
 
+use super::dsd::{DSD_RATES, slice_dsd_bits};
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
@@ -35,7 +37,6 @@ const HEADER_LEN: u64 = 32;
 const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BLOCK_FRAMES: u32 = 1 << 20;
 const MAX_BLOCKS: usize = 1_000_000;
-const DSD_SUB_BLOCK: u8 = 0x0e;
 
 #[derive(Debug, Clone, Copy)]
 struct BlockEntry {
@@ -65,7 +66,12 @@ struct OpenSet {
     members: Vec<BlockEntry>,
 }
 
-pub(super) struct WavPackState {
+pub(super) enum WavPackState {
+    Pcm(Box<WavPackPcmState>),
+    Dsd(Box<WavPackDsdState>),
+}
+
+pub(super) struct WavPackPcmState {
     sets: Vec<SetEntry>,
     float: bool,
     span_start: u64,
@@ -80,9 +86,25 @@ pub(super) struct WavPackState {
     finished: bool,
 }
 
+pub(super) struct WavPackDsdState {
+    sets: Vec<SetEntry>,
+    native_rate: u32,
+    span_start: u64,
+    source_frames: u64,
+    span_mode: FlacSpanMode,
+    chunk_frames: usize,
+    next_set: usize,
+    decoded_bytes: u64,
+    emitted_frames: u64,
+    pending: VecDeque<AudioChunk>,
+    stop_after_pending: bool,
+    finished: bool,
+}
+
 struct FirstBlockFacts {
     sample_rate: u32,
     metadata_blocks: Vec<String>,
+    is_dsd: bool,
 }
 
 pub(super) fn open(
@@ -100,25 +122,95 @@ pub(super) fn open(
         AudioTestError::new(ErrorCode::SpecMismatch, "WavPack set has no member blocks")
     })?;
     let facts = inspect_first_block(open_file, first_member, first_set.channels)?;
+    let total_bytes = scan.total_frames;
+    if let Some(declared) = scan.declared_total
+        && declared != total_bytes
+    {
+        return Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            format!("WavPack header declares {declared} frames but blocks contain {total_bytes}"),
+        ));
+    }
+    let channels = scan.channels;
+    if facts.is_dsd {
+        if !DSD_RATES.contains(&facts.sample_rate) {
+            return Err(AudioTestError::new(
+                ErrorCode::UnsupportedSampleRate,
+                format!("unsupported WavPack DSD sample rate {}", facts.sample_rate),
+            ));
+        }
+        if channels == 0 || channels > 2 {
+            return Err(AudioTestError::new(
+                ErrorCode::UnsupportedSampleFormat,
+                format!("unsupported WavPack DSD channel count {channels}"),
+            ));
+        }
+        let total_bits = total_bytes.checked_mul(8).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "WavPack DSD bit count overflow")
+        })?;
+        let sample_rate = facts.sample_rate;
+        let span = match span_ms {
+            Some((start_ms, end_ms)) => {
+                let span = FrameSpan::from_milliseconds(start_ms, end_ms, sample_rate)?;
+                span.validate_against(total_bits)?;
+                Some(span)
+            }
+            None => None,
+        };
+        if span_mode == FlacSpanMode::SeekSpan && span.is_none() {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "WavPack SeekSpan mode requires a finite span",
+            ));
+        }
+        let span_start = span.map_or(0, |span| span.start_frame);
+        let span_end = span.map_or(total_bits, |span| span.end_frame);
+        let start_set = if span_mode == FlacSpanMode::SeekSpan {
+            scan.sets
+                .partition_point(|set| set.end_frame().saturating_mul(8) <= span_start)
+        } else {
+            0
+        };
+        let source_frames = span_end - span_start;
+        let probe = AudioProbe {
+            container: ContainerKind::WavPack,
+            codec: CodecKind::WavPackDsd,
+            sample_format: SampleFormat::Dsd,
+            lossy: false,
+            sample_rate,
+            channels,
+            downmixed_from_channels: None,
+            bits_per_sample: 1,
+            total_frames: total_bits,
+            span,
+            source_frames,
+            metadata_blocks: facts.metadata_blocks,
+        };
+        let state = WavPackDsdState {
+            sets: scan.sets,
+            native_rate: sample_rate,
+            span_start,
+            source_frames,
+            span_mode,
+            chunk_frames,
+            next_set: start_set,
+            decoded_bytes: 0,
+            emitted_frames: 0,
+            pending: VecDeque::new(),
+            stop_after_pending: false,
+            finished: false,
+        };
+        return Ok((probe, WavPackState::Dsd(Box::new(state))));
+    }
+
     if !SUPPORTED_SAMPLE_RATES.contains(&facts.sample_rate) {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleRate,
             format!("unsupported WavPack sample rate {}", facts.sample_rate),
         ));
     }
-
-    let total_frames = scan.total_frames;
-    if let Some(declared) = scan.declared_total
-        && declared != total_frames
-    {
-        return Err(AudioTestError::new(
-            ErrorCode::SpecMismatch,
-            format!("WavPack header declares {declared} frames but blocks contain {total_frames}"),
-        ));
-    }
-
+    let total_frames = total_bytes;
     let sample_rate = facts.sample_rate;
-    let channels = scan.channels;
     let bits_per_sample = scan.bits_per_sample;
     let float = scan.float;
     let span = match span_ms {
@@ -167,7 +259,7 @@ pub(super) fn open(
         source_frames,
         metadata_blocks,
     };
-    let state = WavPackState {
+    let state = WavPackPcmState {
         sets: scan.sets,
         float,
         span_start,
@@ -181,7 +273,7 @@ pub(super) fn open(
         stop_after_pending: false,
         finished: false,
     };
-    Ok((probe, state))
+    Ok((probe, WavPackState::Pcm(Box::new(state))))
 }
 
 struct ScanResult {
@@ -389,13 +481,19 @@ fn scan_blocks(open_file: &mut OpenFile, file_len: u64) -> Result<ScanResult> {
     })?;
     let channels = stream_channels
         .ok_or_else(|| AudioTestError::new(ErrorCode::SpecMismatch, "WavPack has no audio sets"))?;
-    let bits_per_sample = u16::from(first_flags.bytes_per_sample()) * 8;
+    let is_dsd = first_flags.is_dsd();
+    let bits_per_sample = if is_dsd {
+        1
+    } else {
+        u16::from(first_flags.bytes_per_sample()) * 8
+    };
+    let float = !is_dsd && first_flags.float_data;
 
     Ok(ScanResult {
         sets,
         channels,
         bits_per_sample,
-        float: first_flags.float_data,
+        float,
         total_frames: expected_frame,
         declared_total,
     })
@@ -406,12 +504,6 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedCodec,
             "hybrid/lossy WavPack is not supported",
-        ));
-    }
-    if flags.low_latency_block {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedCodec,
-            "low-latency WavPack blocks are not supported",
         ));
     }
     if flags.false_stereo && (flags.mono || version < 0x0410) {
@@ -432,21 +524,30 @@ fn validate_audio_flags(flags: &Flags, version: u16, first: Option<Flags>) -> Re
             "non-byte-aligned WavPack bit depth is not supported",
         ));
     }
-    let bytes_per_sample = flags.bytes_per_sample();
-    let bits_per_sample = u16::from(bytes_per_sample) * 8;
-    let supported = if flags.float_data {
-        bits_per_sample == 32
+    if flags.is_dsd() {
+        if flags.float_data || flags.int32_mode || flags.bytes_per_sample() != 1 {
+            return Err(AudioTestError::new(
+                ErrorCode::UnsupportedSampleFormat,
+                "malformed DSD WavPack block flags",
+            ));
+        }
     } else {
-        matches!(bits_per_sample, 16 | 24 | 32)
-    };
-    if !supported {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            format!("unsupported WavPack bits per sample {bits_per_sample}"),
-        ));
+        let bits_per_sample = u16::from(flags.bytes_per_sample()) * 8;
+        let supported = if flags.float_data {
+            bits_per_sample == 32
+        } else {
+            matches!(bits_per_sample, 16 | 24 | 32)
+        };
+        if !supported {
+            return Err(AudioTestError::new(
+                ErrorCode::UnsupportedSampleFormat,
+                format!("unsupported WavPack bits per sample {bits_per_sample}"),
+            ));
+        }
     }
     if let Some(first) = first
-        && (flags.bytes_per_sample() != first.bytes_per_sample()
+        && (flags.is_dsd() != first.is_dsd()
+            || flags.bytes_per_sample() != first.bytes_per_sample()
             || flags.left_shift != first.left_shift
             || flags.float_data != first.float_data
             || flags.int32_mode != first.int32_mode
@@ -469,7 +570,6 @@ fn inspect_first_block(
     let bytes = read_block(open_file, first)?;
     let (block, _) =
         parse_block(&bytes).map_err(|error| map_parse_error("wavpack first block", error))?;
-    reject_dsd(&block)?;
     // Parse the optional MD5 and channel-info sub-blocks even when they are
     // not verified/used, so malformed metadata is rejected at open time.
     let _md5 = block
@@ -486,12 +586,37 @@ fn inspect_first_block(
             .map_err(|error| map_parse_error("wavpack int32-info metadata", error))?;
     }
     validate_channel_info(&block, channels)?;
-    let sample_rate = block
-        .sample_rate()
-        .map_err(|error| map_parse_error("wavpack sample rate metadata", error))?
-        .ok_or_else(|| {
-            AudioTestError::new(ErrorCode::InvalidMetadata, "WavPack sample rate is missing")
-        })?;
+    let is_dsd = block.is_dsd();
+    let sample_rate = if is_dsd {
+        let _header = block
+            .dsd_header()
+            .map_err(|error| map_parse_error("wavpack DSD header", error))?
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::InvalidMetadata, "WavPack DSD header is missing")
+            })?;
+        let native_rate = block
+            .dsd_native_sample_rate()
+            .map_err(|error| map_parse_error("wavpack DSD rate", error))?
+            .ok_or_else(|| {
+                AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "WavPack DSD sample rate is missing",
+                )
+            })?;
+        u32::try_from(native_rate).map_err(|_| {
+            AudioTestError::new(
+                ErrorCode::UnsupportedSampleRate,
+                format!("unsupported WavPack DSD sample rate {native_rate}"),
+            )
+        })?
+    } else {
+        block
+            .sample_rate()
+            .map_err(|error| map_parse_error("wavpack sample rate metadata", error))?
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::InvalidMetadata, "WavPack sample rate is missing")
+            })?
+    };
     let mut metadata_blocks = Vec::new();
     for sub_block in block.sub_blocks() {
         let name = sub_block_name(sub_block.id);
@@ -502,6 +627,7 @@ fn inspect_first_block(
     Ok(FirstBlockFacts {
         sample_rate,
         metadata_blocks,
+        is_dsd,
     })
 }
 
@@ -542,20 +668,6 @@ fn validate_channel_info(block: &oxideav_wavpack::WavPackBlock<'_>, channels: u1
     }
 }
 
-fn reject_dsd(block: &oxideav_wavpack::WavPackBlock<'_>) -> Result<()> {
-    if block
-        .sub_blocks()
-        .iter()
-        .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
-    {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedCodec,
-            "DSD-in-WavPack streams are not supported",
-        ));
-    }
-    Ok(())
-}
-
 fn sub_block_name(id: SubBlockId) -> &'static str {
     match id {
         SubBlockId::Dummy => "dummy",
@@ -571,18 +683,36 @@ fn sub_block_name(id: SubBlockId) -> &'static str {
         SubBlockId::PackedCorrectionData => "packed_correction_data",
         SubBlockId::PackedOverflowBits => "packed_overflow_bits",
         SubBlockId::MultichannelInfo => "multichannel_info",
+        SubBlockId::DsdBlock => "dsd_block",
         SubBlockId::RiffHeader => "riff_header",
         SubBlockId::RiffTrailer => "riff_trailer",
+        SubBlockId::AltHeader => "alt_header",
+        SubBlockId::AltTrailer => "alt_trailer",
         SubBlockId::EncodingDetails => "encoding_details",
         SubBlockId::Md5Checksum => "md5_checksum",
         SubBlockId::NonStandardSampleRate => "non_standard_sample_rate",
-        SubBlockId::Unknown(_) => "unknown",
+        SubBlockId::AltExtension => "alt_extension",
+        SubBlockId::AltMd5Checksum => "alt_md5_checksum",
+        SubBlockId::NewConfigBlock => "new_config_block",
+        SubBlockId::ChannelIdentities => "channel_identities",
+        SubBlockId::BlockChecksum => "block_checksum",
+        _ => "unknown",
     }
 }
 
 pub(super) fn next_chunk(
     open_file: &mut OpenFile,
     state: &mut WavPackState,
+) -> Result<Option<AudioChunk>> {
+    match state {
+        WavPackState::Pcm(state) => next_pcm_chunk(open_file, state),
+        WavPackState::Dsd(state) => next_dsd_chunk(open_file, state),
+    }
+}
+
+fn next_pcm_chunk(
+    open_file: &mut OpenFile,
+    state: &mut WavPackPcmState,
 ) -> Result<Option<AudioChunk>> {
     if let Some(chunk) = state.pending.pop_front() {
         return Ok(Some(chunk));
@@ -591,12 +721,12 @@ pub(super) fn next_chunk(
         return Ok(None);
     }
     if state.stop_after_pending {
-        return finish(state);
+        return finish_pcm(state);
     }
 
     loop {
         let Some(set) = state.sets.get(state.next_set).cloned() else {
-            return finish(state);
+            return finish_pcm(state);
         };
         state.next_set += 1;
         let channels = usize::from(set.channels);
@@ -609,7 +739,12 @@ pub(super) fn next_chunk(
             let bytes = read_block(open_file, *member)?;
             let (block, _) =
                 parse_block(&bytes).map_err(|error| map_parse_error("wavpack block", error))?;
-            reject_dsd(&block)?;
+            if block.is_dsd() {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "DSD WavPack block inside a PCM stream",
+                ));
+            }
             if slot == 0 {
                 validate_channel_info(&block, set.channels)?;
             }
@@ -736,13 +871,13 @@ pub(super) fn next_chunk(
                 return Ok(Some(chunk));
             }
             if state.stop_after_pending {
-                return finish(state);
+                return finish_pcm(state);
             }
         }
     }
 }
 
-fn finish(state: &mut WavPackState) -> Result<Option<AudioChunk>> {
+fn finish_pcm(state: &mut WavPackPcmState) -> Result<Option<AudioChunk>> {
     state.finished = true;
     if state.emitted_frames != state.source_frames {
         return Err(AudioTestError::new(
@@ -761,6 +896,183 @@ fn finish(state: &mut WavPackState) -> Result<Option<AudioChunk>> {
                 format!(
                     "WavPack decoded {} frames, blocks contain {total_frames}",
                     state.decoded_frames
+                ),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+fn next_dsd_chunk(
+    open_file: &mut OpenFile,
+    state: &mut WavPackDsdState,
+) -> Result<Option<AudioChunk>> {
+    if let Some(chunk) = state.pending.pop_front() {
+        return Ok(Some(chunk));
+    }
+    if state.finished {
+        return Ok(None);
+    }
+    if state.stop_after_pending {
+        return finish_dsd(state);
+    }
+
+    loop {
+        let Some(set) = state.sets.get(state.next_set).cloned() else {
+            return finish_dsd(state);
+        };
+        state.next_set += 1;
+        let channels = usize::from(set.channels);
+        let frames = usize::try_from(set.frames)
+            .map_err(|_| AudioTestError::new(ErrorCode::LimitExceeded, "WavPack set too large"))?;
+
+        let mut member_planes: Vec<(usize, Vec<u8>)> = Vec::with_capacity(set.members.len());
+        let mut member_channels_total = 0usize;
+        for (slot, member) in set.members.iter().enumerate() {
+            let bytes = read_block(open_file, *member)?;
+            let (block, _) =
+                parse_block(&bytes).map_err(|error| map_parse_error("wavpack block", error))?;
+            if !block.is_dsd() {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "PCM WavPack block inside a DSD stream",
+                ));
+            }
+            let native_rate = block
+                .dsd_native_sample_rate()
+                .map_err(|error| map_parse_error("wavpack DSD rate", error))?
+                .and_then(|rate| u32::try_from(rate).ok());
+            if native_rate != Some(state.native_rate) {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    "WavPack DSD sample rate changed mid-file",
+                ));
+            }
+            if slot == 0 {
+                validate_channel_info(&block, set.channels)?;
+            }
+            let (pcm, crc_ok) = block
+                .decode_member_samples_muted()
+                .map_err(|error| map_decode_error("wavpack decode", error))?;
+            if !crc_ok {
+                return Err(AudioTestError::new(
+                    ErrorCode::BadChecksum,
+                    format!(
+                        "WavPack block at frame {} failed its block CRC",
+                        set.first_frame
+                    ),
+                ));
+            }
+            let member_channels = usize::from(member.channels);
+            let expected_member_samples = frames.checked_mul(member_channels).ok_or_else(|| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "WavPack block too large")
+            })?;
+            if pcm.len() != expected_member_samples {
+                return Err(AudioTestError::new(
+                    ErrorCode::DecodeFailed,
+                    format!(
+                        "WavPack DSD member block produced {} samples, expected {expected_member_samples}",
+                        pcm.len()
+                    ),
+                ));
+            }
+            let mut member = Vec::with_capacity(pcm.len());
+            for value in pcm {
+                let byte = u8::try_from(value).map_err(|_| {
+                    AudioTestError::new(ErrorCode::DecodeFailed, "WavPack DSD byte outside 0..=255")
+                })?;
+                member.push(byte);
+            }
+            member_channels_total += member_channels;
+            member_planes.push((member_channels, member));
+        }
+        if member_channels_total != channels {
+            return Err(AudioTestError::new(
+                ErrorCode::DecodeFailed,
+                format!(
+                    "WavPack DSD set members carry {member_channels_total} channels, expected {channels}"
+                ),
+            ));
+        }
+
+        let mut planes = vec![Vec::with_capacity(frames); channels];
+        for frame in 0..frames {
+            let mut column = 0usize;
+            for (member_channels, member) in &member_planes {
+                let start = frame * member_channels;
+                for index in 0..*member_channels {
+                    planes[column + index].push(member[start + index]);
+                }
+                column += member_channels;
+            }
+        }
+
+        state.decoded_bytes = state
+            .decoded_bytes
+            .checked_add(u64::from(set.frames))
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::SpecMismatch, "WavPack DSD frame overflow")
+            })?;
+        let set_start_bit = set.first_frame.checked_mul(8).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "WavPack DSD bit offset overflow")
+        })?;
+        let set_end_bit = set.end_frame().checked_mul(8).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "WavPack DSD bit offset overflow")
+        })?;
+        let span_end = state.span_start + state.source_frames;
+        let output_start = set_start_bit.max(state.span_start);
+        let output_end = set_end_bit.min(span_end);
+        if output_start < output_end {
+            let mut offset = (output_start - set_start_bit) as usize;
+            let mut remaining = usize::try_from(output_end - output_start)
+                .map_err(|_| AudioTestError::new(ErrorCode::LimitExceeded, "DSD span too long"))?;
+            while remaining > 0 {
+                let take = remaining.min(state.chunk_frames.max(1));
+                let sliced = slice_dsd_bits(&planes, channels, offset, take);
+                state.pending.push_back(AudioChunk::new_dsd(sliced, take)?);
+                offset += take;
+                remaining -= take;
+            }
+            state.emitted_frames = state
+                .emitted_frames
+                .checked_add(output_end - output_start)
+                .ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::SpecMismatch, "WavPack DSD bit overflow")
+                })?;
+            if state.span_mode == FlacSpanMode::SeekSpan
+                && state.emitted_frames >= state.source_frames
+            {
+                state.stop_after_pending = true;
+            }
+            if let Some(chunk) = state.pending.pop_front() {
+                return Ok(Some(chunk));
+            }
+            if state.stop_after_pending {
+                return finish_dsd(state);
+            }
+        }
+    }
+}
+
+fn finish_dsd(state: &mut WavPackDsdState) -> Result<Option<AudioChunk>> {
+    state.finished = true;
+    if state.emitted_frames != state.source_frames {
+        return Err(AudioTestError::new(
+            ErrorCode::FrameGap,
+            format!(
+                "WavPack DSD emitted {} bits, expected {}",
+                state.emitted_frames, state.source_frames
+            ),
+        ));
+    }
+    if state.span_mode == FlacSpanMode::FullFile {
+        let total_bytes = state.sets.last().map(SetEntry::end_frame).unwrap_or(0);
+        if state.decoded_bytes != total_bytes {
+            return Err(AudioTestError::new(
+                ErrorCode::FrameGap,
+                format!(
+                    "WavPack DSD decoded {} bytes, blocks contain {total_bytes}",
+                    state.decoded_bytes
                 ),
             ));
         }

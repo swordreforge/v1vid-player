@@ -10,27 +10,34 @@
 //! - A hybrid stream (`.wv` plus optional `.wvc` correction file) is
 //!   rejected explicitly: the correction file is not read, so playing the
 //!   lossy base stream as if it were lossless would be a silent downgrade.
-//! - DSD payloads (sub-block `0x0e`) have no decoder here and are
-//!   rejected instead of being played as noise.
-//! - Multichannel sets are decoded member-by-member and interleaved in
+//! - DSD blocks (`0x0E` sub-block, 1–2 channels) are decoded with the
+//!   `oxideav-wavpack` range decoder: the PCM path feeds native 1-bit bytes
+//!   through the shared DSD channel filter at 176.4 kHz, while the raw reader
+//!   returns MSB-first `DSD_U32_BE` blocks for native/DoP output (DSD64–1024
+//!   whose byte count per channel is a multiple of 4). Multichannel DSD sets
+//!   are rejected rather than truncated.
+//! - Multichannel PCM sets are decoded member-by-member and interleaved in
 //!   wire order. Playback downmixes the positioned layout described by the
 //!   stream's `0x0D` channel mask; sets without a usable speaker layout
 //!   are rejected rather than truncated to the front pair.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use oxideav_wavpack::{SetEntry, StreamIndex, SubBlockId, parse_block, parse_block_header};
+use oxideav_wavpack::{
+    SetEntry, StreamIndex, SubBlockId, TOTAL_SAMPLES_UNKNOWN, parse_block, parse_block_header,
+};
 
+use crate::decode::dsd::{ChannelFilter, DSD_RATES, OUTPUT_RATE};
 use crate::decode::mmap::{Identity, MappedFile};
 use crate::decode::ms_to_frames;
 use crate::error::{Error, Result};
 
 const MAGIC: [u8; 4] = *b"wvpk";
 const HEADER_LEN: usize = 32;
-/// WavPack 5 carries DSD bitstreams under this metadata sub-block.
-const DSD_SUB_BLOCK: u8 = 0x0e;
+const RAW_DSD_CHUNK_BYTES: usize = 4096;
 /// How many files keep a scanned index.
 ///
 /// A CUE album is one file with many spans, so caching the scan makes the
@@ -38,18 +45,33 @@ const DSD_SUB_BLOCK: u8 = 0x0e;
 /// session over many albums from growing without bound; eviction is arbitrary.
 const SCAN_CACHE_LIMIT: usize = 16;
 
+#[derive(Debug, Clone, Copy)]
+struct DsdInfo {
+    /// Native 1-bit sample rate (for example 2,822,400 Hz for DSD64).
+    native_rate: u32,
+    /// Bytes per second per channel (native rate / 8), the unit of WavPack
+    /// DSD block indices and header sample counts.
+    byte_rate: u32,
+}
+
 struct Scanned {
     index: StreamIndex,
-    /// Header facts the first block already told us, kept so a cache hit does
-    /// not need to parse that block again.
+    /// Output PCM rate for the WavPack reader (native PCM rate or 176.4 kHz
+    /// for DSD decimation).
     sample_rate: u32,
+    /// Time-base rate for set frames and seeking (PCM sample rate or DSD
+    /// byte rate).
+    time_rate: u32,
     /// Source channel count (members summed across one set).
     channels: usize,
     bit_depth: u8,
     float: bool,
     /// Microsoft WAVE speaker mask from the first set's `0x0D` sub-block.
     channel_mask: Option<u32>,
-    /// Set when the stream was refused (DSD payload or hybrid profile).
+    /// Present for DSD streams.
+    dsd: Option<DsdInfo>,
+    /// Set when the stream was refused (hybrid profile or unsupported DSD
+    /// shape).
     unsupported: Option<&'static str>,
 }
 
@@ -127,13 +149,17 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
     let (block, _) = parse_block(&bytes[entry.byte_range()])
         .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
 
-    let unsupported = if block
+    let is_dsd = block.is_dsd();
+    let has_dsd_sub_block = block
         .sub_blocks()
         .iter()
-        .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
-    {
-        Some("wavpack: DSD streams are not supported")
-    } else if block.flags().hybrid {
+        .any(|sub| sub.id == SubBlockId::DsdBlock);
+    if has_dsd_sub_block && !is_dsd {
+        return Err(Error::Audio(
+            "wavpack: DSD sub-block on a non-DSD block".into(),
+        ));
+    }
+    let unsupported = if block.flags().hybrid {
         Some("wavpack: hybrid streams require .wvc correction support, which is not implemented")
     } else {
         None
@@ -148,53 +174,111 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
     let channel_info = block
         .channel_info()
         .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
-    let channel_mask = match channel_info {
-        Some(info) => {
-            if usize::from(info.count) != channels {
-                return Err(Error::Audio(format!(
-                    "wavpack: channel info declares {} channels, stream has {channels}",
-                    info.count
-                )));
-            }
-            let assigned = info.assigned_positions() as usize;
-            if assigned > channels || info.mask >> 18 != 0 {
-                return Err(Error::Audio(
-                    "wavpack: malformed multichannel speaker mask".into(),
-                ));
-            }
-            if channels > 2 && (info.mask == 0 || assigned != channels) {
-                return Err(Error::Audio(
-                    "wavpack: multichannel stream has no usable speaker mask".into(),
-                ));
-            }
-            Some(info.mask)
+    if let Some(info) = &channel_info {
+        if usize::from(info.count) != channels {
+            return Err(Error::Audio(format!(
+                "wavpack: channel info declares {} channels, stream has {channels}",
+                info.count
+            )));
         }
-        None => {
-            if channels > 2 {
-                return Err(Error::Audio(
-                    "wavpack: multichannel stream is missing channel info".into(),
-                ));
-            }
-            None
+        let assigned = info.assigned_positions() as usize;
+        if assigned > channels || info.mask >> 18 != 0 {
+            return Err(Error::Audio(
+                "wavpack: malformed multichannel speaker mask".into(),
+            ));
         }
-    };
-    if channels > 2 {
-        let mask = channel_mask.unwrap_or(0);
-        crate::downmix::channels_from_wave_mask(channels, mask)
-            .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
     }
 
-    let sample_rate = block.sample_rate().ok().flatten().unwrap_or(0);
-    let bit_depth = block.flags().effective_bit_depth();
-    let float = block.is_float();
+    let (channel_mask, dsd) = if is_dsd {
+        if channels > 2 {
+            return Err(Error::Audio(
+                "wavpack: multichannel DSD streams are not supported".into(),
+            ));
+        }
+        if block.flags().float_data || block.flags().int32_mode || block.flags().left_shift != 0 {
+            return Err(Error::Audio(
+                "wavpack: DSD block has incompatible PCM format flags".into(),
+            ));
+        }
+        let _header = block
+            .dsd_header()
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?
+            .ok_or_else(|| Error::Audio("wavpack: DSD block has no 0x0E header".into()))?;
+        let native_rate = block
+            .dsd_native_sample_rate()
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?
+            .ok_or_else(|| Error::Audio("wavpack: unknown DSD sample rate".into()))?;
+        let native_rate = u32::try_from(native_rate).map_err(|_| {
+            Error::Audio(format!(
+                "wavpack: unsupported DSD sample rate {native_rate}"
+            ))
+        })?;
+        if !DSD_RATES.contains(&native_rate) {
+            return Err(Error::Audio(format!(
+                "wavpack: unsupported DSD sample rate {native_rate}"
+            )));
+        }
+        let byte_rate = native_rate / 8;
+        if byte_rate == 0 {
+            return Err(Error::Audio("wavpack: invalid DSD byte rate".into()));
+        }
+        (
+            None,
+            Some(DsdInfo {
+                native_rate,
+                byte_rate,
+            }),
+        )
+    } else {
+        let mask = match &channel_info {
+            Some(info) => {
+                if channels > 2
+                    && (info.mask == 0 || info.assigned_positions() as usize != channels)
+                {
+                    return Err(Error::Audio(
+                        "wavpack: multichannel stream has no usable speaker mask".into(),
+                    ));
+                }
+                Some(info.mask)
+            }
+            None => {
+                if channels > 2 {
+                    return Err(Error::Audio(
+                        "wavpack: multichannel stream is missing channel info".into(),
+                    ));
+                }
+                None
+            }
+        };
+        if channels > 2 {
+            let mask = mask.unwrap_or(0);
+            crate::downmix::channels_from_wave_mask(channels, mask)
+                .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
+        }
+        (mask, None)
+    };
+
+    let (sample_rate, time_rate, bit_depth, float) = if let Some(info) = dsd {
+        (OUTPUT_RATE, info.byte_rate, 24, false)
+    } else {
+        let rate = block.sample_rate().ok().flatten().unwrap_or(0);
+        (
+            rate,
+            rate,
+            block.flags().effective_bit_depth(),
+            block.is_float(),
+        )
+    };
 
     Ok(Scanned {
         index,
         sample_rate,
+        time_rate,
         channels,
         bit_depth,
         float,
         channel_mask,
+        dsd,
         unsupported,
     })
 }
@@ -207,6 +291,8 @@ pub struct WavpackReader {
     /// Frames to drop at the start of the next decoded set (after a seek).
     skip_frames: u64,
     sample_rate: u32,
+    /// Time-base rate for duration/seek (PCM sample rate or DSD byte rate).
+    time_rate: u32,
     /// Source channels per frame before any stereo downmix.
     source_channels: usize,
     /// Output channels per frame (stereo for a downmixed multichannel set).
@@ -214,6 +300,7 @@ pub struct WavpackReader {
     channel_mask: Option<u32>,
     bit_depth: u8,
     float: bool,
+    dsd_filters: Vec<ChannelFilter>,
 }
 
 impl WavpackReader {
@@ -235,14 +322,22 @@ impl WavpackReader {
         } else {
             source_channels
         };
+        let dsd_filters = match scan.dsd {
+            Some(info) => (0..source_channels)
+                .map(|_| ChannelFilter::new(info.native_rate))
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(Self {
             map,
             sample_rate: scan.sample_rate,
+            time_rate: scan.time_rate,
             source_channels,
             channels,
             channel_mask: scan.channel_mask,
             bit_depth: scan.bit_depth,
             float: scan.float,
+            dsd_filters,
             scan,
             set_position: 0,
             skip_frames: 0,
@@ -262,11 +357,11 @@ impl WavpackReader {
     }
 
     pub fn duration_ms(&self) -> u64 {
-        self.total_frames().saturating_mul(1000) / self.sample_rate.max(1) as u64
+        self.total_frames().saturating_mul(1000) / self.time_rate.max(1) as u64
     }
 
     pub fn seek(&mut self, position_ms: u64) -> Result<()> {
-        let target = ms_to_frames(position_ms, self.sample_rate).min(self.total_frames());
+        let target = ms_to_frames(position_ms, self.time_rate).min(self.total_frames());
         let sets = self.scan.index.sets();
 
         match sets.iter().position(|set| set.contains_frame(target)) {
@@ -284,11 +379,17 @@ impl WavpackReader {
                 self.skip_frames = 0;
             }
         }
+        for filter in &mut self.dsd_filters {
+            filter.reset();
+        }
 
         Ok(())
     }
 
     pub fn next_pcm(&mut self) -> Result<Option<Vec<f32>>> {
+        if self.scan.dsd.is_some() {
+            return self.next_dsd_pcm();
+        }
         loop {
             let Some(set) = self.scan.index.sets().get(self.set_position).cloned() else {
                 return Ok(None);
@@ -327,6 +428,54 @@ impl WavpackReader {
             if !samples.is_empty() {
                 return Ok(Some(samples));
             }
+        }
+    }
+
+    fn next_dsd_pcm(&mut self) -> Result<Option<Vec<f32>>> {
+        loop {
+            let Some(set) = self.scan.index.sets().get(self.set_position).cloned() else {
+                return Ok(None);
+            };
+            let info = self.scan.dsd.expect("DSD reader has DSD info");
+            let mut bytes = {
+                let data = self.map.bytes()?;
+                decode_dsd_set(data, &self.scan.index, &set, self.source_channels, info)?
+            };
+            self.set_position += 1;
+
+            if self.skip_frames > 0 {
+                let width = self.source_channels.max(1);
+                let frames = bytes.len() / width;
+                let dropped = (self.skip_frames as usize).min(frames);
+                bytes.drain(..dropped * width);
+                self.skip_frames -= dropped as u64;
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+            let frames = bytes.len() / self.source_channels;
+            let channels = self.source_channels;
+            let mut pcm_planes: Vec<Vec<f32>> = Vec::with_capacity(channels);
+            for (channel, filter) in self.dsd_filters.iter_mut().enumerate() {
+                let mut lsb = Vec::with_capacity(frames);
+                for frame in 0..frames {
+                    lsb.push(bytes[frame * channels + channel].reverse_bits());
+                }
+                let mut plane = Vec::new();
+                filter.process_into(&lsb, frames * 8, &mut plane);
+                pcm_planes.push(plane);
+            }
+            let out_frames = pcm_planes.iter().map(Vec::len).min().unwrap_or(0);
+            if out_frames == 0 {
+                continue;
+            }
+            let mut samples = Vec::with_capacity(out_frames * channels);
+            for frame in 0..out_frames {
+                for plane in &pcm_planes {
+                    samples.push(plane[frame]);
+                }
+            }
+            return Ok(Some(samples));
         }
     }
 
@@ -423,13 +572,9 @@ fn decode_member_block(
                 .into(),
         ));
     }
-    if block
-        .sub_blocks()
-        .iter()
-        .any(|sub| sub.id == SubBlockId::Unknown(DSD_SUB_BLOCK))
-    {
+    if block.is_dsd() {
         return Err(Error::Audio(
-            "wavpack: DSD streams are not supported".into(),
+            "wavpack: DSD block inside a PCM stream".into(),
         ));
     }
     if block.is_float() != float || block.flags().effective_bit_depth() != bit_depth {
@@ -455,6 +600,92 @@ fn decode_member_block(
         .iter()
         .map(|&sample| sample as f32 / scale)
         .collect())
+}
+
+fn decode_dsd_set(
+    bytes: &[u8],
+    index: &StreamIndex,
+    set: &SetEntry,
+    source_channels: usize,
+    info: DsdInfo,
+) -> Result<Vec<u8>> {
+    let frames = set.frames as usize;
+    let mut members: Vec<(usize, Vec<u8>)> = Vec::with_capacity(set.member_entries().len());
+    let mut total_channels = 0usize;
+    for &entry_index in set.member_entries().iter() {
+        let entry = index
+            .entries()
+            .get(entry_index)
+            .ok_or_else(|| Error::Audio("wavpack: index entry out of range".into()))?;
+        let (block, _) = parse_block(&bytes[entry.byte_range()])
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+        if !block.is_dsd() {
+            return Err(Error::Audio(
+                "wavpack: PCM block inside a DSD stream".into(),
+            ));
+        }
+        if block.flags().hybrid {
+            return Err(Error::Audio("wavpack: hybrid DSD block is invalid".into()));
+        }
+        let native_rate = block
+            .dsd_native_sample_rate()
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?
+            .and_then(|rate| u32::try_from(rate).ok())
+            .ok_or_else(|| Error::Audio("wavpack: unknown DSD sample rate".into()))?;
+        if native_rate != info.native_rate {
+            return Err(Error::Audio(
+                "wavpack: DSD sample rate changed mid-stream".into(),
+            ));
+        }
+        let member_channels = if block.flags().mono { 1 } else { 2 };
+        if member_channels != entry.member_channels() {
+            return Err(Error::Audio(
+                "wavpack: DSD member channel count disagrees with the index".into(),
+            ));
+        }
+        let (pcm, crc_ok) = block
+            .decode_member_samples_muted()
+            .map_err(|error| Error::Audio(format!("wavpack: {error}")))?;
+        if !crc_ok {
+            return Err(Error::Audio(format!(
+                "wavpack: DSD block at frame {} failed its block CRC",
+                set.first_frame
+            )));
+        }
+        if pcm.len() != frames * member_channels {
+            return Err(Error::Audio(format!(
+                "wavpack: DSD member block produced {} values, expected {}",
+                pcm.len(),
+                frames * member_channels
+            )));
+        }
+        let mut member = Vec::with_capacity(pcm.len());
+        for value in pcm {
+            let byte = u8::try_from(value).map_err(|_| {
+                Error::Audio("wavpack: DSD sample outside the 0..=255 byte range".into())
+            })?;
+            member.push(byte);
+        }
+        total_channels += member_channels;
+        members.push((member_channels, member));
+    }
+    if total_channels != source_channels {
+        return Err(Error::Audio(format!(
+            "wavpack: DSD set has {total_channels} channels, expected {source_channels}"
+        )));
+    }
+    let mut interleaved = vec![0u8; frames * source_channels];
+    for frame in 0..frames {
+        let out = &mut interleaved[frame * source_channels..(frame + 1) * source_channels];
+        let mut column = 0usize;
+        for (member_channels, member) in &members {
+            let start = frame * member_channels;
+            out[column..column + member_channels]
+                .copy_from_slice(&member[start..start + member_channels]);
+            column += member_channels;
+        }
+    }
+    Ok(interleaved)
 }
 
 /// Byte offset just past the last `wvpk` block.
@@ -498,6 +729,239 @@ fn audio_region_end(map: &[u8]) -> Result<usize> {
     }
 
     Ok(offset)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WavpackDsdInfo {
+    pub channels: usize,
+    /// Native 1-bit DSD rate (for example 2,822,400 Hz for DSD64).
+    pub sample_rate: u32,
+    pub duration_ms: u64,
+}
+
+/// Cheap first-block probe for the scanner: returns DSD facts without
+/// building or caching the whole block index.
+pub(crate) fn probe_dsd(path: &Path) -> Option<WavpackDsdInfo> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; HEADER_LEN];
+    file.read_exact(&mut header).ok()?;
+    if header[..4] != MAGIC {
+        return None;
+    }
+    let (parsed, _) = parse_block_header(&header).ok()?;
+    let block_len = 8usize.checked_add(usize::try_from(parsed.ck_size).ok()?)?;
+    if !(HEADER_LEN..=64 * 1024 * 1024).contains(&block_len) {
+        return None;
+    }
+    let mut block_bytes = vec![0u8; block_len];
+    block_bytes[..HEADER_LEN].copy_from_slice(&header);
+    file.read_exact(&mut block_bytes[HEADER_LEN..]).ok()?;
+    let (block, _) = parse_block(&block_bytes).ok()?;
+    if !block.is_dsd() {
+        return None;
+    }
+    if block.flags().float_data || block.flags().int32_mode || block.flags().left_shift != 0 {
+        return None;
+    }
+    let _header = block.dsd_header().ok()??;
+    let native_rate = u32::try_from(block.dsd_native_sample_rate().ok()??).ok()?;
+    if !DSD_RATES.contains(&native_rate) {
+        return None;
+    }
+    let byte_rate = native_rate / 8;
+    let channels = block
+        .channel_geometry()
+        .ok()
+        .flatten()
+        .map(|geometry| usize::from(geometry.channels))
+        .unwrap_or(if block.flags().mono { 1 } else { 2 });
+    if channels == 0 {
+        return None;
+    }
+    let total_bytes = if parsed.total_samples != TOTAL_SAMPLES_UNKNOWN {
+        u64::from(parsed.total_samples)
+    } else {
+        u64::from(parsed.block_samples)
+    };
+    let duration_ms = total_bytes.saturating_mul(1000) / u64::from(byte_rate.max(1));
+    Some(WavpackDsdInfo {
+        channels,
+        sample_rate: native_rate,
+        duration_ms,
+    })
+}
+
+/// Raw DSD reader for native passthrough / DoP: decodes WavPack DSD blocks
+/// and emits MSB-first `DSD_U32_BE` groups (four bytes per channel in turn).
+pub(crate) struct WavpackDsdRawReader {
+    map: MappedFile,
+    scan: std::sync::Arc<Scanned>,
+    channels: usize,
+    total_bytes: u64,
+    set_position: usize,
+    skip_frames: u64,
+    pending: Vec<Vec<u8>>,
+    eof: bool,
+}
+
+impl WavpackDsdRawReader {
+    fn open(path: &Path) -> Result<Self> {
+        let map = MappedFile::open(path)?;
+        let scan = scan_cached(&map)?;
+        if let Some(message) = scan.unsupported {
+            return Err(Error::Audio(message.into()));
+        }
+        let info = scan
+            .dsd
+            .ok_or_else(|| Error::Audio("wavpack: not a DSD stream".into()))?;
+        if scan.channels == 0 || scan.channels > 2 {
+            return Err(Error::Audio(
+                "wavpack: multichannel DSD streams are not supported".into(),
+            ));
+        }
+        let total_bytes = scan
+            .index
+            .sets()
+            .last()
+            .map(SetEntry::end_frame)
+            .unwrap_or(0);
+        if total_bytes == 0 || !total_bytes.is_multiple_of(4) {
+            return Err(Error::Audio(format!(
+                "wavpack: DSD stream is {total_bytes} bytes per channel, not a multiple of 4"
+            )));
+        }
+        let _ = info;
+        let channels = scan.channels;
+        Ok(Self {
+            map,
+            channels,
+            total_bytes,
+            scan,
+            set_position: 0,
+            skip_frames: 0,
+            pending: vec![Vec::new(); channels],
+            eof: false,
+        })
+    }
+
+    fn layout(&self) -> crate::decode::dsd::DsdLayout {
+        let info = self.scan.dsd.expect("DSD reader has DSD info");
+        crate::decode::dsd::DsdLayout {
+            channels: self.channels,
+            sample_rate: info.native_rate,
+        }
+    }
+
+    fn next_raw_block(&mut self) -> Result<Option<Vec<u8>>> {
+        loop {
+            let ready = self.pending.first().map_or(0, Vec::len);
+            if ready >= RAW_DSD_CHUNK_BYTES || (self.eof && ready > 0) {
+                let aligned = ready - (ready % 4);
+                if aligned == 0 {
+                    if self.eof {
+                        return Err(Error::Audio(
+                            "wavpack: DSD stream ended on a partial 4-byte group".into(),
+                        ));
+                    }
+                } else {
+                    let take = aligned.min(RAW_DSD_CHUNK_BYTES);
+                    let chunks: Vec<Vec<u8>> = self
+                        .pending
+                        .iter_mut()
+                        .map(|pending| pending.drain(..take).collect())
+                        .collect();
+                    let mut output = Vec::with_capacity(take * self.channels);
+                    for group in (0..take).step_by(4) {
+                        for chunk in &chunks {
+                            output.extend_from_slice(&chunk[group..group + 4]);
+                        }
+                    }
+                    return Ok(Some(output));
+                }
+            }
+            if self.eof {
+                if ready == 0 {
+                    return Ok(None);
+                }
+                return Err(Error::Audio(
+                    "wavpack: DSD stream ended on a partial 4-byte group".into(),
+                ));
+            }
+            let Some(set) = self.scan.index.sets().get(self.set_position).cloned() else {
+                self.eof = true;
+                continue;
+            };
+            let info = self.scan.dsd.expect("DSD reader has DSD info");
+            let mut bytes = {
+                let data = self.map.bytes()?;
+                decode_dsd_set(data, &self.scan.index, &set, self.channels, info)?
+            };
+            self.set_position += 1;
+            if self.skip_frames > 0 {
+                let width = self.channels;
+                let frames = bytes.len() / width;
+                let dropped = (self.skip_frames as usize).min(frames);
+                bytes.drain(..dropped * width);
+                self.skip_frames -= dropped as u64;
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+            let frames = bytes.len() / self.channels;
+            for frame in 0..frames {
+                for channel in 0..self.channels {
+                    self.pending[channel].push(bytes[frame * self.channels + channel]);
+                }
+            }
+        }
+    }
+
+    fn seek_raw(&mut self, position_ms: u64) -> Result<()> {
+        let info = self.scan.dsd.expect("DSD reader has DSD info");
+        let bits = ms_to_frames(position_ms, info.native_rate);
+        let mut bytes = (bits / 8).min(self.total_bytes);
+        bytes -= bytes % 4;
+        for pending in &mut self.pending {
+            pending.clear();
+        }
+        self.eof = false;
+        let sets = self.scan.index.sets();
+        match sets.iter().position(|set| set.contains_frame(bytes)) {
+            Some(position) => {
+                self.skip_frames = bytes - set_start(&sets[position]);
+                self.set_position = position;
+            }
+            None => {
+                self.set_position = sets
+                    .iter()
+                    .position(|set| set_start(set) > bytes)
+                    .unwrap_or(sets.len());
+                self.skip_frames = 0;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl crate::decode::dsd::DsdRawSource for WavpackDsdRawReader {
+    fn next_block(&mut self) -> Result<Option<Vec<u8>>> {
+        self.next_raw_block()
+    }
+
+    fn seek(&mut self, position_ms: u64) -> Result<()> {
+        self.seek_raw(position_ms)
+    }
+}
+
+pub(crate) fn open_dsd_raw(
+    path: &Path,
+) -> Result<(
+    Box<dyn crate::decode::dsd::DsdRawSource>,
+    crate::decode::dsd::DsdLayout,
+)> {
+    let reader = WavpackDsdRawReader::open(path)?;
+    let layout = reader.layout();
+    Ok((Box::new(reader), layout))
 }
 
 #[cfg(test)]
@@ -695,6 +1159,145 @@ mod tests {
             .to_string();
         assert!(error.contains("speaker"), "unexpected error: {error}");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn reference_dsd_pcm(raw_planes: &[Vec<u8>], native_rate: u32, from_byte: usize) -> Vec<f32> {
+        let mut filters: Vec<ChannelFilter> = raw_planes
+            .iter()
+            .map(|_| ChannelFilter::new(native_rate))
+            .collect();
+        let mut planes: Vec<Vec<f32>> = Vec::with_capacity(raw_planes.len());
+        for (bytes, filter) in raw_planes.iter().zip(filters.iter_mut()) {
+            let mut lsb = Vec::with_capacity(bytes.len() - from_byte);
+            lsb.extend(bytes[from_byte..].iter().map(|byte| byte.reverse_bits()));
+            let mut plane = Vec::new();
+            filter.process_into(&lsb, lsb.len() * 8, &mut plane);
+            planes.push(plane);
+        }
+        let frames = planes.iter().map(Vec::len).min().unwrap_or(0);
+        let mut interleaved = Vec::with_capacity(frames * planes.len());
+        for frame in 0..frames {
+            for plane in &planes {
+                interleaved.push(plane[frame]);
+            }
+        }
+        interleaved
+    }
+
+    #[test]
+    fn dsd_fixtures_decimate_match_raw_and_seek() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let cases = [
+            (
+                "dsd64_tone.wv",
+                2_822_400u32,
+                58u64,
+                40_960usize,
+                0xd90f_d1e6_d85b_6325u64,
+            ),
+            (
+                "dsd64_stored.wv",
+                2_822_400,
+                11,
+                8_192,
+                0x4e2e_48c3_8662_b9aa,
+            ),
+            (
+                "dsd512_stereo.wv",
+                22_579_200,
+                10,
+                57_344,
+                0x2160_95c7_da0b_e325,
+            ),
+        ];
+        for (name, native_rate, duration_ms, raw_len, expected_hash) in cases {
+            let path = root.join(name);
+            let mut reader = WavpackReader::open(&path).unwrap();
+            assert_eq!(reader.sample_rate(), 176_400, "{name}");
+            assert_eq!(reader.bit_depth(), 24, "{name}");
+            assert_eq!(reader.channels(), 2, "{name}");
+            assert_eq!(reader.duration_ms(), duration_ms, "{name}");
+
+            let mut pcm = Vec::new();
+            while let Some(block) = reader.next_pcm().unwrap() {
+                assert_eq!(block.len() % 2, 0, "{name}");
+                assert!(block.iter().all(|sample| sample.is_finite()), "{name}");
+                pcm.extend_from_slice(&block);
+            }
+            assert!(!pcm.is_empty(), "{name}");
+            assert!(pcm.iter().any(|sample| *sample != 0.0), "{name}");
+
+            let (mut raw, layout) = crate::decode::dsd::open_raw_with_layout(&path).unwrap();
+            assert_eq!(layout.channels, 2, "{name}");
+            assert_eq!(layout.sample_rate, native_rate, "{name}");
+            let mut raw_bytes = Vec::new();
+            while let Some(block) = crate::decode::dsd::DsdRawSource::next_block(&mut *raw).unwrap()
+            {
+                assert_eq!(block.len() % (4 * layout.channels), 0, "{name}");
+                raw_bytes.extend_from_slice(&block);
+            }
+            assert_eq!(raw_bytes.len(), raw_len, "{name}");
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for group in raw_bytes.as_chunks::<8>().0 {
+                for index in 0..4 {
+                    hash ^= u64::from(group[index]);
+                    hash = hash.wrapping_mul(1_099_511_628_211);
+                    hash ^= u64::from(group[4 + index]);
+                    hash = hash.wrapping_mul(1_099_511_628_211);
+                }
+            }
+            assert_eq!(hash, expected_hash, "{name}");
+
+            // Regroup DSD_U32_BE output into per-channel MSB-first byte
+            // planes and check the PCM decimation is bit-for-bit identical.
+            let mut planes = vec![Vec::new(); layout.channels];
+            for group in raw_bytes.chunks_exact(4 * layout.channels) {
+                for channel in 0..layout.channels {
+                    planes[channel].extend_from_slice(&group[channel * 4..channel * 4 + 4]);
+                }
+            }
+            assert_eq!(pcm, reference_dsd_pcm(&planes, native_rate, 0), "{name}");
+
+            // Multi-block and multi-set seeking: reset the filters and drop
+            // the target byte prefix inside the located set.
+            let target_ms = 20u64.min(duration_ms / 2);
+            reader.seek(target_ms).unwrap();
+            let mut tail = Vec::new();
+            while let Some(block) = reader.next_pcm().unwrap() {
+                tail.extend_from_slice(&block);
+            }
+            let target_byte = crate::decode::ms_to_frames(target_ms, native_rate / 8) as usize;
+            assert_eq!(
+                tail,
+                reference_dsd_pcm(&planes, native_rate, target_byte),
+                "{name}"
+            );
+
+            crate::decode::dsd::DsdRawSource::seek(&mut *raw, 0).unwrap();
+            let first_block = crate::decode::dsd::DsdRawSource::next_block(&mut *raw)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                &first_block[..first_block.len().min(64)],
+                &raw_bytes[..first_block.len().min(64)],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn multichannel_dsd_wavpack_is_rejected() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let error = WavpackReader::open(&root.join("dsd64_mc4.wv"))
+            .err()
+            .expect("multichannel DSD must be rejected")
+            .to_string();
+        assert!(error.contains("multichannel DSD"), "{error}");
+        let error = crate::decode::dsd::open_raw_with_layout(&root.join("dsd64_mc4.wv"))
+            .err()
+            .expect("raw multichannel DSD must be rejected")
+            .to_string();
+        assert!(error.contains("multichannel DSD"), "{error}");
     }
 
     #[test]

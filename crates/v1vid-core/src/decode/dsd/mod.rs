@@ -25,7 +25,7 @@ pub(super) const OUTPUT_RATE: u32 = 176_400;
 ///
 /// The FIR path decimates all of them to 176.4 kHz PCM; native/DoP support is
 /// decided later by the backend and the DAC.
-const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
+pub(super) const DSD_RATES: [u32; 5] = [2_822_400, 5_644_800, 11_289_600, 22_579_200, 45_158_400];
 /// Largest per-channel block a DSF header may declare.
 ///
 /// Real files use 4096 bytes (some 8192). The field is a `u32` straight from

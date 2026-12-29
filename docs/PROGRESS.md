@@ -1,6 +1,6 @@
 # v1vid 进度追踪
 
-最后更新：2026-12-18
+最后更新：2026-12-29
 
 - 当前分支：`main`（remote：`origin`）
 - 当前阶段：Phase 0 垂直切片可用；播放闭环、gapless/交叉淡化、f32+rubato DSP、ID3/封面、Opus/AAC/xHE-AAC、DSF/DSD64–1024、WavPack、Monkey's Audio（APE）、CUE 虚拟分轨、可选 native DSD、EQ、ReplayGain/EBU R128、crossfeed 与 spatial 阶段（矩阵/M-S/每声道 EQ/bass mono/FIR 房间校正/静态 HRTF 双耳）及其空间页 UI 已接入；主窗口完成封面墙、毛玻璃/取色、浮动控制条、队列抽屉与本地歌单；输出设备支持手动切换、首选设备记忆与出现时自动切回、PipeWire 热插拔监听、断开暂停/提示（恢复不自动续播）；新增设置页（冷启动页面、滚动手势、字体族与字号三档、UI 主题、水印）；支持同一逻辑歌曲的多音质变体分组/默认无损优先/手动切换与队列歌单去重；模块拆分阶段 1–5 已收口
@@ -479,7 +479,7 @@ cargo build
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 歌词本地只有 LRC / 内嵌标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗/AMLL TTML；逐字 `yrc` 已能取到但暂未渲染
-- WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（混合模式按有损解），WavPack 内 DSD 负载直接报错
+- WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（hybrid 明确拒绝，不按有损播放）；WavPack 内 DSD 支持 DSD64–1024 单/双声道（多声道 DSD WavPack 拒绝）
 - `fixed48` 仍是默认：24/192 的 WavPack、44.1 kHz 的 APE 都被 rubato 重采样；要用原生频率需手动切到 `follow`/`bitperfect`（设置页或 `ctl quality`）
 - `follow`/`bitperfect` 的频率切换是系统级的：graph 换频会把其他应用的流一起重采样，切换瞬间有一次短暂中断；不支持该频率的 sink 会回落并在本进程重采样
 - `bitperfect` 在 Linux 下只对带 `HW_VOLUME_CTRL` 的 PipeWire sink 调硬件音量（ALSA 设备与蓝牙 AVRCP 均可，HDMI 纯软件音量不可），native DSD 用 ALSA card mixer；没有硬件音量的输出保持满幅、禁用滑条（`volume_control: unavailable`），不再猜任意 ALSA control 或显示旧设备残留值。PipeWire 仍在链路里（非独占 DMA），所以是「v1vid 不重采样、不改样点」，不是绕过声音服务器的绝对位精确
@@ -513,7 +513,7 @@ cargo build
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
 6. 系统集成：MPRIS、媒体键、托盘菜单完善
 7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
-8. 高清格式：WavPack 内 DSD、白名单小缺口（caf/mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
+8. 高清格式：多声道 DSD WavPack、白名单小缺口（mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
 
 ## 8. 变更记录
 
@@ -788,3 +788,4 @@ cargo build
 | 2026-12-29 | P0-4a 多声道无损（播放布局下混 + 音频测试逐声道）：新增 `core/src/downmix.rs` 按 Symphonia `Channels::Positioned` 的扬声器位置下混到 stereo（FL/FR 直通、FC/RL/RR/SL/SR/RC 各 `1/√2`、LFE1/2 丢弃、无布局/缺 FL/FR 拒绝），不复用 Vorbis 顺序假设；`decode/mod.rs` Symphonia 解码分支对 >2 声道按布局下混，DFF >2 声道明确拒绝，WavPack/APE 多声道改为明确拒绝不再截前两路。`audio_test` FLAC/ALAC/WAV/AIFF 放宽到 1–8 声道并保留逐声道证据（不下混，`downmixed_from_channels` 仅 Opus）；新增 5.1 48k/24b tracked FLAC/WAV/ALAC/AIFF 夹具与坏/语料（wav-9ch 等）、播放首帧下混与音频测试 6 声道逐声道 FullFile/SeekSpan/CUE/quick 测试、APE/WavPack 多声道拒绝测试；UI 报告逐声道说明、动态 `声道 N` 图表按钮（2 声道保留 左/右/叠加）及测试；文档同步 |
 | 2026-12-29 | P0-4b WavPack 多声道（set 分组 + `0x0D` channel mask 布局）：播放 `decode/wavpack.rs` 逐 set/逐成员 `decode_member_samples` 解码并交错，解析首成员 `ChannelInfo`，`downmix.rs` 新增 `channels_from_wave_mask`/`downmix_wave_mask_to_stereo` 将 Microsoft WAVE speaker mask 映射到 `Channels::Positioned` 下混 stereo（FL/FR 直通、FC/RL/RR/SL/SR/RC `1/√2`、LFE 丢弃；无 mask、mask 位数不符、越界位置、缺 FL/FR、set 成员规格变化均明确拒绝）；严格层 `audio_test/wavpack.rs` 改为按块标记分组 set，逐成员 `decode_member_samples_muted` CRC 门控并交错源声道，首成员 `0x0D` 校验声道数与 mask，允许无 mask 的逐声道分析，并支持 wavpack 5.x 16/24-bit shifted/large-int32 `0x09` profile（校验 profile 存在/格式，拒绝缺 profile）；新增 tracked `wavpack_51_48k_24b.wv`（5 个 set/6 声道/24-bit/0x0D=0x3F）、fuzz 语料与 bad fixtures（channel-info mismatch/missing、malformed set）、播放首帧下混与跨 set seek、严格层 FullFile/SeekSpan 多 set span/float multichannel/坏 channel-info/9 声道拒绝测试；文档同步 |
 | 2026-12-29 | P1 首批：CAF（LPCM/ALAC）+ RF64/BW64/Wave64 播放/扫描/严格层：新增 `decode/wave.rs` 有界解析 RF64/BW64/Wave64（PCM 16/24/32-bit、float32/64、WAVE_FORMAT_EXTENSIBLE 声道掩码下混、帧级 seek），`decode/mod.rs` 对特殊扩展/魔数路由；CAF 播放走 Symphonia CAF，扫描 `scan/track.rs` 解析 CAF desc/data/pakt/info 与 RF64/BW64/W64 头部、扩展白名单及无损识别；音频测试新增 `audio_test/caf.rs` 严格 LPCM（大/小端、整数/浮点、span）与 ALAC（低层解码器、pakt/remainder/尾包裁剪、chan/kuki/info 校验）并接入 `StrictReader`；新增 tracked `caf_lpcm_51_48k_24b.caf`、`caf_alac_96k_24b_stereo.caf`、坏夹具/语料、播放/扫描/严格层测试与文档同步 |
+| 2026-12-29 | P1 DSD-in-WavPack：将 `oxideav-wavpack` 0.0.5 升级到 0.0.7（MIT，`oxideav-core` 0.3.0）以复用其 CRC 门控 `0x0E` DSD 块解码。播放 `decode/wavpack.rs` 支持 DSD64–1024 单/双声道（stored/fast/high 模式）：PCM 路径把 MSB-first 1-bit 字节反序后送入共享 `ChannelFilter`（176.4 kHz/24-bit），raw/native/DoP 路径通过 `open_dsd_raw` 输出 MSB-first `DSD_U32_BE` 四字节组（每声道字节数须为 4 倍数），多声道 DSD 明确拒绝，hybrid 仍拒绝；扫描 `probe_dsd` 识别 `.wv` DSD 并写 `codec=DSD`/1-bit 时钟/声道/时长，`scan.rs::is_dsd` 覆盖 DSD `.wv` CUE 防护，`playback.rs` 的 native/DoP 候选支持 `.wv` DSD。严格层 `audio_test/wavpack.rs` 检测 DSD 标志与 `0x0E`/速率/声道 1–2、逐块 CRC、复用 `audio_test/dsd.rs::slice_dsd_bits` 支持非字节对齐 span 与 FullFile/SeekSpan/quick，新增 `CodecKind::WavPackDsd`/`DsdCompression::WavPack`（JSON `wavpack`），报告 `DsdObservation` 仍 `spectral_analysis=false` 且不输出频域证据；UI 显示 `WavPack 无损压缩` 并注明逐块 CRC。新增 tracked 夹具 `dsd64_tone.wv`（多 set/fast）、`dsd64_stored.wv`、`dsd512_stereo.wv`、`dsd64_mc4.wv`（4 声道拒绝），由确定性合成 DSF 经外部 `wavpack` 5.9.0 生成并与 `wvunpack -r` 原始位流哈希核对（外部工具仅作夹具/oracle）；新增坏夹具/语料、播放 PCM/raw/seek 与严格层 span/CRC/速率/模式/声道拒绝/UI 测试。验证：core 719 通过/16 ignored（`audio_test` 61 通过/6 ignored），UI lib 495 通过/2 ignored，lite 15、CLI 14，fmt/clippy `-D warnings`、rustdoc、fuzz `audio_test` check；未跑真实曲库/真实显示环境/release 基准 |

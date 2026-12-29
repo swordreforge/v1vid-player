@@ -7,7 +7,7 @@ v1vid 围绕本地曲库和音频质量设计。本页是面向用户的概览�
 ## 曲库与格式
 
 - 本地 SQLite 曲库，支持扫描目录、搜索和歌单。
-- **支持格式**：MP3、FLAC、Opus、AAC-LC / HE-AAC / xHE-AAC（M4A）、WavPack、Monkey's Audio（APE）、WAV/AIFF、DSF/DSDIFF（含 DST 压缩的 DSDIFF）以及 CUE 虚拟音轨。
+- **支持格式**：MP3、FLAC、Opus、AAC-LC / HE-AAC / xHE-AAC（M4A）、WavPack（含 DSD）、Monkey's Audio（APE）、WAV/AIFF、DSF/DSDIFF（含 DST 压缩的 DSDIFF）以及 CUE 虚拟音轨。
 - **CUE**：单 `FILE` 且包含两首以上音轨的 cue 会展开为虚拟音轨（`path#cueN`），标签来自 cue 表；多 `FILE` 的 "tracks+.cue" 仍按独立文件处理。
 - **封面**：提取内嵌图片，包括 WavPack / APE / MP3 中的 APEv2 `Cover Art (Front)`。同目录封面回退默认关闭，可通过 `strict_covers` 开启。
 - **音质变体**：同一逻辑歌曲的不同文件（如 FLAC + MP3）仍保留为独立曲目行，但在队列和歌单中折叠为一条并优先选择更高质量文件。手动选择只在当前 UI 会话内保留。

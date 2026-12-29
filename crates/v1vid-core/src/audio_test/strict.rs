@@ -1,13 +1,13 @@
 //! Strict read-only FLAC / WAV (RIFF, RF64/BW64, integer or IEEE float) /
-//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / DSF / DSDIFF (raw DSD
-//! and DST) / lossy MP3, AAC and Opus comparison input for the audio-test
-//! layer.
+//! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / DSF / DSDIFF / DSD
+//! WavPack (raw DSD and DST) / lossy MP3, AAC and Opus comparison input for the
+//! audio-test layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, channel layout (1–8 channels for
-//! FLAC/ALAC/WAV/AIFF/WavPack; mono/stereo for APE) and native integer or
-//! floating-point sample format, and malformed/truncated streams
-//! fail instead of being skipped or resampled.
+//! FLAC/ALAC/WAV/AIFF/WavPack PCM, mono/stereo for APE and DSD WavPack) and
+//! native integer, floating-point or 1-bit DSD sample format, and
+//! malformed/truncated streams fail instead of being skipped or resampled.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -118,6 +118,7 @@ pub enum CodecKind {
     PcmInteger,
     PcmFloat,
     WavPackInteger,
+    WavPackDsd,
     ApeInteger,
     WavPackFloat,
     Mp3Float,
@@ -127,12 +128,14 @@ pub enum CodecKind {
     DsdDst,
 }
 
-/// DSD payload coding inside DSF/DSDIFF.
+/// DSD payload coding inside DSF/DSDIFF or DSD WavPack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DsdCompression {
     Raw,
     Dst,
+    #[serde(rename = "wavpack")]
+    WavPack,
 }
 
 /// Read-only DSD metadata carried by [`super::EvidenceReport`]. The strict
@@ -231,6 +234,7 @@ impl AudioProbe {
         let compression = match self.codec {
             CodecKind::DsdRaw => DsdCompression::Raw,
             CodecKind::DsdDst => DsdCompression::Dst,
+            CodecKind::WavPackDsd => DsdCompression::WavPack,
             _ => return None,
         };
         let dsd_multiple = (self.sample_rate / 44_100).max(1);

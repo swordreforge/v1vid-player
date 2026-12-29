@@ -33,6 +33,10 @@ MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b
 MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
 CAF_LPCM = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_lpcm_51_48k_24b.caf"
 CAF_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_alac_96k_24b_stereo.caf"
+DSD_WV_TONE = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd64_tone.wv"
+DSD_WV_STORED = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd64_stored.wv"
+DSD_WV_512 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd512_stereo.wv"
+DSD_WV_MC4 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd64_mc4.wv"
 FLAC_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.flac"
 WV_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.wv"
 WV_F32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_48k_2ch.wv"
@@ -774,6 +778,47 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         wavpack16 + b"unexpected trailing bytes",
         "garbage after the APEv2 tag",
     )
+    dsd_tone = DSD_WV_TONE.read_bytes()
+    dsd_stored = DSD_WV_STORED.read_bytes()
+    cases["valid_dsd64_wavpack_tone.wv"] = (
+        dsd_tone,
+        "DSD64 stereo lossless WavPack in fast mode (0x0E mode 1)",
+    )
+    cases["valid_dsd64_wavpack_stored.wv"] = (
+        dsd_stored,
+        "DSD64 stereo lossless WavPack in stored mode (0x0E mode 0)",
+    )
+    cases["valid_dsd512_wavpack.wv"] = (
+        DSD_WV_512.read_bytes(),
+        "DSD512 stereo lossless WavPack",
+    )
+    cases["wv-dsd-multichannel.wv"] = (
+        DSD_WV_MC4.read_bytes(),
+        "4-channel DSD64 WavPack (multiple set members)",
+    )
+    _, dsd_payload = wavpack_first_subblock(dsd_stored, 0x0E)
+    bad_dsd = bytearray(dsd_stored)
+    bad_dsd[dsd_payload] = 7
+    cases["wv-dsd-bad-rate.wv"] = (
+        bytes(bad_dsd),
+        "DSD WavPack with unsupported rate shift 7",
+    )
+    bad_dsd = bytearray(dsd_stored)
+    bad_dsd[dsd_payload + 1] = 2
+    cases["wv-dsd-bad-mode.wv"] = (
+        bytes(bad_dsd),
+        "DSD WavPack with undefined mode byte 2",
+    )
+    bad_dsd = bytearray(dsd_stored)
+    bad_dsd[dsd_payload + 64] ^= 0x01
+    cases["wv-dsd-corrupt.wv"] = (
+        bytes(bad_dsd),
+        "DSD WavPack with corrupted coded payload byte",
+    )
+    cases["wv-dsd-float-flag.wv"] = (
+        mutate_wavpack_all_flags(dsd_stored, lambda flags: flags | (1 << 7)),
+        "DSD WavPack with incompatible float flag",
+    )
 
     ape16 = APE_16.read_bytes()
     ape24 = APE_24.read_bytes()
@@ -1055,6 +1100,14 @@ CORPUS_SEEDS = [
     "valid_51_wavpack.wv",
     "wv-channel-info-mismatch.wv",
     "wv-missing-channel-info.wv",
+    "valid_dsd64_wavpack_tone.wv",
+    "valid_dsd64_wavpack_stored.wv",
+    "valid_dsd512_wavpack.wv",
+    "wv-dsd-multichannel.wv",
+    "wv-dsd-bad-rate.wv",
+    "wv-dsd-bad-mode.wv",
+    "wv-dsd-corrupt.wv",
+    "wv-dsd-float-flag.wv",
     "valid_caf_pcm_16b.caf",
     "valid_caf_alac.caf",
     "caf-bad-channels.caf",
@@ -1107,6 +1160,10 @@ def main() -> int:
             "multi_wavpack": str(MULTI_WAVPACK.relative_to(ROOT)),
             "caf_lpcm": str(CAF_LPCM.relative_to(ROOT)),
             "caf_alac": str(CAF_ALAC.relative_to(ROOT)),
+            "dsd_wv_tone": str(DSD_WV_TONE.relative_to(ROOT)),
+            "dsd_wv_stored": str(DSD_WV_STORED.relative_to(ROOT)),
+            "dsd_wv_512": str(DSD_WV_512.relative_to(ROOT)),
+            "dsd_wv_mc4": str(DSD_WV_MC4.relative_to(ROOT)),
             "flac32": str(FLAC_32.relative_to(ROOT)),
             "wv32": str(WV_32.relative_to(ROOT)),
             "wv_f32": str(WV_F32.relative_to(ROOT)),

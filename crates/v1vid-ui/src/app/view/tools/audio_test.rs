@@ -84,6 +84,7 @@ fn audio_test_dsd_compression_label(
     match compression {
         v1vid_core::audio_test::DsdCompression::Raw => "原始 1-bit",
         v1vid_core::audio_test::DsdCompression::Dst => "DST 无损压缩",
+        v1vid_core::audio_test::DsdCompression::WavPack => "WavPack 无损压缩",
     }
 }
 
@@ -364,10 +365,13 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
             "DSD 频谱证据未启用：仅校验容器与 1-bit 位流，不输出断崖、镜像、固定尖峰或源率推断。"
                 .into(),
         );
-        lines.push(
-            "DSF/DSDIFF/DST 无容器校验和，仅做结构、帧数与 DST 解压校验；不进入目标或替换链路。"
-                .into(),
-        );
+        lines.push(match dsd.compression {
+            v1vid_core::audio_test::DsdCompression::WavPack => {
+                "WavPack DSD 无全文件容器校验和，逐块 CRC 校验通过后输出只读位流；不进入目标或替换链路。"
+            }
+            _ => "DSF/DSDIFF/DST 无容器校验和，仅做结构、帧数与 DST 解压校验；不进入目标或替换链路。",
+        }
+        .into());
         return lines;
     }
     if evidence.channels.is_empty() {
@@ -1541,7 +1545,7 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / ALAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
+                        "当前支持原生 FLAC / ALAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack（含 DSD）·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
                     }
                     "unsupported_codec" => "不支持的音频编码或 DSD 压缩方式，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",

@@ -112,7 +112,13 @@ must-follow rules and pointers.
   are rejected explicitly instead of truncating. CAF playback uses Symphonia's CAF
   demuxer; `.rf64`/`.bw64`/`.w64` and RF64/BW64/W64 magic route to `decode/wave.rs`.
   WavPack hybrid streams (`.wvc` correction is not read) are rejected explicitly
-  instead of playing the lossy base stream, and DSD-in-WavPack is rejected.
+  instead of playing the lossy base stream. DSD-in-WavPack (`oxideav-wavpack` 0.0.7,
+  MIT) supports DSD64–1024 mono/stereo: playback feeds MSB-first 1-bit bytes through
+  the shared DSD filter at 176.4 kHz, and the raw native/DoP path emits MSB-first
+  `DSD_U32_BE` groups (byte count per channel must be a multiple of 4); multichannel
+  DSD WavPack is rejected. Scanning probes `.wv` DSD for `codec="DSD"`, native bit
+  rate, channels and duration, and `scan.rs::is_dsd` treats `.wv` DSD as DSD for CUE
+  protection.
   CUE spans use `path = "<media>#cueN"` plus `media_path`/`cue_start_ms`/`cue_end_ms`
   and `Track::media()`/`cue_span()`. Details: @docs/engine-architecture.md.
 - **Sample rate / output**: `Config.audio_mode` = `fixed48`/`follow`/`bitperfect`;
@@ -164,8 +170,10 @@ must-follow rules and pointers.
   WavPack (`wavpack.rs`: bounded block-header scan without a full-file map, marker-grouped
   member sets, first-member `0x0D` channel-info count/mask validation, per-member
   CRC-gated decode including int32/float extension CRCs, NaN/Inf float rejection,
-  trailing APEv2/ID3v1 validation; rejects hybrid/DSD/low-latency, malformed/missing
-  channel info and format/rate changes), strict CAF (`caf.rs`: bounded CAF chunk walk
+  trailing APEv2/ID3v1 validation; rejects hybrid, malformed/missing channel info and
+  format/rate changes; DSD 1–2 channels DSD64–1024 decoded from `0x0E` blocks with
+  per-block CRC, exact 1-bit spans and no spectral inference, `CodecKind::WavPackDsd`,
+  `DsdCompression::WavPack`), strict CAF (`caf.rs`: bounded CAF chunk walk
   requiring `desc` first, LPCM 16/24/32-bit int + float32/64 little/big endian or ALAC
   through the low-level decoder, `pakt` packet-table/remainder/valid-frame checks,
   `chan`/`kuki`/`info` validation and zero edit count; rejects trailing bytes, malformed
@@ -186,9 +194,12 @@ must-follow rules and pointers.
   `decode::dst::DstDecoder` directly with failures rejected (never silence-substituted);
   native 1-bit samples are packed MSB-first bit planes with exact valid-bit accounting;
   supports DSD64/128/256/512/1024 mono/stereo, exact bit-level CUE spans, raw DSF/DSDIFF
-  byte/block seeking and DST frame decode for `SeekSpan`; no DSD container checksum and
-  **no spectral evidence is inferred** — reports carry `DsdObservation` with `channels`
-  empty, `dsd.spectral_analysis=false`, and never emit cliffs/mirrors/tones for DSD), and
+  byte/block seeking and DST frame decode for `SeekSpan`; DSD-in-WavPack (`0x0E` stored/
+  fast/high) reuses the same `AudioChunk`/bit slicing with per-block CRC and reports
+  `ContainerKind::WavPack`/`CodecKind::WavPackDsd`/`DsdCompression::WavPack`; no DSD
+  container checksum and **no spectral evidence is inferred** — reports carry
+  `DsdObservation` with `channels` empty, `dsd.spectral_analysis=false`, and never emit
+  cliffs/mirrors/tones for DSD), and
   read-only lossy comparison (`lossy.rs`: MP3 via
   Symphonia, AAC via fdk-aac directly, Opus via rusty-opus directly; packet delay/padding
   trimming, declared frame-count checks, no NaN/Inf, sequential exact `SeekSpan`/quick
@@ -259,9 +270,9 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream + bounded parallel
-  job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix +
-  high-resolution sample-rate coverage: 54 `audio_test` regular tests passed; `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream/DSD-WavPack + bounded
+  parallel job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix +
+  high-resolution sample-rate coverage: 61 `audio_test` regular tests passed (6 ignored); `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled

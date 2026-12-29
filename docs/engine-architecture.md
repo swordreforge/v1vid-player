@@ -321,7 +321,8 @@ extension before Symphonia; the format readers sit beside it:
 `decode/dst.rs`, + FIR → 176.4 kHz; both also provide raw `DSD_U32_BE` streams through
 `DsdRawSource` for native passthrough, which is skipped for CUE spans), `.wv` →
 `decode/wavpack.rs` (`oxideav-wavpack` block layer: block headers scanned once at
-open into a sample-accurate index, then per-block decode), `.ape` →
+open into a sample-accurate index, then per-block decode; PCM or DSD blocks, DSD
+PCM decimated through the shared DSD filter and raw DSD exposed for native/DoP), `.ape` →
 `decode/ape.rs` (`oxideav-ape` whole-file decode over a `mmap`, frame-at-a-time,
 seek via frame boundary + skip), `.rf64`/`.bw64`/`.w64` (and RIFF magic variants) →
 `decode/wave.rs` (bounded RF64/BW64/Wave64 RIFF/PCM/float reader with channel-mask
@@ -336,8 +337,13 @@ set grouping and interleaved in wire order; their first-member `0x0D` Microsoft 
 mask maps directly onto Symphonia's positioned layout, and a multichannel set without an
 exact usable mask is rejected. `Channels::Discrete` >2 (AIFF >3), multichannel APE and
 multichannel DSDIFF are rejected explicitly instead of keeping only FL/FR. WavPack
-hybrid streams (`.wvc` correction files are not read) are rejected explicitly, and
-DSD-in-WavPack is rejected.
+hybrid streams (`.wvc` correction files are not read) are rejected explicitly.
+DSD-in-WavPack (DSD64–1024 mono/stereo) decodes `0x0E` blocks through the same
+`oxideav-wavpack` CRC-gated path: PCM output goes through the shared `ChannelFilter`
+to 176.4 kHz (24-bit), and raw native/DoP output regroups MSB-first bytes into
+`DSD_U32_BE` runs (requiring a multiple of 4 bytes per channel); multichannel DSD
+WavPack is rejected explicitly. `.wv` DSD files are probed at scan time for the
+`DSD` codec label and native bit clock.
 The layer is a leaf: it imports only the format readers, `resample` and `error`,
 never `player`. Loudness measurement lives in `analysis.rs`, so `analysis` and
 `player` are siblings that both depend downward on `decode` instead of `analysis`

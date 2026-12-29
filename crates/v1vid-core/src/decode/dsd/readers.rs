@@ -265,7 +265,21 @@ fn is_dff(path: &Path) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("dff"))
 }
 
+fn is_wv(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("wv"))
+}
+
 pub fn read_layout(path: &Path) -> Result<DsdLayout> {
+    if is_wv(path) {
+        let info = crate::decode::wavpack::probe_dsd(path)
+            .ok_or_else(|| Error::Audio("WavPack: not a DSD stream".into()))?;
+        return Ok(DsdLayout {
+            channels: info.channels,
+            sample_rate: info.sample_rate,
+        });
+    }
     if is_dff(path) {
         let header = DffHeader::read(path)?;
         return Ok(DsdLayout {
@@ -287,6 +301,9 @@ pub fn read_layout(path: &Path) -> Result<DsdLayout> {
 /// need both the layout and the source should ask once instead of parsing the
 /// header twice.
 pub fn open_raw_with_layout(path: &Path) -> Result<(Box<dyn DsdRawSource>, DsdLayout)> {
+    if is_wv(path) {
+        return crate::decode::wavpack::open_dsd_raw(path);
+    }
     if is_dff(path) {
         let header = DffHeader::read(path)?;
         let layout = DsdLayout {

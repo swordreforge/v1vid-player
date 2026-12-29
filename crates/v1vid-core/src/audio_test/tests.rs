@@ -2686,6 +2686,67 @@ fn wavpack_multichannel_sets_spans_and_malformed_shapes() {
 }
 
 #[test]
+fn wavpack_dsd_rejects_corruption_and_bad_rates() {
+    let temp = TempDir::new("wavpack-dsd-bad");
+    let valid = fs::read(fixture_path("audio_test/dsd64_tone.wv")).unwrap();
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    // Find the 0x0E payload and corrupt a coded byte inside it to trip the
+    // DSD block CRC.
+    let sub_offset = wavpack_subblock_offset(&valid, 0x0e).expect("DSD sub-block");
+    let header_len = if valid[sub_offset] & 0x80 != 0 { 4 } else { 2 };
+    let payload = sub_offset + header_len;
+    let mut corrupt = valid.clone();
+    corrupt[payload + 64] ^= 0x01;
+    let error = StrictReader::open(&write("corrupt-dsd.wv", &corrupt))
+        .and_then(read_all_dsd)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::BadChecksum | ErrorCode::DecodeFailed | ErrorCode::InvalidMetadata
+        ),
+        "{error:?}"
+    );
+
+    let mut bad_rate = valid.clone();
+    bad_rate[payload] = 7; // rate shift 7 -> unsupported native DSD rate
+    assert_eq!(
+        StrictReader::open(&write("bad-dsd-rate.wv", &bad_rate))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleRate
+    );
+
+    let mut bad_mode = valid.clone();
+    bad_mode[payload + 1] = 2;
+    assert_eq!(
+        StrictReader::open(&write("bad-dsd-mode.wv", &bad_mode))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut pcm_flag = valid.clone();
+    mutate_wavpack_header_flags(&mut pcm_flag, |flags| flags | (1 << 7));
+    assert_eq!(
+        StrictReader::open(&write("dsd-float-flag.wv", &pcm_flag))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+
+    let multichannel = fixture_path("audio_test/dsd64_mc4.wv");
+    assert_eq!(
+        StrictReader::open(&multichannel).unwrap_err().code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+}
+
+#[test]
 fn wavpack_multichannel_float_analyzes_each_channel() {
     let temp = TempDir::new("wavpack-multichannel-float");
     let frames = 256usize;
@@ -4572,6 +4633,131 @@ fn dsd_dsf_and_dff_raw_probe_stream_and_span() {
     );
     let (decoded, _) = read_all_dsd(reader).unwrap();
     assert_eq!(decoded, planes);
+}
+
+#[test]
+fn dsd_wavpack_probe_streams_spans_and_evidence() {
+    let expected = [
+        (
+            "audio_test/dsd64_tone.wv",
+            64u32,
+            2_822_400u32,
+            163_840u64,
+            40_960usize,
+            0xd90f_d1e6_d85b_6325u64,
+            495usize,
+        ),
+        (
+            "audio_test/dsd64_stored.wv",
+            64,
+            2_822_400,
+            32_768,
+            8_192,
+            0x4e2e_48c3_8662_b9aa,
+            99,
+        ),
+        (
+            "audio_test/dsd512_stereo.wv",
+            512,
+            22_579_200,
+            229_376,
+            57_344,
+            0x2160_95c7_da0b_e325,
+            689,
+        ),
+    ];
+    for (name, multiple, rate, total_bits, raw_bytes, fnv, expected_chunks) in expected {
+        let path = fixture_path(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 333).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::WavPack, "{name}");
+        assert_eq!(probe.codec, CodecKind::WavPackDsd, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Dsd, "{name}");
+        assert!(!probe.lossy, "{name}");
+        assert_eq!(probe.sample_rate, rate, "{name}");
+        assert_eq!(probe.channels, 2, "{name}");
+        assert_eq!(probe.bits_per_sample, 1, "{name}");
+        assert_eq!(probe.total_frames, total_bits, "{name}");
+        assert_eq!(probe.source_frames, total_bits, "{name}");
+        assert_eq!(
+            probe.dsd_observation(),
+            Some(super::DsdObservation {
+                dsd_multiple: multiple,
+                channels: 2,
+                compression: super::DsdCompression::WavPack,
+                spectral_analysis: false,
+            }),
+            "{name}"
+        );
+        assert!(
+            probe
+                .metadata_blocks
+                .iter()
+                .any(|block| block == "dsd_block"),
+            "{name}"
+        );
+        assert!(
+            probe
+                .metadata_blocks
+                .iter()
+                .any(|block| block == "block_checksum"),
+            "{name}"
+        );
+        let (decoded, chunks) = read_all_dsd(reader).unwrap();
+        assert_eq!(decoded[0].len(), total_bits as usize, "{name}");
+        assert_eq!(decoded[1].len(), total_bits as usize, "{name}");
+        assert_eq!(decoded[0].len() / 8 * 2, raw_bytes, "{name}");
+        assert_eq!(chunks, expected_chunks, "{name}");
+        assert_eq!(dsd_interleaved_fnv(&decoded), fnv, "{name}");
+
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(report.container, ContainerKind::WavPack, "{name}");
+        assert_eq!(report.sample_format, super::SampleFormat::Dsd, "{name}");
+        assert_eq!(report.source_frames, total_bits, "{name}");
+        assert!(report.channels.is_empty(), "{name}");
+        assert_eq!(
+            report.dsd,
+            Some(super::DsdObservation {
+                dsd_multiple: multiple,
+                channels: 2,
+                compression: super::DsdCompression::WavPack,
+                spectral_analysis: false,
+            }),
+            "{name}"
+        );
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.dsd, report.dsd, "{name}");
+    }
+
+    // Bit-domain spans (not byte aligned) must slice exactly and stop early
+    // for SeekSpan.
+    let path = fixture_path("audio_test/dsd64_tone.wv");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 256).unwrap();
+    let (whole, _) = read_all_dsd(reader).unwrap();
+    // Crosses a WavPack set boundary (20 ms starts in the second set, 24 ms
+    // ends in the third), so SeekSpan skips the first set and both modes slice
+    // non-byte-aligned tails at the set edges.
+    let (start_ms, end_ms) = (20u64, 24u64);
+    let start = crate::decode::ms_to_frames(start_ms, 2_822_400) as usize;
+    let end = crate::decode::ms_to_frames(end_ms, 2_822_400) as usize;
+    for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+        let reader = StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&path).unwrap(),
+            Some((start_ms, end_ms)),
+            256,
+            mode,
+        )
+        .unwrap();
+        assert_eq!(reader.probe().source_frames, (end - start) as u64);
+        let (span, _) = read_all_dsd(reader).unwrap();
+        assert_eq!(span[0], whole[0][start..end], "{mode:?}");
+        assert_eq!(span[1], whole[1][start..end], "{mode:?}");
+    }
 }
 
 #[test]

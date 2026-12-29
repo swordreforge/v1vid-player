@@ -96,7 +96,7 @@ v1vid 只在 cue 包含单个 `FILE` 且至少有两个带 `INDEX 01` 的音轨�
 ## 其他格式限制
 
 - WavPack 的 `.wvc` 校正文件不会读取。
-- WavPack 中的 DSD 会被拒绝。
+- WavPack 中的 DSD 支持 DSD64–1024 单/双声道；多声道 DSD WavPack 会被拒绝。
 - AAC 使用 `fdk-aac-rs`（Fraunhofer FDK AAC 许可，见 `THIRD_PARTY_NOTICES.md`）。
 - 不支持 WMA。
 - DSDIFF 的 CUE 片段不能使用原生 DSD 直通。

@@ -5,7 +5,8 @@
 - MP3/FLAC tag reading via lofty: title, artist, album, album artist, track/disc number,
   year, genre, duration, bitrate, sample rate, channels; ID3v2/ID3v1 are handled by lofty.
   CAF `info` chunks and CAF/Wave64/RF64/BW64 headers are read by the dedicated scanner
-  parsers (`scan/track.rs`), including `caf`/`w64`/`rf64`/`bw64` extensions.
+  parsers (`scan/track.rs`), including `caf`/`w64`/`rf64`/`bw64` extensions; `.wv` DSD
+  files are probed from the first block and labeled `DSD` with native bit rate/channels.
 - Cover art: embedded ID3/FLAC/MP4/Ogg pictures are extracted to
   `~/.cache/v1vid/covers`, and so are APEv2 `Cover Art (Front)` items in WavPack,
   Monkey's Audio and MP3 files (lofty keeps those out of its unified picture list, so
@@ -118,7 +119,11 @@
   the MSB-first, byte-interleaved data is regrouped into four-byte runs per channel
   and sent as `DSD_U32_BE`, with no bit reversal. Passthrough only applies to whole
   files; a `.cue` span of a DSDIFF file plays through the PCM path so its start and
-  end are honoured.
+  end are honoured. DSD-in-WavPack (DSD64–1024 mono/stereo, `0x0E` stored/fast/high)
+  uses `oxideav-wavpack`'s block decoder: PCM playback feeds MSB-first bytes through
+  the same shared filter at 176.4 kHz, native/DoP uses the raw `DSD_U32_BE` reader
+  (per-channel byte count must be a multiple of 4), and multichannel DSD WavPack is
+  rejected explicitly.
 - ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
   MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
   from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
@@ -142,7 +147,9 @@
   member sets are decoded in wire order and downmixed through the `0x0D` speaker mask;
   a set without a usable mask is refused rather than truncated. Hybrid `.wvc` correction
   files are not read, so hybrid streams are refused explicitly instead of playing the
-  lossy base stream; DSD-in-WavPack is refused with an error.
+  lossy base stream. DSD-in-WavPack is decoded per block (1–2 channels, DSD64–1024,
+  block CRC gated) and follows the DSD PCM/native/DoP paths above; multichannel DSD
+  WavPack is refused.
 - Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
   frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
@@ -478,13 +485,16 @@
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
   never downmixed, lossless 16/24/32-bit integer (including shifted/large-int32 profiles)
   and 32-bit float 1–8-channel WavPack member sets with `0x0D` channel-info validation,
-  and 16/24-bit mono/stereo APE (lossless sample-rate whitelist includes
+  strict DSD WavPack 1–2 channels (DSD64–1024 `0x0E` stored/fast/high, per-block CRC,
+  exact bit spans, `DsdCompression::WavPack`, no spectral inference), and 16/24-bit
+  mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024 mono/stereo, exact 1-bit spans, DST via low-level decoder
   with failures rejected, `DsdObservation` with `spectral_analysis=false` and no spectral
-  inference), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
+  inference; UI shows `WavPack 无损压缩` and notes per-block CRC rather than a
+  whole-file container checksum), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
   output, no claim of original lossless bit depth/rate, sequential exact spans; Opus
   mapping family 1 3–8 channels is downmixed to stereo with the playback Vorbis-surround
   coefficients and marked `downmixed_from_channels`); explicit
