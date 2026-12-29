@@ -26,7 +26,7 @@ use symphonia::core::meta::MetadataOptions;
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, MAX_AUDIO_CHANNELS,
     SUPPORTED_SAMPLE_RATES, SampleFormat,
 };
 
@@ -104,6 +104,24 @@ pub(super) fn open(
     let params = params.clone();
     let track_id = track.id;
     let cookie = parse_cookie(params.extra_data.as_deref())?;
+    if !SUPPORTED_SAMPLE_RATES.contains(&cookie.sample_rate) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleRate,
+            format!("unsupported ALAC sample rate {}", cookie.sample_rate),
+        ));
+    }
+    if cookie.channels == 0 || cookie.channels > MAX_AUDIO_CHANNELS {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported ALAC channel count {}", cookie.channels),
+        ));
+    }
+    if !matches!(cookie.bit_depth, 16 | 24 | 32) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported ALAC bits per sample {}", cookie.bit_depth),
+        ));
+    }
     if let Some(reported) = params.sample_rate
         && reported != cookie.sample_rate
     {
@@ -124,24 +142,6 @@ pub(super) fn open(
                 "ALAC container channel count {reported} disagrees with magic cookie {}",
                 cookie.channels
             ),
-        ));
-    }
-    if !SUPPORTED_SAMPLE_RATES.contains(&cookie.sample_rate) {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleRate,
-            format!("unsupported ALAC sample rate {}", cookie.sample_rate),
-        ));
-    }
-    if !matches!(cookie.channels, 1 | 2) {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            format!("unsupported ALAC channel count {}", cookie.channels),
-        ));
-    }
-    if !matches!(cookie.bit_depth, 16 | 24 | 32) {
-        return Err(AudioTestError::new(
-            ErrorCode::UnsupportedSampleFormat,
-            format!("unsupported ALAC bits per sample {}", cookie.bit_depth),
         ));
     }
     let total_frames = track

@@ -106,7 +106,11 @@ pub(super) fn chart_program(
             if series.is_empty() {
                 return None;
             }
-            "叠加".into()
+            if channels.len() == 2 {
+                "叠加".into()
+            } else {
+                "前两声道叠加".into()
+            }
         }
         None => {
             let channel = channels.first()?;

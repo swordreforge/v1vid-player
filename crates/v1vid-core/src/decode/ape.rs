@@ -12,8 +12,8 @@
 //!   seek table with far more entries than there are frames. The decoder
 //!   copies the table verbatim and later rejects the surplus entries as
 //!   "outside frame payload", so the table is clamped to `total_frames`.
-//! - PC APE files are mono or stereo in practice; a hypothetical
-//!   multichannel file keeps its first two channels, matching `to_stereo`.
+//! - PC APE files are mono or stereo here; multichannel files are rejected
+//!   explicitly instead of silently keeping only the first two channels.
 
 use std::path::Path;
 
@@ -53,7 +53,13 @@ impl ApeReader {
         ApeDecoder::from_parsed(bytes, info.clone())
             .map_err(|error| Error::Audio(format!("ape: {error}")))?;
 
-        let channels = usize::from(info.channels).clamp(1, 2);
+        if !matches!(info.channels, 1 | 2) {
+            return Err(Error::Audio(format!(
+                "ape: multichannel playback is not supported ({} channels)",
+                info.channels
+            )));
+        }
+        let channels = usize::from(info.channels);
 
         Ok(Self {
             map,
@@ -241,6 +247,21 @@ mod tests {
         let path = temp_file("past-end", bytes);
         assert!(ApeReader::open(&path).is_err());
 
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn multichannel_ape_is_rejected() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/audio_test/stereo_48k_16b.ape");
+        let mut bytes = std::fs::read(&fixture).unwrap();
+        bytes[52 + 18..52 + 20].copy_from_slice(&6u16.to_le_bytes());
+        let path = temp_file("multichannel", &bytes);
+        let error = match ApeReader::open(&path) {
+            Ok(_) => panic!("multichannel APE must be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("multichannel"), "unexpected error: {error}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

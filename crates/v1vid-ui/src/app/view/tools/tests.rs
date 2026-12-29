@@ -1043,6 +1043,51 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert!(alac_spec.contains("24 bit 整数"));
     assert!(alac_spec.contains("alac"));
 
+    let mut multichannel_entry = ok_entry.clone();
+    if let Some(evidence) = &mut multichannel_entry.evidence {
+        evidence.container = ContainerKind::Wav;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Integer;
+        evidence.lossy = false;
+        evidence.sample_rate = 48_000;
+        evidence.bits_per_sample = 24;
+        evidence.source_frames = 4_800;
+        evidence.downmixed_from_channels = None;
+        let template = evidence.channels[0].clone();
+        evidence.channels = (0..6)
+            .map(|index| {
+                let mut channel = template.clone();
+                channel.channel = index;
+                channel
+            })
+            .collect();
+    }
+    let multichannel_spec = super::audio_test::audio_test_entry_spec_line(&multichannel_entry);
+    assert!(multichannel_spec.contains("6 声道"));
+    let multichannel_lines =
+        super::audio_test::audio_test_entry_evidence_lines(&multichannel_entry);
+    assert!(
+        multichannel_lines
+            .iter()
+            .any(|line| line.contains("多声道逐声道分析：保留 6 个源声道"))
+    );
+    assert!(
+        multichannel_lines
+            .iter()
+            .any(|line| line.contains("声道 6："))
+    );
+    let saved_page = app.audio_test_page.clone();
+    if let Some(page) = &mut app.audio_test_page {
+        let mut multichannel_page = page.clone();
+        multichannel_page.entries = vec![multichannel_entry.clone(), err_entry.clone()];
+        app.audio_test_page = Some(multichannel_page);
+    }
+    app.audio_test_chart_entry = Some("000001".into());
+    app.audio_test_chart_channel = Some(5);
+    let _ = app.tools_page_owned();
+    app.audio_test_chart_channel = None;
+    let _ = app.tools_page_owned();
+    app.audio_test_page = saved_page;
+
     let mut dsd_entry = ok_entry.clone();
     if let Some(evidence) = &mut dsd_entry.evidence {
         evidence.container = ContainerKind::Dsf;

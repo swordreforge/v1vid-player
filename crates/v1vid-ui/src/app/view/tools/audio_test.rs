@@ -303,6 +303,13 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
             evidence.channels.len()
         ));
     }
+    if evidence.channels.len() > 2 && !evidence.lossy && evidence.downmixed_from_channels.is_none()
+    {
+        lines.push(format!(
+            "多声道逐声道分析：保留 {} 个源声道，不做下混；播放端按声道布局下混为立体声。",
+            evidence.channels.len()
+        ));
+    }
     if let Some(coverage) = &evidence.coverage {
         let ranges = coverage
             .ranges
@@ -1346,7 +1353,11 @@ impl App {
         })?;
         let evidence = entry.evidence.as_ref()?;
         let channels = &evidence.channels;
-        let selected_channel = if channels.len() > 1 {
+        let selected_channel = if channels.len() > 2 {
+            self.audio_test_chart_channel
+                .filter(|&index| index < channels.len())
+                .or(Some(0))
+        } else if channels.len() > 1 {
             self.audio_test_chart_channel
                 .filter(|&index| index < channels.len())
         } else {
@@ -1386,39 +1397,35 @@ impl App {
             .into(),
         ];
         if channels.len() > 1 {
-            let left = selected_channel == Some(0);
-            let right = selected_channel == Some(1);
-            let overlay = selected_channel.is_none();
+            let mut buttons: Vec<Element<'static, Message>> = (0..channels.len())
+                .map(|index| {
+                    let label = audio_test_channel_name(index, channels.len());
+                    self.audio_test_toggle_button(
+                        label,
+                        Some(Message::AudioTestChartChannel(Some(index))),
+                        accent,
+                        text_color,
+                        muted,
+                        selected_channel == Some(index),
+                    )
+                })
+                .collect();
+            if channels.len() == 2 {
+                buttons.push(self.audio_test_toggle_button(
+                    "叠加".into(),
+                    Some(Message::AudioTestChartChannel(None)),
+                    accent,
+                    text_color,
+                    muted,
+                    selected_channel.is_none(),
+                ));
+            }
             rows.push(
-                row![
-                    self.audio_test_toggle_button(
-                        "左声道".into(),
-                        Some(Message::AudioTestChartChannel(Some(0))),
-                        accent,
-                        text_color,
-                        muted,
-                        left,
-                    ),
-                    self.audio_test_toggle_button(
-                        "右声道".into(),
-                        Some(Message::AudioTestChartChannel(Some(1))),
-                        accent,
-                        text_color,
-                        muted,
-                        right,
-                    ),
-                    self.audio_test_toggle_button(
-                        "叠加".into(),
-                        Some(Message::AudioTestChartChannel(None)),
-                        accent,
-                        text_color,
-                        muted,
-                        overlay,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into(),
+                iced::widget::Row::with_children(buttons)
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .into(),
             );
         }
         rows.push(

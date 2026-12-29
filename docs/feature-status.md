@@ -120,6 +120,10 @@
 - ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
   MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
   from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
+- Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1) are
+  downmixed to stereo by speaker position (`downmix.rs`; LFE dropped, centre/rear at
+  `1/√2`); AIFF >3 channels (`Discrete`), multichannel APE/WavPack and multichannel
+  DSDIFF are rejected explicitly instead of silently keeping only FL/FR.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
   not the byte size, so it stays flat as files grow), then each audio block is
@@ -455,11 +459,12 @@
   benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
   (strict FLAC including 16/24/32-bit integer samples and a bounded optional leading
-  ID3v2 tag, strict ALAC MP4/M4A 16/24-bit mono/stereo with packet/declared-count checks
+  ID3v2 tag, strict ALAC MP4/M4A 16/24-bit 1–8 channels with packet/declared-count checks
   and sequential spans, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
-  and IEEE float32/64, AIFF/AIFF-C big/little-endian integer 16/24/32-bit and fl32/fl64,
-  lossless 16/24/32-bit integer and 32-bit float mono/stereo WavPack and 16/24-bit
-  mono/stereo APE (lossless sample-rate whitelist includes
+  and IEEE float32/64 1–8 channels, AIFF/AIFF-C big/little-endian integer 16/24/32-bit
+  and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
+  never downmixed, lossless 16/24/32-bit integer and 32-bit float mono/stereo WavPack
+  and 16/24-bit mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), native DSD read-only bitstream support for

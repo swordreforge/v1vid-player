@@ -675,7 +675,7 @@ fn wav_24bit_sign_extension_and_rejections() {
 
     let multichannel_path = temp.path().join("multichannel.wav");
     let mut multichannel = bytes.clone();
-    multichannel[22..24].copy_from_slice(&6u16.to_le_bytes());
+    multichannel[22..24].copy_from_slice(&9u16.to_le_bytes());
     fs::write(&multichannel_path, &multichannel).unwrap();
     assert_eq!(
         StrictReader::open(&multichannel_path).unwrap_err().code(),
@@ -1471,11 +1471,15 @@ fn flac_rejects_malformed_metadata_and_bad_streaminfo_specs() {
     let mut bad_channels = bytes.clone();
     let word = flac_streaminfo_word(&bad_channels);
     set_flac_streaminfo_word(&mut bad_channels, (word & !(0b111 << 9)) | ((6 - 1) << 9));
-    assert_eq!(
-        StrictReader::open(&write_case("bad-channels.flac", &bad_channels))
-            .unwrap_err()
-            .code(),
-        ErrorCode::UnsupportedSampleFormat
+    let bad_channels_path = write_case("bad-channels.flac", &bad_channels);
+    let result = StrictReader::open(&bad_channels_path).and_then(read_all);
+    let error = result.unwrap_err();
+    assert!(
+        matches!(
+            error.code(),
+            ErrorCode::SpecMismatch | ErrorCode::DecodeFailed | ErrorCode::Truncated
+        ),
+        "six-channel STREAMINFO with stereo frames must fail: {error:?}"
     );
 
     let mut not_first = bytes.clone();
@@ -2469,6 +2473,81 @@ fn wavpack_16_and_24_bit_probe_stream_and_span() {
 }
 
 #[test]
+fn multichannel_lossless_probe_streams_and_analyzes_each_channel() {
+    let frames = 4_800usize;
+    let base = [
+        1_000_000i32,
+        -2_000_000,
+        3_000_000,
+        4_000_000,
+        5_000_000,
+        -6_000_000,
+    ];
+    let expected: Vec<Vec<i32>> = (0..6)
+        .map(|channel| {
+            (0..frames)
+                .map(|frame| {
+                    let step = (frame % 17) as i32 * if channel % 2 == 0 { 1_000 } else { -1_000 };
+                    base[channel] + step
+                })
+                .collect()
+        })
+        .collect();
+    let fixtures = [
+        ("audio_test/flac_51_48k_24b.flac", ContainerKind::Flac),
+        ("audio_test/wav_51_48k_24b.wav", ContainerKind::Wav),
+        ("audio_test/alac_51_48k_24b.m4a", ContainerKind::Alac),
+        ("audio_test/aiff_51_48k_24b.aiff", ContainerKind::Aiff),
+    ];
+    for (name, container) in fixtures {
+        let path = fixture_path(name);
+        let reader = StrictReader::open(&path).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, container, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Integer, "{name}");
+        assert_eq!(probe.sample_rate, 48_000, "{name}");
+        assert_eq!(probe.channels, 6, "{name}");
+        assert_eq!(probe.bits_per_sample, 24, "{name}");
+        assert_eq!(probe.total_frames, frames as u64, "{name}");
+        assert_eq!(probe.downmixed_from_channels, None, "{name}");
+        let (whole, _) = read_all(reader).unwrap();
+        assert_eq!(whole, expected, "{name}");
+
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((10, 30)),
+                256,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(span_reader.probe().channels, 6, "{name} {mode:?}");
+            assert_eq!(span_reader.probe().source_frames, 960, "{name} {mode:?}");
+            let (span, _) = read_all(span_reader).unwrap();
+            for channel in 0..6 {
+                assert_eq!(
+                    span[channel],
+                    expected[channel][480..1_440],
+                    "{name} {mode:?} channel {channel}"
+                );
+            }
+        }
+
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(report.container, container, "{name}");
+        assert_eq!(report.channels.len(), 6, "{name}");
+        assert_eq!(report.downmixed_from_channels, None, "{name}");
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.channels.len(), 6, "{name}");
+        assert_eq!(quick.source_frames, frames as u64, "{name}");
+        assert!(quick.coverage.is_some(), "{name}");
+    }
+}
+
+#[test]
 fn flac32_wavpack32_and_wavpack_float_match_expected_samples() {
     let frames = 4_800usize;
     let expected_integer: Vec<Vec<i32>> = (0..2)
@@ -3448,9 +3527,9 @@ fn alac_rejects_malformed_and_unsupported_streams() {
         ),
         (
             cookie + 9,
-            6,
+            9,
             ErrorCode::UnsupportedSampleFormat,
-            "channels-6",
+            "channels-9",
         ),
         (
             cookie + 23,

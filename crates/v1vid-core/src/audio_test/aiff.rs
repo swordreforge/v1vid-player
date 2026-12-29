@@ -12,8 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
 use super::strict::{
-    AudioChunk, AudioProbe, CodecKind, ContainerKind, FrameSpan, SUPPORTED_SAMPLE_RATES,
-    SampleFormat,
+    AudioChunk, AudioProbe, CodecKind, ContainerKind, FrameSpan, MAX_AUDIO_CHANNELS,
+    SUPPORTED_SAMPLE_RATES, SampleFormat,
 };
 
 const MAX_AIFF_CHUNKS: usize = 4_096;
@@ -283,7 +283,7 @@ fn parse_comm(bytes: &[u8], is_aifc: bool) -> Result<ParsedComm> {
     let num_frames = u32::from_be_bytes(bytes[2..6].try_into().unwrap());
     let sample_size = u16::from_be_bytes(bytes[6..8].try_into().unwrap());
     let sample_rate = parse_extended80(&bytes[8..18])?;
-    if !matches!(channels, 1 | 2) {
+    if channels == 0 || channels > MAX_AUDIO_CHANNELS {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported AIFF channel count {channels}"),

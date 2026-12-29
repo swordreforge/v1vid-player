@@ -12,9 +12,8 @@
 //!   lossy base stream as if it were lossless would be a silent downgrade.
 //! - DSD payloads (sub-block `0x0e`) have no decoder here and are
 //!   rejected instead of being played as noise.
-//! - Multichannel sets keep only the first member, i.e. the front
-//!   left/right pair — the same >2-channel truncation `to_stereo` applies
-//!   to every other codec.
+//! - Multichannel sets are rejected explicitly rather than playing only
+//!   the first member (front pair).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -128,6 +127,8 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
         Some("wavpack: DSD streams are not supported")
     } else if block.flags().hybrid {
         Some("wavpack: hybrid streams require .wvc correction support, which is not implemented")
+    } else if first.channels > 2 || index.channels() > 2 {
+        Some("wavpack: multichannel streams are not supported")
     } else {
         None
     };
@@ -460,6 +461,25 @@ mod tests {
             error.contains("truncated block") || error.contains("overflows"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn a_multichannel_set_is_rejected_instead_of_truncating() {
+        let _serial = lock_cache_tests();
+        clear_scan_cache();
+        let path = copy_to("multichannel");
+        let mut bytes = std::fs::read(seed()).unwrap();
+        let flags = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        let mutated = (flags & !(0b11 << 11)) | (0b01 << 11);
+        bytes[24..28].copy_from_slice(&mutated.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let result = WavpackReader::open(&path);
+        assert!(result.is_err(), "multichannel stream must be rejected");
+        let error = result.err().map(|error| error.to_string()).unwrap();
+        assert!(error.contains("multichannel"), "unexpected error: {error}");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

@@ -103,6 +103,10 @@ must-follow rules and pointers.
 - **Decode / CUE / formats**: `decode/` is a leaf below `player` and `analysis`
   (DSF/DFF, WavPack/APEv2 covers, APE, M4A/AAC, Symphonia); only `.wv`/`.ape`
   use `MappedFile`, with size-check on `bytes()` and inode-keyed WavPack cache.
+  Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`) are
+  downmixed to stereo by speaker position (`downmix.rs`: FL/FR pass, centre/rear
+  at `1/sqrt(2)`, LFE dropped); `Channels::Discrete` >2 and multichannel
+  APE/WavPack/DSDIFF playback are rejected explicitly instead of truncating.
   WavPack hybrid streams (`.wvc` correction is not read) are rejected explicitly
   instead of playing the lossy base stream.
   CUE spans use `path = "<media>#cueN"` plus `media_path`/`cue_start_ms`/`cue_end_ms`
@@ -143,13 +147,15 @@ must-follow rules and pointers.
   source for decode/seek),
   strict ALAC (`alac.rs`: MP4/M4A probed with Symphonia's ISO/MP4 demuxer and decoded
   directly with the low-level ALAC decoder, never playback `decode::Reader`; 16/24-bit
-  mono/stereo in the lossless sample-rate whitelist, magic-cookie/channel/frame/declared
+  1–8 channels in the lossless sample-rate whitelist, magic-cookie/channel/frame/declared
   frame checks, contiguous timestamps and exact packet duration, integer samples
   shifted from left-aligned 32-bit; ALAC has no stream checksum and `SeekSpan`/quick
   decode sequentially from the start before slicing the span), strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
   `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
   rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
-  little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count), strict
+  little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count),
+  FLAC/ALAC/WAV/AIFF allow 1–8 channels and analyze every source channel per-channel
+  (no downmix; `downmixed_from_channels` stays for lossy Opus), strict
   lossless 16/24/32-bit integer and 32-bit float mono/stereo WavPack (`wavpack.rs`:
   bounded block-header scan without a full-file map, CRC-gated block decode including
   int32/float extension CRCs, NaN/Inf float rejection, trailing APEv2/ID3v1 validation;

@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P0 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid 已完成；P0-4 多声道待开始；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
+状态：**P0 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试已完成；P0-4b WavPack 多声道待开始；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -22,12 +22,12 @@
 
 | 格式 | 播放/扫描 | 音频测试严格层 | 主要缺口 |
 |---|---|---|---|
-| FLAC | Symphonia，16/24/32-bit 解码路径 | 16/24/32-bit 整数，单/双声道，352.8/384 kHz | 5.1 多声道 |
-| ALAC（M4A/MP4） | Symphonia ALAC；扫描按 `Mp4File` 属性记 `ALAC`/`AAC` | 16/24-bit 单/双声道，顺序 span/quick | 5.1 多声道 |
-| WAV / RF64 / BW64 | Symphonia WAV；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认；5.1 |
-| AIFF / AIFF-C | Symphonia AIFF/AIFC；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64 | `.aifc` 扩展名扫描、多声道 |
-| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 明确拒绝；多声道取首组；DSD 拒绝 | 16/24/32-bit 整数、32-bit 浮点单/双声道，拒绝 hybrid/多声道/DSD | 多声道、DSD-in-WavPack |
-| APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道截前两声道 | 16/24-bit 单/双声道 | 多声道（32-bit 不在 APE 格式范围内） |
+| FLAC | Symphonia，16/24/32-bit；多声道按布局下混 stereo | 16/24/32-bit 整数、1–8 声道逐声道，352.8/384 kHz | 无 |
+| ALAC（M4A/MP4） | Symphonia ALAC；多声道按布局下混 stereo；扫描记 `ALAC`/`AAC` | 16/24-bit、1–8 声道逐声道，顺序 span/quick | 无 |
+| WAV / RF64 / BW64 | Symphonia WAV；多声道按布局下混 stereo；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认 |
+| AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
+| WavPack | 16/24/32-bit 整数/float 解码路径；hybrid 明确拒绝；多声道明确拒绝；DSD 拒绝 | 16/24/32-bit 整数、32-bit 浮点单/双声道，拒绝 hybrid/多声道/DSD | 多声道（P0-4b）、DSD-in-WavPack |
+| APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
 | CAF | Symphonia CAF 解码器存在，但扫描不含 `caf` | 不支持 | 扫描/严格层（P1） |
 | TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
@@ -94,15 +94,20 @@ ALAC 与现有 AArch/测试限制说明：
 
 ### P0-4 多声道无损
 
-实施前先固定策略（与现有 Opus 行为对齐）：
+P0-4a 已落地，策略相对初稿调整如下：
 
-- 播放保持 stereo 输出，多声道按标准 Vorbis 环绕系数下混（或明确记录取前两声道时需在
-  UI/档案中标注）；不得默默把 5.1 当成立体声完整内容。
-- `audio_test` 记录源声道数/下混来源；首版至少支持 FLAC/ALAC/WAV/AIFF/WavPack/APE
-  常见 5.1 的稳定下混或明确跳过，频谱证据覆盖下混后双声道并保留 `downmixed_from_channels`。
-- 补 4/6 声道夹具、CUE/quick 边界、UI 提示和错误用例。
+- 播放保持 stereo 输出；Symphonia `Channels::Positioned` 按扬声器位置下混（新增
+  `src/downmix.rs`），FL/FR 直通、中置/后置/侧置 `1/√2`、LFE 丢弃；不复用 Vorbis
+  声道顺序假设，也不默默取前两声道。
+- `Channels::Discrete` >2（AIFF >3）、多声道 APE/WavPack 与多声道 DSDIFF 明确拒绝。
+- `audio_test` 改为**逐声道分析**：FLAC/ALAC/WAV/AIFF 允许 1–8 声道，保留源声道数与
+  每声道证据，不做下混（`downmixed_from_channels` 只留给有损 Opus）；UI 多声道显示
+  动态 `声道 N` 按钮与逐声道说明。
+- 尚未完成：WavPack 多声道 set 分组 + `ChannelInfo.mask` 布局（P0-4b）。
 
-验收：5.1 文件不因声道数误报/静默只读前两路；单/双声道既有报告不变。
+验收：5.1 FLAC/ALAC/WAV 播放首帧按布局产生预期下混样本；5.1 FLAC/ALAC/WAV/AIFF 严格层
+返回 6 个逐声道证据、FullFile/SeekSpan/quick 一致；>3 AIFF、多声道 APE/WavPack/DST
+明确报错/跳过。
 
 ## 4. P1 候选（暂不排入本次实现）
 
@@ -134,4 +139,5 @@ ALAC 与现有 AArch/测试限制说明：
 | 2026-12-29 | P0-1 ALAC | 已完成 | 新增 `audio_test/alac.rs`（严格 MP4/ALAC 低层解码、整数样本、FullFile/SeekSpan/quick、帧数/包时长核对）；`ContainerKind::Alac`/`CodecKind::AlacInteger`；扫描用 `Mp4File` 属性区分 ALAC/AAC；新增 44.1k/16 mono 与 96k/24 stereo tracked ALAC 夹具（PCM 与源 FLAC/ffmpeg 一致）、坏夹具/语料、UI 文案与测试 |
 | 2026-12-29 | P0-2 32-bit/float | 已完成 | FLAC 32-bit；WavPack 32-bit 整数/32-bit 浮点；APE 格式仅到 24-bit 不扩展；新增 tracked 32-bit/float 夹具、NaN 坏夹具、播放层测试；严格层/播放层与预期样本一致 |
 | 2026-12-29 | P0-3 WavPack hybrid | 已完成 | 播放扫描首块与每块拒绝 hybrid（错误含 `.wvc` 说明），不再播放有损基流；音频测试继续 `unsupported_codec`；新增播放回归测试 |
-| 2026-12-29 | P0-4 多声道 | 待开始 | 先固定下混策略 |
+| 2026-12-29 | P0-4a 多声道播放/逐声道测试 | 已完成 | 新增 `downmix.rs` 按 `Channels::Positioned` 下混（矩阵周期系数、LFE 丢弃）；Symphonia FLAC/ALAC/WAV 5.1 播放下混测试；AIFF >3、APE/WavPack/DFF 多声道明确拒绝；audio_test FLAC/ALAC/WAV/AIFF 1–8 声道逐声道证据 + 5.1 夹具与坏夹具/语料；UI 动态声道按钮与多声道说明 |
+| 2026-12-29 | P0-4b WavPack 多声道 | 待开始 | set 分组解码 + ChannelInfo mask 布局 |

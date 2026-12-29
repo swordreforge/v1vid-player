@@ -26,6 +26,10 @@ APE_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_48k_16b.ape"
 APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
 ALAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_44k_16b_mono.m4a"
 ALAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_96k_24b_stereo.m4a"
+MULTI_WAV = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wav_51_48k_24b.wav"
+MULTI_FLAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/flac_51_48k_24b.flac"
+MULTI_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_51_48k_24b.m4a"
+MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b.aiff"
 FLAC_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.flac"
 WV_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.wv"
 WV_F32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_48k_2ch.wv"
@@ -473,7 +477,7 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     )
     cases["flac-bad-streaminfo-channels.flac"] = (
         mutate_streaminfo(flac24, lambda word: (word & ~(0x7 << 9)) | ((6 - 1) << 9)),
-        "STREAMINFO channels 6",
+        "STREAMINFO channels 6 with 2-channel frames",
     )
     huge_header = bytearray(b"fLaC")
     first_block = bytearray(flac24[4:42])
@@ -514,9 +518,9 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         riff_wave([(b"fmt ", fmt_pcm(2, 48000, 32, tag=3)), (b"data", data48)]),
         "IEEE float WAV format tag",
     )
-    cases["wav-5_1.wav"] = (
-        riff_wave([(b"fmt ", fmt_pcm(6, 48000, 16)), (b"data", data48)]),
-        "6-channel WAV",
+    cases["wav-9ch.wav"] = (
+        riff_wave([(b"fmt ", fmt_pcm(9, 48000, 16)), (b"data", data48)]),
+        "9-channel WAV above the strict channel limit",
     )
     valid = riff_wave([(b"fmt ", fmt48), (b"data", data48)])
     cases["wav-truncated.wav"] = (valid[:-1], "truncated WAV data/RIFF")
@@ -743,6 +747,22 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
 
     alac16 = ALAC_16.read_bytes()
     alac24 = ALAC_24.read_bytes()
+    cases["valid_51_wav.wav"] = (
+        MULTI_WAV.read_bytes(),
+        "24-bit 5.1 48 kHz WAVE_FORMAT_EXTENSIBLE PCM",
+    )
+    cases["valid_51_flac.flac"] = (
+        MULTI_FLAC.read_bytes(),
+        "24-bit 5.1 48 kHz FLAC",
+    )
+    cases["valid_51_alac.m4a"] = (
+        MULTI_ALAC.read_bytes(),
+        "24-bit 5.1 48 kHz ALAC in M4A",
+    )
+    cases["valid_51_aiff.aiff"] = (
+        MULTI_AIFF.read_bytes(),
+        "24-bit 5.1 48 kHz AIFF",
+    )
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
         "16-bit mono 44.1 kHz ALAC in M4A",
@@ -756,8 +776,8 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "ALAC magic cookie declares 20-bit samples",
     )
     cases["alac-bad-channels.m4a"] = (
-        mutate_alac_cookie(alac24, 9, b"\x06"),
-        "ALAC magic cookie declares six channels",
+        mutate_alac_cookie(alac24, 9, b"\x09"),
+        "ALAC magic cookie declares nine channels",
     )
     cases["alac-bad-rate.m4a"] = (
         mutate_alac_cookie(alac24, 20, struct.pack(">I", 12345)),
@@ -902,6 +922,10 @@ CORPUS_SEEDS = [
     "valid_aifc_fl32.aifc",
     "valid_alac_44k_16b_mono.m4a",
     "valid_alac_96k_24b_stereo.m4a",
+    "valid_51_wav.wav",
+    "valid_51_flac.flac",
+    "valid_51_alac.m4a",
+    "valid_51_aiff.aiff",
     "alac-bad-bit-depth.m4a",
     "alac-stts-mismatch.m4a",
     "alac-truncated.m4a",
@@ -943,6 +967,10 @@ def main() -> int:
             "ape24": str(APE_24.relative_to(ROOT)),
             "alac16": str(ALAC_16.relative_to(ROOT)),
             "alac24": str(ALAC_24.relative_to(ROOT)),
+            "multi_wav": str(MULTI_WAV.relative_to(ROOT)),
+            "multi_flac": str(MULTI_FLAC.relative_to(ROOT)),
+            "multi_alac": str(MULTI_ALAC.relative_to(ROOT)),
+            "multi_aiff": str(MULTI_AIFF.relative_to(ROOT)),
             "flac32": str(FLAC_32.relative_to(ROOT)),
             "wv32": str(WV_32.relative_to(ROOT)),
             "wv_f32": str(WV_F32.relative_to(ROOT)),

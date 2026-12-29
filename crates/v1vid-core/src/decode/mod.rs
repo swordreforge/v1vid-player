@@ -187,7 +187,13 @@ impl Reader {
                 return Ok(Self::Dsf(Box::new(DsfReader::open(path)?), Pipeline::new()));
             }
             if extension.eq_ignore_ascii_case("dff") {
-                return Ok(Self::Dff(Box::new(DffReader::open(path)?), Pipeline::new()));
+                let reader = DffReader::open(path)?;
+                if reader.channels() > 2 {
+                    return Err(Error::Audio(
+                        "DSDIFF multichannel playback is not supported yet".into(),
+                    ));
+                }
+                return Ok(Self::Dff(Box::new(reader), Pipeline::new()));
             }
             if extension.eq_ignore_ascii_case("wv") {
                 return Ok(Self::Wavpack(
@@ -614,9 +620,22 @@ impl Decoder {
 
                 let spec = audio.spec();
                 let rate = spec.rate();
-                let channels = spec.channels().count();
+                let layout = spec.channels().clone();
+                let channels = layout.count();
                 let mut samples = vec![0.0f32; audio.samples_interleaved()];
                 audio.copy_to_slice_interleaved(&mut samples);
+                if channels > 2 {
+                    let stereo = crate::downmix::downmix_positioned_to_stereo(&samples, &layout)
+                        .map_err(|message| {
+                            Error::Audio(format!("multichannel downmix: {message}"))
+                        })?;
+                    return Ok(Some(DecodedAudio {
+                        samples: stereo,
+                        rate,
+                        channels: 2,
+                        mono: false,
+                    }));
+                }
 
                 Ok(Some(DecodedAudio {
                     samples,
@@ -929,6 +948,47 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name)
+    }
+
+    #[test]
+    fn positioned_multichannel_symphonia_files_downmix_by_speaker() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let scale = 8_388_608.0f32;
+        let surround = std::f32::consts::FRAC_1_SQRT_2;
+        let expected_left =
+            (1_000_000.0 / scale) + surround * (3_000_000.0 / scale + 5_000_000.0 / scale);
+        let expected_right =
+            (-2_000_000.0 / scale) + surround * (3_000_000.0 / scale + -6_000_000.0 / scale);
+        for name in [
+            "flac_51_48k_24b.flac",
+            "wav_51_48k_24b.wav",
+            "alac_51_48k_24b.m4a",
+        ] {
+            let mut reader = Reader::open(&root.join(name)).unwrap();
+            let block = reader.next_audio().unwrap().expect("audio block");
+            assert_eq!(block.rate, 48_000, "{name}");
+            assert_eq!(block.channels, 2, "{name}");
+            assert!(!block.mono, "{name}");
+            assert!(
+                (block.samples[0] - expected_left).abs() < 1e-5,
+                "{name}: left {} expected {expected_left}",
+                block.samples[0]
+            );
+            assert!(
+                (block.samples[1] - expected_right).abs() < 1e-5,
+                "{name}: right {} expected {expected_right}",
+                block.samples[1]
+            );
+        }
+
+        // AIFF >3 channels has no standard speaker layout (Symphonia reports
+        // Discrete); playback must reject it rather than silently take FL/FR.
+        let aiff_path = root.join("aiff_51_48k_24b.aiff");
+        let result = match Reader::open(&aiff_path) {
+            Ok(mut reader) => reader.next_audio(),
+            Err(error) => Err(error),
+        };
+        assert!(result.is_err(), "discrete multichannel AIFF must fail");
     }
 
     #[test]

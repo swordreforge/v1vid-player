@@ -149,7 +149,7 @@ fingerprints status/page/error/chart state. Each report channel also carries a b
 linear peak-hold curve (`spectrum_curve_dbfs`, 0 Hz to Nyquist, dBFS); the selected entry renders a
 read-only canvas chart (`view/tools/audio_test_chart.rs`) with 0–Nyquist frequency grid,
 -140–0 dBFS scale, cliff and fixed-tone vertical markers, and `左声道/右声道/叠加` switching for
-stereo plus `查看频谱` entry selection. The inline picker (`选择文件…` / `专辑范围…`) offers searchable
+stereo (per-channel `声道 N` buttons for multichannel lossless files) plus `查看频谱` entry selection. The inline picker (`选择文件…` / `专辑范围…`) offers searchable
 file rows (default `仅高采样率 (>48 kHz)`, 50 visible rows, per-path checkboxes and clear) and
 searchable album rows (50 visible, per-album checkboxes), starting `scope=paths` with the
 selected paths or the union of tracks in selected albums; picker/selection state is session-only
@@ -165,11 +165,12 @@ no spectral evidence). Quick report pages carry a warning and
 seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
 shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
-separately (friendly container text names native FLAC, WAV/RF64/AIFF PCM or float, lossless
-WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
+separately (friendly container text names native FLAC/ALAC, WAV/RF64/AIFF PCM or float,
+lossless WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
 separately; lossy entries show “有损解码浮点（非原始规格）” and a read-only comparison note
-instead of claiming an original bit depth/sample rate, and multichannel Opus entries show
-`2 声道（由 N 声道 downmix）` with an explicit read-only downmix note; DSD entries (`dsd` observation) show
+instead of claiming an original bit depth/sample rate; multichannel lossless entries keep
+their source channel count (1–8) and show a per-channel-analysis note, while multichannel
+Opus entries show `2 声道（由 N 声道 downmix）` with an explicit read-only downmix note; DSD entries (`dsd` observation) show
 the native DSD64–DSD1024 1-bit clock, mono/stereo channels, raw/DST compression, container and
 bits-per-channel, with “DSD 只读位流 / 频谱证据未启用 / 无容器校验和” notes, status label
 “只读”, no chart and no cliff/mirror/tone/source-rate inference). The report panel keeps

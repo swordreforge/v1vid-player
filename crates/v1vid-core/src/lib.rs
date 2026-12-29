@@ -9,6 +9,7 @@ pub mod cue;
 pub mod dac;
 pub mod db;
 pub mod decode;
+mod downmix;
 pub mod engine;
 pub mod eq;
 pub mod equal_loudness;

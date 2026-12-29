@@ -326,8 +326,13 @@ open into a sample-accurate index, then per-block decode), `.ape` →
 seek via frame boundary + skip), `.m4a` → `decode/aac.rs`.
 `decode/mmap.rs` is the `MappedFile` guard used by the two whole-file readers.
 Both new readers return interleaved f32 at the file's native rate and are converted
-by the shared `resample_decoded` / `to_stereo` path, so >2 channels keep only FL/FR
-as before. `.wvc` correction files are ignored and DSD-in-WavPack is rejected.
+Symphonia positioned multichannel FLAC/ALAC/WAV (for example 5.1) is downmixed to
+stereo by `Channels::Positioned` speaker order in `downmix.rs` (FL/FR pass, centre and
+rear/side at `1/sqrt(2)`, LFE dropped), matching the Opus coefficients without assuming
+the Vorbis channel order. `Channels::Discrete` >2 (AIFF >3), multichannel APE/WavPack and
+multichannel DSDIFF are rejected explicitly instead of keeping only FL/FR. WavPack
+hybrid streams (`.wvc` correction files are not read) are rejected explicitly, and
+DSD-in-WavPack is rejected.
 The layer is a leaf: it imports only the format readers, `resample` and `error`,
 never `player`. Loudness measurement lives in `analysis.rs`, so `analysis` and
 `player` are siblings that both depend downward on `decode` instead of `analysis`

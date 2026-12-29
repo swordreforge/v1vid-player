@@ -4,8 +4,9 @@
 //! layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
-//! output stays at the native sample rate, mono/stereo layout and native
-//! integer or floating-point sample format, and malformed/truncated streams
+//! output stays at the native sample rate, channel layout (1–8 channels for
+//! FLAC/ALAC/WAV/AIFF; mono/stereo for WavPack/APE) and native integer or
+//! floating-point sample format, and malformed/truncated streams
 //! fail instead of being skipped or resampled.
 
 use std::collections::VecDeque;
@@ -51,6 +52,10 @@ pub(super) const SUPPORTED_SAMPLE_RATES: &[u32] = &[
     22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
     705_600, 768_000,
 ];
+/// Maximum channel count for per-channel strict analysis. FLAC/ALAC are
+/// limited to 8 by their layouts; WAV/AIFF use the same safe bound so a
+/// hostile channel count cannot multiply per-channel buffers without limit.
+pub(super) const MAX_AUDIO_CHANNELS: u16 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -750,7 +755,7 @@ impl StrictReader {
             .ok_or_else(|| {
                 AudioTestError::new(ErrorCode::SpecMismatch, "FLAC channel layout is missing")
             })?;
-        if !matches!(channels, 1 | 2) {
+        if channels == 0 || channels > usize::from(MAX_AUDIO_CHANNELS) {
             return Err(AudioTestError::new(
                 ErrorCode::UnsupportedSampleFormat,
                 format!("unsupported FLAC channel count {channels}"),
@@ -1437,7 +1442,7 @@ fn validate_flac_streaminfo(payload: &[u8]) -> Result<()> {
         ));
     }
     let channels = ((word >> 9) & 0x7) + 1;
-    if !matches!(channels, 1 | 2) {
+    if channels == 0 || channels > u32::from(MAX_AUDIO_CHANNELS) {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported FLAC channel count {channels}"),
@@ -1810,7 +1815,7 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
         ));
     };
 
-    if !matches!(channels, 1 | 2) {
+    if channels == 0 || channels > MAX_AUDIO_CHANNELS {
         return Err(AudioTestError::new(
             ErrorCode::UnsupportedSampleFormat,
             format!("unsupported WAV channel count {channels}"),
