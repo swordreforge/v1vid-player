@@ -56,7 +56,7 @@ Windows 由单独工作流构建，产物为 `v1vid-x86_64-pc-windows-msvc.zip`�
 - EQ 和空间处理仅作用于 PCM；bit-perfect/DoP/原生 DSD 会旁路软件 DSP。
 - 歌词：支持同目录 LRC 和在线查找；尚未支持内嵌 USLT/SYLT、QRC/YRC/KRC/TTML、GNOME 浮层回退或多显示器歌词表面。
 - 主题覆盖配色和面板/毛玻璃/墙面透明度，不覆盖所有控件状态；歌词浮层保持固定白色配色，只跟随字体和文字缩放。
-- 不支持 WavPack `.wvc` 校正文件；支持单/双声道 DSD WavPack，多声道 DSD WavPack 会被拒绝；不支持 WMA。
+- 不支持 WavPack `.wvc` 校正文件；DSD WavPack 支持 DSD64–1024 单/双声道与多声道（按扬声器 mask 下混 stereo；raw/native/DoP 直通仅单/双声道）；不支持 WMA。
 - 多 `FILE` 的 CUE 不会展开为虚拟音轨。
 - Windows 仍属实验性，本仓库缺少真实硬件验证。
 

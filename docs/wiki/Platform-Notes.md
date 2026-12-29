@@ -56,7 +56,7 @@ There is no shipped macOS backend yet. The project currently builds around PipeW
 - EQ and spatial processing are PCM-only; bit-perfect/DoP/native DSD bypass software DSP.
 - Lyrics: sidecar LRC + online lookup; no embedded USLT/SYLT, QRC/YRC/KRC/TTML, GNOME overlay fallback or multi-monitor lyric surfaces yet.
 - Themes cover palette and panel/frost/wall alphas, not every widget state; the lyric overlay keeps its fixed white palette and follows only font family/text scale.
-- WavPack `.wvc` correction files are unsupported; mono/stereo DSD-in-WavPack is supported, multichannel DSD-in-WavPack is rejected; WMA is not supported.
+- WavPack `.wvc` correction files are unsupported; DSD-in-WavPack supports DSD64–1024 mono/stereo and multichannel (stereo downmix by speaker mask; raw/native/DoP passthrough is mono/stereo only); WMA is not supported.
 - Multi-`FILE` CUE sheets are not expanded into virtual tracks.
 - Windows is experimental and untested on real hardware in this repository.
 

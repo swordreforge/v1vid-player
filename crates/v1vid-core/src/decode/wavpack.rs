@@ -10,12 +10,13 @@
 //! - A hybrid stream (`.wv` plus optional `.wvc` correction file) is
 //!   rejected explicitly: the correction file is not read, so playing the
 //!   lossy base stream as if it were lossless would be a silent downgrade.
-//! - DSD blocks (`0x0E` sub-block, 1–2 channels) are decoded with the
-//!   `oxideav-wavpack` range decoder: the PCM path feeds native 1-bit bytes
-//!   through the shared DSD channel filter at 176.4 kHz, while the raw reader
-//!   returns MSB-first `DSD_U32_BE` blocks for native/DoP output (DSD64–1024
-//!   whose byte count per channel is a multiple of 4). Multichannel DSD sets
-//!   are rejected rather than truncated.
+//! - DSD blocks (`0x0E` sub-block) are decoded with the `oxideav-wavpack`
+//!   range decoder: the PCM path feeds native 1-bit bytes through the shared
+//!   DSD channel filter at 176.4 kHz and downmixes multichannel sets by their
+//!   `0x0D` speaker mask, while the raw reader returns MSB-first
+//!   `DSD_U32_BE` blocks for native/DoP output (DSD64–1024 mono/stereo whose
+//!   byte count per channel is a multiple of 4). Multichannel DSD sets
+//!   without a usable speaker layout are rejected rather than truncated.
 //! - Multichannel PCM sets are decoded member-by-member and interleaved in
 //!   wire order. Playback downmixes the positioned layout described by the
 //!   stream's `0x0D` channel mask; sets without a usable speaker layout
@@ -190,10 +191,30 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
     }
 
     let (channel_mask, dsd) = if is_dsd {
+        let mask = match &channel_info {
+            Some(info) => {
+                if channels > 2
+                    && (info.mask == 0 || info.assigned_positions() as usize != channels)
+                {
+                    return Err(Error::Audio(
+                        "wavpack: multichannel DSD stream has no usable speaker mask".into(),
+                    ));
+                }
+                Some(info.mask)
+            }
+            None => {
+                if channels > 2 {
+                    return Err(Error::Audio(
+                        "wavpack: multichannel DSD stream is missing channel info".into(),
+                    ));
+                }
+                None
+            }
+        };
         if channels > 2 {
-            return Err(Error::Audio(
-                "wavpack: multichannel DSD streams are not supported".into(),
-            ));
+            let mask = mask.unwrap_or(0);
+            crate::downmix::channels_from_wave_mask(channels, mask)
+                .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
         }
         if block.flags().float_data || block.flags().int32_mode || block.flags().left_shift != 0 {
             return Err(Error::Audio(
@@ -223,7 +244,7 @@ fn scan_stream(bytes: &[u8]) -> Result<Scanned> {
             return Err(Error::Audio("wavpack: invalid DSD byte rate".into()));
         }
         (
-            None,
+            mask,
             Some(DsdInfo {
                 native_rate,
                 byte_rate,
@@ -474,6 +495,14 @@ impl WavpackReader {
                 for plane in &pcm_planes {
                     samples.push(plane[frame]);
                 }
+            }
+            if self.source_channels > 2 {
+                samples = crate::downmix::downmix_wave_mask_to_stereo(
+                    &samples,
+                    self.source_channels,
+                    self.channel_mask.unwrap_or(0),
+                )
+                .map_err(|message| Error::Audio(format!("wavpack: {message}")))?;
             }
             return Ok(Some(samples));
         }
@@ -816,7 +845,7 @@ impl WavpackDsdRawReader {
             .ok_or_else(|| Error::Audio("wavpack: not a DSD stream".into()))?;
         if scan.channels == 0 || scan.channels > 2 {
             return Err(Error::Audio(
-                "wavpack: multichannel DSD streams are not supported".into(),
+                "wavpack: multichannel DSD passthrough is not supported".into(),
             ));
         }
         let total_bytes = scan
@@ -1286,18 +1315,61 @@ mod tests {
     }
 
     #[test]
-    fn multichannel_dsd_wavpack_is_rejected() {
+    fn multichannel_dsd_wavpack_downmixes_to_stereo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let mut reader = WavpackReader::open(&root.join("dsd64_51.wv")).unwrap();
+        assert_eq!(reader.channels(), 2);
+        assert_eq!(reader.source_channels, 6);
+        assert_eq!(reader.sample_rate(), 176_400);
+        assert_eq!(reader.bit_depth(), 24);
+        assert_eq!(reader.duration_ms(), 11);
+        let mut pcm = Vec::new();
+        while let Some(block) = reader.next_pcm().unwrap() {
+            assert_eq!(block.len() % 2, 0);
+            assert!(block.iter().all(|sample| sample.is_finite()));
+            pcm.extend_from_slice(&block);
+        }
+        assert!(!pcm.is_empty());
+
+        // The same bits in DSF form downmix through the standard DSF 5.1
+        // layout to the identical stereo PCM.
+        let mut dsf = crate::decode::dsd::DsfReader::open(&root.join("dsd64_51.dsf")).unwrap();
+        let mut dsf_pcm = Vec::new();
+        while let Some(block) = dsf.next_pcm().unwrap() {
+            dsf_pcm.extend(block);
+        }
+        assert_eq!(dsf_pcm.len(), pcm.len());
+        assert!(
+            dsf_pcm
+                .iter()
+                .zip(&pcm)
+                .all(|(left, right)| (left - right).abs() < 1e-6)
+        );
+
+        // Seeking back to the start resets every channel filter.
+        reader.seek(0).unwrap();
+        let mut again = Vec::new();
+        while let Some(block) = reader.next_pcm().unwrap() {
+            again.extend_from_slice(&block);
+        }
+        assert_eq!(again, pcm);
+    }
+
+    #[test]
+    fn multichannel_dsd_wavpack_without_usable_mask_is_rejected() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
         let error = WavpackReader::open(&root.join("dsd64_mc4.wv"))
             .err()
-            .expect("multichannel DSD must be rejected")
+            .expect("partial speaker mask must be rejected")
             .to_string();
-        assert!(error.contains("multichannel DSD"), "{error}");
-        let error = crate::decode::dsd::open_raw_with_layout(&root.join("dsd64_mc4.wv"))
-            .err()
-            .expect("raw multichannel DSD must be rejected")
-            .to_string();
-        assert!(error.contains("multichannel DSD"), "{error}");
+        assert!(error.contains("speaker mask"), "{error}");
+        for name in ["dsd64_mc4.wv", "dsd64_51.wv"] {
+            let error = crate::decode::dsd::open_raw_with_layout(&root.join(name))
+                .err()
+                .expect("raw multichannel DSD must be rejected")
+                .to_string();
+            assert!(error.contains("multichannel DSD"), "{name}: {error}");
+        }
     }
 
     #[test]

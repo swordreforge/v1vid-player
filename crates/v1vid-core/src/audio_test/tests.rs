@@ -2760,10 +2760,15 @@ fn wavpack_dsd_rejects_corruption_and_bad_rates() {
         ErrorCode::UnsupportedSampleFormat
     );
 
-    let multichannel = fixture_path("audio_test/dsd64_mc4.wv");
+    // Multichannel DSD without the first member's 0x0D channel info fails.
+    let multichannel = fs::read(fixture_path("audio_test/dsd64_51.wv")).unwrap();
+    let info_offset = wavpack_subblock_offset(&multichannel, 0x0d).expect("0x0D sub-block");
+    let mut missing_info = multichannel;
+    missing_info[info_offset] = 0x2d;
+    let path = write("dsd-missing-channel-info.wv", &missing_info);
     assert_eq!(
-        StrictReader::open(&multichannel).unwrap_err().code(),
-        ErrorCode::UnsupportedSampleFormat
+        StrictReader::open(&path).unwrap_err().code(),
+        ErrorCode::SpecMismatch
     );
 }
 
@@ -4910,6 +4915,99 @@ fn dsd_wavpack_probe_streams_spans_and_evidence() {
         let (span, _) = read_all_dsd(reader).unwrap();
         assert_eq!(span[0], whole[0][start..end], "{mode:?}");
         assert_eq!(span[1], whole[1][start..end], "{mode:?}");
+    }
+}
+
+#[test]
+fn dsd_wavpack_multichannel_probe_streams_spans_and_evidence() {
+    let dsf = fixture_path("audio_test/dsd64_51.dsf");
+    let dsf_reader =
+        StrictReader::open_file(OpenFile::open_read_only(&dsf).unwrap(), None, 4096).unwrap();
+    let (dsf_planes, _) = read_all_dsd(dsf_reader).unwrap();
+    assert_eq!(dsf_planes.len(), 6);
+
+    for (name, channels) in [
+        ("audio_test/dsd64_51.wv", 6usize),
+        ("audio_test/dsd64_mc4.wv", 4usize),
+    ] {
+        let path = fixture_path(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 333).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::WavPack, "{name}");
+        assert_eq!(probe.codec, CodecKind::WavPackDsd, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Dsd, "{name}");
+        assert_eq!(probe.sample_rate, 2_822_400, "{name}");
+        assert_eq!(probe.channels, channels as u16, "{name}");
+        assert_eq!(probe.bits_per_sample, 1, "{name}");
+        assert_eq!(probe.total_frames, 32_768, "{name}");
+        assert_eq!(
+            probe.dsd_observation(),
+            Some(super::DsdObservation {
+                dsd_multiple: 64,
+                channels: channels as u16,
+                compression: super::DsdCompression::WavPack,
+                spectral_analysis: false,
+            }),
+            "{name}"
+        );
+        assert!(
+            probe
+                .metadata_blocks
+                .iter()
+                .any(|block| block == "multichannel_info"),
+            "{name}"
+        );
+        let (whole, chunks) = read_all_dsd(reader).unwrap();
+        assert_eq!(whole.len(), channels, "{name}");
+        assert!(whole.iter().all(|plane| plane.len() == 32_768), "{name}");
+        assert_eq!(chunks, (32_768usize).div_ceil(333), "{name}");
+        if name.ends_with("dsd64_51.wv") {
+            assert_eq!(whole, dsf_planes, "WavPack and DSF 5.1 bits must match");
+        }
+
+        let report =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(report.container, ContainerKind::WavPack, "{name}");
+        assert_eq!(report.source_frames, 32_768, "{name}");
+        assert!(report.channels.is_empty(), "{name}");
+        assert_eq!(
+            report.dsd,
+            Some(super::DsdObservation {
+                dsd_multiple: 64,
+                channels: channels as u16,
+                compression: super::DsdCompression::WavPack,
+                spectral_analysis: false,
+            }),
+            "{name}"
+        );
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.dsd, report.dsd, "{name}");
+
+        let (start_ms, end_ms) = (1u64, 3u64);
+        let start = crate::decode::ms_to_frames(start_ms, 2_822_400) as usize;
+        let end = crate::decode::ms_to_frames(end_ms, 2_822_400) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&path).unwrap(),
+                Some((start_ms, end_ms)),
+                257,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(reader.probe().source_frames, (end - start) as u64);
+            let (span, _) = read_all_dsd(reader).unwrap();
+            assert_eq!(span.len(), channels, "{name}");
+            for (channel, plane) in span.iter().enumerate() {
+                assert_eq!(
+                    plane,
+                    &whole[channel][start..end],
+                    "{name} channel {channel} {mode:?}"
+                );
+            }
+        }
     }
 }
 

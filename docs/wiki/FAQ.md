@@ -96,7 +96,7 @@ v1vid expands a CUE sheet only when it has a single `FILE` and at least two trac
 ## Other format limitations
 
 - WavPack `.wvc` correction files are ignored.
-- DSD inside WavPack is supported for DSD64–1024 mono/stereo; multichannel DSD WavPack is rejected.
+- DSD inside WavPack is supported for DSD64–1024 mono/stereo and multichannel (stereo downmix by the WavPack speaker mask; raw/native/DoP passthrough is mono/stereo only).
 - AAC uses `fdk-aac-rs` (Fraunhofer FDK AAC license; see `THIRD_PARTY_NOTICES.md`).
 - WMA is not supported.
 - CUE spans of DSDIFF cannot use native DSD passthrough.

@@ -121,8 +121,10 @@ must-follow rules and pointers.
   stream. DSD-in-WavPack (`oxideav-wavpack` 0.0.7, MIT) supports DSD64–1024
   mono/stereo: playback feeds MSB-first 1-bit bytes through the shared DSD filter at
   176.4 kHz, and the raw native/DoP path emits MSB-first `DSD_U32_BE` groups (byte
-  count per channel must be a multiple of 4); multichannel DSD WavPack is rejected.
-  Scanning probes `.wv` DSD for `codec="DSD"`, native bit rate, channels and
+  count per channel must be a multiple of 4); multichannel DSD WavPack downmixes to
+  stereo by the first member's `0x0D` speaker mask and rejects missing/partial masks,
+  while raw/native/DoP passthrough remains mono/stereo. Scanning probes `.wv` DSD for
+  `codec="DSD"`, native bit rate, channels and
   duration, and `scan.rs::is_dsd` treats `.wv` DSD as DSD for CUE protection.
   CUE spans use `path = "<media>#cueN"` plus `media_path`/`cue_start_ms`/`cue_end_ms`
   and `Track::media()`/`cue_span()`. Details: @docs/engine-architecture.md.
@@ -176,9 +178,9 @@ must-follow rules and pointers.
   member sets, first-member `0x0D` channel-info count/mask validation, per-member
   CRC-gated decode including int32/float extension CRCs, NaN/Inf float rejection,
   trailing APEv2/ID3v1 validation; rejects hybrid, malformed/missing channel info and
-  format/rate changes; DSD 1–2 channels DSD64–1024 decoded from `0x0E` blocks with
-  per-block CRC, exact 1-bit spans and no spectral inference, `CodecKind::WavPackDsd`,
-  `DsdCompression::WavPack`), strict CAF (`caf.rs`: bounded CAF chunk walk
+  format/rate changes; DSD 1–8 channels DSD64–1024 decoded from `0x0E` blocks with
+  per-block CRC, per-channel bitstream validation, exact 1-bit spans and no spectral
+  inference, `CodecKind::WavPackDsd`, `DsdCompression::WavPack`), strict CAF (`caf.rs`: bounded CAF chunk walk
   requiring `desc` first, LPCM 16/24/32-bit int + float32/64 little/big endian or ALAC
   through the low-level decoder, `pakt` packet-table/remainder/valid-frame checks,
   `chan`/`kuki`/`info` validation and zero edit count; rejects trailing bytes, malformed

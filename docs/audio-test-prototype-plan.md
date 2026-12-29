@@ -135,8 +135,8 @@
   支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
   custom 采样率，块头扫描不映射整文件，按块标记分组多声道 set 并校验首成员 `0x0D` 声道数/掩码，
   逐成员 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
-  拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/缺失或错配 channel-info/中途规格变化；DSD 1–2 声道
-  （`0x0E` 块，逐块 CRC，精确 1-bit span，`DsdCompression::WavPack`，无频域证据）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
+  拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/缺失或错配 channel-info/中途规格变化；DSD 1–8 声道
+  （`0x0E` 块，逐块 CRC，逐声道位流，精确 1-bit span，`DsdCompression::WavPack`，无频域证据）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
   拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、无损采样率白名单扩展到
   352.8/384/705.6/768 kHz（FLAC frame header/Symphonia 上限 655350 Hz，故 FLAC 支持
@@ -145,8 +145,8 @@
   DST；DSF/DSDIFF 有界头与块校验、DSF 块填充/位序/可选 ID3v2 指针、DSDIFF PROP/FS/CHNL/
   CMPR/FRTE 校验与已知且唯一 CHNL 声道 ID，DST 通过低层 `decode::dst` 直接解码且失败拒绝；
   DSD64–1024：DSF channel type 1–7 到 6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道，
-  1-bit 位精确 CUE span/raw seek/DST 帧解码；WavPack DSD 1–2 声道经 `0x0E` 块逐块 CRC 解码并复用
-  同一位切片；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
+  1-bit 位精确 CUE span/raw seek/DST 帧解码；WavPack DSD 1–8 声道（含多声道逐声道校验，首成员
+  `0x0D` 缺失拒绝）经 `0x0E` 块逐块 CRC 解码并复用同一位切片；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
   packet delay/padding trim、拒绝 NaN/Inf/不支持的 Vorbis 等；Opus mapping family 1 的
   3–8 声道按播放器相同的 Vorbis 环绕系数 downmix 为 stereo，并记录
@@ -250,8 +250,8 @@ v2 原型验证了断崖、镜像和固定转换尖峰各自有独立价值。`a
    分页、取消、旧 daemon 降级、未校准/过期提示、256 点频谱曲线及左/右/叠加切换）；**待补**：
    多路径/专辑范围选择与 quick/全曲模式；不提供目标试算按钮。A2 真实显示环境验收待做。
 4. **已完成（DSD 只读位流）**：DSF / DSDIFF raw / DST 严格只读支持（`audio_test/dsd.rs`；
-   DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道）、WavPack DSD 1–2 声道
-   （`0x0E` 块逐块 CRC，无频域推断）与 `DsdObservation` 报告标记；仅做容器与 1-bit 位流/DST
-   解压校验，不输出 DSD 频域证据、源率候选或目标；DSD→PCM 观测抽取口径/校准留待独立评审。
+   DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道）、WavPack DSD 1–8 声道
+   （`0x0E` 块逐块 CRC、多声道逐声道，无频域推断）与 `DsdObservation` 报告标记；仅做容器与
+   1-bit 位流/DST 解压校验，不输出 DSD 频域证据、源率候选或目标；DSD→PCM 观测抽取口径/校准留待独立评审。
 5. **待做**：Windows 实机验证文件身份、reparse/共享冲突等路径行为；P4 故障注入和 A3/A4/A5
    写入阶段在校准与单独评审之后再进入。

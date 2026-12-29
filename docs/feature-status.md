@@ -128,8 +128,10 @@
   end are honoured. DSD-in-WavPack (DSD64–1024 mono/stereo, `0x0E` stored/fast/high)
   uses `oxideav-wavpack`'s block decoder: PCM playback feeds MSB-first bytes through
   the same shared filter at 176.4 kHz, native/DoP uses the raw `DSD_U32_BE` reader
-  (per-channel byte count must be a multiple of 4), and multichannel DSD WavPack is
-  rejected explicitly.
+  (per-channel byte count must be a multiple of 4). Multichannel DSD WavPack sets
+  are decoded member-by-member and downmixed to stereo through the first member's
+  exact `0x0D` speaker mask (missing/partial masks are refused); raw/native/DoP
+  passthrough remains mono/stereo.
 - ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
   MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
   from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
@@ -140,12 +142,12 @@
   PCM 16/24/32-bit and IEEE float 32/64, WAVE_FORMAT_EXTENSIBLE channel-mask downmix, and
   frame-accurate seeking.
 - Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1),
-  WavPack member sets (first-member `0x0D` WAVE channel mask) and DSF/DSDIFF channel
-  layouts are downmixed to stereo by speaker position (`downmix.rs`; LFE dropped,
-  centre/rear at `1/√2`); AIFF >3 channels (`Discrete`), multichannel APE, DSDIFF
-  layouts without front left/right or with duplicate/context-specific IDs, and WavPack
-  sets without an exact usable speaker mask are rejected explicitly instead of silently
-  keeping only FL/FR.
+  WavPack PCM/DSD member sets (first-member `0x0D` WAVE channel mask) and DSF/DSDIFF
+  channel layouts are downmixed to stereo by speaker position (`downmix.rs`; LFE
+  dropped, centre/rear at `1/√2`); AIFF >3 channels (`Discrete`), multichannel APE,
+  DSDIFF layouts without front left/right or with duplicate/context-specific IDs, and
+  WavPack sets without an exact usable speaker mask are rejected explicitly instead of
+  silently keeping only FL/FR.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
   not the byte size, so it stays flat as files grow), then each audio block is
@@ -155,9 +157,9 @@
   member sets are decoded in wire order and downmixed through the `0x0D` speaker mask;
   a set without a usable mask is refused rather than truncated. Hybrid `.wvc` correction
   files are not read, so hybrid streams are refused explicitly instead of playing the
-  lossy base stream. DSD-in-WavPack is decoded per block (1–2 channels, DSD64–1024,
-  block CRC gated) and follows the DSD PCM/native/DoP paths above; multichannel DSD
-  WavPack is refused.
+  lossy base stream. DSD-in-WavPack is decoded per block (DSD64–1024, block CRC
+  gated) and follows the DSD PCM/native/DoP paths above; multichannel DSD sets
+  downmix by their exact `0x0D` speaker mask, while raw/native/DoP stays mono/stereo.
 - Monkey's Audio (`.ape`) playback: the file is memory-mapped and decoded frame by
   frame (an APE frame is up to 294,912 samples, so a seek decodes to the frame
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
@@ -493,8 +495,9 @@
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
   never downmixed, lossless 16/24/32-bit integer (including shifted/large-int32 profiles)
   and 32-bit float 1–8-channel WavPack member sets with `0x0D` channel-info validation,
-  strict DSD WavPack 1–2 channels (DSD64–1024 `0x0E` stored/fast/high, per-block CRC,
-  exact bit spans, `DsdCompression::WavPack`, no spectral inference), and 16/24-bit
+  strict DSD WavPack 1–8 channels (DSD64–1024 `0x0E` stored/fast/high, per-block CRC,
+  per-channel bitstream validation, exact bit spans, `DsdCompression::WavPack`, no
+  spectral inference), and 16/24-bit
   mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
   WAV/RF64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence

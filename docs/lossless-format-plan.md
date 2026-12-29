@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描、DSD-in-WavPack（DSD64–1024 单/双声道，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、RF64/BW64/Wave64 播放/扫描、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -26,9 +26,9 @@
 | ALAC（M4A/MP4） | Symphonia ALAC；多声道按布局下混 stereo；扫描记 `ALAC`/`AAC` | 16/24-bit、1–8 声道逐声道，顺序 span/quick | 无 |
 | WAV / RF64 / BW64 / Wave64 | Symphonia WAV（RIFF）；`decode/wave.rs` 播放 RF64/BW64/Wave64 PCM/float（多声道按布局下混 stereo）；扫描含 `wav`/`rf64`/`bw64`/`w64` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64（严格层）；W64 严格层未接 | 播放/扫描已完成；W64 严格只读层未做 |
 | AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
-| WavPack | 16/24/32-bit 整数/float；多声道 set 按首成员 `0x0D` speaker mask 布局下混 stereo；无可用 mask 明确拒绝；DSD64–1024 单/双声道（`0x0E` 块解码，PCM 经共享抽取到 176.4 kHz，native/DoP 输出 MSB-first `DSD_U32_BE`，每声道字节数为 4 倍数）；hybrid 与多声道 DSD 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码；DSD 1–2 声道（DSD64–1024，逐块 CRC、精确 1-bit span、无频域推断），`DsdCompression::WavPack`；拒绝 hybrid | 多声道 DSD-in-WavPack（P1 后续） |
+| WavPack | 16/24/32-bit 整数/float；多声道 PCM/DSD set 按首成员 `0x0D` speaker mask 布局下混 stereo，无可用/精确 mask 明确拒绝；DSD64–1024（`0x0E` 块解码，PCM 经共享抽取到 176.4 kHz，多声道下混 stereo，native/DoP 输出 MSB-first `DSD_U32_BE` 且仅 mono/stereo，每声道字节数为 4 倍数）；hybrid 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码；DSD 1–8 声道（DSD64–1024，逐块 CRC、逐声道位流、精确 1-bit span、无频域推断），`DsdCompression::WavPack`；拒绝 hybrid | 无（raw/native/DoP 多声道不支持） |
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
-| DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 多声道 DSD-in-WavPack（P1 后续） |
+| DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）与 ALAC（低层解码器，pakt/壳校验），FullFile/SeekSpan/quick | 有损 CAF（AAC/MP3/Opus）严格层未接 |
 | TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
@@ -129,7 +129,7 @@ P1 后续（2026-12-29）：已完成 **DSD-in-WavPack**（DSD64–1024 单/双�
 三种 `0x0E` 负载模式）。依赖 `oxideav-wavpack` 0.0.7（MIT，随 `oxideav-core` 0.3.0 MIT）
 复用其块层与 CRC 门控 DSD 解码；播放 PCM 路径将 WavPack MSB-first 1-bit 字节反序后送入共享
 `ChannelFilter`（176.4 kHz/24-bit 输出），native/DoP 以 MSB-first `DSD_U32_BE` 原始组输出
-（每声道字节数必须为 4 的倍数）；多声道 DSD WavPack 明确拒绝。扫描通过首块探针识别 `.wv` DSD
+（每声道字节数必须为 4 的倍数）；当时多声道 DSD WavPack 明确拒绝（2026-12-30 已补齐）。扫描通过首块探针识别 `.wv` DSD
 （`codec=DSD`、1-bit 时钟、声道、时长），`scan.rs::is_dsd` 覆盖 DSD `.wv` 的 CUE 防护。严格只读层
 复用 `audio_test/dsd.rs::slice_dsd_bits`，校验块头/标志/速率、逐块 CRC 与精确位跨度，
 `CodecKind::WavPackDsd` 与 `DsdCompression::WavPack` 进入报告/JSON/UI，仍不启用 DSD 频域证据。
@@ -146,6 +146,15 @@ raw/native/DoP 直通仍只接受 mono/stereo，多声道自动走 PCM 下混。
 位流，DSF 支持 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道，仍不做 DSD 频域推断。
 新增 tracked `dsd64_51.dsf` / `dsd64_51.dff`（确定性合成 5.1 DSD64 位流，seed
 `20261230`）与坏夹具/语料（channel type/计数不一致、未知/重复 CHNL ID、超 8 声道等）。
+
+P1 后续（2026-12-30）：已完成 **多声道 DSD-in-WavPack**。播放按 set 成员逐个 CRC 门控解码
+并交错为源声道，再以首成员 `0x0D` speaker mask 经 `downmix::downmix_wave_mask_to_stereo`
+下混 stereo；缺 0x0D、mask 为空或声道位置数不匹配（如 `dsd64_mc4.wv` 仅 FL/FR mask）明确拒绝；
+raw/native/DoP 直通仍仅 mono/stereo。严格只读层复用多 set 分组与同一位切片，支持 DSD64–1024
+1–8 声道逐声道位流、逐块 CRC、FullFile/SeekSpan/quick 精确位跨度，首成员 `0x0D` 声道数/掩码
+校验及缺失拒绝，仍不启用 DSD 频域证据。新增 tracked `dsd64_51.wv`（由 `dsd64_51.dsf`
+经外部 `wavpack` 5.9.0 生成，`wvunpack -r` 校验；测试与同源 DSF 逐位流和 PCM 下混对齐，
+同时保留 `dsd64_mc4.wv` 为部分 mask 播放拒绝与严格逐声道有效用例）及坏夹具/语料。
 
 其余候选（待排期）：
 
@@ -178,3 +187,4 @@ raw/native/DoP 直通仍只接受 mono/stereo，多声道自动走 PCM 下混。
 | 2026-12-29 | P1 首批 CAF + RF64/BW64/Wave64 | 已完成 | 播放新增 `decode/wave.rs` 支持 RF64/BW64/Wave64 PCM/float 与多声道布局下混；CAF 播放走 Symphonia，扫描解析 CAF/Wave64/RF64/BW64 并标记无损；音频测试新增 `audio_test/caf.rs` 严格 LPCM/ALAC（chunk/pakt/chan/kuki/info、帧数/尾包裁剪，复用低层 ALAC）；新增 tracked CAF 5.1 LPCM 与 96k ALAC 夹具、坏夹具/语料、播放/扫描/严格层测试；文档同步 |
 | 2026-12-29 | P1 DSD-in-WavPack | 已完成 | 升级 `oxideav-wavpack` 0.0.7（MIT，新增 DSD 块解码）；`decode/wavpack.rs` 支持 DSD64–1024 单/双声道（`0x0E` stored/fast/high，逐块 CRC，PCM 经共享抽取到 176.4 kHz，raw/native/DoP 输出 MSB-first `DSD_U32_BE`，多声道 DSD 明确拒绝）；扫描识别 `.wv` DSD 并设置 `DSD`/bit clock/时长，`is_dsd` 覆盖 CUE；严格层 `audio_test/wavpack.rs` 复用 `slice_dsd_bits`，支持 FullFile/SeekSpan/quick 精确位跨度与 `DsdCompression::WavPack`，仍无 DSD 频域推断；新增 tracked `dsd64_tone.wv`/`dsd64_stored.wv`/`dsd512_stereo.wv`/`dsd64_mc4.wv`、坏夹具/语料、播放/扫描/严格层/UI 测试；文档同步 |
 | 2026-12-30 | P1 多声道 DSF/DSDIFF | 已完成 | DSF channel type 1–7 / 声道数校验与 DSDIFF CHNL 声道 ID 解析；多声道播放按声道顺序布局下混 stereo（`downmix_positions_to_stereo`），raw/native/DoP 仅 mono/stereo 并自动回退 PCM；严格层支持 DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道并校验 channel type/CHNL ID，仍无 DSD 频域推断；新增 tracked `dsd64_51.dsf`/`dsd64_51.dff`、坏夹具/语料、播放/扫描/严格层测试；文档同步 |
+| 2026-12-30 | P1 多声道 DSD-in-WavPack | 已完成 | 首成员 `0x0D` speaker mask 多声道 DSD set 逐成员 CRC 解码并下混 stereo，缺/部分 mask 播放拒绝，raw/native/DoP 仅 mono/stereo；严格层支持 DSD 1–8 声道逐声道位流/span/quick 与缺失 channel info 拒绝，仍无频域推断；新增 tracked `dsd64_51.wv`（由 tracked 5.1 DSF 生成）与坏夹具/语料、播放/扫描/严格层测试；文档同步 |

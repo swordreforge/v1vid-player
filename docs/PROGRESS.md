@@ -479,12 +479,12 @@ cargo build
 - 扫描会在每轮结束时清理失效记录，但没有增量 mtime 优化，每轮仍全量读取标签
 - 失效清理以 `Path::exists()` 为准；若把音乐根目录临时改名或卸载后又扫描，未挂载期间不会被误删，但挂载点被替换成空目录时会删除该路径下记录
 - 歌词本地只有 LRC / 内嵌标签；在线来源只有 vkeys（QQ 音乐），未接网易云/酷狗/AMLL TTML；逐字 `yrc` 已能取到但暂未渲染
-- WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（hybrid 明确拒绝，不按有损播放）；WavPack 内 DSD 支持 DSD64–1024 单/双声道（多声道 DSD WavPack 拒绝）
+- WavPack/APE 已原生支持；WMA/MPC/TTA/TAK/SHN/Speex 仍未支持。WavPack 的 `.wvc` 修正文件不读（hybrid 明确拒绝，不按有损播放）；WavPack 内 DSD 支持 DSD64–1024 单/双声道与多声道（0x0D mask 下混 stereo；raw/native/DoP 仅单/双声道）
 - `fixed48` 仍是默认：24/192 的 WavPack、44.1 kHz 的 APE 都被 rubato 重采样；要用原生频率需手动切到 `follow`/`bitperfect`（设置页或 `ctl quality`）
 - `follow`/`bitperfect` 的频率切换是系统级的：graph 换频会把其他应用的流一起重采样，切换瞬间有一次短暂中断；不支持该频率的 sink 会回落并在本进程重采样
 - `bitperfect` 在 Linux 下只对带 `HW_VOLUME_CTRL` 的 PipeWire sink 调硬件音量（ALSA 设备与蓝牙 AVRCP 均可，HDMI 纯软件音量不可），native DSD 用 ALSA card mixer；没有硬件音量的输出保持满幅、禁用滑条（`volume_control: unavailable`），不再猜任意 ALSA control 或显示旧设备残留值。PipeWire 仍在链路里（非独占 DMA），所以是「v1vid 不重采样、不改样点」，不是绕过声音服务器的绝对位精确
 - 跨采样率的相邻曲目会 flush ring，不是无缝；同采样率仍 gapless。native DSD 不受这三个模式影响（本来就是独立 passthrough 路径）
-- 声道仍按「前两声道」处理：>2 声道的 WavPack 组只解第一个成员（FL/FR），APE 也只取前两个声道，没有下混
+- 多声道 WavPack（PCM/DSD）、FLAC/ALAC/WAV/CAF、DSF/DSDIFF 按扬声器布局下混 stereo；多声道 APE 与 >3 声道 AIFF 明确拒绝；raw/native/DoP 直通仅单/双声道
 - CUE 分轨只支持单 `FILE` 整轨；分轨边界要重新 open + seek，WavPack 有块索引基本无缝，APE 一帧 6.7 s、seek 要解一帧（约 0.5 s），整轨 APE + cue 连播会有一次可听的停顿
 - 分轨的响度是整文件测一次的同一个值，没有按区间分析；LRC 侧车按媒体文件名找，整轨专辑只能有一个同名 LRC（分轨共享），在线歌词按分轨 title/artist 查
 - `.dsf` + cue 仍按整文件播放；cue 里的 `REM DISCID`/`REM COMMENT` 等未入库
@@ -513,7 +513,7 @@ cargo build
 5. 封面墙：按艺术家/年份/添加时间排序或筛选、超大曲库虚拟化、缓存清理、手动强调色
 6. 系统集成：MPRIS、媒体键、托盘菜单完善
 7. 可选：独占 ALSA 的 native DSD/DoP 输出（与 PipeWire 互斥）
-8. 高清格式：多声道 DSD WavPack、白名单小缺口（mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
+8. 高清格式：多声道 DSD（DSF/DFF/WavPack 已支持）、白名单小缺口（mka/webm/m4b/mp2）、WMA/MPC/TTA/TAK
 
 ## 8. 变更记录
 
@@ -793,3 +793,4 @@ cargo build
 | 2026-12-29 | 修复队列结束尾音被截与进度回跳：`player/state.rs::schedule_finish` 不再立即 `clear_clock_force()`；此前在缓冲尚未播完时恢复 48 kHz 会先 `flush()` 丢掉环形缓冲最后几秒，并改变 `stream_rate`，使累计帧数按新采样率换算导致进度瞬间回退（44.1→48 kHz 约 8%，4 分钟曲目约 20 秒），随后直接停止。现在尾音按原采样率播完后在 `Player::state()` 检测 `finished` 时恢复默认时钟/请求采样率；`connect_stream_rate` 同时检查当前与请求采样率，避免刚结束后的速率请求竞态；新增 2 个回归单测。core 723 通过/16 ignored，UI lib 495/2 ignored，fmt/clippy `-D warnings` 通过 |
 | 2026-12-29 | 播放器采样率切换同类问题排查：`Player::set_audio_mode(Fixed48)` 不再在当前曲目播放中改写 `requested_rate`，避免解码器仍按原采样率输出时输出流提前重连（切模式仅解除时钟强制，下一首再切 48 kHz）；自动下一首遇到采样率/格式切换（混合采样率 PCM、Linux 原生 DSD 接管、Windows DoP）时新增 `track_needs_stream_switch` 与 `drain_before_switch`，先把上一首环形缓冲及 crossfade 暂存尾音按原采样率播完并响应暂停/停止/切歌等命令，再执行重连；`sync_output_rate` 在已连接到目标速率时跳过重连与 sink 轮询，避免同速率切换误清缓冲。新增 3 个单测覆盖已连接速率、缓冲尾音排空和切换判定；core 726 通过/16 ignored，UI lib 495/2 ignored，fmt/clippy `-D warnings`、Windows 交叉 check 通过 |
 | 2026-12-30 | P1 多声道 DSF/DSDIFF：`downmix.rs` 新增按显式有序扬声器位置列表的 `downmix_positions_to_stereo`（校验重复位置与 FL/FR）；`decode/dsd` 按 DSF `channel type` 1–7（mono/stereo/3ch/quad/3.1/5.0/5.1）与 DSDIFF `CHNL` 1–5 声道 ID（SLFT/MLFT、SRGT/MRGT、C、LFE、LS、RS）映射布局，多声道 `DsfReader`/`DffReader` 在 176.4 kHz FIR 后下混 stereo，缺少前左/右、重复/未知/上下文 ID 明确拒绝；raw/native/DoP 直通仍只支持 mono/stereo（`open_raw_with_layout` 拒绝多声道，`native_candidate`/`dop_candidate` 检查声道数，多声道自动走 PCM 下混，`decode/mod.rs` 移除 DSDIFF 多声道拒绝）；严格层 `audio_test/dsd.rs` 校验 DSF channel type/声道数一致与 CHNL 已知且唯一 ID（允许 C000–C999 仅逐声道校验），支持 DSF 1–6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道位流/span/quick，仍无 DSD 频域推断；扫描写入真实声道数；新增 tracked 确定性合成 `dsd64_51.dsf`/`dsd64_51.dff`（5.1 DSD64，seed 20261230）、坏夹具/语料 `valid_dsd64_51.*` 与 CHNL/channel-type 拒绝用例、播放/扫描/严格层测试；UI 说明改为逐声道校验。验证：core 733 通过/16 ignored（`audio_test` 63 通过/6 ignored），UI lib 495 通过/2 ignored，lite 15、CLI 14，fmt/clippy `-D warnings`、rustdoc、Windows 交叉 check、fuzz `audio_test`/`dsf`/`dff`/`pipeline` check；未跑真实曲库/真实显示环境/release 基准 |
+| 2026-12-30 | P1 多声道 DSD-in-WavPack：`decode/wavpack.rs` 允许 >2 声道 DSD set，要求首成员 `0x0D` speaker mask 存在、非空且位置数等于声道数（缺/部分 mask 明确拒绝），逐成员 CRC 门控解码并交错后在 176.4 kHz 滤波后按 mask 下混 stereo；raw/native/DoP `open_dsd_raw` 仍仅 mono/stereo，多声道自动走 PCM 下混；播放 `dsd64_51.wv` 与同源 `dsd64_51.dsf` 下混 PCM 逐样本一致，`dsd64_mc4.wv` 因部分 mask 播放拒绝。严格层 `audio_test/wavpack.rs` 支持 DSD 1–8 声道逐声道位流、逐块 CRC、多 set 分组与精确 FullFile/SeekSpan/quick 位跨度，首成员 `0x0D` 缺失报 `SpecMismatch`，仍无 DSD 频域推断；新增 tracked `dsd64_51.wv`（由 tracked 5.1 `dsd64_51.dsf` 经外部 `wavpack` 5.9.0 生成，仅测试夹具/oracle；测试交叉核对同源 DSF 位流与 PCM），更新 `p3_bad_fixtures.py` 与 fuzz 语料 `valid_dsd64_wavpack_51.wv`/`wv-dsd-multichannel-missing-info.wv`，新增播放/扫描/严格层测试并同步文档。验证：core 735 通过/16 ignored（`audio_test` 64 通过/6 ignored），UI lib 495 通过/2 ignored，lite 15、CLI 14，fmt/clippy `-D warnings`、rustdoc、Windows 交叉 check、fuzz `audio_test`/`dsf`/`dff`/`pipeline` check、third-party check 通过；未跑真实曲库/真实显示环境/release 基准 |

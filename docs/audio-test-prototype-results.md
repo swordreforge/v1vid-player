@@ -721,7 +721,7 @@ P3 剩余事项：
   `p3_bad_fixtures.py` 现生成 **78** 个确定性夹具（新增 DSF/DFF/DST 有效与坏场景），fuzz 语料
   **46** 个种子（约 560 KiB，含 FATE DST 种子），`fuzz_corpus_audio_test_is_handled_without_panics`
   通过。
-- **边界**：本轮按用户要求未跑真实曲库/真实显示环境/长文件 DSD 压力；不支持多声道 DSD、非
+- **边界**：本轮按用户要求未跑真实曲库/真实显示环境/长文件 DSD 压力；当时不支持多声道 DSD、非
   1-bit DSD、WavPack DSD（`0x0e` 继续拒绝）、DoP、DSD 64/128/256/512/1024 之外速率、DSF/DFF
   容器校验和（不存在）、DST 输入尾部冗余字节的完全消费校验。DSD→PCM 观测抽取口径（测量滤波器、
   176.4 kHz 派生域、音频带限制、噪声整形混淆）尚未定义与校准，当前 DSD 不产生任何频域/源率/
@@ -902,34 +902,37 @@ P3 剩余事项：
   `oxideav-wavpack` 0.0.7 / `oxideav-core` 0.3.0（均 MIT），外部 `wavpack`/`wvunpack`
   5.9.0 仅作夹具生成/oracle，不是运行时依赖。
 - **播放/扫描**：`decode/wavpack.rs` 检测 bit31 DSD 标志与 `0x0E` 子块，支持 DSD64–1024
-  单/双声道 `stored`/`fast`/`high` 模式，首块/逐块校验标志、`0x0E` 头与速率、声道 1–2；
+  `stored`/`fast`/`high` 模式与单/双声道/多声道 DSD set，首块/逐块校验标志、`0x0E` 头与速率；
   PCM 路径经 `decode_member_samples_muted`（CRC 门控）解出 MSB-first 1-bit 字节，反序后送入
-  共享 `ChannelFilter`（176.4 kHz/24-bit，多块相位连续）；原生/DoP 路径 `open_dsd_raw`
+  共享 `ChannelFilter`（176.4 kHz/24-bit，多块相位连续），多声道按首成员 `0x0D` speaker mask
+  下混 stereo（缺/部分 mask 明确拒绝）；原生/DoP 路径 `open_dsd_raw` 仅支持 mono/stereo，
   输出 MSB-first `DSD_U32_BE` 四字节组（每声道字节数须为 4 倍数，跨块/seek 对齐），
-  `playback.rs` 的 native/DoP 候选识别 `.wv` DSD 并拒绝 >2 声道，`decode/dsd/readers.rs`
+  `playback.rs` 的 native/DoP 候选拒绝 >2 声道，多声道自动走 PCM 下混；`decode/dsd/readers.rs`
   路由 `.wv`。扫描 `wavpack::probe_dsd` 仅读取首块设置 `codec=DSD`、原生 bit clock、
-  声道、时长与 bitrate；`scan.rs::is_dsd` 把 DSD `.wv` 纳入 CUE 防护；hybrid 与多声道
-  DSD WavPack 明确拒绝。
-- **严格只读层**：`audio_test/wavpack.rs` 支持 DSD 1–2 声道（原生 bit clock 作为
+  声道、时长与 bitrate；`scan.rs::is_dsd` 把 DSD `.wv` 纳入 CUE 防护；hybrid 明确拒绝。
+- **严格只读层**：`audio_test/wavpack.rs` 支持 DSD 1–8 声道（原生 bit clock 作为
   `sample_rate`，`bits_per_sample=1`，`SampleFormat::Dsd`，`total_frames/source_frames`
-  为每声道 1-bit 数），校验 DSD 标志不含 float/int32/left_shift、速率白名单、逐块 CRC；
-  复用 `audio_test/dsd.rs::slice_dsd_bits` 支持非字节对齐的 FullFile/SeekSpan 精确位跨度，
+  为每声道 1-bit 数），校验 DSD 标志不含 float/int32/left_shift、速率白名单、逐块 CRC、
+  多声道 set 分组与首成员 `0x0D` 声道数/掩码（缺失拒绝）；复用
+  `audio_test/dsd.rs::slice_dsd_bits` 支持非字节对齐的 FullFile/SeekSpan 精确位跨度，
   `SeekSpan` 跳过 span 前整 set、只解覆盖块并提前停止；新增 `CodecKind::WavPackDsd`、
   `DsdCompression::WavPack`（JSON `wavpack`），报告保持 `spectral_analysis=false`、
   `channels=[]`、不输出任何频域/源率结论。UI 增加 `WavPack 无损压缩` 标签、WavPack DSD
   说明为逐块 CRC 校验（无全文件容器校验和），并更新跳过文案。
 - **夹具与坏样本**：tracked 夹具 `dsd64_tone.wv`（DSD64 立体声多 set fast 模式，
   4,536 B）、`dsd64_stored.wv`（stored 模式，8,346 B）、`dsd512_stereo.wv`（DSD512，
-  5,884 B）、`dsd64_mc4.wv`（4 声道拒绝，1,936 B），由确定性合成 DSF 经外部 `wavpack`
-  生成，测试用 `wvunpack -r` 原始位流 FNV 哈希与源字节交叉核对。坏夹具脚本增加 DSD
-  WavPack 坏速率/坏模式/载荷篡改/float 标志/多声道用例，fuzz 语料新增对应 valid/bad 种子。
+  5,884 B）、`dsd64_mc4.wv`（4 声道部分 mask，严格层逐声道有效、播放因无精确 mask 拒绝，
+  1,936 B）及 `dsd64_51.wv`（由 tracked 5.1 DSF 经外部 `wavpack` 5.9.0 生成，6 声道
+  mask 0x3F，播放与严格层有效）。测试用 `wvunpack -r`/同源 DSF 交叉核对原始位流与 PCM；
+  坏夹具脚本增加 DSD WavPack 坏速率/坏模式/载荷篡改/float 标志/缺 channel info 用例，
+  fuzz 语料新增对应 valid/bad 种子。
 - **测试/验证**：`dsd_fixtures_decimate_match_raw_and_seek` 检查 DSD64/DSD512 的 PCM
-  抽取与原始位流重算逐样本一致、多 set seek 与 raw 复位；多声道拒绝；严格层覆盖
-  probe/流式/FullFile/SeekSpan/跨 set 位跨度/quick/报告/坏 CRC/速率/模式/float 标志/
-  多声道拒绝；扫描、播放候选与 UI 标签测试。完整 `v1vid-core` **719 通过 / 16 ignored**
-  （`audio_test` 61 通过/6 ignored），UI lib **495 通过/2 ignored**，lite 15、CLI 14，
-  fmt/clippy `-D warnings`、rustdoc、fuzz `audio_test` check 通过。未跑真实曲库、真实显示
-  环境验收或 release 基准；多声道 DSD WavPack、DSD 频域观察/校准仍不在本轮范围。
+  抽取与原始位流重算逐样本一致、多 set seek 与 raw 复位；多声道播放下混/seek 与缺 mask
+  拒绝；严格层覆盖 probe/流式/FullFile/SeekSpan/跨 set 位跨度/quick/报告/坏 CRC/速率/模式/
+  float 标志/多声道逐声道与缺失 info 拒绝；扫描、播放候选与 UI 标签测试。后续 2026-12-30
+  多声道 DSF/DSDIFF 与多声道 DSD-in-WavPack 完成后，完整 `v1vid-core` 通过数见
+  `docs/PROGRESS.md`；未跑真实曲库、真实显示环境验收或 release 基准；DSD 频域观察/校准
+  仍不在本轮范围。
 
 ## 6. 下一步（已落盘路线）
 

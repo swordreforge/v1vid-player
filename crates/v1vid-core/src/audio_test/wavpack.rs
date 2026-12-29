@@ -12,9 +12,9 @@
 //! the CRC-gated path. Lossless integer 16/24/32-bit (including shifted/large
 //! integer profiles), 32-bit float and DSD blocks are supported. PCM may use
 //! multichannel sets grouped by the block markers and declared through the
-//! first member's `0x0D` channel info; DSD is limited to mono/stereo native
-//! 1-bit streams (DSD64–1024) with exact bit-level spans and no spectral
-//! inference. Hybrid blocks are rejected explicitly.
+//! first member's `0x0D` channel info; DSD supports 1–8 channel native 1-bit
+//! streams (DSD64–1024, per-channel bitstream validation with exact bit-level
+//! spans and no spectral inference). Hybrid blocks are rejected explicitly.
 
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -139,10 +139,10 @@ pub(super) fn open(
                 format!("unsupported WavPack DSD sample rate {}", facts.sample_rate),
             ));
         }
-        if channels == 0 || channels > 2 {
+        if channels == 0 {
             return Err(AudioTestError::new(
                 ErrorCode::UnsupportedSampleFormat,
-                format!("unsupported WavPack DSD channel count {channels}"),
+                "unsupported WavPack DSD channel count 0",
             ));
         }
         let total_bits = total_bytes.checked_mul(8).ok_or_else(|| {

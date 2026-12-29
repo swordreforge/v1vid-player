@@ -344,11 +344,12 @@ explicitly instead of keeping only FL/FR. Raw/native/DoP DSD passthrough stays
 mono/stereo, so multichannel DSF/DFF automatically uses the PCM downmix path.
 `Channels::Discrete` >2 (AIFF >3) and multichannel APE are rejected explicitly.
 WavPack hybrid streams (`.wvc` correction files are not read) are rejected explicitly.
-DSD-in-WavPack (DSD64–1024 mono/stereo) decodes `0x0E` blocks through the same
+DSD-in-WavPack (DSD64–1024) decodes `0x0E` blocks through the same
 `oxideav-wavpack` CRC-gated path: PCM output goes through the shared `ChannelFilter`
-to 176.4 kHz (24-bit), and raw native/DoP output regroups MSB-first bytes into
-`DSD_U32_BE` runs (requiring a multiple of 4 bytes per channel); multichannel DSD
-WavPack is rejected explicitly. `.wv` DSD files are probed at scan time for the
+to 176.4 kHz (24-bit) and multichannel sets downmix by the first member's `0x0D`
+speaker mask (missing/partial masks are rejected); raw native/DoP output regroups
+MSB-first bytes into `DSD_U32_BE` runs (requiring a multiple of 4 bytes per channel)
+and stays mono/stereo only. `.wv` DSD files are probed at scan time for the
 `DSD` codec label and native bit clock.
 The layer is a leaf: it imports only the format readers, `resample` and `error`,
 never `player`. Loudness measurement lives in `analysis.rs`, so `analysis` and

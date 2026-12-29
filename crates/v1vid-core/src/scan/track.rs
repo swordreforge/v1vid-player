@@ -851,6 +851,18 @@ mod tests {
         assert!(crate::variant::is_dsd(&dsd_wv));
         assert!(crate::variant::is_lossless(&dsd_wv));
 
+        let dsd_mc = read_track(
+            &fixture_root.join("audio_test/dsd64_51.wv"),
+            ScanOptions::default(),
+        )
+        .expect("multichannel DSD WavPack track");
+        assert_eq!(dsd_mc.codec.as_deref(), Some("DSD"));
+        assert_eq!(dsd_mc.sample_rate, Some(2_822_400));
+        assert_eq!(dsd_mc.channels, Some(6));
+        assert_eq!(dsd_mc.duration_ms, 11);
+        assert!(crate::variant::is_dsd(&dsd_mc));
+        assert!(crate::variant::is_lossless(&dsd_mc));
+
         for extension in ["caf", "w64", "rf64", "bw64"] {
             assert!(crate::scan::is_audio(Path::new(&format!(
                 "song.{extension}"
