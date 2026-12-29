@@ -56,6 +56,13 @@ impl Engine {
                 let doc = self.lyrics_lookup.get(path);
                 Ok(serde_json::to_value(doc.as_deref())?)
             }
+            "lyrics.lookup" => {
+                let path = params
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| Error::Other("missing path".into()))?;
+                Ok(serde_json::to_value(self.lyrics_lookup.lookup(path))?)
+            }
             _ => Err(Error::Ipc(format!("unknown method: {method}"))),
         }
     }

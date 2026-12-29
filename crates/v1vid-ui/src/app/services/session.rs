@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 
-use v1vid_core::api;
-use v1vid_core::lyrics::LyricDoc;
+use v1vid_core::api::{self, LyricsReply};
 use v1vid_core::model::{NoticeLevel, PlaybackStatus, PlayerState};
 
 use crate::app::{App, EqSection, Message, View};
@@ -178,6 +177,7 @@ impl App {
                     // lines on screen in the meantime.
                     self.lyrics = None;
                     self.lyrics_retry_at = None;
+                    self.lyrics_settled = false;
                     self.stage.sync(None);
                     match path {
                         Some(path) => {
@@ -192,10 +192,10 @@ impl App {
                         }
                     }
                 } else if let Some(path) = path {
-                    // While a track has no lyrics it is asked again so an
-                    // online result appears once the background lookup
-                    // finishes, but throttled rather than every poll.
-                    let lyrics_missing = self.lyrics.is_none();
+                    // While a pending lookup may still finish, poll again
+                    // (throttled); terminal answers set `lyrics_settled` and
+                    // stop the IPC retry loop until the track changes.
+                    let lyrics_missing = self.lyrics.is_none() && !self.lyrics_settled;
                     let retry_due = self
                         .lyrics_retry_at
                         .is_none_or(|at| at.elapsed() >= LYRICS_MISSING_RETRY);
@@ -221,16 +221,16 @@ impl App {
     fn request_lyrics(&mut self, path: String) -> Task<Message> {
         background::task(
             move || {
-                let doc = api::lyrics_get(&path).ok().flatten();
-                (path, doc)
+                let reply = api::lyrics_lookup(&path).unwrap_or_else(|_| LyricsReply::pending());
+                (path, reply)
             },
-            |(path, doc)| Message::LyricsLoaded(path, doc),
+            |(path, reply)| Message::LyricsLoaded(path, reply),
         )
     }
 
     /// Applies a background lyrics lookup, ignoring one that belongs to a
     /// track the player has already left.
-    pub(crate) fn apply_lyrics_loaded(&mut self, path: String, doc: Option<LyricDoc>) {
+    pub(crate) fn apply_lyrics_loaded(&mut self, path: String, reply: LyricsReply) {
         if self.lyrics_for.as_deref() != Some(path.as_str()) {
             return;
         }
@@ -238,24 +238,48 @@ impl App {
             self.lyrics_pending_for = None;
         }
 
+        let retry = reply.is_retryable();
+        let doc = reply.doc;
         let lyrics_changed = doc.is_some() != self.lyrics.is_some();
         self.lyrics = doc;
-        self.lyrics_retry_at = if self.lyrics.is_none() {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        self.lyrics_settled = !retry;
+        self.lyrics_retry_at = retry.then(Instant::now);
         // A failed lookup while the same track stays loaded must not rebuild
         // an empty timeline and reset the stage every poll.
         if lyrics_changed {
             self.stage.sync(self.lyrics.as_ref());
         }
     }
+
+    /// Re-runs the lyrics lookup for the current track after a classification
+    /// change lifted an instrumental skip. Only the main UI can observe that
+    /// change directly; the overlay and lite window pick it up on track change.
+    pub(crate) fn relookup_current_lyrics(&mut self, path: &str) -> Task<Message> {
+        let is_current = self
+            .player
+            .track
+            .as_ref()
+            .is_some_and(|track| track.path == path);
+        if !is_current || self.lyrics.is_some() || self.lyrics_pending_for.as_deref() == Some(path)
+        {
+            return Task::none();
+        }
+
+        let path = path.to_owned();
+        self.lyrics_for = Some(path.clone());
+        self.lyrics_pending_for = Some(path.clone());
+        self.lyrics_settled = false;
+        self.lyrics_retry_at = None;
+        self.request_lyrics(path)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::api::LyricsState;
+    use v1vid_core::lyrics::LyricDoc;
+    use v1vid_core::model::Track;
 
     #[test]
     fn a_queued_poll_waits_for_the_in_flight_one() {
@@ -293,9 +317,70 @@ mod tests {
             ..App::default()
         };
 
-        app.apply_lyrics_loaded("/music/old.flac".into(), None);
+        app.apply_lyrics_loaded(
+            "/music/old.flac".into(),
+            LyricsReply::state(LyricsState::Missing),
+        );
 
         assert!(app.lyrics.is_some());
         assert_eq!(app.lyrics_for.as_deref(), Some("/music/new.flac"));
+    }
+
+    #[test]
+    fn terminal_lyrics_states_stop_retries_and_pending_keeps_them() {
+        let mut app = App {
+            lyrics_for: Some("/music/one.flac".into()),
+            lyrics_pending_for: Some("/music/one.flac".into()),
+            ..App::default()
+        };
+
+        app.apply_lyrics_loaded(
+            "/music/one.flac".into(),
+            LyricsReply::state(LyricsState::Pending),
+        );
+        assert!(app.lyrics.is_none());
+        assert!(!app.lyrics_settled);
+        assert!(app.lyrics_retry_at.is_some());
+
+        app.apply_lyrics_loaded(
+            "/music/one.flac".into(),
+            LyricsReply::state(LyricsState::Instrumental),
+        );
+        assert!(app.lyrics.is_none());
+        assert!(app.lyrics_settled);
+        assert!(app.lyrics_retry_at.is_none());
+
+        app.apply_lyrics_loaded(
+            "/music/one.flac".into(),
+            LyricsReply::found(LyricDoc::default()),
+        );
+        assert!(app.lyrics.is_some());
+        assert!(app.lyrics_settled);
+        assert!(app.lyrics_retry_at.is_none());
+    }
+
+    #[test]
+    fn reclassification_requeries_only_the_current_track() {
+        let mut app = App {
+            player: PlayerState {
+                track: Some(std::sync::Arc::new(Track {
+                    path: "/music/one.flac".into(),
+                    ..Track::default()
+                })),
+                ..PlayerState::default()
+            },
+            lyrics_for: Some("/music/one.flac".into()),
+            lyrics_settled: true,
+            ..App::default()
+        };
+
+        let _ = app.relookup_current_lyrics("/music/other.flac");
+        assert!(app.lyrics_pending_for.is_none());
+        assert!(app.lyrics_settled);
+
+        let _ = app.relookup_current_lyrics("/music/one.flac");
+        assert_eq!(app.lyrics_pending_for.as_deref(), Some("/music/one.flac"));
+        assert!(!app.lyrics_settled);
+        assert!(app.lyrics_retry_at.is_none());
     }
 }

@@ -69,9 +69,15 @@ reachable from the CLI. The UI polls `player.state`, `library.scan_status`,
 `player.queue`, `playlist.list`, `lyrics.get` and the settings reads through
 `background::task` (with in-flight/pending guards and a small persistent
 worker pool, so periodic polls do not create a thread per tick) and applies
-the result messages in `update`; the `lyrics.rs` overlay does the same for
-its 5 Hz `player.state`/`lyrics.get` poll. Keep new periodic reads off the UI
-thread the same way.
+the result messages in `update`. New UIs use state-aware `lyrics.lookup`
+(`found`/`pending`/`missing`/`instrumental`/`invalid_reference`; `lyrics.get`
+remains the legacy document/null method) and stop IPC retries on terminal
+states, so a classified instrumental track or final missing cache is polled
+once instead of every second; the main UI re-queries after a classification
+change, while the overlay/lite retry on the next track. Old daemons without
+`lyrics.lookup` fall back to `lyrics.get`. The `lyrics.rs` overlay does the
+same for its 5 Hz `player.state`/lookup poll. Keep new periodic reads off the
+UI thread the same way.
 Interactive writes go through the serialized queues in `app/ipc_queue.rs`
 (`pending_tasks` drains their worker tasks at the end of `update`): playback,
 volume, playlist and settings writes share the control queue, EQ has its own

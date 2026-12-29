@@ -175,6 +175,11 @@ impl App {
         result: Result<VocalPrepared, String>,
     ) -> Task<Message> {
         self.vocal_refresh_in_flight = false;
+        let current_path = self.player.track.as_ref().map(|track| track.path.clone());
+        let previous_class = current_path
+            .as_deref()
+            .and_then(|path| self.vocal_derived.class_of(path));
+        let mut unlock_lyrics = false;
         match result {
             Ok(prepared) => {
                 self.vocal_supported = Some(true);
@@ -183,6 +188,10 @@ impl App {
                 self.vocal_derived = prepared.derived;
                 if self.view == View::Library {
                     self.refresh_wall_view();
+                }
+                if let Some(path) = current_path.as_deref() {
+                    unlock_lyrics = previous_class == Some(VocalClass::Instrumental)
+                        && self.vocal_derived.class_of(path) != Some(VocalClass::Instrumental);
                 }
             }
             Err(error) => {
@@ -202,10 +211,17 @@ impl App {
             }
         }
 
+        let mut tasks = Vec::new();
+        if unlock_lyrics && let Some(path) = current_path.as_deref() {
+            tasks.push(self.relookup_current_lyrics(path));
+        }
         if std::mem::take(&mut self.vocal_refresh_pending) {
-            self.refresh_vocal()
-        } else {
+            tasks.push(self.refresh_vocal());
+        }
+        if tasks.is_empty() {
             Task::none()
+        } else {
+            Task::batch(tasks)
         }
     }
 
@@ -422,7 +438,13 @@ impl App {
                     self.refresh_wall_view();
                 }
                 self.set_status(format!("分类标记：{}", class_label(class)));
-                self.refresh_vocal()
+                let vocal = self.refresh_vocal();
+                let lyrics = if class != VocalClass::Instrumental {
+                    self.relookup_current_lyrics(&path)
+                } else {
+                    Task::none()
+                };
+                Task::batch([vocal, lyrics])
             }
             Err(error) => {
                 if unsupported_method(&error) {
@@ -508,22 +530,27 @@ impl App {
             self.refresh_wall_view();
         }
         let vocal = self.refresh_vocal();
+        let lyrics = if class != VocalClass::Instrumental {
+            self.relookup_current_lyrics(&path)
+        } else {
+            Task::none()
+        };
         match move_result {
             Ok(Some(status)) => {
                 self.set_status(format!("分类标记：{}", class_label(class)));
                 let organize = self.apply_organize_started(Ok(status));
-                Task::batch([vocal, organize])
+                Task::batch([vocal, lyrics, organize])
             }
             Ok(None) => {
                 self.set_status(format!("分类标记：{}", class_label(class)));
-                vocal
+                Task::batch([vocal, lyrics])
             }
             Err(error) => {
                 self.set_status_level(
                     NoticeLevel::Warn,
                     format!("分类已保存，但文件移动失败：{error}"),
                 );
-                vocal
+                Task::batch([vocal, lyrics])
             }
         }
     }

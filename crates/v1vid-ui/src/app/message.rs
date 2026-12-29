@@ -8,12 +8,11 @@ use iced_exwlshell::actions::ExWlShellCustomActionWithId;
 
 use v1vid_core::api::{
     AudioTestCategory, AudioTestDeclaredQuality, AudioTestReportPage, AudioTestScope,
-    AudioTestSort, AudioTestStatus, LibrarySnapshot, MetadataInventory, MetadataPlan,
+    AudioTestSort, AudioTestStatus, LibrarySnapshot, LyricsReply, MetadataInventory, MetadataPlan,
     MetadataStatus, OrganizePlan, OrganizeStatus, PlaylistSnapshot, SlimKind, SlimPlan,
     SlimPurgePlan, SlimQuarantineList, SlimResult, SlimStatus, VocalClass,
 };
 use v1vid_core::eq::{DynamicMode, EqConfig, FilterKind};
-use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::PlayerState;
 use v1vid_core::scan::ScanStatus;
 use v1vid_core::spatial::{
@@ -650,8 +649,8 @@ pub enum Message {
     SlimPurgeStarted(Result<SlimStatus, String>),
     /// Background `player.state` snapshot.
     PlayerPolled(Result<PlayerState, String>),
-    /// Background `lyrics.get` answer for the track path in flight.
-    LyricsLoaded(String, Option<LyricDoc>),
+    /// Background `lyrics.lookup` answer for the track path in flight.
+    LyricsLoaded(String, LyricsReply),
     /// Background `library.scan` click result.
     ScanStarted(Result<ScanStatus, String>),
     /// Background `library.scan_status` answer.

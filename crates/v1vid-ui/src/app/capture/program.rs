@@ -106,6 +106,7 @@ impl CaptureProgram {
 
         app.lyrics = self.fixture.lyrics.clone();
         app.lyrics_for = Some(featured.path.clone());
+        app.lyrics_settled = true;
         app.lyrics_browse = 0.0;
         app.lyric_hover = None;
 

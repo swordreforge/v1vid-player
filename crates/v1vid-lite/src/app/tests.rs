@@ -384,7 +384,7 @@ fn lyrics_tab_loads_syncs_and_seeks() {
     trial.app.handle_event(
         Event::Lyrics {
             path: "/music/one.flac".into(),
-            doc: Some(doc),
+            reply: v1vid_core::api::LyricsReply::found(doc),
         },
         &mut trial.ui,
     );
@@ -394,6 +394,42 @@ fn lyrics_tab_loads_syncs_and_seeks() {
     assert!(trial.has(Role::Row, "第二句"));
     trial.press(Role::Row, "第一句");
     assert!(matches!(rx.try_recv(), Ok(IpcCommand::Seek(0))));
+}
+
+#[test]
+fn terminal_lyrics_reply_stops_tab_retries() {
+    let mut app = app_with(
+        library_tracks(),
+        playing_state("/music/one.flac", Some("/covers/one.jpg")),
+    );
+    let (tx, rx) = mpsc::channel();
+    app.ipc_commands = Some(tx);
+    let mut trial = trial(app);
+
+    trial.press(Role::Tab, "歌词");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(IpcCommand::LoadLyrics(path)) if path == "/music/one.flac"
+    ));
+    let _ = rx.try_recv();
+
+    trial.app.handle_event(
+        Event::Lyrics {
+            path: "/music/one.flac".into(),
+            reply: v1vid_core::api::LyricsReply::state(v1vid_core::api::LyricsState::Instrumental),
+        },
+        &mut trial.ui,
+    );
+    trial.run();
+    trial.app.lyrics_retry_at = None;
+    trial.app.ensure_lyrics();
+    trial
+        .app
+        .apply_player(playing_state("/music/one.flac", Some("/covers/one.jpg")));
+    trial.run();
+
+    assert!(trial.app.lyrics_settled);
+    assert!(rx.try_recv().is_err(), "settled lyrics must not re-request");
 }
 
 #[test]

@@ -13,8 +13,9 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-use v1vid_core::api::{self, LibrarySnapshot, LibrarySync, PlaylistSnapshot, PlaylistSummary};
-use v1vid_core::lyrics::LyricDoc;
+use v1vid_core::api::{
+    self, LibrarySnapshot, LibrarySync, LyricsReply, PlaylistSnapshot, PlaylistSummary,
+};
 use v1vid_core::model::{LoopMode, PlayerState};
 
 use crate::cover::{self, CoverCommand};
@@ -39,7 +40,7 @@ pub enum Event {
     PlaylistCreated(i64),
     Lyrics {
         path: String,
-        doc: Option<LyricDoc>,
+        reply: LyricsReply,
     },
     Cover {
         key: String,
@@ -280,8 +281,8 @@ fn apply_command(
             result
         }
         IpcCommand::LoadLyrics(path) => {
-            let doc = api::lyrics_get(&path).ok().flatten();
-            events.send(Event::Lyrics { path, doc });
+            let reply = api::lyrics_lookup(&path).unwrap_or_else(|_| LyricsReply::pending());
+            events.send(Event::Lyrics { path, reply });
             Ok(())
         }
     };

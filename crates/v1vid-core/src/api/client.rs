@@ -7,11 +7,12 @@ use serde_json::{Value, json};
 use crate::analysis::AnalysisStatus;
 use crate::api::dto::{
     AudioTestAnalyzeRequest, AudioTestEntry, AudioTestReportPage, AudioTestStatus, CreatedPlaylist,
-    JournalArchiveResult, LibrarySnapshot, LibrarySync, MetadataInventory, MetadataPlan,
-    MetadataPlanOptions, MetadataStatus, OrganizePlan, OrganizeStatus, OutputPreferenceStatus,
-    PlaylistEntry, PlaylistSnapshot, PlaylistSummary, ReferenceList, ReferenceRemoveResult,
-    ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan, SlimPlanRequest, SlimPurgePlan,
-    SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus, VocalClass, VocalSnapshot,
+    JournalArchiveResult, LibrarySnapshot, LibrarySync, LyricsReply, LyricsState,
+    MetadataInventory, MetadataPlan, MetadataPlanOptions, MetadataStatus, OrganizePlan,
+    OrganizeStatus, OutputPreferenceStatus, PlaylistEntry, PlaylistSnapshot, PlaylistSummary,
+    ReferenceList, ReferenceRemoveResult, ReferenceVerifyReport, SlimAnalyzeOptions, SlimPlan,
+    SlimPlanRequest, SlimPurgePlan, SlimPurgeRequest, SlimQuarantineList, SlimResult, SlimStatus,
+    VocalClass, VocalSnapshot,
 };
 use crate::dac::DacStatus;
 use crate::eq::{EqConfig, EqPreset};
@@ -166,6 +167,22 @@ fn decode_queue_response(response: RawResponse) -> Result<LibrarySnapshot> {
 
 pub fn lyrics_get(path: &str) -> Result<Option<LyricDoc>> {
     get("lyrics.get", json!({ "path": path }))
+}
+
+/// State-aware lyrics lookup used by UIs so a terminal miss (missing cache,
+/// instrumental classification or invalid album reference) stops IPC polling.
+/// Older daemons fall back to `lyrics.get`: a document becomes `found` and a
+/// null answer stays `pending` because the old method cannot distinguish a
+/// background lookup from a final miss.
+pub fn lyrics_lookup(path: &str) -> Result<LyricsReply> {
+    match get::<LyricsReply>("lyrics.lookup", json!({ "path": path })) {
+        Ok(reply) => Ok(reply),
+        Err(error) if error.to_string().contains("unknown method") => Ok(match lyrics_get(path)? {
+            Some(doc) => LyricsReply::found(doc),
+            None => LyricsReply::state(LyricsState::Pending),
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn lyrics_layer(layer: &str) -> Result<()> {
@@ -1126,6 +1143,28 @@ mod tests {
             artist: "Artist".into(),
             ..Track::default()
         }])
+    }
+
+    #[test]
+    fn lyrics_reply_states_serialize_and_only_pending_retries() {
+        let found = LyricsReply::found(LyricDoc::default());
+        let encoded = serde_json::to_value(&found).unwrap();
+        assert_eq!(encoded["state"], "found");
+        assert!(encoded.get("doc").is_some());
+        assert!(!found.is_retryable());
+
+        for (state, wire) in [
+            (LyricsState::Pending, "pending"),
+            (LyricsState::Missing, "missing"),
+            (LyricsState::Instrumental, "instrumental"),
+            (LyricsState::InvalidReference, "invalid_reference"),
+        ] {
+            let reply = LyricsReply::state(state);
+            let encoded = serde_json::to_value(&reply).unwrap();
+            assert_eq!(encoded["state"], wire);
+            assert!(encoded.get("doc").is_none());
+            assert_eq!(reply.is_retryable(), state == LyricsState::Pending);
+        }
     }
 
     #[test]

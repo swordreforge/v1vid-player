@@ -35,6 +35,13 @@ IPC、`ctl vocal` 与 UI（工具页卡片、曲库筛选、播放页纠错、�
   `unknown`/`vocal` 保持原联网行为。每次查找复核分类，人工改判或重跑分类后立即恢复
   在线请求；`lyrics_lookup` 后台 worker 在联网前也会再次确认分类，避免排队期间完成分类
   仍发出请求。
+- **状态化查询与停止轮询**：`lyrics.lookup` 返回 `LyricsReply { state, doc }`
+  （`found`/`pending`/`missing`/`instrumental`/`invalid_reference`），旧 `lyrics.get`
+  继续返回文档/null 供 `ctl` 和旧客户端使用；旧 daemon 无新方法时客户端回退到
+  `lyrics.get`。主窗口、悬浮歌词层和 lite 只在 `pending` 时重试（1 s 节流），
+  `missing`/`instrumental`/`invalid_reference` 都停止 IPC 轮询直到切歌。主窗口在人工
+  改判或分类任务把当前曲目从纯音乐改成其他类别时立即重新查询；浮层和 lite 不持有
+  分类快照，改判结果在切歌/重开后生效。
 - **文件按分类移动是独立一层**：`organize` 模块只读分类结果并单独执行，
   不塞进分类任务；计划/dry-run、确认令牌、冲突与空间检查、事务式路径更新、
   `data_dir/organize` 日志与回滚均已实现（见第 5 节）。

@@ -255,7 +255,11 @@ must-follow rules and pointers.
   cycle) is wired via `app/services/vocal.rs`. Lyrics lookup skips online requests
   for `VocalClass::Instrumental` tracks (including active album-reference keeper
   verdicts) while still returning local/cached lyrics; the class is rechecked so
-  manual correction or re-analysis resumes online fetching. Verdicts are
+  manual correction or re-analysis resumes online fetching. UIs use state-aware
+  `lyrics.lookup` (`found`/`pending`/`missing`/`instrumental`/`invalid_reference`;
+  `lyrics.get` stays legacy) and stop IPC retries on terminal states; the main UI
+  re-queries the current track when a classification change lifts the skip, while
+  the overlay/lite pick it up on the next track. Verdicts are
   song-level only: `track_vocal` + `library.vocal.set`; there is **no album
   classification or album verdict** (`album_vocal` table consumed by old builds is
   dormant/ignored; no `library.album.vocal.*` / `ctl album-vocal`). `core/src/album.rs`

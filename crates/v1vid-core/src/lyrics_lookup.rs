@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::api::VocalClass;
+use crate::api::dto::{LyricsReply, LyricsState};
 use crate::config::Config;
 use crate::db::Db;
 use crate::lyrics::{self, LyricDoc};
@@ -40,6 +41,11 @@ enum Slot {
     /// on every lookup so a manual correction or re-analysis can resume online
     /// fetching.
     Instrumental,
+}
+
+enum Resolution {
+    Found(Arc<LyricDoc>),
+    State(LyricsState),
 }
 
 #[derive(Default)]
@@ -120,11 +126,30 @@ impl LyricsLookup {
     /// Lyrics for `path`, or `None` while they are unknown or being fetched.
     /// Never waits on the network.
     pub fn get(&self, path: &str) -> Option<Arc<LyricDoc>> {
+        match self.resolve(path) {
+            Resolution::Found(doc) => Some(doc),
+            Resolution::State(_) => None,
+        }
+    }
+
+    /// State-aware lookup for UIs: distinguishes a pending background fetch
+    /// from terminal misses so callers stop IPC polling once nothing more can
+    /// arrive for this track path.
+    pub fn lookup(&self, path: &str) -> LyricsReply {
+        match self.resolve(path) {
+            Resolution::Found(doc) => LyricsReply::found((*doc).clone()),
+            Resolution::State(state) => LyricsReply::state(state),
+        }
+    }
+
+    fn resolve(&self, path: &str) -> Resolution {
         let cached = slot(&self.slots, path);
         match &cached {
-            Some(Slot::Found(doc)) => return Some(doc.clone()),
-            Some(Slot::Pending) => return None,
-            Some(Slot::Missing(at)) if at.elapsed() < self.missing_retry => return None,
+            Some(Slot::Found(doc)) => return Resolution::Found(doc.clone()),
+            Some(Slot::Pending) => return Resolution::State(LyricsState::Pending),
+            Some(Slot::Missing(at)) if at.elapsed() < self.missing_retry => {
+                return Resolution::State(LyricsState::Missing);
+            }
             _ => {}
         }
 
@@ -132,7 +157,7 @@ impl LyricsLookup {
             db.vocal_class(path).ok().flatten() == Some(VocalClass::Instrumental)
         });
         if matches!(cached, Some(Slot::Instrumental)) && instrumental {
-            return None;
+            return Resolution::State(LyricsState::Instrumental);
         }
 
         let tracked = self
@@ -143,7 +168,7 @@ impl LyricsLookup {
             .as_ref()
             .is_some_and(|track| track.invalid_reference_error().is_some())
         {
-            return None;
+            return Resolution::State(LyricsState::InvalidReference);
         }
 
         if let Some(doc) =
@@ -151,23 +176,26 @@ impl LyricsLookup {
         {
             let doc = Arc::new(doc);
             put(&self.slots, Arc::from(path), Slot::Found(doc.clone()));
-            return Some(doc);
+            return Resolution::Found(doc);
         }
 
         if instrumental {
             put(&self.slots, Arc::from(path), Slot::Instrumental);
-            return None;
+            return Resolution::State(LyricsState::Instrumental);
         }
 
-        self.enqueue(path);
-        None
+        if self.enqueue(path) {
+            Resolution::State(LyricsState::Pending)
+        } else {
+            Resolution::State(LyricsState::Missing)
+        }
     }
 
-    fn enqueue(&self, path: &str) {
+    fn enqueue(&self, path: &str) -> bool {
         let key = {
             let mut cache = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(cache.entries.get(path), Some(Slot::Pending)) {
-                return;
+                return true;
             }
             let key: Arc<str> = Arc::from(path);
             cache.entries.insert(key.clone(), Slot::Pending);
@@ -176,7 +204,9 @@ impl LyricsLookup {
 
         if self.queue.send(key.clone()).is_err() {
             put(&self.slots, key, Slot::Missing(Instant::now()));
+            return false;
         }
+        true
     }
 }
 
@@ -380,10 +410,17 @@ mod tests {
 
         let started = Instant::now();
         assert!(lookup.get(path).is_none());
+        let reply = lookup.lookup(path);
+        assert_eq!(reply.state, LyricsState::Pending);
+        assert!(reply.is_retryable());
         assert!(started.elapsed() < Duration::from_millis(500));
 
         release.send(()).unwrap();
         assert!(wait_until(|| lookup.get(path).is_some()));
+        let reply = lookup.lookup(path);
+        assert_eq!(reply.state, LyricsState::Found);
+        assert!(reply.doc.is_some());
+        assert!(!reply.is_retryable());
     }
 
     #[test]
@@ -412,7 +449,12 @@ mod tests {
         assert!(lookup.get(path).is_none());
         release.send(()).unwrap();
         assert!(wait_until(|| calls.load(Ordering::SeqCst) == 1));
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(wait_until(
+            || lookup.lookup(path).state == LyricsState::Missing
+        ));
+        let reply = lookup.lookup(path);
+        assert_eq!(reply.state, LyricsState::Missing);
+        assert!(!reply.is_retryable());
 
         assert!(lookup.get(path).is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -491,6 +533,7 @@ mod tests {
 
         let doc = lookup.get(&local_path).expect("local lyrics");
         assert!(!doc.lines.is_empty());
+        assert_eq!(lookup.lookup(&local_path).state, LyricsState::Found);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         let remote = directory.join("remote.flac");
@@ -503,6 +546,10 @@ mod tests {
         db.set_vocal_manual(&remote_path, VocalClass::Instrumental)
             .unwrap();
         assert!(lookup.get(&remote_path).is_none());
+        let reply = lookup.lookup(&remote_path);
+        assert_eq!(reply.state, LyricsState::Instrumental);
+        assert!(!reply.is_retryable());
+        assert!(reply.doc.is_none());
         assert!(lookup.get(&remote_path).is_none());
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -669,6 +716,9 @@ mod tests {
             MISSING_RETRY,
         );
         inherited.db = Some(db.clone());
+        let inherited_reply = inherited.lookup(&virtual_path.to_string_lossy());
+        assert_eq!(inherited_reply.state, LyricsState::Instrumental);
+        assert!(!inherited_reply.is_retryable());
         assert!(inherited.get(&virtual_path.to_string_lossy()).is_none());
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(inherited_calls.load(Ordering::SeqCst), 0);
@@ -691,6 +741,9 @@ mod tests {
             MISSING_RETRY,
         );
         invalid.db = Some(db);
+        let invalid_reply = invalid.lookup(&virtual_path.to_string_lossy());
+        assert_eq!(invalid_reply.state, LyricsState::InvalidReference);
+        assert!(!invalid_reply.is_retryable());
         assert!(invalid.get(&virtual_path.to_string_lossy()).is_none());
         assert_eq!(calls.load(Ordering::SeqCst), before);
         let _ = std::fs::remove_dir_all(&directory);

@@ -49,6 +49,7 @@ impl LiteApp {
             self.lyrics_for = None;
             self.lyrics_pending = None;
             self.lyrics_retry_at = None;
+            self.lyrics_settled = false;
             self.lyrics_scrolled = None;
         }
         if queue_changed && self.tab == TAB_QUEUE {
@@ -67,7 +68,7 @@ impl LiteApp {
             return;
         }
         if self.lyrics_for.as_deref() == Some(path.as_str()) {
-            if self.lyrics.is_some() {
+            if self.lyrics.is_some() || self.lyrics_settled {
                 return;
             }
             if self

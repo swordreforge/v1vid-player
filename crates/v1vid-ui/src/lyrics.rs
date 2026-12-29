@@ -7,7 +7,7 @@ use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, LayerSize, Margin, StartMode};
 use iced_exwlshell::to_exwlshell_message;
 
-use v1vid_core::api;
+use v1vid_core::api::{self, LyricsReply};
 use v1vid_core::lyrics::LyricDoc;
 use v1vid_core::model::{LyricsLayer, PlayerState};
 
@@ -95,6 +95,8 @@ struct Lyrics {
     /// Last time a track without lyrics was retried, so 5 Hz ticks do not hit
     /// the daemon on every frame while waiting for an online result.
     lyrics_retry_at: Option<Instant>,
+    /// Terminal lookup answer for the current track; stops IPC retries.
+    lyrics_settled: bool,
     /// A background `player.state` poll is in flight. A stalled daemon then
     /// cannot freeze this overlay's frame loop.
     poll_in_flight: bool,
@@ -110,15 +112,15 @@ struct Lyrics {
 enum Message {
     Tick,
     PlayerPolled(Result<PlayerState, String>),
-    LyricsLoaded(String, Option<LyricDoc>),
+    LyricsLoaded(String, LyricsReply),
 }
 
 fn update(state: &mut Lyrics, message: Message) -> Task<Message> {
     match message {
         Message::Tick => state.poll(),
         Message::PlayerPolled(result) => state.apply_player_poll(result),
-        Message::LyricsLoaded(path, doc) => {
-            state.apply_lyrics_loaded(path, doc);
+        Message::LyricsLoaded(path, reply) => {
+            state.apply_lyrics_loaded(path, reply);
             Task::none()
         }
         _ => Task::none(),
@@ -183,10 +185,10 @@ impl Lyrics {
         let now = Instant::now();
         let track_path = self.player.track.as_ref().map(|track| track.path.as_str());
         let track_changed = track_path != self.lyrics_for.as_deref();
-        // Same as the main window: a track without lyrics is retried while its
-        // background lookup may finish, throttled so the 5 Hz tick does not ask
-        // the daemon five times a second.
-        let lyrics_missing = self.lyrics.is_none() && track_path.is_some();
+        // Same as the main window: only a pending background lookup is polled
+        // (throttled so the 5 Hz tick does not hit the daemon every frame);
+        // terminal answers stop IPC retries until the track changes.
+        let lyrics_missing = self.lyrics.is_none() && !self.lyrics_settled && track_path.is_some();
         let retry_due = self
             .lyrics_retry_at
             .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1));
@@ -200,6 +202,7 @@ impl Lyrics {
         if track_changed {
             self.lyrics = None;
             self.lyrics_retry_at = None;
+            self.lyrics_settled = false;
             self.lyrics_for = request_path.clone();
             if request_path.is_none() {
                 self.lyrics_pending_for = None;
@@ -220,28 +223,26 @@ impl Lyrics {
         self.lyrics_pending_for = Some(path.clone());
         tasks.push(background::task(
             move || {
-                let doc = api::lyrics_get(&path).ok().flatten();
-                (path, doc)
+                let reply = api::lyrics_lookup(&path).unwrap_or_else(|_| LyricsReply::pending());
+                (path, reply)
             },
-            |(path, doc)| Message::LyricsLoaded(path, doc),
+            |(path, reply)| Message::LyricsLoaded(path, reply),
         ));
     }
 
     /// Applies a background lyrics lookup, ignoring one that belongs to a
     /// track the player has already left.
-    fn apply_lyrics_loaded(&mut self, path: String, doc: Option<LyricDoc>) {
+    fn apply_lyrics_loaded(&mut self, path: String, reply: LyricsReply) {
         if self.lyrics_for.as_deref() != Some(path.as_str()) {
             return;
         }
         if self.lyrics_pending_for.as_deref() == Some(path.as_str()) {
             self.lyrics_pending_for = None;
         }
-        self.lyrics = doc;
-        self.lyrics_retry_at = if self.lyrics.is_none() {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        let retry = reply.is_retryable();
+        self.lyrics = reply.doc;
+        self.lyrics_settled = !retry;
+        self.lyrics_retry_at = retry.then(Instant::now);
     }
 }
 
@@ -345,6 +346,7 @@ fn style(_state: &Lyrics, _theme: &Theme) -> iced::theme::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v1vid_core::api::LyricsState;
 
     fn overlay() -> Lyrics {
         Lyrics {
@@ -385,7 +387,10 @@ mod tests {
         state.lyrics_pending_for = Some("/music/new.flac".into());
         state.lyrics = Some(LyricDoc::default());
 
-        state.apply_lyrics_loaded("/music/old.flac".into(), None);
+        state.apply_lyrics_loaded(
+            "/music/old.flac".into(),
+            LyricsReply::state(LyricsState::Missing),
+        );
 
         assert!(state.lyrics.is_some());
         assert_eq!(state.lyrics_pending_for.as_deref(), Some("/music/new.flac"));
@@ -397,10 +402,31 @@ mod tests {
         state.lyrics_for = Some("/music/new.flac".into());
         state.lyrics_pending_for = Some("/music/new.flac".into());
 
-        state.apply_lyrics_loaded("/music/new.flac".into(), Some(LyricDoc::default()));
+        state.apply_lyrics_loaded(
+            "/music/new.flac".into(),
+            LyricsReply::found(LyricDoc::default()),
+        );
 
         assert!(state.lyrics.is_some());
         assert_eq!(state.lyrics_pending_for, None);
         assert_eq!(state.lyrics_retry_at, None);
+        assert!(state.lyrics_settled);
+    }
+
+    #[test]
+    fn terminal_instrumental_reply_stops_retries() {
+        let mut state = overlay();
+        state.lyrics_for = Some("/music/new.flac".into());
+        state.lyrics_pending_for = Some("/music/new.flac".into());
+
+        state.apply_lyrics_loaded(
+            "/music/new.flac".into(),
+            LyricsReply::state(LyricsState::Instrumental),
+        );
+
+        assert!(state.lyrics.is_none());
+        assert_eq!(state.lyrics_pending_for, None);
+        assert_eq!(state.lyrics_retry_at, None);
+        assert!(state.lyrics_settled);
     }
 }

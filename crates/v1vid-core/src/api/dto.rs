@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio_test::EvidenceReport;
 use crate::error::{Error, Result};
+use crate::lyrics::LyricDoc;
 use crate::model::Track;
 use crate::sink::OutputPreference;
 
@@ -802,6 +803,51 @@ pub struct VocalSnapshot {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<VocalEntry>,
+}
+
+/// Resolution state of `lyrics.lookup`. Only `pending` asks the caller to
+/// retry; `missing`, `instrumental` and `invalid_reference` are terminal for
+/// the current track path, so UIs do not keep polling IPC after a final miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricsState {
+    Found,
+    Pending,
+    Missing,
+    Instrumental,
+    InvalidReference,
+}
+
+/// Result of `lyrics.lookup`: either a local/cached document or the reason a
+/// lookup is still pending or has stopped without one. `lyrics.get` remains
+/// the legacy document/null method for old clients.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricsReply {
+    pub state: LyricsState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<LyricDoc>,
+}
+
+impl LyricsReply {
+    pub fn found(doc: LyricDoc) -> Self {
+        Self {
+            state: LyricsState::Found,
+            doc: Some(doc),
+        }
+    }
+
+    pub fn state(state: LyricsState) -> Self {
+        Self { state, doc: None }
+    }
+
+    pub fn pending() -> Self {
+        Self::state(LyricsState::Pending)
+    }
+
+    /// Only a pending background lookup is worth another IPC round trip.
+    pub fn is_retryable(&self) -> bool {
+        self.state == LyricsState::Pending && self.doc.is_none()
+    }
 }
 
 /// One current album directory with its effective classification.

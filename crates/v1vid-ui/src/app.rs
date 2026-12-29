@@ -453,6 +453,7 @@ impl Default for App {
             player_poll_pending: false,
             lyrics_pending_for: None,
             lyrics_retry_at: None,
+            lyrics_settled: false,
             queue_polled_at: None,
             queue_poll_in_flight: false,
             queue_poll_pending: false,
@@ -850,6 +851,9 @@ pub struct App {
     lyrics_pending_for: Option<String>,
     /// Last time a missing-lyrics lookup was attempted, to throttle retries.
     lyrics_retry_at: Option<Instant>,
+    /// Terminal lookup answer for the current track (no lyrics, pure music or
+    /// invalid reference): stop polling IPC until the track or class changes.
+    lyrics_settled: bool,
     /// Last time the queue was fetched, so an open drawer polls at 2 s instead
     /// of on every tick.
     queue_polled_at: Option<Instant>,

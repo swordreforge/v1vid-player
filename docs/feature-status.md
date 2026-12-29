@@ -428,7 +428,11 @@
   `background` layer (`ctl lyrics overlay|background`). Tracks classified as
   instrumental (including active album references inheriting the keeper verdict)
   keep local/cached lyrics but skip online requests; reclassification resumes
-  fetching.
+  fetching. `lyrics.lookup` is state-aware (`found`/`pending`/`missing`/
+  `instrumental`/`invalid_reference`, `lyrics.get` remains legacy); UI, overlay
+  and lite stop IPC retries on terminal states and only poll while pending (1 s
+  throttle). The main UI re-queries the current track after reclassification;
+  overlay/lite pick the change up on the next track.
 - The PipeWire process callback pins itself to the kernel's isolated CPUs
   (`/sys/devices/system/cpu/isolated`) on its first run, when any are configured.
 - iced_exwlshell overlay: bottom-anchored, transparent, `events_transparent: true`.

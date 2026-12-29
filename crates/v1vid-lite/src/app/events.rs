@@ -131,7 +131,7 @@ impl LiteApp {
                 self.playlist_meta.clear();
                 self.playlist_loading = true;
             }
-            Event::Lyrics { path, doc } => {
+            Event::Lyrics { path, reply } => {
                 if self.lyrics_pending.as_deref() == Some(path.as_str()) {
                     self.lyrics_pending = None;
                 }
@@ -139,17 +139,12 @@ impl LiteApp {
                 if current != Some(path.as_str()) {
                     return;
                 }
-                if let Some(doc) = doc {
-                    self.lyrics_for = Some(path);
-                    self.lyrics = Some(doc);
-                    self.lyrics_retry_at = None;
-                    self.lyrics_scrolled = None;
-                } else {
-                    self.lyrics_for = Some(path);
-                    self.lyrics = None;
-                    self.lyrics_retry_at = Some(Instant::now());
-                    self.lyrics_scrolled = None;
-                }
+                let retry = reply.is_retryable();
+                self.lyrics_for = Some(path);
+                self.lyrics = reply.doc;
+                self.lyrics_settled = !retry;
+                self.lyrics_retry_at = retry.then(Instant::now);
+                self.lyrics_scrolled = None;
             }
             Event::Cover { key, picture } => {
                 if self.cover_key.as_deref() != Some(key.as_str()) {

@@ -20,7 +20,7 @@ impl LiteApp {
             return;
         };
         let Some(doc) = self.lyrics.as_ref() else {
-            let loading = self.lyrics_pending.is_some() || self.lyrics_for.is_none();
+            let loading = !self.lyrics_settled;
             ui.column()
                 .grow()
                 .align(Align::Center, Align::Center)
@@ -35,9 +35,6 @@ impl LiteApp {
                 t.font,
                 t.text_dim,
             );
-            if !loading {
-                ui.note("可以稍后切回歌词页重试");
-            }
             ui.close();
             return;
         };

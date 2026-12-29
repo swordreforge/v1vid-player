@@ -64,6 +64,8 @@ pub struct LiteApp {
     lyrics_for: Option<String>,
     lyrics_pending: Option<String>,
     lyrics_retry_at: Option<Instant>,
+    /// Terminal lookup answer for the current track; stops IPC retries.
+    lyrics_settled: bool,
     lyrics_scrolled: Option<(String, usize)>,
 
     cover_key: Option<String>,
@@ -105,6 +107,7 @@ impl Default for LiteApp {
             lyrics_for: None,
             lyrics_pending: None,
             lyrics_retry_at: None,
+            lyrics_settled: false,
             lyrics_scrolled: None,
             cover_key: None,
             cover_loading: false,
