@@ -1103,7 +1103,7 @@ impl App {
         }
         if report.mode == AudioTestMode::Quick {
             rows.push(
-                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，WAV/RF64/AIFF 直接 seek，DSD 只读覆盖位流且不做频域推断。仅供查看，完整复核请切换全曲模式。")
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，ALAC 从头顺序解码到区间末（无全流校验和），WAV/RF64/AIFF 直接 seek，DSD 只读覆盖位流且不做频域推断。仅供查看，完整复核请切换全曲模式。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1534,7 +1534,7 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
+                        "当前支持原生 FLAC / ALAC / WAV·RF64·AIFF PCM 或浮点 / 无损 WavPack·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus 对照，已跳过"
                     }
                     "unsupported_codec" => "不支持的音频编码或 DSD 压缩方式，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",

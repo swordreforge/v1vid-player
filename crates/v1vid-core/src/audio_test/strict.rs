@@ -61,6 +61,8 @@ pub enum ContainerKind {
     Rf64,
     #[serde(rename = "aiff")]
     Aiff,
+    #[serde(rename = "alac")]
+    Alac,
     #[serde(rename = "wavpack")]
     WavPack,
     #[serde(rename = "ape")]
@@ -105,6 +107,7 @@ pub enum FlacSpanMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodecKind {
     FlacInteger,
+    AlacInteger,
     PcmInteger,
     PcmFloat,
     WavPackInteger,
@@ -433,6 +436,7 @@ struct FlacState {
 enum ReaderState {
     Wav(WavState),
     Aiff(Box<super::aiff::AiffState>),
+    Alac(Box<super::alac::AlacState>),
     Flac(Box<FlacState>),
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
@@ -565,6 +569,17 @@ impl StrictReader {
                 state: ReaderState::Dsd(Box::new(state)),
             });
         }
+        if header_len >= 8 && &header[4..8] == b"ftyp" {
+            if let Some((probe, state)) =
+                super::alac::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?
+            {
+                return Ok(Self {
+                    probe,
+                    open_file,
+                    state: ReaderState::Alac(Box::new(state)),
+                });
+            }
+        }
         // Some taggers prepend an ID3v2 tag to FLAC. Only treat it as a FLAC
         // prefix when the computed tag end lands on the FLAC stream marker;
         // ID3v2-tagged MP3/other files still fall through to the lossy path.
@@ -587,7 +602,7 @@ impl StrictReader {
                     if error.code() == ErrorCode::UnsupportedContainer {
                         AudioTestError::new(
                             ErrorCode::UnsupportedContainer,
-                            "input is not a supported FLAC/WAV/RF64/AIFF/WavPack/APE/DSF/DFF or MP3/AAC/Opus stream",
+                            "input is not a supported FLAC/ALAC/WAV/RF64/AIFF/WavPack/APE/DSF/DFF or MP3/AAC/Opus stream",
                         )
                     } else {
                         error
@@ -871,6 +886,7 @@ impl StrictReader {
         match &mut self.state {
             ReaderState::Wav(state) => next_wav_chunk(&mut self.open_file, state),
             ReaderState::Aiff(state) => super::aiff::next_chunk(&mut self.open_file, state),
+            ReaderState::Alac(state) => super::alac::next_chunk(&mut self.open_file, state),
             ReaderState::Flac(state) => next_flac_chunk(state),
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),

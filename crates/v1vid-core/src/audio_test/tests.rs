@@ -3191,6 +3191,190 @@ fn pipeline_fixture_path(name: &str) -> PathBuf {
 }
 
 #[test]
+fn alac_probe_stream_span_and_quick_match_source_flac() {
+    let cases = [
+        (
+            "audio_test/alac_44k_16b_mono.m4a",
+            "tag_test.flac",
+            44_100u32,
+            1u16,
+            16u16,
+            11_025u64,
+            (50u64, 150u64),
+        ),
+        (
+            "audio_test/alac_96k_24b_stereo.m4a",
+            "audio_test/stereo_96k_24b.flac",
+            96_000,
+            2,
+            24,
+            9_600,
+            (20, 60),
+        ),
+    ];
+    for (alac_name, flac_name, rate, channels, bits, total_frames, (start_ms, end_ms)) in cases {
+        let alac_path = fixture_path(alac_name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&alac_path).unwrap(), None, 512)
+                .unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Alac, "{alac_name}");
+        assert_eq!(probe.codec, CodecKind::AlacInteger, "{alac_name}");
+        assert_eq!(
+            probe.sample_format,
+            super::SampleFormat::Integer,
+            "{alac_name}"
+        );
+        assert!(!probe.lossy, "{alac_name}");
+        assert_eq!(probe.sample_rate, rate, "{alac_name}");
+        assert_eq!(probe.channels, channels, "{alac_name}");
+        assert_eq!(probe.bits_per_sample, bits, "{alac_name}");
+        assert_eq!(probe.total_frames, total_frames, "{alac_name}");
+        assert_eq!(probe.source_frames, total_frames, "{alac_name}");
+        assert_eq!(probe.downmixed_from_channels, None, "{alac_name}");
+        let (whole, _) = read_all(reader).unwrap();
+        assert_eq!(whole.len(), usize::from(channels), "{alac_name}");
+        assert_eq!(whole[0].len(), total_frames as usize, "{alac_name}");
+
+        let source = StrictReader::open(&fixture_path(flac_name)).unwrap();
+        let (source_pcm, _) = read_all(source).unwrap();
+        assert_eq!(
+            whole, source_pcm,
+            "{alac_name} PCM mismatch against FLAC source"
+        );
+
+        let expected_start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+        let expected_end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+        for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+            let span_reader = StrictReader::open_file_with_flac_span_mode(
+                OpenFile::open_read_only(&alac_path).unwrap(),
+                Some((start_ms, end_ms)),
+                256,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(
+                span_reader.probe().source_frames,
+                (expected_end - expected_start) as u64,
+                "{alac_name} {mode:?}"
+            );
+            let (span, _) = read_all(span_reader).unwrap();
+            for channel in 0..usize::from(channels) {
+                assert_eq!(
+                    span[channel],
+                    whole[channel][expected_start..expected_end],
+                    "{alac_name} {mode:?} channel {channel}"
+                );
+            }
+        }
+
+        let full = super::analyze_file(
+            &alac_path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(full.container, ContainerKind::Alac, "{alac_name}");
+        assert_eq!(
+            full.sample_format,
+            super::SampleFormat::Integer,
+            "{alac_name}"
+        );
+        assert!(!full.lossy, "{alac_name}");
+        assert_eq!(full.sample_rate, rate, "{alac_name}");
+        assert_eq!(full.bits_per_sample, bits, "{alac_name}");
+        assert_eq!(full.source_frames, total_frames, "{alac_name}");
+        assert_eq!(full.channels.len(), usize::from(channels), "{alac_name}");
+        assert!(full.coverage.is_none(), "{alac_name}");
+
+        let quick = super::analyze_file_quick(
+            &alac_path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(quick.container, ContainerKind::Alac, "{alac_name}");
+        assert!(!quick.lossy, "{alac_name}");
+        assert_eq!(quick.source_frames, total_frames, "{alac_name}");
+        assert!(quick.coverage.is_some(), "{alac_name}");
+    }
+}
+
+fn alac_cookie_offset(bytes: &[u8]) -> usize {
+    let mut from = 0;
+    while let Some(relative) = bytes[from..].windows(8).position(|w| w == b"alac\0\0\0\0") {
+        let candidate = from + relative + 8;
+        if bytes.get(candidate..candidate + 4) == Some(&[0, 0, 0x10, 0]) {
+            return candidate;
+        }
+        from = candidate;
+    }
+    panic!("ALAC magic cookie not found");
+}
+
+#[test]
+fn alac_rejects_malformed_and_unsupported_streams() {
+    let temp = TempDir::new("alac-bad");
+    let valid = fs::read(fixture_path("audio_test/alac_96k_24b_stereo.m4a")).unwrap();
+    let cookie = alac_cookie_offset(&valid);
+    assert_eq!(&valid[cookie..cookie + 4], &[0, 0, 0x10, 0]);
+
+    let cases: [(usize, u8, ErrorCode, &str); 3] = [
+        (
+            cookie + 5,
+            20,
+            ErrorCode::UnsupportedSampleFormat,
+            "bit-depth-20",
+        ),
+        (
+            cookie + 9,
+            6,
+            ErrorCode::UnsupportedSampleFormat,
+            "channels-6",
+        ),
+        (
+            cookie + 23,
+            0x39,
+            ErrorCode::UnsupportedSampleRate,
+            "rate-low-byte",
+        ),
+    ];
+    for (offset, value, expected, label) in cases {
+        let mut bad = valid.clone();
+        if label == "rate-low-byte" {
+            bad[cookie + 20..cookie + 24].copy_from_slice(&12_345u32.to_be_bytes());
+        } else {
+            bad[offset] = value;
+        }
+        let path = temp.path().join(format!("{label}.m4a"));
+        fs::write(&path, &bad).unwrap();
+        let error = match StrictReader::open(&path) {
+            Ok(reader) => read_all(reader).unwrap_err(),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), expected, "{label}: {error}");
+    }
+
+    let mut mismatched = valid.clone();
+    let stts = find_bytes(&mismatched, b"stts", 0);
+    let count = u32::from_be_bytes(mismatched[stts + 8..stts + 12].try_into().unwrap());
+    assert_eq!(count, 2);
+    let last_delta = stts + 12 + (count as usize - 1) * 8 + 4;
+    let delta = u32::from_be_bytes(mismatched[last_delta..last_delta + 4].try_into().unwrap());
+    mismatched[last_delta..last_delta + 4].copy_from_slice(&(delta + 1).to_be_bytes());
+    let mismatched_path = temp.path().join("stts-mismatch.m4a");
+    fs::write(&mismatched_path, &mismatched).unwrap();
+    let result = StrictReader::open(&mismatched_path).and_then(read_all);
+    assert!(result.is_err(), "declared/decoded frame mismatch must fail");
+
+    let truncated_path = temp.path().join("truncated.m4a");
+    fs::write(&truncated_path, &valid[..valid.len() / 2]).unwrap();
+    assert!(StrictReader::open(&truncated_path).is_err());
+}
+
+#[test]
 fn lossy_mp3_aac_opus_probe_stream_and_span() {
     let cases = [
         (

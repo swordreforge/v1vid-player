@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/WAV/RF64/AIFF/WavPack/APE/lossy and DSD
+The script derives bad FLAC/ALAC/WAV/RF64/AIFF/WavPack/APE/lossy and DSD
 (DSF/DSDIFF/DST) cases from repository fixtures and synthetic audio without
 reading any user music. It writes a manifest with SHA-256 hashes and can copy
 a curated subset into the tracked libFuzzer corpus.
@@ -24,6 +24,8 @@ WAVPACK_16 = ROOT / "fuzz/corpus/wavpack/tone.wv"
 WAVPACK_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.wv"
 APE_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_48k_16b.ape"
 APE_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.ape"
+ALAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_44k_16b_mono.m4a"
+ALAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_96k_24b_stereo.m4a"
 LOSSY_MP3 = ROOT / "fuzz/corpus/pipeline/tone.mp3"
 LOSSY_AAC = ROOT / "fuzz/corpus/pipeline/tone.m4a"
 LOSSY_OPUS = ROOT / "fuzz/corpus/pipeline/tone.opus"
@@ -124,6 +126,37 @@ def mutate_wavpack_all_flags(data: bytes, mutate) -> bytes:
     for offset in wavpack_headers(mutated):
         flags = struct.unpack_from("<I", mutated, offset + 24)[0]
         struct.pack_into("<I", mutated, offset + 24, mutate(flags) & 0xFFFFFFFF)
+    return bytes(mutated)
+
+
+def alac_cookie_offset(data: bytes) -> int:
+    position = 0
+    while True:
+        index = data.find(b"alac\0\0\0\0", position)
+        if index < 0:
+            raise ValueError("ALAC magic cookie not found")
+        candidate = index + 8
+        if data[candidate : candidate + 4] == b"\0\0\x10\0":
+            return candidate
+        position = candidate
+
+
+def mutate_alac_cookie(data: bytes, offset: int, payload: bytes) -> bytes:
+    mutated = bytearray(data)
+    cookie = alac_cookie_offset(mutated)
+    mutated[cookie + offset : cookie + offset + len(payload)] = payload
+    return bytes(mutated)
+
+
+def mutate_alac_stts_last_delta(data: bytes) -> bytes:
+    mutated = bytearray(data)
+    stts = find_bytes(mutated, b"stts", 0)
+    count = struct.unpack_from(">I", mutated, stts + 8)[0]
+    if count == 0:
+        raise ValueError("stts has no entries")
+    last_delta = stts + 12 + (count - 1) * 8 + 4
+    delta = struct.unpack_from(">I", mutated, last_delta)[0]
+    struct.pack_into(">I", mutated, last_delta, (delta + 1) & 0xFFFFFFFF)
     return bytes(mutated)
 
 
@@ -687,6 +720,37 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "garbage after an APE payload",
     )
 
+    alac16 = ALAC_16.read_bytes()
+    alac24 = ALAC_24.read_bytes()
+    cases["valid_alac_44k_16b_mono.m4a"] = (
+        alac16,
+        "16-bit mono 44.1 kHz ALAC in M4A",
+    )
+    cases["valid_alac_96k_24b_stereo.m4a"] = (
+        alac24,
+        "24-bit stereo 96 kHz ALAC in M4A",
+    )
+    cases["alac-bad-bit-depth.m4a"] = (
+        mutate_alac_cookie(alac24, 5, b"\x14"),
+        "ALAC magic cookie declares 20-bit samples",
+    )
+    cases["alac-bad-channels.m4a"] = (
+        mutate_alac_cookie(alac24, 9, b"\x06"),
+        "ALAC magic cookie declares six channels",
+    )
+    cases["alac-bad-rate.m4a"] = (
+        mutate_alac_cookie(alac24, 20, struct.pack(">I", 12345)),
+        "ALAC magic cookie declares 12345 Hz",
+    )
+    cases["alac-stts-mismatch.m4a"] = (
+        mutate_alac_stts_last_delta(alac24),
+        "ALAC stts last sample duration disagrees with decoded packet",
+    )
+    cases["alac-truncated.m4a"] = (
+        alac24[: len(alac24) // 2],
+        "truncated M4A container",
+    )
+
     lossy_mp3 = LOSSY_MP3.read_bytes()
     lossy_aac = LOSSY_AAC.read_bytes()
     lossy_opus = LOSSY_OPUS.read_bytes()
@@ -811,6 +875,11 @@ CORPUS_SEEDS = [
     "valid_rf64_16b.wav",
     "valid_aiff_16b.aiff",
     "valid_aifc_fl32.aifc",
+    "valid_alac_44k_16b_mono.m4a",
+    "valid_alac_96k_24b_stereo.m4a",
+    "alac-bad-bit-depth.m4a",
+    "alac-stts-mismatch.m4a",
+    "alac-truncated.m4a",
     "wav-float-nan.wav",
     "aiff-bad-compression.aifc",
     "valid_lossy_tone.mp3",
@@ -847,6 +916,8 @@ def main() -> int:
             "wavpack24": str(WAVPACK_24.relative_to(ROOT)),
             "ape16": str(APE_16.relative_to(ROOT)),
             "ape24": str(APE_24.relative_to(ROOT)),
+            "alac16": str(ALAC_16.relative_to(ROOT)),
+            "alac24": str(ALAC_24.relative_to(ROOT)),
             "lossy_mp3": str(LOSSY_MP3.relative_to(ROOT)),
             "lossy_aac": str(LOSSY_AAC.relative_to(ROOT)),
             "lossy_opus": str(LOSSY_OPUS.relative_to(ROOT)),

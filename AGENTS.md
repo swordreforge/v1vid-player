@@ -138,7 +138,12 @@ must-follow rules and pointers.
   is a read-only logic prototype: strict native-rate/bit-depth FLAC (`symphonia` with
   MD5/timestamp/frame checks, including an optional leading ID3v2 tag whose bounded
   synchsafe size is validated and skipped via an offset media source for decode/seek),
-  strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
+  strict ALAC (`alac.rs`: MP4/M4A probed with Symphonia's ISO/MP4 demuxer and decoded
+  directly with the low-level ALAC decoder, never playback `decode::Reader`; 16/24-bit
+  mono/stereo in the lossless sample-rate whitelist, magic-cookie/channel/frame/declared
+  frame checks, contiguous timestamps and exact packet duration, integer samples
+  shifted from left-aligned 32-bit; ALAC has no stream checksum and `SeekSpan`/quick
+  decode sequentially from the start before slicing the span), strict WAV PCM variants (RIFF and RF64/BW64 with `ds64`,
   `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
   rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
   little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count), strict
@@ -176,13 +181,13 @@ must-follow rules and pointers.
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
-  CRCs; WAV/RF64/AIFF have no container checksum and seek directly; lossy has no stream
-  checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
+  CRCs; ALAC, WAV/RF64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
   structure/bitstream and all DST frames while `SeekSpan` stops at the span end); explicit
   `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
-  (WavPack/APE `SeekSpan` checks only blocks/frames covering the span; lossy `SeekSpan`
-  decodes sequentially from the start to keep codec state exact and stops at span end;
+  (WavPack/APE `SeekSpan` checks only blocks/frames covering the span; lossy and ALAC
+  `SeekSpan` decode sequentially from the start to keep codec state exact and stop at
+  span end;
   lossy quick decodes one first-to-last sampled-range envelope, collects only sampled ranges
   in memory, then runs the equivalent in-memory RMS/PSD passes without re-decoding).
   A1 core (`spectrum.rs`/`evidence.rs`) streams `StrictReader` in two bounded passes
@@ -209,7 +214,7 @@ must-follow rules and pointers.
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
   metadata, `complete=false`; quick FLAC/WavPack/APE use span seeks with only
-  covered-block/frame verification (WAV/RF64/AIFF seek directly; lossy decodes
+  covered-block/frame verification (WAV/RF64/AIFF seek directly; ALAC and lossy decode
   sequentially; DSD only validates covered bitstream ranges and reports no spectral
   evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
@@ -361,7 +366,9 @@ must-follow rules and pointers.
   real-library non-read-only actions still require explicit user confirmation. Real-library
   threshold calibration remains unimplemented; details/risk/test matrix:
   @docs/library-slimming-plan.md.
-- **Covers / variants / playlists / data**: `strict_covers` is read at index time;
+- **Covers / variants / playlists / data**: M4A/MP4 codec labels are read from
+  `Mp4File::properties().codec()` so ALAC stays lossless and AAC stays lossy (no bitrate
+  guess). `strict_covers` is read at index time;
   APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual
   choice session-local, `ui.json.quality_preference` fallback). Playlists are

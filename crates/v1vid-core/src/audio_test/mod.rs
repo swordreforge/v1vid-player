@@ -6,6 +6,7 @@
 //! UI, encoder, or playback decoder.
 
 mod aiff;
+mod alac;
 mod ape;
 mod dsd;
 pub mod error;

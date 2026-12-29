@@ -10,7 +10,8 @@ use std::time::UNIX_EPOCH;
 
 use id3::TagLike;
 use lofty::config::{ParseOptions, ParsingMode};
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 
@@ -44,6 +45,34 @@ pub(super) fn album_with_directory_convention(album: String, path: &Path) -> Str
     } else {
         format!("{trimmed} (Instrumental)")
     }
+}
+
+/// Label stored in `Track.codec` for the file.
+///
+/// MP4/M4A can carry AAC or ALAC, which the generic `TaggedFile` API hides
+/// behind `Mp4`. Re-read only the MP4 properties to keep lossless ranking
+/// deterministic instead of guessing from the bitrate.
+fn codec_label(path: &Path, file_type: FileType) -> String {
+    if matches!(file_type, FileType::Mp4)
+        && let Some(codec) = mp4_codec_label(path)
+    {
+        return codec.to_string();
+    }
+    format!("{file_type:?}")
+}
+
+fn mp4_codec_label(path: &Path) -> Option<&'static str> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let parse_options = ParseOptions::new().read_tags(false);
+    let mp4 = Mp4File::read_from(&mut reader, parse_options).ok()?;
+    Some(match mp4.properties().codec() {
+        Mp4Codec::ALAC => "ALAC",
+        Mp4Codec::AAC => "AAC",
+        Mp4Codec::FLAC => "FLAC",
+        Mp4Codec::MP3 => "MP3",
+        _ => "Mp4",
+    })
 }
 
 /// Reads one track with a fresh sidecar cache. The library scan uses the
@@ -172,7 +201,7 @@ pub(super) fn read_track_cached(
         bitrate: properties.audio_bitrate(),
         sample_rate: properties.sample_rate(),
         channels: properties.channels().map(|value| value as u32),
-        codec: Some(format!("{:?}", tagged.file_type())),
+        codec: Some(codec_label(path, tagged.file_type())),
         cover_path,
         size: metadata.len(),
         mtime,
@@ -437,6 +466,26 @@ mod tests {
                 value: value.into(),
             }),
         )
+    }
+
+    #[test]
+    fn mp4_scan_distinguishes_alac_from_aac() {
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let alac = read_track(
+            &fixture_root.join("audio_test/alac_96k_24b_stereo.m4a"),
+            ScanOptions::default(),
+        )
+        .expect("ALAC track");
+        assert_eq!(alac.codec.as_deref(), Some("ALAC"));
+        assert!(crate::variant::is_lossless(&alac));
+
+        let aac = read_track(
+            &fixture_root.join("slim/song_aac_128.m4a"),
+            ScanOptions::default(),
+        )
+        .expect("AAC track");
+        assert_eq!(aac.codec.as_deref(), Some("AAC"));
+        assert!(!crate::variant::is_lossless(&aac));
     }
 
     #[test]

@@ -1032,6 +1032,17 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     assert!(downmix_lines[1].contains("多声道 downmix"));
     assert!(downmix_lines[1].contains("4 声道 → 2 声道"));
 
+    let mut alac_entry = ok_entry.clone();
+    if let Some(evidence) = &mut alac_entry.evidence {
+        evidence.container = ContainerKind::Alac;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Integer;
+        evidence.lossy = false;
+        evidence.bits_per_sample = 24;
+    }
+    let alac_spec = super::audio_test::audio_test_entry_spec_line(&alac_entry);
+    assert!(alac_spec.contains("24 bit 整数"));
+    assert!(alac_spec.contains("alac"));
+
     let mut dsd_entry = ok_entry.clone();
     if let Some(evidence) = &mut dsd_entry.evidence {
         evidence.container = ContainerKind::Dsf;

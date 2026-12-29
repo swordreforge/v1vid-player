@@ -117,6 +117,9 @@
   and sent as `DSD_U32_BE`, with no bit reversal. Passthrough only applies to whole
   files; a `.cue` span of a DSDIFF file plays through the PCM path so its start and
   end are honoured.
+- ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
+  MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
+  from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
 - WavPack playback: the 32-byte block headers are scanned once at open (a 1.9 GB
   24-bit/192 kHz album indexes in about 20 ms — the cost tracks the block count,
   not the byte size, so it stays flat as files grow), then each audio block is
@@ -450,8 +453,9 @@
 - Audio-test and safe library downsampling remain a read-only A1 prototype: P0/P2 prototype
   benches, the P3 read-only logic layer, the A1 Rust evidence core and read-only task/IPC/CLI
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
-  (strict FLAC including a bounded optional leading ID3v2 tag, WAV/RF64/BW64 +
-  `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE float32/64, AIFF/AIFF-C
+  (strict FLAC including a bounded optional leading ID3v2 tag, strict ALAC MP4/M4A
+  16/24-bit mono/stereo with packet/declared-count checks and sequential spans,
+  WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit and IEEE float32/64, AIFF/AIFF-C
   big/little-endian integer 16/24/32-bit and fl32/fl64,
   lossless 16/24-bit mono/stereo WavPack/APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
@@ -497,8 +501,9 @@
   plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs and
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
   metadata and `complete=false`; quick FLAC/WavPack/APE use span seeks, with FLAC skipping
-  whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; WAV/RF64/AIFF
-  seek directly; lossy formats decode sequentially to keep codec state exact and stop at
+  whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; ALAC decodes
+  sequentially to the span end without a full-stream checksum; WAV/RF64/AIFF seek directly;
+  lossy formats decode sequentially to keep codec state exact and stop at
   the span end; lossy quick mode decodes one first-to-last sampled-range envelope and
   collects only sampled ranges in memory before the equivalent RMS/PSD passes; DSD quick
   mode only validates covered bitstream ranges and emits no spectral evidence).
