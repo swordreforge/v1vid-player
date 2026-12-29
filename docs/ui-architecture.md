@@ -165,7 +165,7 @@ no spectral evidence). Quick report pages carry a warning and
 seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupported
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
 shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
-separately (friendly container text names native FLAC/ALAC, WAV/RF64/AIFF PCM or float,
+separately (friendly container text names native FLAC/ALAC/CAF, WAV/RF64/AIFF PCM or float,
 lossless WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
 separately; lossy entries show “有损解码浮点（非原始规格）” and a read-only comparison note
 instead of claiming an original bit depth/sample rate; multichannel lossless entries keep

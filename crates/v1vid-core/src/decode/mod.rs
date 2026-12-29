@@ -13,6 +13,7 @@ pub mod dsd;
 pub mod dsd_convert;
 pub mod dst;
 pub(crate) mod mmap;
+pub mod wave;
 pub mod wavpack;
 
 use std::path::Path;
@@ -32,6 +33,7 @@ use self::ape::ApeReader;
 #[cfg(windows)]
 use self::dop::DopReader;
 use self::dsd::{DffReader, DsfReader};
+use self::wave::WaveReader;
 use self::wavpack::WavpackReader;
 use crate::error::{Error, Result};
 use crate::resample::StreamResampler;
@@ -141,6 +143,7 @@ pub(crate) enum Reader {
     Dsf(Box<DsfReader>, Pipeline),
     Dff(Box<DffReader>, Pipeline),
     Wavpack(Box<WavpackReader>, Pipeline),
+    Wave(Box<WaveReader>, Pipeline),
     Ape(Box<ApeReader>, Pipeline),
     /// DoP-packed DSD, Windows only. The samples are 24-bit words scaled to
     /// f32 and must not be resampled or processed.
@@ -181,6 +184,13 @@ pub(crate) enum OpusDecoderState {
 impl Reader {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let extension = path.extension().and_then(|value| value.to_str());
+
+        if wave::is_special_wave(path, extension) {
+            return Ok(Self::Wave(
+                Box::new(WaveReader::open(path)?),
+                Pipeline::new(),
+            ));
+        }
 
         if let Some(extension) = extension {
             if extension.eq_ignore_ascii_case("dsf") {
@@ -351,6 +361,7 @@ impl Reader {
             Self::Dsf(reader, _) => reader.output_rate(),
             Self::Dff(reader, _) => reader.output_rate(),
             Self::Wavpack(reader, _) => reader.sample_rate(),
+            Self::Wave(reader, _) => reader.sample_rate(),
             Self::Ape(reader, _) => reader.sample_rate(),
             #[cfg(windows)]
             Self::Dop(reader, _) => reader.pcm_rate(),
@@ -377,6 +388,7 @@ impl Reader {
             // converted signal well enough and is the safe exclusive width.
             Self::Dsf(..) | Self::Dff(..) => 24,
             Self::Wavpack(reader, _) => u32::from(reader.bit_depth()),
+            Self::Wave(reader, _) => u32::from(reader.bit_depth()),
             Self::Ape(reader, _) => u32::from(reader.bit_depth()),
             #[cfg(windows)]
             Self::Dop(..) => 24,
@@ -393,6 +405,7 @@ impl Reader {
             | Self::Dsf(_, pipeline)
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
+            | Self::Wave(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.set_target_rate(rate),
             // DoP words must not be resampled; the caller only ever asks for
             // the rate the packer already produces.
@@ -465,6 +478,14 @@ impl Reader {
                     .next_pcm()?
                     .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
+            Self::Wave(reader, pipeline) => {
+                let rate = reader.sample_rate();
+                let channels = reader.channels();
+
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
+            }
             Self::Ape(reader, pipeline) => {
                 let rate = reader.sample_rate();
                 let channels = reader.channels();
@@ -519,6 +540,7 @@ impl Reader {
             | Self::Dsf(_, pipeline)
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
+            | Self::Wave(_, pipeline)
             | Self::Ape(_, pipeline) => pipeline.finish(),
             #[cfg(windows)]
             Self::Dop(_, pipeline) => pipeline.finish(),
@@ -568,6 +590,11 @@ impl Reader {
                 Ok(())
             }
             Self::Wavpack(reader, pipeline) => {
+                reader.seek(position_ms)?;
+                pipeline.reset();
+                Ok(())
+            }
+            Self::Wave(reader, pipeline) => {
                 reader.seek(position_ms)?;
                 pipeline.reset();
                 Ok(())
@@ -990,6 +1017,152 @@ mod tests {
             Err(error) => Err(error),
         };
         assert!(result.is_err(), "discrete multichannel AIFF must fail");
+    }
+
+    fn wav_fixture_chunks() -> (Vec<u8>, Vec<u8>) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let wav = std::fs::read(root.join("wav_51_48k_24b.wav")).unwrap();
+        let mut position = 12usize;
+        let mut fmt = None;
+        let mut data = None;
+        while position + 8 <= wav.len() {
+            let id = &wav[position..position + 4];
+            let size = u32::from_le_bytes(wav[position + 4..position + 8].try_into().unwrap());
+            let start = position + 8;
+            let end = start + size as usize;
+            if id == b"fmt " {
+                fmt = Some(wav[start..end].to_vec());
+            } else if id == b"data" {
+                data = Some(wav[start..end].to_vec());
+            }
+            position = end + (size as usize & 1);
+        }
+        (fmt.expect("fmt chunk"), data.expect("data chunk"))
+    }
+
+    fn build_rf64(fmt: &[u8], data: &[u8], magic: &[u8; 4]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let frames = data.len() as u64 / 18;
+        let mut chunks = Vec::new();
+        chunks.extend_from_slice(b"ds64");
+        chunks.extend_from_slice(&28u32.to_le_bytes());
+        let ds64_offset = chunks.len();
+        chunks.extend_from_slice(&[0u8; 28]);
+        chunks.extend_from_slice(b"fmt ");
+        chunks.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        chunks.extend_from_slice(fmt);
+        chunks.extend_from_slice(b"data");
+        chunks.extend_from_slice(&u32::MAX.to_le_bytes());
+        chunks.extend_from_slice(data);
+        if data.len() & 1 != 0 {
+            chunks.push(0);
+        }
+        let riff_size = 4u64 + chunks.len() as u64;
+        chunks[ds64_offset..ds64_offset + 8].copy_from_slice(&riff_size.to_le_bytes());
+        chunks[ds64_offset + 8..ds64_offset + 16]
+            .copy_from_slice(&(data.len() as u64).to_le_bytes());
+        chunks[ds64_offset + 16..ds64_offset + 24].copy_from_slice(&frames.to_le_bytes());
+        body.extend_from_slice(magic);
+        body.extend_from_slice(&u32::MAX.to_le_bytes());
+        body.extend_from_slice(b"WAVE");
+        body.extend_from_slice(&chunks);
+        body
+    }
+
+    fn build_w64(fmt: &[u8], data: &[u8]) -> Vec<u8> {
+        const RIFF: [u8; 16] = [
+            0x72, 0x69, 0x66, 0x66, 0x2e, 0x91, 0xcf, 0x11, 0xa5, 0xd6, 0x28, 0xdb, 0x04, 0xc1,
+            0x00, 0x00,
+        ];
+        const WAVE: [u8; 16] = [
+            0x77, 0x61, 0x76, 0x65, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e,
+            0xdb, 0x8a,
+        ];
+        const FMT: [u8; 16] = [
+            0x66, 0x6d, 0x74, 0x20, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e,
+            0xdb, 0x8a,
+        ];
+        const DATA: [u8; 16] = [
+            0x64, 0x61, 0x74, 0x61, 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e,
+            0xdb, 0x8a,
+        ];
+        let mut out = Vec::new();
+        out.extend_from_slice(&RIFF);
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&WAVE);
+        out.extend_from_slice(&FMT);
+        out.extend_from_slice(&(24u64 + fmt.len() as u64).to_le_bytes());
+        out.extend_from_slice(fmt);
+        out.extend_from_slice(&DATA);
+        out.extend_from_slice(&(24u64 + data.len() as u64).to_le_bytes());
+        out.extend_from_slice(data);
+        while out.len() % 8 != 0 {
+            out.push(0);
+        }
+        let total = out.len() as u64;
+        out[16..24].copy_from_slice(&total.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn rf64_bw64_w64_and_caf_playback_match_wav() {
+        let (fmt, data) = wav_fixture_chunks();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test");
+        let directory = std::env::temp_dir().join(format!("v1vid-wave-p1-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let scale = 8_388_608.0f32;
+        let surround = std::f32::consts::FRAC_1_SQRT_2;
+        let expected_left =
+            (1_000_000.0 / scale) + surround * (3_000_000.0 / scale + 5_000_000.0 / scale);
+        let expected_right =
+            (-2_000_000.0 / scale) + surround * (3_000_000.0 / scale + -6_000_000.0 / scale);
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("test.rf64", build_rf64(&fmt, &data, b"RF64")),
+            ("test.bw64", build_rf64(&fmt, &data, b"BW64")),
+            ("test.w64", build_w64(&fmt, &data)),
+            (
+                "caf_lpcm_51_48k_24b.caf",
+                std::fs::read(root.join("caf_lpcm_51_48k_24b.caf")).unwrap(),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let path = directory.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let mut reader = Reader::open(&path).unwrap();
+            assert_eq!(reader.rate(), 48_000, "{name}");
+            assert_eq!(reader.output_bits(), 24, "{name}");
+            let block = reader.next_audio().unwrap().expect("audio block");
+            assert_eq!(block.rate, 48_000, "{name}");
+            assert_eq!(block.channels, 2, "{name}");
+            assert!(!block.mono, "{name}");
+            assert!(
+                (block.samples[0] - expected_left).abs() < 1e-5,
+                "{name}: left {} expected {expected_left}",
+                block.samples[0]
+            );
+            assert!(
+                (block.samples[1] - expected_right).abs() < 1e-5,
+                "{name}: right {} expected {expected_right}",
+                block.samples[1]
+            );
+            reader.seek(50).unwrap();
+            let after_seek = reader.next_audio().unwrap().expect("after seek");
+            assert_eq!(after_seek.channels, 2, "{name}");
+            assert!(after_seek.samples.iter().all(|sample| sample.is_finite()));
+        }
+
+        // CAF ALAC playback through Symphonia decodes to stereo f32 and lowers
+        // its declared rate to 96 kHz.
+        let caf_alac = root.join("caf_alac_96k_24b_stereo.caf");
+        let mut reader = Reader::open(&caf_alac).unwrap();
+        assert_eq!(reader.rate(), 96_000);
+        let block = reader.next_audio().unwrap().expect("CAF ALAC block");
+        assert_eq!(block.channels, 2);
+        assert!(block.samples.iter().all(|sample| sample.is_finite()));
+        assert!(block.samples.iter().any(|sample| *sample != 0.0));
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

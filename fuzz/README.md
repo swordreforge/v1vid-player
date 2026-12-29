@@ -55,7 +55,7 @@ binary:
 | `rkyv_ipc` | `LibrarySnapshot` / `LibrarySync` / `PlaylistSnapshot` rkyv decoding, re-encoding and `merge_delta` | hostile archived bytes, string-table indices, duplicate paths and tombstones; seeded with valid payloads. |
 | `album_refs` | `references::AlbumReferenceManifest::from_bytes` / `to_bytes` | custom v1 binary album-reference manifest: magic/header/flags/string-table/record/checksum/limits/path validation; accepted input must re-encode deterministically and round-trip. |
 | `metadata_text` | `metadata::normalize` and `metadata::matching` | arbitrary UTF-8 text through normalization/bracket scanners/query building/album context, plus finite duration scoring/alignment; asserts score range and bounded pair indices. |
-| `audio_test` | `audio_test::StrictReader` | strict FLAC/ALAC/WAV/RF64/AIFF (1–8 channels for positioned lossless) / WavPack/APE, DSF/DSDIFF raw/DST and read-only lossy MP3/AAC/Opus input layer: bounded metadata/block/header scans, strict RIFF/WAVE, FORM and DSD container parsers, integer/float/DSD bitstream input and `SeekSpan` path; seeded with valid and malformed small files. |
+| `audio_test` | `audio_test::StrictReader` | strict FLAC/ALAC/WAV/RF64/AIFF/CAF (1–8 channels for positioned lossless) / WavPack/APE, DSF/DSDIFF raw/DST and read-only lossy MP3/AAC/Opus input layer: bounded metadata/block/header scans, strict RIFF/WAVE, FORM and DSD container parsers, integer/float/DSD bitstream input and `SeekSpan` path; seeded with valid and malformed small files. |
 
 `dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
 `&Path`, so the targets write the input to a file first (`fuzz_targets/common.rs`).
@@ -75,7 +75,7 @@ binary:
 * one cue sheet and one LRC file;
 * small valid rkyv `LibrarySnapshot`, `LibrarySync` and `PlaylistSnapshot`
   payloads for `rkyv_ipc`;
-* valid and malformed small FLAC/ALAC/WAV/RF64/AIFF/WavPack/APE, DSD (DSF/DSDIFF raw plus the
+* valid and malformed small FLAC/ALAC/WAV/RF64/AIFF/CAF/WavPack/APE, DSD (DSF/DSDIFF raw plus the
   FATE DST DSDIFF) and lossy MP3/AAC/Opus seeds for `audio_test`, reproducible with
   `scripts/audio_test_proto/p3_bad_fixtures.py --corpus-dir fuzz/corpus/audio_test`.
 

@@ -16,7 +16,7 @@ use std::io::{Seek, SeekFrom};
 
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
@@ -49,6 +49,7 @@ pub(super) struct AlacState {
     pending: VecDeque<AudioChunk>,
     stop_after_pending: bool,
     finished: bool,
+    strict_packet_duration: bool,
 }
 
 struct AlacCookie {
@@ -101,8 +102,43 @@ pub(super) fn open(
     if params.codec != CODEC_ID_ALAC {
         return Ok(None);
     }
-    let params = params.clone();
     let track_id = track.id;
+    let declared_frames = track.num_frames;
+    let params = params.clone();
+    let (probe, state) = open_with(
+        format,
+        track_id,
+        params,
+        ContainerKind::Alac,
+        vec!["ftyp".into(), "moov".into(), "alac".into()],
+        declared_frames,
+        true,
+        span_ms,
+        chunk_frames,
+        span_mode,
+    )?;
+    Ok(Some((probe, state)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_with(
+    format: Box<dyn FormatReader>,
+    track_id: u32,
+    params: AudioCodecParameters,
+    container: ContainerKind,
+    metadata_blocks: Vec<String>,
+    declared_frames: Option<u64>,
+    strict_packet_duration: bool,
+    span_ms: Option<(u64, u64)>,
+    chunk_frames: usize,
+    span_mode: FlacSpanMode,
+) -> Result<(AudioProbe, AlacState)> {
+    if params.codec != CODEC_ID_ALAC {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedCodec,
+            "ALAC stream does not use the ALAC codec",
+        ));
+    }
     let cookie = parse_cookie(params.extra_data.as_deref())?;
     if !SUPPORTED_SAMPLE_RATES.contains(&cookie.sample_rate) {
         return Err(AudioTestError::new(
@@ -144,8 +180,7 @@ pub(super) fn open(
             ),
         ));
     }
-    let total_frames = track
-        .num_frames
+    let total_frames = declared_frames
         .filter(|&frames| frames > 0)
         .ok_or_else(|| {
             AudioTestError::new(
@@ -176,7 +211,7 @@ pub(super) fn open(
     let span_end = span.map_or(total_frames, |span| span.end_frame);
     let source_frames = span_end - span_start;
     let probe = AudioProbe {
-        container: ContainerKind::Alac,
+        container,
         codec: CodecKind::AlacInteger,
         sample_format: SampleFormat::Integer,
         lossy: false,
@@ -187,7 +222,7 @@ pub(super) fn open(
         total_frames,
         span,
         source_frames,
-        metadata_blocks: vec!["ftyp".into(), "moov".into(), "alac".into()],
+        metadata_blocks,
     };
     let state = AlacState {
         format,
@@ -206,8 +241,9 @@ pub(super) fn open(
         pending: VecDeque::new(),
         stop_after_pending: false,
         finished: false,
+        strict_packet_duration,
     };
-    Ok(Some((probe, state)))
+    Ok((probe, state))
 }
 
 fn parse_cookie(extra_data: Option<&[u8]>) -> Result<AlacCookie> {
@@ -318,10 +354,25 @@ pub(super) fn next_chunk(
             ));
         }
         let frames = audio.frames();
-        if frames == 0 || frames as u64 != expected_frames {
+        if frames == 0 {
+            return Err(AudioTestError::new(
+                ErrorCode::DecodeFailed,
+                "ALAC decoder returned an empty packet",
+            ));
+        }
+        if state.strict_packet_duration {
+            if frames as u64 != expected_frames {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!("ALAC packet declared {expected_frames} frames but decoded {frames}"),
+                ));
+            }
+        } else if frames as u64 > expected_frames {
             return Err(AudioTestError::new(
                 ErrorCode::SpecMismatch,
-                format!("ALAC packet declared {expected_frames} frames but decoded {frames}"),
+                format!(
+                    "ALAC packet decoded {frames} frames, more than the {expected_frames}-frame packet slot"
+                ),
             ));
         }
         let mut planes = Vec::new();

@@ -119,7 +119,9 @@ pub fn is_lossless<T: TrackInfo + ?Sized>(track: &T) -> bool {
         || codec.contains("pcm")
         || has_extension(
             track,
-            &["flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff"],
+            &[
+                "flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff", "w64", "rf64", "bw64",
+            ],
         )
         || ((codec.contains("mp4") || has_extension(track, &["m4a", "mp4"]))
             && track.bitrate().unwrap_or(0) >= MP4_LOSSLESS_HINT_KBPS)
@@ -390,7 +392,9 @@ fn codec_name(raw: &str) -> Option<&'static str> {
         ("wv", "WV"),
         ("ape", "APE"),
         ("wav", "WAV"),
+        ("pcm", "PCM"),
         ("aiff", "AIFF"),
+        ("caf", "CAF"),
         ("dsd", "DSD"),
         ("alac", "ALAC"),
     ];

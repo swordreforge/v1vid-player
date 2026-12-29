@@ -2499,6 +2499,7 @@ fn multichannel_lossless_probe_streams_and_analyzes_each_channel() {
         ("audio_test/alac_51_48k_24b.m4a", ContainerKind::Alac),
         ("audio_test/aiff_51_48k_24b.aiff", ContainerKind::Aiff),
         ("audio_test/wavpack_51_48k_24b.wv", ContainerKind::WavPack),
+        ("audio_test/caf_lpcm_51_48k_24b.caf", ContainerKind::Caf),
     ];
     for (name, container) in fixtures {
         let path = fixture_path(name);
@@ -2734,6 +2735,401 @@ fn wavpack_multichannel_float_analyzes_each_channel() {
         super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
     assert_eq!(report.channels.len(), 4);
     assert_eq!(report.sample_format, super::SampleFormat::Float);
+}
+
+fn caf_chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + payload.len());
+    out.extend_from_slice(id);
+    out.extend_from_slice(&(payload.len() as i64).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn caf_desc(
+    rate: u32,
+    format: &[u8; 4],
+    flags: u32,
+    bpp: u32,
+    fpp: u32,
+    channels: u32,
+    bits: u32,
+) -> Vec<u8> {
+    let mut desc = Vec::with_capacity(32);
+    desc.extend_from_slice(&f64::from(rate).to_be_bytes());
+    desc.extend_from_slice(format);
+    desc.extend_from_slice(&flags.to_be_bytes());
+    desc.extend_from_slice(&bpp.to_be_bytes());
+    desc.extend_from_slice(&fpp.to_be_bytes());
+    desc.extend_from_slice(&channels.to_be_bytes());
+    desc.extend_from_slice(&bits.to_be_bytes());
+    desc
+}
+
+fn caf_lpcm_file(rate: u32, channels: u32, bits: u32, flags: u32, data: &[u8]) -> Vec<u8> {
+    let bpp = channels * (bits / 8);
+    let mut out = b"caff\0\x01\0\0".to_vec();
+    out.extend(caf_chunk(
+        b"desc",
+        &caf_desc(rate, b"lpcm", flags, bpp, 1, channels, bits),
+    ));
+    let mut data_payload = vec![0u8; 4];
+    data_payload.extend_from_slice(data);
+    out.extend(caf_chunk(b"data", &data_payload));
+    out
+}
+
+fn caf_chunk_location(bytes: &[u8], target: &[u8; 4]) -> (usize, usize, i64) {
+    let mut position = 8usize;
+    while position + 12 <= bytes.len() {
+        let id: [u8; 4] = bytes[position..position + 4].try_into().unwrap();
+        let size = i64::from_be_bytes(bytes[position + 4..position + 12].try_into().unwrap());
+        if &id == target {
+            return (position, position + 12, size);
+        }
+        if size < 0 {
+            break;
+        }
+        position += 12 + size as usize;
+    }
+    panic!("CAF chunk {:?} not found", String::from_utf8_lossy(target));
+}
+
+#[test]
+fn caf_lpcm_variants_and_rejections() {
+    let temp = TempDir::new("caf-lpcm");
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+
+    // 16-bit little-endian stereo.
+    let mut data16 = Vec::new();
+    for value in [-32768i16, 32767, -1, 0, 1234, -1234] {
+        data16.extend_from_slice(&value.to_le_bytes());
+    }
+    let bytes = caf_lpcm_file(48_000, 2, 16, 0b10, &data16);
+    let reader = StrictReader::open(&write("s16le.caf", &bytes)).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Caf);
+    assert_eq!(reader.probe().codec, CodecKind::PcmInteger);
+    assert_eq!(reader.probe().bits_per_sample, 16);
+    let (pcm, _) = read_all(reader).unwrap();
+    assert_eq!(pcm, vec![vec![-32768, -1, 1234], vec![32767, 0, -1234]]);
+
+    // 24-bit big-endian mono.
+    let mut data24 = Vec::new();
+    for value in [0x7f_ffffi32, -1, -0x80_0000, 0x12_3456] {
+        data24.extend_from_slice(&value.to_be_bytes()[1..4]);
+    }
+    let bytes = caf_lpcm_file(96_000, 1, 24, 0, &data24);
+    let reader = StrictReader::open(&write("s24be.caf", &bytes)).unwrap();
+    assert_eq!(reader.probe().sample_rate, 96_000);
+    let (pcm, _) = read_all(reader).unwrap();
+    assert_eq!(pcm, vec![vec![0x7f_ffff, -1, -0x80_0000, 0x12_3456]]);
+
+    // 32-bit integer little-endian stereo.
+    let mut data32 = Vec::new();
+    for value in [i32::MIN, i32::MAX, -123456, 654321] {
+        data32.extend_from_slice(&value.to_le_bytes());
+    }
+    let bytes = caf_lpcm_file(48_000, 2, 32, 0b10, &data32);
+    let reader = StrictReader::open(&write("s32le.caf", &bytes)).unwrap();
+    assert_eq!(reader.probe().bits_per_sample, 32);
+    let (pcm, _) = read_all(reader).unwrap();
+    assert_eq!(pcm, vec![vec![i32::MIN, -123456], vec![i32::MAX, 654321]]);
+
+    // IEEE float32 little-endian and float64 big-endian.
+    let mut dataf32 = Vec::new();
+    for value in [-1.25f32, 0.0, 0.75] {
+        dataf32.extend_from_slice(&value.to_le_bytes());
+    }
+    let bytes = caf_lpcm_file(48_000, 1, 32, 0b11, &dataf32);
+    let reader = StrictReader::open(&write("f32le.caf", &bytes)).unwrap();
+    assert_eq!(reader.probe().sample_format, super::SampleFormat::Float);
+    assert_eq!(reader.probe().codec, CodecKind::PcmFloat);
+    let (pcm, _) = read_all_float(reader).unwrap();
+    assert_eq!(pcm, vec![vec![-1.25, 0.0, 0.75]]);
+
+    let mut dataf64 = Vec::new();
+    for value in [-1.5f64, 2.25] {
+        dataf64.extend_from_slice(&value.to_be_bytes());
+    }
+    let bytes = caf_lpcm_file(48_000, 1, 64, 1, &dataf64);
+    let reader = StrictReader::open(&write("f64be.caf", &bytes)).unwrap();
+    assert_eq!(reader.probe().bits_per_sample, 64);
+    let (pcm, _) = read_all_float(reader).unwrap();
+    assert_eq!(pcm, vec![vec![-1.5, 2.25]]);
+
+    let mut nan_data = Vec::new();
+    nan_data.extend_from_slice(&f32::NAN.to_le_bytes());
+    let bytes = caf_lpcm_file(48_000, 1, 32, 0b11, &nan_data);
+    assert_eq!(
+        StrictReader::open(&write("f32nan.caf", &bytes))
+            .and_then(read_all_float)
+            .unwrap_err()
+            .code(),
+        ErrorCode::DecodeFailed
+    );
+
+    // Header/description/chunk validation failures.
+    let good = caf_lpcm_file(48_000, 2, 16, 0b10, &data16);
+    let mut short = good.clone();
+    short.truncate(4);
+    assert_eq!(
+        StrictReader::open(&write("short.caf", &short))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
+    let mut version = good.clone();
+    version[5] = 2;
+    assert_eq!(
+        StrictReader::open(&write("version.caf", &version))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedContainer
+    );
+    let mut header_flags = good.clone();
+    header_flags[7] = 1;
+    assert_eq!(
+        StrictReader::open(&write("flags.caf", &header_flags))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut no_desc = caf_chunk(b"data", &[0u8; 4]);
+    no_desc.splice(0..0, b"caff\0\x01\0\0".iter().copied());
+    assert_eq!(
+        StrictReader::open(&write("no-desc.caf", &no_desc))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut rate = good.clone();
+    let (_, desc_payload, _) = caf_chunk_location(&rate, b"desc");
+    rate[desc_payload..desc_payload + 8].copy_from_slice(&12_345.0f64.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("rate.caf", &rate))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleRate
+    );
+    let mut frac = good.clone();
+    frac[desc_payload..desc_payload + 8].copy_from_slice(&48_000.5f64.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("frac.caf", &frac))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut channels = good.clone();
+    channels[desc_payload + 24..desc_payload + 28].copy_from_slice(&9u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("channels.caf", &channels))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut codec = good.clone();
+    codec[desc_payload + 8..desc_payload + 12].copy_from_slice(b"aac ");
+    assert_eq!(
+        StrictReader::open(&write("codec.caf", &codec))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedCodec
+    );
+    let mut lpcm_flags = good.clone();
+    lpcm_flags[desc_payload + 12..desc_payload + 16].copy_from_slice(&4u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("lpcm-flags.caf", &lpcm_flags))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut bits = good.clone();
+    bits[desc_payload + 28..desc_payload + 32].copy_from_slice(&20u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("bits.caf", &bits))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut frames_per_packet = good.clone();
+    frames_per_packet[desc_payload + 20..desc_payload + 24].copy_from_slice(&2u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("fpp.caf", &frames_per_packet))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut bpp = good.clone();
+    bpp[desc_payload + 16..desc_payload + 20].copy_from_slice(&10u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("bpp.caf", &bpp))
+            .unwrap_err()
+            .code(),
+        ErrorCode::SpecMismatch
+    );
+    let mut edit = good.clone();
+    let (_, data_payload, _) = caf_chunk_location(&edit, b"data");
+    edit[data_payload..data_payload + 4].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("edit.caf", &edit))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut trailing = good.clone();
+    trailing.extend_from_slice(b"\0");
+    assert_eq!(
+        StrictReader::open(&write("trailing.caf", &trailing))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut truncated_chunk = good.clone();
+    truncated_chunk.pop();
+    assert_eq!(
+        StrictReader::open(&write("truncated-chunk.caf", &truncated_chunk))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
+    let mut bad_chan = b"caff\0\x01\0\0".to_vec();
+    bad_chan.extend(caf_chunk(
+        b"desc",
+        &caf_desc(48_000, b"lpcm", 0b10, 4, 1, 2, 16),
+    ));
+    bad_chan.extend(caf_chunk(b"chan", &[0u8; 8]));
+    bad_chan.extend(caf_chunk(b"data", &[0u8; 8]));
+    assert_eq!(
+        StrictReader::open(&write("bad-chan.caf", &bad_chan))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut bad_info = b"caff\0\x01\0\0".to_vec();
+    bad_info.extend(caf_chunk(
+        b"desc",
+        &caf_desc(48_000, b"lpcm", 0b10, 4, 1, 2, 16),
+    ));
+    bad_info.extend(caf_chunk(b"data", &[0u8; 8]));
+    bad_info.extend(caf_chunk(b"info", &[0, 0, 0, 1, b'a']));
+    assert_eq!(
+        StrictReader::open(&write("bad-info.caf", &bad_info))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+}
+
+#[test]
+fn caf_alac_rejects_malformed_streams() {
+    let temp = TempDir::new("caf-alac-bad");
+    let valid = fs::read(fixture_path("audio_test/caf_alac_96k_24b_stereo.caf")).unwrap();
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let (_, desc_payload, _) = caf_chunk_location(&valid, b"desc");
+    let (_, pakt_payload, _) = caf_chunk_location(&valid, b"pakt");
+    let (_, kuki_payload, _) = caf_chunk_location(&valid, b"kuki");
+    let (_, data_payload, _) = caf_chunk_location(&valid, b"data");
+
+    let mut valid_frames = valid.clone();
+    valid_frames[pakt_payload + 8..pakt_payload + 16].copy_from_slice(&9601i64.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("valid-frames.caf", &valid_frames))
+            .unwrap_err()
+            .code(),
+        ErrorCode::SpecMismatch
+    );
+    let mut remainder = valid.clone();
+    remainder[pakt_payload + 20..pakt_payload + 24].copy_from_slice(&2687i32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("remainder.caf", &remainder))
+            .unwrap_err()
+            .code(),
+        ErrorCode::SpecMismatch
+    );
+    let mut priming = valid.clone();
+    priming[pakt_payload + 16..pakt_payload + 20].copy_from_slice(&1i32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("priming.caf", &priming))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut zero_frames = valid.clone();
+    zero_frames[pakt_payload + 8..pakt_payload + 16].copy_from_slice(&0i64.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("zero-frames.caf", &zero_frames))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut missing_pakt = valid.clone();
+    let pakt_chunk = caf_chunk_location(&missing_pakt, b"pakt").0;
+    missing_pakt[pakt_chunk..pakt_chunk + 4].copy_from_slice(b"junk");
+    assert_eq!(
+        StrictReader::open(&write("missing-pakt.caf", &missing_pakt))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut missing_kuki = valid.clone();
+    let kuki_chunk = caf_chunk_location(&missing_kuki, b"kuki").0;
+    missing_kuki[kuki_chunk..kuki_chunk + 4].copy_from_slice(b"junk");
+    assert_eq!(
+        StrictReader::open(&write("missing-kuki.caf", &missing_kuki))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut bad_cookie = valid.clone();
+    bad_cookie[kuki_payload + 16] ^= 0xff;
+    assert!(StrictReader::open(&write("bad-cookie.caf", &bad_cookie)).is_err());
+    let mut alac_flags = valid.clone();
+    alac_flags[desc_payload + 12..desc_payload + 16].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("alac-flags.caf", &alac_flags))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut alac_bpp = valid.clone();
+    alac_bpp[desc_payload + 16..desc_payload + 20].copy_from_slice(&4u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("alac-bpp.caf", &alac_bpp))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut edit = valid.clone();
+    edit[data_payload..data_payload + 4].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        StrictReader::open(&write("edit.caf", &edit))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut trailing = valid.clone();
+    trailing.extend_from_slice(b"junk");
+    assert_eq!(
+        StrictReader::open(&write("trailing.caf", &trailing))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidMetadata
+    );
+    let mut truncated = valid.clone();
+    truncated.pop();
+    assert_eq!(
+        StrictReader::open(&write("truncated.caf", &truncated))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Truncated
+    );
 }
 
 #[test]
@@ -3630,6 +4026,7 @@ fn alac_probe_stream_span_and_quick_match_source_flac() {
         (
             "audio_test/alac_44k_16b_mono.m4a",
             "tag_test.flac",
+            ContainerKind::Alac,
             44_100u32,
             1u16,
             16u16,
@@ -3639,6 +4036,17 @@ fn alac_probe_stream_span_and_quick_match_source_flac() {
         (
             "audio_test/alac_96k_24b_stereo.m4a",
             "audio_test/stereo_96k_24b.flac",
+            ContainerKind::Alac,
+            96_000,
+            2,
+            24,
+            9_600,
+            (20, 60),
+        ),
+        (
+            "audio_test/caf_alac_96k_24b_stereo.caf",
+            "audio_test/stereo_96k_24b.flac",
+            ContainerKind::Caf,
             96_000,
             2,
             24,
@@ -3646,13 +4054,15 @@ fn alac_probe_stream_span_and_quick_match_source_flac() {
             (20, 60),
         ),
     ];
-    for (alac_name, flac_name, rate, channels, bits, total_frames, (start_ms, end_ms)) in cases {
+    for (alac_name, flac_name, container, rate, channels, bits, total_frames, (start_ms, end_ms)) in
+        cases
+    {
         let alac_path = fixture_path(alac_name);
         let reader =
             StrictReader::open_file(OpenFile::open_read_only(&alac_path).unwrap(), None, 512)
                 .unwrap();
         let probe = reader.probe().clone();
-        assert_eq!(probe.container, ContainerKind::Alac, "{alac_name}");
+        assert_eq!(probe.container, container, "{alac_name}");
         assert_eq!(probe.codec, CodecKind::AlacInteger, "{alac_name}");
         assert_eq!(
             probe.sample_format,
@@ -3709,7 +4119,7 @@ fn alac_probe_stream_span_and_quick_match_source_flac() {
             StreamLimits::default(),
         )
         .unwrap();
-        assert_eq!(full.container, ContainerKind::Alac, "{alac_name}");
+        assert_eq!(full.container, container, "{alac_name}");
         assert_eq!(
             full.sample_format,
             super::SampleFormat::Integer,
@@ -3729,7 +4139,7 @@ fn alac_probe_stream_span_and_quick_match_source_flac() {
             StreamLimits::default(),
         )
         .unwrap();
-        assert_eq!(quick.container, ContainerKind::Alac, "{alac_name}");
+        assert_eq!(quick.container, container, "{alac_name}");
         assert!(!quick.lossy, "{alac_name}");
         assert_eq!(quick.source_frames, total_frames, "{alac_name}");
         assert!(quick.coverage.is_some(), "{alac_name}");

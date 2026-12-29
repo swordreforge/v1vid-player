@@ -130,7 +130,9 @@
   span 顺序解码）、严格 WAV PCM 变体
   （RIFF/RF64·BW64+ds64、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit 整数与 float32/64，非有限
   浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
-  校验）；FLAC/ALAC/WAV/AIFF/WavPack 支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
+  校验）、严格 CAF（LPCM 16/24/32-bit 整数与 float32/64 大/小端，或 ALAC 低层解码；有界
+  CAF chunk/desc/pakt/chan/kuki/info 校验与首块 desc 要求）；FLAC/ALAC/WAV/AIFF/WavPack/CAF
+  支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
   custom 采样率，块头扫描不映射整文件，按块标记分组多声道 set 并校验首成员 `0x0D` 声道数/掩码，
   逐成员 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
   拒绝，尾随 APEv2/ID3v1 边界校验；拒绝 hybrid/DSD/low-latency/缺失或错配 channel-info/中途规格变化）与 Monkey's Audio 严格只读层（16/24-bit 单/双声道，

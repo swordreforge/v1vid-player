@@ -323,7 +323,9 @@ extension before Symphonia; the format readers sit beside it:
 `decode/wavpack.rs` (`oxideav-wavpack` block layer: block headers scanned once at
 open into a sample-accurate index, then per-block decode), `.ape` →
 `decode/ape.rs` (`oxideav-ape` whole-file decode over a `mmap`, frame-at-a-time,
-seek via frame boundary + skip), `.m4a` → `decode/aac.rs`.
+seek via frame boundary + skip), `.rf64`/`.bw64`/`.w64` (and RIFF magic variants) →
+`decode/wave.rs` (bounded RF64/BW64/Wave64 RIFF/PCM/float reader with channel-mask
+downmix and frame-accurate seek), `.caf` → Symphonia CAF demuxer, `.m4a` → `decode/aac.rs`.
 `decode/mmap.rs` is the `MappedFile` guard used by the two whole-file readers.
 Both new readers return interleaved f32 at the file's native rate and are converted
 Symphonia positioned multichannel FLAC/ALAC/WAV (for example 5.1) and WavPack member

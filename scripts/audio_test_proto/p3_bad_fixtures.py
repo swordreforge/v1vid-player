@@ -31,6 +31,8 @@ MULTI_FLAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/flac_51_48k_24b
 MULTI_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/alac_51_48k_24b.m4a"
 MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b.aiff"
 MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
+CAF_LPCM = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_lpcm_51_48k_24b.caf"
+CAF_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_alac_96k_24b_stereo.caf"
 FLAC_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.flac"
 WV_32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/pcm32_48k_2ch.wv"
 WV_F32 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/float32_48k_2ch.wv"
@@ -157,6 +159,42 @@ def wavpack_first_subblock(data: bytes, target: int) -> tuple[int, int]:
             return id_start, payload
         offset += words * 2
     raise ValueError(f"WavPack sub-block 0x{target:02x} not found")
+
+
+def caf_chunk(ident: bytes, payload: bytes) -> bytes:
+    return ident + struct.pack(">q", len(payload)) + payload
+
+
+def caf_desc(rate: int, fmt: bytes, flags: int, bpp: int, fpp: int, channels: int, bits: int) -> bytes:
+    return (
+        struct.pack(">d", float(rate))
+        + fmt
+        + struct.pack(">IIIII", flags, bpp, fpp, channels, bits)
+    )
+
+
+def caf_small_pcm16() -> bytes:
+    frames = 16
+    data = bytearray()
+    for frame in range(frames):
+        data += struct.pack("<hh", (frame % 7) * 1000, -(frame % 5) * 1200)
+    out = b"caff\x00\x01\x00\x00"
+    out += caf_chunk(b"desc", caf_desc(48000, b"lpcm", 2, 4, 1, 2, 16))
+    out += caf_chunk(b"data", b"\x00\x00\x00\x00" + bytes(data))
+    return out
+
+
+def find_caf_chunk(data: bytes, target: bytes) -> tuple[int, int, int]:
+    position = 8
+    while position + 12 <= len(data):
+        ident = data[position : position + 4]
+        size = struct.unpack_from(">q", data, position + 4)[0]
+        if ident == target:
+            return position, position + 12, size
+        if size < 0:
+            break
+        position += 12 + size
+    raise ValueError(f"CAF chunk {target!r} not found")
 
 
 def alac_cookie_offset(data: bytes) -> int:
@@ -803,6 +841,54 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         MULTI_WAVPACK.read_bytes(),
         "24-bit 5.1 48 kHz lossless WavPack with 0x0D channel mask",
     )
+    caf_pcm = CAF_LPCM.read_bytes()
+    caf_alac = CAF_ALAC.read_bytes()
+    small_caf = caf_small_pcm16()
+    cases["valid_caf_pcm_16b.caf"] = (
+        small_caf,
+        "16-bit stereo 48 kHz CAF LPCM",
+    )
+    cases["valid_51_caf_pcm.caf"] = (
+        caf_pcm,
+        "24-bit 5.1 48 kHz CAF LPCM",
+    )
+    cases["valid_caf_alac.caf"] = (
+        caf_alac,
+        "24-bit stereo 96 kHz CAF ALAC",
+    )
+    desc_payload = find_caf_chunk(small_caf, b"desc")[1]
+    data_payload = find_caf_chunk(small_caf, b"data")[1]
+    bad = bytearray(small_caf)
+    struct.pack_into(">I", bad, desc_payload + 24, 9)
+    cases["caf-bad-channels.caf"] = (bytes(bad), "CAF desc declares 9 channels")
+    bad = bytearray(small_caf)
+    struct.pack_into(">d", bad, desc_payload, 12345.0)
+    cases["caf-bad-rate.caf"] = (bytes(bad), "unsupported CAF 12345 Hz rate")
+    bad = bytearray(small_caf)
+    struct.pack_into(">I", bad, data_payload, 1)
+    cases["caf-edit-count.caf"] = (bytes(bad), "CAF data chunk with edit count 1")
+    cases["caf-trailing.caf"] = (
+        small_caf + b"\x00",
+        "CAF trailing byte after last chunk",
+    )
+    cases["caf-truncated.caf"] = (
+        caf_alac[:-1],
+        "truncated CAF ALAC pakt chunk",
+    )
+    alac_pakt = find_caf_chunk(caf_alac, b"pakt")[1]
+    bad = bytearray(caf_alac)
+    struct.pack_into(">q", bad, alac_pakt + 8, 9601)
+    cases["caf-pakt-mismatch.caf"] = (
+        bytes(bad),
+        "CAF ALAC packet table valid frames disagree with remainder",
+    )
+    bad = bytearray(caf_alac)
+    kuki_chunk = find_caf_chunk(bad, b"kuki")[0]
+    bad[kuki_chunk : kuki_chunk + 4] = b"junk"
+    cases["caf-missing-kuki.caf"] = (
+        bytes(bad),
+        "CAF ALAC missing kuki magic cookie",
+    )
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
         "16-bit mono 44.1 kHz ALAC in M4A",
@@ -969,6 +1055,10 @@ CORPUS_SEEDS = [
     "valid_51_wavpack.wv",
     "wv-channel-info-mismatch.wv",
     "wv-missing-channel-info.wv",
+    "valid_caf_pcm_16b.caf",
+    "valid_caf_alac.caf",
+    "caf-bad-channels.caf",
+    "caf-pakt-mismatch.caf",
     "alac-bad-bit-depth.m4a",
     "alac-stts-mismatch.m4a",
     "alac-truncated.m4a",
@@ -1015,6 +1105,8 @@ def main() -> int:
             "multi_alac": str(MULTI_ALAC.relative_to(ROOT)),
             "multi_aiff": str(MULTI_AIFF.relative_to(ROOT)),
             "multi_wavpack": str(MULTI_WAVPACK.relative_to(ROOT)),
+            "caf_lpcm": str(CAF_LPCM.relative_to(ROOT)),
+            "caf_alac": str(CAF_ALAC.relative_to(ROOT)),
             "flac32": str(FLAC_32.relative_to(ROOT)),
             "wv32": str(WV_32.relative_to(ROOT)),
             "wv_f32": str(WV_F32.relative_to(ROOT)),

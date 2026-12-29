@@ -4,6 +4,8 @@
 
 - MP3/FLAC tag reading via lofty: title, artist, album, album artist, track/disc number,
   year, genre, duration, bitrate, sample rate, channels; ID3v2/ID3v1 are handled by lofty.
+  CAF `info` chunks and CAF/Wave64/RF64/BW64 headers are read by the dedicated scanner
+  parsers (`scan/track.rs`), including `caf`/`w64`/`rf64`/`bw64` extensions.
 - Cover art: embedded ID3/FLAC/MP4/Ogg pictures are extracted to
   `~/.cache/v1vid/covers`, and so are APEv2 `Cover Art (Front)` items in WavPack,
   Monkey's Audio and MP3 files (lofty keeps those out of its unified picture list, so
@@ -120,6 +122,12 @@
 - ALAC (`.m4a`/`.mp4`) playback uses Symphonia's ALAC decoder, and the scanner labels
   MP4 audio codec from container properties (`ALAC` vs `AAC`) instead of guessing lossless
   from bitrate; the audio-test layer measures ALAC strictly with native integer samples.
+- CAF (`.caf`) playback uses Symphonia's Core Audio Format demuxer (LPCM/ALAC and the
+  other supported codecs), and scanning recognises LPCM/ALAC/FLAC/lossy CAF labels with
+  duration from LPCM data size or the packet table. RF64/BW64/Wave64 (`.rf64`/`.bw64`/`.w64`,
+  including RF64/BW64/W64 magic in `.wav`) playback uses the bounded `decode/wave.rs` reader:
+  PCM 16/24/32-bit and IEEE float 32/64, WAVE_FORMAT_EXTENSIBLE channel-mask downmix, and
+  frame-accurate seeking.
 - Multichannel lossless playback: FLAC/ALAC/WAV positioned layouts (including 5.1) and
   WavPack member sets (first-member `0x0D` WAVE channel mask) are downmixed to stereo by
   speaker position (`downmix.rs`; LFE dropped, centre/rear at `1/√2`); AIFF >3 channels
@@ -463,7 +471,9 @@
   live in `v1vid-core::audio_test` + `engine/handlers/audio_test.rs` + `ctl audio-test`
   (strict FLAC including 16/24/32-bit integer samples and a bounded optional leading
   ID3v2 tag, strict ALAC MP4/M4A 16/24-bit 1–8 channels with packet/declared-count checks
-  and sequential spans, WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
+  and sequential spans, strict CAF LPCM 16/24/32-bit integer and float32/64 little/big
+  endian plus CAF ALAC low-level decoding with bounded chunk/pakt/chan/kuki validation,
+  WAV/RF64/BW64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
   and IEEE float32/64 1–8 channels, AIFF/AIFF-C big/little-endian integer 16/24/32-bit
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
   never downmixed, lossless 16/24/32-bit integer (including shifted/large-int32 profiles)

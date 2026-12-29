@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P0 已收尾**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；仅补只读证据/明确拒绝，不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）与 RF64/BW64/Wave64 播放/扫描已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -24,12 +24,12 @@
 |---|---|---|---|
 | FLAC | Symphonia，16/24/32-bit；多声道按布局下混 stereo | 16/24/32-bit 整数、1–8 声道逐声道，352.8/384 kHz | 无 |
 | ALAC（M4A/MP4） | Symphonia ALAC；多声道按布局下混 stereo；扫描记 `ALAC`/`AAC` | 16/24-bit、1–8 声道逐声道，顺序 span/quick | 无 |
-| WAV / RF64 / BW64 | Symphonia WAV；多声道按布局下混 stereo；扫描含 `wav` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64 | 播放侧 RF64/W64 能力未专项确认 |
+| WAV / RF64 / BW64 / Wave64 | Symphonia WAV（RIFF）；`decode/wave.rs` 播放 RF64/BW64/Wave64 PCM/float（多声道按布局下混 stereo）；扫描含 `wav`/`rf64`/`bw64`/`w64` | 16/24/32-bit 整数、32/64-bit 浮点、1–8 声道逐声道，RF64/BW64（严格层）；W64 严格层未接 | 播放/扫描已完成；W64 严格只读层未做 |
 | AIFF / AIFF-C | Symphonia AIFF/AIFC（≤3.0 下混 stereo，>3 声道拒绝）；扫描含 `aif`/`aiff` | 16/24/32-bit 整数、fl32/fl64、1–8 声道逐声道 | `.aifc` 扩展名扫描；播放 >3 声道无标准布局 |
 | WavPack | 16/24/32-bit 整数/float；多声道 set 按首成员 `0x0D` speaker mask 布局下混 stereo；无可用 mask 明确拒绝；hybrid/DSD 拒绝 | 16/24/32-bit 整数（含 shifted/int32 profile）、32-bit 浮点、1–8 声道逐声道，按 set 分组并校验 `0x0D` 声道数/掩码，拒绝 hybrid/DSD | DSD-in-WavPack（P1） |
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF/DFF raw 限 1–2 声道；DST 到 6 声道 | 位流/容器/DST 只读校验，无频域推断 | 多声道 DSF/raw DFF |
-| CAF | Symphonia CAF 解码器存在，但扫描不含 `caf` | 不支持 | 扫描/严格层（P1） |
+| CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）与 ALAC（低层解码器，pakt/壳校验），FullFile/SeekSpan/quick | 有损 CAF（AAC/MP3/Opus）严格层未接 |
 | TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
 
@@ -114,14 +114,22 @@ P0-4a 已落地，策略相对初稿调整如下：
 FLAC/ALAC/WAV/AIFF/WavPack 严格层返回 6 个逐声道证据、FullFile/SeekSpan/quick 一致；
 >3 AIFF、多声道 APE、多声道 DST 及畸形/无 mask WavPack 明确报错/跳过。
 
-## 4. P1 候选（暂不排入本次实现）
+## 4. P1 候选
+
+P1 首批（2026-12-29）：已完成 **CAF（LPCM/ALAC）扫描/播放/严格只读层** 与
+**RF64/BW64/Wave64 播放/扫描**。CAF 扫描解析 `desc`/`data`/`pakt`/`info` 并识别
+LPCM/ALAC/FLAC/AAC/MP3/Opus 标签；播放走 Symphonia CAF；严格只读层要求 `desc`
+首个 chunk、有界 chunk 校验、零 edit-count、packet table/remainder/有效帧一致性，
+LPCM 直接输出原生整数/浮点，ALAC 复用低层 ALAC 解码并校验 cookie/包表/尾包裁剪。
+`decode/wave.rs` 以有界 chunk 解析支持 RF64/BW64/Wave64 的 PCM 16/24/32-bit、
+float32/64 与 WAVE_FORMAT_EXTENSIBLE 声道布局下混（输出采样级 seek）。
+
+其余候选（待排期）：
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
 | DSD-in-WavPack | WavPack 块层已有；DSD 位流已有；按规范净室/现有 MIT/Apache 依赖 | SACD/WavPack DSD 曲库 |
 | 多声道 DSF/DFF | 复用现有 DSD/DST/下混；遵守格式规范 | SACD 5.1 |
-| CAF（LPCM/ALAC） | Symphonia CAF（MPL-2.0 现有）；扫描需补容器识别 | macOS 工具链文件 |
-| RF64/BW64/W64 播放 | Symphonia WAV/RF64 能力核对或自有严格层复用 | 超 4 GB 高解析 PCM |
 | TTA | 公开规范做净室实现；先审计 | 小众无损 |
 | TAK | 先确认公开规范与净室可行性 | 小众无损 |
 | Shorten | 旧公开算法净室实现 | 旧库兼容 |
@@ -146,3 +154,4 @@ FLAC/ALAC/WAV/AIFF/WavPack 严格层返回 6 个逐声道证据、FullFile/SeekS
 | 2026-12-29 | P0-3 WavPack hybrid | 已完成 | 播放扫描首块与每块拒绝 hybrid（错误含 `.wvc` 说明），不再播放有损基流；音频测试继续 `unsupported_codec`；新增播放回归测试 |
 | 2026-12-29 | P0-4a 多声道播放/逐声道测试 | 已完成 | 新增 `downmix.rs` 按 `Channels::Positioned` 下混（矩阵周期系数、LFE 丢弃）；Symphonia FLAC/ALAC/WAV 5.1 播放下混测试；AIFF >3、APE/WavPack/DFF 多声道明确拒绝；audio_test FLAC/ALAC/WAV/AIFF 1–8 声道逐声道证据 + 5.1 夹具与坏夹具/语料；UI 动态声道按钮与多声道说明 |
 | 2026-12-29 | P0-4b WavPack 多声道 | 已完成 | 播放按 `StreamIndex` set 成员逐个 `decode_member_samples` 并交错，`0x0D` mask 经 `downmix::channels_from_wave_mask` 下混 stereo；严格层按块标记分组 set、逐成员 `decode_member_samples_muted` CRC 与逐声道证据，校验 `0x0D` 声道数/掩码并支持 16/24/32-bit int32/shifted profile；新增 5.1 24-bit 多 set tracked WavPack 夹具、坏夹具/语料、播放 seek 与严格层 span/rapid shape 测试；文档同步 |
+| 2026-12-29 | P1 首批 CAF + RF64/BW64/Wave64 | 已完成 | 播放新增 `decode/wave.rs` 支持 RF64/BW64/Wave64 PCM/float 与多声道布局下混；CAF 播放走 Symphonia，扫描解析 CAF/Wave64/RF64/BW64 并标记无损；音频测试新增 `audio_test/caf.rs` 严格 LPCM/ALAC（chunk/pakt/chan/kuki/info、帧数/尾包裁剪，复用低层 ALAC）；新增 tracked CAF 5.1 LPCM 与 96k ALAC 夹具、坏夹具/语料、播放/扫描/严格层测试；文档同步 |

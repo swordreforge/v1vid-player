@@ -103,14 +103,16 @@ must-follow rules and pointers.
 - **Decode / CUE / formats**: `decode/` is a leaf below `player` and `analysis`
   (DSF/DFF, WavPack/APEv2 covers, APE, M4A/AAC, Symphonia); only `.wv`/`.ape`
   use `MappedFile`, with size-check on `bytes()` and inode-keyed WavPack cache.
-  Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`) and
-  WavPack member sets (first-member `0x0D` Microsoft speaker mask mapped through
-  `downmix.rs::channels_from_wave_mask`) are downmixed to stereo by speaker
-  position (FL/FR pass, centre/rear at `1/sqrt(2)`, LFE dropped); `Channels::Discrete`
-  >2, multichannel APE/DSDIFF, and WavPack sets without a usable exact speaker mask
-  are rejected explicitly instead of truncating. WavPack hybrid streams (`.wvc`
-  correction is not read) are rejected explicitly instead of playing the lossy base
-  stream, and DSD-in-WavPack is rejected.
+  Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`), WavPack
+  member sets (first-member `0x0D` Microsoft speaker mask mapped through
+  `downmix.rs::channels_from_wave_mask`) and RF64/BW64/Wave64 PCM/float WAVE
+  (`decode/wave.rs`) are downmixed to stereo by speaker position (FL/FR pass,
+  centre/rear at `1/sqrt(2)`, LFE dropped); `Channels::Discrete` >2, multichannel
+  APE/DSDIFF, and WavPack/WAVE multichannel layouts without a usable exact speaker mask
+  are rejected explicitly instead of truncating. CAF playback uses Symphonia's CAF
+  demuxer; `.rf64`/`.bw64`/`.w64` and RF64/BW64/W64 magic route to `decode/wave.rs`.
+  WavPack hybrid streams (`.wvc` correction is not read) are rejected explicitly
+  instead of playing the lossy base stream, and DSD-in-WavPack is rejected.
   CUE spans use `path = "<media>#cueN"` plus `media_path`/`cue_start_ms`/`cue_end_ms`
   and `Track::media()`/`cue_span()`. Details: @docs/engine-architecture.md.
 - **Sample rate / output**: `Config.audio_mode` = `fixed48`/`follow`/`bitperfect`;
@@ -156,14 +158,18 @@ must-follow rules and pointers.
   `WAVE_FORMAT_EXTENSIBLE`, integer 16/24/32-bit and IEEE float32/64 with NaN/Inf
   rejection), strict AIFF/AIFF-C (`aiff.rs`: big-endian integer 16/24/32, `sowt`
   little-endian, `fl32`/`fl64` float, COMM/SSND bounds and exact frame count),
-  FLAC/ALAC/WAV/AIFF/WavPack allow 1–8 channels and analyze every source channel
+  FLAC/ALAC/WAV/AIFF/WavPack/CAF allow 1–8 channels and analyze every source channel
   per-channel (no downmix; `downmixed_from_channels` stays for lossy Opus), strict
   lossless 16/24/32-bit integer (including shifted/large-int32 profiles) and 32-bit float
   WavPack (`wavpack.rs`: bounded block-header scan without a full-file map, marker-grouped
   member sets, first-member `0x0D` channel-info count/mask validation, per-member
   CRC-gated decode including int32/float extension CRCs, NaN/Inf float rejection,
   trailing APEv2/ID3v1 validation; rejects hybrid/DSD/low-latency, malformed/missing
-  channel info and format/rate changes), and strict
+  channel info and format/rate changes), strict CAF (`caf.rs`: bounded CAF chunk walk
+  requiring `desc` first, LPCM 16/24/32-bit int + float32/64 little/big endian or ALAC
+  through the low-level decoder, `pakt` packet-table/remainder/valid-frame checks,
+  `chan`/`kuki`/`info` validation and zero edit count; rejects trailing bytes, malformed
+  packet tables and unsupported codecs), and strict
   lossless 16/24-bit mono/stereo Monkey's Audio (`ape.rs`: bounded
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,

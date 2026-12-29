@@ -68,6 +68,8 @@ pub enum ContainerKind {
     Aiff,
     #[serde(rename = "alac")]
     Alac,
+    #[serde(rename = "caf")]
+    Caf,
     #[serde(rename = "wavpack")]
     WavPack,
     #[serde(rename = "ape")]
@@ -441,6 +443,7 @@ struct FlacState {
 
 enum ReaderState {
     Wav(WavState),
+    Caf(Box<super::caf::CafState>),
     Aiff(Box<super::aiff::AiffState>),
     Alac(Box<super::alac::AlacState>),
     Flac(Box<FlacState>),
@@ -527,6 +530,15 @@ impl StrictReader {
             && header[8..12] == *b"WAVE"
         {
             return Self::open_wav(open_file, span_ms, chunk_frames, file_len);
+        }
+        if header_len >= 4 && header[..4] == *b"caff" {
+            let (probe, state) =
+                super::caf::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Caf(Box::new(state)),
+            });
         }
         if header_len >= 12
             && header[..4] == *b"FORM"
@@ -891,6 +903,7 @@ impl StrictReader {
     pub fn next_chunk(&mut self) -> Result<Option<AudioChunk>> {
         match &mut self.state {
             ReaderState::Wav(state) => next_wav_chunk(&mut self.open_file, state),
+            ReaderState::Caf(state) => super::caf::next_chunk(&mut self.open_file, state),
             ReaderState::Aiff(state) => super::aiff::next_chunk(&mut self.open_file, state),
             ReaderState::Alac(state) => super::alac::next_chunk(&mut self.open_file, state),
             ReaderState::Flac(state) => next_flac_chunk(state),
@@ -1857,6 +1870,126 @@ fn parse_wav_fmt(bytes: &[u8]) -> Result<WavFmt> {
         bits_per_sample,
         block_align: u64::from(block_align),
     })
+}
+
+/// Decodes one bounded block of interleaved PCM/float bytes into per-channel
+/// planes. Shared by strict WAV and CAF readers.
+pub(super) fn decode_pcm_bytes(
+    bytes: &[u8],
+    channels: usize,
+    bits_per_sample: u16,
+    sample_format: SampleFormat,
+    big_endian: bool,
+) -> Result<AudioChunk> {
+    let frames = bytes.len() / (usize::from(bits_per_sample / 8) * channels);
+    match sample_format {
+        SampleFormat::Integer => {
+            let mut planes = vec![Vec::with_capacity(frames); channels];
+            match bits_per_sample {
+                16 => {
+                    for frame in bytes.chunks_exact(2 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 2;
+                            let raw = [frame[offset], frame[offset + 1]];
+                            let value = if big_endian {
+                                i16::from_be_bytes(raw)
+                            } else {
+                                i16::from_le_bytes(raw)
+                            };
+                            plane.push(i32::from(value));
+                        }
+                    }
+                }
+                24 => {
+                    for frame in bytes.chunks_exact(3 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 3;
+                            let raw = if big_endian {
+                                u32::from(frame[offset]) << 16
+                                    | u32::from(frame[offset + 1]) << 8
+                                    | u32::from(frame[offset + 2])
+                            } else {
+                                u32::from(frame[offset])
+                                    | u32::from(frame[offset + 1]) << 8
+                                    | u32::from(frame[offset + 2]) << 16
+                            };
+                            let value = if raw & 0x80_0000 != 0 {
+                                (raw | 0xff00_0000) as i32
+                            } else {
+                                raw as i32
+                            };
+                            plane.push(value);
+                        }
+                    }
+                }
+                32 => {
+                    for frame in bytes.chunks_exact(4 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 4;
+                            let raw = frame[offset..offset + 4].try_into().unwrap();
+                            let value = if big_endian {
+                                i32::from_be_bytes(raw)
+                            } else {
+                                i32::from_le_bytes(raw)
+                            };
+                            plane.push(value);
+                        }
+                    }
+                }
+                _ => {
+                    return Err(AudioTestError::new(
+                        ErrorCode::UnsupportedSampleFormat,
+                        format!("unsupported PCM bits per sample {bits_per_sample}"),
+                    ));
+                }
+            }
+            AudioChunk::new(planes)
+        }
+        SampleFormat::Float => {
+            let mut planes = vec![Vec::with_capacity(frames); channels];
+            match bits_per_sample {
+                32 => {
+                    for frame in bytes.chunks_exact(4 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 4;
+                            let raw = frame[offset..offset + 4].try_into().unwrap();
+                            let value = if big_endian {
+                                f32::from_be_bytes(raw)
+                            } else {
+                                f32::from_le_bytes(raw)
+                            };
+                            plane.push(f64::from(value));
+                        }
+                    }
+                }
+                64 => {
+                    for frame in bytes.chunks_exact(8 * channels) {
+                        for (channel, plane) in planes.iter_mut().enumerate() {
+                            let offset = channel * 8;
+                            let raw = frame[offset..offset + 8].try_into().unwrap();
+                            let value = if big_endian {
+                                f64::from_be_bytes(raw)
+                            } else {
+                                f64::from_le_bytes(raw)
+                            };
+                            plane.push(value);
+                        }
+                    }
+                }
+                _ => {
+                    return Err(AudioTestError::new(
+                        ErrorCode::UnsupportedSampleFormat,
+                        format!("unsupported float bits per sample {bits_per_sample}"),
+                    ));
+                }
+            }
+            AudioChunk::new_float(planes)
+        }
+        SampleFormat::Dsd => Err(AudioTestError::new(
+            ErrorCode::SpecMismatch,
+            "PCM stream unexpectedly reported DSD",
+        )),
+    }
 }
 
 fn map_symphonia_error(context: &str, error: SymphoniaError) -> AudioTestError {

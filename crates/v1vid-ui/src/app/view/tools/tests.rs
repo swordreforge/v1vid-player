@@ -1042,6 +1042,12 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     let alac_spec = super::audio_test::audio_test_entry_spec_line(&alac_entry);
     assert!(alac_spec.contains("24 bit 整数"));
     assert!(alac_spec.contains("alac"));
+    let mut caf_entry = alac_entry.clone();
+    if let Some(evidence) = &mut caf_entry.evidence {
+        evidence.container = ContainerKind::Caf;
+    }
+    let caf_spec = super::audio_test::audio_test_entry_spec_line(&caf_entry);
+    assert!(caf_spec.contains("caf"));
 
     let mut multichannel_entry = ok_entry.clone();
     if let Some(evidence) = &mut multichannel_entry.evidence {

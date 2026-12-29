@@ -8,6 +8,7 @@
 mod aiff;
 mod alac;
 mod ape;
+mod caf;
 mod dsd;
 pub mod error;
 pub mod evidence;
