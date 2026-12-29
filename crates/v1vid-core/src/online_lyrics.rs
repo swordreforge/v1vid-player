@@ -12,6 +12,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
+    #[serde(default)]
+    code: Option<i64>,
+    #[serde(default)]
+    message: Option<String>,
     data: Option<Vec<SearchItem>>,
 }
 
@@ -109,8 +113,22 @@ fn search(query: &str, track: &Track) -> Result<Option<(SearchItem, MatchQuality
         .map_err(|error| Error::Lyrics(format!("lyric search body: {error}")))?;
 
     let Some(items) = body.data else {
+        if let Some(code) = body.code.filter(|code| *code != 200 && *code != 0) {
+            return Err(Error::Lyrics(format!(
+                "lyric search API error {code}: {}",
+                body.message.unwrap_or_default()
+            )));
+        }
         return Ok(None);
     };
+    if items.is_empty()
+        && let Some(code) = body.code.filter(|code| *code != 200 && *code != 0)
+    {
+        return Err(Error::Lyrics(format!(
+            "lyric search API error {code}: {}",
+            body.message.unwrap_or_default()
+        )));
+    }
 
     Ok(pick(&items, track))
 }

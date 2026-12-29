@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
 use crate::lyrics::{self, LyricDoc};
@@ -28,10 +28,32 @@ const SERVER: &str = "netease";
 struct SearchHit {
     #[serde(default)]
     id: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_text")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_text")]
     artist: String,
+}
+
+fn deserialize_text<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(text_value(&value))
+}
+
+fn text_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(text_value)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / "),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 fn agent() -> ureq::Agent {
@@ -65,11 +87,7 @@ pub fn fetch(base: &str, track: &Track) -> Result<Option<LyricDoc>> {
         return Ok(None);
     };
 
-    let Some(url) = payload_url(base, &id, "lrc")? else {
-        return Ok(None);
-    };
-
-    let Some(text) = get_text(&url)? else {
+    let Some(text) = fetch_lyric_text(base, &id)? else {
         return Ok(None);
     };
 
@@ -90,31 +108,76 @@ fn search(base: &str, query: &str, track: &Track) -> Result<Option<String>> {
     Ok(pick(&hits, track))
 }
 
-/// The payload for `id` is a JSON object whose `lrc` (or `url`) field is a link
-/// to the lyric itself.
-fn payload_url(base: &str, id: &str, kind: &str) -> Result<Option<String>> {
-    let url = format!("{base}/?server={SERVER}&type={kind}&id={}", encode(id));
-    let Some(body) = get_text(&url)? else {
-        return Ok(None);
-    };
+/// Some Meting instances link to the lyric (`type=lrc` -> URL in `lrc`), while
+/// others inline it (`type=lyric` -> `{"lyric":"[00:01]..."}`). Try the
+/// standard endpoint first and fall back to the inline one.
+fn fetch_lyric_text(base: &str, id: &str) -> Result<Option<String>> {
+    let mut last_error = None;
+    for kind in ["lrc", "lyric"] {
+        let url = format!("{base}/?server={SERVER}&type={kind}&id={}", encode(id));
+        match get_text(&url) {
+            Ok(Some(body)) => {
+                if let Some(text) = lyric_from_payload(&body)? {
+                    return Ok(Some(text));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
 
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(json_slice(&body))
-        && let Some(link) = value.get(kind).and_then(|field| field.as_str())
-    {
-        // Some instances answer the payload inline instead of linking to it.
-        let link = link.trim();
-        if !link.is_empty() && !link.starts_with('{') {
-            return Ok(Some(link.to_string()));
+fn lyric_from_payload(body: &str) -> Result<Option<String>> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(json_slice(body)) {
+        match &value {
+            serde_json::Value::String(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                if text.starts_with("http") {
+                    return get_text(text);
+                }
+                return Ok(looks_like_lrc(text).then(|| text.to_string()));
+            }
+            serde_json::Value::Object(map) => {
+                for key in ["lrc", "lyric"] {
+                    let Some(serde_json::Value::String(text)) = map.get(key) else {
+                        continue;
+                    };
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if text.starts_with("http") {
+                        return get_text(text);
+                    }
+                    if looks_like_lrc(text) {
+                        return Ok(Some(text.to_string()));
+                    }
+                }
+                return Ok(None);
+            }
+            _ => {}
         }
     }
 
-    // A bare url payload: the whole body is the link.
-    let body = body.trim();
-    if body.starts_with("http") {
-        return Ok(Some(body.to_string()));
+    let trimmed = body.trim();
+    if trimmed.starts_with("http") {
+        return get_text(trimmed);
     }
-
+    if looks_like_lrc(trimmed) {
+        return Ok(Some(trimmed.to_string()));
+    }
     Ok(None)
+}
+
+fn looks_like_lrc(text: &str) -> bool {
+    text.contains('[') && text.contains(']') && text.contains(':')
 }
 
 fn get_text(url: &str) -> Result<Option<String>> {
@@ -279,6 +342,40 @@ mod tests {
         let hits = vec![hit(serde_json::json!(1), "Something Else", "Nobody")];
 
         assert_eq!(pick(&hits, &track("Compass", "Mili")), None);
+    }
+
+    #[test]
+    fn accepts_artist_arrays_from_meting_instances() {
+        let body =
+            r#"[{"id":255020,"name":"刀马旦","artist":["李玟","周杰伦"],"album":"Promise"}]"#;
+        let hits: Vec<SearchHit> = serde_json::from_str(body).unwrap();
+        assert_eq!(hits[0].artist, "李玟 / 周杰伦");
+        assert_eq!(
+            pick(&hits, &track("刀马旦", "周杰伦")),
+            Some("255020".into())
+        );
+    }
+
+    #[test]
+    fn parses_inline_lrc_payloads_and_ignores_error_objects() {
+        let inline = r#"{"lyric":"[00:01.00]hello","tlyric":""}"#;
+        assert_eq!(
+            lyric_from_payload(inline).unwrap(),
+            Some("[00:01.00]hello".into())
+        );
+        let lrc = r#"{"lrc":"[00:01.00]hello"}"#;
+        assert_eq!(
+            lyric_from_payload(lrc).unwrap(),
+            Some("[00:01.00]hello".into())
+        );
+        assert_eq!(
+            lyric_from_payload("[00:02.00]raw").unwrap(),
+            Some("[00:02.00]raw".into())
+        );
+        assert_eq!(
+            lyric_from_payload(r#"{"error":"Invalid type parameter"}"#).unwrap(),
+            None
+        );
     }
 
     #[test]
