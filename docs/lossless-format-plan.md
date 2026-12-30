@@ -30,7 +30,8 @@
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）、ALAC（低层解码器，pakt/壳校验）与有损 AAC/MP3/Opus（低层解码器，ESDS/OpusHead、pakt priming/remainder/帧校验、Opus 多声道下混），FullFile/SeekSpan/quick | 无 |
-| TTA / Shorten | 不支持 | 不支持 | 小众无损（P1，公开规范/旧算法净室实现） |
+| TTA | 不支持 | 不支持 | 可行性审计完成（2026-12-30）：官方格式说明公开且允许商业实现，MIT `oxideav-tta` 0.0.6 可用；限制 8-bit/format=3 不支持；建议优先接入 |
+| Shorten | 不支持 | 不支持 | 可行性审计完成（2026-12-30）：参考实现非商业许可不可用，MIT `oxideav-shorten` 0.0.6 可条件使用；仅覆盖常见 v2/v3 16-bit 路径，v1/部分 filetype/SHNAMPSK seek 未覆盖 |
 | TAK | 不支持 | 不支持 | 可行性/供应链评审完成（2026-12-30）：无官方码流规范；`tak-rs` 0.1.0 MPL-2.0 可作候选但发布版缺 master 修复且采用率低，暂缓接入；FFmpeg LGPL 解码器不使用 |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
 
@@ -170,9 +171,9 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
-| TTA | 公开规范做净室实现；先审计 | 小众无损 |
-| TAK | 无官方码流规范；`tak-rs` 0.1.0 供应链/法务评审完成（见下），暂缓接入 | 小众无损，待上游修复/法务确认 |
-| Shorten | 旧公开算法净室实现 | 旧库兼容 |
+| TTA | 官方格式说明公开（免费/可商用）；MIT `oxideav-tta` 0.0.6 净室实现（见下） | 可行，建议优先 |
+| Shorten | 原参考实现非商业许可不可用；MIT `oxideav-shorten` 0.0.6 净室实现（见下） | 条件可行，常见 v2/v3 覆盖有限 |
+| TAK | 无官方码流规范；`tak-rs` 0.1.0 供应链/法务评审完成（见上），暂缓接入 | 小众无损，待上游修复/法务确认 |
 
 ### TAK 公开规范/许可证可行性审计（2026-12-30）
 
@@ -223,6 +224,64 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
   接入前还需用官方 TAKC 2.3.3 生成 tracked 夹具做互操作验证（2.x stereo/multichannel、1.x
   legacy、24-bit、损坏恢复、seek），并用本地 fuzz/坏夹具覆盖其解析器；满足后再接播放/扫描/
   严格只读层。
+
+### TTA 公开规范/许可证与供应链可行性审计（2026-12-30）
+
+- **官方规范/许可**：`tta.sourceforge.net` 明确 TTA 为 royalty-free open audio format，
+  公开格式说明（头部/seek/frame/CRC 结构）与压缩理论，并写明技术规范可用于私人和商业用途；
+  官方软件/参考库为 GPL/LGPL，本项目不复制其代码。官方格式说明页面还注明内容为 FDL 1.2
+  （仅作事实查阅，不复制文档原文）。公开官方规范 + 独立实现符合项目政策。
+- **现有实现**：`oxideav-tta` 0.0.6，MIT（Copyright 2026 Karpelès Lab Inc. / Mark Karpelès），
+  与项目现有 `oxideav-wavpack`/`oxideav-ape` 同一组织/维护者。仓库 85 个提交（2026-05-06 起），
+  6 个 crates.io 版本，下载 6730 次（截至审计日）；crates.io 校验和与 API 一致，发布内容与
+  仓库 HEAD（release 提交 `5cde0e2`）一致（仅 Cargo 规范化差异）。纯 Rust、`#![forbid(unsafe_code)]`、
+  无 build.rs/网络/外部进程；`oxideav-core 0.3` 为默认 feature 的可选依赖，项目已使用同一
+  0.3 系列。本地复测：**256 通过 / 0 ignored**（lib 243 + bitexact 2 + malformed 11），
+  clippy `-D warnings`/fmt 通过；无二进制外部夹具（`tables/*.csv` 为 3+4 行数值表，源码内嵌）。
+- **清洗室与残留风险**：crate README/源码声明 clean-room（`docs/audio/tta-cleanroom/` 为墙，
+  只读 spec/tables/参考文档），并记录与独立 `ffmpeg` 二进制双向外围黑盒对齐、若干 spec 步骤
+  手算测试及大量负路径/fuzz；`OxideAV/oxideav-workspace` 公开了严格的 clean-room 政策
+  （禁止查阅/引用外部实现源码，仅允许 spec/行为 trace/黑盒验证）。但 `OxideAV/docs` 清洗室
+  文档仓库在 GitHub 上不可访问（404/私有），无法独立复核 `spec/` 与 `tables/*.meta` 的
+  Extractor 溯源；这是主要证据缺口，依赖同一 OxideAV 维护者既有信任链。
+- **能力边界**：支持 TTA1 format=1 与 format=2（password 派生 `qm` 初始值）、整数 PCM
+  16..=24-bit、1–6 声道；**拒绝 8-bit**（官方格式有 8-bit，crate 未支持）与 **format=3**
+  （IEEE float，上游未定义）；seek-table CRC 损坏时只能线性解码，不能随机 seek；有 ID3v1/
+  APEv2 尾部识别；提供流式/随机访问 API 与 CRC32 校验（帧/表/头）。
+- **结论**：**可行，建议作为下一个接入候选**。许可证兼容（MIT）、官方规范允许商用、实现
+  成熟度和测试覆盖好、与现有 OxideAV 依赖同源；接入时需按标准流程更新
+  `THIRD_PARTY_NOTICES.md`/依赖表，并在我们的严格层显式处理 8-bit/format=3/多声道边界与
+  自有 fuzz/夹具。
+
+### Shorten 公开规范/许可证与供应链可行性审计（2026-12-30）
+
+- **官方资料/许可**：Shorten 由 Tony Robinson/SoftSound 于 1993–1994 开发，公开技术报告
+  *SHORTEN: Simple lossless and near-lossless waveform compression* 与 etree.org/shnutils
+  文档；原始 `shorten` 3.6.1 参考实现/代码为免费非商业许可（LoC 格式描述：generally
+  available for public non-commercial use），不能复制或并入 MIT 项目。基于公开算法文档/规范
+  做净室实现符合项目政策，但官方没有类似 TTA 的现代统一许可声明，需按公开报告与行为规范
+  做独立实现。
+- **现有实现**：`oxideav-shorten` 0.0.6，MIT（Karpelès Lab Inc. / Mark Karpelès），同一
+  OxideAV 维护者；仓库 77 个提交，2026-05-18 审计后 orphan 重建（`clean-room rebuild`），
+  6 个 crates.io 版本（0.0.1/0.0.2 已 yanked），下载 2641 次；crates.io 校验和与 API 一致，
+  发布内容与仓库 HEAD（release `9267373`）一致（仅 Cargo 规范化差异）。纯 Rust、
+  `#![forbid(unsafe_code)]`、无 build.rs/网络/外部进程；`oxideav-core 0.3` 为可选依赖。
+  本地复测：**516 通过 / 0 ignored**（31 个测试目标/套件），clippy 基本通过（仅 manifest
+  `redundant_homepage` 警告）、fmt 通过；无二进制夹具，行为锚点由 spec 脚注手工构造。
+- **清洗室与残留风险**：源码/README 声明按 `docs/audio/shorten/spec/` 净室重建，并有
+  fixture-anchored 锚点、hostile-input 500+ 用例 fuzzer 与结构 fuzz；但清洗室 spec 文档同样
+  位于不可公开访问的 `OxideAV/docs` 路径，无法独立复核；参考实现非商业许可，未发现其代码
+  被复制（无原始 C 源码/标识符，测试不引用外部 `.shn` 二进制）。
+- **能力边界（重要）**：仅完整覆盖 **v2/v3 整数 PCM**；**v1 直接拒绝**（`UnsupportedVersion`，
+  参数块布局未固定），v3 的版本差异未验证（可达夹具只有 v2）；`H_filetype` 仅固定
+  3 个编码：2=`u8`、3=`s16hl`（大端）、5=`s16lh`（小端）；其余 8 个标签
+  （`ulaw`、`s8`、`s16`、`u16`、`s16x`、`u16x`、`u16hl`、`u16lh`）未固定/未支持；`SHNAMPSK` 尾部只能检测/剥离，内部
+  seek 记录 schema 不解析（不能依赖其 seek）；编码端 `-q` 会产出有损（严格只读层必须禁用）。
+  常见 etree CD 16-bit SHN 多数应可读，但不能宣称完整 Shorten 格式兼容。
+- **结论**：**条件可行**。法律/许可证路径优于 TAK（MIT + 公开算法 + 独立实现），但与现有
+  OxideAV 依赖同源且覆盖范围有限；若要接入，建议限定“严格层 v2/v3 + 支持 filetype 2/3/5、
+  不支持 v1/其他 filetype/SHNAMPSK seek 时明确跳过”，并按普通整数 PCM 走 FullFile/顺序
+  span；不建议为补齐 Shorten 全部历史变体投入大量工作。优先级低于 TTA。
 
 明确不纳入：WMA Lossless、Dolby TrueHD/MLP、DTS-HD MA（专有/专利且缺少符合当前
 许可证政策的公开净室路径）。
