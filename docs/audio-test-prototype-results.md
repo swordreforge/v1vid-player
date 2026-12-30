@@ -643,7 +643,7 @@ P3 剩余事项：
   仅分析解码输出；采样率/位深不代表原始无损规格，不进入目标或替换链路”，form_cache 纳入
   `lossy`。
 - **解码路径**：不经过播放 `decode::Reader`（其重采样/混音/容错不进入证据）。MP3 用
-  Symphonia 容器探测 + 默认 MP3 解码器（`gapless=true`，应用 packet trim）；AAC 用 Symphonia
+  Symphonia 容器探测 + 默认 MP3 解码器（`gapless=false`，由严格层统一应用 packet trim 并核验原始解码帧数）；AAC 用 Symphonia
   容器探测/读取 ASC、以 `fdk-aac-rs` 直接解码并核对每个 packet 全部被接收、拒绝 concealed
   decode error、应用 packet delay/padding trim；Opus 用 Symphonia Ogg 读取 OpusHead
   （要求头完整、mapping family 0、1/2 声道、48 kHz 输出）和 `rusty-opus` 直接解码并应用
@@ -653,7 +653,8 @@ P3 剩余事项：
 - **Span/quick**：有损流没有校验和；`FullFile` 全量解码后输出 span 并核对声明帧数，
   `SeekSpan`/quick 为保证有损 codec 状态与完整解码一致，从文件头顺序解码、丢弃 span 前缀、
   在 span 末尾提前停止（不依赖有损帧级 seek），精确裁剪并与整段切片逐样本一致。保留
-  `FlacSpanMode` API 与 WAV/PCM 直接 seek、无损全文件校验语义。
+  `FlacSpanMode` API 与 WAV/PCM 直接 seek、无损全文件校验语义。CAF 有损容器同样走该顺序
+  span 路径（详见 §5.24）。
 - **验证**：使用 tracked `tests/fixtures/slim/` 的 MP3（44.1 kHz/8.5 s/374,850 帧）、AAC M4A
   （44.1 kHz/376,832 帧）、Opus（48 kHz/408,312 帧）及小型 pipeline 夹具；2 个新增常规单测
   覆盖三格式 probe/流式帧数/非静音/有限浮点、3 组 ms span 的 FullFile 与 SeekSpan 逐样本一致、
@@ -933,6 +934,42 @@ P3 剩余事项：
   多声道 DSF/DSDIFF 与多声道 DSD-in-WavPack 完成后，完整 `v1vid-core` 通过数见
   `docs/PROGRESS.md`；未跑真实曲库、真实显示环境验收或 release 基准；DSD 频域观察/校准
   仍不在本轮范围。
+
+### 5.24 P1 有损 CAF 严格只读层（2026-12-30）
+
+- 位置：`crates/v1vid-core/src/audio_test/{caf.rs,lossy.rs,tests.rs}`、
+  `crates/v1vid-core/src/scan/track.rs`、`crates/v1vid-ui/src/app/view/tools/{audio_test.rs,tests.rs}`、
+  `scripts/audio_test_proto/{caf_lossy_fixtures.py,p3_bad_fixtures.py}`、fuzz 语料与
+  `crates/v1vid-core/tests/fixtures/audio_test/caf_{aac_48k_stereo,mp3_48k_stereo,opus_48k_stereo,opus_51_48k}.caf`。
+- **容器与解码**：仍使用 `ContainerKind::Caf` 与 `CodecKind::{Mp3Float,AacFloat,OpusFloat}`、
+  `lossy=true`。严格层在既有 CAF chunk/pakt 校验上支持 `aac `（kuki 为 ESDS 描述符或 4 字节
+  全零版本/flags 前缀，有界解析 ESDS/DecoderConfig/DecoderSpecificInfo 得到 ASC，校验 AAC
+  对象类型、拒绝空/重复 DSI）、`.mp3`（拒绝意外 kuki）与 `opus`（kuki 为 OpusHead，缺失时按
+  desc 声道使用标准 family 0/1 布局；校验 OpusHead 声道与 desc、48 kHz；多声道 Opus 复用
+  Vorbis-surround 下混 stereo 并记录 `downmixed_from_channels`）。解码不使用播放
+  `decode::Reader`，而是 `lossy.rs` 同一组底层解码器（Symphonia MP3、fdk-aac、rusty-opus）；
+  MP3/AAC/Opus 统一 `gapless=false` 后在严格层按 packet 裁剪并核验原始解码帧数等于 packet
+  `dur + trim_start + trim_end`。
+- **pakt/裁剪**：支持变长或定长 packet 表；要求 `priming + valid + remainder == 所有 packet
+  解码帧数`，变长表总字节/条目数与 data chunk 精确一致，定长表要求 data 对齐且 packet 数 > 0；
+  Opus 在 pakt 关系不成立时可回退 OpusHead pre-skip（例如 pakt priming=0 的情况）。跨 packet
+  开始/结束裁剪可覆盖多个 packet；拒绝缺失 pakt、变长无条目、大小/有效帧不符、非零
+  bits/flags、截断、超限 packet 与解码帧数不符。
+- **夹具与验证**：由 tracked 源经 `caf_lossy_fixtures.py` 生成 4 个小夹具：AAC 来自
+  `fuzz/corpus/pipeline/tone.m4a`（ASC 与 ESDS，elst 的 priming=1024/remainder=256/valid=19200），
+  MP3 来自 `tone.mp3`（省略 Xing/Info 帧，LAME delay=1105/padding=431），Opus 来自
+  `tone.opus` 与 `opus_5_1.opus`（OpusHead/映射布局，Ogg granule/pre-skip 写入 pakt）。
+  测试对齐源 M4A/MP3/Opus 严格解码与切片（AAC 源忽略 edit list 的全量解码切片、Opus 含
+  pre-skip 切齐、5.1 Opus downmix），覆盖 probe/流式/FullFile/SeekSpan/quick、逐包帧数与
+  裁剪、截断/坏 ESDS/缺 kuki/缺 pakt/pakt 不符/声道不符/未知 flag 拒绝与缺 kuki Opus 回退，
+  以及扫描器 CAF lossy 标签/声道/时长。`p3_bad_fixtures.py` 增至 **141** 个确定性夹具，
+  fuzz 语料新增 4 个有效与 4 个坏 CAF lossy 种子。`audio_test` **69 通过 / 6 ignored**，
+  core 740 通过/16 ignored，UI lib 495/2 ignored，lite 15、CLI 14，fmt/clippy `-D warnings`、
+  rustdoc、Windows 交叉 check、fuzz `audio_test`/`dsf`/`dff`/`pipeline` check、third-party 与
+  cargo deny 通过；未跑真实曲库/真实显示环境/release 基准。
+- **边界**：有损 CAF 的容器/解码验证仍不提供全文件校验和；多声道 AAC/MP3 CAF 未支持（与
+  既有有损路径一致仅 1/2 声道），Opus >2 声道仅 downmix 到 stereo；CAF 中 FLAC 等其他
+  无损/特殊 codec 仍未接入严格层。
 
 ## 6. 下一步（已落盘路线）
 

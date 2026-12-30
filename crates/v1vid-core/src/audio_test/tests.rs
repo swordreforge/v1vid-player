@@ -3055,6 +3055,14 @@ fn caf_lpcm_variants_and_rejections() {
         StrictReader::open(&write("codec.caf", &codec))
             .unwrap_err()
             .code(),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut unsupported_codec = good.clone();
+    unsupported_codec[desc_payload + 8..desc_payload + 12].copy_from_slice(b"ima4");
+    assert_eq!(
+        StrictReader::open(&write("unsupported-codec.caf", &unsupported_codec))
+            .unwrap_err()
+            .code(),
         ErrorCode::UnsupportedCodec
     );
     let mut lpcm_flags = good.clone();
@@ -4546,6 +4554,321 @@ fn lossy_mp3_aac_opus_probe_stream_and_span() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn caf_lossy_probe_stream_span_and_quick() {
+    struct Case {
+        fixture: &'static str,
+        source: PathBuf,
+        codec: CodecKind,
+        rate: u32,
+        channels: u16,
+        total_frames: u64,
+        source_skip: usize,
+        source_tail: usize,
+    }
+    let cases = [
+        Case {
+            fixture: "audio_test/caf_aac_48k_stereo.caf",
+            source: pipeline_fixture_path("tone.m4a"),
+            codec: CodecKind::AacFloat,
+            rate: 48_000,
+            channels: 2,
+            total_frames: 19_200,
+            source_skip: 1_024,
+            source_tail: 256,
+        },
+        Case {
+            fixture: "audio_test/caf_mp3_48k_stereo.caf",
+            source: pipeline_fixture_path("tone.mp3"),
+            codec: CodecKind::Mp3Float,
+            rate: 48_000,
+            channels: 2,
+            total_frames: 19_200,
+            source_skip: 0,
+            source_tail: 0,
+        },
+        Case {
+            fixture: "audio_test/caf_opus_48k_stereo.caf",
+            source: pipeline_fixture_path("tone.opus"),
+            codec: CodecKind::OpusFloat,
+            rate: 48_000,
+            channels: 2,
+            total_frames: 19_200,
+            source_skip: 312,
+            source_tail: 0,
+        },
+    ];
+    for case in cases {
+        let path = fixture_path(case.fixture);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 512).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Caf, "{}", case.fixture);
+        assert_eq!(probe.codec, case.codec, "{}", case.fixture);
+        assert_eq!(
+            probe.sample_format,
+            super::SampleFormat::Float,
+            "{}",
+            case.fixture
+        );
+        assert!(probe.lossy, "{}", case.fixture);
+        assert_eq!(probe.sample_rate, case.rate, "{}", case.fixture);
+        assert_eq!(probe.channels, case.channels, "{}", case.fixture);
+        assert_eq!(probe.bits_per_sample, 32, "{}", case.fixture);
+        assert_eq!(probe.total_frames, case.total_frames, "{}", case.fixture);
+        assert_eq!(probe.source_frames, case.total_frames, "{}", case.fixture);
+        assert_eq!(probe.downmixed_from_channels, None, "{}", case.fixture);
+        for block in ["desc", "data", "pakt"] {
+            assert!(
+                probe.metadata_blocks.iter().any(|name| name == block),
+                "{} missing block {block}",
+                case.fixture
+            );
+        }
+        let (whole, _) = read_all_float(reader).unwrap();
+        assert_eq!(whole.len(), usize::from(case.channels), "{}", case.fixture);
+        assert_eq!(
+            whole[0].len(),
+            case.total_frames as usize,
+            "{}",
+            case.fixture
+        );
+        assert!(
+            whole.iter().flatten().all(|sample| sample.is_finite()),
+            "{}",
+            case.fixture
+        );
+        let energy: f64 = whole.iter().flatten().map(|sample| sample * sample).sum();
+        assert!(energy > 0.0, "{}: decoded audio is silent", case.fixture);
+
+        let source_reader =
+            StrictReader::open_file(OpenFile::open_read_only(&case.source).unwrap(), None, 512)
+                .unwrap();
+        let source_frames = source_reader.probe().total_frames;
+        let (source_whole, _) = read_all_float(source_reader).unwrap();
+        assert_eq!(
+            source_frames as usize,
+            case.source_skip + case.total_frames as usize + case.source_tail,
+            "{}",
+            case.fixture
+        );
+        for channel in 0..usize::from(case.channels) {
+            assert_eq!(
+                whole[channel],
+                source_whole[channel]
+                    [case.source_skip..case.source_skip + case.total_frames as usize],
+                "{} channel {channel}",
+                case.fixture
+            );
+        }
+
+        for (start_ms, end_ms) in [(0u64, 100u64), (50, 150), (250, 350)] {
+            let expected_start = crate::decode::ms_to_frames(start_ms, case.rate) as usize;
+            let expected_end = crate::decode::ms_to_frames(end_ms, case.rate) as usize;
+            for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+                let span_reader = StrictReader::open_file_with_flac_span_mode(
+                    OpenFile::open_read_only(&path).unwrap(),
+                    Some((start_ms, end_ms)),
+                    256,
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(
+                    span_reader.probe().source_frames,
+                    (expected_end - expected_start) as u64,
+                    "{} span {start_ms}..{end_ms} {mode:?}",
+                    case.fixture
+                );
+                let (span, _) = read_all_float(span_reader).unwrap();
+                for channel in 0..usize::from(case.channels) {
+                    assert_eq!(
+                        span[channel],
+                        whole[channel][expected_start..expected_end],
+                        "{} span {start_ms}..{end_ms} {mode:?} channel {channel}",
+                        case.fixture
+                    );
+                }
+            }
+        }
+
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.container, ContainerKind::Caf, "{}", case.fixture);
+        assert!(quick.lossy, "{}", case.fixture);
+        assert_eq!(quick.sample_rate, case.rate, "{}", case.fixture);
+        assert_eq!(quick.source_frames, case.total_frames, "{}", case.fixture);
+        assert!(quick.coverage.is_some(), "{}", case.fixture);
+        let reference = super::evidence::analyze_file_quick_streaming_reference(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(quick, reference, "{} quick reference", case.fixture);
+        let full =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(full.container, ContainerKind::Caf, "{}", case.fixture);
+        assert!(full.lossy, "{}", case.fixture);
+        assert_eq!(full.channels.len(), usize::from(case.channels));
+    }
+}
+
+#[test]
+fn caf_multichannel_opus_downmixes_to_stereo() {
+    let path = fixture_path("audio_test/caf_opus_51_48k.caf");
+    let reader =
+        StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 512).unwrap();
+    let probe = reader.probe().clone();
+    assert_eq!(probe.container, ContainerKind::Caf);
+    assert_eq!(probe.codec, CodecKind::OpusFloat);
+    assert!(probe.lossy);
+    assert_eq!(probe.sample_rate, 48_000);
+    assert_eq!(probe.channels, 2);
+    assert_eq!(probe.downmixed_from_channels, Some(6));
+    assert_eq!(probe.total_frames, 12_000);
+    let (whole, _) = read_all_float(reader).unwrap();
+    assert_eq!(whole.len(), 2);
+    assert_eq!(whole[0].len(), 12_000);
+
+    let source = StrictReader::open(&fixture_path("opus_5_1.opus")).unwrap();
+    let (source_whole, _) = read_all_float(source).unwrap();
+    for channel in 0..2 {
+        assert_eq!(whole[channel], source_whole[channel][312..12_312]);
+    }
+
+    let span_reader = StrictReader::open_file_with_flac_span_mode(
+        OpenFile::open_read_only(&path).unwrap(),
+        Some((50, 150)),
+        256,
+        FlacSpanMode::SeekSpan,
+    )
+    .unwrap();
+    assert_eq!(span_reader.probe().downmixed_from_channels, Some(6));
+    let (span, _) = read_all_float(span_reader).unwrap();
+    for channel in 0..2 {
+        assert_eq!(span[channel], whole[channel][2_400..7_200]);
+    }
+    let quick = super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+        .unwrap();
+    assert_eq!(quick.container, ContainerKind::Caf);
+    assert_eq!(quick.downmixed_from_channels, Some(6));
+    assert_eq!(quick.channels.len(), 2);
+    assert!(quick.lossy);
+}
+
+#[test]
+fn caf_lossy_rejects_malformed_containers() {
+    let temp = TempDir::new("caf-lossy-bad");
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let open_error = |path: &Path| StrictReader::open(path).unwrap_err().code();
+    let aac = fs::read(fixture_path("audio_test/caf_aac_48k_stereo.caf")).unwrap();
+    let mp3 = fs::read(fixture_path("audio_test/caf_mp3_48k_stereo.caf")).unwrap();
+    let opus = fs::read(fixture_path("audio_test/caf_opus_48k_stereo.caf")).unwrap();
+
+    let (_, aac_desc, _) = caf_chunk_location(&aac, b"desc");
+    let (aac_kuki_chunk, aac_kuki, _) = caf_chunk_location(&aac, b"kuki");
+    let (aac_pakt_chunk, _, _) = caf_chunk_location(&aac, b"pakt");
+    let (_, aac_pakt, _) = caf_chunk_location(&aac, b"pakt");
+
+    let mut missing_kuki = aac.clone();
+    missing_kuki[aac_kuki_chunk..aac_kuki_chunk + 4].copy_from_slice(b"junk");
+    assert_eq!(
+        open_error(&write("aac-missing-kuki.caf", &missing_kuki)),
+        ErrorCode::InvalidMetadata
+    );
+    let mut bad_kuki = aac.clone();
+    bad_kuki[aac_kuki] = 0x04;
+    assert_eq!(
+        open_error(&write("aac-bad-esds.caf", &bad_kuki)),
+        ErrorCode::InvalidMetadata
+    );
+    let mut bad_flags = aac.clone();
+    bad_flags[aac_desc + 12..aac_desc + 16].copy_from_slice(&9u32.to_be_bytes());
+    assert_eq!(
+        open_error(&write("aac-flags.caf", &bad_flags)),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut bad_bits = aac.clone();
+    bad_bits[aac_desc + 28..aac_desc + 32].copy_from_slice(&16u32.to_be_bytes());
+    assert_eq!(
+        open_error(&write("aac-bits.caf", &bad_bits)),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut missing_pakt = aac.clone();
+    missing_pakt[aac_pakt_chunk..aac_pakt_chunk + 4].copy_from_slice(b"junk");
+    assert_eq!(
+        open_error(&write("aac-missing-pakt.caf", &missing_pakt)),
+        ErrorCode::InvalidMetadata
+    );
+    let mut pakt_mismatch = aac.clone();
+    pakt_mismatch[aac_pakt + 8..aac_pakt + 16].copy_from_slice(&19_201i64.to_be_bytes());
+    assert_eq!(
+        open_error(&write("aac-pakt-mismatch.caf", &pakt_mismatch)),
+        ErrorCode::SpecMismatch
+    );
+    let mut packet_frames = aac.clone();
+    packet_frames[aac_desc + 20..aac_desc + 24].copy_from_slice(&1000u32.to_be_bytes());
+    packet_frames[aac_pakt + 8..aac_pakt + 16].copy_from_slice(&18_720i64.to_be_bytes());
+    let packet_frames_path = write("aac-packet-frames.caf", &packet_frames);
+    let error = StrictReader::open(&packet_frames_path)
+        .and_then(read_all_float)
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::SpecMismatch);
+
+    let (_, mp3_desc, _) = caf_chunk_location(&mp3, b"desc");
+    let (mp3_pakt_chunk, _, _) = caf_chunk_location(&mp3, b"pakt");
+    let mut mp3_flags = mp3.clone();
+    mp3_flags[mp3_desc + 12..mp3_desc + 16].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        open_error(&write("mp3-flags.caf", &mp3_flags)),
+        ErrorCode::UnsupportedSampleFormat
+    );
+    let mut mp3_missing_pakt = mp3.clone();
+    mp3_missing_pakt[mp3_pakt_chunk..mp3_pakt_chunk + 4].copy_from_slice(b"junk");
+    assert_eq!(
+        open_error(&write("mp3-missing-pakt.caf", &mp3_missing_pakt)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let (_, opus_desc, _) = caf_chunk_location(&opus, b"desc");
+    let (opus_kuki_chunk, _, _) = caf_chunk_location(&opus, b"kuki");
+    let mut opus_rate = opus.clone();
+    opus_rate[opus_desc..opus_desc + 8].copy_from_slice(&44_100.0f64.to_be_bytes());
+    assert_eq!(
+        open_error(&write("opus-rate.caf", &opus_rate)),
+        ErrorCode::UnsupportedSampleRate
+    );
+    let mut opus_channels = opus.clone();
+    opus_channels[opus_desc + 24..opus_desc + 28].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        open_error(&write("opus-channels.caf", &opus_channels)),
+        ErrorCode::SpecMismatch
+    );
+    let mut opus_no_kuki = opus.clone();
+    opus_no_kuki[opus_kuki_chunk..opus_kuki_chunk + 4].copy_from_slice(b"junk");
+    let no_kuki_path = write("opus-no-kuki.caf", &opus_no_kuki);
+    let reader = StrictReader::open(&no_kuki_path).unwrap();
+    assert_eq!(reader.probe().total_frames, 19_200);
+    let (decoded, _) = read_all_float(reader).unwrap();
+    assert_eq!(decoded[0].len(), 19_200);
+
+    for (name, bytes) in [("aac", &aac), ("mp3", &mp3), ("opus", &opus)] {
+        assert_eq!(
+            open_error(&write(
+                &format!("{name}-truncated.caf"),
+                &bytes[..bytes.len() - 5]
+            )),
+            ErrorCode::Truncated
+        );
     }
 }
 

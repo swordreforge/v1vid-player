@@ -157,7 +157,7 @@ and fingerprinted in `form_revision`. The `模式：全曲复核 / 快速抽检`
 full-file review and quick sampled review (at most 12 × 4 s ranges evenly spread including both
 ends; overlapping/touching short-file ranges merge to one range; quick uses span seeks and
 `SeekSpan`, so FLAC does not verify the whole-file MD5 and WavPack/APE check only blocks or
-frames covering the span; WAV/RF64/Wave64/AIFF seek directly; lossy MP3/AAC/Opus decode sequentially
+frames covering the span; WAV/RF64/Wave64/AIFF seek directly; lossy MP3/AAC/Opus (including CAF) decode sequentially
 to preserve codec state, with quick mode decoding one first-to-last range envelope and
 collecting only sampled ranges in memory; DSD validates only covered bitstream ranges and emits
 no spectral evidence). Quick report pages carry a warning and
@@ -166,7 +166,7 @@ seconds, silence %, sampled ranges); quick summary sets `complete=false`. Unsupp
 container/codec/sample-format/sample-rate entries are classified as `skipped` (not `errors`) and
 shown with a friendly "跳过原因"; report/status summaries count `analyzed / skipped / errors`
 separately (friendly container text names native FLAC/ALAC/CAF, WAV/RF64/Wave64/AIFF PCM or float,
-lossless WavPack/APE and lossy MP3/AAC/Opus; the observed sample spec renders integer/float bit depth
+lossless WavPack/APE and lossy MP3/AAC/Opus (including CAF); the observed sample spec renders integer/float bit depth
 separately; lossy entries show “有损解码浮点（非原始规格）” and a read-only comparison note
 instead of claiming an original bit depth/sample rate; multichannel lossless entries keep
 their source channel count (1–8) and show a per-channel-analysis note, while multichannel

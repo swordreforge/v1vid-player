@@ -181,10 +181,12 @@ must-follow rules and pointers.
   format/rate changes; DSD 1–8 channels DSD64–1024 decoded from `0x0E` blocks with
   per-block CRC, per-channel bitstream validation, exact 1-bit spans and no spectral
   inference, `CodecKind::WavPackDsd`, `DsdCompression::WavPack`), strict CAF (`caf.rs`: bounded CAF chunk walk
-  requiring `desc` first, LPCM 16/24/32-bit int + float32/64 little/big endian or ALAC
-  through the low-level decoder, `pakt` packet-table/remainder/valid-frame checks,
-  `chan`/`kuki`/`info` validation and zero edit count; rejects trailing bytes, malformed
-  packet tables and unsupported codecs), and strict
+  requiring `desc` first, LPCM 16/24/32-bit int + float32/64 little/big endian, ALAC
+  through the low-level decoder, or lossy AAC/MP3/Opus through the shared low-level
+  decoders with bounded ESDS/AudioSpecificConfig parsing, OpusHead/mapping-family
+  fallback, `pakt` packet-table priming/remainder/valid-frame checks and per-packet
+  frame verification; `chan`/`kuki`/`info` validation and zero edit count; rejects
+  trailing bytes, malformed packet tables and unsupported codecs), and strict
   lossless 16/24-bit mono/stereo Monkey's Audio (`ape.rs`: bounded
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
@@ -209,13 +211,16 @@ must-follow rules and pointers.
   `DsdObservation` with `channels` empty, `dsd.spectral_analysis=false`, and never emit
   cliffs/mirrors/tones for DSD), and
   read-only lossy comparison (`lossy.rs`: MP3 via
-  Symphonia, AAC via fdk-aac directly, Opus via rusty-opus directly; packet delay/padding
-  trimming, declared frame-count checks, no NaN/Inf, sequential exact `SeekSpan`/quick
-  spans; reports `lossy=true` and decoded float output without claiming original lossless
-  bit depth/sample rate; Opus supports mapping family 0 mono/stereo and family 1
-  1–8-channel layouts, downmixing more than two channels to stereo with the shared
-  playback Vorbis-surround coefficients and recording `downmixed_from_channels` on
-  `AudioProbe`/`EvidenceReport`; rejects unsupported Vorbis and non-0/1 mapping families),
+  Symphonia, AAC via fdk-aac directly, Opus via rusty-opus directly, plus CAF lossy
+  packet sources built by `caf.rs` with strict pakt/trim validation; packet
+  delay/padding trimming, declared frame-count checks, no NaN/Inf, sequential exact
+  `SeekSpan`/quick spans; reports `lossy=true` and decoded float output without claiming
+  original lossless bit depth/sample rate; lossy CAF keeps `ContainerKind::Caf` with
+  `CodecKind::{Mp3Float,AacFloat,OpusFloat}`; Opus supports mapping family 0 mono/stereo
+  and family 1 1–8-channel layouts, downmixing more than two channels to stereo with the
+  shared playback Vorbis-surround coefficients and recording `downmixed_from_channels`
+  on `AudioProbe`/`EvidenceReport`; rejects unsupported Vorbis and non-0/1 mapping
+  families),
   CUE span resolution,
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification

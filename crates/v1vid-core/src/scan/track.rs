@@ -839,6 +839,24 @@ mod tests {
         assert_eq!(caf_alac.duration_ms, 100);
         assert!(crate::variant::is_lossless(&caf_alac));
 
+        for (name, codec, channels, duration_ms) in [
+            ("caf_aac_48k_stereo.caf", "AAC", 2, 400),
+            ("caf_mp3_48k_stereo.caf", "MP3", 2, 400),
+            ("caf_opus_48k_stereo.caf", "Opus", 2, 400),
+            ("caf_opus_51_48k.caf", "Opus", 6, 250),
+        ] {
+            let caf = read_track(
+                &fixture_root.join("audio_test").join(name),
+                ScanOptions::default(),
+            )
+            .expect("CAF lossy track");
+            assert_eq!(caf.codec.as_deref(), Some(codec), "{name}");
+            assert_eq!(caf.sample_rate, Some(48_000), "{name}");
+            assert_eq!(caf.channels, Some(channels), "{name}");
+            assert_eq!(caf.duration_ms, duration_ms, "{name}");
+            assert!(!crate::variant::is_lossless(&caf), "{name}");
+        }
+
         let dsd_wv = read_track(
             &fixture_root.join("audio_test/dsd64_tone.wv"),
             ScanOptions::default(),

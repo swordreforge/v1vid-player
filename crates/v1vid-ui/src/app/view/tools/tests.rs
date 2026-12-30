@@ -1048,6 +1048,15 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     }
     let w64_spec = super::audio_test::audio_test_entry_spec_line(&w64_entry);
     assert!(w64_spec.contains("wave64"));
+    let mut caf_lossy_entry = alac_entry.clone();
+    if let Some(evidence) = &mut caf_lossy_entry.evidence {
+        evidence.container = ContainerKind::Caf;
+        evidence.lossy = true;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Float;
+    }
+    let caf_lossy_spec = super::audio_test::audio_test_entry_spec_line(&caf_lossy_entry);
+    assert!(caf_lossy_spec.contains("有损解码浮点"));
+    assert!(caf_lossy_spec.contains("caf"));
     let mut caf_entry = alac_entry.clone();
     if let Some(evidence) = &mut caf_entry.evidence {
         evidence.container = ContainerKind::Caf;

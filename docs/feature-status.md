@@ -489,7 +489,10 @@
   (strict FLAC including 16/24/32-bit integer samples and a bounded optional leading
   ID3v2 tag, strict ALAC MP4/M4A 16/24-bit 1–8 channels with packet/declared-count checks
   and sequential spans, strict CAF LPCM 16/24/32-bit integer and float32/64 little/big
-  endian plus CAF ALAC low-level decoding with bounded chunk/pakt/chan/kuki validation,
+  endian, CAF ALAC low-level decoding, and lossy CAF AAC/MP3/Opus (ESDS/AudioSpecificConfig,
+  OpusHead/layout fallback, pakt priming/remainder/valid-frame and per-packet frame checks,
+  low-level codecs, sequential spans, multichannel Opus downmix) with bounded
+  chunk/pakt/chan/kuki validation,
   WAV/RF64/BW64/Wave64 + `WAVE_FORMAT_EXTENSIBLE` integer 16/24/32-bit
   and IEEE float32/64 1–8 channels, AIFF/AIFF-C big/little-endian integer 16/24/32-bit
   and fl32/fl64 1–8 channels; multichannel lossless evidence is per source channel and
@@ -506,7 +509,7 @@
   1–8 channels, DST 1–6 channels; exact 1-bit spans, DST via low-level decoder with
   failures rejected, `DsdObservation` with `spectral_analysis=false` and per-channel
   bitstream validation with no spectral inference; UI shows `WavPack 无损压缩` and notes
-  per-block CRC rather than a whole-file container checksum), and read-only lossy comparison for MP3/AAC/Opus (`lossy=true`, decoded float
+  per-block CRC rather than a whole-file container checksum), and read-only lossy comparison for MP3/AAC/Opus including CAF (`lossy=true`, decoded float
   output, no claim of original lossless bit depth/rate, sequential exact spans; Opus
   mapping family 1 3–8 channels is downmixed to stereo with the playback Vorbis-surround
   coefficients and marked `downmixed_from_channels`); explicit

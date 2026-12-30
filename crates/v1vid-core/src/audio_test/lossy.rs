@@ -14,19 +14,21 @@
 //! the span end; they do not rely on imprecise lossy seek-to-frame.
 
 use std::collections::VecDeque;
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 
 use fdk_aac_rs::decoder::{DecodeFlags, Decoder as FdkDecoder, DecoderError as FdkError};
 use rusty_opus::OpusDecoder as RustyOpusDecoder;
 use rusty_opus::multistream::{ChannelLayout, OpusMSDecoder};
+use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
+use symphonia::core::units::{Duration, Timestamp};
 
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
@@ -36,6 +38,7 @@ use super::strict::{
 
 const OPUS_MAX_FRAMES: usize = 5_760;
 const AAC_SCRATCH_SAMPLES: usize = 8 * 2_048;
+const MAX_LOSSY_PACKET_BYTES: u64 = 16 * 1024 * 1024;
 const LOSSY_SAMPLE_RATES: &[u32] = &[
     8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000,
     176_400, 192_000,
@@ -106,8 +109,187 @@ impl OpusDecoderState {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct OpusHead {
+    pub channels: usize,
+    pub layout: ChannelLayout,
+    pub pre_skip: u32,
+}
+
+pub(super) enum CafLossyCodec {
+    Mp3,
+    Aac { asc: Vec<u8> },
+    Opus { head: OpusHead },
+}
+
+pub(super) enum CafPacketTable {
+    Fixed {
+        bytes_per_packet: u64,
+        frames_per_packet: u64,
+        packets: u64,
+    },
+    Variable {
+        entries: Vec<CafPacketEntry>,
+    },
+}
+
+pub(super) struct CafPacketEntry {
+    pub size: u64,
+    pub frames: u64,
+}
+
+pub(super) struct CafLossySpec {
+    pub codec: CafLossyCodec,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub data_offset: u64,
+    pub data_len: u64,
+    pub table: CafPacketTable,
+    pub total_raw_frames: u64,
+    pub priming: u64,
+    pub valid_frames: u64,
+    pub blocks: Vec<String>,
+}
+
+enum LossySource {
+    Format(Box<dyn FormatReader>),
+    Caf(CafPacketSource),
+}
+
+struct CafPacketSource {
+    data_offset: u64,
+    data_len: u64,
+    table: CafPacketTable,
+    next_index: u64,
+    byte_offset: u64,
+    decoded_cursor: u64,
+    total_raw_frames: u64,
+    priming: u64,
+    valid_frames: u64,
+}
+
+impl LossySource {
+    fn next_packet(&mut self, open_file: &mut OpenFile) -> Result<Option<Packet>> {
+        match self {
+            Self::Format(format) => match format.next_packet() {
+                Ok(Some(packet)) => Ok(Some(packet)),
+                Ok(None) => Ok(None),
+                Err(error) => Err(map_packet_error("lossy packet", error)),
+            },
+            Self::Caf(caf) => caf.next_packet(open_file),
+        }
+    }
+}
+
+impl CafPacketSource {
+    fn next_packet(&mut self, open_file: &mut OpenFile) -> Result<Option<Packet>> {
+        let (size, raw_frames) = match &self.table {
+            CafPacketTable::Fixed {
+                bytes_per_packet,
+                frames_per_packet,
+                packets,
+            } => {
+                if self.next_index >= *packets {
+                    return Ok(None);
+                }
+                (*bytes_per_packet, *frames_per_packet)
+            }
+            CafPacketTable::Variable { entries } => {
+                let index = usize::try_from(self.next_index).map_err(|_| {
+                    AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet index too large")
+                })?;
+                let Some(entry) = entries.get(index) else {
+                    return Ok(None);
+                };
+                (entry.size, entry.frames)
+            }
+        };
+        let raw_start = self.decoded_cursor;
+        let raw_end = raw_start.checked_add(raw_frames).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "CAF packet frame overflow")
+        })?;
+        if raw_end > self.total_raw_frames {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "CAF packet exceeds declared decoded frame count",
+            ));
+        }
+        let valid_end = self.priming.checked_add(self.valid_frames).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "CAF frame count overflow")
+        })?;
+        let trim_start = if raw_start < self.priming {
+            (self.priming - raw_start).min(raw_frames)
+        } else {
+            0
+        };
+        let trim_end = if raw_end > valid_end {
+            (raw_end - valid_end).min(raw_frames)
+        } else {
+            0
+        };
+        let trim_sum = trim_start.checked_add(trim_end).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "CAF trim length overflow")
+        })?;
+        if trim_sum > raw_frames {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "CAF packet trim exceeds decoded frame count",
+            ));
+        }
+        if size == 0 || size > MAX_LOSSY_PACKET_BYTES {
+            return Err(AudioTestError::new(
+                ErrorCode::LimitExceeded,
+                format!("CAF lossy packet size {size} is out of range"),
+            ));
+        }
+        let offset = self
+            .data_offset
+            .checked_add(self.byte_offset)
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::SpecMismatch, "CAF packet offset overflow")
+            })?;
+        let next_byte_offset = self.byte_offset.checked_add(size).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::SpecMismatch, "CAF packet offset overflow")
+        })?;
+        if next_byte_offset > self.data_len {
+            return Err(AudioTestError::new(
+                ErrorCode::Truncated,
+                "CAF packet runs past the data chunk",
+            ));
+        }
+        let mut bytes = vec![
+            0u8;
+            usize::try_from(size).map_err(|_| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet exceeds memory limit")
+            })?
+        ];
+        open_file.file_mut().seek(SeekFrom::Start(offset))?;
+        if let Err(error) = open_file.file_mut().read_exact(&mut bytes) {
+            return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                AudioTestError::new(ErrorCode::Truncated, "CAF lossy data truncated")
+            } else {
+                error.into()
+            });
+        }
+        self.next_index = self.next_index.checked_add(1).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet index overflow")
+        })?;
+        self.byte_offset = next_byte_offset;
+        self.decoded_cursor = raw_end;
+        let mut packet = Packet::new(
+            0,
+            Timestamp::new(0),
+            Duration::new(raw_frames - trim_sum),
+            bytes,
+        );
+        packet.trim_start = Duration::new(trim_start);
+        packet.trim_end = Duration::new(trim_end);
+        Ok(Some(packet))
+    }
+}
+
 pub(super) struct LossyState {
-    format: Box<dyn FormatReader>,
+    source: LossySource,
     decoder: LossyDecoder,
     track_id: u32,
     sample_rate: u32,
@@ -122,6 +304,7 @@ pub(super) struct LossyState {
     pending: VecDeque<AudioChunk>,
     stop_after_pending: bool,
     finished: bool,
+    strict_packet_frames: bool,
 }
 
 struct DecodedPacket {
@@ -191,7 +374,7 @@ pub(super) fn open(
                 })?;
                 let channels = track_channel_count(&params)?;
                 let decoder = symphonia::default::get_codecs()
-                    .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true))
+                    .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(false))
                     .map_err(|error| map_codec_error("mp3 decoder", error))?;
                 (
                     ContainerKind::Mp3,
@@ -229,8 +412,8 @@ pub(super) fn open(
                 )
             }
             CODEC_ID_OPUS => {
-                let (_mapping_family, opus_channels, layout) =
-                    parse_opus_head(params.extra_data.as_deref())?;
+                let head = parse_opus_head(params.extra_data.as_deref())?;
+                let opus_channels = head.channels;
                 if let Some(reported) = params.channels.as_ref().map(|channels| channels.count())
                     && reported != opus_channels
                 {
@@ -247,7 +430,7 @@ pub(super) fn open(
                         format!("Opus container reports non-48 kHz decoded rate {rate}"),
                     ));
                 }
-                let decoder = OpusDecoderState::new(&layout)?;
+                let decoder = OpusDecoderState::new(&head.layout)?;
                 let output_channels = if opus_channels > 2 {
                     2u16
                 } else {
@@ -312,7 +495,7 @@ pub(super) fn open(
         lossy: true,
     };
     let state = LossyState {
-        format,
+        source: LossySource::Format(format),
         decoder,
         track_id,
         sample_rate,
@@ -327,8 +510,189 @@ pub(super) fn open(
         pending: VecDeque::new(),
         stop_after_pending: false,
         finished: false,
+        strict_packet_frames: false,
     };
     Ok((probe, state))
+}
+
+pub(super) fn open_caf(
+    spec: CafLossySpec,
+    span_ms: Option<(u64, u64)>,
+    chunk_frames: usize,
+    span_mode: FlacSpanMode,
+) -> Result<(AudioProbe, LossyState)> {
+    let CafLossySpec {
+        codec,
+        sample_rate: declared_rate,
+        channels: declared_channels,
+        data_offset,
+        data_len,
+        table,
+        total_raw_frames,
+        priming,
+        valid_frames,
+        blocks,
+    } = spec;
+    let (codec_kind, decoder, sample_rate, channels, downmixed_from_channels) = match codec {
+        CafLossyCodec::Mp3 => {
+            if !matches!(declared_channels, 1 | 2) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF MP3 channel count {declared_channels}"),
+                ));
+            }
+            let mut params = AudioCodecParameters::new();
+            params
+                .for_codec(CODEC_ID_MP3)
+                .with_sample_rate(declared_rate)
+                .with_channels(lossy_channels(declared_channels)?);
+            let decoder = symphonia::default::get_codecs()
+                .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(false))
+                .map_err(|error| map_codec_error("mp3 decoder", error))?;
+            (
+                CodecKind::Mp3Float,
+                LossyDecoder::Symphonia(decoder),
+                declared_rate,
+                declared_channels,
+                None,
+            )
+        }
+        CafLossyCodec::Aac { asc } => {
+            if !matches!(declared_channels, 1 | 2) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF AAC channel count {declared_channels}"),
+                ));
+            }
+            let decoder = FdkDecoder::with_config(&asc).map_err(|error| {
+                AudioTestError::new(ErrorCode::DecodeFailed, format!("fdk-aac init: {error:?}"))
+            })?;
+            (
+                CodecKind::AacFloat,
+                LossyDecoder::Aac {
+                    decoder,
+                    pcm: vec![0i16; AAC_SCRATCH_SAMPLES],
+                },
+                declared_rate,
+                declared_channels,
+                None,
+            )
+        }
+        CafLossyCodec::Opus { head } => {
+            if declared_channels as usize != head.channels {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "CAF Opus channel count {declared_channels} disagrees with OpusHead {}",
+                        head.channels
+                    ),
+                ));
+            }
+            if declared_rate != 48_000 {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleRate,
+                    format!("CAF Opus sample rate {declared_rate} is not 48000 Hz"),
+                ));
+            }
+            let decoder = OpusDecoderState::new(&head.layout)?;
+            let output_channels = if head.channels > 2 {
+                2u16
+            } else {
+                head.channels as u16
+            };
+            let downmixed_from = (head.channels > 2).then_some(head.channels as u16);
+            (
+                CodecKind::OpusFloat,
+                LossyDecoder::Opus {
+                    decoder,
+                    scratch: vec![0.0f32; OPUS_MAX_FRAMES * head.channels],
+                    channels: head.channels,
+                },
+                48_000u32,
+                output_channels,
+                downmixed_from,
+            )
+        }
+    };
+    if !LOSSY_SAMPLE_RATES.contains(&sample_rate) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleRate,
+            format!("unsupported lossy sample rate {sample_rate}"),
+        ));
+    }
+    if !matches!(channels, 1 | 2) {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported lossy channel count {channels}"),
+        ));
+    }
+    let span = match span_ms {
+        Some((start_ms, end_ms)) => {
+            let span = FrameSpan::from_milliseconds(start_ms, end_ms, sample_rate)?;
+            span.validate_against(valid_frames)?;
+            Some(span)
+        }
+        None => None,
+    };
+    let span_start = span.map_or(0, |span| span.start_frame);
+    let span_end = span.map_or(valid_frames, |span| span.end_frame);
+    let source_frames = span_end - span_start;
+    let probe = AudioProbe {
+        container: ContainerKind::Caf,
+        codec: codec_kind,
+        sample_format: SampleFormat::Float,
+        sample_rate,
+        channels,
+        downmixed_from_channels,
+        bits_per_sample: 32,
+        total_frames: valid_frames,
+        span,
+        source_frames,
+        metadata_blocks: blocks,
+        lossy: true,
+    };
+    let state = LossyState {
+        source: LossySource::Caf(CafPacketSource {
+            data_offset,
+            data_len,
+            table,
+            next_index: 0,
+            byte_offset: 0,
+            decoded_cursor: 0,
+            total_raw_frames,
+            priming,
+            valid_frames,
+        }),
+        decoder,
+        track_id: 0,
+        sample_rate,
+        channels,
+        total_frames: valid_frames,
+        span_start,
+        source_frames,
+        span_mode,
+        chunk_frames,
+        position_frames: 0,
+        emitted_frames: 0,
+        pending: VecDeque::new(),
+        stop_after_pending: false,
+        finished: false,
+        strict_packet_frames: true,
+    };
+    Ok((probe, state))
+}
+
+fn lossy_channels(channels: u16) -> Result<Channels> {
+    match channels {
+        1 => Ok(Channels::Positioned(Position::FRONT_LEFT)),
+        2 => Ok(Channels::Positioned(
+            Position::FRONT_LEFT | Position::FRONT_RIGHT,
+        )),
+        _ => Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported lossy channel count {channels}"),
+        )),
+    }
 }
 
 fn track_channel_count(
@@ -350,7 +714,7 @@ fn track_channel_count(
     Ok(channels as u16)
 }
 
-fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<(u8, usize, ChannelLayout)> {
+pub(super) fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<OpusHead> {
     let head = extra_data
         .filter(|data| data.starts_with(b"OpusHead"))
         .ok_or_else(|| {
@@ -396,14 +760,34 @@ fn parse_opus_head(extra_data: Option<&[u8]>) -> Result<(u8, usize, ChannelLayou
             "OpusHead channel layout count mismatch",
         ));
     }
-    Ok((mapping_family, channels, layout))
+    let pre_skip = u32::from(u16::from_le_bytes([head[10], head[11]]));
+    Ok(OpusHead {
+        channels,
+        layout,
+        pre_skip,
+    })
+}
+
+pub(super) fn opus_head_for_channels(channels: u16) -> Result<OpusHead> {
+    let channels = usize::from(channels);
+    let family = if channels <= 2 { 0 } else { 1 };
+    let layout = ChannelLayout::surround(channels, family).map_err(|error| {
+        AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!("unsupported Opus channel layout {channels}: {error}"),
+        )
+    })?;
+    Ok(OpusHead {
+        channels,
+        layout,
+        pre_skip: 0,
+    })
 }
 
 pub(super) fn next_chunk(
     open_file: &mut OpenFile,
     state: &mut LossyState,
 ) -> Result<Option<AudioChunk>> {
-    let _ = open_file;
     if let Some(chunk) = state.pending.pop_front() {
         return Ok(Some(chunk));
     }
@@ -414,10 +798,8 @@ pub(super) fn next_chunk(
         return finish(state);
     }
     loop {
-        let packet = match state.format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => return finish(state),
-            Err(error) => return Err(map_packet_error("lossy packet", error)),
+        let Some(packet) = state.source.next_packet(open_file)? else {
+            return finish(state);
         };
         if packet.track_id != state.track_id {
             continue;
@@ -436,13 +818,42 @@ pub(super) fn next_chunk(
                 ),
             ));
         }
-        let frames = decoded.planes.first().map_or(0, Vec::len);
-        if frames == 0 || decoded.planes.iter().any(|plane| plane.len() != frames) {
+        let raw_frames = decoded.planes.first().map_or(0, Vec::len);
+        if raw_frames == 0 || decoded.planes.iter().any(|plane| plane.len() != raw_frames) {
             return Err(AudioTestError::new(
                 ErrorCode::DecodeFailed,
                 "lossy decoder returned mismatched or empty channel planes",
             ));
         }
+        if state.strict_packet_frames {
+            let declared = usize::try_from(packet.block_dur().get()).unwrap_or(usize::MAX);
+            if raw_frames != declared {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "lossy packet decoded {raw_frames} frames, packet table declares {declared}"
+                    ),
+                ));
+            }
+        }
+        let trim_start = usize::try_from(packet.trim_start.get()).unwrap_or(usize::MAX);
+        let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
+        if state.strict_packet_frames
+            && trim_start
+                .checked_add(trim_end)
+                .is_none_or(|trimmed| trimmed > raw_frames)
+        {
+            return Err(AudioTestError::new(
+                ErrorCode::SpecMismatch,
+                "lossy packet trim exceeds decoded frames",
+            ));
+        }
+        let start = trim_start.min(raw_frames);
+        let end = raw_frames.saturating_sub(trim_end).min(raw_frames);
+        if start >= end {
+            continue;
+        }
+        let frames = end - start;
         let packet_start = state.position_frames;
         let packet_end = packet_start
             .checked_add(frames as u64)
@@ -468,7 +879,9 @@ pub(super) fn next_chunk(
             while cursor < local_end {
                 let take = (local_end - cursor).min(state.chunk_frames);
                 let chunk_channels = (0..channels)
-                    .map(|channel| decoded.planes[channel][cursor..cursor + take].to_vec())
+                    .map(|channel| {
+                        decoded.planes[channel][start + cursor..start + cursor + take].to_vec()
+                    })
                     .collect();
                 state
                     .pending
@@ -577,15 +990,8 @@ fn decode_packet(decoder: &mut LossyDecoder, packet: &Packet) -> Result<Option<D
                 ));
             }
             let frames = samples.len() / channels;
-            let trim_start = usize::try_from(packet.trim_start.get()).unwrap_or(usize::MAX);
-            let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
-            let start = trim_start.min(frames);
-            let end = frames.saturating_sub(trim_end).min(frames);
-            if end <= start {
-                return Ok(None);
-            }
-            let mut planes = vec![Vec::with_capacity(end - start); channels];
-            for frame in samples[start * channels..end * channels].chunks_exact(channels) {
+            let mut planes = vec![Vec::with_capacity(frames); channels];
+            for frame in samples.chunks_exact(channels) {
                 for (channel, &sample) in frame.iter().enumerate() {
                     planes[channel].push(f64::from(sample) / 32_768.0);
                 }
@@ -602,17 +1008,13 @@ fn decode_packet(decoder: &mut LossyDecoder, packet: &Packet) -> Result<Option<D
             channels,
         } => {
             let frames = decoder.decode(packet.data.as_ref(), OPUS_MAX_FRAMES, scratch)?;
-            let trim_start = usize::try_from(packet.trim_start.get()).unwrap_or(usize::MAX);
-            let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
-            let start = trim_start.min(frames);
-            let end = frames.saturating_sub(trim_end).min(frames);
-            if end <= start {
+            if frames == 0 {
                 return Ok(None);
             }
-            let output_frames = end - start;
+            let output_frames = frames;
             if *channels > 2 {
                 let interleaved = crate::decode::downmix_vorbis_surround(
-                    &scratch[start * *channels..end * *channels],
+                    &scratch[..frames * *channels],
                     *channels,
                 );
                 let mut left = Vec::with_capacity(output_frames);
@@ -628,7 +1030,7 @@ fn decode_packet(decoder: &mut LossyDecoder, packet: &Packet) -> Result<Option<D
                 }));
             }
             let mut planes = vec![Vec::with_capacity(output_frames); *channels];
-            for frame in scratch[start * *channels..end * *channels].chunks_exact(*channels) {
+            for frame in scratch[..frames * *channels].chunks_exact(*channels) {
                 for (channel, &sample) in frame.iter().enumerate() {
                     planes[channel].push(f64::from(sample));
                 }

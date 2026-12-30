@@ -19,6 +19,7 @@ use symphonia::core::meta::MetadataOptions;
 use super::alac;
 use super::error::{AudioTestError, ErrorCode, Result};
 use super::identity::OpenFile;
+use super::lossy;
 use super::strict::{
     AudioChunk, AudioProbe, CodecKind, ContainerKind, FlacSpanMode, FrameSpan, MAX_AUDIO_CHANNELS,
     SUPPORTED_SAMPLE_RATES, SampleFormat, decode_pcm_bytes,
@@ -35,6 +36,7 @@ const MAX_CHANNEL_DESCRIPTIONS: u32 = 1024;
 pub(super) enum CafState {
     Lpcm(CafLpcmState),
     Alac(Box<alac::AlacState>),
+    Lossy(Box<lossy::LossyState>),
 }
 
 pub(super) struct CafLpcmState {
@@ -66,6 +68,12 @@ struct PaktSummary {
     remainder: i32,
     total_bytes: u64,
     frames_sum: Option<u64>,
+    entries: Vec<PaktEntry>,
+}
+
+struct PaktEntry {
+    size: u64,
+    frames: u64,
 }
 
 enum CafCodec {
@@ -77,6 +85,7 @@ enum CafCodec {
     Alac {
         total_frames: u64,
     },
+    Lossy(lossy::CafLossySpec),
 }
 
 struct ParsedCaf {
@@ -213,6 +222,10 @@ pub(super) fn open(
             )?;
             Ok((probe, CafState::Alac(Box::new(state))))
         }
+        CafCodec::Lossy(spec) => {
+            let (probe, state) = lossy::open_caf(spec, span_ms, chunk_frames, span_mode)?;
+            Ok((probe, CafState::Lossy(Box::new(state))))
+        }
     }
 }
 
@@ -223,6 +236,7 @@ pub(super) fn next_chunk(
     match state {
         CafState::Lpcm(lpcm) => next_lpcm_chunk(open_file, lpcm),
         CafState::Alac(alac) => alac::next_chunk(open_file, alac),
+        CafState::Lossy(lossy) => lossy::next_chunk(open_file, lossy),
     }
 }
 
@@ -315,7 +329,7 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
     let mut desc: Option<CafDesc> = None;
     let mut data: Option<(u64, u64)> = None;
     let mut chan_seen = false;
-    let mut kuki_seen = false;
+    let mut kuki: Option<Vec<u8>> = None;
     let mut pakt: Option<PaktSummary> = None;
     let mut info_seen = false;
     let mut blocks = Vec::new();
@@ -505,7 +519,7 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
                 blocks.push("chan".into());
             }
             b"kuki" => {
-                if kuki_seen {
+                if kuki.is_some() {
                     return Err(AudioTestError::new(
                         ErrorCode::InvalidMetadata,
                         "duplicate CAF kuki chunk",
@@ -519,7 +533,7 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
                 }
                 let mut cookie = vec![0u8; payload_len as usize];
                 read_at(open_file, payload_start, &mut cookie, "CAF kuki chunk")?;
-                kuki_seen = true;
+                kuki = Some(cookie);
                 blocks.push("kuki".into());
             }
             b"pakt" => {
@@ -690,7 +704,7 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
                     "CAF ALAC requires variable packet sizes (bytes per packet 0)",
                 ));
             }
-            if !kuki_seen {
+            if kuki.is_none() {
                 return Err(AudioTestError::new(
                     ErrorCode::InvalidMetadata,
                     "CAF ALAC is missing its kuki magic cookie",
@@ -766,6 +780,18 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
                 pakt.valid_frames,
             )
         }
+        b"aac " | b".mp3" | b"opus" => {
+            let spec = parse_lossy_caf(
+                &desc,
+                kuki.as_deref(),
+                pakt.as_ref(),
+                data_offset,
+                data_len,
+                &blocks,
+            )?;
+            let total_frames = spec.valid_frames;
+            (CafCodec::Lossy(spec), total_frames)
+        }
         _ => {
             return Err(AudioTestError::new(
                 ErrorCode::UnsupportedCodec,
@@ -786,6 +812,467 @@ fn parse_caf(open_file: &mut OpenFile, file_len: u64) -> Result<ParsedCaf> {
     })
 }
 
+fn parse_lossy_caf(
+    desc: &CafDesc,
+    kuki: Option<&[u8]>,
+    pakt: Option<&PaktSummary>,
+    data_offset: u64,
+    data_len: u64,
+    blocks: &[String],
+) -> Result<lossy::CafLossySpec> {
+    if desc.bits_per_channel != 0 {
+        return Err(AudioTestError::new(
+            ErrorCode::UnsupportedSampleFormat,
+            format!(
+                "CAF lossy bits per channel {} must be zero",
+                desc.bits_per_channel
+            ),
+        ));
+    }
+    let (codec, opus_pre_skip) = match &desc.format_id {
+        b"aac " => {
+            if desc.flags > 5 {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF AAC format flags {}", desc.flags),
+                ));
+            }
+            if !matches!(desc.channels, 1 | 2) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF AAC channel count {}", desc.channels),
+                ));
+            }
+            let cookie = kuki.ok_or_else(|| {
+                AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF AAC is missing its kuki magic cookie",
+                )
+            })?;
+            let asc = parse_esds_asc(cookie)?;
+            (lossy::CafLossyCodec::Aac { asc }, None)
+        }
+        b".mp3" => {
+            if desc.flags != 0 {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("CAF MP3 format flags {} must be zero", desc.flags),
+                ));
+            }
+            if !matches!(desc.channels, 1 | 2) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF MP3 channel count {}", desc.channels),
+                ));
+            }
+            if kuki.is_some() {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF MP3 has an unexpected kuki magic cookie",
+                ));
+            }
+            (lossy::CafLossyCodec::Mp3, None)
+        }
+        b"opus" => {
+            if desc.flags != 0 {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("CAF Opus format flags {} must be zero", desc.flags),
+                ));
+            }
+            if desc.sample_rate != 48_000 {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleRate,
+                    format!("CAF Opus sample rate {} is not 48000 Hz", desc.sample_rate),
+                ));
+            }
+            if desc.channels == 0 || desc.channels > u32::from(super::strict::MAX_AUDIO_CHANNELS) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedSampleFormat,
+                    format!("unsupported CAF Opus channel count {}", desc.channels),
+                ));
+            }
+            let head = match kuki {
+                Some(cookie) => lossy::parse_opus_head(Some(cookie))?,
+                None => lossy::opus_head_for_channels(desc.channels as u16)?,
+            };
+            if head.channels != desc.channels as usize {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "CAF Opus channel count {} disagrees with OpusHead {}",
+                        desc.channels, head.channels
+                    ),
+                ));
+            }
+            let pre_skip = u64::from(head.pre_skip);
+            (lossy::CafLossyCodec::Opus { head }, Some(pre_skip))
+        }
+        _ => unreachable!("parse_lossy_caf is only called for lossy format ids"),
+    };
+    let (table, total_raw_frames, priming, valid_frames) = match pakt {
+        Some(pakt) => {
+            let (table, total_raw_frames, expected_data_bytes) = if !pakt.entries.is_empty() {
+                if pakt.packets != pakt.entries.len() as u64 {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        "CAF packet table entry count disagrees with packet count",
+                    ));
+                }
+                let mut total_raw = 0u64;
+                for entry in &pakt.entries {
+                    total_raw = total_raw.checked_add(entry.frames).ok_or_else(|| {
+                        AudioTestError::new(ErrorCode::LimitExceeded, "CAF frame count overflow")
+                    })?;
+                }
+                if let Some(frames_sum) = pakt.frames_sum
+                    && frames_sum != total_raw
+                {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        "CAF packet table frame sum mismatch",
+                    ));
+                }
+                let entries = pakt
+                    .entries
+                    .iter()
+                    .map(|entry| lossy::CafPacketEntry {
+                        size: entry.size,
+                        frames: entry.frames,
+                    })
+                    .collect();
+                (
+                    lossy::CafPacketTable::Variable { entries },
+                    total_raw,
+                    pakt.total_bytes,
+                )
+            } else if desc.bytes_per_packet > 0 && desc.frames_per_packet > 0 {
+                if pakt.packets != 0 {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        "CAF constant-rate format carries a non-empty packet table",
+                    ));
+                }
+                let bytes_per_packet = u64::from(desc.bytes_per_packet);
+                if !data_len.is_multiple_of(bytes_per_packet) {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        format!(
+                            "CAF lossy data size {data_len} is not aligned to {bytes_per_packet}-byte packets"
+                        ),
+                    ));
+                }
+                let packets = data_len / bytes_per_packet;
+                if packets == 0 {
+                    return Err(AudioTestError::new(
+                        ErrorCode::InvalidMetadata,
+                        "CAF lossy data chunk has no packets",
+                    ));
+                }
+                let total_raw = packets
+                    .checked_mul(u64::from(desc.frames_per_packet))
+                    .ok_or_else(|| {
+                        AudioTestError::new(ErrorCode::LimitExceeded, "CAF frame count overflow")
+                    })?;
+                (
+                    lossy::CafPacketTable::Fixed {
+                        bytes_per_packet,
+                        frames_per_packet: u64::from(desc.frames_per_packet),
+                        packets,
+                    },
+                    total_raw,
+                    data_len,
+                )
+            } else {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF lossy variable-packet stream has no packet table entries",
+                ));
+            };
+            if expected_data_bytes != data_len {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "CAF packet sizes total {expected_data_bytes} bytes but data chunk carries {data_len}"
+                    ),
+                ));
+            }
+            if pakt.valid_frames == 0 {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF lossy packet table declares zero valid frames",
+                ));
+            }
+            let mut priming = u64::try_from(pakt.priming).map_err(|_| {
+                AudioTestError::new(ErrorCode::InvalidMetadata, "CAF negative priming frames")
+            })?;
+            let remainder = u64::try_from(pakt.remainder).map_err(|_| {
+                AudioTestError::new(ErrorCode::InvalidMetadata, "CAF negative remainder frames")
+            })?;
+            let valid_frames = pakt.valid_frames;
+            let relation = |start: u64| {
+                start
+                    .checked_add(valid_frames)
+                    .and_then(|value| value.checked_add(remainder))
+            };
+            if relation(priming) != Some(total_raw_frames) {
+                if let Some(pre_skip) = opus_pre_skip
+                    && pre_skip != priming
+                    && relation(pre_skip) == Some(total_raw_frames)
+                {
+                    priming = pre_skip;
+                } else {
+                    return Err(AudioTestError::new(
+                        ErrorCode::SpecMismatch,
+                        format!(
+                            "CAF packet table priming {priming} + valid {valid_frames} + remainder {remainder} does not match decoded frames {total_raw_frames}"
+                        ),
+                    ));
+                }
+            }
+            (table, total_raw_frames, priming, valid_frames)
+        }
+        None => {
+            let bytes_per_packet = u64::from(desc.bytes_per_packet);
+            let frames_per_packet = u64::from(desc.frames_per_packet);
+            if bytes_per_packet == 0 || frames_per_packet == 0 {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF variable-packet lossy stream is missing its pakt chunk",
+                ));
+            }
+            if !data_len.is_multiple_of(bytes_per_packet) {
+                return Err(AudioTestError::new(
+                    ErrorCode::SpecMismatch,
+                    format!(
+                        "CAF lossy data size {data_len} is not aligned to {bytes_per_packet}-byte packets"
+                    ),
+                ));
+            }
+            let packets = data_len / bytes_per_packet;
+            if packets == 0 {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF lossy data chunk has no packets",
+                ));
+            }
+            let total_raw = packets.checked_mul(frames_per_packet).ok_or_else(|| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "CAF frame count overflow")
+            })?;
+            let priming = opus_pre_skip.unwrap_or(0);
+            if priming >= total_raw {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF Opus pre-skip exceeds decoded frame count",
+                ));
+            }
+            let valid_frames = total_raw - priming;
+            (
+                lossy::CafPacketTable::Fixed {
+                    bytes_per_packet,
+                    frames_per_packet,
+                    packets,
+                },
+                total_raw,
+                priming,
+                valid_frames,
+            )
+        }
+    };
+    Ok(lossy::CafLossySpec {
+        codec,
+        sample_rate: desc.sample_rate,
+        channels: u16::try_from(desc.channels).map_err(|_| {
+            AudioTestError::new(
+                ErrorCode::UnsupportedSampleFormat,
+                "CAF channel count overflow",
+            )
+        })?,
+        data_offset,
+        data_len,
+        table,
+        total_raw_frames,
+        priming,
+        valid_frames,
+        blocks: blocks.to_vec(),
+    })
+}
+
+fn parse_descriptor_header(bytes: &[u8]) -> Result<(u8, usize, usize)> {
+    let tag = *bytes
+        .first()
+        .ok_or_else(|| AudioTestError::new(ErrorCode::Truncated, "truncated CAF AAC descriptor"))?;
+    let mut length = 0usize;
+    let mut position = 1usize;
+    let mut terminated = false;
+    for _ in 0..4 {
+        let byte = *bytes.get(position).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::Truncated, "truncated CAF AAC descriptor length")
+        })?;
+        position += 1;
+        length = length
+            .checked_mul(128)
+            .and_then(|value| value.checked_add(usize::from(byte & 0x7f)))
+            .ok_or_else(|| {
+                AudioTestError::new(
+                    ErrorCode::LimitExceeded,
+                    "CAF AAC descriptor length overflow",
+                )
+            })?;
+        if byte & 0x80 == 0 {
+            terminated = true;
+            break;
+        }
+    }
+    if !terminated {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "unterminated CAF AAC descriptor length",
+        ));
+    }
+    Ok((tag, length, position))
+}
+
+fn parse_esds_asc(payload: &[u8]) -> Result<Vec<u8>> {
+    let descriptor = if payload.first() == Some(&0x03) {
+        payload
+    } else if payload.len() >= 5 && payload[..4] == [0, 0, 0, 0] {
+        &payload[4..]
+    } else {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "CAF AAC magic cookie is not an ES descriptor",
+        ));
+    };
+    let (tag, length, header_len) = parse_descriptor_header(descriptor)?;
+    if tag != 0x03 {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "CAF AAC magic cookie is not an ES descriptor",
+        ));
+    }
+    let body_end = header_len.checked_add(length).ok_or_else(|| {
+        AudioTestError::new(
+            ErrorCode::LimitExceeded,
+            "CAF AAC descriptor length overflow",
+        )
+    })?;
+    if body_end != descriptor.len() {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "CAF AAC ES descriptor length disagrees with the magic cookie",
+        ));
+    }
+    let body = &descriptor[header_len..];
+    if body.len() < 3 {
+        return Err(AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "CAF AAC ES descriptor is shorter than its header",
+        ));
+    }
+    let flags = body[2];
+    let mut position = 3usize;
+    if flags & 0x80 != 0 {
+        position = position.checked_add(2).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+        })?;
+    }
+    if flags & 0x40 != 0 {
+        let url_len = usize::from(*body.get(position).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::Truncated, "truncated CAF AAC URL descriptor")
+        })?);
+        position = position
+            .checked_add(1)
+            .and_then(|value| value.checked_add(url_len))
+            .ok_or_else(|| {
+                AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+            })?;
+    }
+    if flags & 0x20 != 0 {
+        position = position.checked_add(2).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+        })?;
+    }
+    if position > body.len() {
+        return Err(AudioTestError::new(
+            ErrorCode::Truncated,
+            "CAF AAC ES descriptor fields run past its end",
+        ));
+    }
+    let mut asc = None;
+    while position < body.len() {
+        let (tag, length, header_len) = parse_descriptor_header(&body[position..])?;
+        let payload_start = position.checked_add(header_len).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+        })?;
+        let payload_end = payload_start.checked_add(length).ok_or_else(|| {
+            AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+        })?;
+        if payload_end > body.len() {
+            return Err(AudioTestError::new(
+                ErrorCode::Truncated,
+                "CAF AAC descriptor runs past the ES descriptor",
+            ));
+        }
+        if tag == 0x04 {
+            let config = &body[payload_start..payload_end];
+            if config.len() < 13 {
+                return Err(AudioTestError::new(
+                    ErrorCode::InvalidMetadata,
+                    "CAF AAC DecoderConfigDescriptor is shorter than 13 bytes",
+                ));
+            }
+            let object_type = config[0];
+            if !matches!(object_type, 0x40 | 0x66 | 0x67 | 0x68) {
+                return Err(AudioTestError::new(
+                    ErrorCode::UnsupportedCodec,
+                    format!("unsupported AAC object type indication 0x{object_type:02x}"),
+                ));
+            }
+            let mut nested = 13usize;
+            while nested < config.len() {
+                let (nested_tag, nested_len, nested_header) =
+                    parse_descriptor_header(&config[nested..])?;
+                let nested_start = nested.checked_add(nested_header).ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+                })?;
+                let nested_end = nested_start.checked_add(nested_len).ok_or_else(|| {
+                    AudioTestError::new(ErrorCode::LimitExceeded, "CAF AAC descriptor overflow")
+                })?;
+                if nested_end > config.len() {
+                    return Err(AudioTestError::new(
+                        ErrorCode::Truncated,
+                        "CAF AAC nested descriptor runs past its parent",
+                    ));
+                }
+                if nested_tag == 0x05 {
+                    if asc.is_some() {
+                        return Err(AudioTestError::new(
+                            ErrorCode::InvalidMetadata,
+                            "CAF AAC magic cookie has duplicate DecoderSpecificInfo",
+                        ));
+                    }
+                    if nested_start == nested_end {
+                        return Err(AudioTestError::new(
+                            ErrorCode::InvalidMetadata,
+                            "CAF AAC DecoderSpecificInfo is empty",
+                        ));
+                    }
+                    asc = Some(config[nested_start..nested_end].to_vec());
+                }
+                nested = nested_end;
+            }
+        }
+        position = payload_end;
+    }
+    asc.ok_or_else(|| {
+        AudioTestError::new(
+            ErrorCode::InvalidMetadata,
+            "CAF AAC ES descriptor has no DecoderSpecificInfo",
+        )
+    })
+}
+
 fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
     if payload.len() < 24 {
         return Err(AudioTestError::new(
@@ -797,7 +1284,7 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
     let valid_frames = i64::from_be_bytes(payload[8..16].try_into().unwrap());
     let priming = i32::from_be_bytes(payload[16..20].try_into().unwrap());
     let remainder = i32::from_be_bytes(payload[20..24].try_into().unwrap());
-    if packets < 0 || valid_frames < 0 || remainder < 0 {
+    if packets < 0 || valid_frames < 0 || priming < 0 || remainder < 0 {
         return Err(AudioTestError::new(
             ErrorCode::InvalidMetadata,
             "CAF pakt chunk has negative packet/frame counts",
@@ -814,6 +1301,7 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
     let mut position = 24usize;
     let mut total_bytes = 0u64;
     let mut frames_sum = None;
+    let mut entries = Vec::new();
     match (desc.bytes_per_packet, desc.frames_per_packet) {
         (0, 0) => {
             let mut frames = 0u64;
@@ -826,6 +1314,10 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
                         "CAF packet table entry has zero size or frames",
                     ));
                 }
+                entries.push(PaktEntry {
+                    size,
+                    frames: packet_frames,
+                });
                 total_bytes = total_bytes.checked_add(size).ok_or_else(|| {
                     AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet size overflow")
                 })?;
@@ -835,7 +1327,7 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
             }
             frames_sum = Some(frames);
         }
-        (0, _) => {
+        (0, frames_per_packet) => {
             for _ in 0..packets {
                 let size = read_varint(payload, &mut position)?;
                 if size == 0 {
@@ -844,6 +1336,10 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
                         "CAF packet table entry has zero size",
                     ));
                 }
+                entries.push(PaktEntry {
+                    size,
+                    frames: u64::from(frames_per_packet),
+                });
                 total_bytes = total_bytes.checked_add(size).ok_or_else(|| {
                     AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet size overflow")
                 })?;
@@ -865,6 +1361,10 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
                         "CAF packet table entry has zero frames",
                     ));
                 }
+                entries.push(PaktEntry {
+                    size: u64::from(bytes_per_packet),
+                    frames: packet_frames,
+                });
                 frames = frames.checked_add(packet_frames).ok_or_else(|| {
                     AudioTestError::new(ErrorCode::LimitExceeded, "CAF packet frame overflow")
                 })?;
@@ -898,6 +1398,7 @@ fn parse_pakt(payload: &[u8], desc: &CafDesc) -> Result<PaktSummary> {
         remainder,
         total_bytes,
         frames_sum,
+        entries,
     })
 }
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/lossy and DSD
-(DSF/DSDIFF/DST) cases from repository fixtures and synthetic audio without
-reading any user music. It writes a manifest with SHA-256 hashes and can copy
+The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/lossy
+(including lossy CAF) and DSD (DSF/DSDIFF/DST) cases from repository fixtures
+and synthetic audio without reading any user music. It writes a manifest with SHA-256 hashes and can copy
 a curated subset into the tracked libFuzzer corpus.
 """
 
@@ -33,6 +33,10 @@ MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b
 MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
 CAF_LPCM = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_lpcm_51_48k_24b.caf"
 CAF_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_alac_96k_24b_stereo.caf"
+CAF_AAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_aac_48k_stereo.caf"
+CAF_MP3 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_mp3_48k_stereo.caf"
+CAF_OPUS = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_opus_48k_stereo.caf"
+CAF_OPUS_51 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_opus_51_48k.caf"
 DSD_WV_TONE = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd64_tone.wv"
 DSD_WV_STORED = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd64_stored.wv"
 DSD_WV_512 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/dsd512_stereo.wv"
@@ -1045,6 +1049,41 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         bytes(bad),
         "CAF ALAC missing kuki magic cookie",
     )
+
+    caf_aac = CAF_AAC.read_bytes()
+    caf_mp3 = CAF_MP3.read_bytes()
+    caf_opus = CAF_OPUS.read_bytes()
+    caf_opus_51 = CAF_OPUS_51.read_bytes()
+    cases["valid_caf_aac.caf"] = (caf_aac, "valid 48 kHz stereo CAF AAC-LC with ESDS cookie and pakt trim")
+    cases["valid_caf_mp3.caf"] = (caf_mp3, "valid 48 kHz stereo CAF MP3 with pakt trim")
+    cases["valid_caf_opus.caf"] = (caf_opus, "valid 48 kHz stereo CAF Opus with OpusHead and pakt trim")
+    cases["valid_caf_opus_51.caf"] = (
+        caf_opus_51,
+        "valid 48 kHz 5.1 CAF Opus with OpusHead mapping family 1",
+    )
+    bad = bytearray(caf_aac)
+    kuki_chunk = find_caf_chunk(bad, b"kuki")[0]
+    bad[kuki_chunk : kuki_chunk + 4] = b"junk"
+    cases["caf-aac-missing-kuki.caf"] = (bytes(bad), "CAF AAC missing kuki magic cookie")
+    bad = bytearray(caf_aac)
+    aac_pakt = find_caf_chunk(bad, b"pakt")[1]
+    struct.pack_into(">q", bad, aac_pakt + 8, 19_201)
+    cases["caf-aac-pakt-mismatch.caf"] = (
+        bytes(bad),
+        "CAF AAC packet table valid frames disagree with priming/remainder",
+    )
+    bad = bytearray(caf_mp3)
+    mp3_desc = find_caf_chunk(bad, b"desc")[1]
+    struct.pack_into(">I", bad, mp3_desc + 12, 1)
+    cases["caf-mp3-flags.caf"] = (bytes(bad), "CAF MP3 desc has unexpected non-zero format flags")
+    bad = bytearray(caf_opus)
+    opus_desc = find_caf_chunk(bad, b"desc")[1]
+    struct.pack_into(">I", bad, opus_desc + 24, 1)
+    cases["caf-opus-channels.caf"] = (
+        bytes(bad),
+        "CAF Opus desc channel count disagrees with OpusHead",
+    )
+    cases["caf-opus-truncated.caf"] = (caf_opus[:-7], "truncated CAF Opus container")
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
         "16-bit mono 44.1 kHz ALAC in M4A",
@@ -1266,8 +1305,16 @@ CORPUS_SEEDS = [
     "wv-dsd-float-flag.wv",
     "valid_caf_pcm_16b.caf",
     "valid_caf_alac.caf",
+    "valid_caf_aac.caf",
+    "valid_caf_mp3.caf",
+    "valid_caf_opus.caf",
+    "valid_caf_opus_51.caf",
     "caf-bad-channels.caf",
     "caf-pakt-mismatch.caf",
+    "caf-aac-missing-kuki.caf",
+    "caf-aac-pakt-mismatch.caf",
+    "caf-opus-channels.caf",
+    "caf-opus-truncated.caf",
     "alac-bad-bit-depth.m4a",
     "alac-stts-mismatch.m4a",
     "alac-truncated.m4a",
@@ -1318,6 +1365,10 @@ def main() -> int:
             "multi_wavpack": str(MULTI_WAVPACK.relative_to(ROOT)),
             "caf_lpcm": str(CAF_LPCM.relative_to(ROOT)),
             "caf_alac": str(CAF_ALAC.relative_to(ROOT)),
+            "caf_aac": str(CAF_AAC.relative_to(ROOT)),
+            "caf_mp3": str(CAF_MP3.relative_to(ROOT)),
+            "caf_opus": str(CAF_OPUS.relative_to(ROOT)),
+            "caf_opus_51": str(CAF_OPUS_51.relative_to(ROOT)),
             "dsd_wv_tone": str(DSD_WV_TONE.relative_to(ROOT)),
             "dsd_wv_stored": str(DSD_WV_STORED.relative_to(ROOT)),
             "dsd_wv_512": str(DSD_WV_512.relative_to(ROOT)),

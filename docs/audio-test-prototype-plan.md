@@ -130,8 +130,9 @@
   span 顺序解码）、严格 WAV PCM 变体
   （RIFF/RF64·BW64+ds64、Wave64 GUID/24B chunk、WAVE_FORMAT_EXTENSIBLE、16/24/32-bit
   整数与 float32/64，非有限浮点拒绝）、严格 AIFF/AIFF-C（大端 16/24/32-bit、sowt 小端、fl32/fl64，COMM/SSND 与帧数
-  校验）、严格 CAF（LPCM 16/24/32-bit 整数与 float32/64 大/小端，或 ALAC 低层解码；有界
-  CAF chunk/desc/pakt/chan/kuki/info 校验与首块 desc 要求）；FLAC/ALAC/WAV/AIFF/WavPack/CAF
+  校验）、严格 CAF（LPCM 16/24/32-bit 整数与 float32/64 大/小端、ALAC 低层解码，或有损
+  AAC/MP3/Opus 低层解码与 ESDS/OpusHead/pakt 裁剪/逐包帧校验；有界 CAF
+  chunk/desc/pakt/chan/kuki/info 校验与首块 desc 要求）；FLAC/ALAC/WAV/AIFF/WavPack/CAF
   支持 1–8 声道并逐声道输出证据（无损多声道不做下混）、无损 WavPack 严格只读层（16/24/32-bit 整数含 shifted/int32 配置与 32-bit 浮点，标准及受支持
   custom 采样率，块头扫描不映射整文件，按块标记分组多声道 set 并校验首成员 `0x0D` 声道数/掩码，
   逐成员 CRC 门控解码含 int32/float 扩展 CRC，浮点 NaN/Inf
@@ -146,7 +147,7 @@
   CMPR/FRTE 校验与已知且唯一 CHNL 声道 ID，DST 通过低层 `decode::dst` 直接解码且失败拒绝；
   DSD64–1024：DSF channel type 1–7 到 6 声道、raw DSDIFF 1–8 声道、DST 1–6 声道逐声道，
   1-bit 位精确 CUE span/raw seek/DST 帧解码；WavPack DSD 1–8 声道（含多声道逐声道校验，首成员
-  `0x0D` 缺失拒绝）经 `0x0E` 块逐块 CRC 解码并复用同一位切片；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，使用与
+  `0x0D` 缺失拒绝）经 `0x0E` 块逐块 CRC 解码并复用同一位切片；无容器校验和）、有损格式只读对照层（MP3/AAC/Opus，含 CAF 有损容器与 pakt 裁剪校验，使用与
   播放相同的底层解码器但不经 `decode::Reader` 的重采样/混音/容错路径；校验容器帧数、应用
   packet delay/padding trim、拒绝 NaN/Inf/不支持的 Vorbis 等；Opus mapping family 1 的
   3–8 声道按播放器相同的 Vorbis 环绕系数 downmix 为 stereo，并记录
