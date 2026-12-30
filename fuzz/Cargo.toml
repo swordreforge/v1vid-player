@@ -92,6 +92,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ttml"
+path = "fuzz_targets/ttml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pipeline"
 path = "fuzz_targets/pipeline.rs"
 test = false

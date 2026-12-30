@@ -492,12 +492,20 @@
   one line (a word-timed row wins, otherwise the first row); remaining rows become
   translations, so a bilingual/trilingual local LRC no longer produces zero-duration
   duplicate lines. Language-tagged sidecars (`song.zh.lrc`/`song.en.lrc`/`song.ja.lrc`/
-  `song.trans.lrc`/`song.tlyric.lrc`) merge with the base `song.lrc` by role; online
-  `trans` tracks align by order with a 500 ms timestamp tolerance (repeated chorus lines
-  pair in order, `//` placeholders skip). `LyricLine.translations` keeps text, script
-  language and source; the legacy single `translation` field remains for old caches and
-  clients. UI/overlay/lite show one selected translation (default zh→en→ja→ko, skipping
-  the primary language) under the original; the stage accepts a `translation` text bind.
+  `song.trans.lrc`/`song.tlyric.lrc`) merge with the base `.lrc`/`.ttml` sidecar by role;
+  online `trans` tracks align by order with a 500 ms timestamp tolerance (repeated chorus
+  lines pair in order, `//` placeholders skip). `LyricLine.translations` keeps text,
+  script language and source; the legacy single `translation` field remains for old
+  caches and clients. UI/overlay/lite show one selected translation (system locale first,
+  then zh→en→ja→ko, skipping the primary language) under the original; the stage accepts
+  a `translation` text bind.
+- TTML/AMLL sidecars (`.ttml` preferred over `.lrc`): `hh:mm:ss.mmm`/offset timings,
+  timed word spans (fed into `LyricLine.words`), `ttm:role="x-translation"` inline
+  translations with `xml:lang`, separate translation `<p>` elements; `x-bg` and `x-roman`
+  are excluded from the primary line. Embedded lyrics support multiple ID3v2 `USLT`
+  frames (per-frame language and description) and TTML in tags; the track's `language`
+  tag or a non-translation description picks the primary track and the others are
+  aligned as translations. Locale preference format: `zh`, `ja`, `ko`, `en`, other.
 - Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
   local cache; the desktop lyric overlay can sit on the `overlay` or
   `background` layer (`ctl lyrics overlay|background`). Tracks classified as
@@ -725,7 +733,7 @@
   An in-place truncation in the microseconds between that check and the read can still
   raise `SIGBUS`, which a `panic = "abort"` binary cannot catch. A rename over the path
   is safe and keeps playing, because the mapping holds the old inode.
-- QRC/YRC/KRC/TTML lyric formats.
+- QRC/YRC/KRC lyric formats (TTML/AMLL timed words and translations are supported).
 - GNOME/Mutter fallback for the lyrics overlay.
 - `all` in-process mode.
 - Multi-output/multi-monitor lyric surfaces.

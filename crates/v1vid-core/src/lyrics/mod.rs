@@ -1,20 +1,25 @@
 use std::path::{Path, PathBuf};
 
-use lofty::file::TaggedFileExt;
-use lofty::tag::ItemKey;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
+mod embedded;
 mod tokens;
 mod translation;
+mod ttml;
 
 pub use tokens::LyricToken;
 pub use translation::{
     DEFAULT_TRANSLATION_PREFERENCE, LyricLanguage, LyricTranslation, LyricTranslationSource,
-    detect_document_language, detect_line_language,
+    detect_document_language, detect_line_language, parse_language_code,
+    system_translation_preference, translation_preference,
 };
-pub(crate) use translation::{merge_translation_rows, parse_translation_rows};
+pub(crate) use translation::{
+    TranslationRow, merge_translation_rows, parse_translation_rows, translation_rows_from_doc,
+};
+pub(crate) use ttml::looks_like_ttml;
+pub use ttml::{load_ttml, parse_ttml, parse_ttml_time};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LyricDoc {
@@ -105,8 +110,9 @@ pub fn load_for_track(audio_path: &Path) -> Option<LyricDoc> {
     load_embedded_for_track(audio_path)
 }
 
-/// Loads the base `.lrc` sidecar and merges language-tagged siblings such as
-/// `song.zh.lrc`, `song.en.lrc`, `song.ja.lrc` or `song.trans.lrc`.
+/// Loads the base sidecar (`.ttml` preferred over `.lrc`) and merges
+/// language-tagged siblings such as `song.zh.lrc`, `song.en.lrc`,
+/// `song.ja.lrc`, `song.trans.lrc` or their `.ttml` equivalents.
 ///
 /// The base file, when present, is always the primary track. Without a base
 /// file one language-tagged sibling becomes primary and the rest attach as
@@ -118,11 +124,10 @@ fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let stem = audio_path.file_stem()?.to_string_lossy();
-    let base = audio_path.with_extension("lrc");
+    let base_prefix = format!("{stem}.");
 
     let mut siblings: Vec<(SidecarTag, PathBuf)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(parent) {
-        let prefix = format!("{stem}.");
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -131,13 +136,19 @@ fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if name == format!("{stem}.lrc")
-                || !name.starts_with(&prefix)
-                || !name.ends_with(".lrc")
-            {
+            let Some((file_stem, extension)) = name.rsplit_once('.') else {
+                continue;
+            };
+            let extension_lower = extension.to_ascii_lowercase();
+            if extension_lower != "lrc" && extension_lower != "ttml" {
                 continue;
             }
-            let tag = &name[prefix.len()..name.len() - 4];
+            if file_stem == stem {
+                continue;
+            }
+            let Some(tag) = file_stem.strip_prefix(&base_prefix) else {
+                continue;
+            };
             if let Some(role) = parse_sidecar_tag(tag) {
                 siblings.push((role, path));
             }
@@ -150,17 +161,35 @@ fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
             .then_with(|| left.1.cmp(&right.1))
     });
 
-    let base_doc = base.is_file().then(|| load_lrc(&base).ok()).flatten();
+    let base_doc = [
+        audio_path.with_extension("ttml"),
+        audio_path.with_extension("lrc"),
+    ]
+    .into_iter()
+    .find_map(|path| path.is_file().then(|| load_sidecar_file(&path)).flatten());
     let (primary_doc, skip_sibling) = if let Some(doc) = base_doc {
         (doc, None)
     } else {
-        let primary_index = siblings
-            .iter()
-            .position(|(tag, _)| !tag.is_translation_role)
-            .unwrap_or(0);
-        let (_, primary_path) = siblings.get(primary_index)?;
-        let doc = load_lrc(primary_path).ok()?;
-        (doc, Some(primary_index))
+        let mut selected = None;
+        for (index, (tag, path)) in siblings.iter().enumerate() {
+            if tag.is_translation_role {
+                continue;
+            }
+            if let Some(doc) = load_sidecar_file(path) {
+                selected = Some((index, doc));
+                break;
+            }
+        }
+        if selected.is_none() {
+            for (index, (_, path)) in siblings.iter().enumerate() {
+                if let Some(doc) = load_sidecar_file(path) {
+                    selected = Some((index, doc));
+                    break;
+                }
+            }
+        }
+        let (index, doc) = selected?;
+        (doc, Some(index))
     };
 
     let mut doc = primary_doc;
@@ -168,11 +197,9 @@ fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
         if Some(index) == skip_sibling {
             continue;
         }
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(rows) = load_sidecar_translation_rows(path) else {
             continue;
         };
-        let text = decode_text(&bytes);
-        let rows = parse_translation_rows(&text);
         merge_translation_rows(
             &mut doc,
             &rows,
@@ -181,6 +208,35 @@ fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
         );
     }
     Some(doc)
+}
+
+fn load_sidecar_file(path: &Path) -> Option<LyricDoc> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = decode_text(&bytes);
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if extension.as_deref() == Some("ttml") || looks_like_ttml(&text) {
+        parse_ttml(&text, &path.to_string_lossy())
+    } else {
+        Some(parse_lrc(&text, &path.to_string_lossy()))
+    }
+}
+
+fn load_sidecar_translation_rows(path: &Path) -> Option<Vec<TranslationRow>> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = decode_text(&bytes);
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if extension.as_deref() == Some("ttml") || looks_like_ttml(&text) {
+        let doc = parse_ttml(&text, &path.to_string_lossy())?;
+        Some(translation_rows_from_doc(&doc))
+    } else {
+        Some(parse_translation_rows(&text))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,33 +270,62 @@ fn parse_sidecar_tag(raw: &str) -> Option<SidecarTag> {
         });
     }
 
-    let base = tag.split('-').next().unwrap_or(tag.as_str());
-    match base {
-        "zh" | "cn" | "chs" | "cht" => Some(role(Some(LyricLanguage::Zh), 0)),
-        "en" | "eng" => Some(role(Some(LyricLanguage::En), 1)),
-        "ja" | "jp" | "jpn" => Some(role(Some(LyricLanguage::Ja), 2)),
-        "ko" | "kr" | "kor" => Some(role(Some(LyricLanguage::Ko), 3)),
-        "fr" | "de" | "es" | "it" | "pt" | "ru" | "ar" | "nl" | "sv" | "pl" | "tr" | "vi"
-        | "th" | "id" => Some(role(Some(LyricLanguage::Other), 4)),
+    let language = parse_language_code(&tag);
+    match language {
+        Some(LyricLanguage::Zh) => Some(role(Some(LyricLanguage::Zh), 0)),
+        Some(LyricLanguage::En) => Some(role(Some(LyricLanguage::En), 1)),
+        Some(LyricLanguage::Ja) => Some(role(Some(LyricLanguage::Ja), 2)),
+        Some(LyricLanguage::Ko) => Some(role(Some(LyricLanguage::Ko), 3)),
+        Some(LyricLanguage::Other) if is_known_other_language(&tag) => {
+            Some(role(Some(LyricLanguage::Other), 4))
+        }
         _ => None,
     }
 }
 
-/// Embedded lyrics for an audio file only (no `.lrc` sidecar lookup). Album
+/// Generic locale tags map to `Other` too; restrict sidecar filenames to
+/// known language names/codes so `song.live.lrc` or `song.old.lrc` are not
+/// mistaken for translations.
+fn is_known_other_language(tag: &str) -> bool {
+    let base = tag.split('-').next().unwrap_or(tag);
+    matches!(
+        base,
+        "fr" | "fra"
+            | "de"
+            | "deu"
+            | "ger"
+            | "es"
+            | "spa"
+            | "it"
+            | "ita"
+            | "pt"
+            | "por"
+            | "ru"
+            | "rus"
+            | "ar"
+            | "ara"
+            | "nl"
+            | "nld"
+            | "sv"
+            | "swe"
+            | "pl"
+            | "pol"
+            | "tr"
+            | "tur"
+            | "vi"
+            | "vie"
+            | "th"
+            | "tha"
+            | "id"
+            | "ind"
+    )
+}
+
+/// Embedded lyrics for an audio file only (no sidecar lookup). Album
 /// references use this as the keeper fallback after checking the virtual
 /// path's own album sidecar, avoiding lyrics from another album directory.
 pub fn load_embedded_for_track(audio_path: &Path) -> Option<LyricDoc> {
-    let tagged = lofty::read_from_path(audio_path).ok()?;
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
-    let text = tag
-        .get_string(ItemKey::Lyrics)
-        .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))?;
-
-    if text.trim().is_empty() {
-        return None;
-    }
-
-    Some(parse_lrc(text, "embedded"))
+    embedded::load(audio_path)
 }
 
 pub fn load_lrc(path: &Path) -> Result<LyricDoc> {
@@ -839,5 +924,69 @@ mod tests {
         let rows = parse_translation_rows("[00:01.00]//\n[00:01.00]Hi\n");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].text, "Hi");
+    }
+
+    #[test]
+    fn locale_preference_puts_system_language_first() {
+        assert_eq!(
+            translation_preference(Some("ja-JP")),
+            vec![
+                LyricLanguage::Ja,
+                LyricLanguage::Zh,
+                LyricLanguage::En,
+                LyricLanguage::Ko,
+            ]
+        );
+        assert_eq!(
+            translation_preference(Some("fr-FR")),
+            vec![
+                LyricLanguage::Other,
+                LyricLanguage::Zh,
+                LyricLanguage::En,
+                LyricLanguage::Ja,
+                LyricLanguage::Ko,
+            ]
+        );
+        assert_eq!(
+            translation_preference(Some("C")),
+            DEFAULT_TRANSLATION_PREFERENCE.to_vec()
+        );
+        assert_eq!(parse_language_code("zho"), Some(LyricLanguage::Zh));
+        assert_eq!(parse_language_code("jpn"), Some(LyricLanguage::Ja));
+        assert_eq!(parse_language_code("und"), None);
+    }
+
+    #[test]
+    fn ttml_sidecar_loads_and_merges_language_sibling() {
+        let directory = temp_lyrics_dir("ttml-sidecar");
+        let audio = directory.join("song.flac");
+        std::fs::write(&audio, b"test").unwrap();
+        std::fs::write(
+            directory.join("song.ttml"),
+            r#"<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">
+<body><div>
+  <p begin="00:01.000" end="00:03.000">Hello</p>
+  <p begin="00:04.000" end="00:06.000">World</p>
+</div></body></tt>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("song.zh.lrc"),
+            "[00:01.01]你好\n[00:04.02]世界\n",
+        )
+        .unwrap();
+
+        let doc = load_for_track(&audio).expect("ttml sidecar lyrics");
+        assert_eq!(doc.format, "ttml");
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(
+            doc.lines[0].translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("你好")
+        );
+        assert_eq!(
+            doc.lines[1].translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("世界")
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

@@ -37,6 +37,7 @@ rkyv = { version = "0.8", default-features = false, features = [
 # page-cache memory). The workspace MSRV is 1.95 because the oxideav decoders
 # require that compiler floor.
 rusqlite = { version = "0.41", features = ["bundled"] }
+roxmltree = "0.20.0"
 rusty-opus = "1.2.1"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
@@ -54,6 +55,9 @@ ring = "0.17.14"
 # `resample` features are disabled: we feed the extracted filters into our own
 # partitioned convolver and windowed-sinc resampler.
 sofar = { version = "0.4.1", default-features = false }
+# System locale for the default lyric translation preference; already in the
+# workspace dependency graph through cosmic-text, so no new package is pulled.
+sys-locale = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

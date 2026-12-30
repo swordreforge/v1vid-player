@@ -7,6 +7,8 @@
 //! order and timestamp tolerance instead of exact timestamp equality so small
 //! offsets and repeated chorus timestamps do not pair the wrong lines.
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 use super::{LyricDoc, LyricLine};
@@ -45,6 +47,53 @@ pub const DEFAULT_TRANSLATION_PREFERENCE: &[LyricLanguage] = &[
     LyricLanguage::Ja,
     LyricLanguage::Ko,
 ];
+
+/// Maps a BCP-47 tag, ISO-639-2 code or a common language name to a bucket.
+///
+/// Unknown but valid languages map to [`LyricLanguage::Other`] so a fallback
+/// preference still has something to match; unknown/undetermined codes are
+/// `None`.
+pub fn parse_language_code(value: &str) -> Option<LyricLanguage> {
+    let tag = value.trim().to_ascii_lowercase().replace('_', "-");
+    if tag.is_empty() {
+        return None;
+    }
+    let base = tag.split('-').next().unwrap_or(tag.as_str());
+    match base {
+        "zh" | "zho" | "chi" | "cn" | "chs" | "cht" | "chinese" => Some(LyricLanguage::Zh),
+        "ja" | "jpn" | "jp" | "japanese" => Some(LyricLanguage::Ja),
+        "ko" | "kor" | "kr" | "korean" => Some(LyricLanguage::Ko),
+        "en" | "eng" | "english" => Some(LyricLanguage::En),
+        "und" | "zxx" | "xxx" | "c" | "posix" => None,
+        _ => Some(LyricLanguage::Other),
+    }
+}
+
+/// Preferred translation display order for a system locale.
+///
+/// The system language comes first, followed by the Chinese-first sensible
+/// fallback. A locale without a usable language (C/POSIX) gets the default.
+pub fn translation_preference(locale: Option<&str>) -> Vec<LyricLanguage> {
+    let mut preferred = Vec::with_capacity(DEFAULT_TRANSLATION_PREFERENCE.len() + 1);
+    if let Some(language) = locale.and_then(parse_language_code) {
+        preferred.push(language);
+    }
+    for language in DEFAULT_TRANSLATION_PREFERENCE {
+        if !preferred.contains(language) {
+            preferred.push(*language);
+        }
+    }
+    preferred
+}
+
+/// Process-wide preference derived from the operating system locale.
+///
+/// Cached because views run per frame and the locale does not change while a
+/// process is alive.
+pub fn system_translation_preference() -> &'static [LyricLanguage] {
+    static PREFERENCE: OnceLock<Vec<LyricLanguage>> = OnceLock::new();
+    PREFERENCE.get_or_init(|| translation_preference(sys_locale::get_locale().as_deref()))
+}
 
 /// Where a translation came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +304,24 @@ pub(crate) struct TranslationRow {
     pub start_ms: i64,
     pub text: String,
     pub language: Option<LyricLanguage>,
+}
+
+/// Flattens a parsed document's primary lines into translation-track rows.
+pub(crate) fn translation_rows_from_doc(doc: &LyricDoc) -> Vec<TranslationRow> {
+    doc.lines
+        .iter()
+        .filter_map(|line| {
+            let text = line.text.trim();
+            if text.is_empty() || text == "//" {
+                return None;
+            }
+            Some(TranslationRow {
+                start_ms: line.start_ms,
+                text: text.to_string(),
+                language: line.language.or_else(|| detect_line_language(text)),
+            })
+        })
+        .collect()
 }
 
 /// Parses an LRC translation track into flat timed rows, preserving duplicate
