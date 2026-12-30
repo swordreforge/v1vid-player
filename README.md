@@ -17,7 +17,7 @@ processes; both UIs talk to the daemon over local IPC.
 ## Highlights
 
 - **Formats**: MP3/FLAC/Opus/AAC-LC/HE/xHE-AAC, DSF/DSDIFF (including DST),
-  WavPack (including DSD), Monkey's Audio (APE), CAF (LPCM/ALAC),
+  WavPack (including DSD), Monkey's Audio (APE), True Audio (TTA), CAF (LPCM/ALAC),
   WAV/RF64/BW64/Wave64, AIFF, CUE virtual tracks.
 - **Audio**: PipeWire f32 output; `fixed48` / `follow` / `bitperfect` modes;
   native DSD passthrough (with safe restore journal) and Windows DoP; 16-band
@@ -47,7 +47,7 @@ cargo build --release -p v1vid-lite   # optional CPU-only companion
 ```
 
 Toolchain: the project MSRV is Rust 1.95, required by
-`oxideav-wavpack`/`oxideav-ape`. The release profile uses `panic = "abort"`,
+`oxideav-wavpack`/`oxideav-ape`/`oxideav-tta`. The release profile uses `panic = "abort"`,
 which is supported by stable Rust.
 
 System requirements: PipeWire (`libpipewire-0.3`), ALSA (`libasound2-dev`),

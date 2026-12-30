@@ -18,6 +18,7 @@ lofty = "0.24.0"
 memmap2 = "0.9.12"
 nusb = "0.2"
 oxideav-ape = { version = "0.0.5", default-features = false }
+oxideav-tta = { version = "0.0.6", default-features = false }
 oxideav-wavpack = "0.0.7"
 rtrb = "0.4.1"
 # Fixed format features on purpose: the wire format is binary and versioned in

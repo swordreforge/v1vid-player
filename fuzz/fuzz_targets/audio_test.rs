@@ -1,4 +1,4 @@
-//! Audio-test strict FLAC/WAV input layer: native streaming and span seek.
+//! Audio-test strict container input layer: native streaming and span seek.
 //!
 //! The target treats arbitrary bytes as a file and exercises both the strict
 //! full-file path and the FLAC `SeekSpan` path. The layer owns its RIFF/chunk

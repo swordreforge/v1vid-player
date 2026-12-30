@@ -1064,6 +1064,37 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     let caf_spec = super::audio_test::audio_test_entry_spec_line(&caf_entry);
     assert!(caf_spec.contains("caf"));
 
+    let mut tta_entry = alac_entry.clone();
+    if let Some(evidence) = &mut tta_entry.evidence {
+        evidence.container = ContainerKind::Tta;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Integer;
+        evidence.lossy = false;
+        evidence.sample_rate = 48_000;
+        evidence.bits_per_sample = 24;
+        evidence.source_frames = 4_800;
+    }
+    let tta_spec = super::audio_test::audio_test_entry_spec_line(&tta_entry);
+    assert!(tta_spec.contains("24 bit 整数"));
+    assert!(tta_spec.contains("tta"));
+    let mut tta_multichannel_entry = tta_entry.clone();
+    if let Some(evidence) = &mut tta_multichannel_entry.evidence {
+        evidence.bits_per_sample = 16;
+        let template = evidence.channels[0].clone();
+        evidence.channels = (0..6)
+            .map(|index| {
+                let mut channel = template.clone();
+                channel.channel = index;
+                channel
+            })
+            .collect();
+    }
+    let tta_multichannel_lines =
+        super::audio_test::audio_test_entry_evidence_lines(&tta_multichannel_entry);
+    assert!(tta_multichannel_lines.iter().any(|line| {
+        line.contains("多声道逐声道分析：保留 6 个源声道")
+            && line.contains("TTA 头部不含声道布局，播放端仅支持单/双声道")
+    }));
+
     let mut multichannel_entry = ok_entry.clone();
     if let Some(evidence) = &mut multichannel_entry.evidence {
         evidence.container = ContainerKind::Wav;

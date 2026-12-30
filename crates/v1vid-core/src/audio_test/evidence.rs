@@ -824,7 +824,7 @@ fn analyze_file_with_snapshot(
     })
 }
 
-/// Analyzes a strict FLAC/WAV/RF64/AIFF/WavPack/APE file (optionally a CUE span) and returns split
+/// Analyzes a strict FLAC/WAV/RF64/AIFF/WavPack/APE/TTA file (optionally a CUE span) and returns split
 /// read-only spectral evidence. The source is reopened for the second pass and
 /// both passes verify that the file stayed unchanged. No target list,
 /// production classification or write path is produced.

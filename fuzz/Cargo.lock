@@ -3290,6 +3290,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-tta"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de5905348293c42ebc9a49e85ab1e5983be1f4311c9d2d195a1018801c2297fb"
+
+[[package]]
 name = "oxideav-wavpack"
 version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5136,6 +5142,7 @@ dependencies = [
  "memmap2",
  "nusb",
  "oxideav-ape",
+ "oxideav-tta",
  "oxideav-wavpack",
  "pipewire",
  "realfft",

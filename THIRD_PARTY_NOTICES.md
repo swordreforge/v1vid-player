@@ -975,7 +975,7 @@ Where a crate offers a choice, this project relies on the permissive branch:
 
 The bulk of the tree, including `serde`, `pipewire`, `alsa`, `iced`, `image`,
 `lofty`, `rusqlite` (bundled SQLite, which is public domain), `oxideav-ape`,
-`oxideav-wavpack`, `nusb`, `wgpu`, `biquad` and their dependencies.
+`oxideav-wavpack`, `oxideav-tta`, `nusb`, `wgpu`, `biquad` and their dependencies.
 (Symphonia is MPL-2.0, not Apache-2.0; it has its own section above.)
 
 `biquad` (MIT OR Apache-2.0) supplies the RBJ biquad coefficients and the

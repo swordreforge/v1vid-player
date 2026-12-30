@@ -306,8 +306,13 @@ pub(super) fn audio_test_entry_evidence_lines(entry: &AudioTestEntry) -> Vec<Str
     }
     if evidence.channels.len() > 2 && !evidence.lossy && evidence.downmixed_from_channels.is_none()
     {
+        let playback_note = if evidence.container == v1vid_core::audio_test::ContainerKind::Tta {
+            "TTA 头部不含声道布局，播放端仅支持单/双声道。"
+        } else {
+            "播放端按声道布局下混为立体声。"
+        };
         lines.push(format!(
-            "多声道逐声道分析：保留 {} 个源声道，不做下混；播放端按声道布局下混为立体声。",
+            "多声道逐声道分析：保留 {} 个源声道，不做下混；{playback_note}",
             evidence.channels.len()
         ));
     }
@@ -1114,7 +1119,7 @@ impl App {
         }
         if report.mode == AudioTestMode::Quick {
             rows.push(
-                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，WavPack/APE 仅校验覆盖块或帧 CRC，ALAC/有损 CAF 从头顺序解码到区间末（无全流校验和），WAV/RF64/Wave64/AIFF 直接 seek，DSD 只读覆盖位流且不做频域推断。仅供查看，完整复核请切换全曲模式。")
+                text("快速抽检：最多 12 段 × 4 s（含首尾；短曲合并重叠），仅覆盖抽样区间；FLAC 不校验全文件 MD5，TTA/WavPack/APE 仅校验覆盖帧或块 CRC，ALAC/有损 CAF 从头顺序解码到区间末（无全流校验和），WAV/RF64/Wave64/AIFF 直接 seek，DSD 只读覆盖位流且不做频域推断。仅供查看，完整复核请切换全曲模式。")
                     .font(typography::ui_font())
                     .size(self.px(typography::CAPTION))
                     .color(WARNING)
@@ -1545,7 +1550,7 @@ impl App {
             if entry.status == AudioTestEntryStatus::Skipped {
                 let friendly = match code {
                     "unsupported_container" => {
-                        "当前支持原生 FLAC / ALAC / WAV·RF64·Wave64·AIFF PCM 或浮点 / 无损 WavPack（含 DSD）·APE / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus（含 CAF）对照，已跳过"
+                        "当前支持原生 FLAC / ALAC / WAV·RF64·Wave64·AIFF PCM 或浮点 / 无损 WavPack（含 DSD）·APE·TTA / DSF·DSDIFF（含 DST）只读位流 / 有损 MP3·AAC·Opus（含 CAF）对照，已跳过"
                     }
                     "unsupported_codec" => "不支持的音频编码或 DSD 压缩方式，已跳过",
                     "unsupported_sample_format" => "不支持的声道/位深格式，已跳过",

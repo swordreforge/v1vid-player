@@ -113,6 +113,7 @@ pub fn is_lossless<T: TrackInfo + ?Sized>(track: &T) -> bool {
         || codec.contains("flac")
         || codec.contains("wavpack")
         || codec.contains("ape")
+        || codec.contains("tta")
         || codec.contains("wav")
         || codec.contains("aiff")
         || codec.contains("alac")
@@ -120,7 +121,8 @@ pub fn is_lossless<T: TrackInfo + ?Sized>(track: &T) -> bool {
         || has_extension(
             track,
             &[
-                "flac", "wv", "ape", "wav", "aif", "aiff", "dsf", "dff", "w64", "rf64", "bw64",
+                "flac", "wv", "ape", "tta", "wav", "aif", "aiff", "dsf", "dff", "w64", "rf64",
+                "bw64",
             ],
         )
         || ((codec.contains("mp4") || has_extension(track, &["m4a", "mp4"]))
@@ -391,6 +393,7 @@ fn codec_name(raw: &str) -> Option<&'static str> {
         ("wavpack", "WV"),
         ("wv", "WV"),
         ("ape", "APE"),
+        ("tta", "TTA"),
         ("wav", "WAV"),
         ("pcm", "PCM"),
         ("aiff", "AIFF"),

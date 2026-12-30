@@ -17,7 +17,7 @@ use crate::scan::extension_is;
 /// binary items, not a picture list, so the formats that use it need the
 /// fallback in [`ape_cover`]; every other format would only pay for a seek
 /// that can never find a tag.
-const APEV2_EXTENSIONS: &[&str] = &["wv", "ape", "mp3"];
+const APEV2_EXTENSIONS: &[&str] = &["wv", "ape", "tta", "mp3"];
 /// Image extensions a relaxed scan may borrow from the audio directory.
 const SIDECAR_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
 
@@ -186,7 +186,7 @@ pub(super) fn sidecar_cover(audio_path: &Path) -> Option<String> {
 
 /// APEv2 cover fallback.
 ///
-/// WavPack, Monkey's Audio and some MP3s store the cover as a binary APEv2
+/// WavPack, Monkey's Audio, TTA and some MP3s store the cover as a binary APEv2
 /// item (`Cover Art (Front)`), and `lofty` deliberately leaves those items in
 /// the source tag instead of [`Tag::pictures`](lofty::tag::Tag::pictures)
 /// ("Pictures are stored as `ItemValue::Binary`" in its APE docs). Reading the

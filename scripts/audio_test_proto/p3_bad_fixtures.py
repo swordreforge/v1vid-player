@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/lossy
+The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/lossy
 (including lossy CAF) and DSD (DSF/DSDIFF/DST) cases from repository fixtures
 and synthetic audio without reading any user music. It writes a manifest with SHA-256 hashes and can copy
 a curated subset into the tracked libFuzzer corpus.
@@ -33,6 +33,9 @@ MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b
 MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
 CAF_LPCM = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_lpcm_51_48k_24b.caf"
 CAF_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_alac_96k_24b_stereo.caf"
+TTA_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_22k_16b_stereo.tta"
+TTA_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_48k_24b_mono.tta"
+TTA_51 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_51_48k_16b.tta"
 CAF_AAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_aac_48k_stereo.caf"
 CAF_MP3 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_mp3_48k_stereo.caf"
 CAF_OPUS = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_opus_48k_stereo.caf"
@@ -1084,6 +1087,33 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
         "CAF Opus desc channel count disagrees with OpusHead",
     )
     cases["caf-opus-truncated.caf"] = (caf_opus[:-7], "truncated CAF Opus container")
+    tta16 = TTA_16.read_bytes()
+    tta24 = TTA_24.read_bytes()
+    tta51 = TTA_51.read_bytes()
+    cases["valid_tta_22k_16b_stereo.tta"] = (tta16, "valid 22.05 kHz stereo 16-bit TTA1 (two frames)")
+    cases["valid_tta_48k_24b_mono.tta"] = (tta24, "valid 48 kHz mono 24-bit TTA1")
+    cases["valid_tta_51_48k_16b.tta"] = (tta51, "valid 48 kHz 5.1 16-bit TTA1")
+    bad = bytearray(tta16)
+    bad[18] ^= 0xFF
+    cases["tta-bad-header-crc.tta"] = (bytes(bad), "TTA1 stream header CRC mismatch")
+    bad = bytearray(tta16)
+    struct.pack_into("<H", bad, 4, 2)
+    struct.pack_into("<I", bad, 18, zlib.crc32(bytes(bad[:18])) & 0xFFFFFFFF)
+    cases["tta-format2.tta"] = (bytes(bad), "TTA1 password-protected format 2 rejected")
+    bad = bytearray(tta16)
+    total = struct.unpack_from("<I", bad, 14)[0]
+    rate = struct.unpack_from("<I", bad, 10)[0]
+    regular = rate * 256 // 245
+    entries = (total + regular - 1) // regular
+    bad[22 + entries * 4] ^= 0xFF
+    cases["tta-bad-seek-crc.tta"] = (bytes(bad), "TTA1 seek table CRC mismatch")
+    payload = 22 + entries * 4 + 4
+    bad = bytearray(tta16)
+    bad[payload + 16] ^= 0xFF
+    cases["tta-bad-frame.tta"] = (bytes(bad), "TTA1 frame CRC mismatch")
+    cases["tta-trailing.tta"] = (tta16 + b"junk", "TTA1 trailing garbage after frames")
+    cases["tta-truncated.tta"] = (tta16[:-1], "truncated TTA1 frame payload")
+
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
         "16-bit mono 44.1 kHz ALAC in M4A",
@@ -1309,6 +1339,9 @@ CORPUS_SEEDS = [
     "valid_caf_mp3.caf",
     "valid_caf_opus.caf",
     "valid_caf_opus_51.caf",
+    "valid_tta_22k_16b_stereo.tta",
+    "valid_tta_51_48k_16b.tta",
+    "tta-bad-header-crc.tta",
     "caf-bad-channels.caf",
     "caf-pakt-mismatch.caf",
     "caf-aac-missing-kuki.caf",
@@ -1369,6 +1402,9 @@ def main() -> int:
             "caf_mp3": str(CAF_MP3.relative_to(ROOT)),
             "caf_opus": str(CAF_OPUS.relative_to(ROOT)),
             "caf_opus_51": str(CAF_OPUS_51.relative_to(ROOT)),
+            "tta_16": str(TTA_16.relative_to(ROOT)),
+            "tta_24": str(TTA_24.relative_to(ROOT)),
+            "tta_51": str(TTA_51.relative_to(ROOT)),
             "dsd_wv_tone": str(DSD_WV_TONE.relative_to(ROOT)),
             "dsd_wv_stored": str(DSD_WV_STORED.relative_to(ROOT)),
             "dsd_wv_512": str(DSD_WV_512.relative_to(ROOT)),

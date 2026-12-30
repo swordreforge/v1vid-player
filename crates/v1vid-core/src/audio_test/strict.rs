@@ -1,13 +1,13 @@
 //! Strict read-only FLAC / WAV (RIFF, RF64/BW64/Wave64, integer or IEEE float) /
 //! AIFF / AIFF-C / lossless WavPack / Monkey's Audio / DSF / DSDIFF / DSD
-//! WavPack (raw DSD and DST) / lossy MP3, AAC and Opus comparison input for the
-//! audio-test layer.
+//! WavPack (raw DSD and DST) / True Audio (TTA) / lossy MP3, AAC and Opus
+//! comparison input for the audio-test layer.
 //!
 //! This deliberately does not use the playback `decode::Reader` pipeline:
 //! output stays at the native sample rate, channel layout (1–8 channels for
-//! FLAC/ALAC/WAV/AIFF/WavPack PCM, mono/stereo for APE and DSD WavPack) and
-//! native integer, floating-point or 1-bit DSD sample format, and
-//! malformed/truncated streams fail instead of being skipped or resampled.
+//! FLAC/ALAC/WAV/AIFF/WavPack PCM, 1–6 for TTA, mono/stereo for APE and DSD
+//! WavPack) and native integer, floating-point or 1-bit DSD sample format,
+//! and malformed/truncated streams fail instead of being skipped or resampled.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -88,6 +88,8 @@ pub enum ContainerKind {
     WavPack,
     #[serde(rename = "ape")]
     Ape,
+    #[serde(rename = "tta")]
+    Tta,
     #[serde(rename = "mp3")]
     Mp3,
     #[serde(rename = "aac")]
@@ -134,6 +136,7 @@ pub enum CodecKind {
     WavPackInteger,
     WavPackDsd,
     ApeInteger,
+    TtaInteger,
     WavPackFloat,
     Mp3Float,
     AacFloat,
@@ -467,6 +470,7 @@ enum ReaderState {
     Flac(Box<FlacState>),
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
+    Tta(Box<super::tta::TtaState>),
     Lossy(Box<super::lossy::LossyState>),
     Dsd(Box<super::dsd::DsdState>),
 }
@@ -513,9 +517,9 @@ impl StrictReader {
         )
     }
 
-    /// Opens a native FLAC/WAV/WavPack/APE file with an explicit span
+    /// Opens a native FLAC/WAV/WavPack/APE/TTA file with an explicit span
     /// verification policy. WAV spans always seek directly; `flac_span_mode`
-    /// affects FLAC, WavPack and APE.
+    /// affects FLAC, WavPack, APE and TTA.
     pub fn open_file_with_flac_span_mode(
         mut open_file: OpenFile,
         span_ms: Option<(u64, u64)>,
@@ -590,6 +594,15 @@ impl StrictReader {
                 state: ReaderState::Ape(Box::new(state)),
             });
         }
+        if header_len >= 4 && header[..4] == *b"TTA1" {
+            let (probe, state) =
+                super::tta::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Tta(Box::new(state)),
+            });
+        }
         if header_len >= 4 && header[..4] == *b"DSD " {
             let (probe, state) =
                 super::dsd::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
@@ -622,18 +635,26 @@ impl StrictReader {
         // Some taggers prepend an ID3v2 tag to FLAC. Only treat it as a FLAC
         // prefix when the computed tag end lands on the FLAC stream marker;
         // ID3v2-tagged MP3/other files still fall through to the lossy path.
-        if header_len >= 3
-            && header[..3] == *b"ID3"
-            && let Some(flac_offset) = flac_stream_offset(&mut open_file, file_len)?
-        {
-            return Self::open_flac(
-                open_file,
-                span_ms,
-                chunk_frames,
-                file_len,
-                flac_offset,
-                flac_span_mode,
-            );
+        if header_len >= 3 && header[..3] == *b"ID3" {
+            if let Some(flac_offset) = flac_stream_offset(&mut open_file, file_len)? {
+                return Self::open_flac(
+                    open_file,
+                    span_ms,
+                    chunk_frames,
+                    file_len,
+                    flac_offset,
+                    flac_span_mode,
+                );
+            }
+            if super::tta::stream_offset(&mut open_file, file_len)?.is_some() {
+                let (probe, state) =
+                    super::tta::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+                return Ok(Self {
+                    probe,
+                    open_file,
+                    state: ReaderState::Tta(Box::new(state)),
+                });
+            }
         }
         let (probe, state) =
             super::lossy::open(&mut open_file, span_ms, chunk_frames, flac_span_mode).map_err(
@@ -641,7 +662,7 @@ impl StrictReader {
                     if error.code() == ErrorCode::UnsupportedContainer {
                         AudioTestError::new(
                             ErrorCode::UnsupportedContainer,
-                            "input is not a supported FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/DSF/DFF or MP3/AAC/Opus stream",
+                            "input is not a supported FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/DSF/DFF or MP3/AAC/Opus stream",
                         )
                     } else {
                         error
@@ -949,6 +970,7 @@ impl StrictReader {
             ReaderState::Flac(state) => next_flac_chunk(state),
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
+            ReaderState::Tta(state) => super::tta::next_chunk(&mut self.open_file, state),
             ReaderState::Lossy(state) => super::lossy::next_chunk(&mut self.open_file, state),
             ReaderState::Dsd(state) => super::dsd::next_chunk(&mut self.open_file, state),
         }

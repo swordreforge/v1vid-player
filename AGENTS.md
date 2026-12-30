@@ -101,7 +101,7 @@ must-follow rules and pointers.
   `core/src/equal_loudness.rs`; both bypass under bit-perfect/native DSD. Details:
   @docs/engine-architecture.md.
 - **Decode / CUE / formats**: `decode/` is a leaf below `player` and `analysis`
-  (DSF/DFF, WavPack/APEv2 covers, APE, M4A/AAC, Symphonia); only `.wv`/`.ape`
+  (DSF/DFF, WavPack/APEv2 covers, APE, TTA, M4A/AAC, Symphonia); `.wv`/`.ape`/`.tta`
   use `MappedFile`, with size-check on `bytes()` and inode-keyed WavPack cache.
   Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`), WavPack
   member sets (first-member `0x0D` Microsoft speaker mask mapped through
@@ -191,10 +191,15 @@ must-follow rules and pointers.
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
   8/32-bit, multichannel, malformed headers and trailing garbage; shared APEv2/ID3v1
-  validation in `tags.rs`), strict lossless sample-rate whitelist up to 768 kHz
+  validation in `tags.rs`), strict True Audio (`tta.rs`: TTA1 format 1 integer 16–24-bit
+  1–6 channels per-channel, self-parsed bounded 22-byte header and seek table with IEEE
+  CRC32s, low-level `oxideav-tta::decode_frame` frame decode with frame CRC/sample-count/
+  bit-depth-range checks, optional leading ID3v2 prefix and trailing APEv2/ID3v1 validation,
+  FullFile full-frame verification and frame-aligned `SeekSpan`/quick; format 2 password
+  and format 3 float rejected), strict lossless sample-rate whitelist up to 768 kHz
   (`SUPPORTED_SAMPLE_RATES` adds 352.8/384/705.6/768 kHz; FLAC frame headers/Symphonia
   cap at 655350 Hz so FLAC supports 352.8/384 but rejects 705.6/768 as unsupported rate;
-  WAV/RF64/Wave64/AIFF/WavPack/APE support all four; lossy stays <=192 kHz; high-rate evidence
+  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA support all four; lossy stays <=192 kHz; high-rate evidence
   algorithm updates—80 kHz cliff cap, `STANDARD_RATES`, NFFT cap/calibration—remain
   pending), native DSD read-only bitstream support (`dsd.rs`: strict DSF
   and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
@@ -225,11 +230,12 @@ must-follow rules and pointers.
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
-  CRCs; ALAC, WAV/RF64/Wave64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
+  CRCs, TTA all-frame CRCs; ALAC, WAV/RF64/Wave64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
   structure/bitstream and all DST frames while `SeekSpan` stops at the span end); explicit
   `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
-  (WavPack/APE `SeekSpan` checks only blocks/frames covering the span; lossy and ALAC
+  (WavPack/APE/TTA `SeekSpan` checks only blocks/frames covering the span; TTA starts at the
+  containing frame and cuts the output exactly; lossy and ALAC
   `SeekSpan` decode sequentially from the start to keep codec state exact and stop at
   span end;
   lossy quick decodes one first-to-last sampled-range envelope, collects only sampled ranges
@@ -257,8 +263,8 @@ must-follow rules and pointers.
   per-channel text evidence + 256-point `spectrum_curve_dbfs` canvas chart (left/right/overlay,
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
-  metadata, `complete=false`; quick FLAC/WavPack/APE use span seeks with only
-  covered-block/frame verification (WAV/RF64/Wave64/AIFF seek directly; ALAC and lossy decode
+  metadata, `complete=false`; quick FLAC/WavPack/APE/TTA use span seeks with only
+  covered-frame/block verification (WAV/RF64/Wave64/AIFF seek directly; ALAC and lossy decode
   sequentially; DSD only validates covered bitstream ranges and reports no spectral
   evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
@@ -284,9 +290,9 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE/PCM-variant/lossy-comparison/DSD-bitstream/DSD-WavPack + bounded
+  core/IPC + WavPack/APE/TTA/PCM-variant/lossy-comparison/DSD-bitstream/DSD-WavPack + bounded
   parallel job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix +
-  high-resolution sample-rate coverage: 61 `audio_test` regular tests passed (6 ignored); `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  high-resolution sample-rate coverage: 73 `audio_test` regular tests passed (6 ignored); `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled
@@ -414,7 +420,11 @@ must-follow rules and pointers.
 - **Covers / variants / playlists / data**: M4A/MP4 codec labels are read from
   `Mp4File::properties().codec()` so ALAC stays lossless and AAC stays lossy (no bitrate
   guess). `strict_covers` is read at index time;
-  APEv2 embedded art needs `scan/cover.rs::ape_cover`; quality variants keep
+  APEv2 embedded art needs `scan/cover.rs::ape_cover`; TTA (`.tta`, `decode/tta.rs`, `scan/track.rs`) uses
+  `oxideav-tta` 0.0.6 (MIT, `default-features = false`) for TTA1 format 1 integer 16–24-bit mono/stereo
+  playback (format 2 password/format 3 float and >2 channels rejected; header carries no channel
+  layout; invalid seek-table CRC keeps linear playback but refuses seeks), reads optional leading
+  ID3v2 and trailing APEv2/ID3v1 tags/text/cover on scan, and marks `.tta` lossless; quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual
   choice session-local, `ui.json.quality_preference` fallback). Playlists are
   SQLite tables, unique per song, missing paths preserved, `我的喜欢` seeded once.

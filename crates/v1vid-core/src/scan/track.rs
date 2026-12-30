@@ -100,6 +100,10 @@ pub(super) fn read_track_cached(
         return read_caf_track(path, options, sidecars);
     }
 
+    if extension_is(path, &["tta"]) {
+        return read_tta_track(path, options, sidecars);
+    }
+
     let extension = path.extension().and_then(|value| value.to_str());
     if wave::is_special_wave(path, extension) {
         return read_wave_container_track(path, options, sidecars);
@@ -286,6 +290,271 @@ struct PlainTags {
     track_no: Option<u32>,
     disc_no: Option<u32>,
     year: Option<i32>,
+}
+
+struct TtaHeaderInfo {
+    sample_rate: u32,
+    channels: u16,
+    duration_ms: u64,
+    bitrate: Option<u32>,
+}
+
+fn parse_tta_header(path: &Path) -> Option<TtaHeaderInfo> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 10 {
+        return None;
+    }
+    let mut head = [0u8; 10];
+    file.read_exact(&mut head).ok()?;
+    let stream_start = if &head[..3] == b"ID3" {
+        let major = head[3];
+        if !(2..=4).contains(&major) || head[6..10].iter().any(|byte| byte & 0x80 != 0) {
+            return None;
+        }
+        let size = u64::from(
+            (u32::from(head[6]) << 21)
+                | (u32::from(head[7]) << 14)
+                | (u32::from(head[8]) << 7)
+                | u32::from(head[9]),
+        );
+        let footer = if major == 4 && head[5] & 0x10 != 0 {
+            10
+        } else {
+            0
+        };
+        let offset = 10u64.checked_add(size)?.checked_add(footer)?;
+        if offset.checked_add(22)? > file_len {
+            return None;
+        }
+        offset
+    } else if &head[..4] == b"TTA1" {
+        0
+    } else {
+        return None;
+    };
+    file.seek(SeekFrom::Start(stream_start)).ok()?;
+    let mut header = [0u8; 22];
+    file.read_exact(&mut header).ok()?;
+    if &header[..4] != b"TTA1" {
+        return None;
+    }
+    if crate::decode::tta::crc32_ieee(&header[..18])
+        != u32::from_le_bytes(header[18..22].try_into().ok()?)
+    {
+        return None;
+    }
+    let format = u16::from_le_bytes(header[4..6].try_into().ok()?);
+    if format != 1 {
+        return None;
+    }
+    let channels = u16::from_le_bytes(header[6..8].try_into().ok()?);
+    let bits = u16::from_le_bytes(header[8..10].try_into().ok()?);
+    let sample_rate = u32::from_le_bytes(header[10..14].try_into().ok()?);
+    let total_samples = u32::from_le_bytes(header[14..18].try_into().ok()?);
+    if !(1..=6).contains(&channels)
+        || !(16..=24).contains(&bits)
+        || sample_rate == 0
+        || total_samples == 0
+    {
+        return None;
+    }
+    let regular = ((u64::from(sample_rate) * 256) / 245) as u32;
+    if regular == 0 {
+        return None;
+    }
+    let frame_count = total_samples / regular + u32::from(total_samples % regular != 0);
+    if frame_count == 0 || frame_count > 250_000 {
+        return None;
+    }
+    let seek_len = u64::from(frame_count).checked_mul(4)?.checked_add(4)?;
+    let payload_start = stream_start.checked_add(22)?.checked_add(seek_len)?;
+    if payload_start > file_len {
+        return None;
+    }
+    let duration_ms = u64::from(total_samples)
+        .checked_mul(1000)?
+        .checked_div(u64::from(sample_rate))?;
+    let bitrate = (duration_ms > 0)
+        .then(|| u32::try_from(file_len.saturating_mul(8) / duration_ms).ok())
+        .flatten();
+    Some(TtaHeaderInfo {
+        sample_rate,
+        channels,
+        duration_ms,
+        bitrate,
+    })
+}
+
+fn merge_plain_tags(into: &mut PlainTags, from: PlainTags) {
+    if from.title.is_some() {
+        into.title = from.title;
+    }
+    if from.artist.is_some() {
+        into.artist = from.artist;
+    }
+    if from.album.is_some() {
+        into.album = from.album;
+    }
+    if from.album_artist.is_some() {
+        into.album_artist = from.album_artist;
+    }
+    if from.genre.is_some() {
+        into.genre = from.genre;
+    }
+    if from.track_no.is_some() {
+        into.track_no = from.track_no;
+    }
+    if from.disc_no.is_some() {
+        into.disc_no = from.disc_no;
+    }
+    if from.year.is_some() {
+        into.year = from.year;
+    }
+}
+
+fn read_tta_track(path: &Path, options: ScanOptions, sidecars: &mut SidecarCache) -> Option<Track> {
+    let info = parse_tta_header(path)?;
+    let id3 = read_raw_id3(path);
+    let mut tags = PlainTags::default();
+    if let Some(tag) = &id3 {
+        tags.title = tag
+            .title()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.artist = tag
+            .artist()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.album = tag
+            .album()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.album_artist = tag
+            .album_artist()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.genre = tag
+            .genre()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.track_no = tag.track();
+        tags.disc_no = tag.disc();
+        tags.year = tag.year();
+    }
+    if let Some(ape_tags) = read_apev2_text_tags(path) {
+        merge_plain_tags(&mut tags, ape_tags);
+    }
+    let mut track = basic_track(
+        path,
+        options,
+        sidecars,
+        "TTA",
+        info.duration_ms,
+        info.bitrate,
+        Some(info.sample_rate),
+        Some(u32::from(info.channels)),
+        tags,
+    )?;
+    if let Some(tag) = &id3 {
+        let replaygain = dsf_replaygain(tag);
+        track.replaygain_track_gain = replaygain.track_gain;
+        track.replaygain_track_peak = replaygain.track_peak;
+        track.replaygain_album_gain = replaygain.album_gain;
+        track.replaygain_album_peak = replaygain.album_peak;
+    }
+    if let Some(cover) = id3
+        .as_ref()
+        .and_then(|tag| dsf_cover(tag, path))
+        .or_else(|| ape_cover(path))
+    {
+        track.cover_path = Some(cover);
+    }
+    Some(track)
+}
+
+fn read_apev2_text_tags(path: &Path) -> Option<PlainTags> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    for trailer in [0u64, 128] {
+        let Some(footer_pos) = length.checked_sub(32 + trailer) else {
+            continue;
+        };
+        file.seek(SeekFrom::Start(footer_pos)).ok()?;
+        let mut footer = [0u8; 32];
+        if file.read_exact(&mut footer).is_err() || &footer[..8] != b"APETAGEX" {
+            continue;
+        }
+        let size = u64::from(u32::from_le_bytes(footer[12..16].try_into().ok()?));
+        let item_count = u32::from_le_bytes(footer[16..20].try_into().ok()?);
+        if !(32..=16 * 1024 * 1024).contains(&size) {
+            return None;
+        }
+        let items_start = footer_pos.checked_add(32)?.checked_sub(size)?;
+        let region_len = usize::try_from(size - 32).ok()?;
+        let mut region = vec![0u8; region_len];
+        file.seek(SeekFrom::Start(items_start)).ok()?;
+        if file.read_exact(&mut region).is_err() {
+            return None;
+        }
+        let mut tags = PlainTags::default();
+        let mut position = 0usize;
+        for _ in 0..item_count.min(4096) {
+            if position + 8 > region.len() {
+                break;
+            }
+            let value_len =
+                u32::from_le_bytes(region[position..position + 4].try_into().ok()?) as usize;
+            position += 8;
+            let key_end = region[position..].iter().position(|&byte| byte == 0)?;
+            let key = std::str::from_utf8(&region[position..position + key_end]).ok()?;
+            position += key_end + 1;
+            if value_len > region.len().saturating_sub(position) {
+                break;
+            }
+            let value = &region[position..position + value_len];
+            position += value_len;
+            apply_ape_text(&mut tags, key, value);
+        }
+        return Some(tags);
+    }
+    None
+}
+
+fn apply_ape_text(tags: &mut PlainTags, key: &str, value: &[u8]) {
+    let Ok(text) = std::str::from_utf8(value) else {
+        return;
+    };
+    let text = text.split('\0').next().unwrap_or_default().trim();
+    if text.is_empty() {
+        return;
+    }
+    match key.to_ascii_lowercase().as_str() {
+        "title" => tags.title = Some(text.to_string()),
+        "artist" => tags.artist = Some(text.to_string()),
+        "album" => tags.album = Some(text.to_string()),
+        "album artist" | "albumartist" => tags.album_artist = Some(text.to_string()),
+        "genre" => tags.genre = Some(text.to_string()),
+        "track" | "tracknumber" => {
+            tags.track_no = text
+                .split('/')
+                .next()
+                .and_then(|part| part.trim().parse().ok());
+        }
+        "disc" | "discnumber" => {
+            tags.disc_no = text
+                .split('/')
+                .next()
+                .and_then(|part| part.trim().parse().ok());
+        }
+        "year" | "date" => {
+            tags.year = text
+                .get(..4)
+                .and_then(|part| part.parse().ok())
+                .or_else(|| text.parse().ok());
+        }
+        _ => {}
+    }
 }
 
 fn read_caf_track(path: &Path, options: ScanOptions, sidecars: &mut SidecarCache) -> Option<Track> {
@@ -812,6 +1081,96 @@ mod tests {
                 value: value.into(),
             }),
         )
+    }
+
+    #[test]
+    fn tta_is_indexed_as_lossless_mono_stereo_or_multichannel() {
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for (name, rate, channels, duration_ms) in [
+            ("tta_22k_16b_stereo.tta", 22_050u32, 2u32, 1_200u64),
+            ("tta_48k_24b_mono.tta", 48_000, 1, 500),
+            ("tta_51_48k_16b.tta", 48_000, 6, 100),
+        ] {
+            let track = read_track(
+                &fixture_root.join("audio_test").join(name),
+                ScanOptions::default(),
+            )
+            .unwrap_or_else(|| panic!("{name} track"));
+            assert_eq!(track.codec.as_deref(), Some("TTA"), "{name}");
+            assert_eq!(track.sample_rate, Some(rate), "{name}");
+            assert_eq!(track.channels, Some(channels), "{name}");
+            assert_eq!(track.duration_ms, duration_ms, "{name}");
+            assert!(track.bitrate.unwrap_or(0) > 0, "{name}");
+            assert!(crate::variant::is_lossless(&track), "{name}");
+        }
+        assert!(crate::scan::is_audio(Path::new("song.tta")));
+    }
+
+    fn apev2_text_tag(items: &[(&str, &str)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (key, value) in items {
+            bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        let size = (bytes.len() + 32) as u32;
+        bytes.extend_from_slice(b"APETAGEX");
+        bytes.extend_from_slice(&2000u32.to_le_bytes());
+        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 8]);
+        bytes
+    }
+
+    #[test]
+    fn tta_reads_id3v2_and_apev2_tags() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/audio_test/tta_48k_24b_mono.tta");
+        let base = std::fs::read(&fixture).unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-tta-scan-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("tagged.tta");
+
+        let mut id3 = id3::Tag::new();
+        id3.set_title("ID3 Title");
+        id3.set_artist("ID3 Artist");
+        id3.set_album("ID3 Album");
+        id3.set_track(3);
+        id3.set_disc(2);
+        id3.set_year(2024);
+        let mut bytes = Vec::new();
+        id3.write_to(&mut bytes, id3::Version::Id3v24).unwrap();
+        bytes.extend_from_slice(&base);
+        bytes.extend_from_slice(&apev2_text_tag(&[
+            ("Artist", "APE Artist"),
+            ("Album Artist", "APE Album Artist"),
+            ("Genre", "Electronic"),
+            ("Year", "2025"),
+        ]));
+        let mut id3v1 = b"TAG".to_vec();
+        id3v1.resize(128, 0);
+        bytes.extend_from_slice(&id3v1);
+        std::fs::write(&path, bytes).unwrap();
+
+        let track = read_track(&path, ScanOptions::default()).expect("tagged TTA track");
+        assert_eq!(track.title, "ID3 Title");
+        assert_eq!(track.artist, "APE Artist");
+        assert_eq!(track.album, "ID3 Album");
+        assert_eq!(track.album_artist.as_deref(), Some("APE Album Artist"));
+        assert_eq!(track.genre.as_deref(), Some("Electronic"));
+        assert_eq!(track.track_no, Some(3));
+        assert_eq!(track.disc_no, Some(2));
+        assert_eq!(track.year, Some(2025));
+        assert_eq!(track.codec.as_deref(), Some("TTA"));
+        assert_eq!(track.channels, Some(1));
+        assert_eq!(track.sample_rate, Some(48_000));
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

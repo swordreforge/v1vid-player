@@ -2423,6 +2423,374 @@ fn ape_quick_uses_span_seek_and_reports_coverage() {
     );
 }
 
+fn tta_expected_planes(frames: usize, channels: usize, bits: u16) -> Vec<Vec<i32>> {
+    let mut state = 0x1234_5678u32;
+    let mut planes = vec![Vec::with_capacity(frames); channels];
+    for _ in 0..frames {
+        for plane in &mut planes {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let value = match bits {
+                16 => (state >> 16) as i32 - 0x8000,
+                24 => (state >> 8) as i32 - 0x80_0000,
+                _ => unreachable!(),
+            };
+            plane.push(value);
+        }
+    }
+    planes
+}
+
+fn tta_header_crc(bytes: &mut [u8], header_at: usize) {
+    let crc = crate::decode::tta::crc32_ieee(&bytes[header_at..header_at + 18]);
+    bytes[header_at + 18..header_at + 22].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn tta_seek_entries(bytes: &[u8], header_at: usize) -> Vec<u32> {
+    let total = u32::from_le_bytes(bytes[header_at + 14..header_at + 18].try_into().unwrap());
+    let rate = u32::from_le_bytes(bytes[header_at + 10..header_at + 14].try_into().unwrap());
+    let regular = (u64::from(rate) * 256 / 245) as u32;
+    let frames = total / regular + u32::from(total % regular != 0);
+    let seek = header_at + 22;
+    (0..frames as usize)
+        .map(|index| {
+            let offset = seek + index * 4;
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        })
+        .collect()
+}
+
+fn tta_fix_seek_crc(bytes: &mut [u8], header_at: usize) {
+    let entries = tta_seek_entries(bytes, header_at).len();
+    let start = header_at + 22;
+    let entries_len = entries * 4;
+    let crc = crate::decode::tta::crc32_ieee(&bytes[start..start + entries_len]);
+    bytes[start + entries_len..start + entries_len + 4].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn tta_payload_start(bytes: &[u8], header_at: usize) -> usize {
+    header_at + 22 + tta_seek_entries(bytes, header_at).len() * 4 + 4
+}
+
+#[test]
+fn tta_probe_stream_span_and_quick() {
+    struct Case {
+        name: &'static str,
+        rate: u32,
+        channels: usize,
+        bits: u16,
+        frames: usize,
+    }
+    let cases = [
+        Case {
+            name: "audio_test/tta_22k_16b_stereo.tta",
+            rate: 22_050,
+            channels: 2,
+            bits: 16,
+            frames: 26_460,
+        },
+        Case {
+            name: "audio_test/tta_48k_24b_mono.tta",
+            rate: 48_000,
+            channels: 1,
+            bits: 24,
+            frames: 24_000,
+        },
+        Case {
+            name: "audio_test/tta_51_48k_16b.tta",
+            rate: 48_000,
+            channels: 6,
+            bits: 16,
+            frames: 4_800,
+        },
+    ];
+    for case in cases {
+        let path = fixture_path(case.name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 512).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Tta, "{}", case.name);
+        assert_eq!(probe.codec, CodecKind::TtaInteger, "{}", case.name);
+        assert_eq!(
+            probe.sample_format,
+            super::SampleFormat::Integer,
+            "{}",
+            case.name
+        );
+        assert!(!probe.lossy, "{}", case.name);
+        assert_eq!(probe.sample_rate, case.rate, "{}", case.name);
+        assert_eq!(probe.channels as usize, case.channels, "{}", case.name);
+        assert_eq!(probe.bits_per_sample, case.bits, "{}", case.name);
+        assert_eq!(probe.total_frames, case.frames as u64, "{}", case.name);
+        assert_eq!(probe.source_frames, case.frames as u64, "{}", case.name);
+        assert_eq!(probe.downmixed_from_channels, None, "{}", case.name);
+        for block in ["stream_header", "seek_table"] {
+            assert!(
+                probe.metadata_blocks.iter().any(|name| name == block),
+                "{} missing {block}",
+                case.name
+            );
+        }
+        let expected = tta_expected_planes(case.frames, case.channels, case.bits);
+        let (whole, _) = read_all(reader).unwrap();
+        assert_eq!(whole, expected, "{}", case.name);
+
+        let total_ms = case.frames as u64 * 1000 / u64::from(case.rate);
+        let spans: Vec<(u64, u64)> = if case.name.contains("stereo") {
+            vec![(0, 300), (900, 1_150)]
+        } else {
+            vec![(0, total_ms / 4), (total_ms / 3, total_ms * 2 / 3)]
+        };
+        for (start_ms, end_ms) in spans {
+            let expected_start = crate::decode::ms_to_frames(start_ms, case.rate) as usize;
+            let expected_end = crate::decode::ms_to_frames(end_ms, case.rate) as usize;
+            for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+                let span_reader = StrictReader::open_file_with_flac_span_mode(
+                    OpenFile::open_read_only(&path).unwrap(),
+                    Some((start_ms, end_ms)),
+                    256,
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(
+                    span_reader.probe().source_frames,
+                    (expected_end - expected_start) as u64,
+                    "{} span {start_ms}..{end_ms} {mode:?}",
+                    case.name
+                );
+                let (span, _) = read_all(span_reader).unwrap();
+                for channel in 0..case.channels {
+                    assert_eq!(
+                        span[channel],
+                        expected[channel][expected_start..expected_end],
+                        "{} span {start_ms}..{end_ms} {mode:?} ch {channel}",
+                        case.name
+                    );
+                }
+            }
+        }
+
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.container, ContainerKind::Tta, "{}", case.name);
+        assert_eq!(quick.sample_rate, case.rate, "{}", case.name);
+        assert_eq!(quick.source_frames, case.frames as u64, "{}", case.name);
+        assert_eq!(quick.channels.len(), case.channels, "{}", case.name);
+        assert!(quick.coverage.is_some(), "{}", case.name);
+        let reference = super::evidence::analyze_file_quick_streaming_reference(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(quick, reference, "{} quick reference", case.name);
+        let full =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(full.container, ContainerKind::Tta, "{}", case.name);
+        assert_eq!(full.channels.len(), case.channels, "{}", case.name);
+    }
+}
+
+#[test]
+fn tta_id3v2_prefix_and_trailing_tags_are_accepted() {
+    let temp = TempDir::new("tta-tags");
+    let base = fs::read(fixture_path("audio_test/tta_48k_24b_mono.tta")).unwrap();
+    let expected = tta_expected_planes(24_000, 1, 24);
+
+    let mut prefixed = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+    prefixed.extend_from_slice(&base);
+    let prefixed_path = temp.path().join("prefixed.tta");
+    fs::write(&prefixed_path, &prefixed).unwrap();
+    let reader = StrictReader::open(&prefixed_path).unwrap();
+    assert_eq!(reader.probe().container, ContainerKind::Tta);
+    assert!(
+        reader
+            .probe()
+            .metadata_blocks
+            .iter()
+            .any(|block| block == "id3v2")
+    );
+    let (decoded, _) = read_all(reader).unwrap();
+    assert_eq!(decoded, expected);
+
+    let tone =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/wavpack/tone.wv"))
+            .unwrap();
+    let tag = &tone[tone.len() - 93..];
+    let mut tagged = base.clone();
+    tagged.extend_from_slice(tag);
+    let tagged_path = temp.path().join("tagged.tta");
+    fs::write(&tagged_path, &tagged).unwrap();
+    let (decoded, _) = read_all(StrictReader::open(&tagged_path).unwrap()).unwrap();
+    assert_eq!(decoded, expected);
+}
+
+#[test]
+fn tta_quick_uses_frame_seek_and_spans() {
+    let temp = TempDir::new("tta-quick");
+    let bytes = fs::read(fixture_path("audio_test/tta_22k_16b_stereo.tta")).unwrap();
+    let entries = tta_seek_entries(&bytes, 0);
+    assert_eq!(entries.len(), 2);
+    let payload = tta_payload_start(&bytes, 0);
+    let first_frame_end = payload + entries[0] as usize;
+    assert!(first_frame_end < bytes.len());
+
+    let mut corrupt = bytes.clone();
+    corrupt[payload + 16] ^= 0xff;
+    let corrupt_path = temp.path().join("first-frame-corrupt.tta");
+    fs::write(&corrupt_path, &corrupt).unwrap();
+    assert!(
+        super::analyze_file(
+            &corrupt_path,
+            Some((1_050, 1_150)),
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .is_err()
+    );
+
+    let expected = tta_expected_planes(26_460, 2, 16);
+    let start = crate::decode::ms_to_frames(1_050, 22_050) as usize;
+    let end = crate::decode::ms_to_frames(1_150, 22_050) as usize;
+    let report = super::analyze_file_quick(
+        &corrupt_path,
+        Some((1_050, 1_150)),
+        &CancelFlag::new(),
+        StreamLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.container, ContainerKind::Tta);
+    assert_eq!(report.source_frames, (end - start) as u64);
+    assert_eq!(report.sample_rate, 22_050);
+    let coverage = report.coverage.as_ref().expect("quick coverage");
+    assert_eq!(coverage.source_ms, 100);
+    assert_eq!(coverage.sampled_ms, 100);
+    assert_eq!(coverage.analyzed_frames, (end - start) as u64);
+    assert_eq!(report.channels.len(), 2);
+    let _ = expected;
+}
+
+#[test]
+fn tta_rejects_malformed_headers_seek_tables_and_frames() {
+    let temp = TempDir::new("tta-bad");
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let open_error = |path: &Path| StrictReader::open(path).unwrap_err().code();
+    let base = fs::read(fixture_path("audio_test/tta_22k_16b_stereo.tta")).unwrap();
+    let entries = tta_seek_entries(&base, 0);
+    let payload = tta_payload_start(&base, 0);
+    assert_eq!(entries.len(), 2);
+
+    let mut bad_header_crc = base.clone();
+    bad_header_crc[18] ^= 0xff;
+    assert_eq!(
+        open_error(&write("bad-header-crc.tta", &bad_header_crc)),
+        ErrorCode::BadChecksum
+    );
+
+    let mut format2 = base.clone();
+    format2[4..6].copy_from_slice(&2u16.to_le_bytes());
+    tta_header_crc(&mut format2, 0);
+    assert_eq!(
+        open_error(&write("format2.tta", &format2)),
+        ErrorCode::UnsupportedCodec
+    );
+
+    let mut format3 = base.clone();
+    format3[4..6].copy_from_slice(&3u16.to_le_bytes());
+    tta_header_crc(&mut format3, 0);
+    assert_eq!(
+        open_error(&write("format3.tta", &format3)),
+        ErrorCode::UnsupportedCodec
+    );
+
+    for (name, offset, value) in [
+        ("zero-channels.tta", 6usize, 0u16),
+        ("seven-channels.tta", 6, 7),
+        ("eight-bits.tta", 8, 8),
+        ("thirty-two-bits.tta", 8, 32),
+    ] {
+        let mut mutated = base.clone();
+        mutated[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        tta_header_crc(&mut mutated, 0);
+        assert_eq!(
+            open_error(&write(name, &mutated)),
+            ErrorCode::UnsupportedSampleFormat,
+            "{name}"
+        );
+    }
+
+    let mut rate = base.clone();
+    rate[10..14].copy_from_slice(&12_345u32.to_le_bytes());
+    tta_header_crc(&mut rate, 0);
+    assert_eq!(
+        open_error(&write("bad-rate.tta", &rate)),
+        ErrorCode::UnsupportedSampleRate
+    );
+
+    let mut empty = base.clone();
+    empty[14..18].copy_from_slice(&0u32.to_le_bytes());
+    tta_header_crc(&mut empty, 0);
+    assert_eq!(
+        open_error(&write("empty.tta", &empty)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut bad_seek_crc = base.clone();
+    let seek_crc_offset = 22 + entries.len() * 4;
+    bad_seek_crc[seek_crc_offset] ^= 0xff;
+    assert_eq!(
+        open_error(&write("bad-seek-crc.tta", &bad_seek_crc)),
+        ErrorCode::BadChecksum
+    );
+
+    let mut short_frame = base.clone();
+    short_frame[22..26].copy_from_slice(&3u32.to_le_bytes());
+    tta_fix_seek_crc(&mut short_frame, 0);
+    assert_eq!(
+        open_error(&write("short-frame.tta", &short_frame)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut huge_frame = base.clone();
+    huge_frame[22..26].copy_from_slice(&(base.len() as u32).to_le_bytes());
+    tta_fix_seek_crc(&mut huge_frame, 0);
+    assert_eq!(
+        open_error(&write("huge-frame.tta", &huge_frame)),
+        ErrorCode::Truncated
+    );
+
+    assert_eq!(
+        open_error(&write("truncated.tta", &base[..base.len() - 1])),
+        ErrorCode::Truncated
+    );
+
+    let mut trailing = base.clone();
+    trailing.extend_from_slice(b"junk");
+    assert_eq!(
+        open_error(&write("trailing.tta", &trailing)),
+        ErrorCode::InvalidMetadata
+    );
+
+    let mut corrupt_frame = base.clone();
+    corrupt_frame[payload + 16] ^= 0xff;
+    let corrupt_path = write("corrupt-frame.tta", &corrupt_frame);
+    let error = StrictReader::open(&corrupt_path)
+        .and_then(read_all)
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::BadChecksum);
+
+    let mut bad_seek_end = base.clone();
+    bad_seek_end[22..26].copy_from_slice(&((base.len() - payload) as u32).to_le_bytes());
+    tta_fix_seek_crc(&mut bad_seek_end, 0);
+    let error = StrictReader::open(&write("bad-seek-end.tta", &bad_seek_end));
+    assert!(error.is_err());
+}
+
 #[test]
 fn wavpack_16_and_24_bit_probe_stream_and_span() {
     let tone = wavpack_fixture_path("tone");

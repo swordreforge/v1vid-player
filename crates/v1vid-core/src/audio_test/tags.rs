@@ -1,5 +1,5 @@
 //! Shared strict validation of trailing APEv2 / ID3v1 tags on audio-test
-//! containers (WavPack and Monkey's Audio).
+//! containers (WavPack, Monkey's Audio and True Audio).
 
 use std::io::{Read, Seek, SeekFrom};
 

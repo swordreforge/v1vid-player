@@ -9,7 +9,7 @@
   files are probed from the first block and labeled `DSD` with native bit rate/channels.
 - Cover art: embedded ID3/FLAC/MP4/Ogg pictures are extracted to
   `~/.cache/v1vid/covers`, and so are APEv2 `Cover Art (Front)` items in WavPack,
-  Monkey's Audio and MP3 files (lofty keeps those out of its unified picture list, so
+  Monkey's Audio, TTA and MP3 files (lofty keeps those out of its unified picture list, so
   the scan reads the tag itself). The sidecar fallback (`cover`/`folder`/`front`/
   `album`/`artwork` images in the same directory, or a single image file) is a guess,
   so it is off by default through `config.json.strict_covers = true`: a track without
@@ -165,6 +165,14 @@
   boundary and drops the remainder). Bit-exact against `ffmpeg` on all four APE files
   here, including the v3.99 file whose seek table needs clamping to the real frame
   count. Tags and covers come from lofty like every other container.
+- True Audio (`.tta`) playback via `oxideav-tta` 0.0.6 (MIT): TTA1 format 1 integer
+  16–24-bit mono/stereo, memory-mapped with per-frame decode and frame-aligned seek
+  dropping the remainder. Format 2 (password), format 3 (float) and >2 channels are
+  rejected explicitly (TTA1 has no channel-layout field). A corrupt seek-table CRC
+  still allows linear playback but refuses seeking. The scanner parses the bounded
+  TTA1 header/seek geometry, optional ID3v2 prefix and trailing APEv2/ID3v1 tags and
+  marks `.tta` lossless; APEv2 covers work like WavPack/APE. Fixtures are deterministic
+  synthetic PCM encoded by `ffmpeg` only as a test-fixture oracle (`scripts/audio_test_proto/tta_fixtures.py`).
 - CUE virtual tracks: `The Beatles - Abbey Road.cue` (single `FILE`, 17 `INDEX 01`)
   becomes 17 rows whose `path` is `…/The Beatles - Abbey Road.wv#cueN` and whose
   `media_path` is the album; the whole-file row is not listed. Playback seeks to the
@@ -503,8 +511,10 @@
   spectral inference), and 16/24-bit
   mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
-  WAV/RF64/Wave64/AIFF/WavPack/APE cover all four; lossy stays ≤192 kHz and high-rate evidence
-  algorithm updates remain pending), native DSD read-only bitstream support for
+  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA cover all four; lossy stays ≤192 kHz and high-rate evidence
+  algorithm updates remain pending), strict TTA (TTA1 format 1, 16–24-bit, 1–6 channels per-channel,
+  bounded header/seek-table/frame CRC32 validation, optional ID3v2 and trailing APEv2/ID3v1 tags,
+  frame-aligned `SeekSpan`/quick and FullFile full-frame verification, no container checksum), native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024; DSF channel types 1–7 up to 6 channels, raw DSDIFF
   1–8 channels, DST 1–6 channels; exact 1-bit spans, DST via low-level decoder with
   failures rejected, `DsdObservation` with `spectral_analysis=false` and per-channel
@@ -546,8 +556,8 @@
   spectrum curve chart with left/right/overlay channel switching and cliff/tone markers,
   plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs and
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
-  metadata and `complete=false`; quick FLAC/WavPack/APE use span seeks, with FLAC skipping
-  whole-file MD5 and WavPack/APE checking only covered-block/frame CRCs; ALAC decodes
+  metadata and `complete=false`; quick FLAC/WavPack/APE/TTA use span seeks, with FLAC skipping
+  whole-file MD5 and TTA/WavPack/APE checking only covered-frame/block CRCs; ALAC decodes
   sequentially to the span end without a full-stream checksum; WAV/RF64/Wave64/AIFF seek directly;
   lossy formats decode sequentially to keep codec state exact and stop at
   the span end; lossy quick mode decodes one first-to-last sampled-range envelope and

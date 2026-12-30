@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、有损 CAF（AAC/MP3/Opus 严格只读层）、RF64/BW64/Wave64 播放/扫描/严格层、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）与多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、有损 CAF（AAC/MP3/Opus 严格只读层）、RF64/BW64/Wave64 播放/扫描/严格层、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）、多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）与 TTA（TTA1 format 1 整数 16–24-bit，播放/扫描/严格只读层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -15,7 +15,7 @@
 - `audio_test` 仍是只读证据层，不使用播放 `decode::Reader` 的重采样/下混/回退行为；
   原始位深/采样率/声道保留到 probe；生产「疑似升频」分类、目标和 A3–A5 写入保持关闭。
 - 已存在的 `symphonia`（MPL-2.0，不修改源码）、`oxideav-wavpack`、`oxideav-ape`、
-  `rusty-opus`、`fdk-aac-rs` 依赖继续复用；不因新格式引入许可不明确的实现。
+  `oxideav-tta`、`rusty-opus`、`fdk-aac-rs` 依赖继续复用；不因新格式引入许可不明确的实现。
 - 真实曲库只读；测试夹具必须自行合成或来自许可证兼容来源，不提交私有文件名/路径。
 
 ## 2. 现状与缺口
@@ -30,7 +30,7 @@
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）、ALAC（低层解码器，pakt/壳校验）与有损 AAC/MP3/Opus（低层解码器，ESDS/OpusHead、pakt priming/remainder/帧校验、Opus 多声道下混），FullFile/SeekSpan/quick | 无 |
-| TTA | 不支持 | 不支持 | 可行性审计完成（2026-12-30）：官方格式说明公开且允许商业实现，MIT `oxideav-tta` 0.0.6 可用；限制 8-bit/format=3 不支持；建议优先接入 |
+| TTA | `oxideav-tta` 0.0.6：TTA1 format 1 整数 16–24-bit mono/stereo 播放（format 2/3、>2 声道明确拒绝，无声道布局），内存映射逐帧解码，损坏 seek 表 CRC 仅线性播放并拒绝 seek；扫描解析 TTA1 头/seek 几何、ID3v2/APEv2/ID3v1 标签/封面并标记无损 | TTA1 format 1 整数 16–24-bit 1–6 声道逐声道；自解析有界头/seek 表 CRC32 + 低层 `oxideav-tta::decode_frame` 逐帧 CRC；可选 ID3v2 前缀、尾随 APEv2/ID3v1 边界校验；FullFile 全帧校验、SeekSpan/quick 帧对齐并校验覆盖帧 | 8-bit/format 2/format 3 拒绝；播放多声道不支持（头部无布局）；无全文件校验和 |
 | Shorten | 不支持 | 不支持 | 可行性审计完成（2026-12-30）：参考实现非商业许可不可用，MIT `oxideav-shorten` 0.0.6 可条件使用；仅覆盖常见 v2/v3 16-bit 路径，v1/部分 filetype/SHNAMPSK seek 未覆盖 |
 | TAK | 不支持 | 不支持 | 可行性/供应链评审完成（2026-12-30）：无官方码流规范；`tak-rs` 0.1.0 MPL-2.0 可作候选但发布版缺 master 修复且采用率低，暂缓接入；FFmpeg LGPL 解码器不使用 |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
@@ -165,13 +165,26 @@ chunk，验证声明大小与文件长度、chunk 边界、重复/缺失块、�
 帧级 seek/span 与 FullFile/SeekSpan/quick 同路径报告（无容器校验和）；拒绝畸形 chunk、
 越界/截断/尾随字节与超大 fmt。坏夹具与 fuzz 语料新增 `valid_wav64_16b.w64` 及坏示例。
 
+P1 后续（2026-12-30）：已完成 **TTA 播放/扫描与严格只读层**。播放 `decode/tta.rs` 依赖 `oxideav-tta 0.0.6`
+（MIT，`default-features = false`）的帧原语，映射整个文件并逐帧解码（16–24-bit 整数，1–2 声道）；
+format 2（密码）/format 3（浮点）、8-bit、>2 声道明确拒绝，TTA1 头部没有声道布局故不做多声道
+下混；seek 精确到帧内样本偏移，seek 表 CRC 损坏时保持线性播放但拒绝随机 seek。扫描 `scan/track.rs`
+解析可选 ID3v2 前缀、TTA1 头与 seek 几何、ID3v2/APEv2/ID3v1 文本标签及 APEv2 封面，标记 `TTA`
+为无损并扩展音频扩展名白名单。严格层 `audio_test/tta.rs` 自行有界解析头/seek 表并验证 IEEE
+CRC32、用低层 `decode_frame` 逐帧解码并校验帧 CRC/声道/位深范围，支持 1–6 声道逐声道证据、
+FullFile 全帧校验与帧对齐 `SeekSpan`/quick、可选前置 ID3v2 与尾随 APEv2/ID3v1 边界校验，新增
+`ContainerKind::Tta`/`CodecKind::TtaInteger`。夹具由 `scripts/audio_test_proto/tta_fixtures.py`
+从确定性合成 PCM（固定 LCG 种子）经外部 `ffmpeg -c:a tta` 生成 3 个小 tracked 文件
+（`tta_22k_16b_stereo.tta` 两帧、`tta_48k_24b_mono.tta`、`tta_51_48k_16b.tta` 六声道）；测试与
+LCG 预期样本逐样本对齐、覆盖 seek/span/quick/坏头/坏 seek/坏帧/尾随垃圾/标签/多声道边界与
+UI 文案；坏夹具脚本增至 150 例并新增 fuzz `tta` 目标与语料。
+
 P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `ContainerKind::Caf`，`CodecKind::{AacFloat,Mp3Float,OpusFloat}`、`lossy=true`）。严格层在既有 CAF chunk/pakt 校验上支持 `aac `（kuki 为 ESDS 描述符或 4 字节全零版本/flags 前缀，有界解析 ESDS/DecoderConfig/DecoderSpecificInfo 得到 ASC，校验 AAC 对象类型并拒绝重复/空 DSI）、`.mp3`（拒绝意外 kuki）与 `opus`（kuki 为 OpusHead，缺失时按 desc 声道数使用标准 family 0/1 布局；校验 OpusHead 声道与 desc 一致、48 kHz；多声道 Opus 复用播放的 Vorbis-surround 下混 stereo 并记录 `downmixed_from_channels`）。pakt 支持变长/定长 packet 表，按 `priming + valid + remainder == decoded packet frames` 校验并跨 packet 精确裁剪（Opus 在 pakt 关系不成立时可回退 OpusHead pre-skip），拒绝缺 pakt/变长无条目/大小或有效帧不符、非零 bits/flags、缺失或畸形 ESDS、截断与包帧数不符；解码复用 `lossy.rs` 的底层 fdk-aac/Symphonia MP3/rusty-opus 路径以及顺序 `FullFile`/`SeekSpan`/quick。新增由 tracked `tone.m4a`/`tone.mp3`/`tone.opus` 与 `opus_5_1.opus` 经 `scripts/audio_test_proto/caf_lossy_fixtures.py` 生成的 4 个 tracked CAF 夹具（`caf_aac_48k_stereo.caf`、`caf_mp3_48k_stereo.caf`、`caf_opus_48k_stereo.caf`、`caf_opus_51_48k.caf`），测试与源有损解码逐样本/切片对齐（含 5.1 downmix）、坏夹具/语料与 UI 文案/测试。
 
 其余候选（待排期）：
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
-| TTA | 官方格式说明公开（免费/可商用）；MIT `oxideav-tta` 0.0.6 净室实现（见下） | 可行，建议优先 |
 | Shorten | 原参考实现非商业许可不可用；MIT `oxideav-shorten` 0.0.6 净室实现（见下） | 条件可行，常见 v2/v3 覆盖有限 |
 | TAK | 无官方码流规范；`tak-rs` 0.1.0 供应链/法务评审完成（见上），暂缓接入 | 小众无损，待上游修复/法务确认 |
 
@@ -309,3 +322,4 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 | 2026-12-30 | P1 多声道 DSD-in-WavPack | 已完成 | 首成员 `0x0D` speaker mask 多声道 DSD set 逐成员 CRC 解码并下混 stereo，缺/部分 mask 播放拒绝，raw/native/DoP 仅 mono/stereo；严格层支持 DSD 1–8 声道逐声道位流/span/quick 与缺失 channel info 拒绝，仍无频域推断；新增 tracked `dsd64_51.wv`（由 tracked 5.1 DSF 生成）与坏夹具/语料、播放/扫描/严格层测试；文档同步 |
 | 2026-12-30 | P1 Wave64 严格只读层 | 已完成 | 新增 `ContainerKind::Wave64` 与严格 `parse_w64`（GUID 头/24B chunk/8B 对齐、声明大小/边界/重复/缺失/对齐校验）；复用 PCM/float/WAVE_FORMAT_EXTENSIBLE 逐声道解码与 span/quick；新增合成 PCM16/5.1 夹具测试、坏容器测试、fuzz 语料 `valid_wav64_16b.w64` 及坏种子、UI 文案/测试；文档同步 |
 | 2026-12-30 | P1 有损 CAF 严格只读层 | 已完成 | `caf.rs` 支持 CAF AAC（有界 ESDS/ASC）、MP3（无 kuki）与 Opus（OpusHead/缺省布局、多声道下混），校验 pakt priming/remainder/valid 与逐包帧数；复用 `lossy.rs` 底层解码与顺序 span/quick；新增 4 个 tracked CAF 夹具、衍生脚本、坏夹具/fuzz 语料、UI 文案/测试与文档 |
+| 2026-12-30 | P1 TTA 播放/扫描/严格只读层 | 已完成 | 新增 `oxideav-tta 0.0.6`（MIT）与 `decode/tta.rs`（format 1 16–24-bit mono/stereo，逐帧解码/seek，拒绝 format 2/3/多声道，无声道布局）；扫描 TTA1 头/seek 几何与 ID3v2/APEv2/ID3v1 标签/封面并标记无损；`audio_test/tta.rs` 支持 1–6 声道逐声道、头/seek/帧 CRC32、FullFile/帧对齐 SeekSpan/quick、尾随标签校验；新增 3 个 tracked 确定性夹具与生成脚本、坏夹具/fuzz 语料/`tta` fuzz 目标、UI 文案/测试与文档 |

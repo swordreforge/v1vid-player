@@ -61,8 +61,8 @@ impl Default for ScanOptions {
 }
 
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "dsf", "dff", "wv", "ape", "wav",
-    "aif", "aiff", "caf", "w64", "rf64", "bw64",
+    "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "dsf", "dff", "wv", "ape", "tta",
+    "wav", "aif", "aiff", "caf", "w64", "rf64", "bw64",
 ];
 
 /// Case-insensitive extension check without allocating a lowercase copy for

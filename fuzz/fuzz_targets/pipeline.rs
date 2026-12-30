@@ -13,7 +13,9 @@ use libfuzzer_sys::fuzz_target;
 
 /// Extensions the dispatcher routes on. The first byte picks one so a single
 /// corpus can cover every reader.
-const EXTENSIONS: [&str; 8] = ["mp3", "flac", "m4a", "ogg", "opus", "wav", "dff", "dsf"];
+const EXTENSIONS: [&str; 9] = [
+    "mp3", "flac", "m4a", "ogg", "opus", "wav", "dff", "dsf", "tta",
+];
 
 fuzz_target!(|data: &[u8]| {
     let Some((&selector, payload)) = data.split_first() else {

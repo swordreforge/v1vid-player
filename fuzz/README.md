@@ -46,6 +46,7 @@ binary:
 | `dsf` | `DsfHeader::read`, `DsfRawReader`, `DsfReader` | DSF blocks; the header carries a `u32` block size that feeds an allocation. |
 | `wavpack` | `WavpackReader` | 32-byte header scan driven by `ck_size`, index build, block decode. |
 | `ape` | `ApeReader` | header/seek table, frame decode. |
+| `tta` | `TtaReader`, `scan::read_track` | TTA1 header/seek table, ID3v2/APEv2 tag scan, frame decode. |
 | `aac` | `aac::AacDecoder` | arbitrary AudioSpecificConfig and packet bytes through `fdk-aac-rs`, plus the trim arithmetic. |
 | `cue` | `cue::parse` | encoding detection and the line grammar. |
 | `lrc` | `lyrics::decode_text`, `parse_lrc` | encoding heuristics, timestamp parser, lookup. |
@@ -55,9 +56,9 @@ binary:
 | `rkyv_ipc` | `LibrarySnapshot` / `LibrarySync` / `PlaylistSnapshot` rkyv decoding, re-encoding and `merge_delta` | hostile archived bytes, string-table indices, duplicate paths and tombstones; seeded with valid payloads. |
 | `album_refs` | `references::AlbumReferenceManifest::from_bytes` / `to_bytes` | custom v1 binary album-reference manifest: magic/header/flags/string-table/record/checksum/limits/path validation; accepted input must re-encode deterministically and round-trip. |
 | `metadata_text` | `metadata::normalize` and `metadata::matching` | arbitrary UTF-8 text through normalization/bracket scanners/query building/album context, plus finite duration scoring/alignment; asserts score range and bounded pair indices. |
-| `audio_test` | `audio_test::StrictReader` | strict FLAC/ALAC/WAV/RF64/AIFF/CAF (1–8 channels for positioned lossless) / WavPack PCM + DSD / APE, DSF/DSDIFF raw/DST and read-only lossy MP3/AAC/Opus input layer: bounded metadata/block/header scans, strict RIFF/WAVE, FORM and DSD container parsers, integer/float/DSD bitstream input and `SeekSpan` path; seeded with valid and malformed small files. |
+| `audio_test` | `audio_test::StrictReader` | strict FLAC/ALAC/WAV/RF64/AIFF/CAF (1–8 channels for positioned lossless) / WavPack PCM + DSD / APE / TTA, DSF/DSDIFF raw/DST and read-only lossy MP3/AAC/Opus input layer: bounded metadata/block/header scans, strict RIFF/WAVE, FORM and DSD container parsers, integer/float/DSD bitstream input and `SeekSpan` path; seeded with valid and malformed small files. |
 
-`dff`, `dsf`, `wavpack`, `ape` and `pipeline` reach the decoders through a
+`dff`, `dsf`, `wavpack`, `ape`, `tta` and `pipeline` reach the decoders through a
 `&Path`, so the targets write the input to a file first (`fuzz_targets/common.rs`).
 
 ## Corpus
@@ -75,10 +76,11 @@ binary:
 * one cue sheet and one LRC file;
 * small valid rkyv `LibrarySnapshot`, `LibrarySync` and `PlaylistSnapshot`
   payloads for `rkyv_ipc`;
-* valid and malformed small FLAC/ALAC/WAV/RF64/AIFF/CAF/WavPack/APE, DSD (DSF/DSDIFF raw plus the
+* valid and malformed small FLAC/ALAC/WAV/RF64/AIFF/CAF/WavPack/APE/TTA, DSD (DSF/DSDIFF raw plus the
   FATE DST DSDIFF, DSD64/DSD512 WavPack, 4-channel DSD WavPack) and lossy MP3/AAC/Opus seeds for
   `audio_test`, reproducible with
-  `scripts/audio_test_proto/p3_bad_fixtures.py --corpus-dir fuzz/corpus/audio_test`.
+  `scripts/audio_test_proto/p3_bad_fixtures.py --corpus-dir fuzz/corpus/audio_test`;
+* valid and malformed TTA fixtures under `corpus/tta/` for the `tta` playback/scan target.
 
 These are tracked so a fresh clone starts with structural coverage instead of
 random noise. Everything libFuzzer discovers goes to `work/<target>/` instead,

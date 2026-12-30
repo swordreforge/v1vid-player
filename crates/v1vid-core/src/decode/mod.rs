@@ -13,6 +13,7 @@ pub mod dsd;
 pub mod dsd_convert;
 pub mod dst;
 pub(crate) mod mmap;
+pub mod tta;
 pub mod wave;
 pub mod wavpack;
 
@@ -33,6 +34,7 @@ use self::ape::ApeReader;
 #[cfg(windows)]
 use self::dop::DopReader;
 use self::dsd::{DffReader, DsfReader};
+use self::tta::TtaReader;
 use self::wave::WaveReader;
 use self::wavpack::WavpackReader;
 use crate::error::{Error, Result};
@@ -145,6 +147,7 @@ pub(crate) enum Reader {
     Wavpack(Box<WavpackReader>, Pipeline),
     Wave(Box<WaveReader>, Pipeline),
     Ape(Box<ApeReader>, Pipeline),
+    Tta(Box<TtaReader>, Pipeline),
     /// DoP-packed DSD, Windows only. The samples are 24-bit words scaled to
     /// f32 and must not be resampled or processed.
     #[cfg(windows)]
@@ -207,6 +210,9 @@ impl Reader {
             }
             if extension.eq_ignore_ascii_case("ape") {
                 return Ok(Self::Ape(Box::new(ApeReader::open(path)?), Pipeline::new()));
+            }
+            if extension.eq_ignore_ascii_case("tta") {
+                return Ok(Self::Tta(Box::new(TtaReader::open(path)?), Pipeline::new()));
             }
         }
 
@@ -357,6 +363,7 @@ impl Reader {
             Self::Wavpack(reader, _) => reader.sample_rate(),
             Self::Wave(reader, _) => reader.sample_rate(),
             Self::Ape(reader, _) => reader.sample_rate(),
+            Self::Tta(reader, _) => reader.sample_rate(),
             #[cfg(windows)]
             Self::Dop(reader, _) => reader.pcm_rate(),
             Self::Span { inner, .. } => inner.rate(),
@@ -384,6 +391,7 @@ impl Reader {
             Self::Wavpack(reader, _) => u32::from(reader.bit_depth()),
             Self::Wave(reader, _) => u32::from(reader.bit_depth()),
             Self::Ape(reader, _) => u32::from(reader.bit_depth()),
+            Self::Tta(reader, _) => u32::from(reader.bit_depth()),
             #[cfg(windows)]
             Self::Dop(..) => 24,
             Self::Span { inner, .. } => inner.output_bits(),
@@ -400,7 +408,8 @@ impl Reader {
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Wave(_, pipeline)
-            | Self::Ape(_, pipeline) => pipeline.set_target_rate(rate),
+            | Self::Ape(_, pipeline)
+            | Self::Tta(_, pipeline) => pipeline.set_target_rate(rate),
             // DoP words must not be resampled; the caller only ever asks for
             // the rate the packer already produces.
             #[cfg(windows)]
@@ -488,6 +497,14 @@ impl Reader {
                     .next_pcm()?
                     .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
             }
+            Self::Tta(reader, pipeline) => {
+                let rate = reader.sample_rate();
+                let channels = reader.channels();
+
+                Ok(reader
+                    .next_pcm()?
+                    .map(|samples| pipeline.convert_pcm(samples, rate, channels)))
+            }
             #[cfg(windows)]
             Self::Dop(reader, pipeline) => {
                 let rate = reader.pcm_rate();
@@ -535,7 +552,8 @@ impl Reader {
             | Self::Dff(_, pipeline)
             | Self::Wavpack(_, pipeline)
             | Self::Wave(_, pipeline)
-            | Self::Ape(_, pipeline) => pipeline.finish(),
+            | Self::Ape(_, pipeline)
+            | Self::Tta(_, pipeline) => pipeline.finish(),
             #[cfg(windows)]
             Self::Dop(_, pipeline) => pipeline.finish(),
             Self::Span {
@@ -594,6 +612,11 @@ impl Reader {
                 Ok(())
             }
             Self::Ape(reader, pipeline) => {
+                reader.seek(position_ms)?;
+                pipeline.reset();
+                Ok(())
+            }
+            Self::Tta(reader, pipeline) => {
                 reader.seek(position_ms)?;
                 pipeline.reset();
                 Ok(())

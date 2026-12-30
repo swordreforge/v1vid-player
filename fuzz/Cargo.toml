@@ -57,6 +57,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tta"
+path = "fuzz_targets/tta.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aac"
 path = "fuzz_targets/aac.rs"
 test = false

@@ -262,6 +262,7 @@ pub(crate) const CRATES: &[Crate] = &[
     Crate { name: "owned_ttf_parser", version: "0.25.3", license: "Apache-2.0" },
     Crate { name: "oxideav-ape", version: "0.0.5", license: "MIT" },
     Crate { name: "oxideav-core", version: "0.3.0", license: "MIT" },
+    Crate { name: "oxideav-tta", version: "0.0.6", license: "MIT" },
     Crate { name: "oxideav-wavpack", version: "0.0.7", license: "MIT" },
     Crate { name: "parking_lot", version: "0.12.5", license: "MIT OR Apache-2.0" },
     Crate { name: "parking_lot_core", version: "0.9.12", license: "MIT OR Apache-2.0" },

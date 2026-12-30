@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 61 通过/6 ignored（含 WavPack/APE/PCM
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 73 通过/6 ignored（含 WavPack/APE/TTA/PCM
 变体/有损对照/DSD 只读位流/DSD-in-WavPack/并行任务/有损 quick 单遍/报告筛选/ID3v2 FLAC/
-多声道 Opus downmix/高解析采样率扩展，见 §5.7–§5.8、§5.10、§5.12–§5.23），`a1_align.py` 7/7 合成
+多声道 Opus downmix/高解析采样率扩展，见 §5.7–§5.8、§5.10、§5.12–§5.25），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 491 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -970,6 +970,38 @@ P3 剩余事项：
 - **边界**：有损 CAF 的容器/解码验证仍不提供全文件校验和；多声道 AAC/MP3 CAF 未支持（与
   既有有损路径一致仅 1/2 声道），Opus >2 声道仅 downmix 到 stereo；CAF 中 FLAC 等其他
   无损/特殊 codec 仍未接入严格层。
+
+### 5.25 P1 TTA 播放/扫描/严格只读层（2026-12-30）
+
+- 位置：`crates/v1vid-core/src/decode/{tta.rs,mod.rs}`、`scan.rs`、`scan/{track.rs,cover.rs}`、
+  `variant.rs`、`audio_test/{tta.rs,strict.rs,tags.rs,mod.rs,tests.rs}`、
+  `crates/v1vid-ui/src/app/view/tools/{audio_test.rs,tests.rs}`、`scripts/audio_test_proto/{tta_fixtures.py,p3_bad_fixtures.py}`、
+  `fuzz/fuzz_targets/{tta.rs,pipeline.rs}`、`fuzz/Cargo.toml`、`scripts/fuzz.sh`、`fuzz/README.md`。
+- **依赖/许可**：`oxideav-tta` 0.0.6（MIT，`default-features = false`），官方 TTA 格式说明公开且允许
+  商用实现；不使用官方 GPL/LGPL 参考代码。已刷新 `THIRD_PARTY_NOTICES.md`、依赖表与许可证文本。
+- **播放/扫描**：`decode/tta.rs` 映射文件，用 `oxideav-tta` 逐帧解码 TTA1 format 1 整数
+  16–24-bit mono/stereo；format 2（密码）/format 3（浮点）、8-bit、>2 声道明确拒绝
+  （TTA1 头部不含声道布局，故不做多声道下混）；seek 到帧内样本偏移并丢弃余量，seek 表
+  CRC 损坏时线性播放仍可用但随机 seek 报错。扫描 `scan/track.rs` 解析可选 ID3v2 前缀、
+  TTA1 头/seek 几何、ID3v2/APEv2/ID3v1 文本标签及 APEv2 封面，标记 `TTA` 为无损并加入
+  扩展名白名单；`scan/cover.rs` 的 APEv2 封面回退覆盖 `.tta`。
+- **严格只读层**：`audio_test/tta.rs` 自行有界解析 22 B TTA1 头、按 `floor(rate*256/245)` 计算
+  帧几何、校验头与 seek 表 IEEE CRC32、检查帧边界与尾随标签；用 `oxideav-tta::decode_frame`
+  低层逐帧解码（不经播放 `decode::Reader`），校验帧 CRC、样本数及 16/24-bit 范围，保留 1–6
+  声道逐声道证据。`ContainerKind::Tta`（JSON `tta`）/`CodecKind::TtaInteger`。`FullFile` 校验
+  全部帧；`SeekSpan`/quick 从包含 span 起点的帧开始、只校验覆盖帧并精确裁剪输出；支持可选
+  ID3v2 前缀与尾随 APEv2/ID3v1 边界校验（无全文件容器校验和）。UI 增加 `tta` 容器规格、跳过
+  文案、quick 说明，并在多声道 TTA 条目说明“TTA 头部不含声道布局，播放端仅支持单/双声道”。
+- **夹具/测试**：`tta_fixtures.py` 由固定 LCG 种子合成 PCM，经外部 `ffmpeg -c:a tta` 生成
+  3 个 tracked 夹具：`tta_22k_16b_stereo.tta`（22.05 kHz/16-bit/2ch/1.2 s，两帧）、
+  `tta_48k_24b_mono.tta`（48 kHz/24-bit/1ch/0.5 s）、`tta_51_48k_16b.tta`（48 kHz/16-bit/6ch/
+  0.1 s）。测试用同一 LCG 序列逐样本核对播放与严格层、覆盖 seek/帧对齐 span/quick/坏头 CRC/
+  坏 seek CRC/坏帧/format 2/format 3/8-bit/超声道/截断/尾随垃圾/ID3v2 前缀与尾随标签；
+  `p3_bad_fixtures.py` 增至 **150** 例并新增有效/坏 TTA 种子，fuzz 新增 `tta` 目标（播放 +
+  扫描 + 严格 `audio_test` 语料）与 `pipeline` 的 `.tta` 路由。
+- **边界**：播放只支持 format 1、16–24-bit、mono/stereo；8-bit、format 2 密码、format 3 浮点
+  和多声道播放明确拒绝；TTA 无全文件校验和（用帧 CRC/流 CRC 与 seek 表 CRC 校验）；不改变
+  生产分类、目标、试算或写入。
 
 ## 6. 下一步（已落盘路线）
 
