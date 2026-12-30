@@ -5,9 +5,9 @@
 **P1 本地曲库只读观察 pilot**、**P1 真实已知升频专辑复核**、**v2 断崖优先检测器重做**、
 **A1 Rust 只读证据核心**、**A1 只读任务/IPC/CLI** 与 **A2 只读工具页** 已完成（P0 32 夹具 /
 56 断言；P2 filter 33 + encoder 29 断言；P3 16 个常规单测 + 2 个 ignored 外部样本/长文件测试；
-v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 73 通过/6 ignored（含 WavPack/APE/TTA/PCM
+v2 7/7 断言；A1/A2 新增常规单测，`audio_test` 共 75 通过/6 ignored（含 WavPack/APE/TTA/SHN/PCM
 变体/有损对照/DSD 只读位流/DSD-in-WavPack/并行任务/有损 quick 单遍/报告筛选/ID3v2 FLAC/
-多声道 Opus downmix/高解析采样率扩展，见 §5.7–§5.8、§5.10、§5.12–§5.25），`a1_align.py` 7/7 合成
+多声道 Opus downmix/高解析采样率扩展，见 §5.7–§5.8、§5.10、§5.12–§5.26），`a1_align.py` 7/7 合成
 夹具并抽检 2 个授权真实文件 0 差异；A2 新增 4 个
 UI 服务/视图测试，UI lib 491 通过 / 2 ignored，见 §5.9；P1 的 v1 结果为模型输出 1/3 假阳性、真实已知升频专辑 0/13，v2 结果见
 §5.6；均未达校准放行门槛）；A2 真实显示环境验收、Windows 实机、正式有真值分层校准与替换故障
@@ -1002,6 +1002,47 @@ P3 剩余事项：
 - **边界**：播放只支持 format 1、16–24-bit、mono/stereo；8-bit、format 2 密码、format 3 浮点
   和多声道播放明确拒绝；TTA 无全文件校验和（用帧 CRC/流 CRC 与 seek 表 CRC 校验）；不改变
   生产分类、目标、试算或写入。
+
+### 5.26 P1 Shorten 独立驱动（2026-12-30）
+
+- 位置：`crates/v1vid-core/src/decode/{shn.rs,mod.rs}`、`scan.rs`、`scan/{track.rs,cover.rs}`、
+  `variant.rs`、`audio_test/{shn.rs,strict.rs,mod.rs,tests.rs}`、
+  `crates/v1vid-ui/src/app/view/tools/{audio_test.rs,tests.rs}`、
+  `scripts/audio_test_proto/{shn_fixtures.py,p3_bad_fixtures.py}`、
+  `fuzz/fuzz_targets/{shn.rs,pipeline.rs}`、`fuzz/Cargo.toml`、`scripts/fuzz.sh`、`fuzz/README.md`
+  及 4 个 tracked `crates/v1vid-core/tests/fixtures/audio_test/shn_*.shn`。
+- **不引入外部 Shorten 库**：依据公开 Shorten 格式/算法说明实现独立 v2/v3 整数驱动；未链接
+  `oxideav-shorten` 或参考实现代码。仅支持 `H_filetype` 2=`u8`、3=`s16hl`、5=`s16lh`，
+  mono/stereo，必须有领先 `VERBATIM` WAV 或 AIFF/AIFC 头（解析采样率、声道、位深、声明帧数；
+  AIFF 缺 8 字节 SSND 子头时按帧跳过其编码采样）；拒绝 v0/v1、未知 filetype、>2 声道、非零
+  `H_skipbytes`、有损非零 `BITSHIFT`（`-q`）及缺少/畸形主机头。修正了 crate 的 ZERO、u8 初始
+  均值、QLPC 位宽/字段顺序/offset 等语义；`ZERO` 输出静音并参与均值更新，u8 均值起始 128，
+  QLPC 使用 `svar(5)` 系数、energy→order→coeffs→residuals、v2 `lpcqoffset=32`，order-0 QLPC
+  按参考程序预测 `mean+1`（不回退 FFmpeg 旧 order-0 行为）。
+- **播放/扫描**：`decode/shn.rs` 使用内存映射文件与按位位置驱动的块解码（避免自引用借用），
+  每轮校验各声道块等长、样本范围（U8 0..255 / S16 -32768..32767），`next_pcm` 归一化为 f32；
+  `seek` 因无索引从头线性解码到目标；`decode/mod.rs` 路由 `.shn`。扫描解析头/主机头/声明时长
+  （`codec=SHN`、无损），读取 ID3v2/APEv2/ID3v1 文本与 APEv2 封面；扩展名白名单与 `variant`
+  无损识别覆盖 `.shn`，APEv2 封面回退覆盖 SHN。
+- **严格只读层**：`audio_test/shn.rs` 直接使用低层 `ShnDecoder`/`FileBitReader`，有界头部/命令/
+  verbatim/资源 cap；`ContainerKind::Shn`（JSON `shn`）/`CodecKind::ShnInteger`；U8 证据按
+  `s-128` 居中为 8-bit 有符号值；`FullFile` 解码到 QUIT 并核对已解帧数等于主机头声明帧数；
+  `SeekSpan`/quick 因无 seek 表从头顺序解码到区间末（无全流校验和，quick 会重复解前缀）；
+  请求 span 缺失/越界、截断、坏命令、版本/类型/声道/位深/有损/skipbytes 等明确报错。UI 增加
+  SHN 容器/跳过文案、quick 顺序说明与测试。
+- **夹具/验证**：`shn_fixtures.py` 由固定 LCG 种子独立生成 4 个 tracked 夹具：
+  `shn_44k_16b_stereo.shn`（WAV 44.1k/16bit/2ch/12,345 帧，DIFF0..3、零块与尾块）、
+  `shn_48k_16b_mono_qlpc.shn`（48k/16bit mono，QLPC order1/2+DIFF3/DIFF0/ZERO）、
+  `shn_22k_8b_mono.shn`（22.05k/8bit u8，DIFF0 起始均值 128 + 中段 ZERO + 尾块）、
+  `shn_44k_16b_aiff_mono.shn`（AIFF 44.1k/16bit mono，S16HL + 8 字节 SSND 子头跳帧）。开发期用
+  本机 FFmpeg n9.1 解码 4 个夹具逐样本与生成 PCM 一致（FFmpeg 仅作测试 oracle；order-0 QLPC
+  另有 Rust 单测按参考语义固定）。单测覆盖头字段/版本/类型/声道/命令/截断/坏主机头/有损
+  bitshift/播放 seek/路由/扫描标签/严格层 FullFile/SeekSpan/quick/坏输入；`p3_bad_fixtures.py`
+  增至 **161** 例并新增 SHN valid/bad 语料，fuzz 新增 `shn` 目标（播放+扫描+严格语料）与
+  `pipeline` 的 `.shn` 路由。
+- **边界**：仅 v2/v3 整数、filetype 2/3/5、mono/stereo、WAV/AIFF 头；无 24-bit/其他 filetype；
+  非零 `H_skipbytes` 拒绝；无流校验和；无 seek 表（seek/SeekSpan/quick 线性从头解码，长文件
+  quick 代价高）；不改变生产分类、目标、试算或写入。
 
 ## 6. 下一步（已落盘路线）
 

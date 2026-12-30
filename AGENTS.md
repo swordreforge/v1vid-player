@@ -101,7 +101,7 @@ must-follow rules and pointers.
   `core/src/equal_loudness.rs`; both bypass under bit-perfect/native DSD. Details:
   @docs/engine-architecture.md.
 - **Decode / CUE / formats**: `decode/` is a leaf below `player` and `analysis`
-  (DSF/DFF, WavPack/APEv2 covers, APE, TTA, M4A/AAC, Symphonia); `.wv`/`.ape`/`.tta`
+  (DSF/DFF, WavPack/APEv2 covers, APE, TTA, SHN, M4A/AAC, Symphonia); `.wv`/`.ape`/`.tta`/`.shn`
   use `MappedFile`, with size-check on `bytes()` and inode-keyed WavPack cache.
   Positioned multichannel FLAC/ALAC/WAV (Symphonia `Channels::Positioned`), WavPack
   member sets (first-member `0x0D` Microsoft speaker mask mapped through
@@ -191,7 +191,8 @@ must-follow rules and pointers.
   16 MiB header prefix, new-era 3990 and supported old-era container headers, per-frame
   bounded windows with frame CRC verification, seek-table bounds; rejects <3930,
   8/32-bit, multichannel, malformed headers and trailing garbage; shared APEv2/ID3v1
-  validation in `tags.rs`), strict True Audio (`tta.rs`: TTA1 format 1 integer 16–24-bit
+  validation in `tags.rs`), strict Shorten (`shn.rs`: independent v2/v3 integer driver,
+  see below), strict True Audio (`tta.rs`: TTA1 format 1 integer 16–24-bit
   1–6 channels per-channel, self-parsed bounded 22-byte header and seek table with IEEE
   CRC32s, low-level `oxideav-tta::decode_frame` frame decode with frame CRC/sample-count/
   bit-depth-range checks, optional leading ID3v2 prefix and trailing APEv2/ID3v1 validation,
@@ -199,7 +200,7 @@ must-follow rules and pointers.
   and format 3 float rejected), strict lossless sample-rate whitelist up to 768 kHz
   (`SUPPORTED_SAMPLE_RATES` adds 352.8/384/705.6/768 kHz; FLAC frame headers/Symphonia
   cap at 655350 Hz so FLAC supports 352.8/384 but rejects 705.6/768 as unsupported rate;
-  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA support all four; lossy stays <=192 kHz; high-rate evidence
+  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/SHN support all four; lossy stays <=192 kHz; high-rate evidence
   algorithm updates—80 kHz cliff cap, `STANDARD_RATES`, NFFT cap/calibration—remain
   pending), native DSD read-only bitstream support (`dsd.rs`: strict DSF
   and DSDIFF raw/DST parsing with bounded headers/chunks, exact 92-byte DSF header/fmt/data
@@ -230,12 +231,13 @@ must-follow rules and pointers.
   cross-platform open-handle identity/snapshots, `Track`/reference source resolution and
   bounded cancel/limit helpers. CUE spans default to full-file verification
   (`FlacSpanMode::FullFile`: FLAC STREAMINFO MD5, WavPack all-block CRCs, APE all-frame
-  CRCs, TTA all-frame CRCs; ALAC, WAV/RF64/Wave64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
+  CRCs, TTA all-frame CRCs, SHN full block/QUIT/host-frame-count checks; ALAC, WAV/RF64/Wave64/AIFF and lossy have no stream checksum; DSD has no container checksum and `FullFile` validates the whole DSF/DSDIFF
   structure/bitstream and all DST frames while `SeekSpan` stops at the span end); explicit
   `SeekSpan` seeks and stops at the span end with frame/block CRC
   and exact span-frame checks but no full-file MD5 or out-of-span corruption check
   (WavPack/APE/TTA `SeekSpan` checks only blocks/frames covering the span; TTA starts at the
-  containing frame and cuts the output exactly; lossy and ALAC
+  containing frame and cuts the output exactly; SHN/SHN-quick has no index and decodes
+  linearly from the start to the span end; lossy and ALAC
   `SeekSpan` decode sequentially from the start to keep codec state exact and stop at
   span end;
   lossy quick decodes one first-to-last sampled-range envelope, collects only sampled ranges
@@ -264,7 +266,7 @@ must-follow rules and pointers.
   cliff/tone markers) + searchable multi-path/album-range pickers (session-only, 50-row cap)
   + full/quick mode toggle (quick: at most 12 × 4 s merged ranges, span seeks, sampling coverage
   metadata, `complete=false`; quick FLAC/WavPack/APE/TTA use span seeks with only
-  covered-frame/block verification (WAV/RF64/Wave64/AIFF seek directly; ALAC and lossy decode
+  covered-frame/block verification (WAV/RF64/Wave64/AIFF seek directly; SHN, ALAC and lossy decode
   sequentially; DSD only validates covered bitstream ranges and reports no spectral
   evidence), unsupported formats are `skipped` with friendly reasons, not errors; tab
   entry/job completion refresh the library snapshot) with
@@ -290,9 +292,9 @@ must-follow rules and pointers.
   wideband + 3 bandlimited, 0 suspected; the confirmed-upsampled real 192 kHz album was
   13/13 via fixed 48/72 kHz tones, but its mean spectrum had **no qualifying cliff**
   (cliff-only would still miss it), and one release cluster is not calibration. A1
-  core/IPC + WavPack/APE/TTA/PCM-variant/lossy-comparison/DSD-bitstream/DSD-WavPack + bounded
+  core/IPC + WavPack/APE/TTA/SHN/PCM-variant/lossy-comparison/DSD-bitstream/DSD-WavPack + bounded
   parallel job + lossy quick single-pass extension + ID3v2 FLAC/multichannel Opus downmix +
-  high-resolution sample-rate coverage: 73 `audio_test` regular tests passed (6 ignored); `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
+  high-resolution sample-rate coverage: 75 `audio_test` regular tests passed (6 ignored); `a1_align.py` 7/7 synthetic fixtures matched Python v2 plus 2 authorized
   real-file spot checks with 0 mismatches; 10-minute
   stereo FLAC 26,460,000 frames ~16.4 s, HWM +~3.2 MiB, cancel <1 ms. Next work is
   prototype plan §8 / results §6: A2 display-environment acceptance, expand labelled
@@ -424,7 +426,17 @@ must-follow rules and pointers.
   `oxideav-tta` 0.0.6 (MIT, `default-features = false`) for TTA1 format 1 integer 16–24-bit mono/stereo
   playback (format 2 password/format 3 float and >2 channels rejected; header carries no channel
   layout; invalid seek-table CRC keeps linear playback but refuses seeks), reads optional leading
-  ID3v2 and trailing APEv2/ID3v1 tags/text/cover on scan, and marks `.tta` lossless; quality variants keep
+  ID3v2 and trailing APEv2/ID3v1 tags/text/cover on scan, and marks `.tta` lossless. Shorten
+  (`.shn`, `decode/shn.rs`, `scan/track.rs`) is an in-tree independent v2/v3 integer driver with
+  no `oxideav-shorten` dependency: filetypes 2=u8/3=s16hl/5=s16lh, mono/stereo, requires a leading
+  WAV/AIFF `VERBATIM` header for sample rate/declared frame count, rejects version 0/1, other
+  filetypes, >2 channels, nonzero `H_skipbytes` and nonzero lossy `BITSHIFT`; implements `ZERO` as
+  silence, u8 mean start `0x80`, DIFF0..3, QLPC (5 fractional bits, v2 offset 32, reference
+  order-0 `mean+1`), `VERBATIM`/`BLOCKSIZE`/`QUIT`; scan reads ID3v2/APEv2/ID3v1 tags and APEv2
+  covers and marks `.shn` lossless; playback seek/spans are linear from the first block (no seek
+  table). Fixtures are generated by `scripts/audio_test_proto/shn_fixtures.py` and verified with
+  FFmpeg only as a test oracle. Strict Shorten lives in `audio_test/shn.rs` (`ContainerKind::Shn`/
+  `CodecKind::ShnInteger`, sequential spans/quick, host-header frame validation); quality variants keep
   separate `tracks` rows but queues/playlists collapse by logical song (manual
   choice session-local, `ui.json.quality_preference` fallback). Playlists are
   SQLite tables, unique per song, missing paths preserved, `我的喜欢` seeded once.

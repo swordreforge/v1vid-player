@@ -13,8 +13,8 @@ use libfuzzer_sys::fuzz_target;
 
 /// Extensions the dispatcher routes on. The first byte picks one so a single
 /// corpus can cover every reader.
-const EXTENSIONS: [&str; 9] = [
-    "mp3", "flac", "m4a", "ogg", "opus", "wav", "dff", "dsf", "tta",
+const EXTENSIONS: [&str; 10] = [
+    "mp3", "flac", "m4a", "ogg", "opus", "wav", "dff", "dsf", "tta", "shn",
 ];
 
 fuzz_target!(|data: &[u8]| {

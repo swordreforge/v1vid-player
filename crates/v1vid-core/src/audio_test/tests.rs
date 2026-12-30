@@ -2791,6 +2791,216 @@ fn tta_rejects_malformed_headers_seek_tables_and_frames() {
     assert!(error.is_err());
 }
 
+fn shn_lcg(frames: usize, channels: usize, bits: u16, seed: u32) -> Vec<Vec<i32>> {
+    let mut state = seed;
+    let mut planes = vec![Vec::with_capacity(frames); channels];
+    for _ in 0..frames {
+        for plane in &mut planes {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let value = match bits {
+                16 => (state >> 16) as i32 - 0x8000,
+                8 => ((state >> 24) & 0xFF) as i32,
+                _ => unreachable!(),
+            };
+            plane.push(value);
+        }
+    }
+    planes
+}
+
+fn shn_expected(name: &str) -> (u32, u16, u16, u64, Vec<Vec<i32>>) {
+    match name {
+        "shn_44k_16b_stereo.shn" => {
+            let mut planes = shn_lcg(12_345, 2, 16, 0x1234_5678);
+            for plane in &mut planes {
+                for sample in &mut plane[5 * 256..6 * 256] {
+                    *sample = 0;
+                }
+            }
+            (44_100, 2, 16, 12_345, planes)
+        }
+        "shn_48k_16b_mono_qlpc.shn" => {
+            let mut planes = shn_lcg(1_280, 1, 16, 0x2468_ACE0);
+            for sample in &mut planes[0][3 * 256..4 * 256] {
+                *sample = 0;
+            }
+            (48_000, 1, 16, 1_280, planes)
+        }
+        "shn_22k_8b_mono.shn" => {
+            let mut planes = shn_lcg(600, 1, 8, 0x0BAD_F00D);
+            for sample in &mut planes[0][256..512] {
+                *sample = 0;
+            }
+            for sample in &mut planes[0] {
+                *sample -= 128;
+            }
+            (22_050, 1, 8, 600, planes)
+        }
+        "shn_44k_16b_aiff_mono.shn" => {
+            let planes = shn_lcg(500, 1, 16, 0x1357_9BDF);
+            (44_100, 1, 16, 500, planes)
+        }
+        _ => panic!("unknown fixture {name}"),
+    }
+}
+
+#[test]
+fn shn_probe_stream_span_and_quick() {
+    for name in [
+        "shn_44k_16b_stereo.shn",
+        "shn_48k_16b_mono_qlpc.shn",
+        "shn_22k_8b_mono.shn",
+        "shn_44k_16b_aiff_mono.shn",
+    ] {
+        let path = fixture_path("audio_test").join(name);
+        let (rate, channels, bits, frames, expected) = shn_expected(name);
+        let reader =
+            StrictReader::open_file(OpenFile::open_read_only(&path).unwrap(), None, 128).unwrap();
+        let probe = reader.probe().clone();
+        assert_eq!(probe.container, ContainerKind::Shn, "{name}");
+        assert_eq!(probe.codec, CodecKind::ShnInteger, "{name}");
+        assert_eq!(probe.sample_format, super::SampleFormat::Integer, "{name}");
+        assert!(!probe.lossy, "{name}");
+        assert_eq!(probe.sample_rate, rate, "{name}");
+        assert_eq!(probe.channels, channels, "{name}");
+        assert_eq!(probe.bits_per_sample, bits, "{name}");
+        assert_eq!(probe.total_frames, frames, "{name}");
+        assert_eq!(probe.source_frames, frames, "{name}");
+        assert!(
+            probe
+                .metadata_blocks
+                .iter()
+                .any(|block| block == "stream_header"),
+            "{name}"
+        );
+        let verbatim = if name.contains("aiff") {
+            "verbatim_aiff"
+        } else {
+            "verbatim_wave"
+        };
+        assert!(
+            probe.metadata_blocks.iter().any(|block| block == verbatim),
+            "{name}"
+        );
+        let (decoded, _) = read_all(reader).unwrap();
+        assert_eq!(decoded, expected, "{name}");
+
+        let duration_ms = frames * 1000 / u64::from(rate);
+        let spans: Vec<(u64, u64)> = if duration_ms >= 20 {
+            vec![(0, duration_ms / 4), (duration_ms / 3, duration_ms * 2 / 3)]
+        } else {
+            vec![(0, duration_ms / 2), (1, duration_ms)]
+        };
+        for (start_ms, end_ms) in spans {
+            let start = crate::decode::ms_to_frames(start_ms, rate) as usize;
+            let end = crate::decode::ms_to_frames(end_ms, rate) as usize;
+            if start >= end || end > frames as usize {
+                continue;
+            }
+            for mode in [FlacSpanMode::FullFile, FlacSpanMode::SeekSpan] {
+                let span_reader = StrictReader::open_file_with_flac_span_mode(
+                    OpenFile::open_read_only(&path).unwrap(),
+                    Some((start_ms, end_ms)),
+                    64,
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(
+                    span_reader.probe().source_frames,
+                    (end - start) as u64,
+                    "{name} span {start_ms}..{end_ms} {mode:?}"
+                );
+                let (span, _) = read_all(span_reader).unwrap();
+                for channel in 0..channels as usize {
+                    assert_eq!(
+                        span[channel],
+                        expected[channel][start..end],
+                        "{name} span {start_ms}..{end_ms} {mode:?} ch {channel}"
+                    );
+                }
+            }
+        }
+
+        let quick =
+            super::analyze_file_quick(&path, None, &CancelFlag::new(), StreamLimits::default())
+                .unwrap();
+        assert_eq!(quick.container, ContainerKind::Shn, "{name}");
+        assert_eq!(quick.sample_rate, rate, "{name}");
+        assert_eq!(quick.source_frames, frames, "{name}");
+        assert_eq!(quick.channels.len(), channels as usize, "{name}");
+        assert!(quick.coverage.is_some(), "{name}");
+        let reference = super::evidence::analyze_file_quick_streaming_reference(
+            &path,
+            None,
+            &CancelFlag::new(),
+            StreamLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(quick, reference, "{name} quick reference");
+        let full =
+            super::analyze_file(&path, None, &CancelFlag::new(), StreamLimits::default()).unwrap();
+        assert_eq!(full.container, ContainerKind::Shn, "{name}");
+        assert_eq!(full.channels.len(), channels as usize, "{name}");
+    }
+}
+
+#[test]
+fn shn_rejects_malformed_versions_spans_and_truncation() {
+    let temp = TempDir::new("shn-bad");
+    let base = fs::read(fixture_path("audio_test/shn_22k_8b_mono.shn")).unwrap();
+    assert_eq!(&base[..4], b"ajkg");
+    let write = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = temp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+
+    let mut version_one = base.clone();
+    version_one[4] = 1;
+    assert_eq!(
+        StrictReader::open(&write("version1.shn", &version_one))
+            .unwrap_err()
+            .code(),
+        ErrorCode::UnsupportedCodec
+    );
+
+    let mut version_three = base.clone();
+    version_three[4] = 3;
+    let path = write("version3.shn", &version_three);
+    let reader = StrictReader::open(&path).unwrap();
+    let (decoded, _) = read_all(reader).unwrap();
+    let expected = shn_expected("shn_22k_8b_mono.shn").4;
+    assert_eq!(decoded, expected);
+
+    let path = write("truncated.shn", &base[..base.len() - 40]);
+    let result = StrictReader::open(&path).and_then(read_all);
+    assert!(result.is_err());
+
+    let path = fixture_path("audio_test/shn_44k_16b_stereo.shn");
+    assert_eq!(
+        StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&path).unwrap(),
+            None,
+            256,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::SpecMismatch
+    );
+    assert_eq!(
+        StrictReader::open_file_with_flac_span_mode(
+            OpenFile::open_read_only(&path).unwrap(),
+            Some((0, 10_000_000)),
+            256,
+            FlacSpanMode::SeekSpan,
+        )
+        .unwrap_err()
+        .code(),
+        ErrorCode::CueSpanInvalid
+    );
+}
+
 #[test]
 fn wavpack_16_and_24_bit_probe_stream_and_span() {
     let tone = wavpack_fixture_path("tone");

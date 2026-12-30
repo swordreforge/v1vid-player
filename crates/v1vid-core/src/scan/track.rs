@@ -104,6 +104,10 @@ pub(super) fn read_track_cached(
         return read_tta_track(path, options, sidecars);
     }
 
+    if extension_is(path, &["shn"]) {
+        return read_shn_track(path, options, sidecars);
+    }
+
     let extension = path.extension().and_then(|value| value.to_str());
     if wave::is_special_wave(path, extension) {
         return read_wave_container_track(path, options, sidecars);
@@ -384,6 +388,93 @@ fn parse_tta_header(path: &Path) -> Option<TtaHeaderInfo> {
         duration_ms,
         bitrate,
     })
+}
+
+struct ShnHeaderInfo {
+    sample_rate: u32,
+    channels: u16,
+    duration_ms: u64,
+    bitrate: Option<u32>,
+}
+
+fn parse_shn_header(path: &Path) -> Option<ShnHeaderInfo> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let parsed = crate::decode::shn::parse_file(&mut file, file_len).ok()?;
+    let duration_ms = parsed
+        .host
+        .total_frames
+        .checked_mul(1000)?
+        .checked_div(u64::from(parsed.host.sample_rate.max(1)))?;
+    let bitrate = (duration_ms > 0)
+        .then(|| u32::try_from(file_len.saturating_mul(8) / duration_ms).ok())
+        .flatten();
+    Some(ShnHeaderInfo {
+        sample_rate: parsed.host.sample_rate,
+        channels: parsed.host.channels,
+        duration_ms,
+        bitrate,
+    })
+}
+
+fn read_shn_track(path: &Path, options: ScanOptions, sidecars: &mut SidecarCache) -> Option<Track> {
+    let info = parse_shn_header(path)?;
+    let id3 = read_raw_id3(path);
+    let mut tags = PlainTags::default();
+    if let Some(tag) = &id3 {
+        tags.title = tag
+            .title()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.artist = tag
+            .artist()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.album = tag
+            .album()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.album_artist = tag
+            .album_artist()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.genre = tag
+            .genre()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        tags.track_no = tag.track();
+        tags.disc_no = tag.disc();
+        tags.year = tag.year();
+    }
+    if let Some(ape_tags) = read_apev2_text_tags(path) {
+        merge_plain_tags(&mut tags, ape_tags);
+    }
+    let mut track = basic_track(
+        path,
+        options,
+        sidecars,
+        "SHN",
+        info.duration_ms,
+        info.bitrate,
+        Some(info.sample_rate),
+        Some(u32::from(info.channels)),
+        tags,
+    )?;
+    if let Some(tag) = &id3 {
+        let replaygain = dsf_replaygain(tag);
+        track.replaygain_track_gain = replaygain.track_gain;
+        track.replaygain_track_peak = replaygain.track_peak;
+        track.replaygain_album_gain = replaygain.album_gain;
+        track.replaygain_album_peak = replaygain.album_peak;
+    }
+    if let Some(cover) = id3
+        .as_ref()
+        .and_then(|tag| dsf_cover(tag, path))
+        .or_else(|| ape_cover(path))
+    {
+        track.cover_path = Some(cover);
+    }
+    Some(track)
 }
 
 fn merge_plain_tags(into: &mut PlainTags, from: PlainTags) {
@@ -1169,6 +1260,79 @@ mod tests {
         assert_eq!(track.codec.as_deref(), Some("TTA"));
         assert_eq!(track.channels, Some(1));
         assert_eq!(track.sample_rate, Some(48_000));
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn shorten_is_indexed_as_lossless() {
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for (name, rate, channels, duration_ms) in [
+            ("shn_44k_16b_stereo.shn", 44_100u32, 2u32, 279u64),
+            ("shn_48k_16b_mono_qlpc.shn", 48_000, 1, 26),
+            ("shn_22k_8b_mono.shn", 22_050, 1, 27),
+            ("shn_44k_16b_aiff_mono.shn", 44_100, 1, 11),
+        ] {
+            let track = read_track(
+                &fixture_root.join("audio_test").join(name),
+                ScanOptions::default(),
+            )
+            .unwrap_or_else(|| panic!("{name} track"));
+            assert_eq!(track.codec.as_deref(), Some("SHN"), "{name}");
+            assert_eq!(track.sample_rate, Some(rate), "{name}");
+            assert_eq!(track.channels, Some(channels), "{name}");
+            assert_eq!(track.duration_ms, duration_ms, "{name}");
+            assert!(track.bitrate.unwrap_or(0) > 0, "{name}");
+            assert!(crate::variant::is_lossless(&track), "{name}");
+        }
+        assert!(crate::scan::is_audio(Path::new("song.shn")));
+    }
+
+    #[test]
+    fn shorten_reads_id3v2_prefix_and_apev2_tags() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/audio_test/shn_22k_8b_mono.shn");
+        let base = std::fs::read(&fixture).unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-shn-scan-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("tagged.shn");
+
+        let mut id3 = id3::Tag::new();
+        id3.set_title("SHN Title");
+        id3.set_artist("SHN Artist");
+        id3.set_album("SHN Album");
+        id3.set_track(4);
+        id3.set_disc(2);
+        id3.set_year(2023);
+        let mut bytes = Vec::new();
+        id3.write_to(&mut bytes, id3::Version::Id3v24).unwrap();
+        bytes.extend_from_slice(&base);
+        bytes.extend_from_slice(&apev2_text_tag(&[
+            ("Artist", "APE Artist"),
+            ("Album Artist", "APE Album Artist"),
+            ("Genre", "Folk"),
+            ("Year", "2026"),
+        ]));
+        let mut id3v1 = b"TAG".to_vec();
+        id3v1.resize(128, 0);
+        bytes.extend_from_slice(&id3v1);
+        std::fs::write(&path, bytes).unwrap();
+
+        let track = read_track(&path, ScanOptions::default()).expect("tagged SHN track");
+        assert_eq!(track.title, "SHN Title");
+        assert_eq!(track.artist, "APE Artist");
+        assert_eq!(track.album, "SHN Album");
+        assert_eq!(track.album_artist.as_deref(), Some("APE Album Artist"));
+        assert_eq!(track.genre.as_deref(), Some("Folk"));
+        assert_eq!(track.track_no, Some(4));
+        assert_eq!(track.disc_no, Some(2));
+        assert_eq!(track.year, Some(2026));
+        assert_eq!(track.codec.as_deref(), Some("SHN"));
+        assert_eq!(track.sample_rate, Some(22_050));
+        assert_eq!(track.channels, Some(1));
+        assert_eq!(track.duration_ms, 27);
 
         let _ = std::fs::remove_dir_all(&directory);
     }

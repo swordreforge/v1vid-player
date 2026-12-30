@@ -64,11 +64,18 @@ python3 scripts/audio_test_proto/p3_bad_fixtures.py \
   --corpus-dir fuzz/corpus/audio_test
 ```
 
-The script reads only the checked-in FLAC/WavPack/APE/TTA, the FATE DST DSDIFF reference seed and
-small lossy comparison fixtures plus synthesized PCM/RF64/AIFF/DSF/DSDIFF; it writes
+The script reads only the checked-in FLAC/WavPack/APE/TTA/SHN, the FATE DST DSDIFF reference
+seed and small lossy comparison fixtures plus synthesized PCM/RF64/AIFF/DSF/DSDIFF; it writes
 deterministic valid/bad containers and a SHA-256 manifest (including DSD validation cases).
 `tta_fixtures.py` generates the three deterministic TTA fixtures from fixed-seed synthetic
 PCM through external `ffmpeg -c:a tta` (fixture generator only, never a runtime dependency).
+`shn_fixtures.py` writes deterministic WAV/AIFF-wrapped Shorten v2 fixtures (DIFF0..3, QLPC,
+ZERO, BLOCKSIZE, u8/s16hl/s16lh) from a fixed-seed synthetic PCM source; FFmpeg is only an
+optional decode oracle during development.
+
+```sh
+python3 scripts/audio_test_proto/shn_fixtures.py --output-dir /tmp/opencode/shn-fixtures
+```
 
 P3 long-file strict decode + cancellation stress (slow debug test):
 

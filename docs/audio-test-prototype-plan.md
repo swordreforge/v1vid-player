@@ -141,9 +141,13 @@
   16 MiB 有界头前缀、new-era/支持 old-era 容器头、有界帧窗口、逐帧 CRC 与 seek 表边界校验，
   拒绝 <3930/8/32-bit/多声道/畸形头/尾随垃圾）、True Audio 严格只读层（TTA1 format 1 整数 16–24-bit
   1–6 声道逐声道、有界头/seek 表 CRC32、低层 `oxideav-tta::decode_frame` 逐帧 CRC/声道/位深校验、
-  可选 ID3v2 前缀与尾随 APEv2/ID3v1 边界、FullFile 全帧与帧对齐 `SeekSpan`/quick）、无损采样率白名单扩展到
+  可选 ID3v2 前缀与尾随 APEv2/ID3v1 边界、FullFile 全帧与帧对齐 `SeekSpan`/quick）、Shorten 严格只读层
+  （不依赖 `oxideav-shorten` 的独立 v2/v3 整数驱动，U8/S16HL/S16LH、mono/stereo、领先 WAV/AIFF
+  `VERBATIM` 头采样率/声明帧数校验、ZERO 静音/u8 均值 128/DIFF0..3/QLPC 参考公式、FullFile
+  帧数核对与从头顺序 `SeekSpan`/quick、拒绝 v0/v1/其他 filetype/多声道/非零 skipbytes/有损
+  bitshift）、无损采样率白名单扩展到
   352.8/384/705.6/768 kHz（FLAC frame header/Symphonia 上限 655350 Hz，故 FLAC 支持
-  352.8/384；WAV/AIFF/WavPack/APE/TTA 支持全部四个；有损保持 ≤192 kHz；80 kHz 断崖搜索上限、
+  352.8/384；WAV/AIFF/WavPack/APE/TTA/SHN 支持全部四个；有损保持 ≤192 kHz；80 kHz 断崖搜索上限、
   `STANDARD_RATES` 与 NFFT/证据校准仍待后续算法阶段）、原生 DSD 只读位流层（DSF/DSDIFF raw/
   DST；DSF/DSDIFF 有界头与块校验、DSF 块填充/位序/可选 ID3v2 指针、DSDIFF PROP/FS/CHNL/
   CMPR/FRTE 校验与已知且唯一 CHNL 声道 ID，DST 通过低层 `decode::dst` 直接解码且失败拒绝；
@@ -161,8 +165,8 @@
   共享标签校验、跨平台文件身份/快照、Track/CUE/引用源解析、有界流式取消/限额 harness；
   显式 `FlacSpanMode`（默认 `FullFile`：FLAC 全文件 MD5、WavPack 全块 CRC、APE 全帧 CRC；
   `SeekSpan` 可按 span seek 并提前停止，只验证覆盖帧/块 CRC 与精确 span 帧数；无损 PCM
-  直接 seek；TTA 帧对齐并校验覆盖帧 CRC；有损顺序解码到 span 末；DSD 只读覆盖位流/帧且不做频域推断）、`audio_test` fuzz
-  目标与 WavPack/APE/TTA/PCM/有损/DSD 语料、坏夹具生成器、FLAC 与 WavPack 10 分钟长文件压力/取消
+  直接 seek；TTA 帧对齐并校验覆盖帧 CRC；SHN 从头顺序解码到 span 末；有损顺序解码到 span 末；DSD 只读覆盖位流/帧且不做频域推断）、`audio_test` fuzz
+  目标与 WavPack/APE/TTA/SHN/PCM/有损/DSD 语料、坏夹具生成器、FLAC 与 WavPack 10 分钟长文件压力/取消
   测试；外部 `wvunpack`/`ffmpeg` 仅作夹具/对齐 oracle。Windows 实机行为仍待实测。
 - **A1 只读引擎（核心 + 任务/IPC/CLI 已完成，A2 UI 待做）**：`crates/v1vid-core/src/audio_test/{spectrum,evidence}.rs`
   用 `StrictReader` + `realfft` 做两遍有界流式计算（最大窗 RMS → 活跃窗 Hann 单边平均 PSD），
@@ -194,7 +198,7 @@
   （按专辑勾选并合并曲目路径，通过 `scope=paths` 提交），picker/选择状态仅在会话内并进入
   `form_revision`。`模式：全曲复核 / 快速抽检` 支持 quick：最多 12 段 × 4 s 均匀含首尾、短曲
   合并重叠区间、分段 span 读取（FLAC/WavPack/APE/TTA `SeekSpan`，FLAC 不校验全文件 MD5、
-  TTA/WavPack/APE 仅校验覆盖帧/块 CRC；WAV/RF64/Wave64/AIFF 直接 seek；有损 quick 单次解码首尾抽样
+  TTA/WavPack/APE 仅校验覆盖帧/块 CRC；SHN 与 ALAC 从头顺序解码到区间末；WAV/RF64/Wave64/AIFF 直接 seek；有损 quick 单次解码首尾抽样
   包络并只收集抽样区间（在内存做 RMS/PSD 两遍，避免每段从头重解码）；DSD 仅校验覆盖位流
   范围且不输出频域证据）、输出
   采样段数/覆盖率/帧数/有效秒/静音占比/实际区间，报告

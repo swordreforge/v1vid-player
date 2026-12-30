@@ -17,8 +17,8 @@ processes; both UIs talk to the daemon over local IPC.
 ## Highlights
 
 - **Formats**: MP3/FLAC/Opus/AAC-LC/HE/xHE-AAC, DSF/DSDIFF (including DST),
-  WavPack (including DSD), Monkey's Audio (APE), True Audio (TTA), CAF (LPCM/ALAC),
-  WAV/RF64/BW64/Wave64, AIFF, CUE virtual tracks.
+  WavPack (including DSD), Monkey's Audio (APE), True Audio (TTA), Shorten (SHN),
+  CAF (LPCM/ALAC), WAV/RF64/BW64/Wave64, AIFF, CUE virtual tracks.
 - **Audio**: PipeWire f32 output; `fixed48` / `follow` / `bitperfect` modes;
   native DSD passthrough (with safe restore journal) and Windows DoP; 16-band
   dynamic-capable EQ; spatial stage (matrix, per-channel EQ, width/balance, bass

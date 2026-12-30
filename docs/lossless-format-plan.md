@@ -1,6 +1,6 @@
 # 无损格式补全计划
 
-状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、有损 CAF（AAC/MP3/Opus 严格只读层）、RF64/BW64/Wave64 播放/扫描/严格层、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）、多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）与 TTA（TTA1 format 1 整数 16–24-bit，播放/扫描/严格只读层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
+状态：**P1 实施中**（P0-1 ALAC、P0-2 32-bit/float、P0-3 WavPack hybrid、P0-4a 多声道播放/逐声道测试、P0-4b WavPack 多声道 set/mask 已完成；P1 首批 CAF（LPCM/ALAC 扫描/播放/音频测试严格层）、有损 CAF（AAC/MP3/Opus 严格只读层）、RF64/BW64/Wave64 播放/扫描/严格层、DSD-in-WavPack（DSD64–1024，单/双声道与多声道 0x0D mask 下混，播放/扫描/音频测试严格层）、多声道 DSF/DSDIFF（DSF channel type 1–7 到 5.1、DSDIFF CHNL 布局下混 stereo，播放/扫描/严格层）、TTA（TTA1 format 1 整数 16–24-bit，播放/扫描/严格只读层）与 Shorten（独立 v2/v3 整数驱动，WAV/AIFF 头，filetype 2/3/5 mono/stereo，播放/扫描/严格只读层）已完成，其余 P1 候选待排期；不改变生产分类、目标、试算或写路径）。
 范围：播放/曲库扫描格式覆盖与 `audio_test` 严格只读层；不包含新增编码器、转码或替换流程。
 基线：`99dc8f9`（2026-12-29）。
 
@@ -31,7 +31,7 @@
 | DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）、ALAC（低层解码器，pakt/壳校验）与有损 AAC/MP3/Opus（低层解码器，ESDS/OpusHead、pakt priming/remainder/帧校验、Opus 多声道下混），FullFile/SeekSpan/quick | 无 |
 | TTA | `oxideav-tta` 0.0.6：TTA1 format 1 整数 16–24-bit mono/stereo 播放（format 2/3、>2 声道明确拒绝，无声道布局），内存映射逐帧解码，损坏 seek 表 CRC 仅线性播放并拒绝 seek；扫描解析 TTA1 头/seek 几何、ID3v2/APEv2/ID3v1 标签/封面并标记无损 | TTA1 format 1 整数 16–24-bit 1–6 声道逐声道；自解析有界头/seek 表 CRC32 + 低层 `oxideav-tta::decode_frame` 逐帧 CRC；可选 ID3v2 前缀、尾随 APEv2/ID3v1 边界校验；FullFile 全帧校验、SeekSpan/quick 帧对齐并校验覆盖帧 | 8-bit/format 2/format 3 拒绝；播放多声道不支持（头部无布局）；无全文件校验和 |
-| Shorten | 不支持（暂缓） | 不支持 | 2026-12-30 实际 API/互操作复核：`oxideav-shorten` 0.0.6 的 ZERO 块、u8 初始均值与 `H_skipbytes` 和 FFmpeg/格式语义不一致，且头部无采样率/总帧数/校验和；**暂缓接入**，待上游修复并补充参考夹具后再评估 |
+| Shorten | 独立驱动 `decode/shn.rs`：v2/v3 整数 `u8`/`s16hl`/`s16lh` mono/stereo，领先 WAV/AIFF `VERBATIM` 头提供采样率/声明帧数；`ZERO`=静音、u8 初始均值 128、DIFF0..3/QLPC（5 位小数、v2 offset 32、参考 order-0 `mean+1`）；拒绝 v0/v1、其他 filetype、>2 声道、非零 `H_skipbytes` 与有损 `BITSHIFT`；线性顺序解码/seek（无 seek 表）；扫描读取 ID3v2/APEv2/ID3v1 标签及 APEv2 封面并标记无损 | 独立低层驱动 `audio_test/shn.rs`：`ContainerKind::Shn`/`CodecKind::ShnInteger`，有界头/命令/verbatim 解析，WAV/AIFF 头率/声道/位深/声明帧数校验，逐块 predictor/历史/均值状态，u8 居中 128 输出，FullFile 全块/QUIT/帧数校验、从头顺序 SeekSpan/quick（无全流校验和） | 仅 v2/v3、filetype 2/3/5、mono/stereo、WAV/AIFF 头；无 seek 表（seek/span 线性解码）；无 24-bit/其他 filetype；非零 skipbytes 拒绝 |
 | TAK | 不支持 | 不支持 | 可行性/供应链评审完成（2026-12-30）：无官方码流规范；`tak-rs` 0.1.0 MPL-2.0 可作候选但发布版缺 master 修复且采用率低，暂缓接入；FFmpeg LGPL 解码器不使用 |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
 
@@ -185,7 +185,6 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
-| Shorten | 原参考实现非商业许可不可用；MIT `oxideav-shorten` 0.0.6 净室实现（见下）但实测核心语义与 FFmpeg 不兼容 | 暂缓接入，待上游修复/参考夹具 |
 | TAK | 无官方码流规范；`tak-rs` 0.1.0 供应链/法务评审完成（见上），暂缓接入 | 小众无损，待上游修复/法务确认 |
 
 ### TAK 公开规范/许可证可行性审计（2026-12-30）
@@ -353,6 +352,36 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
   另行按公开算法说明做独立净室实现并用 FFmpeg/参考流做 oracle；在此之前不引入该依赖、
   不写 `.shn` 播放/扫描/严格层代码。本轮未修改代码或提交夹具。
 
+P1 后续（2026-12-30）：已完成 **Shorten 独立驱动**（`decode/shn.rs`、`audio_test/shn.rs`、
+`scan/track.rs`、`decode/mod.rs`），不引入 `oxideav-shorten` 或参考实现代码，按公开格式/算法
+说明实现 v2/v3 整数路径：仅 filetype 2=`u8`、3=`s16hl`、5=`s16lh`，mono/stereo，要求领先
+`VERBATIM` 为完整 WAV（`fmt `/`data` 头）或 AIFF/AIFC（`COMM`/`SSND` 头，按需跳过 8 字节 SSND
+子头采样帧），从主机头读取采样率/声明帧数并校验声道/位深/帧对齐；拒绝版本 0/1、未知 filetype、
+>2 声道、非零 `H_skipbytes` 与有损非零 `BITSHIFT`。解码公式按公开文档修正了 crate 的缺陷：
+`ZERO` 产生全 0 采样并参与均值更新，u8 均值初始为 128，QLPC 系数 `svar(5)`、能量先于 order、
+v2 `lpcqoffset=32` 与 `ZERO` 语义，参考 order-0 QLPC 预测 `mean+1`；`BITSHIFT=0` 无损路径；
+每块轮转声道、等长校验、块级 `BLOCKSIZE` 只允许不大于当前值。播放端 `ShnReader` 映射文件、
+按位位置逐块解码（避免借用自引用）、支持顺序线性 seek；`decode/mod.rs` 路由 `.shn`。扫描
+`parse_file` 读取头/WAV-AIFF 头/声明时长，合并 ID3v2/APEv2/ID3v1 文本与 APEv2 封面并标记
+`SHN` 无损。严格层 `audio_test/shn.rs` 用独立低层 `ShnDecoder`/`FileBitReader`（不经播放
+`decode::Reader`），有界解析命令/verbatim/资源上限，校验样本范围（u8 居中为 `s-128` 供证据）、
+FullFile 解码到 QUIT 并核对声明帧数、SeekSpan/quick 从头顺序解码到 span 末（无 seek 表/无流
+校验和），新增 `ContainerKind::Shn`/`CodecKind::ShnInteger`。
+
+夹具由 `scripts/audio_test_proto/shn_fixtures.py` 以固定 LCG 种子独立写出 4 个 tracked
+`.shn`：`shn_44k_16b_stereo.shn`（WAV 44.1k/16/stereo/12,345 帧，覆盖 DIFF0..3、零块、尾块）、
+`shn_48k_16b_mono_qlpc.shn`（48k/16 mono，QLPC order1/2 + DIFF3/DIFF0/ZERO）、
+`shn_22k_8b_mono.shn`（22.05k/8 u8，DIFF0 起始均值 128 + 中段 ZERO + 尾块）、
+`shn_44k_16b_aiff_mono.shn`（AIFF 44.1k/16 mono，S16HL + 8 字节 SSND 子头跳过）。开发期用本机
+FFmpeg n9.1 对 4 个夹具逐样本解码核对全部一致（FFmpeg 仅作测试 oracle；order-0 QLPC 参考语义
+另由 Rust 单测固定，已知 FFmpeg 旧 order-0 路径与参考程序不同）。测试覆盖合成 header/坏
+version/filetype/channels/block/order/mean/skipbytes/命令/有损 bitshift/坏主机头/位深不匹配、
+播放/路由/seek、扫描与标签、严格层全量/span/quick/坏输入；`p3_bad_fixtures.py` 增至 161 例并
+扩充 fuzz `audio_test` 语料，新增 `shn` fuzz 目标与 `pipeline` `.shn` 路由；UI 更新跳过/quick/
+容器标签文案与测试。限制：v0/v1 不支持，filetype 仅 2/3/5，无 24-bit，mono/stereo，必须有
+WAV/AIFF 头，非零 `H_skipbytes`/有损 `BITSHIFT` 明确拒绝，无流校验和，无 seek 表（seek/span
+线性从头解码），quick 可能从头重复解码。
+
 明确不纳入：WMA Lossless、Dolby TrueHD/MLP、DTS-HD MA（专有/专利且缺少符合当前
 许可证政策的公开净室路径）。
 
@@ -380,3 +409,4 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 | 2026-12-30 | P1 Wave64 严格只读层 | 已完成 | 新增 `ContainerKind::Wave64` 与严格 `parse_w64`（GUID 头/24B chunk/8B 对齐、声明大小/边界/重复/缺失/对齐校验）；复用 PCM/float/WAVE_FORMAT_EXTENSIBLE 逐声道解码与 span/quick；新增合成 PCM16/5.1 夹具测试、坏容器测试、fuzz 语料 `valid_wav64_16b.w64` 及坏种子、UI 文案/测试；文档同步 |
 | 2026-12-30 | P1 有损 CAF 严格只读层 | 已完成 | `caf.rs` 支持 CAF AAC（有界 ESDS/ASC）、MP3（无 kuki）与 Opus（OpusHead/缺省布局、多声道下混），校验 pakt priming/remainder/valid 与逐包帧数；复用 `lossy.rs` 底层解码与顺序 span/quick；新增 4 个 tracked CAF 夹具、衍生脚本、坏夹具/fuzz 语料、UI 文案/测试与文档 |
 | 2026-12-30 | P1 TTA 播放/扫描/严格只读层 | 已完成 | 新增 `oxideav-tta 0.0.6`（MIT）与 `decode/tta.rs`（format 1 16–24-bit mono/stereo，逐帧解码/seek，拒绝 format 2/3/多声道，无声道布局）；扫描 TTA1 头/seek 几何与 ID3v2/APEv2/ID3v1 标签/封面并标记无损；`audio_test/tta.rs` 支持 1–6 声道逐声道、头/seek/帧 CRC32、FullFile/帧对齐 SeekSpan/quick、尾随标签校验；新增 3 个 tracked 确定性夹具与生成脚本、坏夹具/fuzz 语料/`tta` fuzz 目标、UI 文案/测试与文档 |
+| 2026-12-30 | P1 Shorten 独立驱动（播放/扫描/严格只读层） | 已完成 | 新增不依赖 `oxideav-shorten` 的 v2/v3 整数独立驱动 `decode/shn.rs`（U8/S16HL/S16LH、mono/stereo、WAV/AIFF 头校验、正确 ZERO/u8 均值/QLPC、拒绝 v0/v1/未知类型/多声道/skipbytes/有损 bitshift、线性 seek）；扫描 ID3v2/APEv2/ID3v1/封面并标记 SHN 无损；严格层 `audio_test/shn.rs` 支持 FullFile 帧数核对与从头顺序 SeekSpan/quick；4 个 tracked 夹具由 `shn_fixtures.py` 生成并与 FFmpeg oracle 核对；`p3_bad_fixtures.py` 161 例、fuzz `shn` 目标/语料与 UI 文案测试；文档同步 |

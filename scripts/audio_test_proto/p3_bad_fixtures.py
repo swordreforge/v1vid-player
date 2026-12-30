@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic malformed container fixtures for the P3 strict harness.
 
-The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/lossy
+The script derives bad FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/SHN/lossy
 (including lossy CAF) and DSD (DSF/DSDIFF/DST) cases from repository fixtures
 and synthetic audio without reading any user music. It writes a manifest with SHA-256 hashes and can copy
 a curated subset into the tracked libFuzzer corpus.
@@ -14,10 +14,13 @@ import hashlib
 import json
 import math
 import struct
+import sys
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shn_fixtures as shnf  # noqa: E402
 FLAC_16 = ROOT / "crates/v1vid-core/tests/fixtures/tag_test.flac"
 FLAC_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/stereo_96k_24b.flac"
 WAVPACK_16 = ROOT / "fuzz/corpus/wavpack/tone.wv"
@@ -33,6 +36,10 @@ MULTI_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/aiff_51_48k_24b
 MULTI_WAVPACK = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/wavpack_51_48k_24b.wv"
 CAF_LPCM = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_lpcm_51_48k_24b.caf"
 CAF_ALAC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/caf_alac_96k_24b_stereo.caf"
+SHN_STEREO = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/shn_44k_16b_stereo.shn"
+SHN_QLPC = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/shn_48k_16b_mono_qlpc.shn"
+SHN_U8 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/shn_22k_8b_mono.shn"
+SHN_AIFF = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/shn_44k_16b_aiff_mono.shn"
 TTA_16 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_22k_16b_stereo.tta"
 TTA_24 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_48k_24b_mono.tta"
 TTA_51 = ROOT / "crates/v1vid-core/tests/fixtures/audio_test/tta_51_48k_16b.tta"
@@ -1114,6 +1121,66 @@ def build_cases() -> dict[str, tuple[bytes, str]]:
     cases["tta-trailing.tta"] = (tta16 + b"junk", "TTA1 trailing garbage after frames")
     cases["tta-truncated.tta"] = (tta16[:-1], "truncated TTA1 frame payload")
 
+    shn_stereo = SHN_STEREO.read_bytes()
+    shn_qlpc = SHN_QLPC.read_bytes()
+    shn_u8 = SHN_U8.read_bytes()
+    shn_aiff = SHN_AIFF.read_bytes()
+    cases["valid_shn_44k_16b_stereo.shn"] = (shn_stereo, "valid 44.1 kHz stereo 16-bit SHN v2")
+    cases["valid_shn_48k_16b_qlpc.shn"] = (shn_qlpc, "valid 48 kHz mono 16-bit QLPC SHN v2")
+    cases["valid_shn_22k_8b_mono.shn"] = (shn_u8, "valid 22.05 kHz mono 8-bit SHN v2")
+    cases["valid_shn_44k_16b_aiff.shn"] = (shn_aiff, "valid 44.1 kHz AIFF-wrapped 16-bit SHN v2")
+    bad = bytearray(shn_u8)
+    bad[4] = 1
+    cases["shn-bad-version.shn"] = (bytes(bad), "SHN v1 version rejected")
+    cases["shn-truncated.shn"] = (shn_u8[:-60], "truncated SHN stream")
+
+    def shn_header(writer, filetype, channels, blocksize, max_lpc, mean, skip=0):
+        for value in (filetype, channels, blocksize, max_lpc, mean, skip):
+            writer.write_ulong(value)
+
+    writer = shnf.BitWriter()
+    shn_header(writer, 2, 1, 4, 0, 4, skip=1)
+    writer.write_verbatim(shnf.wav_header(22_050, 1, 8, 4))
+    writer.write_uvar(shnf.FN_QUIT, 2)
+    cases["shn-bad-skipbytes.shn"] = (
+        b"ajkg\x02" + writer.finish_word_aligned(),
+        "SHN nonzero H_skipbytes rejected",
+    )
+    writer = shnf.BitWriter()
+    shn_header(writer, 4, 1, 4, 0, 4)
+    writer.write_verbatim(shnf.wav_header(22_050, 1, 8, 4))
+    writer.write_uvar(shnf.FN_QUIT, 2)
+    cases["shn-bad-filetype.shn"] = (
+        b"ajkg\x02" + writer.finish_word_aligned(),
+        "SHN unsupported filetype 4 rejected",
+    )
+    writer = shnf.BitWriter()
+    shn_header(writer, 2, 1, 4, 0, 4)
+    writer.write_verbatim(b"XXXX")
+    writer.write_uvar(shnf.FN_QUIT, 2)
+    cases["shn-bad-host.shn"] = (
+        b"ajkg\x02" + writer.finish_word_aligned(),
+        "SHN leading verbatim is not a WAV/AIFF header",
+    )
+    writer = shnf.BitWriter()
+    shn_header(writer, 2, 1, 4, 0, 0)
+    writer.write_verbatim(shnf.wav_header(22_050, 1, 8, 4))
+    writer.write_uvar(6, 2)
+    writer.write_uvar(4, 2)
+    writer.write_uvar(shnf.FN_QUIT, 2)
+    cases["shn-lossy-bitshift.shn"] = (
+        b"ajkg\x02" + writer.finish_word_aligned(),
+        "SHN lossy nonzero BITSHIFT rejected",
+    )
+    writer = shnf.BitWriter()
+    shn_header(writer, 2, 1, 4, 0, 4)
+    writer.write_verbatim(shnf.wav_header(22_050, 1, 8, 4))
+    writer.write_uvar(10, 2)
+    cases["shn-bad-command.shn"] = (
+        b"ajkg\x02" + writer.finish_word_aligned(),
+        "SHN unknown function code rejected",
+    )
+
     cases["valid_alac_44k_16b_mono.m4a"] = (
         alac16,
         "16-bit mono 44.1 kHz ALAC in M4A",
@@ -1342,6 +1409,14 @@ CORPUS_SEEDS = [
     "valid_tta_22k_16b_stereo.tta",
     "valid_tta_51_48k_16b.tta",
     "tta-bad-header-crc.tta",
+    "valid_shn_44k_16b_stereo.shn",
+    "valid_shn_48k_16b_qlpc.shn",
+    "valid_shn_22k_8b_mono.shn",
+    "valid_shn_44k_16b_aiff.shn",
+    "shn-bad-version.shn",
+    "shn-bad-skipbytes.shn",
+    "shn-lossy-bitshift.shn",
+    "shn-bad-command.shn",
     "caf-bad-channels.caf",
     "caf-pakt-mismatch.caf",
     "caf-aac-missing-kuki.caf",
@@ -1405,6 +1480,10 @@ def main() -> int:
             "tta_16": str(TTA_16.relative_to(ROOT)),
             "tta_24": str(TTA_24.relative_to(ROOT)),
             "tta_51": str(TTA_51.relative_to(ROOT)),
+            "shn_stereo": str(SHN_STEREO.relative_to(ROOT)),
+            "shn_qlpc": str(SHN_QLPC.relative_to(ROOT)),
+            "shn_u8": str(SHN_U8.relative_to(ROOT)),
+            "shn_aiff": str(SHN_AIFF.relative_to(ROOT)),
             "dsd_wv_tone": str(DSD_WV_TONE.relative_to(ROOT)),
             "dsd_wv_stored": str(DSD_WV_STORED.relative_to(ROOT)),
             "dsd_wv_512": str(DSD_WV_512.relative_to(ROOT)),

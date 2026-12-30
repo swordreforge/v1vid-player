@@ -15,6 +15,7 @@ pub mod evidence;
 pub mod identity;
 pub mod job;
 mod lossy;
+mod shn;
 pub mod source;
 pub mod spectrum;
 pub mod strict;

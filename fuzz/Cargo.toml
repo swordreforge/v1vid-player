@@ -64,6 +64,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "shn"
+path = "fuzz_targets/shn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aac"
 path = "fuzz_targets/aac.rs"
 test = false

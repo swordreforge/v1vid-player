@@ -9,7 +9,7 @@
   files are probed from the first block and labeled `DSD` with native bit rate/channels.
 - Cover art: embedded ID3/FLAC/MP4/Ogg pictures are extracted to
   `~/.cache/v1vid/covers`, and so are APEv2 `Cover Art (Front)` items in WavPack,
-  Monkey's Audio, TTA and MP3 files (lofty keeps those out of its unified picture list, so
+  Monkey's Audio, TTA, SHN and MP3 files (lofty keeps those out of its unified picture list, so
   the scan reads the tag itself). The sidecar fallback (`cover`/`folder`/`front`/
   `album`/`artwork` images in the same directory, or a single image file) is a guess,
   so it is off by default through `config.json.strict_covers = true`: a track without
@@ -173,6 +173,17 @@
   TTA1 header/seek geometry, optional ID3v2 prefix and trailing APEv2/ID3v1 tags and
   marks `.tta` lossless; APEv2 covers work like WavPack/APE. Fixtures are deterministic
   synthetic PCM encoded by `ffmpeg` only as a test-fixture oracle (`scripts/audio_test_proto/tta_fixtures.py`).
+- Shorten (`.shn`) playback is an in-tree independent v2/v3 integer driver (`decode/shn.rs`, no
+  `oxideav-shorten` dependency): filetypes 2=`u8`, 3=`s16hl`, 5=`s16lh`, mono/stereo, memory-mapped
+  sequential decode with reference-correct `ZERO` (silence), u8 starting mean 128, DIFF0..3 and
+  QLPC (5 fractional bits, v2 offset 32; reference order-0 `mean+1`). Version 0/1, other filetypes,
+  >2 channels, nonzero `H_skipbytes`, lossy nonzero `BITSHIFT`, or a missing/malformed leading
+  WAV/AIFF `VERBATIM` header are rejected explicitly. Seek is linear from the start (no parsed
+  seek table). Scanning validates the header/WAV-AIFF verbatim rate/frame count, reads
+  ID3v2/APEv2/ID3v1 tags and APEv2 covers, and marks `.shn` lossless; fixtures are deterministic
+  synthetic PCM written by `scripts/audio_test_proto/shn_fixtures.py` and independently checked
+  against FFmpeg's decoder during development. See `docs/lossless-format-plan.md` for the Shorten
+  API/interop audit and why the external crate is not used.
 - CUE virtual tracks: `The Beatles - Abbey Road.cue` (single `FILE`, 17 `INDEX 01`)
   becomes 17 rows whose `path` is `…/The Beatles - Abbey Road.wv#cueN` and whose
   `media_path` is the album; the whole-file row is not listed. Playback seeks to the
@@ -511,10 +522,14 @@
   spectral inference), and 16/24-bit
   mono/stereo APE (lossless sample-rate whitelist includes
   352.8/384/705.6/768 kHz; FLAC is capped at 655350 Hz so FLAC covers 352.8/384, while
-  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA cover all four; lossy stays ≤192 kHz and high-rate evidence
+  WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/SHN cover all four; lossy stays ≤192 kHz and high-rate evidence
   algorithm updates remain pending), strict TTA (TTA1 format 1, 16–24-bit, 1–6 channels per-channel,
   bounded header/seek-table/frame CRC32 validation, optional ID3v2 and trailing APEv2/ID3v1 tags,
-  frame-aligned `SeekSpan`/quick and FullFile full-frame verification, no container checksum), native DSD read-only bitstream support for
+  frame-aligned `SeekSpan`/quick and FullFile full-frame verification, no container checksum),
+  strict SHN (independent v2/v3 integer driver, U8/S16HL/S16LH, mono/stereo, WAV/AIFF verbatim
+  header rate/declared-frame validation, bounded commands/verbatim, `FullFile` frame-count/QUIT
+  verification, sequential `SeekSpan`/quick, u8 centered by 128 for evidence, lossy/skipbytes/
+  unsupported shapes rejected), native DSD read-only bitstream support for
   DSF/DSDIFF raw/DST (DSD64–1024; DSF channel types 1–7 up to 6 channels, raw DSDIFF
   1–8 channels, DST 1–6 channels; exact 1-bit spans, DST via low-level decoder with
   failures rejected, `DsdObservation` with `spectral_analysis=false` and per-channel
@@ -557,8 +572,8 @@
   plus searchable multi-path/album-range pickers that start explicit `scope=paths` jobs and
   a full/quick mode toggle (quick samples at most 12 × 4 s ranges with coverage/range/silence
   metadata and `complete=false`; quick FLAC/WavPack/APE/TTA use span seeks, with FLAC skipping
-  whole-file MD5 and TTA/WavPack/APE checking only covered-frame/block CRCs; ALAC decodes
-  sequentially to the span end without a full-stream checksum; WAV/RF64/Wave64/AIFF seek directly;
+  whole-file MD5 and TTA/WavPack/APE checking only covered-frame/block CRCs; SHN and ALAC decode
+  sequentially from the start to the span end without a full-stream checksum; WAV/RF64/Wave64/AIFF seek directly;
   lossy formats decode sequentially to keep codec state exact and stop at
   the span end; lossy quick mode decodes one first-to-last sampled-range envelope and
   collects only sampled ranges in memory before the equivalent RMS/PSD passes; DSD quick

@@ -90,6 +90,8 @@ pub enum ContainerKind {
     Ape,
     #[serde(rename = "tta")]
     Tta,
+    #[serde(rename = "shn")]
+    Shn,
     #[serde(rename = "mp3")]
     Mp3,
     #[serde(rename = "aac")]
@@ -137,6 +139,7 @@ pub enum CodecKind {
     WavPackDsd,
     ApeInteger,
     TtaInteger,
+    ShnInteger,
     WavPackFloat,
     Mp3Float,
     AacFloat,
@@ -471,6 +474,7 @@ enum ReaderState {
     WavPack(Box<super::wavpack::WavPackState>),
     Ape(Box<super::ape::ApeState>),
     Tta(Box<super::tta::TtaState>),
+    Shn(Box<super::shn::ShnState>),
     Lossy(Box<super::lossy::LossyState>),
     Dsd(Box<super::dsd::DsdState>),
 }
@@ -603,6 +607,21 @@ impl StrictReader {
                 state: ReaderState::Tta(Box::new(state)),
             });
         }
+        if open_file
+            .path()
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("shn"))
+            || (header_len >= 4 && header[..4] == *b"ajkg")
+        {
+            let (probe, state) =
+                super::shn::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+            return Ok(Self {
+                probe,
+                open_file,
+                state: ReaderState::Shn(Box::new(state)),
+            });
+        }
         if header_len >= 4 && header[..4] == *b"DSD " {
             let (probe, state) =
                 super::dsd::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
@@ -655,6 +674,15 @@ impl StrictReader {
                     state: ReaderState::Tta(Box::new(state)),
                 });
             }
+            if let Ok(Some(_)) = crate::decode::shn::stream_offset(open_file.file_mut(), file_len) {
+                let (probe, state) =
+                    super::shn::open(&mut open_file, span_ms, chunk_frames, flac_span_mode)?;
+                return Ok(Self {
+                    probe,
+                    open_file,
+                    state: ReaderState::Shn(Box::new(state)),
+                });
+            }
         }
         let (probe, state) =
             super::lossy::open(&mut open_file, span_ms, chunk_frames, flac_span_mode).map_err(
@@ -662,7 +690,7 @@ impl StrictReader {
                     if error.code() == ErrorCode::UnsupportedContainer {
                         AudioTestError::new(
                             ErrorCode::UnsupportedContainer,
-                            "input is not a supported FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/DSF/DFF or MP3/AAC/Opus stream",
+                            "input is not a supported FLAC/ALAC/WAV/RF64/Wave64/AIFF/WavPack/APE/TTA/SHN/DSF/DFF or MP3/AAC/Opus stream",
                         )
                     } else {
                         error
@@ -971,6 +999,7 @@ impl StrictReader {
             ReaderState::WavPack(state) => super::wavpack::next_chunk(&mut self.open_file, state),
             ReaderState::Ape(state) => super::ape::next_chunk(&mut self.open_file, state),
             ReaderState::Tta(state) => super::tta::next_chunk(&mut self.open_file, state),
+            ReaderState::Shn(state) => super::shn::next_chunk(&mut self.open_file, state),
             ReaderState::Lossy(state) => super::lossy::next_chunk(&mut self.open_file, state),
             ReaderState::Dsd(state) => super::dsd::next_chunk(&mut self.open_file, state),
         }

@@ -17,7 +17,7 @@ use crate::scan::extension_is;
 /// binary items, not a picture list, so the formats that use it need the
 /// fallback in [`ape_cover`]; every other format would only pay for a seek
 /// that can never find a tag.
-const APEV2_EXTENSIONS: &[&str] = &["wv", "ape", "tta", "mp3"];
+const APEV2_EXTENSIONS: &[&str] = &["wv", "ape", "tta", "shn", "mp3"];
 /// Image extensions a relaxed scan may borrow from the audio directory.
 const SIDECAR_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
 

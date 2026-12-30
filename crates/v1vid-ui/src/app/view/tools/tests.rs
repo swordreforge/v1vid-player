@@ -1076,6 +1076,19 @@ fn audio_test_tab_builds_loading_running_report_and_old_daemon_states() {
     let tta_spec = super::audio_test::audio_test_entry_spec_line(&tta_entry);
     assert!(tta_spec.contains("24 bit 整数"));
     assert!(tta_spec.contains("tta"));
+    let mut shn_entry = tta_entry.clone();
+    if let Some(evidence) = &mut shn_entry.evidence {
+        evidence.container = ContainerKind::Shn;
+        evidence.sample_format = v1vid_core::audio_test::SampleFormat::Integer;
+        evidence.lossy = false;
+        evidence.sample_rate = 44_100;
+        evidence.bits_per_sample = 16;
+        evidence.source_frames = 12_345;
+    }
+    let shn_spec = super::audio_test::audio_test_entry_spec_line(&shn_entry);
+    assert!(shn_spec.contains("16 bit 整数"));
+    assert!(shn_spec.contains("shn"));
+
     let mut tta_multichannel_entry = tta_entry.clone();
     if let Some(evidence) = &mut tta_multichannel_entry.evidence {
         evidence.bits_per_sample = 16;
