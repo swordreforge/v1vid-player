@@ -30,7 +30,8 @@
 | APE | 16/24-bit 整数（格式本身不定义 32-bit）；多声道明确拒绝 | 16/24-bit 单/双声道 | 多声道（oxideav/格式支持有限） |
 | DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）、ALAC（低层解码器，pakt/壳校验）与有损 AAC/MP3/Opus（低层解码器，ESDS/OpusHead、pakt priming/remainder/帧校验、Opus 多声道下混），FullFile/SeekSpan/quick | 无 |
-| TTA / TAK / Shorten | 不支持 | 不支持 | 小众无损（P1，先做许可证/净室可行性） |
+| TTA / Shorten | 不支持 | 不支持 | 小众无损（P1，公开规范/旧算法净室实现） |
+| TAK | 不支持 | 不支持 | 可行性确认（2026-12-30）：无官方码流规范；候选依赖 `tak-rs` 0.1.0（MPL-2.0，非官方草案）需法务/成熟度评审；FFmpeg LGPL 解码器不使用 |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
 
 ALAC 与现有 AArch/测试限制说明：
@@ -170,8 +171,32 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
 | TTA | 公开规范做净室实现；先审计 | 小众无损 |
-| TAK | 先确认公开规范与净室可行性 | 小众无损 |
+| TAK | 无官方码流规范；可评估 MPL-2.0 依赖 `tak-rs` 0.1.0（非官方草案，见下） | 小众无损，条件可行 |
 | Shorten | 旧公开算法净室实现 | 旧库兼容 |
+
+### TAK 公开规范/许可证可行性审计（2026-12-30）
+
+- **官方公开资料**：`thbeck.de/Tak/Tak.html` 将 TAK 容器称为专有格式；官方 TAK 2.3.3
+  ZIP（2022-06-30）的 SDK 仅提供 Windows DLL 解码接口与 `takStream.pas` 容器源码，许可为
+  freeware、仅限私人/非商业/教育科研用途，商业应用需作者书面许可；`takStream.pas`
+  头部注明容器模块“Do with it, whatever you want”，但要求不得脱离 SDK 分发且修改版需标明
+  非官方。该源码描述容器/帧头/CRC/元数据/seek 结构，**不包含音频压缩码流算法规范**。
+- **码流规范现状**：未找到 Thomas Becker 发布的官方 TAK 音频码流规范；公开可用的解码实现
+  长期只有 FFmpeg `libavcodec/takdec.c`（LGPL-2.1+，社区资料称其为逆向实现）及派生的
+  `pure-tak-decoder`（同样取自 FFmpeg）。按本项目许可证策略，不能复制或静态并入这些 LGPL
+  代码，官方 Windows 非商业 SDK/DLL 也不能作为跨平台运行时依赖。
+- **新可选实现**：crates.io `tak-rs` 0.1.0（MPL-2.0，仓库 `Shizuku-in/tak-rs`，2026-12-15
+  发布；纯 Rust、`#![forbid(unsafe_code)]`）提供 TAK 1.x/2.x 编解码、1–6 声道、8/16/24-bit、
+  seek、损坏恢复、APEv2 与 CUE 支持，并随 crate 发布 `docs/format.md`（MPL-2.0，标注为
+  “unofficial TAK format draft”，含帧/残差/预测/立体声/旧版 codec 0 规则与测试向量）。
+  独立运行其测试：30 通过、1 ignored（与 TAKC 2.3.3 的 interop 测试需外部运行器）。
+  MPL-2.0 已在 `deny.toml` 允许列表中（与 Symphonia 文件级 copyleft 处理一致），前提是作为
+  未修改的外部 crate 依赖使用，不 patch 进本仓库，并在接入时更新 `THIRD_PARTY_NOTICES.md`
+  与生成依赖表。
+- **结论**：**没有官方公开码流规范可直接做独立净室实现**；若允许引入新的 MPL-2.0 外部依赖，
+  则技术上**条件可行**（`tak-rs` + 本项目的严格只读/播放封装），但需先完成法务/供应链评审，
+  并用官方 TAKC 2.3.3 生成/核对 tracked 夹具（覆盖 2.x stereo/multichannel、1.x legacy、
+  24-bit、损坏恢复与 seek）验证互操作性；在评审通过前不把 TAK 标为已支持。
 
 明确不纳入：WMA Lossless、Dolby TrueHD/MLP、DTS-HD MA（专有/专利且缺少符合当前
 许可证政策的公开净室路径）。
