@@ -65,11 +65,14 @@ callback only copies bytes: the converted path costs 31% of a core and doing tha
 the audio callback made it stutter (one 16 KB block is several ms of audio, and a cache
 miss is an xrun). A seek goes back over a channel, the queued blocks are dropped, and
 the producer stays alive after end-of-stream so seeking back works. The DSD→PCM decimation is a 4th-order CIC (four
-wrapping integer integrator/comb pairs, ÷8) followed by 63/255-tap stages at
-352.8 kHz, which is also what makes the top octave flat (`ChannelFilter` used to put
--6 dB at 20 kHz); its dot products go through `dot`, an AVX2+FMA (8-wide, four
-accumulators) or NEON kernel with a scalar fallback, because Rust cannot vectorise an FP
-reduction on its own. A plain boxcar is *not* enough: a ÷8 moving sum is only ~-21 dB
+wrapping integer integrator/comb pairs, ÷8–32 so the intermediate is 352.8/705.6 kHz)
+followed by 63/255-tap stages at 352.8 kHz, which is also what makes the top octave flat
+(`ChannelFilter` used to put -6 dB at 20 kHz); its dot products go through `dot`, an
+AVX2+FMA (8-wide, four accumulators) or NEON kernel with a scalar fallback, because
+Rust cannot vectorise an FP reduction on its own. The CIC consumes complete factor-bit
+groups through precomputed per-byte `B0..B3` tables (one lookup per byte for the
+common factor 8) and falls back to the bit-wise `push` only for a phase-misaligned or
+partial tail; the grouped update is tested bit-identical to the bit-wise recurrence. A plain boxcar is *not* enough: a ÷8 moving sum is only ~-21 dB
 down at its fold, which lands at 22 kHz, i.e. inside the audio band where no later stage
 can remove it (measured -47 dBFS of signal-dependent noise before the order was fixed).
 Measured: DSD512 47% → 6% of a core per channel. `converted` is `decode/dsd_convert.rs`, opt-in via

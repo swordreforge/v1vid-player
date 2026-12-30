@@ -95,7 +95,17 @@
 - 新增 `player/state.rs` 单测覆盖缓存三态选择与 software/unavailable 回退；验证 `cargo test -p v1vid-core` 758 passed/16 ignored、`cargo test -p v1vid-ui` 495 passed/2 ignored、fmt/clippy/rustdoc/Windows 交叉 check 通过。
 - 注：`Shared::sync_output_rate` 的 `wait_for_sink_rate` 仍在速率协商的 ~700ms 窗口内每 40ms 调一次 `pactl list sinks`；这是独立的一次性握手路径，不属于 `player.state` 风暴。
 
-## 6. 复现说明
+## 6. DSD 滤波优化记录（2026-12-30）
+
+- 位置：`crates/v1vid-core/src/decode/dsd/filter.rs`。
+- 观察：旧 `push` 每 1 bit 更新 4 级 64 位整数积分器，且 `process_into` 每 bit 走一次 `Option`/`decimate`；perf 中约占 `process_into` 的 62%。新代码保持 4 阶 CIC 数学和 wrapping 语义不变：
+  1. `CicStage::push_group` 用 `factor`（8/16/32）位一次更新：将 R 步积分展开为 `B0..B3` 仿射增量，按字节预计算 4/8/16 KiB 表（LSB-first）直接求和，再更新 4 级积分器和 4 级 comb；输出 `sample as i64 as f32 / gain` 与旧路径一致。
+  2. 对齐的整组走 `push_group`；`phase != 0` 或字节末尾不足一组时仍走原逐 bit `push`，保证跨块/尾字节行为不变。
+  3. FIR `Stage` 固定 ×2 抽取，改为 `skip_next` 布尔相位；`ChannelFilter::decimate` 增加单 stage 快路径；`decimation` 缓存在 `ChannelFilter`，不再每块通过 `Vec` 重算。
+- 验证：新增 `filter.rs` 单测，512 组随机字节对 factor 8/16/32 比较 `push_group` 与逐 bit `push` 的 `to_bits`/积分器/comb/phase 完全一致；新增跨块边界与尾字节一致性测试。`cargo test -p v1vid-core --lib decode::dsd::` 全过；`dsd_realtime_factor`（测试 profile，单声道 1s）DSD512 从约 22 ms 降至约 11–13 ms，DSD64 从约 7 ms 降至约 5–6 ms（短时测试有波动）。
+- 说明：FIR 255-tap 点积仍是主要剩余开销（新采样中约一半以上），继续压缩空间有限；本轮未改 `simd::dot` 的求和顺序，保持既有数值结果确定性。
+
+## 7. 复现说明
 
 - 本地 profiling 构建命令（临时，不提交）：
   `RUSTFLAGS="-C force-frame-pointers=yes -C debuginfo=1 -C strip=none ..." cargo +nightly build --release --target x86_64-unknown-linux-gnu -Zbuild-std`

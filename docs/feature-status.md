@@ -105,8 +105,9 @@
 - AAC/M4A playback: Symphonia MP4 demux → `fdk-aac-rs` (pure-Rust FDK-AAC port),
   covering AAC-LC, HE-AAC and xHE-AAC/USAC (`mp4a.40.42`). Clicking a track starts it;
   playback state also syncs the wall/queue selection.
-- DSF/DSD64/128/256/512/1024 playback: DSF container parser → multistage FIR low-pass/decimation
-  to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF metadata pointer.
+- DSF/DSD64/128/256/512/1024 playback: DSF container parser → 4th-order CIC + multistage
+  FIR low-pass/decimation to 176.4 kHz → 48 kHz; ID3v2 tags and cover are read from the DSF
+  metadata pointer.
   DSF channel types 1–7 (mono/stereo/3ch/quad/3.1/5.0/5.1) are validated against the
   channel count; multichannel files downmix to stereo by speaker position.
 - DSDIFF (`.dff`) playback: FRM8 chunk walk for `PROP` (`FS`, `CHNL`, `CMPR`) and the
@@ -679,7 +680,9 @@
   restores the normal profile.
 - DSD decoding is cheap now: the wide decimation stage is a 4th-order integer CIC and the
   remaining FIRs run at 352.8 kHz through an AVX2+FMA/NEON dot product (scalar on other
-  targets). Measured 6% of a core per channel for DSD512 (it was 47%), and the 44.1 kHz
+  targets); complete factor-bit CIC groups use precomputed per-byte tables with a
+  bit-identical per-bit fallback for partial tails. Measured 6% of a core per channel
+  for DSD512 (it was 47%), and the 44.1 kHz
   resampler is 0.2% (it was rubato at 27%). End to end a DSD512 PCM track costs ~27% of a
   core where it used to saturate one, and a 44.1 kHz FLAC 4% where it was 24%.
   `v1vid-core` is still built with `opt-level = 3` in the dev profile so debug playback
