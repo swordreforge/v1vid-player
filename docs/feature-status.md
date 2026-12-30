@@ -488,7 +488,16 @@
   at about 3:08, now it plays to 215.0 s; loop `all` advances and loop `off` stops.
 - Linear crossfade (0 / 2s / 5s via UI and CLI, arbitrary ms via `ctl crossfade`),
   implemented by holding the outgoing tail and mixing it with the incoming head.
-- LRC sidecar parsing, encoding detection, `ctl lyric`.
+- LRC sidecar parsing, encoding detection, `ctl lyric`. Same-timestamp rows group into
+  one line (a word-timed row wins, otherwise the first row); remaining rows become
+  translations, so a bilingual/trilingual local LRC no longer produces zero-duration
+  duplicate lines. Language-tagged sidecars (`song.zh.lrc`/`song.en.lrc`/`song.ja.lrc`/
+  `song.trans.lrc`/`song.tlyric.lrc`) merge with the base `song.lrc` by role; online
+  `trans` tracks align by order with a 500 ms timestamp tolerance (repeated chorus lines
+  pair in order, `//` placeholders skip). `LyricLine.translations` keeps text, script
+  language and source; the legacy single `translation` field remains for old caches and
+  clients. UI/overlay/lite show one selected translation (default zh→en→ja→ko, skipping
+  the primary language) under the original; the stage accepts a `translation` text bind.
 - Online lyric lookup via `api.vkeys.cn` with title/artist/album matching and a
   local cache; the desktop lyric overlay can sit on the `overlay` or
   `background` layer (`ctl lyrics overlay|background`). Tracks classified as

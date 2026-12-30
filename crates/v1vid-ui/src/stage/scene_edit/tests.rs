@@ -901,7 +901,7 @@ fn background_parameters_are_written_through_the_typed_scene() {
 fn an_invalid_scene_is_not_rewritten() {
     let directory = temp_dir("invalid-rewrite");
     let path = directory.join("scene.json");
-    let broken = r#"{"layers":[{"elements":[{"kind":"text","bind":"translation"}]}]}"#;
+    let broken = r#"{"layers":[{"elements":[{"kind":"text","bind":"line_progress"}]}]}"#;
     std::fs::write(&path, broken).unwrap();
 
     assert!(set_background_parallax(&path, 0.5).is_err());

@@ -6,6 +6,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 use crate::app::view::correction;
 use crate::app::{App, Message};
 use crate::typography;
+use v1vid_core::lyrics::DEFAULT_TRANSLATION_PREFERENCE;
 
 /// Vertical padding added above and below each lyric row.
 const LYRIC_ROW_PADDING: f32 = 6.0;
@@ -173,11 +174,7 @@ impl App {
                     .width(Length::Fill)
                     .align_x(Alignment::Center);
 
-                    if let Some(translation) = line
-                        .translation
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
+                    if let Some(translation) = line.translation_text(DEFAULT_TRANSLATION_PREFERENCE)
                     {
                         body = body.push(
                             text(translation)

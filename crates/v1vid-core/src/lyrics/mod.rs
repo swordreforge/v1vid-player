@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lofty::file::TaggedFileExt;
 use lofty::tag::ItemKey;
@@ -7,8 +7,14 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 
 mod tokens;
+mod translation;
 
 pub use tokens::LyricToken;
+pub use translation::{
+    DEFAULT_TRANSLATION_PREFERENCE, LyricLanguage, LyricTranslation, LyricTranslationSource,
+    detect_document_language, detect_line_language,
+};
+pub(crate) use translation::{merge_translation_rows, parse_translation_rows};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LyricDoc {
@@ -25,8 +31,15 @@ pub struct LyricLine {
     #[serde(default)]
     pub end_ms: Option<i64>,
     pub text: String,
-    #[serde(default)]
+    /// Legacy single-translation field kept for old caches and older clients.
+    /// New code reads [`LyricLine::translations`] through
+    /// [`LyricLine::translation_text`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<LyricTranslation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<LyricLanguage>,
     #[serde(default)]
     pub words: Vec<LyricWord>,
 }
@@ -85,14 +98,132 @@ impl LyricDoc {
 }
 
 pub fn load_for_track(audio_path: &Path) -> Option<LyricDoc> {
-    let sidecar = audio_path.with_extension("lrc");
-    if sidecar.is_file()
-        && let Ok(doc) = load_lrc(&sidecar)
-    {
+    if let Some(doc) = load_sidecar_doc(audio_path) {
         return Some(doc);
     }
 
     load_embedded_for_track(audio_path)
+}
+
+/// Loads the base `.lrc` sidecar and merges language-tagged siblings such as
+/// `song.zh.lrc`, `song.en.lrc`, `song.ja.lrc` or `song.trans.lrc`.
+///
+/// The base file, when present, is always the primary track. Without a base
+/// file one language-tagged sibling becomes primary and the rest attach as
+/// translations; translation-only names (`trans`, `tlyric`) are never picked
+/// as primary while a language-tagged sibling exists.
+fn load_sidecar_doc(audio_path: &Path) -> Option<LyricDoc> {
+    let parent = audio_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = audio_path.file_stem()?.to_string_lossy();
+    let base = audio_path.with_extension("lrc");
+
+    let mut siblings: Vec<(SidecarTag, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        let prefix = format!("{stem}.");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name == format!("{stem}.lrc")
+                || !name.starts_with(&prefix)
+                || !name.ends_with(".lrc")
+            {
+                continue;
+            }
+            let tag = &name[prefix.len()..name.len() - 4];
+            if let Some(role) = parse_sidecar_tag(tag) {
+                siblings.push((role, path));
+            }
+        }
+    }
+    siblings.sort_by(|left, right| {
+        left.0
+            .rank_with_role()
+            .cmp(&right.0.rank_with_role())
+            .then_with(|| left.1.cmp(&right.1))
+    });
+
+    let base_doc = base.is_file().then(|| load_lrc(&base).ok()).flatten();
+    let (primary_doc, skip_sibling) = if let Some(doc) = base_doc {
+        (doc, None)
+    } else {
+        let primary_index = siblings
+            .iter()
+            .position(|(tag, _)| !tag.is_translation_role)
+            .unwrap_or(0);
+        let (_, primary_path) = siblings.get(primary_index)?;
+        let doc = load_lrc(primary_path).ok()?;
+        (doc, Some(primary_index))
+    };
+
+    let mut doc = primary_doc;
+    for (index, (tag, path)) in siblings.iter().enumerate() {
+        if Some(index) == skip_sibling {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let text = decode_text(&bytes);
+        let rows = parse_translation_rows(&text);
+        merge_translation_rows(
+            &mut doc,
+            &rows,
+            tag.language,
+            LyricTranslationSource::Explicit,
+        );
+    }
+    Some(doc)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SidecarTag {
+    language: Option<LyricLanguage>,
+    is_translation_role: bool,
+    rank: u8,
+}
+
+impl SidecarTag {
+    fn rank_with_role(self) -> (u8, u8) {
+        (u8::from(self.is_translation_role), self.rank)
+    }
+}
+
+fn parse_sidecar_tag(raw: &str) -> Option<SidecarTag> {
+    let tag = raw.to_ascii_lowercase().replace('_', "-");
+    let role = |language, rank| SidecarTag {
+        language,
+        is_translation_role: false,
+        rank,
+    };
+    if matches!(
+        tag.as_str(),
+        "trans" | "translation" | "translate" | "translated" | "tlyric"
+    ) {
+        return Some(SidecarTag {
+            language: None,
+            is_translation_role: true,
+            rank: 9,
+        });
+    }
+
+    let base = tag.split('-').next().unwrap_or(tag.as_str());
+    match base {
+        "zh" | "cn" | "chs" | "cht" => Some(role(Some(LyricLanguage::Zh), 0)),
+        "en" | "eng" => Some(role(Some(LyricLanguage::En), 1)),
+        "ja" | "jp" | "jpn" => Some(role(Some(LyricLanguage::Ja), 2)),
+        "ko" | "kr" | "kor" => Some(role(Some(LyricLanguage::Ko), 3)),
+        "fr" | "de" | "es" | "it" | "pt" | "ru" | "ar" | "nl" | "sv" | "pl" | "tr" | "vi"
+        | "th" | "id" => Some(role(Some(LyricLanguage::Other), 4)),
+        _ => None,
+    }
 }
 
 /// Embedded lyrics for an audio file only (no `.lrc` sidecar lookup). Album
@@ -164,9 +295,17 @@ fn count_kana_hangul(text: &str) -> usize {
         .count()
 }
 
-pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
+pub(crate) struct RawLrcRow {
+    pub start_ms: i64,
+    pub text: String,
+    pub words: Vec<LyricWord>,
+}
+
+/// Parses one LRC file into raw timestamped rows without grouping equal
+/// timestamps. Shared by the normal parser and translation-track alignment.
+pub(crate) fn parse_lrc_rows(input: &str) -> (i64, Vec<RawLrcRow>) {
     let mut offset_ms = 0;
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     let mut timestamps = Vec::new();
 
     for raw in input.lines() {
@@ -213,17 +352,79 @@ pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
         let (text, words) = parse_words(rest);
 
         for &start_ms in &timestamps {
-            lines.push(LyricLine {
+            rows.push(RawLrcRow {
                 start_ms,
-                end_ms: None,
                 text: text.clone(),
-                translation: None,
                 words: words.clone(),
             });
         }
     }
 
-    lines.sort_by_key(|line| line.start_ms);
+    rows.sort_by_key(|row| row.start_ms);
+    (offset_ms, rows)
+}
+
+/// Rows with the same timestamp are one lyric group: the primary row wins and
+/// the remaining rows become translations instead of zero-duration duplicates.
+fn choose_primary(group: &[RawLrcRow]) -> usize {
+    let mut worded = group
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.words.is_empty());
+    if let Some((index, _)) = worded.next()
+        && worded.next().is_none()
+    {
+        return index;
+    }
+    group
+        .iter()
+        .position(|row| !row.text.trim().is_empty())
+        .unwrap_or(0)
+}
+
+pub fn parse_lrc(input: &str, source: &str) -> LyricDoc {
+    let (offset_ms, rows) = parse_lrc_rows(input);
+    let mut lines = Vec::new();
+    let mut cursor = 0usize;
+
+    while cursor < rows.len() {
+        let start_ms = rows[cursor].start_ms;
+        let mut end = cursor + 1;
+        while end < rows.len() && rows[end].start_ms == start_ms {
+            end += 1;
+        }
+
+        let group = &rows[cursor..end];
+        let primary_index = choose_primary(group);
+        let primary = &group[primary_index];
+        let mut line = LyricLine {
+            start_ms,
+            end_ms: None,
+            text: primary.text.clone(),
+            translation: None,
+            translations: Vec::new(),
+            language: detect_line_language(&primary.text),
+            words: primary.words.clone(),
+        };
+
+        for (index, row) in group.iter().enumerate() {
+            if index == primary_index {
+                continue;
+            }
+            let text = row.text.trim();
+            if text.is_empty() || text == line.text.trim() {
+                continue;
+            }
+            line.add_translation(
+                text,
+                detect_line_language(text),
+                LyricTranslationSource::SameTimestamp,
+            );
+        }
+
+        lines.push(line);
+        cursor = end;
+    }
 
     for index in 0..lines.len() {
         lines[index].end_ms = lines.get(index + 1).map(|line| line.start_ms);
@@ -430,5 +631,213 @@ mod tests {
         );
         // Seconds can overflow on their own, too.
         assert_eq!(parse_timestamp("0:9223372036854776.000"), None);
+    }
+
+    #[test]
+    fn same_timestamp_rows_become_primary_and_translation() {
+        let doc = parse_lrc(
+            "[00:01.00]Hello world\n[00:01.00]你好世界\n[00:03.00]Next\n",
+            "test",
+        );
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(doc.lines[0].text, "Hello world");
+        assert_eq!(doc.lines[0].language, Some(LyricLanguage::En));
+        assert_eq!(doc.lines[0].end_ms, Some(3000));
+        assert_eq!(doc.lines[0].translation.as_deref(), Some("你好世界"));
+        assert_eq!(
+            doc.lines[0].translations,
+            vec![LyricTranslation {
+                text: "你好世界".into(),
+                language: Some(LyricLanguage::Zh),
+                source: LyricTranslationSource::SameTimestamp,
+            }]
+        );
+        assert_eq!(
+            doc.line_at(1500)
+                .map(|(index, line)| (index, line.text.as_str())),
+            Some((0, "Hello world"))
+        );
+    }
+
+    #[test]
+    fn a_word_timed_row_is_the_primary_in_a_same_timestamp_group() {
+        let doc = parse_lrc(
+            "[00:01.00]译文\n[00:01.00]<00:01.00>Hel<00:01.50>lo\n",
+            "test",
+        );
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].text, "Hello");
+        assert_eq!(doc.lines[0].words.len(), 2);
+        assert_eq!(
+            doc.lines[0].translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("译文")
+        );
+    }
+
+    #[test]
+    fn same_timestamp_group_keeps_all_languages() {
+        let doc = parse_lrc(
+            "[00:01.00]こんにちは\n[00:01.00]你好\n[00:01.00]Hello\n",
+            "test",
+        );
+        assert_eq!(doc.lines.len(), 1);
+        let line = &doc.lines[0];
+        assert_eq!(line.text, "こんにちは");
+        assert_eq!(line.language, Some(LyricLanguage::Ja));
+        assert_eq!(line.translations.len(), 2);
+        assert_eq!(
+            line.translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("你好")
+        );
+        assert_eq!(
+            line.translation_text(&[LyricLanguage::En, LyricLanguage::Zh]),
+            Some("Hello")
+        );
+    }
+
+    #[test]
+    fn identical_same_timestamp_rows_are_not_duplicated() {
+        let doc = parse_lrc("[00:01.00]Same\n[00:01.00]Same\n", "test");
+        assert_eq!(doc.lines.len(), 1);
+        assert!(doc.lines[0].translations.is_empty());
+    }
+
+    #[test]
+    fn translation_alignment_tolerates_offsets_and_repeated_lines() {
+        let mut doc = parse_lrc(
+            "[00:01.00]Chorus\n[00:04.00]Verse\n[00:08.00]Chorus\n",
+            "test",
+        );
+        let rows = parse_translation_rows("[00:01.15]副歌一\n[00:04.10]主歌\n[00:07.90]副歌二\n");
+        merge_translation_rows(&mut doc, &rows, None, LyricTranslationSource::Explicit);
+
+        let texts: Vec<Option<&str>> = doc
+            .lines
+            .iter()
+            .map(|line| line.translation.as_deref())
+            .collect();
+        assert_eq!(texts, [Some("副歌一"), Some("主歌"), Some("副歌二")]);
+        assert!(
+            doc.lines
+                .iter()
+                .all(|line| line.language == Some(LyricLanguage::En))
+        );
+    }
+
+    #[test]
+    fn translation_alignment_skips_placeholders_and_missing_lines() {
+        let mut doc = parse_lrc("[00:01.00]One\n[00:03.00]Two\n[00:05.00]Three\n", "test");
+        let rows =
+            parse_translation_rows("[00:01.05]一\n[00:03.05]//\n[00:05.10]三\n[00:09.00]多余\n");
+        merge_translation_rows(&mut doc, &rows, None, LyricTranslationSource::Explicit);
+
+        assert_eq!(doc.lines[0].translation.as_deref(), Some("一"));
+        assert_eq!(doc.lines[1].translation, None);
+        assert_eq!(doc.lines[2].translation.as_deref(), Some("三"));
+    }
+
+    #[test]
+    fn translation_track_offset_is_applied() {
+        let rows = parse_translation_rows("[offset:200]\n[00:01.00]你好\n");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].start_ms, 1200);
+        assert_eq!(rows[0].language, Some(LyricLanguage::Zh));
+    }
+
+    #[test]
+    fn translation_preference_skips_the_primary_language() {
+        let doc = parse_lrc(
+            "[00:01.00]你好\n[00:01.00]Hello\n[00:01.00]こんにちは\n",
+            "test",
+        );
+        let line = &doc.lines[0];
+        assert_eq!(line.language, Some(LyricLanguage::Zh));
+        // Preferred Chinese matches the primary language and is skipped.
+        assert_eq!(
+            line.translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("Hello")
+        );
+    }
+
+    #[test]
+    fn language_detection_distinguishes_scripts() {
+        assert_eq!(detect_line_language("Hello world"), Some(LyricLanguage::En));
+        assert_eq!(detect_line_language("你好世界"), Some(LyricLanguage::Zh));
+        assert_eq!(detect_line_language("こんにちは"), Some(LyricLanguage::Ja));
+        assert_eq!(detect_line_language("雨の音"), Some(LyricLanguage::Ja));
+        assert_eq!(detect_line_language("안녕하세요"), Some(LyricLanguage::Ko));
+        assert_eq!(detect_line_language("♪"), None);
+        assert_eq!(
+            detect_document_language(["雨の音", "君の声"]),
+            Some(LyricLanguage::Ja)
+        );
+        assert_eq!(
+            detect_document_language(["你好", "再见"]),
+            Some(LyricLanguage::Zh)
+        );
+    }
+
+    fn temp_lyrics_dir(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("v1vid-lyrics-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn language_tagged_sidecars_merge_into_the_base_sidecar() {
+        let directory = temp_lyrics_dir("sidecar-merge");
+        let audio = directory.join("song.flac");
+        std::fs::write(&audio, b"test").unwrap();
+        std::fs::write(
+            directory.join("song.lrc"),
+            "[00:01.00]Hello\n[00:03.00]Next\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("song.zh.lrc"),
+            "[00:01.01]你好\n[00:03.02]下一句\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("song.ja.lrc"),
+            "[00:01.00]こんにちは\n[00:03.00]次\n",
+        )
+        .unwrap();
+
+        let doc = load_for_track(&audio).expect("sidecar lyrics");
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(
+            doc.lines[0].translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("你好")
+        );
+        assert_eq!(
+            doc.lines[1].translation_text(DEFAULT_TRANSLATION_PREFERENCE),
+            Some("下一句")
+        );
+        assert!(doc.lines[0].translations.iter().any(|item| {
+            item.text == "こんにちは" && item.language == Some(LyricLanguage::Ja)
+        }));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_single_language_sidecar_loads_without_a_base_file() {
+        let directory = temp_lyrics_dir("sidecar-only");
+        let audio = directory.join("song.flac");
+        std::fs::write(&audio, b"test").unwrap();
+        std::fs::write(directory.join("song.en.lrc"), "[00:01.00]Hello\n").unwrap();
+
+        let doc = load_for_track(&audio).expect("sidecar lyrics");
+        assert_eq!(doc.lines[0].text, "Hello");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn translation_placeholder_is_ignored() {
+        let rows = parse_translation_rows("[00:01.00]//\n[00:01.00]Hi\n");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "Hi");
     }
 }

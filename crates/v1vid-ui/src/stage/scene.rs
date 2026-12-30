@@ -1003,7 +1003,7 @@ const fn default_mass() -> f32 {
 }
 
 /// What a `text` element shows. Only the bindings the renderer can produce are
-/// in the type, so a file naming `translation` or `accent` is rejected by
+/// in the type, so a file naming `line_progress` or `accent` is rejected by
 /// serde instead of loading and failing validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1013,6 +1013,7 @@ pub enum TextBind {
     Token {
         index: usize,
     },
+    Translation,
 }
 
 /// A `tokens` element only ever draws the current line's tokens. The field is
@@ -1197,8 +1198,8 @@ mod tests {
     }
 
     #[test]
-    fn a_text_element_only_accepts_line_and_token_bindings() {
-        for bind in ["translation", "line_progress", "token_progress", "accent"] {
+    fn a_text_element_accepts_line_token_and_translation_bindings() {
+        for bind in ["line_progress", "token_progress", "accent"] {
             let json = format!(r#"{{"bind":"{bind}"}}"#);
             assert!(
                 serde_json::from_str::<TextElement>(&json).is_err(),
@@ -1210,6 +1211,8 @@ mod tests {
         assert_eq!(line.bind, TextBind::Line);
         let token: TextElement = serde_json::from_str(r#"{"bind":{"token":{"index":2}}}"#).unwrap();
         assert_eq!(token.bind, TextBind::Token { index: 2 });
+        let translation: TextElement = serde_json::from_str(r#"{"bind":"translation"}"#).unwrap();
+        assert_eq!(translation.bind, TextBind::Translation);
     }
 
     #[test]

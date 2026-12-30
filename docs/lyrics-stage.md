@@ -92,7 +92,7 @@ LRC：只有行时间，没有词时间。
 LineTimeline { start_ms, end_ms, tokens: Vec<LyricToken> }
 ```
 
-实际结构如上：没有单独的 `TokenSpan` 和 `index`，`LineTimeline` 也没有翻译字段（解析器不产生翻译，见第 13 节）。
+实际结构如上：没有单独的 `TokenSpan` 和 `index`；`LineTimeline` 另外缓存一行当前选中的译文（`translation_text()`），供场景 `text` 元素的 `translation` 绑定使用。
 
 - 当前行：`partition_point`（二分）。
 - 当前 token：同样每帧二分。**没有单调游标**：每帧一次二分的成本可以忽略，也省去了 seek 检测。
@@ -131,7 +131,7 @@ Scene   = version + background + line_advance + background_parallax + layers
 Layer   = parallax + elements
 Element = text | tokens | image | effect
 Motion  = none | spring | tween
-Bind    = TextBind(line | token) 或 TokensBind(line_tokens)
+Bind    = TextBind(line | token | translation) 或 TokensBind(line_tokens)
 ```
 
 - 四类元素都已实现；`effect` 目前只有 `orb` 预设。
@@ -685,9 +685,9 @@ M3/M6 的实测（2880×1620，本机 release）：Image pass 约 35 ms；Buffer
 ## 13. 开放问题
 
 - 普通 LRC 的时序权重：纯字宽均分在慢歌长句上是否足够，还是按标点/换气加停顿？
-- 前景层是否值得独立：暗角、进度、翻译行能不能并进歌词层？
+- 前景层是否值得独立：暗角、进度能不能并进歌词层？
 - 场景文件 v1 就外置，是否现在就要承担 schema 版本与迁移？
-- 翻译行与原文行是否同屏；如果同屏，是第二个 `Text` 节点还是 `Tokens` 的附属行？
+- 翻译行统一由原文行上的 `translation` 文本绑定显示；是否默认在舞台场景里加一个节点、以及同屏布局仍由场景作者决定。
 - 工具栏在 980 px 以上现在最多有 6 个 tab（加了「演出」），窄窗口是否会挤掉状态文字，
   需要在实际窗口里确认。
 
@@ -775,8 +775,8 @@ scripts/stage-shot.sh --play song.flac --seconds 3,8
   泛光，但它采样不到这一层。
 - **响度来自音频回调**：`Shared` 之外只多一个原子变量，回调里取峰值；`player.level` 只读它，不进
   `PlayerState`，也不参与 500 ms 的状态轮询。舞台可见且播放时，UI 每 40 ms 取样一次。
-- **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 只支持 `line` / `token`
-  绑定（翻译与进度没有数据源），`image` 在场景装载时读一次尺寸与句柄，缺文件跳过。
+- **`text` 与 `image` 也画**：每个元素一个 canvas，按所在层差速；`text` 支持 `line` / `token` /
+  `translation` 绑定（进度没有数据源），`image` 在场景装载时读一次尺寸与句柄，缺文件跳过。
 - **颜色：基色 + 三态可选色**：`tokens.font.color` 是未来 token 的基色，扫色从它混合到 accent；
   `style.past_color/active_color/future_color` 可以逐状态覆盖。彩色字体（COLR/CBDT）由渲染器直接
   画原色，wgpu 的着色器会忽略我们传的颜色，所以扫色与淡入对彩色字形不生效，这一点写进第 7.4 节。

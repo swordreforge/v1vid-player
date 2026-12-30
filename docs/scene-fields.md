@@ -206,7 +206,7 @@ Shader 通道 `ShaderChannel`：
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `bind` | `TextBind` | `line` | `line` 或 `{ "token": { "index": N } }`；当前行没有该索引时不绘制，面板会提示 |
+| `bind` | `TextBind` | `line` | `line`、`{ "token": { "index": N } }` 或 `translation`（当前行选中的译文）；当前行没有该索引/译文时不绘制，面板会提示 |
 | `anchor` | `Anchor` | 居中 | 位置 |
 | `font` | `FontSpec` | 34 / 500 / text | 字号、字重、颜色 |
 | `enter` | `Motion` | `none` | 当前行进入 |
@@ -303,6 +303,6 @@ Shader 通道 `ShaderChannel`：
 - `background_parallax`（2026-12-03）：旧文件没有该字段时取 `layers[0].parallax`；第一次类型化写回
   会把该值物化为显式字段。新文件始终写 `background_parallax`。
 - `version`（2026-12-03）：缺字段按 1；类型化写回写入 `"version": 1`；读到 2 及以上直接拒绝。
-- `Bind` → `TextBind` / `TokensBind`（2026-12-03）：`tokens` 只能是 `line_tokens`，`text` 只能是
-  `line` / `token`；旧文件里的其他绑定现在在反序列化时报错。
+- `Bind` → `TextBind` / `TokensBind`（2026-12-03，`text` 后补 `translation`）：`tokens` 只能是 `line_tokens`，`text` 只能是
+  `line` / `token` / `translation`；旧文件里的其他绑定现在在反序列化时报错。
 - 场景写回自 2026-12-03 起走类型化 `Scene`：第一次编辑会把紧凑手写文件展开为完整字段。

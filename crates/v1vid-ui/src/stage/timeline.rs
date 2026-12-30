@@ -3,7 +3,7 @@
 //! Built once per document. The stage only reads the resulting cursor, so the
 //! canvas never walks the lyric text while drawing.
 
-use v1vid_core::lyrics::{LyricDoc, LyricToken};
+use v1vid_core::lyrics::{DEFAULT_TRANSLATION_PREFERENCE, LyricDoc, LyricToken};
 
 pub struct LineTimeline {
     pub start_ms: i64,
@@ -12,6 +12,8 @@ pub struct LineTimeline {
     /// The line as one string, joined with a space where the source had
     /// whitespace. Built once with the timeline instead of on every redraw.
     text: String,
+    /// The translation selected for display, built once with the timeline.
+    translation: Option<String>,
     /// Fingerprint of the token texts and spacing, so the canvas layout cache
     /// notices a lyric change even when the line timing and token count match.
     layout_hash: u64,
@@ -21,6 +23,11 @@ impl LineTimeline {
     /// The line as text, with one space where the source had whitespace.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The selected translation for this line, if the document has one.
+    pub fn translation_text(&self) -> Option<&str> {
+        self.translation.as_deref()
     }
 
     pub(crate) fn layout_hash(&self) -> u64 {
@@ -78,12 +85,16 @@ impl Timeline {
                 let next_start = doc.lines.get(index + 1).map(|next| next.start_ms);
                 let tokens = line.tokens();
                 let text = joined_text(&tokens);
+                let translation = line
+                    .translation_text(DEFAULT_TRANSLATION_PREFERENCE)
+                    .map(str::to_string);
                 let layout_hash = layout_hash(&tokens);
                 LineTimeline {
                     start_ms: line.start_ms,
                     end_ms: line.effective_end(next_start),
                     tokens,
                     text,
+                    translation,
                     layout_hash,
                 }
             })

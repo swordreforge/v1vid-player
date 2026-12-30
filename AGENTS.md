@@ -154,6 +154,7 @@ must-follow rules and pointers.
   @docs/ui-architecture.md; scene schema/shader references are @docs/scene-fields.md,
   @docs/lyrics-stage.md, @docs/shader-support.md, @docs/ui-theme.md,
   @docs/windows-wallpaper.md.
+- **Lyrics / translations**: `LyricDoc`/`LyricLine` in `core/src/lyrics/` carries a primary `text` plus `translations: Vec<LyricTranslation>` (language + source), with the legacy single `translation` field kept for old caches/clients; `translation_text` is the display helper. Same-timestamp LRC rows group into one line (word-timed row wins, otherwise first row), language-tagged sidecars (`song.zh.lrc`/`song.en.lrc`/`song.ja.lrc`/`song.trans.lrc`) merge into the base sidecar, and online `trans`/sidecar tracks align by order with a 500 ms timestamp tolerance so offsets and repeated chorus lines pair correctly. UI/overlay/lite use the shared zh→en→ja→ko preference (skipping the primary language); the stage accepts the `translation` text bind. Details: `docs/lyrics-stage.md`, `docs/scene-fields.md`.
 - **Lite binary**: `v1vid-lite` uses taut's CPU renderer (state/view/tab panels in
   `crates/v1vid-lite/src/app/`), one serialized IPC worker plus one cover worker,
   `taut::channel` wakeups, and 曲库/队列/歌单/歌词 tabs. On cold start with no daemon it clears supervised full-UI state in

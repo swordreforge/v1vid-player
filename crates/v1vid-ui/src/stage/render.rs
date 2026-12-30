@@ -400,6 +400,7 @@ fn text_content<'a>(bind: &TextBind, line: &'a LineTimeline) -> Option<&'a str> 
     match bind {
         TextBind::Line => Some(line.text()),
         TextBind::Token { index } => line.tokens.get(*index).map(|token| token.text.as_str()),
+        TextBind::Translation => line.translation_text(),
     }
 }
 
@@ -945,7 +946,8 @@ mod tests {
 
     #[test]
     fn text_elements_read_the_line_or_one_token() {
-        let doc = v1vid_core::lyrics::parse_lrc("[00:01.00]Hello world\n", "test");
+        let doc =
+            v1vid_core::lyrics::parse_lrc("[00:01.00]Hello world\n[00:01.00]你好世界\n", "test");
         let timeline = crate::stage::timeline::Timeline::new(&doc);
         let line = timeline.line(0).unwrap();
 
@@ -954,6 +956,7 @@ mod tests {
             text_content(&TextBind::Token { index: 1 }, line),
             Some("world")
         );
+        assert_eq!(text_content(&TextBind::Translation, line), Some("你好世界"));
     }
 
     #[test]

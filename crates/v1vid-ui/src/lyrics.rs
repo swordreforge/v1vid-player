@@ -8,7 +8,7 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, LayerSize, Marg
 use iced_exwlshell::to_exwlshell_message;
 
 use v1vid_core::api::{self, LyricsReply};
-use v1vid_core::lyrics::LyricDoc;
+use v1vid_core::lyrics::{DEFAULT_TRANSLATION_PREFERENCE, LyricDoc};
 use v1vid_core::model::{LyricsLayer, PlayerState};
 
 use crate::app::{PrefsStamp, load_font_family, load_text_scale, ui_stamp};
@@ -255,10 +255,8 @@ fn view(state: &Lyrics) -> Element<'_, Message> {
         return container(text("").font(typography::ui_font())).into();
     }
 
-    let translation = active
-        .and_then(|(_, line)| line.translation.as_deref())
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
+    let translation =
+        active.and_then(|(_, line)| line.translation_text(DEFAULT_TRANSLATION_PREFERENCE));
 
     let next = active
         .and_then(|(index, _)| state.lyrics.as_ref()?.lines.get(index + 1))

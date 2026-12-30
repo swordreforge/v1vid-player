@@ -3,6 +3,7 @@
 use taut::{Align, Color, Font, Length, Role, Ui};
 
 use crate::worker::IpcCommand;
+use v1vid_core::lyrics::DEFAULT_TRANSLATION_PREFERENCE;
 
 use super::view::text_or;
 use super::*;
@@ -100,12 +101,7 @@ impl LiteApp {
                     .text_align(Align::Center)
                     .show();
             }
-            if let Some(translation) = line
-                .translation
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-            {
+            if let Some(translation) = line.translation_text(DEFAULT_TRANSLATION_PREFERENCE) {
                 ui.el()
                     .w(Length::Grow(1.0))
                     .text(

@@ -85,8 +85,13 @@ pub fn fetch_for_track(track: &Track) -> Result<Option<OnlineLyric>> {
     let mut doc = crate::lyrics::parse_lrc(&lrc, &format!("gecimi:{}", item.id));
 
     if let Some(trans) = payload.trans.filter(|text| !text.trim().is_empty()) {
-        let translation = crate::lyrics::parse_lrc(&trans, "translation");
-        merge_translation(&mut doc, &translation);
+        let rows = crate::lyrics::parse_translation_rows(&trans);
+        crate::lyrics::merge_translation_rows(
+            &mut doc,
+            &rows,
+            None,
+            crate::lyrics::LyricTranslationSource::Explicit,
+        );
     }
 
     Ok(Some(OnlineLyric {
@@ -210,25 +215,6 @@ fn normalize(text: &str) -> String {
         .filter(|ch| ch.is_alphanumeric())
         .flat_map(|ch| ch.to_lowercase())
         .collect()
-}
-
-fn merge_translation(doc: &mut LyricDoc, translation: &LyricDoc) {
-    for line in &mut doc.lines {
-        if line.translation.is_some() {
-            continue;
-        }
-
-        let found = translation
-            .lines
-            .iter()
-            .find(|candidate| candidate.start_ms == line.start_ms)
-            .map(|candidate| candidate.text.trim())
-            .filter(|text| !text.is_empty() && *text != "//");
-
-        if let Some(text) = found {
-            line.translation = Some(text.to_string());
-        }
-    }
 }
 
 #[cfg(test)]
