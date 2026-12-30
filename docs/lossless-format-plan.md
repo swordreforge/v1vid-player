@@ -31,7 +31,7 @@
 | DSF / DSDIFF | DSD64–1024；DSF channel type 1–7（1–6 声道，5.1）按声道布局下混 stereo；DSDIFF raw 1–8 声道、DST 1–6 声道按 CHNL 声道 ID 布局下混 stereo；raw/native/DoP 仅 mono/stereo（多声道走 PCM） | 位流/容器/DST 只读校验，逐声道，无频域推断；DSF channel type/声道数一致与 DSDIFF CHNL 已知且唯一声道 ID 校验；DSF 最多 6 声道、raw DSDIFF 最多 8 声道、DST 最多 6 声道 | 无（raw/native/DoP 多声道不支持） |
 | CAF | Symphonia CAF 播放（LPCM/ALAC 等）；扫描含 `caf`，读取 desc/data/pakt/info | 严格只读 LPCM（16/24/32-bit 整数、float32/64，大/小端，1–8 声道）、ALAC（低层解码器，pakt/壳校验）与有损 AAC/MP3/Opus（低层解码器，ESDS/OpusHead、pakt priming/remainder/帧校验、Opus 多声道下混），FullFile/SeekSpan/quick | 无 |
 | TTA | `oxideav-tta` 0.0.6：TTA1 format 1 整数 16–24-bit mono/stereo 播放（format 2/3、>2 声道明确拒绝，无声道布局），内存映射逐帧解码，损坏 seek 表 CRC 仅线性播放并拒绝 seek；扫描解析 TTA1 头/seek 几何、ID3v2/APEv2/ID3v1 标签/封面并标记无损 | TTA1 format 1 整数 16–24-bit 1–6 声道逐声道；自解析有界头/seek 表 CRC32 + 低层 `oxideav-tta::decode_frame` 逐帧 CRC；可选 ID3v2 前缀、尾随 APEv2/ID3v1 边界校验；FullFile 全帧校验、SeekSpan/quick 帧对齐并校验覆盖帧 | 8-bit/format 2/format 3 拒绝；播放多声道不支持（头部无布局）；无全文件校验和 |
-| Shorten | 不支持 | 不支持 | 可行性审计完成（2026-12-30）：参考实现非商业许可不可用，MIT `oxideav-shorten` 0.0.6 可条件使用；仅覆盖常见 v2/v3 16-bit 路径，v1/部分 filetype/SHNAMPSK seek 未覆盖 |
+| Shorten | 不支持（暂缓） | 不支持 | 2026-12-30 实际 API/互操作复核：`oxideav-shorten` 0.0.6 的 ZERO 块、u8 初始均值与 `H_skipbytes` 和 FFmpeg/格式语义不一致，且头部无采样率/总帧数/校验和；**暂缓接入**，待上游修复并补充参考夹具后再评估 |
 | TAK | 不支持 | 不支持 | 可行性/供应链评审完成（2026-12-30）：无官方码流规范；`tak-rs` 0.1.0 MPL-2.0 可作候选但发布版缺 master 修复且采用率低，暂缓接入；FFmpeg LGPL 解码器不使用 |
 | WMA Lossless / TrueHD / DTS-HD MA | 不支持 | 不支持 | 专有/专利格式，不纳入 |
 
@@ -185,7 +185,7 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
 
 | 项 | 许可证/路径 | 优先级理由 |
 |---|---|---|
-| Shorten | 原参考实现非商业许可不可用；MIT `oxideav-shorten` 0.0.6 净室实现（见下） | 条件可行，常见 v2/v3 覆盖有限 |
+| Shorten | 原参考实现非商业许可不可用；MIT `oxideav-shorten` 0.0.6 净室实现（见下）但实测核心语义与 FFmpeg 不兼容 | 暂缓接入，待上游修复/参考夹具 |
 | TAK | 无官方码流规范；`tak-rs` 0.1.0 供应链/法务评审完成（见上），暂缓接入 | 小众无损，待上游修复/法务确认 |
 
 ### TAK 公开规范/许可证可行性审计（2026-12-30）
@@ -295,6 +295,63 @@ P1 后续（2026-12-30）：已完成 **有损 CAF 严格只读层**（仍为 `C
   OxideAV 依赖同源且覆盖范围有限；若要接入，建议限定“严格层 v2/v3 + 支持 filetype 2/3/5、
   不支持 v1/其他 filetype/SHNAMPSK seek 时明确跳过”，并按普通整数 PCM 走 FullFile/顺序
   span；不建议为补齐 Shorten 全部历史变体投入大量工作。优先级低于 TTA。
+
+### Shorten `oxideav-shorten 0.0.6` 实际 API/互操作复核（2026-12-30）
+
+- **实际公开 API**（已解包复核 crate 源码与默认 feature）：
+  - 头解析：`parse_stream_header(&[u8]) -> Result<ParsedHeader>`；`ShortenStreamHeader` 只有
+    `version/filetype/channels/blocksize/maxlpcorder/meanblocks/skipbytes`，**无采样率、
+    总帧数、校验和或编码器元数据**；代码明确拒绝 version 1（`UnsupportedVersion(1)`），
+    version 2/3 共用六字段布局（v3 差异仍无真实夹具）；`filetype_pinned()` 仅识别
+    `2=u8`、`3=s16hl`、`5=s16lh`（无 24-bit）；资源上限为 channels 1024、LPC order 1024、
+    meanblocks 4096。
+  - 解码：`decode_stream(&[u8])` 返回 `DecodedStream { header, verbatim, channels,
+    stream_proper_len, quit_padding }`，一次把全部声道解到 `Vec<Vec<i32>>`；`StreamDecoder::new(&[u8])`
+    / `decode_stream_iter` 按块流式返回 `DecodedBlock::Samples { channel, samples }` 或
+    `Verbatim { bytes }`，吸收 `BLOCKSIZE`/`BITSHIFT`，`stream_proper_len`/`quit_padding`/
+    `trailer_len` 在 QUIT 后可用；它不负责“每轮全声道等长”校验，且借用了输入切片。默认
+    `registry` feature 还提供 `ShortenDecoder`（整文件缓冲为单个帧）与
+    `ShortenStreamingDecoder`（持有完整压缩字节缓冲、按声道轮次出帧，并校验 QUIT 半轮/
+    轮中变块长）。
+  - sidecar/编码：`detect_shnampsk_trailer` / `split_off_shnampsk_trailer` 只校验尾部
+    `len_u32 + SHNAMPSK + SEEK` 锚点并暴露 `seek_format_version`，**不解析** seek 记录或
+    存留长度；`encode_stream` / `encode_stream_lossy` 仅接受 version 2/3，`write_verbatim_block`
+    上限 64 KiB。
+- **已复现的互操作问题**（用本机 FFmpeg n9.1 的 Shorten 解码器作为独立 oracle，临时探测
+  夹具未入库）：
+  1. **`ZERO`（function 8）语义错误**：格式/FFmpeg 将 `ZERO` 解为全 0 采样且该零块仍参与
+     均值更新；crate 的 `fill_zero_block` 填入 `mu_chan`（如手工流 `[DIFF1 1000×4, ZERO]`
+     时 FFmpeg 输出 `[1000×4, 0×4]`，crate 输出 `[1000×4, 250×4]`）。crate 编码器也会对
+     非零常量块选 `ZERO`：4096 帧常量 1000 的流在 crate 中全为 1000，FFmpeg 解出后 3072
+     帧为 0（从第 1024 帧起全部不一致）。真实文件中的静音/零块会因此被错误还原。
+  2. **u8 初始均值错误**：FFmpeg/格式对 `H_filetype=2`（u8）把均值缓冲区初始化为 `0x80`
+     （保持 u8 无符号范围中心）；crate `MeanEstimator` 对所有格式都从 0 初始化。手工
+     u8 DIFF0 流（残差 `[-28,-18,-8,2]`）FFmpeg 输出 `[100,110,120,130]`，crate 输出
+     `[-28,-18,-8,2]`；使用 DIFF0/ZERO 的真实 u8 文件会错位 128。
+  3. **`H_skipbytes` 未实现**：FFmpeg 在参数块后跳过 `H_skipbytes` 个原始字节再要求
+     `VERBATIM`；crate 的 encoder 只写字段而不写被跳过的原始字节、decoder 也不跳过。
+     crate 生成的 `skipbytes=44` 流会被 FFmpeg 报 `missing verbatim section at beginning of
+     stream`；把 `skipbytes` 置 0 后，同一 crate 生成的 WAV 包装 s16lh/s16hl/u8 变化信号
+     流可与 FFmpeg 逐样本对齐。
+  4. **版本/夹具**：README 的“accepts v1/v3”与实际头解析矛盾（v1 明确拒绝）；crate 测试
+     只用 spec 脚注手工比特流或自编码回环，没有外部参考 `.shn` 夹具，无法发现上述语义
+     偏差；错误语义的 `ZERO` 也会影响用 crate 自编码夹具做严格层验证的可信度。
+- **对播放/扫描/严格层的额外硬约束**：
+  - `ajkg` 头没有采样率/总帧数；必须有 `VERBATIM` 的 RIFF/WAVE 或 AIFF/C FORM 头才能得到
+    采样率（无头原始流无法确定采样率，应拒绝）；扫描时长只能依赖头内 WAV 长度或全量解码；
+  - 无容器 CRC/全流校验和；`SHNAMPSK` 内部 seek schema 未解析；播放 seek、CUE 和严格层
+    `SeekSpan`/quick 都只能从头线性解码；`StrictReader` probe 若需要 `total_frames` 才能
+    生成 quick 区间，将被迫在 open 阶段完整解码（quick 失去抽样收益）；
+  - `StreamDecoder` 借用 `&[u8]`，做成拥有文件映射的 Reader 需要自引用/整文件拷贝
+    （或改用会缓冲完整压缩文件的 `ShortenStreamingDecoder`）；多声道无布局，播放/严格层
+    应先限定 mono/stereo；
+  - 严格层现有整数证据只接受 16/24/32-bit，u8 需额外定义无符号 8-bit 的归一化与证据表示；
+    `-q N` 会通过 `BITSHIFT` 产生有损/近无损流，严格无损路径必须检测并拒绝非零 bitshift。
+- **结论**：**暂缓接入 `oxideav-shorten 0.0.6`**。这不是可忽略的边界缺口，而是主路径中
+  `ZERO`/u8 均值与 `skipbytes` 的格式语义不一致，会使真实或自生成流在解码/互操作上出错。
+  后续选项：向上游报告上述最小复现并等待修复版本（含外部参考夹具/FFmpeg 对照测试），或
+  另行按公开算法说明做独立净室实现并用 FFmpeg/参考流做 oracle；在此之前不引入该依赖、
+  不写 `.shn` 播放/扫描/严格层代码。本轮未修改代码或提交夹具。
 
 明确不纳入：WMA Lossless、Dolby TrueHD/MLP、DTS-HD MA（专有/专利且缺少符合当前
 许可证政策的公开净室路径）。
