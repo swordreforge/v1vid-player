@@ -220,7 +220,10 @@
   `Config.hardware_volumes` and are only restored when that device returns. Output
   changes, default changes and the end of native DSD re-resolve the output and never
   write the previous device; in a wide enough window the label names the sink
-  (`硬件音量 · LETECIEL …`). The analog sink disappearing during the native profile
+  (`硬件音量 · LETECIEL …`). The hardware volume is cached in `PlayerState` and
+  `player.state` polls never spawn `pactl`; the cache refreshes on mode/output/native
+  transitions and explicit hardware-volume writes (external mixer changes are picked
+  up on those transitions). The analog sink disappearing during the native profile
   switch is the same card changing profile, not an unplug, so it no longer pauses
   playback with “输出设备已断开”.
 - Symphonia/Opus decode → stereo f32 → polyphase resampler (only when the output rate

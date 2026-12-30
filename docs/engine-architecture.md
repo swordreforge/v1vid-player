@@ -40,7 +40,14 @@ the card's ALSA mixer; Windows uses the default endpoint's `IAudioEndpointVolume
 (including a negative probe), and `Player::hardware_for_output` only reuses it
 for that output; `reconnect_output` resolves the new output and restores only
 that device's saved level, and the hotplug monitor refreshes it on a default
-change. Hardware levels persist per stable device key in
+change. `Player::state()` never calls `HardwareVolume::read()`: it mirrors the
+cached `PlayerState.hardware_volume`/`volume_control` so the 500ms UI poll does
+not spawn `pactl list sinks`. The cache is refreshed once on explicit
+transitions (`set_audio_mode(bitperfect)`, `reconnect_output`,
+`Shared::refresh_output` on default change/native DSD end, mixer adoption, and
+hardware-volume writes); external mixer changes are picked up on those
+transitions, not by polling a subprocess. Hardware levels persist per stable
+device key in
 `Config.hardware_volumes`; the legacy `Config.hardware_volume` scalar is not
 applied across devices. `PlayerState.output_device` names the sink behind the
 hardware-volume label. A watched analog sink disappearing while

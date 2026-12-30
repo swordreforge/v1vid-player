@@ -2,6 +2,7 @@ use super::*;
 use crate::decode::dsd::{DsdLayout, open_raw};
 use crate::model::{LoopMode, PlaybackStatus};
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use std::sync::Mutex;
 
 /// 0.1 s of DSD64 per channel. Written here rather than taken from
 /// `testdata/`, which is gitignored and absent on a fresh checkout.

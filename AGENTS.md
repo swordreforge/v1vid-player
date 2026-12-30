@@ -137,7 +137,9 @@ must-follow rules and pointers.
   requires the selected PipeWire sink's `HW_VOLUME_CTRL` (native DSD uses the
   ALSA card mixer); unsupported outputs stay at unity with a disabled slider
   and never show or apply another device's saved level. Hardware levels persist
-  per device in `Config.hardware_volumes`. Details: @docs/engine-architecture.md.
+  per device in `Config.hardware_volumes`. `Player::state()` uses cached hardware
+  volume and must not spawn `pactl`; explicit transitions refresh the cache.
+  Details: @docs/engine-architecture.md.
 - **UI**: `App::update` and `Message`/`StageMessage` are public for
   `tests/stage_app_flow.rs`; message routing lives in `app/update/`, services in
   `app/services/{library,stage,spatial}/`, and headless capture in `app/capture/`;

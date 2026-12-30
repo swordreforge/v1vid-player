@@ -36,7 +36,9 @@ use crate::decode::SAMPLE_RATE;
 use hotplug::OutputWatch;
 use output::{AudioControl, run_audio};
 use playback::run_decoder;
-use state::{OutputState, PendingTrack, Shared};
+use state::{
+    OutputState, PendingTrack, Shared, apply_hardware_volume_state, cached_volume_control,
+};
 
 /// Fastest rate the ring is sized for; `follow`/`bitperfect` fall back to
 /// `SAMPLE_RATE` above this so the stream never plays at the wrong speed.
@@ -589,6 +591,7 @@ impl Player {
             tracing::warn!("restore hardware volume on output change: {error}");
         }
 
+        self.refresh_hardware_state();
         self.output_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -733,18 +736,17 @@ impl Player {
         // including a shared fallback that is no longer bit-perfect. A sink
         // without a hardware mixer is explicitly `Unavailable`: output stays
         // at unity and the software volume is not silently applied.
-        let (volume_control, hardware_volume) = if self.volume_bypasses() {
-            match self
-                .hardware_for_mode(false)
-                .as_ref()
-                .and_then(HardwareVolume::read)
-            {
-                Some(volume) => (VolumeControl::Hardware, Some(volume)),
-                None => (VolumeControl::Unavailable, None),
-            }
-        } else {
-            (VolumeControl::Software, None)
-        };
+        //
+        // Read only the cached mixer value here. `state()` is polled at 500 ms
+        // by the UI; on Linux `HardwareVolume::read()` spawns `pactl list
+        // sinks`, so explicit transitions call `refresh_hardware_state()`
+        // instead.
+        let bypasses = self.volume_bypasses();
+        let (volume_control, hardware_volume) = cached_volume_control(
+            bypasses,
+            bypasses && self.hardware_for_mode(false).is_some(),
+            state.hardware_volume,
+        );
         state.volume_control = Some(volume_control);
         state.hardware_volume = hardware_volume;
         state.volume = match volume_control {
@@ -1092,31 +1094,15 @@ impl Player {
         if mode == AudioMode::Bitperfect {
             self.refresh_output_info();
 
-            if let Some(hardware) = self.hardware_for_output(true) {
-                if let Some(saved) = self
+            if let Some(hardware) = self.hardware_for_output(true)
+                && let Some(saved) = self
                     .saved_hardware
                     .lock()
                     .ok()
                     .and_then(|saved| saved.get(hardware.key()).copied())
-                    && let Err(error) = hardware.set(saved)
-                {
-                    tracing::warn!("restore hardware volume: {error}");
-                }
-
-                let volume = hardware.read();
-                if let Ok(mut state) = self.state.lock() {
-                    state.volume_control = Some(if volume.is_some() {
-                        VolumeControl::Hardware
-                    } else {
-                        VolumeControl::Unavailable
-                    });
-                    state.hardware_volume = volume;
-                    state.volume = volume.unwrap_or(1.0);
-                }
-            } else if let Ok(mut state) = self.state.lock() {
-                state.volume_control = Some(VolumeControl::Unavailable);
-                state.hardware_volume = None;
-                state.volume = 1.0;
+                && let Err(error) = hardware.set(saved)
+            {
+                tracing::warn!("restore hardware volume: {error}");
             }
         }
 
@@ -1140,6 +1126,10 @@ impl Player {
                 state.hardware_volume = None;
                 state.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
             }
+        }
+
+        if mode == AudioMode::Bitperfect {
+            self.refresh_hardware_state();
         }
 
         Ok(())
@@ -1349,6 +1339,19 @@ impl Player {
         self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
             || self.dop_active.load(Ordering::Relaxed)
             || self.native_active.load(Ordering::Relaxed)
+    }
+
+    /// Re-reads the active hardware mixer once and mirrors it into the cached
+    /// state. Only explicit transitions call this; `state()` never spawns a
+    /// subprocess.
+    fn refresh_hardware_state(&self) {
+        let bypasses = self.volume_bypasses();
+        let hardware = if bypasses {
+            self.hardware_for_mode(false)
+        } else {
+            None
+        };
+        apply_hardware_volume_state(&self.state, bypasses, hardware.as_ref(), &self.volume);
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {

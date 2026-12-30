@@ -2,16 +2,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::decode::dsd::open_raw_with_layout;
 use crate::decode::dsd_convert;
 use crate::error::{Error, Result};
-use crate::hardware_volume::HardwareVolume;
-use crate::model::{DsdMode, PlayerState, Track};
+use crate::model::{DsdMode, Track};
 use crossbeam_channel::Receiver;
 
 use crate::player::PlayerCommand;
@@ -44,31 +42,26 @@ const BLOCKS_PREFILL: usize = 32;
 const START_DEADLINE: Duration = Duration::from_secs(6);
 
 struct NativeAudioGuard {
-    active: Arc<AtomicBool>,
-    playing: Arc<AtomicBool>,
-    converted: Arc<AtomicBool>,
-    hardware: Arc<Mutex<Option<HardwareVolume>>>,
-    state: Arc<Mutex<PlayerState>>,
-    output: Arc<Mutex<super::state::OutputState>>,
-    output_epoch: Arc<AtomicU64>,
+    shared: Shared,
 }
 
 impl Drop for NativeAudioGuard {
     fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        self.playing.store(false, Ordering::Release);
-        self.converted.store(false, Ordering::Release);
-        if let Ok(mut hardware) = self.hardware.lock() {
+        let shared = &self.shared;
+        shared.native_active.store(false, Ordering::Release);
+        shared.native_playing.store(false, Ordering::Release);
+        shared.native_converted.store(false, Ordering::Release);
+        if let Ok(mut hardware) = shared.hardware.lock() {
             *hardware = None;
         }
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = shared.state.lock() {
             state.hardware_volume = None;
         }
         // The card profile was restored above; re-resolve the sink so the PCM
         // stream (and its hardware mixer) go back to the current default, not
-        // the DSD sink.
-        crate::player::refresh_output_info(&self.output);
-        self.output_epoch.fetch_add(1, Ordering::Relaxed);
+        // the DSD sink, and mirror the cached PCM mixer level.
+        shared.refresh_output();
+        shared.output_epoch.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -141,23 +134,23 @@ pub(super) fn play_native_dsd(
     };
 
     let audio_guard = NativeAudioGuard {
-        active: shared.native_active.clone(),
-        playing: shared.native_playing.clone(),
-        converted: shared.native_converted.clone(),
-        hardware: shared.hardware.clone(),
-        state: shared.state.clone(),
-        output: shared.output.clone(),
-        output_epoch: shared.output_epoch.clone(),
+        shared: shared.clone(),
     };
 
     if convert {
         let target = layout.sample_rate / 44_100;
         shared.note_output(format!("DSD{multiple} → DSD{target}（转换版，非直通）"));
-        audio_guard.converted.store(true, Ordering::Release);
+        audio_guard
+            .shared
+            .native_converted
+            .store(true, Ordering::Release);
     }
     // Set before the release wait: the output thread watches this flag to drop
     // its PCM links, which is what frees the sink for the passthrough stream.
-    audio_guard.active.store(true, Ordering::Release);
+    audio_guard
+        .shared
+        .native_active
+        .store(true, Ordering::Release);
 
     let wait_start = Instant::now();
     while (shared.pcm_connected.load(Ordering::Acquire) || pcm_stream_present())

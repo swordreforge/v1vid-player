@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::hardware_volume::HardwareVolume;
 use crate::model::{
-    AudioMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track,
+    AudioMode, DsdMode, LoopMode, PlaybackStatus, PlayerState, ReplayGainMode, Track, VolumeControl,
 };
 
 use crate::decode::SAMPLE_RATE;
@@ -26,6 +26,52 @@ pub(crate) struct OutputState {
     pub(super) description: Option<String>,
     pub(super) hardware: Option<HardwareVolume>,
     pub(super) probed: bool,
+}
+
+/// Mirrors the cached hardware volume into `PlayerState` without spawning a
+/// subprocess. `state()` uses only this cached value; explicit transitions
+/// refresh it through [`apply_hardware_volume_state`].
+pub(super) fn cached_volume_control(
+    bypasses: bool,
+    hardware_present: bool,
+    cached_hardware_volume: Option<f32>,
+) -> (VolumeControl, Option<f32>) {
+    if !bypasses {
+        return (VolumeControl::Software, None);
+    }
+    if hardware_present && cached_hardware_volume.is_some() {
+        (VolumeControl::Hardware, cached_hardware_volume)
+    } else {
+        (VolumeControl::Unavailable, None)
+    }
+}
+
+/// Reads the active hardware mixer once and mirrors it into `PlayerState`.
+/// Callers must only use this on real transitions (mode/output/native changes
+/// or an explicit hardware-volume write): Linux PipeWire reads run `pactl`.
+pub(super) fn apply_hardware_volume_state(
+    state: &Mutex<PlayerState>,
+    bypasses: bool,
+    hardware: Option<&HardwareVolume>,
+    software_volume: &AtomicU32,
+) {
+    let (volume_control, hardware_volume, volume) = if bypasses {
+        match hardware.and_then(HardwareVolume::read) {
+            Some(volume) => (VolumeControl::Hardware, Some(volume), volume),
+            None => (VolumeControl::Unavailable, None, 1.0),
+        }
+    } else {
+        (
+            VolumeControl::Software,
+            None,
+            f32::from_bits(software_volume.load(Ordering::Relaxed)),
+        )
+    };
+    if let Ok(mut state) = state.lock() {
+        state.volume_control = Some(volume_control);
+        state.hardware_volume = hardware_volume;
+        state.volume = volume;
+    }
 }
 
 #[derive(Clone)]
@@ -560,11 +606,40 @@ impl Shared {
 }
 
 impl Shared {
-    /// Re-reads the sink the stream should be on; called when the output
-    /// changes (selection, default change, end of native DSD).
+    pub(super) fn volume_bypasses(&self) -> bool {
+        self.audio_mode.load(Ordering::Relaxed) == AudioMode::Bitperfect.as_u8()
+            || self.dop_active.load(Ordering::Relaxed)
+            || self.native_active.load(Ordering::Relaxed)
+    }
+
+    fn active_hardware(&self) -> Option<HardwareVolume> {
+        if self.native_active.load(Ordering::Relaxed) || self.dop_active.load(Ordering::Relaxed) {
+            self.hardware.lock().ok().and_then(|slot| slot.clone())
+        } else {
+            self.output
+                .lock()
+                .ok()
+                .and_then(|output| output.hardware.clone())
+        }
+    }
+
+    /// Refreshes the cached hardware volume after an explicit transition.
+    pub(super) fn refresh_hardware_state(&self) {
+        let bypasses = self.volume_bypasses();
+        let hardware = if bypasses {
+            self.active_hardware()
+        } else {
+            None
+        };
+        apply_hardware_volume_state(&self.state, bypasses, hardware.as_ref(), &self.volume);
+    }
+
+    /// Re-reads the sink the stream should be on and its hardware volume;
+    /// called when the output/default changes or native DSD ends.
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn refresh_output(&self) {
         crate::player::refresh_output_info(&self.output);
+        self.refresh_hardware_state();
     }
 }
 
@@ -607,6 +682,50 @@ mod tests {
         assert_eq!(shared.sync_output_rate(44_100), 44_100);
         assert_eq!(shared.flush_epoch.load(Ordering::Relaxed), 0);
         assert!(shared.clock_forced.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cached_volume_control_never_reads_a_mixer_or_shows_stale_levels() {
+        assert_eq!(
+            cached_volume_control(false, true, Some(0.4)),
+            (VolumeControl::Software, None)
+        );
+        assert_eq!(
+            cached_volume_control(true, true, Some(0.4)),
+            (VolumeControl::Hardware, Some(0.4))
+        );
+        // Bypassed with a mixer but no cached read yet, or a mixer-less
+        // output with a stale cached number: unavailable, never unity-ish
+        // stale data.
+        assert_eq!(
+            cached_volume_control(true, true, None),
+            (VolumeControl::Unavailable, None)
+        );
+        assert_eq!(
+            cached_volume_control(true, false, Some(0.4)),
+            (VolumeControl::Unavailable, None)
+        );
+    }
+
+    #[test]
+    fn hardware_state_mirror_uses_software_and_unavailable_fallbacks() {
+        let shared = Shared::for_test();
+        shared.volume.store(0.3f32.to_bits(), Ordering::Relaxed);
+        apply_hardware_volume_state(&shared.state, false, None, &shared.volume);
+        {
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.volume_control, Some(VolumeControl::Software));
+            assert_eq!(state.hardware_volume, None);
+            assert!((state.volume - 0.3).abs() < 1e-6);
+        }
+
+        apply_hardware_volume_state(&shared.state, true, None, &shared.volume);
+        {
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.volume_control, Some(VolumeControl::Unavailable));
+            assert_eq!(state.hardware_volume, None);
+            assert_eq!(state.volume, 1.0);
+        }
     }
 
     #[test]
